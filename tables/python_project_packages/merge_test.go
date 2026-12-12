@@ -849,3 +849,30 @@ func TestUVVersionNumbers(t *testing.T) {
 		t.Errorf("dependency: %+v, want malformed", dependency)
 	}
 }
+
+// TestHostsAsUsed: a host a tool would rewrite or check with its own IDNA implementation, a
+// non-ASCII or `xn--` name or an IPv4 address in a short, hexadecimal or zero-padded form, is
+// dropped and counted with the row kept, and a canonical address or name is reported.
+func TestHostsAsUsed(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for host, wantReported := range map[string]bool{
+		"bücher.example":        false,
+		"xn--bcher-kva.example": false,
+		"xn--zz.example":        false,
+		"127.1":                 false,
+		"0x7f.0.0.1":            false,
+		"1.2.3.04":              false,
+		"127.0.0.1":             true,
+		"git.example.com":       true,
+		"pkgs.example.1a":       true,
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n" +
+			"source = { git = \"https://" + host + "/o/r#" + commit + "\" }\n\n")))
+		entry := byName(result)["demo@1.0.0"]
+		reported := entry.Host == host && result.DroppedValues == 0
+		dropped := entry.Host == "" && result.DroppedValues == 1
+		if result.Malformed || (wantReported && !reported) || (!wantReported && !dropped) {
+			t.Errorf("%s: %+v, want reported %v", host, result, wantReported)
+		}
+	}
+}

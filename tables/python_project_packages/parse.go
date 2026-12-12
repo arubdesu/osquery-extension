@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -213,9 +214,11 @@ func validHash(hash string) bool {
 	return match != nil && hashHexLengths[match[1]] == len(match[2]) && credentialFree(hash)
 }
 
-// validHost reports whether a fetch host can be reported: hostRe's characters, each dot-separated
-// label 1 to 63 characters with a letter or digit at both ends, and a port, when there is one,
-// from 1 to 65535.
+// validHost reports whether a fetch host can be reported as the tools use it: hostRe's characters,
+// each dot-separated label 1 to 63 characters with a letter or digit at both ends, no label that
+// starts with `xn--`, which each tool checks with its own IDNA implementation and can refuse, an
+// address in the dotted-decimal form URL parsers write when the last label is a number, as
+// `127.1` and `0x7f.0.0.1` are read as 127.0.0.1, and a port, when there is one, from 1 to 65535.
 func validHost(host string) bool {
 	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
 		return false
@@ -224,16 +227,21 @@ func validHost(host string) bool {
 	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
 		return false
 	}
-	for rest := name; ; {
-		var label string
-		label, rest, _ = strings.Cut(rest, ".")
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.HasPrefix(label, "xn--") {
 			return false
 		}
-		if rest == "" {
-			return true
-		}
 	}
+	// A last label of digits, or `0x` and hexadecimal digits, makes the host an IPv4 address.
+	last := labels[len(labels)-1]
+	hexadecimal := strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == ""
+	if strings.Trim(last, "0123456789") != "" && !hexadecimal {
+		return true
+	}
+	address, err := netip.ParseAddr(name)
+	return err == nil && address.Is4() && address.String() == name
 }
 
 // validLockfileVersion reports whether a declared format version can be reported.
