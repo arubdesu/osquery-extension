@@ -326,6 +326,37 @@ func TestUVURLSubdirectory(t *testing.T) {
 	}
 }
 
+// TestUVOtherPackagesDoNotSpendTheNameBudget: a dependency package that sorts before the root and
+// declares more names than the budget keeps does not truncate the root's declarations.
+func TestUVOtherPackagesDoNotSpendTheNameBudget(t *testing.T) {
+	var many strings.Builder
+	many.WriteString("[[package]]\nname = \"aaa\"\nversion = \"1.0\"\n" +
+		"source = { registry = \"https://pypi.org/simple\" }\ndependencies = [\n")
+	for range maxRecordsPerFile + 1 {
+		many.WriteString("{ name = \"requests\" },\n")
+	}
+	many.WriteString("]\n\n")
+	result := parseUV([]byte(uvLock(many.String(), uvRoot, uvRegistry("requests", "2.32.3"),
+		uvRegistry("pytest", "8.3.3"))))
+	relationships := map[string]string{}
+	for _, entry := range result.Entries {
+		relationships[entry.Name] = entry.Relationship
+	}
+	if result.Malformed || result.Truncated || relationships["requests"] != relationshipDirectRoot {
+		t.Errorf("%+v, want requests direct_root and nothing truncated", result)
+	}
+}
+
+// TestUVEmptyVersion: uv parses a present version as a PEP 440 version, so an empty one makes the
+// file malformed whatever the package's source.
+func TestUVEmptyVersion(t *testing.T) {
+	result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"\"\n" +
+		"source = { url = \"https://example.com/demo.tar.gz\" }\n\n")))
+	if !result.Malformed {
+		t.Errorf("%+v, want malformed", result)
+	}
+}
+
 // TestTOMLKeyBytes: a long table name above many keys is refused before it is decoded, and real
 // lock files are far under the budget.
 func TestTOMLKeyBytes(t *testing.T) {

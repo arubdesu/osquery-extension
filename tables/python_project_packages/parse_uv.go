@@ -113,7 +113,7 @@ func parseUV(data []byte) parseResult {
 		if !budget.record() {
 			break
 		}
-		read, ok := readUVPackage(table, &budget)
+		read, ok := readUVPackage(table, members, &budget)
 		if !ok {
 			return malformed
 		}
@@ -151,6 +151,18 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 		}
 	}
 	return true
+}
+
+// uvOwnership reports whether a package is the project's root, the package whose source is
+// `editable = "."` or `virtual = "."` or the member whose source is `directory = "."`, as uv's
+// `Lock::root` finds it, and whether it is the project's own code: the root or a workspace member
+// whose source is a source tree.
+func uvOwnership(read uvPackage, members map[string]struct{}) (root, own bool) {
+	_, member := members[read.name]
+	atRoot := read.sourceValue == "." || read.sourceValue == ""
+	root = (atRoot && (read.sourceKind == "editable" || read.sourceKind == "virtual")) ||
+		(member && read.sourceKind == "directory" && atRoot)
+	return root, root || (member && uvSourceTree(read.sourceKind))
 }
 
 // uvSourceTree reports whether a source kind is a source tree, whose version can be dynamic.
@@ -191,19 +203,28 @@ func readUVManifest(value any, budget *recordBudget) ([]uvSection, map[string]st
 	return append(sections, groups...), members, true
 }
 
-// readUVPackage reads one `[[package]]` table and reports whether uv's schema accepts it.
-func readUVPackage(table map[string]any, budget *recordBudget) (uvPackage, bool) {
+// readUVPackage reads one `[[package]]` table and reports whether uv's schema accepts it. The
+// declarations of the project's own packages, the root and the workspace members, are charged to
+// the declared-name budget, and those of every other package, which only the resolution check
+// reads, are not.
+func readUVPackage(table map[string]any, members map[string]struct{},
+	budget *recordBudget) (uvPackage, bool) {
 	var read uvPackage
 	var ok bool
 	if read.name, ok = table["name"].(string); !ok {
 		return read, false
 	}
-	if read.version, ok = optionalString(table["version"]); !ok {
+	// uv parses a present `version` as a PEP 440 version, which an empty string is not.
+	if read.version, ok = optionalString(table["version"]); !ok ||
+		(read.version == "" && table["version"] != nil) {
 		return read, false
 	}
 	if read.sourceKind, read.sourceValue, read.sourceSubdirectory, ok = readUVSource(
 		table["source"]); !ok {
 		return read, false
+	}
+	if _, own := uvOwnership(read, members); !own {
+		budget = nil
 	}
 	// uv refuses a registry package with no version (`LockErrorKind::MissingPackageVersion`).
 	if read.sourceKind == "registry" && read.version == "" {
@@ -411,7 +432,7 @@ func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) 
 				return nil, false
 			}
 		}
-		if budget.name() {
+		if budget == nil || budget.name() {
 			dependencies = append(dependencies, dependency)
 		}
 	}
@@ -460,12 +481,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	own := make([]bool, len(packages))
 	known := len(members) > 0 || len(declared) > 0
 	for index, read := range packages {
-		_, member := members[read.name]
-		sourceTree := uvSourceTree(read.sourceKind)
-		atRoot := read.sourceValue == "." || read.sourceValue == ""
-		root := (atRoot && (read.sourceKind == "editable" || read.sourceKind == "virtual")) ||
-			(member && read.sourceKind == "directory" && atRoot)
-		own[index] = root || (member && sourceTree)
+		var root bool
+		root, own[index] = uvOwnership(read, members)
 		switch {
 		case root:
 			declare(read.sections, relationshipDirectRoot)
