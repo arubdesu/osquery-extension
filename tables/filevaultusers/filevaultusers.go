@@ -3,12 +3,12 @@ package filevaultusers
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 // FileVaultUsers
@@ -50,12 +50,12 @@ func getFileVaultUsers() ([]FileVaultUser, error) {
 	bytes, err := runFDESetupList()
 
 	if err != nil {
-		return users, errors.Wrap(err, "runFDESetupList")
+		return users, fmt.Errorf("runFDESetupList: %w", err)
 	}
 
 	users, err = processFDESetupToUsers(bytes)
 	if err != nil {
-		return users, errors.Wrap(err, "processFDESetupToUsers")
+		return users, fmt.Errorf("processFDESetupToUsers: %w", err)
 	}
 
 	return users, nil
@@ -69,7 +69,7 @@ func runFDESetupListCommand() ([]byte, error) {
 	out, err := exec.Command("/usr/bin/fdesetup", "list").Output()
 
 	if err != nil {
-		return out, errors.Wrap(err, "fdesetup list")
+		return out, fmt.Errorf("fdesetup list: %w", err)
 	}
 
 	return out, nil

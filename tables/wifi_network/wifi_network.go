@@ -3,13 +3,14 @@ package wifi_network
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 type CommandExecutor interface {
@@ -119,7 +120,7 @@ func getValueFromResponse(resp map[string]string, key string) (string, error) {
 func getWifiNetworkName(cmdExecutor CommandExecutor, wifiInterface string) (string, error) {
 	out, err := cmdExecutor.ExecCommand("/usr/sbin/networksetup", "-getairportnetwork", wifiInterface)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to run networksetup")
+		return "", fmt.Errorf("failed to run networksetup: %w", err)
 	}
 	outStr := string(out)
 	splitOut := strings.Split(outStr, ": ")
@@ -142,7 +143,7 @@ func getSecurityLevel(cmdExecutor CommandExecutor, interfaceName string) (string
 func getWdutilOutput(cmdExecutor CommandExecutor) (string, error) {
 	out, err := cmdExecutor.ExecCommand("/usr/bin/wdutil", "info", "-q")
 	if err != nil {
-		return "", errors.Wrap(err, "failed to run wdutil")
+		return "", fmt.Errorf("failed to run wdutil: %w", err)
 	}
 	return string(out), nil
 }

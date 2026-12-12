@@ -9,7 +9,6 @@ import (
 
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 type profilesOutput struct {
@@ -47,16 +46,16 @@ func MacOSProfilesGenerate(ctx context.Context, queryContext table.QueryContext)
 
 	theBytes, err := runProfilesCmd()
 	if err != nil {
-		return nil, errors.Wrap(err, "run profiles command")
+		return nil, fmt.Errorf("run profiles command: %w", err)
 	}
 
 	profiles, err := unmarshalProfilesOutput(theBytes)
 	if err != nil {
-		return nil, errors.Wrap(err, "unmarshalProfilesOutput")
+		return nil, fmt.Errorf("unmarshalProfilesOutput: %w", err)
 	}
 	result, err := generateResults(profiles)
 	if err != nil {
-		return nil, errors.Wrap(err, "generateResults")
+		return nil, fmt.Errorf("generateResults: %w", err)
 	}
 	return result, nil
 }
@@ -76,7 +75,7 @@ func generateResults(profiles profilesOutput) ([]map[string]string, error) {
 		}
 		checksum, err := profileItemsChecksum(payload)
 		if err != nil {
-			return nil, errors.Wrap(err, "profileItemsChecksum")
+			return nil, fmt.Errorf("profileItemsChecksum: %w", err)
 		}
 		result["payload_checksum"] = checksum
 		results = append(results, result)
@@ -100,7 +99,7 @@ func profileItemsChecksum(payload profilePayload) (string, error) {
 func unmarshalProfilesOutput(theBytes []byte) (profilesOutput, error) {
 	var profiles profilesOutput
 	if err := plist.Unmarshal(theBytes, &profiles); err != nil {
-		return profiles, errors.Wrap(err, "unmarshal profiles output")
+		return profiles, fmt.Errorf("unmarshal profiles output: %w", err)
 	}
 
 	return profiles, nil
@@ -112,7 +111,7 @@ func runProfilesCmdCommand() ([]byte, error) {
 	cmd := exec.Command("/usr/bin/profiles", "-C", "-o", "stdout-xml")
 	out, err := cmd.Output()
 	if err != nil {
-		return out, errors.Wrap(err, "calling /usr/bin/profiles to get profile payloads")
+		return out, fmt.Errorf("calling /usr/bin/profiles to get profile payloads: %w", err)
 	}
 
 	return out, nil

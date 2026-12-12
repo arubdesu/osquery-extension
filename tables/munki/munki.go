@@ -13,7 +13,6 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 // MunkiDate can unmarshal both string dates (Munki 6) and date objects (Munki 7)
@@ -180,7 +179,7 @@ func loadMunkiReport(fs utils.FileSystem) (*munkiReport, error) {
 	}
 	file, err := os.Open(reportPath)
 	if err != nil {
-		return &report, errors.Wrap(err, "open ManagedInstallReport file")
+		return &report, fmt.Errorf("open ManagedInstallReport file: %w", err)
 	}
 	defer func() {
 		if err := file.Close(); err != nil {
@@ -189,7 +188,7 @@ func loadMunkiReport(fs utils.FileSystem) (*munkiReport, error) {
 	}()
 
 	if err := plist.NewDecoder(file).Decode(&report); err != nil {
-		return &report, errors.Wrap(err, "decode ManagedInstallReport plist")
+		return &report, fmt.Errorf("decode ManagedInstallReport plist: %w", err)
 	}
 
 	return &report, nil

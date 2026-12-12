@@ -2,6 +2,7 @@ package energyimpact
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -9,7 +10,6 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 const defaultInterval = 1000
@@ -154,12 +154,12 @@ func runPowermetrics(r utils.Runner, fs utils.FileSystem, interval int) ([]task,
 		"--show-process-energy",
 	)
 	if err != nil {
-		return nil, errors.Wrap(err, "running powermetrics")
+		return nil, fmt.Errorf("running powermetrics: %w", err)
 	}
 
 	// Parse plist output
 	if err := plist.Unmarshal(out, &output); err != nil {
-		return nil, errors.Wrap(err, "unmarshalling powermetrics output")
+		return nil, fmt.Errorf("unmarshalling powermetrics output: %w", err)
 	}
 
 	return output.Tasks, nil

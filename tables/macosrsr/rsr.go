@@ -2,6 +2,7 @@ package macosrsr
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 type RSROutput struct {
@@ -40,24 +40,24 @@ func MacOSRsrGenerate(ctx context.Context, queryContext table.QueryContext) ([]m
 	theBytes := []byte{}
 	systemVersion, err := getSystemVersion()
 	if err != nil {
-		return nil, errors.Wrap(err, "getSystemVersion")
+		return nil, fmt.Errorf("getSystemVersion: %w", err)
 	}
 	// only run on macOS 13 and greater
 	isRsrCompatible, err := rsrCompatible(systemVersion)
 	if err != nil {
-		return nil, errors.Wrap(err, "rsrCompatible")
+		return nil, fmt.Errorf("rsrCompatible: %w", err)
 	}
 
 	if isRsrCompatible {
 		theBytes, err = runSwVersCmd()
 		if err != nil {
-			return nil, errors.Wrap(err, "run sw_vers command")
+			return nil, fmt.Errorf("run sw_vers command: %w", err)
 		}
 	}
 
 	rsrOutput := buildOutput(theBytes, systemVersion, isRsrCompatible)
 	if err != nil {
-		return nil, errors.Wrap(err, "buildOutput")
+		return nil, fmt.Errorf("buildOutput: %w", err)
 	}
 
 	return generateResults(rsrOutput), nil
@@ -81,7 +81,7 @@ func runSwVersCmdCommand() ([]byte, error) {
 	cmd := exec.Command("/usr/bin/sw_vers", "--ProductVersionExtra")
 	out, err := cmd.Output()
 	if err != nil {
-		return out, errors.Wrap(err, "calling /usr/bin/sw_vers")
+		return out, fmt.Errorf("calling /usr/bin/sw_vers: %w", err)
 	}
 
 	return out, nil
@@ -109,7 +109,7 @@ func getSystemVersion() (SystemVersionPlist, error) {
 	bytes, err := readSystemVersionPlistToBytes()
 	if err != nil {
 		// Could not read system version plist to bytes
-		return SystemVersionPlist{}, errors.Wrap(err, "readSystemVersionPlistToBytes")
+		return SystemVersionPlist{}, fmt.Errorf("readSystemVersionPlistToBytes: %w", err)
 	}
 
 	return unmarshalSystemVersionBytesToStruct(bytes)

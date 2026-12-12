@@ -2,13 +2,13 @@ package localnetworkpermissions
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 // networkExtensionPlistPath is the default path to the network extension plist file.
@@ -45,7 +45,7 @@ func LocalNetworkPermissionsGenerate(ctx context.Context, queryContext table.Que
 		if os.IsNotExist(err) {
 			return []map[string]string{}, nil
 		}
-		return nil, errors.Wrap(err, "read local network permissions")
+		return nil, fmt.Errorf("read local network permissions: %w", err)
 	}
 
 	results := make([]map[string]string, 0, len(permissions))

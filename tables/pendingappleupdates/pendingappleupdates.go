@@ -2,12 +2,12 @@ package pendingappleupdates
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 type softwareUpdatePlist struct {
@@ -62,11 +62,11 @@ func readSoftwareUpdatePlist(fs utils.FileSystem) (*softwareUpdatePlist, error) 
 	}
 	data, err := os.ReadFile(softwareUpdatePlistPath)
 	if err != nil {
-		return &updatePlist, errors.Wrap(err, "open com.apple.SoftwareUpdate plist")
+		return &updatePlist, fmt.Errorf("open com.apple.SoftwareUpdate plist: %w", err)
 	}
 
 	if err := plist.Unmarshal(data, &updatePlist); err != nil {
-		return &updatePlist, errors.Wrap(err, "decode com.apple.SoftwareUpdate plist")
+		return &updatePlist, fmt.Errorf("decode com.apple.SoftwareUpdate plist: %w", err)
 	}
 
 	return &updatePlist, nil

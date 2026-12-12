@@ -3,13 +3,13 @@ package networkquality
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 type NetworkQualityOutput struct {
@@ -73,10 +73,10 @@ func runNetworkQuality(r utils.Runner, fs utils.FileSystem) (NetworkQualityOutpu
 	}
 	out, err := r.Runner.RunCmd("/usr/bin/networkQuality", "-c")
 	if err != nil {
-		return output, errors.Wrap(err, "networkQuality -c")
+		return output, fmt.Errorf("networkQuality -c: %w", err)
 	}
 	if err := json.Unmarshal(out, &output); err != nil {
-		return output, errors.Wrap(err, "unmarshalling networkQuality output")
+		return output, fmt.Errorf("unmarshalling networkQuality output: %w", err)
 	}
 
 	return output, nil
