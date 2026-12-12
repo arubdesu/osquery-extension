@@ -790,6 +790,9 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		table["source"]); !ok {
 		return read, false
 	}
+	if uvSourceUnsure(read.sourceKind, read.sourceValue) {
+		read.unchecked++
+	}
 	if _, own := uvOwnership(read, members); !own {
 		budget = nil
 	}
@@ -1149,29 +1152,9 @@ func uvConflicts(value any) bool {
 		}
 		distinct := map[string]struct{}{}
 		for _, item := range items {
-			for key := range item {
-				if key != "package" && key != "extra" && key != "group" {
-					return false
-				}
-			}
-			name, ok := item["package"].(string)
-			if !ok || !nameRe.MatchString(name) {
+			identity, ok := uvConflictItem(item)
+			if !ok {
 				return false
-			}
-			identity := pep503Name(name)
-			_, hasExtra := item["extra"]
-			_, hasGroup := item["group"]
-			if hasExtra && hasGroup {
-				return false
-			}
-			for _, key := range []string{"extra", "group"} {
-				if part, present := item[key]; present {
-					text, ok := part.(string)
-					if !ok || !nameRe.MatchString(text) {
-						return false
-					}
-					identity += "\x00" + key + "\x00" + pep503Name(text)
-				}
 			}
 			distinct[identity] = struct{}{}
 		}
@@ -1180,6 +1163,34 @@ func uvConflicts(value any) bool {
 		}
 	}
 	return true
+}
+
+// uvConflictItem returns the normalized identity of a conflict item (`ConflictItem`, read through
+// `ConflictItemWire`) and reports whether uv reads it: a table with only `package`, `extra` and
+// `group`, a `package`, and not both an `extra` and a `group`, every one of them a name.
+func uvConflictItem(item map[string]any) (string, bool) {
+	for key := range item {
+		if key != "package" && key != "extra" && key != "group" {
+			return "", false
+		}
+	}
+	name, ok := item["package"].(string)
+	_, hasExtra := item["extra"]
+	_, hasGroup := item["group"]
+	if !ok || !nameRe.MatchString(name) || (hasExtra && hasGroup) {
+		return "", false
+	}
+	identity := pep503Name(name)
+	for _, key := range []string{"extra", "group"} {
+		if part, present := item[key]; present {
+			text, ok := part.(string)
+			if !ok || !nameRe.MatchString(text) {
+				return "", false
+			}
+			identity += "\x00" + key + "\x00" + pep503Name(text)
+		}
+	}
+	return identity, true
 }
 
 // uvScoped reports whether a table is a package-scoped override or exclusion: only `package` and
@@ -1271,8 +1282,8 @@ func uvRequirementNames(table map[string]any, unchecked *int) bool {
 // git source is but with the commit fragment optional (uvGitURL), and unchecked when rust-url's
 // domain checks decide (uvHostUnsure). A url's path and a path must end in an extension
 // `DistExtension::from_path` reads (uvDirectURL, uvDistExtension). The registry form's `index` is
-// a URL, and its `conflict` is not read. The second result reports a source this table does not
-// decide.
+// a URL, and its `conflict` a conflict item (uvConflictItem). The second result reports a source
+// this table does not decide.
 func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 	for _, key := range []string{"git", "url", "path", "directory", "editable", "virtual"} {
 		location, isString := table[key].(string)
@@ -1296,12 +1307,19 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 			return true, false
 		}
 	}
-	// The registry form also has an optional `index` URL, so one that is not a string, or that
-	// rust-url refuses, fails it, and with it every form.
+	// The registry form also has an optional `index` URL and an optional `conflict` item, so an
+	// index that is not a string, or that rust-url refuses, or a conflict uv does not read as an
+	// item, fails it, and with it every form.
 	specifier, ok := optionalString(table["specifier"])
 	index, indexOK := optionalString(table["index"])
 	if !ok || !indexOK || !uvSpecifiers(specifier) {
 		return false, false
+	}
+	if conflict, present := table["conflict"]; present {
+		item, isTable := conflict.(map[string]any)
+		if _, itemOK := uvConflictItem(item); !isTable || !itemOK {
+			return false, false
+		}
 	}
 	if table["index"] == nil {
 		return true, false
@@ -1359,16 +1377,28 @@ func uvDirectURL(location string) (decided, archive bool) {
 
 // uvHostUnsure reports whether an http, https or file URL's host is one rust-url's domain checks
 // decide: with a `%`, a character outside ASCII or an `xn--` label, which it decodes and passes
-// through IDNA, which this table does not port.
+// through IDNA, which this table does not port. As in uvAuthority, `\` is a `/`, http and https
+// read the host after any run of slashes, and file reads one only after `//`, and reads an empty
+// one or a Windows drive letter there as a path.
 func uvHostUnsure(location string) bool {
 	scheme, rest, _ := strings.Cut(location, ":")
+	rest = strings.ReplaceAll(rest, `\`, "/")
 	switch strings.ToLower(scheme) {
-	case "http", "https", "file":
+	case "http", "https":
+		rest = strings.TrimLeft(rest, "/")
+	case "file":
+		var found bool
+		if rest, found = strings.CutPrefix(rest, "//"); !found {
+			return false
+		}
 	default:
 		return false
 	}
-	rest = strings.TrimLeft(rest, `/\`)
-	authority := rest[:strings.IndexAny(rest+"/", `/\?#`)]
+	authority := rest[:strings.IndexAny(rest+"/", "/?#")]
+	if len(authority) == 2 && (authority[1] == ':' || authority[1] == '|') &&
+		authority[0]|0x20 >= 'a' && authority[0]|0x20 <= 'z' && strings.EqualFold(scheme, "file") {
+		return false
+	}
 	host := authority[strings.LastIndexByte(authority, '@')+1:]
 	if strings.ContainsFunc(host, func(char rune) bool { return char == '%' || char > 0x7f }) {
 		return true
@@ -1681,6 +1711,25 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 	return kind, location, subdirectory, true
 }
 
+// uvSourceUnsure reports whether rust-url may refuse a package's source that this table reads:
+// a git source, which uv parses when it reads the file, with a host its domain checks decide
+// (uvHostUnsure), or an http, https or file url source, which uv parses when it installs the
+// package (`to_dist`), with such a host or an authority uv's URL parser refuses (uvAuthority).
+func uvSourceUnsure(kind, location string) bool {
+	switch kind {
+	case "git":
+		return uvHostUnsure(location)
+	case "url":
+		location = uvURLInput(location)
+		scheme, rest, _ := strings.Cut(location, ":")
+		switch scheme = strings.ToLower(scheme); scheme {
+		case "http", "https", "file":
+			return !uvAuthority(scheme, rest) || uvHostUnsure(location)
+		}
+	}
+	return false
+}
+
 // uvURLInput is a URL as rust-url's `Input::new` reads it: with leading and trailing control
 // characters and spaces trimmed and each tab, line feed and carriage return removed.
 func uvURLInput(location string) string {
@@ -1839,7 +1888,8 @@ func uvDotSegments(path string, special bool) string {
 // Windows drive letter there as a path. A special host is checked as `Host::parse_cow` does
 // (uvSpecialHost). `ssh` reads an authority only after `//`, whose host has none of the
 // characters an opaque host refuses (`parse_opaque_cow`). A bracketed host is an IPv6 address
-// with no zone, a port is at most 65535, and a port or user information needs a host.
+// with no zone, a port is at most 65535, and a port or user information needs a host. The
+// authority ends at the first `/`, `?` or `#`.
 func uvAuthority(scheme, rest string) bool {
 	special := scheme != "ssh"
 	if special {
@@ -1852,7 +1902,7 @@ func uvAuthority(scheme, rest string) bool {
 	if !found {
 		return true
 	}
-	if end := strings.IndexAny(authority, "/?"); end >= 0 {
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
 		authority = authority[:end]
 	}
 	if scheme == "file" {
@@ -2092,6 +2142,9 @@ func readUVDependencies(value any, requirements bool,
 			if dependency.sourceKind, dependency.sourceValue, dependency.sourceSubdirectory,
 				ok = readUVSource(source); !ok {
 				return nil, false
+			}
+			if dependency.sourceKind == "git" && uvHostUnsure(dependency.sourceValue) {
+				*unchecked++
 			}
 		}
 		// uv reads `extra` as a set of normalized names, and an absent `marker` as no marker.

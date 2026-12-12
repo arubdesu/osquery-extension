@@ -172,6 +172,11 @@ func parsePipenv(data []byte) parseResult {
 	case sources.remote && !sources.local:
 		anyKind = kindRemote
 	}
+	// Which packages pip installs from no wheel depends on the category only, not on the mode.
+	noBinary := map[string]map[string]bool{}
+	for _, category := range order {
+		noBinary[category] = pipenvNoBinary(categories[category], budget.recordsSpent)
+	}
 	list := func(mode pipenvListing) parseResult {
 		gathered := newCollector(pipenvSpecText)
 		for _, category := range order {
@@ -180,12 +185,11 @@ func parsePipenv(data []byte) parseResult {
 			}
 		}
 		for _, category := range order {
-			noBinary := pipenvNoBinary(categories[category], budget.recordsSpent)
 			for _, entry := range categories[category] {
 				if !entry.replaced {
 					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
 						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, mode,
-						noBinary[entry.name])
+						noBinary[category][entry.name])
 				}
 			}
 		}
@@ -212,9 +216,7 @@ func parsePipenv(data []byte) parseResult {
 func pipenvNoBinary(entries []pipenvEntry, recordsSpent bool) map[string]bool {
 	names := map[string]bool{}
 	for _, entry := range entries {
-		var value any
-		if entry.replaced || json.Unmarshal(entry.fields["no_binary"], &value) != nil ||
-			!pythonTrue(value) {
+		if entry.replaced || jsonFalsy(entry.fields["no_binary"]) {
 			continue
 		}
 		if recordsSpent || !nameRe.MatchString(entry.name) {
@@ -377,7 +379,8 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSour
 
 // jsonFalsy reports whether a raw JSON value is absent or one Python treats as false: null,
 // false, zero, an empty string, an empty object or an empty array.
-// A container is read by its first token only, so a large `_meta` is not decoded here.
+// A container is read by its first token only, so a large `_meta` is not decoded here, and a
+// number past float64's range, which Python reads as infinite, is true.
 func jsonFalsy(raw []byte) bool {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return true
@@ -765,28 +768,33 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 // an object, whose keys are strings, or a list of strings.
 func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
 	for _, key := range []string{"markers", "os_markers"} {
-		var value any
-		if raw, present := fields[key]; present && json.Unmarshal(raw, &value) == nil {
-			if _, isString := value.(string); pythonTrue(value) && !isString {
-				return false
-			}
+		if raw, present := fields[key]; present && !jsonFalsy(raw) && jsonFirst(raw) != '"' {
+			return false
 		}
 	}
 	raw, present := fields["extras"]
-	var extras any
-	if !present || json.Unmarshal(raw, &extras) != nil || (local && !pythonTrue(extras)) {
+	if !present || (local && jsonFalsy(raw)) {
 		return true
 	}
-	switch extras := extras.(type) {
-	case string, map[string]any:
+	// JSON object keys are strings, so only a list's items need a look.
+	switch jsonFirst(raw) {
+	case '"', '{':
 		return true
-	case []any:
-		return !slices.ContainsFunc(extras, func(item any) bool {
-			_, isString := item.(string)
-			return !isString
-		})
+	case '[':
+		var items []json.RawMessage
+		return json.Unmarshal(raw, &items) == nil && !slices.ContainsFunc(items,
+			func(item json.RawMessage) bool { return jsonFirst(item) != '"' })
 	}
 	return false
+}
+
+// jsonFirst returns the first byte of a JSON value, which tells its type, or 0 for none. It reads
+// no number, so one past float64's range, which Python reads as infinite, still has a type.
+func jsonFirst(raw []byte) byte {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+		return trimmed[0]
+	}
+	return 0
 }
 
 // pipenvPrefetchHash reports whether a hash is one pipenv's prefetch can match: `sha256:` and 64

@@ -1810,18 +1810,91 @@ func TestUVRequirementIndexURL(t *testing.T) {
 		"https://example.com/simple": "read",
 		"foo:bar":                    "unchecked",
 		"https://xn--/simple":        "unchecked",
+		"./simple":                   "malformed",
+		"https://256.0.0.1/simple":   "malformed",
+		"https://xn--a--/simple":     "unchecked",
+		"https://example.com#top":    "read",
 	} {
 		manifest := "[manifest]\nrequirements = [{ name = \"idna\", index = \"" + index + "\" }]\n\n"
-		result := parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))
-		got := "read"
-		switch {
-		case result.Malformed:
-			got = "malformed"
-		case result.Unchecked > 0:
-			got = "unchecked"
-		}
-		if got != want {
+		if got := uvVerdict(parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))); got != want {
 			t.Errorf("%q: %s, want %s", index, got, want)
+		}
+		metadata := "[package.metadata]\nrequires-dist = [{ name = \"x\", index = \"" + index + "\" }]\n\n"
+		if got := uvVerdict(parseUV([]byte(uvLock(uvRegistry("idna", "3.10"), metadata)))); got != want {
+			t.Errorf("%q in requires-dist: %s, want %s", index, got, want)
+		}
+	}
+}
+
+// uvVerdict is how a uv.lock is read: malformed, unchecked or read.
+func uvVerdict(result parseResult) string {
+	switch {
+	case result.Malformed:
+		return "malformed"
+	case result.Unchecked > 0:
+		return "unchecked"
+	}
+	return "read"
+}
+
+// TestUVRequirementConflict: a registry requirement's `conflict` is a `ConflictItem`, a table of a
+// package name and at most one of an extra or a group name with no other key, and uv refuses the
+// file when it is not one.
+func TestUVRequirementConflict(t *testing.T) {
+	for conflict, want := range map[string]string{
+		`123`:                      "malformed",
+		`{ package = "bad name" }`: "malformed",
+		`{ package = "idna", extra = "a", group = "b" }`: "malformed",
+		`{ package = "idna", bogus = "x" }`:              "malformed",
+		`{ extra = "a" }`:                                "malformed",
+		`{ package = "idna", extra = "a" }`:              "read",
+		`{ package = "idna" }`:                           "read",
+	} {
+		manifest := "[manifest]\nrequirements = [{ name = \"idna\", conflict = " + conflict + " }]\n\n"
+		if got := uvVerdict(parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))); got != want {
+			t.Errorf("%s: %s, want %s", conflict, got, want)
+		}
+	}
+}
+
+// TestUVSourceHostUnsure: uv parses a package's or a dependency's git source with rust-url when it
+// reads the file, and a package's url source when it installs it, so a host whose reading depends
+// on rust-url's domain checks is counted as unchecked, and so is a url source's host rust-url
+// refuses. A `file:` URL has a host only after `//`, so a path's first part is not one.
+func TestUVSourceHostUnsure(t *testing.T) {
+	versioned := func(source string) string {
+		return "[[package]]\nname = \"foo\"\nversion = \"1.0\"\nsource = " + source + "\n\n"
+	}
+	for name, testCase := range map[string]struct {
+		lock string
+		want int
+	}{
+		"git xn-- host": {versioned(`{ git = "file://xn--a--/repo.git#` + uvCommit40 + `" }`), 1},
+		"git versionless": {"[[package]]\nname = \"foo\"\nsource = { git = \"https://xn--a--/r.git#" +
+			uvCommit40 + "\" }\n\n", 1},
+		"git file path":    {versioned(`{ git = "file:///my%20dir/repo.git#` + uvCommit40 + `" }`), 0},
+		"url refused host": {versioned(`{ url = "file://256.0.0.1/foo-1.0.whl" }`), 1},
+		"url xn-- host":    {versioned(`{ url = "file://xn--a--/foo-1.0.whl" }`), 1},
+		"url file path":    {versioned(`{ url = "file:///xn--dir/foo-1.0.whl" }`), 0},
+		"git dependency": {"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = " +
+			"\".\" }\ndependencies = [{ name = \"foo\", source = { git = \"file://xn--a--/repo.git#" +
+			uvCommit40 + "\" } }]\n\n" + versioned(`{ git = "file://xn--a--/repo.git#`+uvCommit40+`" }`), 2},
+	} {
+		result := parseUV([]byte(uvLock(testCase.lock)))
+		if result.Malformed || result.Unchecked != testCase.want {
+			t.Errorf("%s: %+v, want %d unchecked", name, result, testCase.want)
+		}
+	}
+	for location, want := range map[string]string{
+		"file:///my%20dir/repo.git":  "read",
+		"file:///xn--dir/repo.git":   "read",
+		"file:/xn--dir/repo.git":     "read",
+		"file://C:/xn--dir/repo.git": "read",
+		"file://xn--a--/repo.git":    "unchecked",
+	} {
+		manifest := "[manifest]\nrequirements = [{ name = \"idna\", git = \"" + location + "\" }]\n\n"
+		if got := uvVerdict(parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))); got != want {
+			t.Errorf("%s: %s, want %s", location, got, want)
 		}
 	}
 }

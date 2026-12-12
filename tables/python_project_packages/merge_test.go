@@ -1749,10 +1749,14 @@ func TestPipenvNoBinaryPrefetch(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		fields, others, host string
 	}{
-		"no_binary":         {`, "no_binary": true`, ``, "pypi.corp.example.com"},
-		"no_binary string":  {`, "no_binary": "yes"`, ``, "pypi.corp.example.com"},
-		"no_binary false":   {`, "no_binary": false`, ``, ""},
-		"no_binary, :none:": {`, "no_binary": true`, `, ":none:": {"version": "==1.0", "no_binary": true}`, ""},
+		"no_binary":                      {`, "no_binary": true`, ``, "pypi.corp.example.com"},
+		"no_binary string":               {`, "no_binary": "yes"`, ``, "pypi.corp.example.com"},
+		"no_binary false":                {`, "no_binary": false`, ``, ""},
+		"no_binary, :none:":              {`, "no_binary": true`, `, ":none:": {"version": "==1.0", "no_binary": true}`, ""},
+		"no_binary, :none: past float64": {`, "no_binary": true`, `, ":none:": {"file": "x", "no_binary": 1e999}`, ""},
+		"no_binary, :none: list":         {`, "no_binary": true`, `, ":none:": {"file": "x", "no_binary": [1e999]}`, ""},
+		"no_binary past float64":         {`, "no_binary": 1e999`, ``, "pypi.corp.example.com"},
+		"no_binary tiny":                 {`, "no_binary": 1e-999`, ``, ""},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": ["` +
@@ -1761,6 +1765,26 @@ func TestPipenvNoBinaryPrefetch(t *testing.T) {
 		if entry.Host != testCase.host || entry.Kind != kindRemote {
 			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
 		}
+	}
+}
+
+// TestPipenvNoBinaryDecodedOnce: a large `no_binary` list costs no more than the same list in a
+// key no check reads, as its truth is read from its first token.
+func TestPipenvNoBinaryDecodedOnce(t *testing.T) {
+	items := strings.Repeat("1,", 500000) + "1"
+	document := func(key string) []byte {
+		return []byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "a", "url": ` +
+			`"https://a.example/simple"}, {"name": "b", "url": "https://b.example/simple"}]}, ` +
+			`"default": {"demo": {"version": "==1.0", "` + key + `": [` + items + `]}}}`)
+	}
+	_, baseline := allocatedBy(parsePipenv, document("unread"))
+	result, allocated := allocatedBy(parsePipenv, document("no_binary"))
+	t.Logf("%d MiB, %d MiB with the list unread", allocated>>20, baseline>>20)
+	if !raceEnabled && allocated > baseline*3/2 {
+		t.Errorf("%d MiB, %d MiB with the list unread", allocated>>20, baseline>>20)
+	}
+	if len(result.Entries) != 1 {
+		t.Errorf("%+v, want demo", result)
 	}
 }
 
@@ -1792,6 +1816,11 @@ func TestPipenvFieldTypes(t *testing.T) {
 		`"version": "==3.10", "markers": false`:                                  true,
 		`"version": "==3.10", "markers": "os_name == 'nt'"`:                      true,
 		`"version": "==3.10", "extras": [1]`:                                     false,
+		`"version": "==3.10", "markers": 1e999`:                                  false,
+		`"version": "==3.10", "os_markers": [1e999]`:                             false,
+		`"version": "==3.10", "extras": 1e999`:                                   false,
+		`"version": "==3.10", "extras": [1e999]`:                                 false,
+		`"version": "==3.10", "extras": {"a": 1e999}`:                            true,
 		`"version": "==3.10", "extras": null`:                                    false,
 		`"version": "==3.10", "extras": ["socks"]`:                               true,
 		`"version": "==3.10", "extras": "socks"`:                                 true,
