@@ -49,8 +49,8 @@ func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 		table.TextColumn("link_status"),
 		// mach_o, elf, pe, script (a #! line) or other, from the file's first bytes.
 		table.TextColumn("format"),
-		// macOS only, for a Mach-O: unsigned, adhoc, linker_signed, certificate or malformed,
-		// with the code directory's identifier and, for certificate, its Team ID. Not verified:
+		// macOS only, for a Mach-O: unsigned, adhoc, linker_signed, cms or malformed, with the
+		// code directory's identifier and, for cms, its Team ID. Not verified:
 		// a file can state any identifier and Team ID, and `codesign --verify` confirms them.
 		table.TextColumn("signing_status"),
 		table.TextColumn("signing_id"),
@@ -209,7 +209,7 @@ var (
 	allowedLinkStatuses    = map[string]struct{}{linkFollowed: {}, linkNotFollowed: {}, linkDangling: {}}
 	allowedFormats         = map[string]struct{}{formatMachO: {}, formatELF: {}, formatPE: {}, formatScript: {}, formatOther: {}}
 	allowedSigningStatuses = map[string]struct{}{"unsigned": {}, "adhoc": {}, "linker_signed": {},
-		"certificate": {}, "malformed": {}}
+		"cms": {}, "malformed": {}}
 )
 
 // publish converts a row to the strings osquery receives, checking each value again against its

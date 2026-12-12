@@ -41,9 +41,9 @@ const (
 	// StatusLinkerSigned is an ad hoc signature the linker wrote, with CS_ADHOC and
 	// CS_LINKER_SIGNED set, as the Go and Rust toolchains write on arm64.
 	StatusLinkerSigned Status = "linker_signed"
-	// StatusCertificate is a code directory without CS_ADHOC beside a CMS signature blob. The
-	// CMS signature is not verified.
-	StatusCertificate Status = "certificate"
+	// StatusCMS is a code directory without CS_ADHOC beside a CMS signature blob. The CMS
+	// signature is not verified, and its certificates are not read.
+	StatusCMS Status = "cms"
 	// StatusMalformed is a signature the kernel's checks would refuse, or a code directory that
 	// is neither ad hoc nor accompanied by a CMS signature.
 	StatusMalformed Status = "malformed"
@@ -56,7 +56,7 @@ type Signature struct {
 	// in lowercase hex. Empty when Status is unsigned or malformed.
 	CDHash string
 	// Identifier is the code directory's identifier, such as com.example.tool, and TeamID is its
-	// Team ID, set only when Status is certificate. Neither is checked against a grammar here.
+	// Team ID, set only when Status is cms. Neither is checked against a grammar here.
 	Identifier string
 	TeamID     string
 	// IdentifierTooLong and TeamIDTooLong report a string longer than this package reads, which
@@ -681,7 +681,7 @@ func describe(blob io.ReaderAt, directory codeDirectory, cms bool) (Signature, e
 	case directory.flags&flagAdhoc != 0:
 		signature.Status = StatusAdhoc
 	case cms:
-		signature.Status = StatusCertificate
+		signature.Status = StatusCMS
 	default:
 		return Signature{Status: StatusMalformed}, nil
 	}
@@ -697,9 +697,9 @@ func describe(blob io.ReaderAt, directory codeDirectory, cms bool) (Signature, e
 		return Signature{}, err
 	}
 	signature.Identifier, signature.IdentifierTooLong = clip(identifier)
-	// A Team ID is reported for a certificate signature only, though every code directory's is
+	// A Team ID is reported for a CMS signature only, though every code directory's is
 	// checked for its terminator.
-	if signature.Status == StatusCertificate && directory.teamOffset != 0 {
+	if signature.Status == StatusCMS && directory.teamOffset != 0 {
 		team, err := readString(blob, directory, directory.teamOffset)
 		if err != nil {
 			return Signature{}, err

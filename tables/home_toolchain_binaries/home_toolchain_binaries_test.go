@@ -312,7 +312,7 @@ func TestTheBudgetIsReportedOncePerHome(t *testing.T) {
 func TestBothTooLongSigningValuesAreCounted(t *testing.T) {
 	var entry binaryEntry
 	entry.applyInspection(inspection{signed: true, signature: machosig.Signature{
-		Status: machosig.StatusCertificate, IdentifierTooLong: true, TeamIDTooLong: true}})
+		Status: machosig.StatusCMS, IdentifierTooLong: true, TeamIDTooLong: true}})
 	if dropped := checkValues(&entry); dropped != 2 {
 		t.Errorf("checkValues = %d, want 2", dropped)
 	}

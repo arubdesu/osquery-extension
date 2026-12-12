@@ -1,6 +1,6 @@
 # `home_toolchain_binaries`
 
-One row per command in the directories toolchain installers and version managers create in each home, such as `~/.local/bin`, `~/go/bin`, `~/.cargo/bin`, the pyenv, rbenv, asdf and mise shims and each nvm Node.js version, and in the Homebrew prefix's `bin` directory for the account that owns each entry, with its format, size, modification time and SHA-256, and on macOS the CDHash, signature kind, signing identifier and Team ID its embedded code signature states. It answers which binary a command name in a user's configuration names, such as the `command_basename` of an `mcp_servers` row, whether two computers have the same build of it, and which home-installed tools are unsigned, ad hoc signed or signed with a certificate. Security uses it to find a known-bad build by hash or CDHash and to write Santa rules, and IT and platform teams use it to see which self-updating tools are installed where.
+One row per command in the directories toolchain installers and version managers create in each home, such as `~/.local/bin`, `~/go/bin`, `~/.cargo/bin`, the pyenv, rbenv, asdf and mise shims and each nvm Node.js version, and in the Homebrew prefix's `bin` directory for the account that owns each entry, with its format, size, modification time and SHA-256, and on macOS the CDHash, signature kind, signing identifier and Team ID its embedded code signature states. It answers which binary a command name in a user's configuration names, such as the `command_basename` of an `mcp_servers` row, whether two computers have the same build of it, and which home-installed tools are unsigned, ad hoc signed or signed with a CMS signature. Security uses it to find a known-bad build by hash or CDHash and to write Santa rules, and IT and platform teams use it to see which self-updating tools are installed where.
 
 Core osquery's `file` and `hash` tables can hash any path a query names, and `signature` checks a path's code signature on macOS. This table finds the paths: it lists the fixed directories in every account's home, follows a link one hop inside the home, and reports the signature without running anything.
 
@@ -8,7 +8,7 @@ Core osquery's `file` and `hash` tables can hash any path a query names, and `si
 
 A row records that a directory in a home, or the Homebrew prefix's `bin` directory, contains a file or a symbolic link with that name, and what the file's bytes are. It does not record that the command is on anyone's `$PATH`, that it has run, or which of two same-named commands a shell would pick. Nothing is executed: the format comes from the file's first bytes, the version is not read, and the signature is parsed from the file rather than by running `codesign`.
 
-The signature columns are what the code signature states, not a verification. A file can state any identifier and any Team ID, and `signing_status = 'certificate'` means the signature has a CMS signature blob, not that its certificate chain is valid or that the code matches its hashes. Confirm a row with `codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"' <path>`. The CDHash is a digest of the code directory itself, so it identifies one build exactly, which is what a Santa CDHASH rule names, and it is the only stable identity an ad hoc or linker-signed binary has.
+The signature columns are what the code signature states, not a verification. A file can state any identifier and any Team ID, and `signing_status = 'cms'` means the signature has a CMS signature blob, not that its certificate chain is valid or that the code matches its hashes. Confirm a row with `codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"' <path>`. The CDHash is a digest of the code directory itself, so it identifies one build exactly, which is what a Santa CDHASH rule names, and it is the only stable identity an ad hoc or linker-signed binary has.
 
 ## Sources
 
@@ -80,10 +80,10 @@ On macOS a Mach-O file's embedded signature is parsed from the same open file th
 | `unsigned` | no code signature |
 | `adhoc` | an ad hoc signature, with no certificate and no Team ID |
 | `linker_signed` | an ad hoc signature the linker wrote, as the Go and Rust toolchains do on Apple silicon |
-| `certificate` | a code directory beside a CMS signature, not verified |
-| `malformed` | a signature the kernel would refuse, or one that is neither ad hoc nor certificate signed |
+| `cms` | a code directory beside a CMS signature, not verified. The name is distinct from core osquery's `signature` and `certificates` tables, so a join does not read it as either |
+| `malformed` | a signature the kernel would refuse, or one that is neither ad hoc nor CMS signed |
 
-`signing_id` is the code directory's identifier, such as `com.example.tool` or a linker's `a.out`, and `team_id` is reported only for `certificate`. On Linux and Windows the signing columns are empty.
+`signing_id` is the code directory's identifier, such as `com.example.tool` or a linker's `a.out`, and `team_id` is reported only for `cms`. On Linux and Windows the signing columns are empty.
 
 ### Confirming rows with core osquery's `signature` table
 
@@ -118,7 +118,7 @@ WHERE b.name = 'claude' AND b.format = 'mach_o';
 | `format` | TEXT | `mach_o`, `elf`, `pe`, `script` (a `#!` line) or `other`, from the file's first bytes. A Java class file, and a universal file with 64-bit offsets, which the kernel does not run, are `other` |
 | `signing_status` | TEXT | macOS only, for a Mach-O: see "Code signatures on macOS" |
 | `signing_id` | TEXT | macOS only: the code directory's identifier |
-| `team_id` | TEXT | macOS only, for `certificate`: the Team ID the code directory states |
+| `team_id` | TEXT | macOS only, for `cms`: the Team ID the code directory states |
 | `directory` | TEXT | The directory relative to the home, with forward slashes on every platform, or the absolute path of the Homebrew prefix's `bin` directory for a row from there |
 | `user` | TEXT | The account, as osquery's `users` table reports it |
 | `uid` | BIGINT | The account's uid, the last component of the SID on Windows |

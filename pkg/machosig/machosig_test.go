@@ -120,7 +120,7 @@ func read(t *testing.T, data []byte, host Host) (Signature, error) {
 }
 
 // TestReadStatuses reads each kind of signature from a thin Mach-O: no signature, ad hoc, linker
-// signed, and certificate with its Team ID, and reports a CDHash only for a signed file.
+// signed, and cms with its Team ID, and reports a CDHash only for a signed file.
 func TestReadStatuses(t *testing.T) {
 	adhoc := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool-1234", "")
 	linker := codeDirectoryBlob(0x20400, flagAdhoc|flagLinkerSigned, 2, "a.out", "")
@@ -137,8 +137,8 @@ func TestReadStatuses(t *testing.T) {
 			Signature{Status: StatusAdhoc, CDHash: cdHashOf(adhoc), Identifier: "tool-1234"}},
 		"linker signed": {thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, linker})),
 			Signature{Status: StatusLinkerSigned, CDHash: cdHashOf(linker), Identifier: "a.out"}},
-		"certificate": {thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, developer},
-			slotBlob{slotSignature, cmsBlob(64)})), Signature{Status: StatusCertificate,
+		"cms": {thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, developer},
+			slotBlob{slotSignature, cmsBlob(64)})), Signature{Status: StatusCMS,
 			CDHash: cdHashOf(developer), Identifier: "com.example.tool", TeamID: "ABCDE12345"}},
 		"no CMS and not ad hoc": {thinMachO(cpuTypeARM64, superblob(
 			slotBlob{slotCodeDirectory, developer})), Signature{Status: StatusMalformed}},
