@@ -84,15 +84,20 @@ const maxEntriesPerFile = 10000
 // member declares.
 const maxRecordsPerFile = 4 * maxEntriesPerFile
 
-// maxTOMLValues bounds the keys, array elements, inline tables and table headers a TOML lock file
-// may have before it is decoded. The decoder builds the whole document in memory, at up to about
-// 850 bytes of allocation for each of them, so the count, not the file size, bounds what a decode
-// allocates. apache/airflow's uv.lock, 3.3 MB with 1,006 packages, has about 122,000.
+// maxTOMLValues bounds the keys, key parts, array elements, inline tables and table headers a TOML
+// lock file may have before it is decoded. The decoder builds the whole document in memory, at up
+// to about 960 bytes of allocation for each of them, so the count, not the file size, bounds what
+// a decode allocates. apache/airflow's uv.lock, 3.3 MB with 1,006 packages, has about 122,800.
 const maxTOMLValues = 150000
 
 // maxTOMLDepth bounds the arrays and inline tables a TOML lock file nests, checked before it is
 // decoded, because the decoder recurses once per level. uv and Poetry nest four deep.
 const maxTOMLDepth = 32
+
+// maxTOMLKeyDots bounds the dots in one key or table header of a TOML lock file, checked before it
+// is decoded, because the decoder's allocation for a key grows with the square of its parts. uv
+// and Poetry write at most two.
+const maxTOMLKeyDots = 8
 
 // The caps on reported values. A value over a cap is dropped and counted like one outside the
 // grammar, never truncated.
@@ -533,15 +538,19 @@ func (budget *recordBudget) mark(result *parseResult) {
 }
 
 // tomlLimits scans a TOML document once, outside strings and comments, and reports whether its
-// arrays and inline tables nest deeper than maxTOMLDepth and whether it has more than
-// maxTOMLValues keys, array separators, inline tables and table headers, counting `=`, `,`, `[`
-// and `{`. It runs before the document is decoded, so a crafted file is refused in one linear pass
-// that keeps nothing. A multi-line string's closing delimiter is the last three quotes of a run of
-// three to five, as TOML allows one or two quotes before it, so a bracket after it is counted.
-// A single-line string ends at its closing quote or at the end of the line, so a bracket the
-// scan wrongly takes as inside an unclosed string is one the decoder refuses anyway.
+// arrays and inline tables nest deeper than maxTOMLDepth, whether a dotted key has more than
+// maxTOMLKeyDots dots, and whether it has more than maxTOMLValues keys, key parts, array
+// separators, inline tables and table headers, counting `=`, `.`, `,`, `[` and `{`. It runs
+// before the document is decoded, so a crafted file is refused in one linear pass that keeps
+// nothing. The decoder builds a table for each part of a dotted key or table header and walks the
+// key's path again for each part, so the dots are both counted and bounded per key. A dot in a
+// number or a date counts too, which uv and Poetry do not write outside strings. A multi-line
+// string's closing delimiter is the last three quotes of a run of three to five, as TOML allows
+// one or two quotes before it, so a bracket after it is counted. A single-line string ends at its
+// closing quote or at the end of the line, so a bracket the scan wrongly takes as inside an
+// unclosed string is one the decoder refuses anyway.
 func tomlLimits(data []byte) (tooDeep, tooMany bool) {
-	depth, values := 0, 0
+	depth, values, keyDots := 0, 0, 0
 	for index := 0; index < len(data); index++ {
 		char := data[index]
 		switch char {
@@ -549,11 +558,13 @@ func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 			for index < len(data) && data[index] != '\n' {
 				index++
 			}
+			keyDots = 0
 		case '"', '\'':
 			index = skipTOMLString(data, index)
 		case '[', '{':
 			depth++
 			values++
+			keyDots = 0
 			if depth > maxTOMLDepth {
 				return true, false
 			}
@@ -561,8 +572,18 @@ func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 			if depth > 0 {
 				depth--
 			}
+			keyDots = 0
 		case '=', ',':
 			values++
+			keyDots = 0
+		case '\n':
+			keyDots = 0
+		case '.':
+			values++
+			keyDots++
+			if keyDots > maxTOMLKeyDots {
+				return true, false
+			}
 		}
 		if values > maxTOMLValues {
 			return false, true

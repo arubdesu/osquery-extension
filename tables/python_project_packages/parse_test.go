@@ -224,6 +224,11 @@ func TestTOMLLimits(t *testing.T) {
 		"extra literal quotes":     {`a = ['''x''''` + deep, true, false},
 		"an unclosed basic string": {"a = \"" + deep + "\nb = " + deep, true, false},
 		"many values":              {"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]", false, true},
+		"a long dotted key":        {"a" + strings.Repeat(".a", maxTOMLKeyDots+1) + " = 1", true, false},
+		"a long table header":      {"[a" + strings.Repeat(".a", maxTOMLKeyDots+1) + "]", true, false},
+		"dots in a quoted key":     {`"a` + strings.Repeat(".a", maxTOMLKeyDots+1) + `" = 1`, false, false},
+		"many key parts":           {strings.Repeat("a.b = 1\n", maxTOMLValues/2+1), false, true},
+		"many floats":              {"a = [" + strings.Repeat("1.5, ", maxTOMLKeyDots+1) + "1.5]", false, false},
 	} {
 		tooDeep, tooMany := tomlLimits([]byte(testCase.document))
 		if tooDeep != testCase.tooDeep || tooMany != testCase.tooMany {
@@ -232,7 +237,7 @@ func TestTOMLLimits(t *testing.T) {
 		}
 	}
 	// A file nested far past the decoder's recursion is refused before it is decoded.
-	if result := parseUV([]byte("version = 1\na = " + strings.Repeat("[", 1<<20))); !result.Malformed {
+	if result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\na = " + strings.Repeat("[", 1<<20))); !result.Malformed {
 		t.Errorf("deep file: %+v, want malformed", result)
 	}
 }
@@ -249,34 +254,55 @@ func allocatedBy(parse func([]byte) parseResult, data []byte) (parseResult, uint
 
 // maxDecodeAllocation bounds the bytes one parse of a TOML lock file may allocate. The decoder
 // builds the whole document, so its allocation follows the number of keys, values and tables,
-// which maxTOMLValues bounds, at up to about 850 bytes each when every key is distinct.
+// which maxTOMLValues bounds, at up to about 960 bytes each when every key is distinct and dotted.
 const maxDecodeAllocation = 160 << 20
 
 // TestTOMLDecodeIsBoundedByTheValueCap: a lock file just under the value cap, made of the values
 // that cost the decoder most, allocates a bounded amount, and the entry cap bounds what is listed
-// from it. An inline table counts its brace and its comma, and a package record seven values.
+// from it. An inline table counts its brace and its comma, a dotted key its dots and its `=`, a
+// table header its bracket and its dots, and a package record seven values.
 func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 	number := strconv.Itoa
 	keys := func() string {
 		var built strings.Builder
-		built.WriteString("version = 1\n")
-		for index := range maxTOMLValues - 1 {
+		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
+		for index := range maxTOMLValues - 2 {
 			built.WriteString("k" + number(index) + " = 1\n")
 		}
 		return built.String()
 	}
 	packagesAtTheCap := func() string {
 		var built strings.Builder
-		built.WriteString("version = 1\n")
+		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
 		for index := range maxTOMLValues/7 - 1 {
 			built.WriteString("[[package]]\nname = \"p" + number(index) +
 				"\"\nversion = \"1.0\"\nsource = { registry = \"r\" }\n")
 		}
 		return built.String()
 	}
+	// A key or header with the most dots the scan accepts, each dot a table the decoder builds.
+	dotted := func(header bool) func() string {
+		return func() string {
+			var built strings.Builder
+			built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
+			path := strings.Repeat(".a", maxTOMLKeyDots)
+			for index := range maxTOMLValues/(maxTOMLKeyDots+1) - 1 {
+				if header {
+					built.WriteString("[k" + number(index) + path + "]\n")
+				} else {
+					built.WriteString("k" + number(index) + path + " = 1\n")
+				}
+			}
+			return built.String()
+		}
+	}
 	for name, build := range map[string]func() string{
-		"distinct keys":   keys,
-		"inline tables":   func() string { return "version = 1\na = [" + strings.Repeat("{},", maxTOMLValues/2-3) + "{}]\n" },
+		"distinct keys":  keys,
+		"dotted keys":    dotted(false),
+		"dotted headers": dotted(true),
+		"inline tables": func() string {
+			return "version = 1\nrequires-python = \">=3.9\"\na = [" + strings.Repeat("{},", maxTOMLValues/2-3) + "{}]\n"
+		},
 		"package records": packagesAtTheCap,
 	} {
 		data := []byte(build())
@@ -284,8 +310,8 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 		result, allocated := allocatedBy(parseUV, data)
 		t.Logf("%s: %d bytes, %.1f MiB allocated, %v", name, len(data), float64(allocated)/(1<<20),
 			time.Since(start))
-		if result.TooManyValues {
-			t.Errorf("%s: refused for its value count, want it just under the cap", name)
+		if result.TooManyValues || result.Malformed || result.Unsupported {
+			t.Errorf("%s: %+v, want it decoded just under the cap", name, result)
 		}
 		if !raceEnabled && allocated > maxDecodeAllocation {
 			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxDecodeAllocation)
