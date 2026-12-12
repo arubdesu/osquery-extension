@@ -668,3 +668,31 @@ func TestManySymbolsNamingOneLongNameAllocateLittle(t *testing.T) {
 		t.Errorf("allocated %d bytes, want at most 16 MiB", allocated)
 	}
 }
+
+// TestELFTablesPastTheFileAllocateNothing: a 64-byte ELF header claiming 1,024 sections and 256
+// program headers of 65,535 bytes each, 84 MB of tables, allocates nothing like that, since a
+// table that does not fit in the file is not read.
+func TestELFTablesPastTheFileAllocateNothing(t *testing.T) {
+	image := make([]byte, 64)
+	copy(image, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(image[16:], 2)
+	binary.LittleEndian.PutUint16(image[18:], 0x3e)
+	binary.LittleEndian.PutUint32(image[20:], 1)
+	binary.LittleEndian.PutUint64(image[32:], 64) // e_phoff
+	binary.LittleEndian.PutUint64(image[40:], 64) // e_shoff
+	binary.LittleEndian.PutUint16(image[52:], 64)
+	binary.LittleEndian.PutUint16(image[54:], 0xffff) // e_phentsize
+	binary.LittleEndian.PutUint16(image[56:], maxELFPrograms)
+	binary.LittleEndian.PutUint16(image[58:], 0xffff) // e_shentsize
+	binary.LittleEndian.PutUint16(image[60:], maxELFSections)
+	binary.LittleEndian.PutUint16(image[62:], 1)
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	})
+	if allocated > 1<<20 || found.version.source != "" {
+		t.Errorf("allocated %d bytes, found %+v, want at most 1 MiB and no version", allocated,
+			found)
+	}
+}

@@ -44,7 +44,8 @@ func (reader pinnedReader) ReadAt(buffer []byte, offset int64) (int, error) {
 	count, err := reader.file.ReadAt(buffer, offset)
 	// A read that overlaps a pinned range part way gets the pinned bytes where they overlap.
 	for _, pinned := range reader.ranges {
-		start, end := max(offset, pinned.offset), min(offset+int64(count), pinned.offset+int64(len(pinned.data)))
+		start := max(offset, pinned.offset)
+		end := min(offset+int64(count), pinned.offset+int64(len(pinned.data)))
 		if start < end {
 			copy(buffer[start-offset:end-offset], pinned.data[start-pinned.offset:])
 		}
@@ -53,14 +54,14 @@ func (reader pinnedReader) ReadAt(buffer []byte, offset int64) (int, error) {
 }
 
 // pinELF reads image's ELF header, program headers, section headers and section name table,
-// and reports whether debug/elf may parse it: a header debug/elf reads as this does, with no
-// extended section, program header or name table counts, at most maxELFSections sections and
-// maxELFPrograms program headers, and an uncompressed name table of at most maxELFNameTable
-// bytes whose names, as debug/elf copies them, total at most maxELFNameBytes, with no two of the
-// header, the program headers, the section headers and the name table overlapping. The reader it
-// returns serves those bytes as read here. A read error, such as the byte budget's refusal, is
-// returned.
-func pinELF(image io.ReaderAt) (io.ReaderAt, bool, error) {
+// each inside the image's size bytes, and reports whether debug/elf may parse it: a header
+// debug/elf reads as this does, with no extended section, program header or name table counts,
+// at most maxELFSections sections and maxELFPrograms program headers, and an uncompressed name
+// table of at most maxELFNameTable bytes whose names, as debug/elf copies them, total at most
+// maxELFNameBytes, with no two of the header, the program headers, the section headers and the
+// name table overlapping. The reader it returns serves those bytes as read here. A read error,
+// such as the byte budget's refusal, is returned.
+func pinELF(image io.ReaderAt, size int64) (io.ReaderAt, bool, error) {
 	header := make([]byte, 64)
 	if err := readAll(image, header[:52], 0); err != nil {
 		return nil, false, err
@@ -104,6 +105,12 @@ func pinELF(image io.ReaderAt) (io.ReaderAt, bool, error) {
 		sectionCount > 0 && (sectionSize < wantSection || namesIndex >= sectionCount) {
 		return nil, false, nil
 	}
+	// Each table must lie inside the file, so a header claiming more than the file has
+	// allocates nothing for it: 1,024 sections of 65,535 bytes would be 67 MB.
+	if !insideFile(programsAt, programCount*programSize, size) ||
+		!insideFile(sectionsAt, sectionCount*sectionSize, size) {
+		return nil, false, nil
+	}
 	pinned := pinnedReader{file: image, ranges: []pinnedRange{{0, header}}}
 	programs := make([]byte, programCount*programSize)
 	if err := readAll(image, programs, int64(programsAt)); err != nil {
@@ -130,7 +137,7 @@ func pinELF(image io.ReaderAt) (io.ReaderAt, bool, error) {
 	}
 	_, kind, flags, offset, length := field(namesIndex)
 	// SHT_STRTAB, and SHF_COMPRESSED, which debug/elf would expand.
-	if kind != 3 || flags&0x800 != 0 || length > maxELFNameTable {
+	if kind != 3 || flags&0x800 != 0 || length > maxELFNameTable || !insideFile(offset, length, size) {
 		return nil, false, nil
 	}
 	names := make([]byte, length)
@@ -151,6 +158,11 @@ func pinELF(image io.ReaderAt) (io.ReaderAt, bool, error) {
 	}
 	pinned.ranges = append(pinned.ranges, pinnedRange{int64(offset), names})
 	return pinned, !overlapping(pinned.ranges), nil
+}
+
+// insideFile reports whether length bytes at offset lie in a file of size bytes.
+func insideFile(offset, length uint64, size int64) bool {
+	return offset <= uint64(size) && length <= uint64(size)-offset
 }
 
 // overlapping reports whether two of ranges share a byte. Each range is read separately, so

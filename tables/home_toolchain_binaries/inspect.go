@@ -394,7 +394,7 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 		}
 	}
 	if found.format == formatELF && !counted.refused {
-		pinned, parse, err := pinELF(image)
+		pinned, parse, err := pinELF(image, size)
 		switch {
 		case counted.refused:
 			// The budget's refusal is reported below.

@@ -61,7 +61,8 @@ func pinMachO(image io.ReaderAt, size int64) (checked, parsed io.ReaderAt, err e
 	}
 	stripped := append([]byte(nil), block...)
 	commands := stripped[headerSize : headerSize+commandBytes]
-	for offset, index := int64(0), uint32(0); index < commandCount && commandBytes-offset >= 8; index++ {
+	offset := int64(0)
+	for index := uint32(0); index < commandCount && commandBytes-offset >= 8; index++ {
 		command := binary.LittleEndian.Uint32(commands[offset:])
 		commandSize := int64(binary.LittleEndian.Uint32(commands[offset+4:]))
 		if commandSize < 8 || commandSize > commandBytes-offset {
