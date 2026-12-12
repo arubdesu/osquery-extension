@@ -4,6 +4,7 @@ package home_toolchain_binaries
 
 import (
 	"bytes"
+	"compress/zlib"
 	"debug/buildinfo"
 	"encoding/binary"
 	"os"
@@ -339,6 +340,21 @@ func TestAToolchainWithAnExperimentIsReported(t *testing.T) {
 // the budget covers it. debug/buildinfo searches the claimed segment in chunks larger than the
 // file, which a reader not clamped to the file's size charges in full.
 func TestASmallELFDoesNotSpendTheBudget(t *testing.T) {
+	image := smallELF()
+	state := newQueryState(nil, testSeams(), "linux")
+	state.hashedBytes = state.maxHashBytes - 4096
+	found := inspection{format: formatELF, complete: true}
+	if !state.readVersion(bytes.NewReader(image), int64(len(image)), &found) {
+		t.Fatalf("readVersion stopped at the budget, warnings %+v", found.finding)
+	}
+	if found.version.source != "" || !found.finding.Empty() {
+		t.Errorf("found %+v, want no version and no finding", found)
+	}
+}
+
+// smallELF is an ELF file of a few hundred bytes whose program and section headers claim a
+// gigabyte of build information. Its last 64 bytes are the section name table's header.
+func smallELF() []byte {
 	const headerSize, programSize, sectionSize = 64, 56, 64
 	names := "\x00.go.buildinfo\x00.shstrtab\x00"
 	sectionsAt := headerSize + programSize + len(names)
@@ -371,13 +387,89 @@ func TestASmallELFDoesNotSpendTheBudget(t *testing.T) {
 	binary.LittleEndian.PutUint32(shstrtab[4:], 3)  // SHT_STRTAB
 	binary.LittleEndian.PutUint64(shstrtab[24:], headerSize+programSize)
 	binary.LittleEndian.PutUint64(shstrtab[32:], uint64(len(names)))
+	return image
+}
+
+// TestACompressedNameTableIsNotExpanded: an ELF file whose section name table is compressed,
+// which debug/elf expands to the size the compression header claims before debug/buildinfo looks
+// for build information, is not parsed, so 64 MiB of zeros compressed to a few kilobytes allocate
+// nothing like 64 MiB. Go's linker never compresses that table.
+func TestACompressedNameTableIsNotExpanded(t *testing.T) {
+	var payload bytes.Buffer
+	chdr := make([]byte, 24)                        // Elf64_Chdr
+	binary.LittleEndian.PutUint32(chdr[0:], 1)      // ELFCOMPRESS_ZLIB
+	binary.LittleEndian.PutUint64(chdr[8:], 64<<20) // ch_size
+	payload.Write(chdr)
+	writer := zlib.NewWriter(&payload)
+	if _, err := writer.Write(make([]byte, 64<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	image := smallELF()
+	shstrtab := image[len(image)-64:]
+	binary.LittleEndian.PutUint64(shstrtab[8:], 0x800) // SHF_COMPRESSED
+	binary.LittleEndian.PutUint64(shstrtab[24:], uint64(len(image)))
+	binary.LittleEndian.PutUint64(shstrtab[32:], uint64(payload.Len()))
+	image = append(image, payload.Bytes()...)
 	state := newQueryState(nil, testSeams(), "linux")
-	state.hashedBytes = state.maxHashBytes - 4096
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
 	found := inspection{format: formatELF, complete: true}
 	if !state.readVersion(bytes.NewReader(image), int64(len(image)), &found) {
-		t.Fatalf("readVersion stopped at the budget, warnings %+v", found.finding)
+		t.Fatal("readVersion stopped at the budget")
+	}
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 16<<20 {
+		t.Errorf("allocated %d bytes, want at most 16 MiB", allocated)
 	}
 	if found.version.source != "" || !found.finding.Empty() {
 		t.Errorf("found %+v, want no version and no finding", found)
 	}
+	// A real Go ELF binary, whose name table is not compressed, still reports its version.
+	path := filepath.Join(t.TempDir(), "tool")
+	buildGo(t, "example.com/elf", "amd64", path, "GOOS=linux")
+	built, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = inspection{format: formatELF, complete: true}
+	state = newQueryState(nil, testSeams(), "linux")
+	if !state.readVersion(bytes.NewReader(built), int64(len(built)), &found) ||
+		found.version.modulePath != "example.com/elf" {
+		t.Errorf("real ELF: found %+v, want module path example.com/elf", found.version)
+	}
+}
+
+// TestACachedVersionKeepsOnlyItsOwnBytes: the build information string debug/buildinfo returns
+// has every build setting, such as a long -ldflags, and the module path and version it parses are
+// cut from it, so the values readVersion keeps, which the inspection cache retains, are copies.
+// A binary with 256 KiB of -ldflags leaves well under that alive once read.
+func TestACachedVersionKeepsOnlyItsOwnBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tool")
+	padding := strings.Repeat("A", 256<<10)
+	buildGo(t, "example.com/tool", runtime.GOARCH, path, "GOFLAGS=-ldflags=-X=main.pad="+padding)
+	image, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newQueryState(nil, testSeams(), runtime.GOOS)
+	format := formatOf(image[:8])
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	found := inspection{format: format, complete: true}
+	state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if found.version.modulePath != "example.com/tool" {
+		t.Fatalf("version = %+v, want module path example.com/tool", found.version)
+	}
+	if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > 128<<10 {
+		t.Errorf("%d bytes retained after the read, want under 128 KiB", retained)
+	}
+	runtime.KeepAlive(found)
+	runtime.KeepAlive(image)
 }
