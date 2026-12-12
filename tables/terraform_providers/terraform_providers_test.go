@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,7 +40,7 @@ func roster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {
@@ -95,7 +95,7 @@ func providers(rows []map[string]string) []string {
 			out = append(out, r["provider_source"]+"@"+r["version"]+" ["+r["constraints"]+"] "+r["hash_count"])
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -312,7 +312,7 @@ func TestTheRowCapIsReported(t *testing.T) {
 		t.Errorf("providers = %v, want one", got)
 	}
 	got := warnings(rows)
-	sort.Strings(got)
+	slices.Sort(got)
 	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[projectscan.WarnRowLimitPreHome]) ||
 		!strings.HasPrefix(got[1], warnSentences[projectscan.WarnRowLimitInHome]) {
 		t.Errorf("warnings = %v, want row_limit_reached_during_home and _before_home", got)
@@ -386,7 +386,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 		t.Errorf("providers = %v, want only the local project's", got)
 	}
 	got := warnings(rows)
-	sort.Strings(got)
+	slices.Sort(got)
 	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[projectscan.WarnProjectOnNetworkFS]) ||
 		!strings.Contains(got[0], "count=1") || !strings.HasPrefix(got[1], warnSentences[projectscan.WarnProjectInCloudStorage]) ||
 		!strings.Contains(got[1], "count=2") {

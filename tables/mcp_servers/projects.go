@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -139,7 +140,7 @@ func (p projectRef) probesFor() []string {
 			out = append(out, rel)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

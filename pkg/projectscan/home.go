@@ -35,7 +35,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		if len(named) == 0 {
 			return nil
 		}
-		sort.Strings(named)
+		slices.Sort(named)
 	}
 
 	// The home is opened once, by the same probe as a project, with symlinks refused. A home this

@@ -2,7 +2,7 @@ package projectscan
 
 import (
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -35,7 +35,7 @@ func (scan Scanner[E, P, F]) namedPathRows(pathFilter, userFilter map[string]str
 	for path := range pathFilter {
 		paths = append(paths, path)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	var out []Row[E, P]
 	for _, path := range paths {
 		publishedForm, redacted := namedPathForm(path)

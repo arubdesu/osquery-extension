@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,7 +45,7 @@ func roster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {
@@ -183,7 +183,7 @@ func modules(rows []map[string]string) []string {
 				orDash(publishedKinds(r)))
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -658,7 +658,7 @@ func TestADroppedValueKeepsItsRows(t *testing.T) {
 		}
 	}
 	for project, codes := range want {
-		sort.Strings(got[project])
+		slices.Sort(got[project])
 		if strings.Join(got[project], ",") != codes {
 			t.Errorf("%s: warnings = %v, want %s", filepath.Base(project), got[project], codes)
 		}
@@ -882,7 +882,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 		t.Errorf("modules = %v, want only the local project's", got)
 	}
 	got := warnings(rows)
-	sort.Strings(got)
+	slices.Sort(got)
 	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[warnProjectOnNetworkFS]) ||
 		!strings.Contains(got[0], "count=1") || !strings.HasPrefix(got[1], warnSentences[warnProjectInCloudStorage]) ||
 		!strings.Contains(got[1], "count=3") {

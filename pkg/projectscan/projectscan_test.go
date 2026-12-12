@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,7 +67,7 @@ func fixtureRoster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {

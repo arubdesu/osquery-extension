@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -623,7 +624,7 @@ func unanswered(userFilter, answered map[string]struct{}) []string {
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -730,7 +731,7 @@ func rosterDiagnostic(userFilter map[string]struct{}, path string, w warning) []
 		requested = append(requested, name)
 	}
 	// Map iteration order is random and these rows go straight to osquery.
-	sort.Strings(requested)
+	slices.Sort(requested)
 	rows := make([]Server, 0, len(requested))
 	for _, name := range requested {
 		rows = append(rows, diagnosticRow(name, path, "", w))

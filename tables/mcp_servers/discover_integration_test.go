@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -276,7 +276,7 @@ func TestDiscoverForHome_ProbesRecordedProjectEvenUnderNodeModules(t *testing.T)
 	for _, row := range serversOnly(discoverForTest("alice", home)) {
 		found = append(found, row.ServerName)
 	}
-	sort.Strings(found)
+	slices.Sort(found)
 	if !reflect.DeepEqual(found, []string{"good", "vendored"}) {
 		t.Errorf("found %v; a recorded project is probed wherever it sits, and an "+
 			"unrecorded one is not probed at all", found)

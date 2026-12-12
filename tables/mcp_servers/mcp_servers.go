@@ -3,7 +3,7 @@ package mcp_servers
 import (
 	"context"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strconv"
 
 	"github.com/osquery/osquery-go/plugin/table"
@@ -361,7 +361,7 @@ func redactedJSONStringArray(ss []string) string {
 	for i, s := range ss {
 		cleaned[i] = redact.Secret(s)
 	}
-	sort.Strings(cleaned)
+	slices.Sort(cleaned)
 	b, err := json.Marshal(cleaned)
 	if err != nil {
 		return ""

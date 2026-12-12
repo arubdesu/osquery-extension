@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,7 +203,7 @@ func TestWorkspaceFoldersReadsTheCursorMultiRootSample(t *testing.T) {
 	for _, project := range collector.Projects() {
 		rels = append(rels, project.Rel)
 	}
-	sort.Strings(rels)
+	slices.Sort(rels)
 	wantRels := []string{filepath.Join("mr-sample", "alpha"), filepath.Join("mr-sample", "beta")}
 	if !reflect.DeepEqual(rels, wantRels) {
 		t.Errorf("projects = %v, want %v", rels, wantRels)

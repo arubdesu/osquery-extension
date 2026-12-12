@@ -19,7 +19,7 @@ package projectscan
 import (
 	"context"
 	"errors"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -215,7 +215,7 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 				missing = append(missing, name)
 			}
 		}
-		sort.Strings(missing)
+		slices.Sort(missing)
 		for _, name := range missing {
 			out = append(out, scan.diagnostic(name, "", "", Warning{Code: WarnAccountNotInRoster}))
 		}
@@ -308,7 +308,7 @@ func (scan Scanner[E, P, F]) rosterRows(userFilter map[string]struct{}, w Warnin
 	for name := range userFilter {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	rows := make([]Row[E, P], 0, len(names))
 	for _, name := range names {
 		rows = append(rows, scan.diagnostic(name, "", "", w))
@@ -332,7 +332,7 @@ func (scan Scanner[E, P, F]) rosterFailureRows(userFilter, pathFilter map[string
 	for path := range pathFilter {
 		paths = append(paths, path)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	out := make([]Row[E, P], 0, len(paths)*len(rows))
 	for _, path := range paths {
 		_, redacted := namedPathForm(path)

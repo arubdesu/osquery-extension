@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,7 +44,7 @@ func TestProjectSourcesCoverEveryClient(t *testing.T) {
 			t.Errorf("project probe for %q has no path", src.client)
 		}
 	}
-	sort.Strings(gotClients)
+	slices.Sort(gotClients)
 	if !reflect.DeepEqual(gotClients, wantClients) {
 		t.Errorf("project probes cover %v, want %v", gotClients, wantClients)
 	}
@@ -127,7 +127,7 @@ func TestClaudeProjectsReadsOnlyDeclaredFields(t *testing.T) {
 	for origin := range refs[0].Origins {
 		origins = append(origins, string(origin))
 	}
-	sort.Strings(origins)
+	slices.Sort(origins)
 	rendered := strings.Join([]string{
 		refs[0].Rel, refs[0].Abs, strings.Join(origins, ","),
 		strings.Join(refs[0].Approval.Certain.Enabled.sorted(), ","),
@@ -453,7 +453,7 @@ func TestVSCodeWorkspaceProjects(t *testing.T) {
 		rels = append(rels, ref.Rel)
 	}
 	// Records are read newest first, so the order follows the fixture's timestamps.
-	sort.Strings(rels)
+	slices.Sort(rels)
 	want := []string{filepath.Join("code", "alpha"), filepath.Join("code", "beta"),
 		filepath.Join("code", "repo")}
 	if !reflect.DeepEqual(rels, want) {

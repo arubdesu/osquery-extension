@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +31,7 @@ func writePluginFixture(t *testing.T, home string, enablement map[string]bool,
 			}
 			pairs = append(pairs, `"`+name+`":`+value)
 		}
-		sort.Strings(pairs)
+		slices.Sort(pairs)
 		testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
 			`{"theme":"dark","enabledPlugins":{`+joinComma(pairs)+`}}`)
 	}
@@ -159,7 +158,7 @@ func TestMarketplaceCatalogIsNotProbed(t *testing.T) {
 			names = append(names, row.ServerName)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if !reflect.DeepEqual(names, []string{"installed"}) {
 		t.Errorf("names = %v; only the installed copy may be read, so a catalog entry "+
 			"nobody installed must not appear and the installed one must not double", names)
@@ -295,7 +294,7 @@ func keysOf(m map[string]Server) []string {
 	for k := range m {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -511,7 +510,7 @@ func TestManifestDeclaredPluginServersAreListed(t *testing.T) {
 						row.ServerName, row.Approval, approvalEnabled)
 				}
 			}
-			sort.Strings(got)
+			slices.Sort(got)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("servers = %v, want %v", got, tc.want)
 			}

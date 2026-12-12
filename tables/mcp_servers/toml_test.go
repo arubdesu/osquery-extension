@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -105,13 +104,13 @@ func fingerprint(servers []Server) string {
 	lines := make([]string, 0, len(servers))
 	for _, server := range servers {
 		envKeys := append([]string(nil), server.EnvKeys...)
-		sort.Strings(envKeys)
+		slices.Sort(envKeys)
 		lines = append(lines, fmt.Sprintf(
 			"name=%q cmd=%q args=%v url=%q transport=%q disabled=%v env=%v",
 			server.ServerName, server.Command, server.Args, server.URL,
 			server.Transport, server.Disabled, envKeys))
 	}
-	sort.Strings(lines)
+	slices.Sort(lines)
 	return strings.Join(lines, "\n")
 }
 
@@ -690,7 +689,7 @@ GOOD_TWO = "never read"
 	if server.Warning.Count != 3 {
 		t.Errorf("Count = %d, want 3: one rejected name per source", server.Warning.Count)
 	}
-	sort.Strings(server.EnvKeys)
+	slices.Sort(server.EnvKeys)
 	if !reflect.DeepEqual(server.EnvKeys, []string{"GOOD_ONE", "GOOD_TWO"}) {
 		t.Errorf("env_keys = %v, want the two publishable names", server.EnvKeys)
 	}

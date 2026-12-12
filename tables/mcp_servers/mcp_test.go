@@ -5,7 +5,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -523,7 +522,7 @@ func TestEnvKeysNeverContainValues(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("got %d rows, want 1: %+v", len(rows), rows)
 	}
-	sort.Strings(rows[0].EnvKeys)
+	slices.Sort(rows[0].EnvKeys)
 	if !reflect.DeepEqual(rows[0].EnvKeys, []string{"GITHUB_TOKEN"}) {
 		t.Errorf("env keys: %v", rows[0].EnvKeys)
 	}
@@ -1030,9 +1029,9 @@ func TestEnvelopeStates(t *testing.T) {
 				}
 				names = append(names, row.ServerName)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			want := append([]string(nil), testCase.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(names, want) {
 				t.Errorf("servers = %v, want %v", names, want)
 			}
@@ -1237,9 +1236,9 @@ func TestClaudeCodeSectionsFailIndependently(t *testing.T) {
 				}
 				gotServers = append(gotServers, row.ServerName)
 			}
-			sort.Strings(gotServers)
+			slices.Sort(gotServers)
 			want := append([]string(nil), tc.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(gotServers, want) {
 				t.Errorf("servers = %v, want %v", gotServers, want)
 			}
@@ -1323,9 +1322,9 @@ func TestEnvelopeCollisionUsesDeclaredNamesNotDecodedOnes(t *testing.T) {
 				}
 				got = append(got, row.ServerName)
 			}
-			sort.Strings(got)
+			slices.Sort(got)
 			want := append([]string(nil), tc.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("servers = %v, want %v", got, want)
 			}

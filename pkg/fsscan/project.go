@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -633,7 +634,7 @@ func ListDirNamesUnder(base, rel string, maxEntries int) ([]string, error) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if len(names) > maxEntries {
 		return names[:maxEntries], fmt.Errorf("%w: more than %d entries", ErrTooLarge, maxEntries)
 	}
@@ -722,7 +723,7 @@ func ListSubdirNames(base, rel string, readLimit int) (names []string, links int
 	for _, entry := range listed {
 		names = append(names, entry.name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, links, truncated, nil
 }
 

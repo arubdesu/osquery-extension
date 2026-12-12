@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -484,10 +484,10 @@ func TestRosterFailureNamesEachRequestedUser(t *testing.T) {
 		}
 		// Asserted before sorting: these rows go straight to osquery, so a nondeterministic
 		// order makes the same query return the same rows differently each run.
-		if !sort.StringsAreSorted(users) {
+		if !slices.IsSorted(users) {
 			t.Errorf("rows are not in a deterministic order: %q", users)
 		}
-		sort.Strings(users)
+		slices.Sort(users)
 		if !reflect.DeepEqual(users, []string{"alice", "bob", "carol", "dave", "erin"}) {
 			t.Errorf("users = %q, want all five requested; an empty user here is invisible "+
 				"to the constraint that asked the question", users)
@@ -695,7 +695,7 @@ func TestEnvKeysColumnIsStableAcrossRepeatedParses(t *testing.T) {
 		if len(keys) != 8 {
 			t.Fatalf("got %d keys, want 8: %v", len(keys), keys)
 		}
-		if !sort.StringsAreSorted(keys) {
+		if !slices.IsSorted(keys) {
 			t.Fatalf("env_keys is not sorted: %v", keys)
 		}
 		if attempt == 0 {
