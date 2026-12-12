@@ -1,6 +1,7 @@
 package fsscan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -10,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -687,11 +687,8 @@ func ListRecentDirNames(base, rel string, keep, readLimit int) (names []string, 
 		return nil, 0, links, truncated, err
 	}
 	// Newest first, then by name.
-	sort.Slice(listed, func(i, j int) bool {
-		if !listed[i].modified.Equal(listed[j].modified) {
-			return listed[i].modified.After(listed[j].modified)
-		}
-		return listed[i].name < listed[j].name
+	slices.SortFunc(listed, func(a, b datedName) int {
+		return cmp.Or(b.modified.Compare(a.modified), cmp.Compare(a.name, b.name))
 	})
 	if len(listed) > keep {
 		older = len(listed) - keep

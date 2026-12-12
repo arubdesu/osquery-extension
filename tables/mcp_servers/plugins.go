@@ -1,11 +1,12 @@
 package mcp_servers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -521,7 +522,7 @@ func claudePluginRefs(ctx context.Context, home, owner string, deadline time.Tim
 	// Sorted so the probe order, and therefore the row order, does not depend on readdir
 	// order. ListDirNamesUnder already sorts each level; this makes the combination explicit
 	// rather than relying on the nesting to preserve it.
-	sort.Slice(refs, func(i, j int) bool { return refs[i].Rel < refs[j].Rel })
+	slices.SortFunc(refs, func(a, b pluginRef) int { return cmp.Compare(a.Rel, b.Rel) })
 	return refs, warnings, stopped
 }
 

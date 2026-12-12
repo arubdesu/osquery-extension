@@ -1,9 +1,9 @@
 package projectscan
 
 import (
+	"cmp"
 	"context"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -87,7 +87,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	// Sorted by path, so the row order depends on the filesystem rather than on which client
 	// recorded a project first.
 	projects := append([]devclients.Project(nil), collector.Projects()...)
-	sort.Slice(projects, func(i, j int) bool { return projects[i].Rel < projects[j].Rel })
+	slices.SortFunc(projects, func(a, b devclients.Project) int { return cmp.Compare(a.Rel, b.Rel) })
 	var used Limits
 	observed := 0
 	// Project directories that exist and could not be opened, counted by why, so a directory

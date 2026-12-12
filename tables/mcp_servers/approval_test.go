@@ -719,7 +719,7 @@ func TestSimultaneousSettingsFailuresAreDistinguishable(t *testing.T) {
 //
 // Redaction is many-to-one. Two ~/.claude.json project paths that differ only inside a
 // credential-shaped assignment become one *published* SourceContext, so a tie-break on that
-// value compares equal keys and sort.SliceStable keeps whatever order map iteration produced:
+// value compares equal keys and a stable sort keeps whatever order map iteration produced:
 // the two servers would swap ordinals across runs over unchanged bytes. The sort breaks ties
 // on the unredacted context instead.
 //

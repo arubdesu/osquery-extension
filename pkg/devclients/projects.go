@@ -2,11 +2,12 @@ package devclients
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -298,7 +299,7 @@ func ClaudeEntries(data []byte) ([]ClaudeEntry, error) {
 	for key, raw := range doc.Projects {
 		out = append(out, ClaudeEntry{Recorded: boundedRecorded(key), Raw: raw})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Recorded < out[j].Recorded })
+	slices.SortFunc(out, func(a, b ClaudeEntry) int { return cmp.Compare(a.Recorded, b.Recorded) })
 	return out, nil
 }
 
@@ -332,7 +333,7 @@ func CodexEntries(data []byte) ([]CodexEntry, error) {
 	for key, value := range doc.Projects {
 		out = append(out, CodexEntry{Recorded: boundedRecorded(key), value: value, metadata: metadata})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Recorded < out[j].Recorded })
+	slices.SortFunc(out, func(a, b CodexEntry) int { return cmp.Compare(a.Recorded, b.Recorded) })
 	return out, nil
 }
 

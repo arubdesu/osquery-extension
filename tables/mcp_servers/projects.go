@@ -2,11 +2,11 @@ package mcp_servers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"path/filepath"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -494,7 +494,7 @@ func mergeProjects(groups ...[]projectRef) ([]projectRef, []warning) {
 			out = append(out, ref)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Rel < out[j].Rel })
+	slices.SortFunc(out, func(a, b projectRef) int { return cmp.Compare(a.Rel, b.Rel) })
 	if truncated > 0 {
 		return out, []warning{{
 			Code: warnProjectListTruncated, Count: len(out), Limit: devclients.MaxProjects}}
@@ -574,14 +574,9 @@ func mergeWarnings(warnings []warning) []warning {
 		index[key] = len(out)
 		out = append(out, w)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Code != out[j].Code {
-			return out[i].Code < out[j].Code
-		}
-		if out[i].Source != out[j].Source {
-			return out[i].Source < out[j].Source
-		}
-		return out[i].Class < out[j].Class
+	slices.SortStableFunc(out, func(a, b warning) int {
+		return cmp.Or(cmp.Compare(a.Code, b.Code), cmp.Compare(a.Source, b.Source),
+			cmp.Compare(a.Class, b.Class))
 	})
 	return out
 }

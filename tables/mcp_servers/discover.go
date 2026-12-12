@@ -2,6 +2,7 @@ package mcp_servers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -122,8 +122,8 @@ type Server struct {
 	// Kept for the same reason rawName is, and it is the same mistake one layer out: the
 	// published SourceContext was used as the placeholder tie-break, and redaction is
 	// many-to-one, so two ~/.claude.json project sections whose paths differ only in a
-	// `--token=` value collapse to one string. The sort then compared equal keys and
-	// sort.SliceStable preserved whatever map iteration had produced, so the two servers
+	// `--token=` value collapse to one string. The sort then compared equal keys and,
+	// as a stable sort, preserved whatever map iteration had produced, so the two servers
 	// swapped their ordinals between runs over unchanged bytes. Never published.
 	rawContext string
 
@@ -1326,11 +1326,8 @@ func aggregatedRefusals(user, home string, refusals map[refusalKey]*warning) []S
 	for key := range refusals {
 		keys = append(keys, key)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].code != keys[j].code {
-			return keys[i].code < keys[j].code
-		}
-		return keys[i].class < keys[j].class
+	slices.SortFunc(keys, func(a, b refusalKey) int {
+		return cmp.Or(cmp.Compare(a.code, b.code), cmp.Compare(a.class, b.class))
 	})
 	out := make([]Server, 0, len(keys))
 	for _, key := range keys {
@@ -1467,14 +1464,12 @@ func assignNamePlaceholders(home, path string, rows []Server) {
 	// equal and swapped their ordinals between runs over unchanged bytes. SourceContext
 	// carries the section -- `projects[<path>].mcpServers` -- so the pair is unique within a
 	// file. It has to be the *unredacted* section: two paths differing only in a `--token=`
-	// value redact to the same string, which reinstated the tie that sort.SliceStable then
+	// value redact to the same string, which reinstated the tie that the stable sort then
 	// resolved by input order.
-	sort.SliceStable(unrepresentable, func(a, b int) bool {
-		left, right := rows[unrepresentable[a]], rows[unrepresentable[b]]
-		if left.rawName != right.rawName {
-			return left.rawName < right.rawName
-		}
-		return left.rawContext < right.rawContext
+	slices.SortStableFunc(unrepresentable, func(a, b int) int {
+		left, right := rows[a], rows[b]
+		return cmp.Or(cmp.Compare(left.rawName, right.rawName),
+			cmp.Compare(left.rawContext, right.rawContext))
 	})
 	relative := path
 	if home != "" {
