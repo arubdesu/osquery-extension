@@ -1,0 +1,333 @@
+package home_toolchain_binaries
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sync"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/machosig"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// Inspection reads a binary from one descriptor, opened with symbolic links refused at every
+// component from the home: its first bytes for the format, its whole content for the SHA-256,
+// and on macOS its embedded code signature. The descriptor is checked again after the reads, and
+// a file whose identity, size or modification time changed meanwhile is reported without the
+// values read from it. Nothing is executed: not the binary, and not codesign.
+
+// maxHashSize bounds the file a SHA-256 is computed for. The largest binary measured in a home
+// on the development Mac, a Claude Code release, is about 320 MB. A larger file is listed, with
+// its signature on macOS, and without a sha256.
+const maxHashSize = 512 << 20
+
+// maxHashBytesPerQuery bounds the bytes one query hashes that the cache did not already have,
+// so a first query on a computer with many large binaries cannot take minutes. A file past it is
+// listed without a sha256, and a later query, with the files before it cached, hashes it.
+const maxHashBytesPerQuery = 4 << 30
+
+// The values of the type and link_status columns, and the format column's.
+const (
+	typeFile    = "file"
+	typeSymlink = "symlink"
+
+	linkFollowed    = "followed"
+	linkNotFollowed = "not_followed"
+	linkDangling    = "dangling"
+
+	formatMachO  = "mach_o"
+	formatELF    = "elf"
+	formatPE     = "pe"
+	formatScript = "script"
+	formatOther  = "other"
+)
+
+// queryState is what one query shares across homes: the names a `name =` constraint asks for,
+// or nil, the seams, and the bytes hashed so far.
+type queryState struct {
+	names       map[string]struct{}
+	seams       projectscan.Seams
+	goos        string
+	hashedBytes int64
+	// maxHashSize and maxHashBytes are the constants of the same names, lowered by tests.
+	maxHashSize  int64
+	maxHashBytes int64
+}
+
+// newQueryState returns the state for one query on goos.
+func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos string) *queryState {
+	return &queryState{names: names, seams: seams, goos: goos, maxHashSize: maxHashSize,
+		maxHashBytes: maxHashBytesPerQuery}
+}
+
+// inspectEntry describes one listed entry, a regular file or a symbolic link, and reports false
+// for a regular file that is not executable, which is not listed.
+func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fsscan.ErrClass,
+	dir string, entry fsscan.ListedEntry) (row, bool) {
+	result := row{Entry: binaryEntry{Directory: dir, Name: entry.Name, Type: typeFile}}
+	rel := path.Join(dir, entry.Name)
+	if entry.Kind == os.ModeSymlink {
+		result.Entry.Type = typeSymlink
+		target, finding := query.followLink(account.Path, homeStorage, dir, entry.Name, &result.Entry)
+		if !finding.Empty() || target == "" {
+			result.Warning = finding
+			result.ScanComplete = finding.Empty()
+			return withValuesChecked(result), true
+		}
+		rel = target
+	}
+	result, listed := query.inspectFile(account, rel, result)
+	return withValuesChecked(result), listed
+}
+
+// withValuesChecked drops the values of a row that fail their grammar, and marks the row
+// incomplete with a count of them.
+func withValuesChecked(result row) row {
+	if dropped := checkValues(&result.Entry); dropped > 0 {
+		if result.Warning.Empty() {
+			result.Warning = projectscan.Warning{Code: warnValuesDropped, Count: dropped}
+		}
+		result.ScanComplete = false
+	}
+	return result
+}
+
+// followLink reads a link's text and decides, as fsscan.FollowLinkText does, whether to read the
+// file it names: one hop, to a target inside the home, on storage like the home's. It returns
+// the target's path relative to the home when it is followed, and sets the link columns.
+func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, dir, name string,
+	entry *binaryEntry) (string, projectscan.Warning) {
+	if query.goos == "windows" {
+		// pkg/fsscan has no link reader on Windows, so a link is listed and not followed.
+		entry.LinkStatus = linkNotFollowed
+		return "", projectscan.Warning{}
+	}
+	text, err := fsscan.ReadLinkBeneath(home, filepath.FromSlash(dir), name)
+	if err != nil {
+		entry.LinkStatus = linkNotFollowed
+		return "", projectscan.Warning{Code: warnLinkUnreadable, Class: fsscan.ClassifyError(err)}
+	}
+	entry.LinkTarget = text
+	target, result := fsscan.FollowLinkText(home, homeStorage, filepath.FromSlash(dir), text,
+		query.seams.LinkChecks())
+	switch result {
+	case fsscan.LinkFollowed:
+		entry.LinkStatus = linkFollowed
+		return target, projectscan.Warning{}
+	case fsscan.LinkAbsent:
+		entry.LinkStatus = linkDangling
+	default:
+		entry.LinkStatus = linkNotFollowed
+	}
+	return "", projectscan.Warning{}
+}
+
+// inspectFile opens rel, relative to the home, and fills in the file columns of result. A
+// regular file with no execute bit is not listed unless it is a link's target.
+func (query *queryState) inspectFile(account fsscan.UserHome, rel string, result row) (row, bool) {
+	opts := query.seams.ReadOpts(0, account.OwnerID())
+	// Hard links are ordinary in a bin directory: rustup links cargo, rustc and the other proxies
+	// to one file. The owner check still refuses a file another account owns, and only a file with
+	// an execute bit is read, so a link to a root-owned file that is not executable is not.
+	opts.RefuseHardLinks = false
+	file, info, err := fsscan.OpenGuardedUnder(account.Path, filepath.FromSlash(rel), opts)
+	if err != nil {
+		class := fsscan.ClassifyError(err)
+		if result.Entry.Type == typeSymlink {
+			// A target that is itself a link, or not a regular file, is a link not followed.
+			switch class {
+			case fsscan.ClassRefusedPath, fsscan.ClassNotRegular:
+				result.Entry.LinkStatus = linkNotFollowed
+				result.ScanComplete = true
+				return result, true
+			case fsscan.ClassAbsent:
+				result.Entry.LinkStatus = linkDangling
+				result.ScanComplete = true
+				return result, true
+			}
+		}
+		if class == fsscan.ClassAbsent {
+			return row{}, false // removed since the listing
+		}
+		result.Warning = projectscan.Warning{Code: warnFileUnreadable, Class: class}
+		return result, true
+	}
+	defer func() { _ = file.Close() }()
+	if query.goos != "windows" && info.Mode().Perm()&0o111 == 0 && result.Entry.Type == typeFile {
+		return row{}, false
+	}
+	before, identified := fileIdentity(info)
+	result.Entry.Size, result.Entry.Modified, result.Entry.Stat = info.Size(), info.ModTime().Unix(), true
+	if cached, hit := lookup(before, identified); hit {
+		result.Entry.applyInspection(cached)
+		result.ScanComplete = cached.complete
+		result.Warning = cached.finding
+		return result, true
+	}
+	inspection := query.inspectOpen(file, info)
+	after, err := file.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		result.Entry.Size, result.Entry.Modified, result.Entry.Stat = 0, 0, false
+		result.Warning = projectscan.Warning{Code: warnFileChanged}
+		return result, true
+	}
+	if afterID, ok := fileIdentity(after); ok != identified || afterID != before {
+		result.Entry.Size, result.Entry.Modified, result.Entry.Stat = 0, 0, false
+		result.Warning = projectscan.Warning{Code: warnFileChanged}
+		return result, true
+	}
+	if inspection.cacheable {
+		store(before, identified, inspection)
+	}
+	result.Entry.applyInspection(inspection)
+	result.ScanComplete = inspection.complete
+	result.Warning = inspection.finding
+	return result, true
+}
+
+// inspection is what reading one file's content found.
+type inspection struct {
+	format    string
+	sha256    string
+	signature machosig.Signature
+	signed    bool // signature was read
+	finding   projectscan.Warning
+	complete  bool
+	cacheable bool
+}
+
+// note records a finding that leaves the row incomplete. A row has one warning, so the first
+// finding is the one reported.
+func (found *inspection) note(finding projectscan.Warning) {
+	if found.finding.Empty() {
+		found.finding = finding
+	}
+	found.complete = false
+}
+
+// applyInspection copies an inspection's values to the entry.
+func (entry *binaryEntry) applyInspection(found inspection) {
+	entry.Format, entry.SHA256 = found.format, found.sha256
+	if found.signed {
+		entry.SigningStatus = string(found.signature.Status)
+		entry.CDHash = found.signature.CDHash
+		entry.SigningID = found.signature.Identifier
+		entry.TeamID = found.signature.TeamID
+		entry.SigningValuesTooLong = found.signature.IdentifierTooLong || found.signature.TeamIDTooLong
+	}
+}
+
+// inspectOpen reads the format, the SHA-256 and, on macOS, the signature of the open file.
+func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection {
+	found := inspection{format: formatOther, complete: true, cacheable: true}
+	var prefix [4]byte
+	count, err := file.ReadAt(prefix[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return inspection{finding: projectscan.Warning{Code: warnFileUnreadable,
+			Class: fsscan.ClassifyError(err)}}
+	}
+	found.format = formatOf(prefix[:count])
+	if query.goos == "darwin" && found.format == formatMachO {
+		signature, err := machosig.Read(file, info.Size(), runtime.GOARCH)
+		switch {
+		case err == nil:
+			found.signature, found.signed = signature, true
+		case errors.Is(err, machosig.ErrNoSlice):
+			found.note(projectscan.Warning{Code: warnSignatureNoSlice})
+		case errors.Is(err, machosig.ErrNotMachO), errors.Is(err, machosig.ErrTooLarge):
+			found.note(projectscan.Warning{Code: warnSignatureNotRead})
+		default:
+			return inspection{format: found.format, finding: projectscan.Warning{
+				Code: warnFileUnreadable, Class: fsscan.ClassifyError(err)}}
+		}
+	}
+	switch {
+	case info.Size() > query.maxHashSize:
+		found.note(projectscan.Warning{Code: warnFileTooLargeToHash, Limit: query.maxHashSize})
+		return found
+	case query.hashedBytes+info.Size() > query.maxHashBytes:
+		found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
+		found.cacheable = false
+		return found
+	}
+	digest := sha256.New()
+	copied, err := io.Copy(digest, io.NewSectionReader(file, 0, info.Size()))
+	query.hashedBytes += copied
+	if err != nil || copied != info.Size() {
+		return inspection{format: found.format, finding: projectscan.Warning{Code: warnFileUnreadable,
+			Class: fsscan.ClassifyError(err)}}
+	}
+	found.sha256 = hex.EncodeToString(digest.Sum(nil))
+	return found
+}
+
+// formatOf names a file's format from its first four bytes.
+func formatOf(prefix []byte) string {
+	switch {
+	case machosig.IsMachO(prefix):
+		return formatMachO
+	case len(prefix) == 4 && string(prefix) == "\x7fELF":
+		return formatELF
+	case len(prefix) >= 2 && string(prefix[:2]) == "MZ":
+		return formatPE
+	case len(prefix) >= 2 && string(prefix[:2]) == "#!":
+		return formatScript
+	}
+	return formatOther
+}
+
+// The inspection cache, keyed by a file's identity: the device, inode, size and the
+// modification and status change times. A rewrite or an atomic replacement changes at least one,
+// so a file that self-updates is read again on the next query, and an unchanged one is not.
+// It is bounded, and emptied when full, so a home whose binaries are replaced constantly cannot
+// grow it. Where a file has no identity, on Windows, nothing is cached.
+const maxCachedInspections = 4096
+
+var (
+	cacheMutex sync.Mutex
+	cache      = make(map[fileID]inspection)
+)
+
+func lookup(id fileID, identified bool) (inspection, bool) {
+	if !identified {
+		return inspection{}, false
+	}
+	cacheMutex.Lock()
+	defer cacheMutex.Unlock()
+	found, hit := cache[id]
+	return found, hit
+}
+
+func store(id fileID, identified bool, found inspection) {
+	if !identified {
+		return
+	}
+	cacheMutex.Lock()
+	defer cacheMutex.Unlock()
+	if len(cache) >= maxCachedInspections {
+		clear(cache)
+	}
+	cache[id] = found
+}
+
+// validLinkTarget reports whether a link's text can be reported: printable ASCII, a space
+// included, at most maxLinkTargetLength bytes, with no known credential format and nothing
+// redact.Secret would change.
+func validLinkTarget(text string) bool {
+	if text == "" || len(text) > maxLinkTargetLength {
+		return false
+	}
+	for index := 0; index < len(text); index++ {
+		if text[index] < 0x20 || text[index] > 0x7e {
+			return false
+		}
+	}
+	return !redact.ContainsDistinctiveToken(text) && redact.Secret(text) == text
+}

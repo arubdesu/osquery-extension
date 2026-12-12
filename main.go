@@ -15,6 +15,7 @@ import (
 	"github.com/macadmins/osquery-extension/tables/fileline"
 	"github.com/macadmins/osquery-extension/tables/filevaultusers"
 	gomodules "github.com/macadmins/osquery-extension/tables/go_modules"
+	hometoolchainbinaries "github.com/macadmins/osquery-extension/tables/home_toolchain_binaries"
 	jspackages "github.com/macadmins/osquery-extension/tables/js_packages"
 	"github.com/macadmins/osquery-extension/tables/localnetworkpermissions"
 	macosprofiles "github.com/macadmins/osquery-extension/tables/macos_profiles"
@@ -118,6 +119,12 @@ func main() {
 			"js_packages", jspackages.JSPackagesColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
+			}))
+		plugins = append(plugins, newTable(
+			"home_toolchain_binaries", hometoolchainbinaries.HomeToolchainBinariesColumns(),
+			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+				return hometoolchainbinaries.HomeToolchainBinariesGenerate(ctx, queryContext,
+					*flSocketPath)
 			}))
 	}
 

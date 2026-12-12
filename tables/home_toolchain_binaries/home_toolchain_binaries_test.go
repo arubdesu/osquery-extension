@@ -1,0 +1,280 @@
+package home_toolchain_binaries
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// roster answers the users query with one login account, alice, at home, with the identity of
+// the account running the test unless uid and uuid name another.
+func roster(home, uid, uuid string) utils.OsqueryClienter {
+	if uid == "" {
+		uid, uuid = testutil.Account()
+	}
+	return &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {
+		{"uid": uid, "uuid": uuid, "username": "alice", "directory": home, "shell": "/bin/zsh"},
+	}}}
+}
+
+// testSeams are the production checks without the cloud-folder rule, which on macOS would
+// decline a link into a temporary directory under no cloud folder anyway, written out so a test
+// does not depend on where the temporary directory is.
+func testSeams() projectscan.Seams {
+	seams := projectscan.DefaultSeams()
+	seams.UnderCloudStorage = func(string) bool { return false }
+	return seams
+}
+
+// query runs the table for alice at home with the given constraints and returns its rows.
+func query(t *testing.T, home string, constraints map[string]string) []map[string]string {
+	t.Helper()
+	queryContext := table.QueryContext{Constraints: map[string]table.ConstraintList{}}
+	for column, value := range constraints {
+		queryContext.Constraints[column] = table.ConstraintList{Constraints: []table.Constraint{
+			{Operator: table.OperatorEquals, Expression: value}}}
+	}
+	rows, err := generate(context.Background(), queryContext, roster(home, "", ""), testSeams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// byName returns the rows with a name, keyed by directory and name.
+func byName(rows []map[string]string) map[string]map[string]string {
+	named := map[string]map[string]string{}
+	for _, published := range rows {
+		if published["name"] != "" {
+			named[published["directory"]+"/"+published["name"]] = published
+		}
+	}
+	return named
+}
+
+// warnings returns the warnings of the rows with no name, keyed by directory.
+func warnings(rows []map[string]string) map[string]string {
+	found := map[string]string{}
+	for _, published := range rows {
+		if published["name"] == "" && published["warning"] != "" {
+			found[published["directory"]] = published["warning"]
+		}
+	}
+	return found
+}
+
+func sha256Of(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// TestPublishCoversEverySchemaColumn: a binary row has a value for every column and nothing
+// else, project_path included in neither.
+func TestPublishCoversEverySchemaColumn(t *testing.T) {
+	published := publish(row{User: "alice", Entry: binaryEntry{Name: "tool", Stat: true}})
+	columns := HomeToolchainBinariesColumns()
+	for _, column := range columns {
+		if _, ok := published[column.Name]; !ok {
+			t.Errorf("column %q has no value", column.Name)
+		}
+	}
+	if len(published) != len(columns) {
+		t.Errorf("row has %d keys, schema has %d: %v", len(published), len(columns), published)
+	}
+}
+
+// TestListsTheFilesOfEachDirectory: a file in a toolchain directory is listed with its format,
+// size and SHA-256, and a file name outside the grammar is counted in a directory row.
+func TestListsTheFilesOfEachDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	script := "#!/bin/sh\nexec true\n"
+	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "tool"), script)
+	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "two words"), script)
+	testutil.WriteFile(t, filepath.Join(home, "go", "bin", ".hidden"), script)
+	makeExecutable(t, filepath.Join(home, "go", "bin", "tool"), filepath.Join(home, "go", "bin",
+		"two words"), filepath.Join(home, "go", "bin", ".hidden"))
+	rows := query(t, home, nil)
+	tool := byName(rows)["go/bin/tool"]
+	if tool == nil {
+		t.Fatalf("no row for go/bin/tool in %v", rows)
+	}
+	want := map[string]string{"type": typeFile, "format": formatScript, "user": "alice",
+		"size": strconv.Itoa(len(script)), "sha256": sha256Of(script), "scan_complete": "1",
+		"warning": "", "link_status": "", "signing_status": "", "cdhash": ""}
+	for column, value := range want {
+		if tool[column] != value {
+			t.Errorf("%s = %q, want %q", column, tool[column], value)
+		}
+	}
+	if len(byName(rows)) != 1 {
+		t.Errorf("rows = %v, want only tool listed", byName(rows))
+	}
+	if warning := warnings(rows)["go/bin"]; !strings.HasPrefix(warning,
+		warnSentences[warnEntriesDropped]) || !strings.Contains(warning, "count=1") {
+		t.Errorf("go/bin warning = %q, want %s with count=1", warning, warnEntriesDropped)
+	}
+}
+
+// TestANameConstraintLimitsTheFilesRead: with `name =`, only that name is listed.
+func TestANameConstraintLimitsTheFilesRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, name := range []string{"tool", "other"} {
+		testutil.WriteFile(t, filepath.Join(home, ".cargo", "bin", name), "MZ")
+		makeExecutable(t, filepath.Join(home, ".cargo", "bin", name))
+	}
+	named := byName(query(t, home, map[string]string{"name": "tool"}))
+	if len(named) != 1 || named[".cargo/bin/tool"] == nil {
+		t.Errorf("rows = %v, want only .cargo/bin/tool", named)
+	}
+	if named[".cargo/bin/tool"]["format"] != formatPE {
+		t.Errorf("format = %q, want %s", named[".cargo/bin/tool"]["format"], formatPE)
+	}
+}
+
+// TestTheHashLimitsLeaveARowIncomplete: a file over the size cap and a file past the per-query
+// budget are listed without a sha256, incomplete, each with its warning, and the budget is not
+// cached, so a later query hashes the file.
+func TestTheHashLimitsLeaveARowIncomplete(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "aa-small"), "#!/bin/sh\n")
+	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "bb-large"), strings.Repeat("x", 64))
+	makeExecutable(t, filepath.Join(home, "go", "bin", "aa-small"),
+		filepath.Join(home, "go", "bin", "bb-large"))
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	if account.ID == "" {
+		account.ID = account.UID
+	}
+
+	state := newQueryState(nil, testSeams(), runtime.GOOS)
+	state.maxHashSize = 32
+	rows := state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), "go/bin")
+	if len(rows) != 2 || rows[0].Entry.SHA256 == "" || !rows[0].ScanComplete ||
+		rows[1].Entry.SHA256 != "" || rows[1].ScanComplete ||
+		rows[1].Warning.Code != warnFileTooLargeToHash {
+		t.Errorf("rows = %+v, want aa-small hashed and bb-large over the cap", rows)
+	}
+
+	state = newQueryState(nil, testSeams(), runtime.GOOS)
+	state.maxHashBytes = 63
+	clearCache()
+	rows = state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), "go/bin")
+	if len(rows) != 2 || rows[1].Entry.SHA256 != "" || rows[1].Warning.Code != warnHashBudgetReached {
+		t.Fatalf("rows = %+v, want bb-large past the budget", rows)
+	}
+	state = newQueryState(nil, testSeams(), runtime.GOOS)
+	rows = state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), "go/bin")
+	if rows[1].Entry.SHA256 == "" || !rows[1].ScanComplete {
+		t.Errorf("a later query: rows = %+v, want bb-large hashed", rows)
+	}
+	if identified := runtime.GOOS != "windows"; identified && state.hashedBytes != 64 {
+		t.Errorf("a later query hashed %d bytes, want 64: aa-small from the cache", state.hashedBytes)
+	}
+}
+
+// TestACachedFileIsReadAgainWhenItChanges: an unchanged file comes from the cache, and a file
+// rewritten in place is hashed again.
+func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("nothing is cached on Windows")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	path := filepath.Join(home, ".bun", "bin", "bun")
+	testutil.WriteFile(t, path, "#!/bin/sh\necho one\n")
+	makeExecutable(t, path)
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	account.ID = account.UID
+	clearCache()
+	state := newQueryState(nil, testSeams(), runtime.GOOS)
+	state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), ".bun/bin")
+	state = newQueryState(nil, testSeams(), runtime.GOOS)
+	rows := state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), ".bun/bin")
+	if state.hashedBytes != 0 || len(rows) != 1 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho one\n") {
+		t.Errorf("unchanged: hashed %d bytes, rows %+v, want the cached hash", state.hashedBytes, rows)
+	}
+	testutil.WriteFile(t, path, "#!/bin/sh\necho two\n")
+	state = newQueryState(nil, testSeams(), runtime.GOOS)
+	rows = state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), ".bun/bin")
+	if state.hashedBytes == 0 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho two\n") {
+		t.Errorf("rewritten: hashed %d bytes, rows %+v, want the new hash", state.hashedBytes, rows)
+	}
+}
+
+// TestNodeVersionsAreListedByGrammar: each nvm version's bin directory is listed, and a
+// directory whose name is not a version is counted.
+func TestNodeVersionsAreListedByGrammar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("nvm-windows installs outside the profile, which is not read")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	node := filepath.Join(home, ".nvm", "versions", "node", "v22.11.0", "bin", "node")
+	testutil.WriteFile(t, node, "\x7fELF")
+	makeExecutable(t, node)
+	testutil.WriteFile(t, filepath.Join(home, ".nvm", "versions", "node", "lts", "bin", "node"), "x")
+	rows := query(t, home, nil)
+	if listed := byName(rows)[".nvm/versions/node/v22.11.0/bin/node"]; listed == nil ||
+		listed["format"] != formatELF {
+		t.Errorf("rows = %v, want node in v22.11.0 with format elf", byName(rows))
+	}
+	if warning := warnings(rows)[nvmVersionsDir]; !strings.HasPrefix(warning,
+		warnSentences[warnVersionsNotListed]) || !strings.Contains(warning, "count=1") {
+		t.Errorf("nvm warning = %q, want %s with count=1", warning, warnVersionsNotListed)
+	}
+}
+
+// TestHomeDirsAreFixedRelativePaths: every directory read is relative, clean, uses forward
+// slashes, and passes the directory column's grammar, on every platform.
+func TestHomeDirsAreFixedRelativePaths(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		for _, dir := range homeBinDirs(goos) {
+			if strings.HasPrefix(dir, "/") || strings.Contains(dir, `\`) || strings.Contains(dir, "..") ||
+				!directory.MatchString(dir) {
+				t.Errorf("%s: %q is not a clean relative path the directory grammar admits", goos, dir)
+			}
+		}
+	}
+}
+
+// TestHashingStreamsTheFile: reading a large binary allocates a small fraction of its size,
+// because the SHA-256 is computed from the descriptor in chunks, never from a copy in memory.
+func TestHashingStreamsTheFile(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	const size = 16 << 20
+	path := filepath.Join(home, "go", "bin", "large")
+	testutil.WriteFile(t, path, strings.Repeat("\x00", size))
+	makeExecutable(t, path)
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	if account.ID == "" {
+		account.ID = account.UID
+	}
+	var before, after runtime.MemStats
+	clearCache()
+	runtime.ReadMemStats(&before)
+	rows := newQueryState(nil, testSeams(), runtime.GOOS).directoryRows(context.Background(),
+		account, fsscan.ClassNone, farDeadline(), "go/bin")
+	runtime.ReadMemStats(&after)
+	if len(rows) != 1 || rows[0].Entry.SHA256 == "" {
+		t.Fatalf("rows = %+v, want large hashed", rows)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > size/16 {
+		t.Errorf("hashing a %d byte file allocated %d bytes, want at most %d", size, allocated,
+			size/16)
+	}
+}

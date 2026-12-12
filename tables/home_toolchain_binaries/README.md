@@ -1,0 +1,212 @@
+# `home_toolchain_binaries`
+
+One row per command in the directories toolchain installers and version managers create in each home, such as `~/.local/bin`, `~/go/bin`, `~/.cargo/bin`, the pyenv, rbenv, asdf and mise shims and each nvm Node.js version, with its format, size, modification time and SHA-256, and on macOS the CDHash, signature kind, signing identifier and Team ID its embedded code signature states. It answers which binary a command name in a user's configuration names, such as the `command_basename` of an `mcp_servers` row, whether two computers have the same build of it, and which home-installed tools are unsigned, ad hoc signed or signed with a certificate. Security uses it to find a known-bad build by hash or CDHash and to write Santa rules, and IT and platform teams use it to see which self-updating tools are installed where.
+
+Core osquery's `file` and `hash` tables can hash any path a query names, and `signature` checks a path's code signature on macOS. This table finds the paths: it lists the fixed directories in every account's home, follows a link one hop inside the home, and reports the signature without running anything.
+
+## What a row establishes
+
+A row records that a directory in a home contains a file or a symbolic link with that name, and what the file's bytes are. It does not record that the command is on anyone's `$PATH`, that it has run, or which of two same-named commands a shell would pick. Nothing is executed: the format comes from the file's first bytes, the version is not read, and the signature is parsed from the file rather than by running `codesign`.
+
+The signature columns are what the code signature states, not a verification. A file can state any identifier and any Team ID, and `signing_status = 'certificate'` means the signature has a CMS signature blob, not that its certificate chain is valid or that the code matches its hashes. Confirm a row with `codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"' <path>`. The CDHash is a digest of the code directory itself, so it identifies one build exactly, which is what a Santa CDHASH rule names, and it is the only stable identity an ad hoc or linker-signed binary has.
+
+## Sources
+
+Each directory below is listed with one bounded directory read, relative to the account's home, and nothing below it is entered. The list is fixed per platform rather than taken from `$PATH`, because `$PATH` is the environment of whichever process queries the table, so two computers with identical disks would report differently.
+
+| Directory | Written by | Platforms |
+| --- | --- | --- |
+| `.local/bin` | uv tool, pipx, pip install --user on Linux, the Claude Code installer | all |
+| `bin` | the user | macOS, Linux |
+| `go/bin` | go install with `GOPATH` and `GOBIN` unset | all |
+| `.cargo/bin` | rustup and cargo install | all |
+| `.bun/bin` | Bun and bun install --global | all |
+| `.deno/bin` | deno install --global | all |
+| `.dotnet/tools` | dotnet tool install --global | all |
+| `.volta/bin` | Volta's shims | macOS, Linux |
+| `.yarn/bin` | yarn global add, Yarn 1 | macOS, Linux |
+| `.pyenv/shims`, `.rbenv/shims`, `.nodenv/shims`, `.asdf/shims`, `.local/share/mise/shims` | pyenv, rbenv, nodenv, asdf and mise | macOS, Linux |
+| `Library/pnpm` | pnpm add --global with `PNPM_HOME` unset | macOS |
+| `.local/share/pnpm` | pnpm add --global with `PNPM_HOME` unset | Linux |
+| `.nvm/versions/node/<version>/bin` | nvm, one directory per installed Node.js version | macOS, Linux |
+| `scoop/shims` | Scoop | Windows |
+| `.pyenv/pyenv-win/shims` | pyenv-win | Windows |
+| `AppData/Local/Microsoft/WinGet/Links` | winget, for portable packages | Windows |
+
+The nvm versions are the one generated name: `.nvm/versions/node` is listed once, the 32 most recently modified directories whose names are a version such as `v22.11.0` are kept, and each one's `bin` directory is listed. A tool installed somewhere a setting chose, such as a `GOBIN`, a `CARGO_HOME`, an npm prefix or a `PNPM_HOME`, is not listed, and neither are system directories such as `/usr/local/bin` and `/opt/homebrew/bin`, which no account owns.
+
+### What is listed in a directory
+
+- A regular file with an execute bit on macOS and Linux, and every regular file on Windows, which has no execute bit. A regular file with no execute bit, such as the `env` script uv writes into `~/.local/bin`, is not a command and is not listed.
+- A symbolic link, whatever it names (see "Symbolic links").
+- A hidden file, such as `.DS_Store`, a directory, a FIFO, a socket, a device and on Windows a junction are not listed.
+- A name outside the grammar in "What reaches a column" is counted in an `entries_dropped` row for the directory and not listed.
+
+### Symbolic links
+
+A link is listed as `type = 'symlink'` with its text, as written, in `link_target`. On macOS and Linux it is followed one hop when the file it names is in the same home, with the rule the other tables in this family apply to a linked file: the target's directory must not be a cloud storage folder, must be on storage like the home's, and is opened from the home one component at a time with symbolic links refused, so a link to a link is not followed. The remaining columns then describe the target, `link_status = 'followed'`. This is how the Claude Code installer's `~/.local/bin/claude`, a link to a versioned file under `~/.local/share/claude/versions`, gets the release's hash and signature.
+
+A link out of the home, such as `~/bin/code` naming an application bundle or `~/bin/node` naming `/usr/local/bin/node`, is `not_followed` with its text and nothing else, because osquery runs as root and following it would let a user make the table read another account's files. A link whose target does not exist is `dangling`. On Windows, where `pkg/fsscan` has no link reader, every link is `not_followed` with no `link_target`. A link that is not followed is a complete row: its own file, the link, was read in full.
+
+### Code signatures on macOS
+
+On macOS a Mach-O file's embedded signature is parsed from the same open file the hash is read from, so the two describe one file. For a universal binary, the slice this Mac runs is read: arm64 before arm64e and then x86_64 on Apple silicon, and x86_64 on an Intel Mac. The parser follows the kernel's own checks in Apple's xnu, and a signature those checks would refuse is `malformed`.
+
+| `signing_status` | Meaning |
+| --- | --- |
+| `unsigned` | no code signature |
+| `adhoc` | an ad hoc signature, with no certificate and no Team ID |
+| `linker_signed` | an ad hoc signature the linker wrote, as the Go and Rust toolchains do on Apple silicon |
+| `certificate` | a code directory beside a CMS signature, not verified |
+| `malformed` | a signature the kernel would refuse, or one that is neither ad hoc nor certificate signed |
+
+`signing_id` is the code directory's identifier, such as `com.example.tool` or a linker's `a.out`, and `team_id` is reported only for `certificate`. On Linux and Windows the signing columns are empty.
+
+## Columns
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `name` | TEXT | The file name as listed: the command a user types |
+| `type` | TEXT | `file` or `symlink` |
+| `link_target` | TEXT | A link's text as written, empty for a file |
+| `link_status` | TEXT | `followed`, `not_followed` or `dangling` for a link, empty for a file |
+| `format` | TEXT | `mach_o`, `elf`, `pe`, `script` (a `#!` line) or `other`, from the file's first bytes |
+| `signing_status` | TEXT | macOS only, for a Mach-O: see "Code signatures on macOS" |
+| `signing_id` | TEXT | macOS only: the code directory's identifier |
+| `team_id` | TEXT | macOS only, for `certificate`: the Team ID the code directory states |
+| `directory` | TEXT | The directory relative to the home, with forward slashes on every platform |
+| `user` | TEXT | The account, as osquery's `users` table reports it |
+| `uid` | BIGINT | The account's uid, the last component of the SID on Windows |
+| `user_id` | TEXT | The uid on macOS and Linux, the whole SID on Windows |
+| `size` | BIGINT | The file's size in bytes, NULL for a link not followed |
+| `mtime` | BIGINT | The file's modification time in seconds since the epoch, NULL for a link not followed |
+| `sha256` | TEXT | The SHA-256 of the whole file |
+| `cdhash` | TEXT | macOS only: the CDHash of a signed Mach-O, as `codesign -dvvv` shows it |
+| `scan_complete` | INTEGER | 1 when everything this table reports about the row's own file was read |
+| `warning` | TEXT | Why a row is incomplete, or a diagnostic row's finding |
+
+### Column order
+
+The columns run in the order the other inventory tables use: the binary and what its signature states, the directory and account it was found for, its size, time and hashes, and last `scan_complete` and `warning`.
+
+### What `scan_complete` means
+
+`scan_complete` describes a row's own file. It is 1 when the file was read and every value this table reports about it was reported, and 0 on a binary row with a warning, such as a file too large to hash or a value dropped by its grammar, and on every diagnostic row. A diagnostic row about a directory, such as one that could not be listed or had more entries than the table reads, has the directory and no name, and it does not change the rows listed from that directory.
+
+### Warning codes
+
+The warning column contains a fixed sentence for each code, integers and values from closed sets, and nothing else: no filesystem error text, which can quote a path.
+
+| Code | Row | Meaning |
+| --- | --- | --- |
+| `directory_unreadable` | directory | the directory exists and could not be listed, or is a symbolic link, with `reason=` from the closed set of refusals, such as `refused_path` or `denied` |
+| `directory_truncated` | directory | the directory has more entries than the table reads, with `limit=` |
+| `entries_dropped` | directory | entries whose name is outside the grammar, with `count=` |
+| `node_versions_not_listed` | directory | nvm versions not listed: older than the 32 kept, a link, or not a version name, with `count=`, or more entries than are read, with `limit=` |
+| `link_unreadable` | binary | the link could not be read, with `reason=` |
+| `file_unreadable` | binary | the file could not be opened or read, with `reason=`, such as `owner_mismatch` or `cloud_placeholder` |
+| `file_changed_during_read` | binary | the file changed while it was read, so nothing read from it is reported |
+| `file_too_large_to_hash` | binary | the file is larger than the hash cap, with `limit=`, so `sha256` is empty |
+| `hash_budget_reached` | binary | the query hashed its byte budget before this file, with `limit=` |
+| `signature_no_matching_slice` | binary | a universal binary with no slice this Mac runs |
+| `signature_not_read` | binary | load commands or a signature index past the parser's bounds |
+| `values_dropped` | binary | a link target, signing identifier or Team ID outside its grammar, with `count=` |
+
+The codes for the account roster, the home, the time budget and the output caps are shared with the other tables in this family: `roster_unreachable`, `roster_query_failed`, `roster_account_unnamed`, `account_not_inspected`, `accounts_home_unusable`, `home_unreadable`, `account_not_in_roster`, `budget_exhausted_before_home`, `budget_exhausted_during_home`, `cancelled_before_home`, `cancelled_during_home`, `row_limit_reached_before_home`, `row_limit_reached_during_home`, `output_size_reached_before_home` and `output_size_reached_during_home`.
+
+## What reaches a column
+
+Every column has a value from a closed set, an integer, a hash in lowercase hex, the account's name and identifiers as osquery's `users` table reports them, or a value checked against a grammar and the credential check. A value that fails is dropped and counted, never rewritten.
+
+- **`name`** is ASCII letters and digits first, then those, dots, dashes, underscores, plus signs, at signs, commas, equals signs and tildes, at most 128 bytes. A name with a space, a non-ASCII character or a known credential format is counted in `entries_dropped` and its file is not read.
+- **`directory`** is one of the fixed paths above, or an nvm version directory whose version matches `v` and three numbers.
+- **`link_target`** is printable ASCII, a space included, at most 1,024 bytes, with no known credential format and no credential-named assignment. It is the one value written by hand with no narrower grammar, because a user names their directories, so a directory a user names after an opaque secret still reaches the column.
+- **`signing_id`** is ASCII letters, digits, dots, dashes, underscores and plus signs, at most 255 bytes, and `team_id` is ten uppercase letters or digits.
+
+## Containment and reads
+
+- Every directory and file is opened from the account's home one component at a time with symbolic links refused, so a toolchain directory that is a link, such as a `~/bin` a dotfile manager links into place, is `directory_unreadable` with `reason=refused_path`, and nothing in it is listed.
+- A file another account owns is not read and is reported as `file_unreadable` with `reason=owner_mismatch`. A file owned by the account, or by root on macOS and Linux or SYSTEM, Administrators or TrustedInstaller on Windows, is read.
+- Hard links are read, unlike the configuration files the other tables read, because rustup links `cargo`, `rustc` and its other proxies to one file. A file is read only when it has an execute bit or is a followed link's target, and the owner check applies, so a hard link to another account's file is refused.
+- A file whose content a cloud storage provider stores is not read, so a read never makes a provider download a file.
+- The format, the SHA-256 and the signature are read from one open descriptor, which is checked again afterwards, and a file whose identity, size or modification time changed meanwhile is `file_changed_during_read` with nothing read from it reported.
+- A home on a network filesystem is read, as the other tables read it, so the first query hashes its binaries over the network.
+
+## Size caps
+
+| What | Cap | When it is reached |
+| --- | --- | --- |
+| entries read from one directory | 1,024 | the rest are not listed, and a `directory_truncated` row reports it |
+| nvm version directories | 32 listed, the most recently modified, of at most 256 entries read | the rest are not listed, and a `node_versions_not_listed` row reports it |
+| a file hashed | 512 MiB | `sha256` is empty, and the row is `file_too_large_to_hash`, and the signature is still read |
+| bytes hashed in one query that the cache did not have | 4 GiB | later files have no `sha256` and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them |
+| a Mach-O's load commands, its slices and its signature's blobs | 1 MiB, 16 slices and 64 blobs | the signature is not read, and the row is `signature_not_read` |
+| the signing identifier and Team ID read | 256 bytes | the value is dropped and counted in `values_dropped` |
+| binary rows in one query | 50,000 | the account being read keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each later account gets `row_limit_reached_before_home` |
+| bytes of binary rows in one query | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
+
+## Query budget and cost
+
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default, checked before each directory and each file. An account it does not reach gets a row saying so.
+
+The cost is reading each binary once: hashing is about 2 GB/s on Apple silicon, and the signature is a few small reads. What a query reads is cached in the extension's memory, keyed by each file's device, inode, size, modification time and status change time, so an unchanged file is not read again, and a file that self-updates or is replaced is read on the next query. The cache keeps at most 4,096 files and starts over when full. Nothing is cached on Windows, where every query reads every file. On the development Mac, with 36 rows and 1.4 GB of binaries already in the page cache, the first query took 1.2 seconds and later ones 0.3 seconds, most of it the roster query through the extension socket. A `name =` constraint reads only the files with that name.
+
+## Accounts that share a home
+
+Two accounts with the same identity and home are scanned once, and the rows reported under each, as in the other tables in this family.
+
+## Narrowing by user
+
+`WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A requested account the roster does not contain gets an `account_not_in_roster` row.
+
+## Narrowing by name
+
+`WHERE name = 'claude'` reaches the table as an equality constraint. Each directory is still listed, and only the entries with that name are read, so a join from another table's command name reads only the files it names. `name = ''` selects the diagnostic rows, so it reads everything.
+
+## Joining with `users`
+
+Put this table first and join with `LEFT JOIN`, which scans it once and keeps the diagnostic rows that have no `uid`. On Windows join on `user_id`, the whole SID, which osquery's `users` table reports as `uuid`:
+
+```sql
+SELECT u.username, u.description, t.*
+FROM home_toolchain_binaries t LEFT JOIN users u USING (uid);
+```
+
+## Example queries
+
+The binary each MCP server's command names. A name can be in several directories, and this lists each. The `command_basename != ''` condition keeps the two tables' diagnostic rows, which both have an empty name, from matching each other:
+
+```sql
+SELECT m.user, m.server_name, m.command_basename, b.directory, b.signing_status, b.team_id,
+       b.cdhash, b.sha256
+FROM mcp_servers m
+JOIN home_toolchain_binaries b ON b.name = m.command_basename AND b.user = m.user
+WHERE m.command_basename != '';
+```
+
+Home-installed Mach-O binaries no Team ID can name, which a Santa TEAMID or SIGNINGID rule cannot cover and only a CDHASH rule can:
+
+```sql
+SELECT user, directory, name, signing_status, signing_id, cdhash FROM home_toolchain_binaries
+WHERE format = 'mach_o' AND signing_status IN ('unsigned', 'adhoc', 'linker_signed', 'malformed');
+```
+
+Every computer with a build a bulletin names, by SHA-256 or CDHash:
+
+```sql
+SELECT user, directory, name, link_target FROM home_toolchain_binaries
+WHERE sha256 = '<sha256>' OR cdhash = '<cdhash>';
+```
+
+The Claude Code releases installed, from the link its installer maintains:
+
+```sql
+SELECT user, link_target, team_id, cdhash FROM home_toolchain_binaries
+WHERE directory = '.local/bin' AND name = 'claude';
+```
+
+Diagnostics, with the columns that say where:
+
+```sql
+SELECT user, directory, name, warning FROM home_toolchain_binaries WHERE warning != '';
+```

@@ -1,0 +1,47 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "home_toolchain_binaries",
+    srcs = [
+        "discover.go",
+        "fileid_darwin.go",
+        "fileid_linux.go",
+        "fileid_other.go",
+        "fileid_unix.go",
+        "home_toolchain_binaries.go",
+        "inspect.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/home_toolchain_binaries",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/machosig",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
+
+go_test(
+    name = "home_toolchain_binaries_test",
+    srcs = [
+        "fifo_unix_test.go",
+        "helpers_test.go",
+        "home_toolchain_binaries_test.go",
+        "links_unix_test.go",
+        "norace_test.go",
+        "race_test.go",
+        "signature_unix_test.go",
+    ],
+    embed = [":home_toolchain_binaries"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/machosig",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
