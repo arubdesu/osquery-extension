@@ -67,9 +67,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"reported, and the next query reads it again",
 	warnFileTooLargeToHash: "this binary is larger than the limit this table hashes, so its " +
 		"sha256 is not reported",
-	warnHashBudgetReached: "this query hashed as many bytes as one query hashes before reaching " +
-		"this binary, so its sha256 is not reported, and a later query, with the binaries before it " +
-		"cached, hashes it",
+	warnHashBudgetReached: "this query read as many bytes for hashes and signatures as one query " +
+		"reads before reaching this binary, so its sha256 is not reported. A later query hashes it " +
+		"once the binaries before it are cached, which they are not on Windows or on a network " +
+		"filesystem, and there a query with a name constraint for fewer binaries hashes it",
 	warnSignatureNoSlice: "this universal binary has no slice this Mac runs, so its signature " +
 		"is not reported",
 	warnSignatureNotRead: "this binary's load commands, slices or signature are larger than this " +

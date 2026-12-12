@@ -1,11 +1,14 @@
 package home_toolchain_binaries
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 )
 
 // makeExecutable sets the execute bits on each path. Windows has none, and lists every file.
@@ -31,4 +34,19 @@ func clearCache() {
 // emptyQuery is a query with no constraints.
 func emptyQuery() table.QueryContext {
 	return table.QueryContext{Constraints: map[string]table.ConstraintList{}}
+}
+
+// listDir lists one directory of account's home, stored as storage, with state.
+func listDir(state *queryState, account fsscan.UserHome, storage fsscan.ErrClass,
+	dir string) []row {
+	rows, _ := state.directoryRows(context.Background(), account, storage, farDeadline(), dir)
+	return rows
+}
+
+// settledState is a query whose clock is a minute ahead, so the files a test just wrote count as
+// settled and their inspections are cached.
+func settledState(goos string) *queryState {
+	state := newQueryState(nil, testSeams(), goos)
+	state.now = func() time.Time { return time.Now().Add(time.Minute) }
+	return state
 }

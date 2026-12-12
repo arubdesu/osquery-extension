@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/machosig"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
@@ -160,22 +163,22 @@ func TestTheHashLimitsLeaveARowIncomplete(t *testing.T) {
 
 	state := newQueryState(nil, testSeams(), runtime.GOOS)
 	state.maxHashSize = 32
-	rows := state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), "go/bin")
+	rows := listDir(state, account, fsscan.ClassNone, "go/bin")
 	if len(rows) != 2 || rows[0].Entry.SHA256 == "" || !rows[0].ScanComplete ||
 		rows[1].Entry.SHA256 != "" || rows[1].ScanComplete ||
 		rows[1].Warning.Code != warnFileTooLargeToHash {
 		t.Errorf("rows = %+v, want aa-small hashed and bb-large over the cap", rows)
 	}
 
-	state = newQueryState(nil, testSeams(), runtime.GOOS)
+	state = settledState(runtime.GOOS)
 	state.maxHashBytes = 63
 	clearCache()
-	rows = state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), "go/bin")
+	rows = listDir(state, account, fsscan.ClassNone, "go/bin")
 	if len(rows) != 2 || rows[1].Entry.SHA256 != "" || rows[1].Warning.Code != warnHashBudgetReached {
 		t.Fatalf("rows = %+v, want bb-large past the budget", rows)
 	}
-	state = newQueryState(nil, testSeams(), runtime.GOOS)
-	rows = state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), "go/bin")
+	state = settledState(runtime.GOOS)
+	rows = listDir(state, account, fsscan.ClassNone, "go/bin")
 	if rows[1].Entry.SHA256 == "" || !rows[1].ScanComplete {
 		t.Errorf("a later query: rows = %+v, want bb-large hashed", rows)
 	}
@@ -184,8 +187,10 @@ func TestTheHashLimitsLeaveARowIncomplete(t *testing.T) {
 	}
 }
 
-// TestACachedFileIsReadAgainWhenItChanges: an unchanged file comes from the cache, and a file
-// rewritten in place is hashed again.
+// TestACachedFileIsReadAgainWhenItChanges: a file whose times are not yet settled is never
+// cached, so a same-size rewrite within one timestamp tick is hashed again, a settled file comes
+// from the cache, a file rewritten after it was cached is hashed again, and nothing in a home on
+// a network filesystem is cached.
 func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("nothing is cached on Windows")
@@ -198,18 +203,135 @@ func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
 	account.UID, account.ID = testutil.Account()
 	account.ID = account.UID
 	clearCache()
+	listDir(newQueryState(nil, testSeams(), runtime.GOOS), account, fsscan.ClassNone, ".bun/bin")
 	state := newQueryState(nil, testSeams(), runtime.GOOS)
-	state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), ".bun/bin")
-	state = newQueryState(nil, testSeams(), runtime.GOOS)
-	rows := state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), ".bun/bin")
+	if listDir(state, account, fsscan.ClassNone, ".bun/bin"); state.hashedBytes == 0 {
+		t.Error("a file written within the settle window came from the cache")
+	}
+
+	listDir(settledState(runtime.GOOS), account, fsscan.ClassNone, ".bun/bin")
+	state = settledState(runtime.GOOS)
+	rows := listDir(state, account, fsscan.ClassNone, ".bun/bin")
 	if state.hashedBytes != 0 || len(rows) != 1 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho one\n") {
 		t.Errorf("unchanged: hashed %d bytes, rows %+v, want the cached hash", state.hashedBytes, rows)
 	}
 	testutil.WriteFile(t, path, "#!/bin/sh\necho two\n")
 	state = newQueryState(nil, testSeams(), runtime.GOOS)
-	rows = state.directoryRows(context.Background(), account, fsscan.ClassNone, farDeadline(), ".bun/bin")
+	rows = listDir(state, account, fsscan.ClassNone, ".bun/bin")
 	if state.hashedBytes == 0 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho two\n") {
 		t.Errorf("rewritten: hashed %d bytes, rows %+v, want the new hash", state.hashedBytes, rows)
+	}
+
+	clearCache()
+	listDir(settledState(runtime.GOOS), account, fsscan.ClassNetworkFilesystem, ".bun/bin")
+	state = settledState(runtime.GOOS)
+	if listDir(state, account, fsscan.ClassNetworkFilesystem, ".bun/bin"); state.hashedBytes == 0 {
+		t.Error("a file in a home on a network filesystem came from the cache")
+	}
+}
+
+// TestTheBudgetIsReportedOncePerHome: a query cancelled part way through a directory gets one
+// cancelled row for the home, not one from the directory and another from the next.
+func TestTheBudgetIsReportedOncePerHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, name := range []string{"one", "two"} {
+		testutil.WriteFile(t, filepath.Join(home, ".local", "bin", name), "#!/bin/sh\n")
+		makeExecutable(t, filepath.Join(home, ".local", "bin", name))
+	}
+	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "three"), "#!/bin/sh\n")
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	if account.ID == "" {
+		account.ID = account.UID
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seams := testSeams()
+	// The first file's open cancels the query.
+	seams.CloudPlaceholder = func(*os.File) (bool, error) { cancel(); return false, nil }
+	rows := newQueryState(nil, seams, runtime.GOOS).homeRows(ctx, account, fsscan.ClassNone,
+		farDeadline())
+	cancelled := 0
+	for _, r := range rows {
+		if r.Warning.Code == projectscan.WarnCancelledInHome {
+			cancelled++
+		}
+	}
+	if cancelled != 1 {
+		t.Errorf("rows = %+v, want one %s row", rows, projectscan.WarnCancelledInHome)
+	}
+}
+
+// TestBothTooLongSigningValuesAreCounted: an identifier and a Team ID both longer than the
+// parser reads count as two dropped values.
+func TestBothTooLongSigningValuesAreCounted(t *testing.T) {
+	var entry binaryEntry
+	entry.applyInspection(inspection{signed: true, signature: machosig.Signature{
+		Status: machosig.StatusCertificate, IdentifierTooLong: true, TeamIDTooLong: true}})
+	if dropped := checkValues(&entry); dropped != 2 {
+		t.Errorf("checkValues = %d, want 2", dropped)
+	}
+}
+
+// TestFormatsAreDecidedFromTheFirstBytes: a Java class file, which shares a universal binary's
+// magic number, is not a Mach-O and is complete, a Mach-O too short for its header is a Mach-O
+// whose signature on macOS is malformed, and the signature's reads count toward the budget.
+func TestFormatsAreDecidedFromTheFirstBytes(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	files := map[string]string{
+		"Main":  "\xca\xfe\xba\xbe\x00\x00\x00\x41rest of a class file",
+		"tiny":  "\xcf\xfa\xed\xfe",
+		"thin":  "\xcf\xfa\xed\xfe" + strings.Repeat("\x00", 60),
+		"elf64": "\x7fELF\x02\x01\x01\x00",
+	}
+	for name, content := range files {
+		testutil.WriteFile(t, filepath.Join(home, "go", "bin", name), content)
+		makeExecutable(t, filepath.Join(home, "go", "bin", name))
+	}
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	if account.ID == "" {
+		account.ID = account.UID
+	}
+	clearCache()
+	state := newQueryState(nil, testSeams(), "darwin")
+	got := map[string]row{}
+	for _, r := range listDir(state, account, fsscan.ClassNone, "go/bin") {
+		got[r.Entry.Name] = r
+	}
+	if main := got["Main"]; main.Entry.Format != formatOther || !main.ScanComplete ||
+		main.Entry.SigningStatus != "" {
+		t.Errorf("Main = %+v, want format other, complete, with no signature", main)
+	}
+	if tiny := got["tiny"]; tiny.Entry.Format != formatMachO ||
+		tiny.Entry.SigningStatus != string(machosig.StatusMalformed) || !tiny.ScanComplete {
+		t.Errorf("tiny = %+v, want a complete Mach-O row with a malformed signature", tiny)
+	}
+	// Where no signature is read, the first bytes alone decide.
+	for _, r := range listDir(newQueryState(nil, testSeams(), "linux"), account, fsscan.ClassNone,
+		"go/bin") {
+		if r.Entry.Name == "Main" && r.Entry.Format != formatOther {
+			t.Errorf("Main with Linux rules = %+v, want format other", r)
+		}
+	}
+	if got["elf64"].Entry.Format != formatELF {
+		t.Errorf("elf64 = %+v, want format elf", got["elf64"])
+	}
+	total := int64(0)
+	for _, content := range files {
+		total += int64(len(content))
+	}
+	if state.hashedBytes <= total {
+		t.Errorf("hashed %d bytes, want more than the files' %d, with the signature reads", state.hashedBytes, total)
+	}
+}
+
+// TestTheBudgetSentenceSaysWhereNothingIsCached: the hash budget warning promises a later query
+// only where the cache applies, and names the constraint that works where it does not.
+func TestTheBudgetSentenceSaysWhereNothingIsCached(t *testing.T) {
+	sentence := warnSentences[warnHashBudgetReached]
+	if !strings.Contains(sentence, "Windows") || !strings.Contains(sentence, "name constraint") {
+		t.Errorf("sentence = %q, want Windows and the name constraint named", sentence)
 	}
 }
 
@@ -232,6 +354,30 @@ func TestNodeVersionsAreListedByGrammar(t *testing.T) {
 	if warning := warnings(rows)[nvmVersionsDir]; !strings.HasPrefix(warning,
 		warnSentences[warnVersionsNotListed]) || !strings.Contains(warning, "count=1") {
 		t.Errorf("nvm warning = %q, want %s with count=1", warning, warnVersionsNotListed)
+	}
+}
+
+// TestNodeVersionsAreKeptAfterTheGrammar: directories with other names, however recent, do not
+// push the one version past the keep.
+func TestNodeVersionsAreKeptAfterTheGrammar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("nvm-windows installs outside the profile, which is not read")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	versions := filepath.Join(home, ".nvm", "versions", "node")
+	testutil.WriteFile(t, filepath.Join(versions, "v1.2.3", "bin", "node"), "x")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(versions, "v1.2.3"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index <= maxNodeVersions; index++ {
+		testutil.WriteFile(t, filepath.Join(versions, "other"+strconv.Itoa(index), "x"), "x")
+	}
+	dirs, finding := nodeVersionDirs(home)
+	if len(dirs) != 1 || dirs[0] != ".nvm/versions/node/v1.2.3/bin" ||
+		finding.Count != maxNodeVersions+1 {
+		t.Errorf("dirs = %v, finding = %+v, want v1.2.3 and %d counted", dirs, finding,
+			maxNodeVersions+1)
 	}
 }
 
@@ -267,8 +413,8 @@ func TestHashingStreamsTheFile(t *testing.T) {
 	var before, after runtime.MemStats
 	clearCache()
 	runtime.ReadMemStats(&before)
-	rows := newQueryState(nil, testSeams(), runtime.GOOS).directoryRows(context.Background(),
-		account, fsscan.ClassNone, farDeadline(), "go/bin")
+	rows := listDir(newQueryState(nil, testSeams(), runtime.GOOS), account, fsscan.ClassNone,
+		"go/bin")
 	runtime.ReadMemStats(&after)
 	if len(rows) != 1 || rows[0].Entry.SHA256 == "" {
 		t.Fatalf("rows = %+v, want large hashed", rows)

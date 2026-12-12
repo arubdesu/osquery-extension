@@ -144,10 +144,27 @@ func TestNoLinkIsFollowedOnWindows(t *testing.T) {
 	account := fsscan.UserHome{Name: "alice", Path: home}
 	account.UID, _ = testutil.Account()
 	account.ID = account.UID
-	rows := newQueryState(nil, testSeams(), "windows").directoryRows(t.Context(), account,
-		fsscan.ClassNone, farDeadline(), ".local/bin")
+	rows := listDir(newQueryState(nil, testSeams(), "windows"), account, fsscan.ClassNone,
+		".local/bin")
 	if len(rows) != 1 || rows[0].Entry.LinkStatus != linkNotFollowed || rows[0].Entry.LinkTarget != "" ||
 		!rows[0].Warning.Empty() || !rows[0].ScanComplete {
 		t.Errorf("rows = %+v, want one complete link not followed, with no text", rows)
+	}
+}
+
+// TestALinkRemovedSinceTheListingIsSkipped: a link whose text cannot be read because it no
+// longer exists is skipped, as a removed file is, rather than reported as unreadable.
+func TestALinkRemovedSinceTheListingIsSkipped(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, _ = testutil.Account()
+	account.ID = account.UID
+	removed := fsscan.ListedEntry{Name: "gone", Kind: os.ModeSymlink}
+	if found, listed := newQueryState(nil, testSeams(), "linux").inspectEntry(account,
+		fsscan.ClassNone, ".local/bin", removed); listed {
+		t.Errorf("row = %+v, want the removed link skipped", found)
 	}
 }

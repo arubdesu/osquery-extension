@@ -136,9 +136,9 @@ type binaryEntry struct {
 	Modified int64
 	SHA256   string
 	CDHash   string
-	// SigningValuesTooLong is set when the signature states an identifier or Team ID longer than
-	// pkg/machosig reads, which is then not reported.
-	SigningValuesTooLong bool
+	// SigningValuesTooLong counts the identifier and Team ID the signature states that are longer
+	// than pkg/machosig reads, which are then not reported.
+	SigningValuesTooLong int
 }
 
 // Listed reports whether the entry describes a binary rather than a finding.
@@ -149,8 +149,8 @@ type row = projectscan.Row[binaryEntry, struct{}]
 
 // The grammars a value passes before it is reported.
 var (
-	// fileName admits the names commands have: ASCII letters and digits first, then those, dots,
-	// dashes, underscores, plus signs, at signs, commas, equals signs and tildes. A space, a
+	// fileName admits the names commands have: an ASCII letter, digit or underscore first, then
+	// those, dots, dashes, plus signs, at signs, commas, equals signs and tildes. A space, a
 	// separator and a control character are outside it, as is a hidden file's leading dot.
 	fileName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+@,=~-]{0,127}$`)
 	// signingID admits the identifiers codesign and the linkers write: reverse-DNS names,
@@ -186,9 +186,7 @@ func checkValues(entry *binaryEntry) int {
 		entry.TeamID = ""
 		dropped++
 	}
-	if entry.SigningValuesTooLong {
-		dropped++
-	}
+	dropped += entry.SigningValuesTooLong
 	return dropped
 }
 

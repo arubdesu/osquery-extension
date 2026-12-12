@@ -107,7 +107,7 @@ The warning column contains a fixed sentence for each code, integers and values 
 | `file_unreadable` | binary | the file could not be opened or read, with `reason=`, such as `owner_mismatch` or `cloud_placeholder` |
 | `file_changed_during_read` | binary | the file changed while it was read, so nothing read from it is reported |
 | `file_too_large_to_hash` | binary | the file is larger than the hash cap, with `limit=`, so `sha256` is empty |
-| `hash_budget_reached` | binary | the query hashed its byte budget before this file, with `limit=` |
+| `hash_budget_reached` | binary | the query read its byte budget for hashes and signatures before this file, with `limit=` |
 | `signature_no_matching_slice` | binary | a universal binary with no slice this Mac runs |
 | `signature_not_read` | binary | load commands, slices, a signature index or a code directory past the parser's bounds |
 | `values_dropped` | binary | a link target, signing identifier or Team ID outside its grammar, with `count=` |
@@ -118,10 +118,10 @@ The codes for the account roster, the home, the time budget and the output caps 
 
 Every column has a value from a closed set, an integer, a hash in lowercase hex, the account's name and identifiers as osquery's `users` table reports them, or a value checked against a grammar and the credential check. A value that fails is dropped and counted, never rewritten.
 
-- **`name`** is ASCII letters and digits first, then those, dots, dashes, underscores, plus signs, at signs, commas, equals signs and tildes, at most 128 bytes. A name with a space, a non-ASCII character or a known credential format is counted in `entries_dropped` and its file is not read.
+- **`name`** is an ASCII letter, digit or underscore first, then those, dots, dashes, plus signs, at signs, commas, equals signs and tildes, at most 128 bytes. A name with a space, a non-ASCII character or a known credential format is counted in `entries_dropped` and its file is not read.
 - **`directory`** is one of the fixed paths above, or an nvm version directory whose version matches `v` and three numbers.
 - **`link_target`** is printable ASCII, a space included, at most 1,024 bytes, with no known credential format and no credential-named assignment. It is the one value written by hand with no narrower grammar, because a user names their directories, so a directory a user names after an opaque secret still reaches the column.
-- **`signing_id`** is ASCII letters, digits, dots, dashes, underscores and plus signs, at most 255 bytes, and `team_id` is ten uppercase letters or digits.
+- **`signing_id`** is an ASCII letter or digit first, then those, dots, dashes, underscores and plus signs, at most 255 bytes, and `team_id` is ten uppercase letters or digits.
 
 ## Containment and reads
 
@@ -130,7 +130,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 - Hard links are read, unlike the configuration files the other tables read, because rustup links `cargo`, `rustc` and its other proxies to one file. A file is read only when it has an execute bit or is a followed link's target, and the owner check applies, so a hard link to another account's file is refused.
 - A file whose content a cloud storage provider stores is not read, so a read never makes a provider download a file.
 - The format, the SHA-256 and the signature are read from one open descriptor, which is checked again afterwards, and a file whose identity, size or modification time changed meanwhile is `file_changed_during_read` with nothing read from it reported.
-- A home on a network filesystem is read, as the other tables read it, so the first query hashes its binaries over the network.
+- A home on a network filesystem is read, as the other tables read it, so every query hashes its binaries over the network.
 
 ## Size caps
 
@@ -139,7 +139,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 | entries read from one directory | 1,024 | the rest are not listed, and a `directory_truncated` row reports it |
 | nvm version directories | 32 listed, the most recently modified, of at most 256 entries read | the rest are not listed, and a `node_versions_not_listed` row reports it |
 | a file hashed | 512 MiB | `sha256` is empty, and the row is `file_too_large_to_hash`, and the signature is still read |
-| bytes hashed in one query that the cache did not have | 4 GiB | later files have no `sha256` and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them |
+| bytes read for hashes and signatures in one query that the cache did not have | 4 GiB | later files have no `sha256` and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them. Where nothing is cached, on Windows and on a network filesystem, the same files are read first each time, and a `name =` constraint reads the others |
 | a Mach-O's load commands, its slices, its signature's blobs and a code directory | 1 MiB, 16 slices, 64 blobs and 32 MiB | the signature is not read, and the row is `signature_not_read` |
 | the signing identifier and Team ID read | 256 bytes | the value is dropped and counted in `values_dropped` |
 | binary rows in one query | 50,000 | the account being read keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each later account gets `row_limit_reached_before_home` |
@@ -149,7 +149,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 
 One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default, checked before each directory and each file. An account it does not reach gets a row saying so.
 
-The cost is reading each binary once: hashing is about 2 GB/s on Apple silicon, and the signature is a few small reads. What a query reads is cached in the extension's memory, keyed by each file's device, inode, size, modification time and status change time, so an unchanged file is not read again, and a file that self-updates or is replaced is read on the next query. The cache keeps at most 4,096 files and starts over when full. Nothing is cached on Windows, where every query reads every file. On the development Mac, with 36 rows and 1.4 GB of binaries already in the page cache, the first query took 1.2 seconds and later ones 0.3 seconds, most of it the roster query through the extension socket. A `name =` constraint reads only the files with that name.
+The cost is reading each binary once: hashing is about 2 GB/s on Apple silicon, and the signature is a few small reads. What a query reads is cached in the extension's memory, keyed by each file's device, inode, size, modification time and status change time, so an unchanged file is not read again, and a file that self-updates or is replaced is read on the next query. A file is cached only when both of its times are more than 3 seconds before the query read it, so a rewrite of the same size within one tick of the filesystem's clock cannot match the times the cache recorded: every write after the read sets the status change time to the time of that write. The cache keeps at most 4,096 files and starts over when full. Nothing is cached on Windows, or in a home on a network or userspace filesystem, whose times come from another computer's clock, so there every query reads every file. A Mac whose clock is set back by more than 3 seconds after a file was cached can match a later rewrite to the cached times until the cache starts over. On the development Mac, with 36 rows and 1.4 GB of binaries already in the page cache, the first query took 1.2 seconds and later ones 0.3 seconds, most of it the roster query through the extension socket. A `name =` constraint reads only the files with that name.
 
 ## Accounts that share a home
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/machosig"
@@ -28,10 +29,17 @@ import (
 // its signature on macOS, and without a sha256.
 const maxHashSize = 512 << 20
 
-// maxHashBytesPerQuery bounds the bytes one query hashes that the cache did not already have,
-// so a first query on a computer with many large binaries cannot take minutes. A file past it is
-// listed without a sha256, and a later query, with the files before it cached, hashes it.
+// maxHashBytesPerQuery bounds the bytes one query reads for hashes and signatures that the cache
+// did not already have, so a first query on a computer with many large binaries cannot take
+// minutes. A file past it is listed without a sha256, and a later query, with the files before
+// it cached, hashes it.
 const maxHashBytesPerQuery = 4 << 30
+
+// settleWindow is how long before a query's read both of a file's times must be for its
+// inspection to be cached: longer than the coarsest timestamp tick of the filesystems a home is
+// on, two seconds on FAT, so a rewrite within one tick of the times the cache recorded cannot
+// happen after the read.
+const settleWindow = 3 * time.Second
 
 // The values of the type and link_status columns, and the format column's.
 const (
@@ -58,6 +66,8 @@ type queryState struct {
 	// host is the CPU whose kernel's checks a signature is read with.
 	host        machosig.Host
 	hashedBytes int64
+	// now is the clock a file's times are compared with before its inspection is cached.
+	now func() time.Time
 	// maxHashSize and maxHashBytes are the constants of the same names, lowered by tests.
 	maxHashSize  int64
 	maxHashBytes int64
@@ -65,7 +75,7 @@ type queryState struct {
 
 // newQueryState returns the state for one query on goos.
 func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos string) *queryState {
-	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(),
+	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
 		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery}
 }
 
@@ -90,6 +100,9 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 	if entry.Kind == os.ModeSymlink {
 		result.Entry.Type = typeSymlink
 		target, finding := query.followLink(account.Path, homeStorage, dir, entry.Name, &result.Entry)
+		if finding.Code == warnLinkUnreadable && finding.Class == fsscan.ClassAbsent {
+			return row{}, false // removed since the listing, as a file is
+		}
 		if !finding.Empty() || target == "" {
 			result.Warning = finding
 			result.ScanComplete = finding.Empty()
@@ -97,7 +110,7 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 		}
 		rel = target
 	}
-	result, listed := query.inspectFile(account, rel, result)
+	result, listed := query.inspectFile(account, homeStorage, rel, result)
 	return withValuesChecked(result), listed
 }
 
@@ -145,7 +158,8 @@ func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, di
 
 // inspectFile opens rel, relative to the home, and fills in the file columns of result. A
 // regular file with no execute bit is not listed unless it is a link's target.
-func (query *queryState) inspectFile(account fsscan.UserHome, rel string, result row) (row, bool) {
+func (query *queryState) inspectFile(account fsscan.UserHome, homeStorage fsscan.ErrClass,
+	rel string, result row) (row, bool) {
 	opts := query.seams.ReadOpts(0, account.OwnerID())
 	// Hard links are ordinary in a bin directory: rustup links cargo, rustc and the other proxies
 	// to one file. The owner check still refuses a file another account owns, and only a file with
@@ -185,6 +199,7 @@ func (query *queryState) inspectFile(account fsscan.UserHome, rel string, result
 		result.Warning = cached.finding
 		return result, true
 	}
+	start := query.now()
 	inspection := query.inspectOpen(file, info)
 	after, err := file.Stat()
 	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
@@ -197,7 +212,9 @@ func (query *queryState) inspectFile(account fsscan.UserHome, rel string, result
 		result.Warning = projectscan.Warning{Code: warnFileChanged}
 		return result, true
 	}
-	if inspection.cacheable {
+	// A home on a network or userspace filesystem reports times from another clock, so a
+	// settled time there proves nothing about a later write, and nothing read there is cached.
+	if inspection.cacheable && homeStorage == fsscan.ClassNone && before.settledBefore(start) {
 		store(before, identified, inspection)
 	}
 	result.Entry.applyInspection(inspection)
@@ -234,14 +251,20 @@ func (entry *binaryEntry) applyInspection(found inspection) {
 		entry.CDHash = found.signature.CDHash
 		entry.SigningID = found.signature.Identifier
 		entry.TeamID = found.signature.TeamID
-		entry.SigningValuesTooLong = found.signature.IdentifierTooLong || found.signature.TeamIDTooLong
+		entry.SigningValuesTooLong = 0
+		for _, tooLong := range []bool{found.signature.IdentifierTooLong,
+			found.signature.TeamIDTooLong} {
+			if tooLong {
+				entry.SigningValuesTooLong++
+			}
+		}
 	}
 }
 
 // inspectOpen reads the format, the SHA-256 and, on macOS, the signature of the open file.
 func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection {
 	found := inspection{format: formatOther, complete: true, cacheable: true}
-	var prefix [4]byte
+	var prefix [8]byte
 	count, err := file.ReadAt(prefix[:], 0)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return inspection{finding: projectscan.Warning{Code: warnFileUnreadable,
@@ -249,13 +272,20 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	}
 	found.format = formatOf(prefix[:count])
 	if query.goos == "darwin" && found.format == formatMachO {
-		signature, err := machosig.Read(file, info.Size(), query.host)
+		// The signature's reads count toward the query's byte budget, as the hash's do.
+		counted := &countingReader{file: file}
+		signature, err := machosig.Read(counted, info.Size(), query.host)
+		query.hashedBytes += counted.read
 		switch {
 		case err == nil:
 			found.signature, found.signed = signature, true
 		case errors.Is(err, machosig.ErrNoSlice):
 			found.note(projectscan.Warning{Code: warnSignatureNoSlice})
-		case errors.Is(err, machosig.ErrNotMachO), errors.Is(err, machosig.ErrTooLarge):
+		case errors.Is(err, machosig.ErrNotMachO):
+			// IsMachO and Read decide from the same bytes, so this is a file replaced since its
+			// first bytes were read, which the check after the reads reports.
+			found.format = formatOther
+		case errors.Is(err, machosig.ErrTooLarge):
 			found.note(projectscan.Warning{Code: warnSignatureNotRead})
 		default:
 			return inspection{format: found.format, finding: projectscan.Warning{
@@ -282,12 +312,24 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	return found
 }
 
-// formatOf names a file's format from its first four bytes.
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	file io.ReaderAt
+	read int64
+}
+
+func (reader *countingReader) ReadAt(buffer []byte, offset int64) (int, error) {
+	count, err := reader.file.ReadAt(buffer, offset)
+	reader.read += int64(count)
+	return count, err
+}
+
+// formatOf names a file's format from its first eight bytes, or as many as it has.
 func formatOf(prefix []byte) string {
 	switch {
 	case machosig.IsMachO(prefix):
 		return formatMachO
-	case len(prefix) == 4 && string(prefix) == "\x7fELF":
+	case len(prefix) >= 4 && string(prefix[:4]) == "\x7fELF":
 		return formatELF
 	case len(prefix) >= 2 && string(prefix[:2]) == "MZ":
 		return formatPE
@@ -299,9 +341,11 @@ func formatOf(prefix []byte) string {
 
 // The inspection cache, keyed by a file's identity: the device, inode, size and the
 // modification and status change times. A rewrite or an atomic replacement changes at least one,
-// so a file that self-updates is read again on the next query, and an unchanged one is not.
-// It is bounded, and emptied when full, so a home whose binaries are replaced constantly cannot
-// grow it. Where a file has no identity, on Windows, nothing is cached.
+// so a file that self-updates is read again on the next query, and an unchanged one is not. A
+// file is stored only when its times settled before the read, see settleWindow, and only from a
+// home on a local filesystem. It is bounded, and emptied when full, so a home whose binaries are
+// replaced constantly cannot grow it. Where a file has no identity, on Windows, nothing is
+// cached.
 const maxCachedInspections = 4096
 
 var (

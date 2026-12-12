@@ -97,34 +97,48 @@ func (query *queryState) homeRows(ctx context.Context, account fsscan.UserHome,
 	}
 	for _, dir := range dirs {
 		if !fsscan.BudgetRemains(ctx, deadline) {
-			code := projectscan.WarnBudgetExhaustedInHome
-			if ctx.Err() != nil {
-				code = projectscan.WarnCancelledInHome
-			}
-			return append(out, row{Warning: projectscan.Warning{Code: code}})
+			return append(out, budgetRow(ctx))
 		}
-		out = append(out, query.directoryRows(ctx, account, homeStorage, deadline, dir)...)
+		rows, stopped := query.directoryRows(ctx, account, homeStorage, deadline, dir)
+		out = append(out, rows...)
+		if stopped {
+			return append(out, budgetRow(ctx))
+		}
 	}
 	return out
+}
+
+// budgetRow is the one row for a home whose reads the time budget or a cancellation stopped.
+func budgetRow(ctx context.Context) row {
+	code := projectscan.WarnBudgetExhaustedInHome
+	if ctx.Err() != nil {
+		code = projectscan.WarnCancelledInHome
+	}
+	return row{Warning: projectscan.Warning{Code: code}}
 }
 
 // nodeVersionDirs returns the bin directory of each nvm version to list, and a finding when
 // some were not: more versions than maxNodeVersions, a version directory that is a link, or a
 // name that is not a version.
 func nodeVersionDirs(home string) ([]string, projectscan.Warning) {
-	names, older, links, truncated, err := fsscan.ListRecentDirNames(home,
-		filepath.FromSlash(nvmVersionsDir), maxNodeVersions, maxVersionEntries)
+	// Every directory read is ranked, and the versions are kept from it newest first, so
+	// directories with other names cannot push a version past the keep.
+	names, _, links, truncated, err := fsscan.ListRecentDirNames(home,
+		filepath.FromSlash(nvmVersionsDir), maxVersionEntries, maxVersionEntries)
 	if err != nil {
 		return nil, projectscan.Warning{Code: warnDirectoryUnreadable, Class: fsscan.ClassifyError(err)}
 	}
 	var dirs []string
-	dropped := 0
+	dropped, older := 0, 0
 	for _, name := range names {
-		if !nodeVersion.MatchString(name) {
+		switch {
+		case !nodeVersion.MatchString(name):
 			dropped++
-			continue
+		case len(dirs) == maxNodeVersions:
+			older++
+		default:
+			dirs = append(dirs, path.Join(nvmVersionsDir, name, "bin"))
 		}
-		dirs = append(dirs, path.Join(nvmVersionsDir, name, "bin"))
 	}
 	switch {
 	case truncated:
@@ -136,9 +150,10 @@ func nodeVersionDirs(home string) ([]string, projectscan.Warning) {
 }
 
 // directoryRows lists one directory: a row for each executable regular file and each symbolic
-// link, and a diagnostic row for each reason the listing is short.
+// link, and a diagnostic row for each reason the listing is short. stopped reports that the
+// time budget or a cancellation ended the listing, which the caller reports once for the home.
 func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserHome,
-	homeStorage fsscan.ErrClass, deadline time.Time, dir string) []row {
+	homeStorage fsscan.ErrClass, deadline time.Time, dir string) (rows []row, stopped bool) {
 	diagnostic := func(w projectscan.Warning) row {
 		return row{Entry: binaryEntry{Directory: dir}, Warning: w}
 	}
@@ -146,7 +161,7 @@ func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserH
 		maxDirectoryEntries)
 	if err != nil {
 		return []row{diagnostic(projectscan.Warning{Code: warnDirectoryUnreadable,
-			Class: fsscan.ClassifyError(err)})}
+			Class: fsscan.ClassifyError(err)})}, false
 	}
 	var out []row
 	dropped := 0
@@ -167,11 +182,7 @@ func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserH
 			continue
 		}
 		if !fsscan.BudgetRemains(ctx, deadline) {
-			code := projectscan.WarnBudgetExhaustedInHome
-			if ctx.Err() != nil {
-				code = projectscan.WarnCancelledInHome
-			}
-			out = append(out, row{Warning: projectscan.Warning{Code: code}})
+			stopped = true
 			break
 		}
 		if inspected, listed := query.inspectEntry(account, homeStorage, dir, entry); listed {
@@ -185,5 +196,5 @@ func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserH
 		out = append(out, diagnostic(projectscan.Warning{Code: warnDirectoryTruncated,
 			Limit: maxDirectoryEntries}))
 	}
-	return out
+	return out, stopped
 }
