@@ -3,6 +3,7 @@
 package home_toolchain_binaries
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -159,19 +160,28 @@ func TestHomebrewPrefixes(t *testing.T) {
 	}
 }
 
-// TestThePrefixBudgetStopNamesTheAccount: a time budget spent before an entry of the prefix is
-// reported under the account that owns the entry, with the prefix's directory, so a `user =`
-// query keeps it.
+// TestThePrefixBudgetStopNamesTheAccount: a time budget spent after the prefix is probed and
+// before an entry is reported under the account that owns the entry, not every account, with
+// the prefix's directory, so a `user =` query keeps it.
 func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
 	prefix := homebrewFixture(t)
 	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "brew")) {
 		t.Skip("root owns the fixture, and root's entries are not attributed")
 	}
-	state := newQueryState(nil, testSeams(), "linux")
+	deadline := time.Now().Add(500 * time.Millisecond)
+	seams := testSeams()
+	probe := seams.ProbeProject
+	// The deadline passes while the prefix is probed.
+	seams.ProbeProject = func(home, project string) error {
+		time.Sleep(time.Until(deadline) + time.Millisecond)
+		return probe(home, project)
+	}
+	state := newQueryState(nil, seams, "linux")
 	state.prefix = prefix
 	uid, _ := testutil.Account()
 	account := fsscan.UserHome{Name: "alice", UID: uid, ID: uid, Path: t.TempDir()}
-	rows := state.prefixRows(t.Context(), []fsscan.UserHome{account}, time.Now().Add(-time.Second))
+	other := fsscan.UserHome{Name: "bob", UID: "1" + uid, ID: "1" + uid, Path: t.TempDir()}
+	rows := state.prefixRows(t.Context(), []fsscan.UserHome{account, other}, deadline)
 	if len(rows) != 1 || rows[0].Warning.Code != projectscan.WarnBudgetExhaustedInHome ||
 		rows[0].User != "alice" || rows[0].UID != uid ||
 		rows[0].Entry.Directory != filepath.ToSlash(filepath.Join(prefix, "bin")) {
@@ -180,8 +190,8 @@ func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
 }
 
 // TestThePrefixIsNotProbedWithoutAccountsOrTime: with no accounts the prefix is not probed and
-// gives no row, and with the time budget spent before it is probed, each account is told, with
-// the prefix's directory, without probing or listing it.
+// gives no row, and with the time budget spent or the query cancelled before it is probed, each
+// account gets the before-home finding, with the prefix's directory, without probing or listing.
 func TestThePrefixIsNotProbedWithoutAccountsOrTime(t *testing.T) {
 	probes := 0
 	seams := testSeams()
@@ -200,9 +210,18 @@ func TestThePrefixIsNotProbedWithoutAccountsOrTime(t *testing.T) {
 	rows := state.prefixRows(t.Context(), accounts, time.Now().Add(-time.Second))
 	bin := filepath.ToSlash(filepath.Join(state.prefix, "bin"))
 	if probes != 0 || len(rows) != 2 || rows[0].User != "alice" || rows[1].User != "bob" ||
-		rows[1].Warning.Code != projectscan.WarnBudgetExhaustedInHome ||
+		rows[0].Warning.Code != projectscan.WarnBudgetExhaustedPreHome ||
+		rows[1].Warning.Code != projectscan.WarnBudgetExhaustedPreHome ||
 		rows[1].Entry.Directory != bin {
-		t.Errorf("past the deadline: probed %d times, rows %+v, want a budget row for each", probes,
-			rows)
+		t.Errorf("past the deadline: probed %d times, rows %+v, want a before-home budget row "+
+			"for each", probes, rows)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	rows = state.prefixRows(cancelled, accounts, farDeadline())
+	if probes != 0 || len(rows) != 2 || rows[0].Warning.Code != projectscan.WarnCancelledPreHome ||
+		rows[1].Warning.Code != projectscan.WarnCancelledPreHome || rows[0].Entry.Directory != bin {
+		t.Errorf("cancelled: probed %d times, rows %+v, want a before-home cancelled row for each",
+			probes, rows)
 	}
 }
