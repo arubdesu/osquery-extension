@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"runtime"
 	"testing"
 )
 
@@ -19,6 +18,10 @@ var codesignFields = regexp.MustCompile(`(?m)^(CDHash|Identifier|TeamIdentifier)
 func TestReadMatchesCodesign(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/codesign"); err != nil {
 		t.Skip("codesign is not available")
+	}
+	host, err := CurrentHost()
+	if err != nil {
+		t.Fatal(err)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -42,7 +45,7 @@ func TestReadMatchesCodesign(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := Read(file, info.Size(), runtime.GOARCH)
+		got, err := Read(file, info.Size(), host)
 		_ = file.Close()
 		if err != nil {
 			t.Fatalf("Read %s: %v", path, err)

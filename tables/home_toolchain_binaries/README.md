@@ -50,7 +50,7 @@ A link out of the home, such as `~/bin/code` naming an application bundle or `~/
 
 ### Code signatures on macOS
 
-On macOS a Mach-O file's embedded signature is parsed from the same open file the hash is read from, so the two describe one file. For a universal binary, the slice this Mac runs is read: arm64 before arm64e and then x86_64 on Apple silicon, and x86_64 on an Intel Mac. The parser follows the kernel's own checks in Apple's xnu, and a signature those checks would refuse is `malformed`.
+On macOS a Mach-O file's embedded signature is parsed from the same open file the hash is read from, so the two describe one file. For a universal binary, the slice this Mac runs is read, in the kernel's order of preference: on Apple silicon arm64e.x1, then arm64e, then arm64, then x86_64 for Rosetta, and on an Intel Mac x86_64h when the CPU has the Haswell feature set, then x86_64. The arm64e.x1 slice is ranked first because macOS 27 runs it on Apple silicon, as `codesign -dvvv` on `/usr/bin/true` shows, and the published kernel source does not yet grade it. The parser follows the kernel's own checks in Apple's xnu, on the slice table, the signature's blobs and every code directory, and a signature those checks would refuse is `malformed`.
 
 | `signing_status` | Meaning |
 | --- | --- |
@@ -109,7 +109,7 @@ The warning column contains a fixed sentence for each code, integers and values 
 | `file_too_large_to_hash` | binary | the file is larger than the hash cap, with `limit=`, so `sha256` is empty |
 | `hash_budget_reached` | binary | the query hashed its byte budget before this file, with `limit=` |
 | `signature_no_matching_slice` | binary | a universal binary with no slice this Mac runs |
-| `signature_not_read` | binary | load commands or a signature index past the parser's bounds |
+| `signature_not_read` | binary | load commands, slices, a signature index or a code directory past the parser's bounds |
 | `values_dropped` | binary | a link target, signing identifier or Team ID outside its grammar, with `count=` |
 
 The codes for the account roster, the home, the time budget and the output caps are shared with the other tables in this family: `roster_unreachable`, `roster_query_failed`, `roster_account_unnamed`, `account_not_inspected`, `accounts_home_unusable`, `home_unreadable`, `account_not_in_roster`, `budget_exhausted_before_home`, `budget_exhausted_during_home`, `cancelled_before_home`, `cancelled_during_home`, `row_limit_reached_before_home`, `row_limit_reached_during_home`, `output_size_reached_before_home` and `output_size_reached_during_home`.
@@ -140,7 +140,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 | nvm version directories | 32 listed, the most recently modified, of at most 256 entries read | the rest are not listed, and a `node_versions_not_listed` row reports it |
 | a file hashed | 512 MiB | `sha256` is empty, and the row is `file_too_large_to_hash`, and the signature is still read |
 | bytes hashed in one query that the cache did not have | 4 GiB | later files have no `sha256` and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them |
-| a Mach-O's load commands, its slices and its signature's blobs | 1 MiB, 16 slices and 64 blobs | the signature is not read, and the row is `signature_not_read` |
+| a Mach-O's load commands, its slices, its signature's blobs and a code directory | 1 MiB, 16 slices, 64 blobs and 32 MiB | the signature is not read, and the row is `signature_not_read` |
 | the signing identifier and Team ID read | 256 bytes | the value is dropped and counted in `values_dropped` |
 | binary rows in one query | 50,000 | the account being read keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each later account gets `row_limit_reached_before_home` |
 | bytes of binary rows in one query | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |

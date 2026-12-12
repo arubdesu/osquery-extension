@@ -72,8 +72,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"cached, hashes it",
 	warnSignatureNoSlice: "this universal binary has no slice this Mac runs, so its signature " +
 		"is not reported",
-	warnSignatureNotRead: "this binary's load commands or signature are larger than this table " +
-		"reads, so its signature is not reported",
+	warnSignatureNotRead: "this binary's load commands, slices or signature are larger than this " +
+		"table reads, so its signature is not reported",
 	warnValuesDropped: "values of this binary, its link target, signing identifier or Team ID, " +
 		"are outside their grammar or contain a known credential format, so they are not " +
 		"reported",

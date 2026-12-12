@@ -43,7 +43,7 @@ func TestASystemBinaryIsDescribed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = original.Close() }()
-	want, err := machosig.Read(original, int64(len(content)), runtime.GOARCH)
+	want, err := machosig.Read(original, int64(len(content)), currentHost())
 	if err != nil {
 		t.Fatal(err)
 	}

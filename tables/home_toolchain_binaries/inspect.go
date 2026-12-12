@@ -52,9 +52,11 @@ const (
 // queryState is what one query shares across homes: the names a `name =` constraint asks for,
 // or nil, the seams, and the bytes hashed so far.
 type queryState struct {
-	names       map[string]struct{}
-	seams       projectscan.Seams
-	goos        string
+	names map[string]struct{}
+	seams projectscan.Seams
+	goos  string
+	// host is the CPU whose kernel's checks a signature is read with.
+	host        machosig.Host
 	hashedBytes int64
 	// maxHashSize and maxHashBytes are the constants of the same names, lowered by tests.
 	maxHashSize  int64
@@ -63,8 +65,20 @@ type queryState struct {
 
 // newQueryState returns the state for one query on goos.
 func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos string) *queryState {
-	return &queryState{names: names, seams: seams, goos: goos, maxHashSize: maxHashSize,
-		maxHashBytes: maxHashBytesPerQuery}
+	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(),
+		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery}
+}
+
+// currentHost is this Mac's CPU, or where macOS does not report it, the Mac the extension's own
+// architecture implies.
+func currentHost() machosig.Host {
+	if host, err := machosig.CurrentHost(); err == nil {
+		return host
+	}
+	if runtime.GOARCH == "amd64" {
+		return machosig.HostIntel
+	}
+	return machosig.HostAppleSilicon
 }
 
 // inspectEntry describes one listed entry, a regular file or a symbolic link, and reports false
@@ -235,7 +249,7 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	}
 	found.format = formatOf(prefix[:count])
 	if query.goos == "darwin" && found.format == formatMachO {
-		signature, err := machosig.Read(file, info.Size(), runtime.GOARCH)
+		signature, err := machosig.Read(file, info.Size(), query.host)
 		switch {
 		case err == nil:
 			found.signature, found.signed = signature, true

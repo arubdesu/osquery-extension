@@ -2,9 +2,22 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "machosig",
-    srcs = ["machosig.go"],
+    srcs = [
+        "host_darwin.go",
+        "host_other.go",
+        "machosig.go",
+    ],
     importpath = "github.com/macadmins/osquery-extension/pkg/machosig",
     visibility = ["//visibility:public"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(

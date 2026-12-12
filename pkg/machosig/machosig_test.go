@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"io"
 	"runtime"
 	"testing"
 )
@@ -14,7 +15,7 @@ import (
 // identifier, an optional Team ID and two code slots.
 func codeDirectoryBlob(version, flags uint32, hashType uint8, identifier, team string) []byte {
 	size := hashTypes[hashType].size
-	header := make([]byte, 88)
+	header := make([]byte, codeDirectoryMinimum)
 	strings := []byte(identifier + "\x00")
 	teamOffset := uint32(0)
 	if team != "" {
@@ -113,9 +114,9 @@ func cdHashOf(directory []byte) string {
 	return hex.EncodeToString(sum[:cdHashLength])
 }
 
-func read(t *testing.T, data []byte, goarch string) (Signature, error) {
+func read(t *testing.T, data []byte, host Host) (Signature, error) {
 	t.Helper()
-	return Read(bytes.NewReader(data), int64(len(data)), goarch)
+	return Read(bytes.NewReader(data), int64(len(data)), host)
 }
 
 // TestReadStatuses reads each kind of signature from a thin Mach-O: no signature, ad hoc, linker
@@ -142,7 +143,7 @@ func TestReadStatuses(t *testing.T) {
 		"no CMS and not ad hoc": {thinMachO(cpuTypeARM64, superblob(
 			slotBlob{slotCodeDirectory, developer})), Signature{Status: StatusMalformed}},
 	} {
-		got, err := read(t, test.image, "arm64")
+		got, err := read(t, test.image, HostAppleSilicon)
 		if err != nil || got != test.want {
 			t.Errorf("%s: Read = %+v %v, want %+v", name, got, err, test.want)
 		}
@@ -156,51 +157,110 @@ func TestReadChoosesTheStrongestCodeDirectory(t *testing.T) {
 	primary := codeDirectoryBlob(0x20400, flagAdhoc, 1, "tool", "")
 	alternate := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
 	got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, primary},
-		slotBlob{slotAlternateFirst, alternate})), "arm64")
+		slotBlob{slotAlternateFirst, alternate})), HostAppleSilicon)
 	if err != nil || got.CDHash != cdHashOf(alternate) {
 		t.Errorf("Read = %+v %v, want the SHA-256 code directory's CDHash %s", got, err,
 			cdHashOf(alternate))
 	}
 	got, err = read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, alternate},
-		slotBlob{slotAlternateFirst, alternate})), "arm64")
+		slotBlob{slotAlternateFirst, alternate})), HostAppleSilicon)
 	if err != nil || got.Status != StatusMalformed {
 		t.Errorf("repeated hash type: Read = %+v %v, want malformed", got, err)
 	}
 	got, err = read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotAlternateFirst, alternate})),
-		"arm64")
+		HostAppleSilicon)
 	if err != nil || got.Status != StatusMalformed {
 		t.Errorf("no primary code directory: Read = %+v %v, want malformed", got, err)
 	}
 }
 
-// TestReadChoosesTheSliceThisComputerRuns reads arm64 before arm64e and x86_64 on arm64, x86_64
-// on amd64, and reports a universal file with no slice for the architecture.
+// TestReadChoosesTheSliceThisComputerRuns follows ml_grade_binary: on Apple silicon an arm64e
+// slice of a preferred pointer authentication ABI, then any arm64e, then arm64, then x86_64 for
+// Rosetta, on a Haswell Intel Mac x86_64h before x86_64, and on an older one x86_64 only. A
+// universal file with no slice the host runs is ErrNoSlice.
 func TestReadChoosesTheSliceThisComputerRuns(t *testing.T) {
-	arm := codeDirectoryBlob(0x20400, flagAdhoc, 2, "arm", "")
-	armE := codeDirectoryBlob(0x20400, flagAdhoc, 2, "arm64e", "")
-	intel := codeDirectoryBlob(0x20400, flagAdhoc, 2, "intel", "")
 	type slice = struct {
 		cpuType, subtype uint32
 		image            []byte
 	}
-	file := universal(
-		slice{cpuTypeX86_64, cpuSubtypeX86All, thinMachO(cpuTypeX86_64, superblob(slotBlob{0, intel}))},
-		slice{cpuTypeARM64, cpuSubtypeARM64E, thinMachO(cpuTypeARM64, superblob(slotBlob{0, armE}))},
-		slice{cpuTypeARM64, 0, thinMachO(cpuTypeARM64, superblob(slotBlob{0, arm}))},
-	)
-	for goarch, want := range map[string]string{"arm64": "arm", "amd64": "intel"} {
-		if got, err := read(t, file, goarch); err != nil || got.Identifier != want {
-			t.Errorf("%s: Read = %+v %v, want the %s slice", goarch, got, err, want)
+	named := func(cpuType, subtype uint32, identifier string) slice {
+		directory := codeDirectoryBlob(0x20400, flagAdhoc, 2, identifier, "")
+		return slice{cpuType, subtype, thinMachO(cpuType, superblob(slotBlob{0, directory}))}
+	}
+	intel := named(cpuTypeX86_64, cpuSubtypeX86All, "intel")
+	haswell := named(cpuTypeX86_64, cpuSubtypeX86Hasw, "haswell")
+	arm := named(cpuTypeARM64, cpuSubtypeARM64All, "arm")
+	armE := named(cpuTypeARM64, cpuSubtypeARM64E|0x80000000, "arm64e")
+	armEFuture := named(cpuTypeARM64, cpuSubtypeARM64E|0x80000000|5<<24, "arm64e-v5")
+	armEX1 := named(cpuTypeARM64, cpuSubtypeARM64EX1|0x80000000, "arm64e.x1")
+	for name, test := range map[string]struct {
+		host   Host
+		slices []slice
+		want   string
+	}{
+		"arm64e before arm64":           {HostAppleSilicon, []slice{intel, arm, armE}, "arm64e"},
+		"arm64e.x1 before arm64e":       {HostAppleSilicon, []slice{armE, armEX1}, "arm64e.x1"},
+		"preferred arm64e ABI first":    {HostAppleSilicon, []slice{armEFuture, armE}, "arm64e"},
+		"other arm64e ABI before arm64": {HostAppleSilicon, []slice{arm, armEFuture}, "arm64e-v5"},
+		"arm64 before x86_64":           {HostAppleSilicon, []slice{intel, arm}, "arm"},
+		"x86_64 under Rosetta":          {HostAppleSilicon, []slice{intel}, "intel"},
+		"x86_64h on Haswell":            {HostIntelHaswell, []slice{intel, haswell, armE}, "haswell"},
+		"x86_64 before Haswell":         {HostIntel, []slice{haswell, intel}, "intel"},
+	} {
+		if got, err := read(t, universal(test.slices...), test.host); err != nil ||
+			got.Identifier != test.want {
+			t.Errorf("%s: Read = %+v %v, want the %s slice", name, got, err, test.want)
 		}
 	}
-	intelOnly := universal(slice{cpuTypeX86_64, cpuSubtypeX86All,
-		thinMachO(cpuTypeX86_64, superblob(slotBlob{0, intel}))})
-	if got, err := read(t, intelOnly, "arm64"); err != nil || got.Identifier != "intel" {
-		t.Errorf("x86_64 only on arm64: Read = %+v %v, want the x86_64 slice", got, err)
+	for name, test := range map[string]struct {
+		host   Host
+		slices []slice
+	}{
+		"arm64 on Intel":   {HostIntelHaswell, []slice{arm, armE}},
+		"x86_64h on older": {HostIntel, []slice{haswell}},
+	} {
+		if _, err := read(t, universal(test.slices...), test.host); !errors.Is(err, ErrNoSlice) {
+			t.Errorf("%s: err = %v, want ErrNoSlice", name, err)
+		}
 	}
-	armOnly := universal(slice{cpuTypeARM64, 0, thinMachO(cpuTypeARM64, superblob(slotBlob{0, arm}))})
-	if _, err := read(t, armOnly, "amd64"); !errors.Is(err, ErrNoSlice) {
-		t.Errorf("arm64 only on amd64: err = %v, want ErrNoSlice", err)
+}
+
+// TestReadChecksTheSliceTable: a slice table fatfile_validate_fatarches refuses is malformed, a
+// slice that is not a thin Mach-O is malformed, and more slices than this package reads is
+// ErrTooLarge.
+func TestReadChecksTheSliceTable(t *testing.T) {
+	type slice = struct {
+		cpuType, subtype uint32
+		image            []byte
+	}
+	image := thinMachO(cpuTypeARM64, superblob(slotBlob{0, codeDirectoryBlob(0x20400, flagAdhoc, 2,
+		"tool", "")}))
+	arm := slice{cpuTypeARM64, cpuSubtypeARM64All, image}
+	armE := slice{cpuTypeARM64, cpuSubtypeARM64E, image}
+	edit := func(file []byte, offset int, value uint32) []byte {
+		binary.BigEndian.PutUint32(file[offset:], value)
+		return file
+	}
+	for name, file := range map[string][]byte{
+		"duplicate CPU type and subtype": universal(arm, slice{cpuTypeARM64, cpuSubtypeARM64All,
+			image}),
+		"slice over the header": edit(universal(arm, armE), 8+8, 8),
+		"slices overlap":        edit(universal(arm, armE), 8+20+8, 8+40+16),
+		"slice past the file":   edit(universal(arm), 8+12, 1<<20),
+		"slice is not a Mach-O": universal(slice{cpuTypeARM64, cpuSubtypeARM64E, []byte("not a Mach-O file at all, for sure")}),
+		"no slices":             edit(universal(arm), 4, 0),
+		"universal header only": universal(arm)[:6],
+	} {
+		got, err := read(t, file, HostAppleSilicon)
+		if err != nil || got != (Signature{Status: StatusMalformed}) {
+			t.Errorf("%s: Read = %+v %v, want malformed", name, got, err)
+		}
+	}
+	tooMany := universal(arm)
+	binary.BigEndian.PutUint32(tooMany[4:], maxSlices+1)
+	tooMany = append(tooMany, make([]byte, 20*maxSlices)...)
+	if _, err := read(t, tooMany, HostAppleSilicon); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("%d slices: err = %v, want ErrTooLarge", maxSlices+1, err)
 	}
 }
 
@@ -212,12 +272,12 @@ func TestReadRefusesWhatIsNotMachO(t *testing.T) {
 		"script": []byte("#!/bin/sh\nexec tool \"$@\"\n"), "java class": javaClass,
 		"short": {0xcf, 0xfa},
 	} {
-		if _, err := read(t, data, "arm64"); !errors.Is(err, ErrNotMachO) {
+		if _, err := read(t, data, HostAppleSilicon); !errors.Is(err, ErrNotMachO) {
 			t.Errorf("%s: err = %v, want ErrNotMachO", name, err)
 		}
 	}
-	if !IsMachO(thinMachO(cpuTypeARM64, nil)) || IsMachO([]byte("#!/b")) {
-		t.Error("IsMachO misclassified a Mach-O header or a script")
+	if !IsMachO(thinMachO(cpuTypeARM64, nil)) || IsMachO([]byte("#!/b")) || IsMachO(javaClass[:8]) {
+		t.Error("IsMachO misclassified a Mach-O header, a script or a Java class file")
 	}
 }
 
@@ -231,11 +291,60 @@ func TestReadReportsMalformedSignatures(t *testing.T) {
 		return thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
 	}
 	unterminated := valid()
-	identifier := bytes.IndexByte(unterminated[88:], 0)
-	for index := 88 + identifier; index < len(unterminated); index++ {
+	identifier := bytes.IndexByte(unterminated[codeDirectoryMinimum:], 0)
+	for index := codeDirectoryMinimum + identifier; index < len(unterminated); index++ {
 		unterminated[index] = 'x'
 	}
+	// An identifier longer than the bytes Read returns, with no NUL before the code directory
+	// ends.
+	longUnterminated := codeDirectoryBlob(0x20400, flagAdhoc, 2,
+		string(bytes.Repeat([]byte("a"), maxStringBytes+40)), "")
+	for index := codeDirectoryMinimum; index < len(longUnterminated); index++ {
+		longUnterminated[index] = 'a'
+	}
+	// An ad hoc code directory's Team ID is checked though it is not reported.
+	unterminatedTeam := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "TEAM")
+	for index := len(unterminatedTeam) - 2*32 - 1; index < len(unterminatedTeam); index++ {
+		unterminatedTeam[index] = 'x'
+	}
+	pageSize := func(shift byte) []byte {
+		directory := valid()
+		directory[39] = shift
+		return thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+	}
+	// The kernel checks the primary code directory though it chooses the SHA-256 alternate.
+	unterminatedPrimary := codeDirectoryBlob(0x20400, flagAdhoc, 1, "tool", "")
+	for index := codeDirectoryMinimum; index < len(unterminatedPrimary); index++ {
+		unterminatedPrimary[index] = 'x'
+	}
 	cases := map[string][]byte{
+		"unterminated long identifier": thinMachO(cpuTypeARM64, superblob(slotBlob{0,
+			longUnterminated})),
+		"unterminated ad hoc Team ID": thinMachO(cpuTypeARM64, superblob(slotBlob{0,
+			unterminatedTeam})),
+		"unterminated primary beside a valid alternate": thinMachO(cpuTypeARM64, superblob(
+			slotBlob{slotCodeDirectory, unterminatedPrimary}, slotBlob{slotAlternateFirst, valid()})),
+		"code directory under 108 bytes": func() []byte {
+			directory := valid()[:codeDirectoryMinimum-4]
+			binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
+			binary.BigEndian.PutUint32(directory[16:], uint32(len(directory)))
+			binary.BigEndian.PutUint32(directory[20:], 60)
+			binary.BigEndian.PutUint32(directory[28:], 0)
+			return thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+		}(),
+		"scatter vector past the end": breakAt(44, 1<<20),
+		"scatter vector without a terminating entry": func() []byte {
+			directory := valid()
+			// The last 24 bytes, hash slots that are not zero, as the only scatter entry.
+			for index := len(directory) - scatterEntryBytes; index < len(directory); index++ {
+				directory[index] = 1
+			}
+			binary.BigEndian.PutUint32(directory[44:], uint32(len(directory)-scatterEntryBytes))
+			return thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+		}(),
+		"short thin file":         thinMachO(cpuTypeARM64, nil)[:20],
+		"page size 0":             pageSize(0),
+		"page size 13":            pageSize(13),
 		"code directory magic":    breakAt(0, 0xfade0c03),
 		"hash offset past end":    breakAt(16, 1<<20),
 		"too many code slots":     breakAt(28, 1<<20),
@@ -271,10 +380,65 @@ func TestReadReportsMalformedSignatures(t *testing.T) {
 		}(),
 	}
 	for name, image := range cases {
-		got, err := read(t, image, "arm64")
+		got, err := read(t, image, HostAppleSilicon)
 		if err != nil || got != (Signature{Status: StatusMalformed}) {
 			t.Errorf("%s: Read = %+v %v, want malformed", name, got, err)
 		}
+	}
+	// A scatter vector that ends inside the code directory is accepted, and so is a second code
+	// directory of a weaker hash type than the strongest before it, which the kernel ignores.
+	scattered := valid()
+	binary.BigEndian.PutUint32(scattered[44:], uint32(len(scattered)-32))
+	if got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+		scattered})), HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
+		t.Errorf("terminated scatter vector: Read = %+v %v, want adhoc", got, err)
+	}
+	sha1Directory := codeDirectoryBlob(0x20400, flagAdhoc, 1, "tool", "")
+	if got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, valid()},
+		slotBlob{slotAlternateFirst, sha1Directory}, slotBlob{slotAlternateFirst + 1,
+			sha1Directory})), HostAppleSilicon); err != nil || got.CDHash != cdHashOf(valid()) {
+		t.Errorf("repeated weaker hash type: Read = %+v %v, want the SHA-256 CDHash", got, err)
+	}
+	// A 16 KiB page size is Apple silicon's, and the kernel of an Intel Mac refuses it.
+	if got, err := read(t, pageSize(14), HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
+		t.Errorf("page size 14 on Apple silicon: Read = %+v %v, want adhoc", got, err)
+	}
+	if got, err := read(t, pageSize(14), HostIntel); err != nil || got.Status != StatusMalformed {
+		t.Errorf("page size 14 on Intel: Read = %+v %v, want malformed", got, err)
+	}
+}
+
+// truncatedReader is a file whose stat reported more bytes than a read finds, as when the file
+// is truncated after it was opened.
+type truncatedReader struct {
+	data []byte
+	end  int64
+}
+
+func (reader truncatedReader) ReadAt(buffer []byte, offset int64) (int, error) {
+	if offset >= reader.end {
+		return 0, io.EOF
+	}
+	count := copy(buffer, reader.data[offset:reader.end])
+	if count < len(buffer) {
+		return count, io.EOF
+	}
+	return count, nil
+}
+
+// TestReadFailsOnAFileThatEndsEarly: a file that ends inside the code directory's hash slots,
+// after the fields and strings were read, is a read error, not the CDHash of the bytes that
+// remain.
+func TestReadFailsOnAFileThatEndsEarly(t *testing.T) {
+	// Longer than the buffer the identifier's terminator is searched in, so only the CDHash
+	// reads the end.
+	directory := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+	directory = append(directory, make([]byte, 4*scanChunkBytes)...)
+	binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
+	image := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+	reader := truncatedReader{data: image, end: int64(len(image) - 4)}
+	if got, err := Read(reader, int64(len(image)), HostAppleSilicon); err == nil {
+		t.Errorf("Read = %+v, want a read error", got)
 	}
 }
 
@@ -283,7 +447,7 @@ func TestReadReportsMalformedSignatures(t *testing.T) {
 func TestReadBoundsWhatItReads(t *testing.T) {
 	long := string(bytes.Repeat([]byte("a"), maxStringBytes+1))
 	got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
-		codeDirectoryBlob(0x20400, flagAdhoc, 2, long, "")})), "arm64")
+		codeDirectoryBlob(0x20400, flagAdhoc, 2, long, "")})), HostAppleSilicon)
 	if err != nil || got.Identifier != "" || !got.IdentifierTooLong || got.CDHash == "" {
 		t.Errorf("long identifier: Read = %+v %v, want no identifier and IdentifierTooLong", got, err)
 	}
@@ -292,15 +456,29 @@ func TestReadBoundsWhatItReads(t *testing.T) {
 	for index := range blobs {
 		blobs[index] = slotBlob{slotSignature, cmsBlob(0)}
 	}
-	if _, err := read(t, thinMachO(cpuTypeARM64, superblob(blobs...)), "arm64"); !errors.Is(err,
+	if _, err := read(t, thinMachO(cpuTypeARM64, superblob(blobs...)), HostAppleSilicon); !errors.Is(err,
 		ErrTooLarge) {
 		t.Errorf("superblob index past the bound: err = %v, want ErrTooLarge", err)
 	}
 
+	// A code directory past maxCodeDirectoryBytes is not read, and one at it is read through
+	// fixed buffers.
+	directoryOf := func(length int) []byte {
+		directory := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+		directory = append(directory, make([]byte, length-len(directory))...)
+		binary.BigEndian.PutUint32(directory[4:], uint32(length))
+		return thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+	}
+	if _, err := read(t, directoryOf(maxCodeDirectoryBytes+1), HostAppleSilicon); !errors.Is(err,
+		ErrTooLarge) {
+		t.Errorf("code directory past the bound: err = %v, want ErrTooLarge", err)
+	}
+	largestDirectory := directoryOf(maxCodeDirectoryBytes)
+
 	commands := thinMachO(cpuTypeARM64, nil)
 	binary.LittleEndian.PutUint32(commands[20:], maxLoadCommandBytes+8)
 	commands = append(commands, make([]byte, maxLoadCommandBytes+8)...)
-	if _, err := read(t, commands, "arm64"); !errors.Is(err, ErrTooLarge) {
+	if _, err := read(t, commands, HostAppleSilicon); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("load commands past the bound: err = %v, want ErrTooLarge", err)
 	}
 
@@ -317,12 +495,25 @@ func TestReadBoundsWhatItReads(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	for range 10 {
-		if _, err := Read(reader, int64(len(atBound)), "arm64"); err != nil {
+		if _, err := Read(reader, int64(len(atBound)), HostAppleSilicon); err != nil {
 			t.Fatalf("Read at the bound: %v", err)
 		}
 	}
 	runtime.ReadMemStats(&after)
 	if perRead := (after.TotalAlloc - before.TotalAlloc) / 10; perRead > maxLoadCommandBytes+64<<10 {
 		t.Errorf("Read allocated %d bytes, want at most %d", perRead, maxLoadCommandBytes+64<<10)
+	}
+	reader = bytes.NewReader(largestDirectory)
+	runtime.ReadMemStats(&before)
+	for range 3 {
+		if got, err := Read(reader, int64(len(largestDirectory)), HostAppleSilicon); err != nil ||
+			got.Status != StatusAdhoc {
+			t.Fatalf("Read of the largest code directory = %+v %v", got, err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if perRead := (after.TotalAlloc - before.TotalAlloc) / 3; perRead > 64<<10 {
+		t.Errorf("Read of the largest code directory allocated %d bytes, want at most %d", perRead,
+			64<<10)
 	}
 }

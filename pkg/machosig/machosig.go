@@ -10,13 +10,16 @@
 // what a CDHASH rule in Santa or a code requirement names.
 //
 // The layout and the checks follow the kernel's own reader in Apple's xnu, at tag
-// xnu-12377.121.6: the structures and constants in osfmk/kern/cs_blobs.h, the load command
-// checks in parse_machfile and load_code_signature in bsd/kern/mach_loader.c, and the superblob
-// and code directory checks in cs_validate_csblob and cs_validate_codedirectory in
+// xnu-12377.121.6: the structures and constants in osfmk/kern/cs_blobs.h, the slice table
+// checks in fatfile_validate_fatarches in bsd/kern/mach_fat.c, the slice grades in
+// ml_grade_binary in bsd/dev/arm/kern_machdep.c and bsd/dev/i386/kern_machdep.c, the load
+// command checks in parse_machfile and load_code_signature in bsd/kern/mach_loader.c, and the
+// superblob and code directory checks in cs_validate_csblob and cs_validate_codedirectory in
 // bsd/kern/ubc_subr.c. A signature the kernel's checks would refuse is reported as malformed.
 package machosig
 
 import (
+	"bytes"
 	"crypto/sha1" // CS_HASHTYPE_SHA1 code directories are hashed as the kernel hashes them.
 	"crypto/sha256"
 	"crypto/sha512"
@@ -66,7 +69,7 @@ var (
 	// ErrNotMachO is a file that does not start with a thin little-endian Mach-O header or a
 	// universal header with a plausible number of slices.
 	ErrNotMachO = errors.New("machosig: not a Mach-O file")
-	// ErrNoSlice is a universal file with no slice this computer's architecture runs.
+	// ErrNoSlice is a universal file with no slice the host runs.
 	ErrNoSlice = errors.New("machosig: no slice for this architecture")
 	// ErrTooLarge is a header, load command table or superblob index larger than this package
 	// reads.
@@ -75,16 +78,25 @@ var (
 
 // The bounds on what one Read reads, each well above what real files have.
 const (
-	// maxSlices bounds the slices of a universal file. Real ones have two or three. It also
-	// tells a universal header from a Java class file, which shares its magic number and has a
-	// class file version of 45 or more where the slice count would be.
+	// maxSlices bounds the slices of a universal file read. Real ones have two or three.
 	maxSlices = 16
+	// javaClassVersion is the lowest Java class file major version. A Java class file shares a
+	// universal file's magic number and has its version where a universal file has its slice
+	// count, so a count this high or higher is a class file, as file(1) decides.
+	javaClassVersion = 45
 	// maxLoadCommandBytes bounds sizeofcmds. Real executables have a few KiB of load commands.
 	maxLoadCommandBytes = 1 << 20
 	// maxBlobs bounds the superblob's index. Real signatures have up to about ten blobs.
 	maxBlobs = 64
 	// maxStringBytes bounds the identifier and Team ID read from a code directory.
 	maxStringBytes = 256
+	// maxCodeDirectoryBytes bounds a code directory's length, which is read in full to find
+	// its strings' terminators and to compute the CDHash. It is the length of a code directory
+	// that lists a SHA-256 hash for every 4 KiB page of a 4 GiB image, the largest an
+	// LC_CODE_SIGNATURE's 32-bit size can describe. Real ones are a few MiB.
+	maxCodeDirectoryBytes = 32 << 20
+	// scanChunkBytes is the buffer a string's terminator is searched for in.
+	scanChunkBytes = 4 << 10
 )
 
 // Magic numbers, load command and signature constants from osfmk/kern/cs_blobs.h and
@@ -112,14 +124,50 @@ const (
 	// adds scatterOffset and teamOffset.
 	codeDirectoryFixed = 44
 	codeDirectoryTeam  = 52
+	// codeDirectoryMinimum is sizeof(CS_CodeDirectory), every field through version 0x20600's
+	// linkage, which cs_validate_codedirectory requires of every code directory.
+	codeDirectoryMinimum = 108
+	supportsScatter      = 0x20100 // CS_SUPPORTSSCATTER
+	scatterEntryBytes    = 24      // sizeof(SC_Scatter)
 
-	cpuTypeX86_64     = 0x01000007
-	cpuTypeARM64      = 0x0100000c
-	cpuSubtypeMask    = 0x00ffffff
-	cpuSubtypeARM64E  = 2
-	cpuSubtypeX86All  = 3
-	cpuSubtypeX86Hasw = 8
+	// The CPU types and subtypes of osfmk/mach/machine.h. A subtype's top byte has feature
+	// flags, which for arm64e include the pointer authentication ABI version.
+	cpuTypeX86_64       = 0x01000007 // CPU_TYPE_X86_64
+	cpuTypeARM64        = 0x0100000c // CPU_TYPE_ARM64
+	cpuSubtypeMask      = 0x00ffffff // ~CPU_SUBTYPE_MASK
+	cpuSubtypeARM64All  = 0          // CPU_SUBTYPE_ARM64_ALL
+	cpuSubtypeARM64V8   = 1          // CPU_SUBTYPE_ARM64_V8
+	cpuSubtypeARM64E    = 2          // CPU_SUBTYPE_ARM64E
+	cpuSubtypeARM64EX1  = 12         // CPU_SUBTYPE_ARM64E_X1
+	cpuSubtypeX86All    = 3          // CPU_SUBTYPE_X86_64_ALL
+	cpuSubtypeX86Hasw   = 8          // CPU_SUBTYPE_X86_64_H
+	ptrAuthVersionMask  = 0x0f000000 // CPU_SUBTYPE_ARM64_PTR_AUTH_MASK
+	ptrAuthMaxPreferred = 1          // CPU_SUBTYPE_ARM64_PTR_AUTH_MAX_PREFERRED_VERSION on macOS
+	pageShift4K         = 12         // PAGE_SHIFT_4K
+	pageShiftARM64      = 14         // PAGE_SHIFT on Apple silicon, 16 KiB pages
 )
+
+// Host is the CPU a file would run on, as the kernel's hw.cputype and hw.cpusubtype report it.
+// It decides which slice of a universal file is read and which code directory page sizes are
+// accepted.
+type Host struct {
+	CPUType, CPUSubtype uint32
+}
+
+// The hosts of Apple silicon Macs and of Intel Macs with and without the Haswell feature set.
+var (
+	HostAppleSilicon = Host{CPUType: cpuTypeARM64, CPUSubtype: cpuSubtypeARM64E}
+	HostIntelHaswell = Host{CPUType: cpuTypeX86_64, CPUSubtype: cpuSubtypeX86Hasw}
+	HostIntel        = Host{CPUType: cpuTypeX86_64, CPUSubtype: 4} // CPU_SUBTYPE_X86_ARCH1
+)
+
+// pageShift is the kernel's PAGE_SHIFT on host.
+func (host Host) pageShift() uint8 {
+	if host.CPUType == cpuTypeARM64 {
+		return pageShiftARM64
+	}
+	return pageShift4K
+}
 
 // hashTypes are the code directory hash types the kernel accepts (cs_find_md), with the size of
 // each hash, the digest that hashes a code directory, and the rank the kernel gives it when a
@@ -135,9 +183,9 @@ var hashTypes = map[uint8]struct {
 	4: {48, 4, sha512.New384}, // CS_HASHTYPE_SHA384
 }
 
-// IsMachO reports whether prefix, the first four bytes of a file or more, is a magic number Read
-// reads: a thin 32- or 64-bit little-endian Mach-O, or a universal file. A universal file's
-// magic number is shared with Java class files, which Read tells apart.
+// IsMachO reports whether prefix, the first eight bytes of a file or as many as it has, starts
+// as a file Read reads: a thin 32- or 64-bit little-endian Mach-O, or a universal file with a
+// slice count below javaClassVersion, which tells it from a Java class file.
 func IsMachO(prefix []byte) bool {
 	if len(prefix) < 4 {
 		return false
@@ -148,44 +196,55 @@ func IsMachO(prefix []byte) bool {
 	}
 	switch binary.BigEndian.Uint32(prefix) {
 	case magicFat, magicFat64:
-		return true
+		return len(prefix) < 8 || binary.BigEndian.Uint32(prefix[4:8]) < javaClassVersion
 	}
 	return false
 }
 
-// Read reads the embedded signature of the Mach-O in file, which is size bytes long. For a
-// universal file it reads the slice goarch, a Go architecture name, runs: arm64, then arm64e,
-// then x86_64 under Rosetta on arm64, and x86_64 on amd64. A malformed signature is a Signature
-// with StatusMalformed and no error. An error is a file that is not a Mach-O, a universal file
-// with no slice for goarch, a structure past this package's bounds, or a read failure.
-func Read(file io.ReaderAt, size int64, goarch string) (Signature, error) {
+// Read reads the embedded signature of the Mach-O in file, which is size bytes long, as host's
+// kernel would check it. For a universal file it reads the slice the kernel's ml_grade_binary
+// grades highest for host, and on Apple silicon an x86_64 slice, which Rosetta runs, when no
+// arm64 slice is graded. A malformed signature is a Signature with StatusMalformed and no error.
+// An error is a file IsMachO would refuse, a universal file with no slice host runs, a structure
+// past this package's bounds, or a read failure. A file that starts as a Mach-O and is too
+// short for its header is malformed.
+func Read(file io.ReaderAt, size int64, host Host) (Signature, error) {
 	var head [8]byte
-	if size < int64(len(head)) {
-		return Signature{}, ErrNotMachO
-	}
-	if _, err := file.ReadAt(head[:], 0); err != nil {
+	prefix := head[:min(max(size, 0), int64(len(head)))]
+	if _, err := file.ReadAt(prefix, 0); err != nil {
 		return Signature{}, err
+	}
+	if !IsMachO(prefix) {
+		return Signature{}, ErrNotMachO
 	}
 	switch binary.BigEndian.Uint32(head[:4]) {
 	case magicFat, magicFat64:
-		offset, length, err := chooseSlice(file, size, head[:], goarch)
+		if len(prefix) < 8 {
+			return Signature{Status: StatusMalformed}, nil
+		}
+		offset, length, err := chooseSlice(file, size, head[:], host)
 		if err != nil {
 			return Signature{}, err
 		}
 		if length < 0 {
 			return Signature{Status: StatusMalformed}, nil
 		}
-		return readThin(io.NewSectionReader(file, offset, length), length)
+		return readThin(io.NewSectionReader(file, offset, length), length, host)
 	}
-	return readThin(file, size)
+	return readThin(file, size, host)
 }
 
-// chooseSlice returns the offset and length of the slice goarch runs. A slice outside the file
-// returns a negative length, which Read reports as malformed.
-func chooseSlice(file io.ReaderAt, size int64, head []byte, goarch string) (int64, int64, error) {
+// chooseSlice returns the offset and length of the slice host runs. A slice table
+// fatfile_validate_fatarches in bsd/kern/mach_fat.c refuses returns a negative length, which
+// Read reports as malformed: a slice that overlaps the header or another slice or ends past the
+// file, or two slices of one CPU type and subtype.
+func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, int64, error) {
 	count := binary.BigEndian.Uint32(head[4:8])
-	if count == 0 || count > maxSlices {
-		return 0, 0, ErrNotMachO
+	if count == 0 {
+		return 0, -1, nil
+	}
+	if count > maxSlices {
+		return 0, 0, ErrTooLarge
 	}
 	entrySize := 20 // struct fat_arch
 	if binary.BigEndian.Uint32(head[:4]) == magicFat64 {
@@ -198,56 +257,97 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, goarch string) (int6
 	if _, err := file.ReadAt(table, 8); err != nil {
 		return 0, 0, err
 	}
-	best, bestRank := -1, 0
-	for index := 0; index < int(count); index++ {
+	type slice struct {
+		cpuType, subtype uint32
+		offset, length   uint64
+	}
+	slices := make([]slice, count)
+	headerEnd := uint64(8 + len(table))
+	for index := range slices {
 		entry := table[index*entrySize:]
-		rank := sliceRank(binary.BigEndian.Uint32(entry[0:4]),
-			binary.BigEndian.Uint32(entry[4:8])&cpuSubtypeMask, goarch)
-		if rank > bestRank {
+		current := slice{cpuType: binary.BigEndian.Uint32(entry[0:4]),
+			subtype: binary.BigEndian.Uint32(entry[4:8])}
+		if entrySize == 20 {
+			current.offset = uint64(binary.BigEndian.Uint32(entry[8:12]))
+			current.length = uint64(binary.BigEndian.Uint32(entry[12:16]))
+		} else {
+			current.offset = binary.BigEndian.Uint64(entry[8:16])
+			current.length = binary.BigEndian.Uint64(entry[16:24])
+		}
+		if current.offset < headerEnd || current.offset > uint64(size) ||
+			current.length > uint64(size)-current.offset {
+			return 0, -1, nil
+		}
+		for _, earlier := range slices[:index] {
+			if earlier.cpuType == current.cpuType && earlier.subtype == current.subtype ||
+				earlier.offset < current.offset+current.length &&
+					current.offset < earlier.offset+earlier.length {
+				return 0, -1, nil
+			}
+		}
+		slices[index] = current
+	}
+	best, bestRank := -1, 0
+	for index, current := range slices {
+		if rank := sliceRank(host, current.cpuType, current.subtype); rank > bestRank {
 			best, bestRank = index, rank
 		}
 	}
 	if best < 0 {
 		return 0, 0, ErrNoSlice
 	}
-	entry := table[best*entrySize:]
-	var offset, length uint64
-	if entrySize == 20 {
-		offset = uint64(binary.BigEndian.Uint32(entry[8:12]))
-		length = uint64(binary.BigEndian.Uint32(entry[12:16]))
-	} else {
-		offset = binary.BigEndian.Uint64(entry[8:16])
-		length = binary.BigEndian.Uint64(entry[16:24])
-	}
-	if offset > uint64(size) || length > uint64(size)-offset {
-		return 0, -1, nil
-	}
-	return int64(offset), int64(length), nil
+	return int64(slices[best].offset), int64(slices[best].length), nil
 }
 
-// sliceRank orders the slices goarch can run, higher first, and is 0 for one it cannot.
-func sliceRank(cpuType, subtype uint32, goarch string) int {
+// sliceRank is the grade ml_grade_binary in bsd/dev/arm/kern_machdep.c and
+// bsd/dev/i386/kern_machdep.c gives a slice on host, higher preferred and 0 for a slice it does
+// not run. On Apple silicon an x86_64 slice, which the kernel does not grade, ranks below every
+// graded slice, so it is read only when Rosetta would run it. Among several x86_64 slices there,
+// the first is read. An arm64e.x1 slice, CPU_SUBTYPE_ARM64E_X1 in the macOS 27 SDK's
+// mach/machine.h and absent from xnu-12377.121.6, ranks above arm64e, as macOS 27 chooses it
+// for its own universal binaries on Apple silicon.
+func sliceRank(host Host, cpuType, subtype uint32) int {
+	features, subtype := subtype&^cpuSubtypeMask, subtype&cpuSubtypeMask
+	hostSubtype := host.CPUSubtype & cpuSubtypeMask
 	switch {
-	case goarch == "arm64" && cpuType == cpuTypeARM64 && subtype != cpuSubtypeARM64E:
-		return 3
-	case goarch == "arm64" && cpuType == cpuTypeARM64:
-		return 2
-	case goarch == "arm64" && cpuType == cpuTypeX86_64:
+	case host.CPUType == cpuTypeARM64 && cpuType == cpuTypeARM64:
+		switch {
+		case subtype == cpuSubtypeARM64EX1 && hostSubtype == cpuSubtypeARM64E:
+			if (features&ptrAuthVersionMask)>>24 <= ptrAuthMaxPreferred {
+				return 13
+			}
+			return 11
+		case subtype == cpuSubtypeARM64E && hostSubtype == cpuSubtypeARM64E:
+			// grade_arm64e_binary: the preferred pointer authentication ABI versions first.
+			if (features&ptrAuthVersionMask)>>24 <= ptrAuthMaxPreferred {
+				return 12
+			}
+			return 11
+		case subtype == cpuSubtypeARM64V8 && (hostSubtype == cpuSubtypeARM64V8 ||
+			hostSubtype == cpuSubtypeARM64E):
+			return 10
+		case subtype == cpuSubtypeARM64All && (hostSubtype == cpuSubtypeARM64V8 ||
+			hostSubtype == cpuSubtypeARM64E):
+			return 9
+		}
+	case host.CPUType == cpuTypeARM64 && cpuType == cpuTypeX86_64:
 		return 1
-	case goarch == "amd64" && cpuType == cpuTypeX86_64 &&
-		(subtype == cpuSubtypeX86All || subtype == cpuSubtypeX86Hasw):
-		return 3
-	case goarch == "amd64" && cpuType == cpuTypeX86_64:
-		return 2
+	case host.CPUType == cpuTypeX86_64 && cpuType == cpuTypeX86_64:
+		switch {
+		case subtype == cpuSubtypeX86Hasw && hostSubtype == cpuSubtypeX86Hasw:
+			return 3
+		case subtype == cpuSubtypeX86All:
+			return 2
+		}
 	}
 	return 0
 }
 
 // readThin reads the signature of one thin Mach-O image of size bytes.
-func readThin(image io.ReaderAt, size int64) (Signature, error) {
+func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 	var header [32]byte
 	if size < 28 {
-		return Signature{}, ErrNotMachO
+		return Signature{Status: StatusMalformed}, nil
 	}
 	headerSize := 28 // struct mach_header
 	if size >= 32 {
@@ -262,7 +362,8 @@ func readThin(image io.ReaderAt, size int64) (Signature, error) {
 		headerSize = 32 // struct mach_header_64
 	case magic32:
 	default:
-		return Signature{}, ErrNotMachO
+		// A universal file's slice that is not a thin Mach-O.
+		return Signature{Status: StatusMalformed}, nil
 	}
 	commandCount := binary.LittleEndian.Uint32(header[16:20])
 	commandBytes := binary.LittleEndian.Uint32(header[20:24])
@@ -311,7 +412,7 @@ func readThin(image io.ReaderAt, size int64) (Signature, error) {
 	if dataOffset+dataSize > size {
 		return Signature{Status: StatusMalformed}, nil
 	}
-	return readSuperblob(io.NewSectionReader(image, dataOffset, dataSize), dataSize)
+	return readSuperblob(io.NewSectionReader(image, dataOffset, dataSize), dataSize, host)
 }
 
 // codeDirectory is what readSuperblob keeps of one code directory.
@@ -327,9 +428,9 @@ type codeDirectory struct {
 
 // readSuperblob reads the embedded signature superblob of size bytes, as cs_validate_csblob
 // does: the index must fit, every blob must fit what follows its offset, every code directory
-// must pass cs_validate_codedirectory's checks, a primary code directory must exist, and no two
-// code directories may have the same hash type.
-func readSuperblob(blob io.ReaderAt, size int64) (Signature, error) {
+// must pass cs_validate_codedirectory's checks, a primary code directory must exist, and a code
+// directory with the hash type of the strongest one before it is refused.
+func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 	var header [12]byte
 	if size < int64(len(header)) {
 		return Signature{Status: StatusMalformed}, nil
@@ -353,7 +454,7 @@ func readSuperblob(blob io.ReaderAt, size int64) (Signature, error) {
 		return Signature{}, err
 	}
 	var best *codeDirectory
-	primary, seenRanks, cms := false, map[int]bool{}, false
+	primary, cms := false, false
 	for entry := int64(0); entry < count; entry++ {
 		slot := binary.BigEndian.Uint32(index[entry*8:])
 		offset := int64(binary.BigEndian.Uint32(index[entry*8+4:]))
@@ -372,14 +473,13 @@ func readSuperblob(blob io.ReaderAt, size int64) (Signature, error) {
 		}
 		switch {
 		case slot == slotCodeDirectory || (slot >= slotAlternateFirst && slot < slotAlternateLimit):
-			directory, valid, err := readCodeDirectory(blob, offset, blobLength)
+			directory, valid, err := readCodeDirectory(blob, offset, blobLength, host)
 			if err != nil {
 				return Signature{}, err
 			}
-			if !valid || seenRanks[directory.rank] {
+			if !valid || best != nil && directory.rank == best.rank {
 				return Signature{Status: StatusMalformed}, nil
 			}
-			seenRanks[directory.rank] = true
 			primary = primary || slot == slotCodeDirectory
 			if best == nil || directory.rank > best.rank {
 				best = &directory
@@ -396,18 +496,18 @@ func readSuperblob(blob io.ReaderAt, size int64) (Signature, error) {
 }
 
 // readCodeDirectory reads and checks the code directory blob at offset, of length bytes, with
-// cs_validate_codedirectory's checks on its hash type and size, its hash slots, and its
-// identifier and Team ID offsets. The page size and the scatter vector are not checked.
-func readCodeDirectory(blob io.ReaderAt, offset, length int64) (codeDirectory, bool, error) {
-	if length < codeDirectoryFixed {
+// cs_validate_codedirectory's checks on its page size, which is 4 KiB or host's page size, its
+// hash type and size, its hash slots, and its identifier and Team ID, each of which must end
+// with a NUL inside the code directory. The kernel makes these checks on every code directory,
+// not only the one it chooses. The scatter vector is not checked. A code directory longer than
+// maxCodeDirectoryBytes is ErrTooLarge.
+func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeDirectory, bool,
+	error) {
+	if length < codeDirectoryMinimum {
 		return codeDirectory{}, false, nil
 	}
 	fields := make([]byte, codeDirectoryTeam)
-	readable := fields
-	if length < codeDirectoryTeam {
-		readable = fields[:codeDirectoryFixed]
-	}
-	if _, err := blob.ReadAt(readable, offset); err != nil {
+	if _, err := blob.ReadAt(fields, offset); err != nil {
 		return codeDirectory{}, false, err
 	}
 	directory := codeDirectory{
@@ -419,6 +519,9 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64) (codeDirectory, b
 		hashType:    fields[37],
 	}
 	if binary.BigEndian.Uint32(fields[0:4]) != csMagicCodeDirectory {
+		return codeDirectory{}, false, nil
+	}
+	if pageSize := fields[39]; pageSize != pageShift4K && pageSize != host.pageShift() {
 		return codeDirectory{}, false, nil
 	}
 	known, ok := hashTypes[directory.hashType]
@@ -433,19 +536,82 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64) (codeDirectory, b
 		(length-hashOffset)/int64(known.size) < codeSlots {
 		return codeDirectory{}, false, nil
 	}
+	if length > maxCodeDirectoryBytes {
+		return codeDirectory{}, false, ErrTooLarge
+	}
+	if scatterOffset := int64(binary.BigEndian.Uint32(fields[44:48])); directory.version >=
+		supportsScatter && scatterOffset != 0 {
+		valid, err := scatterWithin(blob, offset, length, scatterOffset)
+		if err != nil || !valid {
+			return codeDirectory{}, false, err
+		}
+	}
 	if directory.identOffset == 0 || int64(directory.identOffset) >= length {
 		return codeDirectory{}, false, nil
 	}
 	if directory.version >= supportsTeamID {
-		if length < codeDirectoryTeam {
-			return codeDirectory{}, false, nil
-		}
 		directory.teamOffset = binary.BigEndian.Uint32(fields[48:52])
 		if directory.teamOffset != 0 && int64(directory.teamOffset) >= length {
 			return codeDirectory{}, false, nil
 		}
 	}
+	for _, stringOffset := range []uint32{directory.identOffset, directory.teamOffset} {
+		if stringOffset == 0 {
+			continue
+		}
+		terminated, err := terminatedWithin(blob, offset+int64(stringOffset), length-int64(stringOffset))
+		if err != nil || !terminated {
+			return codeDirectory{}, false, err
+		}
+	}
 	return directory, true, nil
+}
+
+// scatterWithin reports whether the scatter vector at scatterOffset in the code directory at
+// offset, of length bytes, ends with a zero-count entry inside it with no page count overflow,
+// as cs_validate_codedirectory walks it, reading it through one fixed buffer.
+func scatterWithin(blob io.ReaderAt, offset, length, scatterOffset int64) (bool, error) {
+	if length < scatterOffset {
+		return false, nil
+	}
+	var chunk [scanChunkBytes / scatterEntryBytes * scatterEntryBytes]byte
+	pages := uint32(0)
+	for position := scatterOffset; length-position >= scatterEntryBytes; {
+		whole := (length - position) / scatterEntryBytes * scatterEntryBytes
+		window := chunk[:min(int64(len(chunk)), whole)]
+		if _, err := blob.ReadAt(window, offset+position); err != nil {
+			return false, err
+		}
+		for entry := 0; entry < len(window); entry += scatterEntryBytes {
+			count := binary.BigEndian.Uint32(window[entry:])
+			if count == 0 {
+				return true, nil
+			}
+			if pages+count < pages {
+				return false, nil
+			}
+			pages += count
+		}
+		position += int64(len(window))
+	}
+	return false, nil
+}
+
+// terminatedWithin reports whether the available bytes at start contain a NUL, as the memchr in
+// cs_validate_codedirectory asks, reading them through one fixed buffer.
+func terminatedWithin(blob io.ReaderAt, start, available int64) (bool, error) {
+	var chunk [scanChunkBytes]byte
+	for done := int64(0); done < available; {
+		window := chunk[:min(int64(len(chunk)), available-done)]
+		if _, err := blob.ReadAt(window, start+done); err != nil {
+			return false, err
+		}
+		if bytes.IndexByte(window, 0) >= 0 {
+			return true, nil
+		}
+		done += int64(len(window))
+	}
+	return false, nil
 }
 
 // describe builds the Signature from the chosen code directory: the CDHash, the status from its
@@ -463,53 +629,41 @@ func describe(blob io.ReaderAt, directory codeDirectory, cms bool) (Signature, e
 		return Signature{Status: StatusMalformed}, nil
 	}
 	digest := hashTypes[directory.hashType].new()
-	if _, err := io.Copy(digest, io.NewSectionReader(blob, directory.offset,
-		directory.length)); err != nil {
+	// CopyN, so a file that ends early is a read failure, not the CDHash of a prefix.
+	if _, err := io.CopyN(digest, io.NewSectionReader(blob, directory.offset, directory.length),
+		directory.length); err != nil {
 		return Signature{}, err
 	}
 	signature.CDHash = hex.EncodeToString(digest.Sum(nil)[:cdHashLength])
-	identifier, terminated, err := readString(blob, directory, directory.identOffset)
+	identifier, err := readString(blob, directory, directory.identOffset)
 	if err != nil {
 		return Signature{}, err
 	}
-	if !terminated {
-		return Signature{Status: StatusMalformed}, nil
-	}
 	signature.Identifier, signature.IdentifierTooLong = clip(identifier)
+	// A Team ID is reported for a certificate signature only, though every code directory's is
+	// checked for its terminator.
 	if signature.Status == StatusCertificate && directory.teamOffset != 0 {
-		team, terminated, err := readString(blob, directory, directory.teamOffset)
+		team, err := readString(blob, directory, directory.teamOffset)
 		if err != nil {
 			return Signature{}, err
-		}
-		if !terminated {
-			return Signature{Status: StatusMalformed}, nil
 		}
 		signature.TeamID, signature.TeamIDTooLong = clip(team)
 	}
 	return signature, nil
 }
 
-// readString reads the NUL-terminated string at offset in the code directory, at most
-// maxStringBytes+1 bytes of it. terminated is false when the code directory ends before a NUL,
-// which cs_validate_codedirectory refuses. A string longer than the read is returned
-// unterminated by the read but inside the code directory, and clip reports it as too long.
-func readString(blob io.ReaderAt, directory codeDirectory, offset uint32) ([]byte, bool, error) {
-	available := directory.length - int64(offset)
-	want := int64(maxStringBytes + 1)
-	if available < want {
-		want = available
-	}
-	buffer := make([]byte, want)
+// readString reads the string at offset in the code directory, which readCodeDirectory found
+// terminated, up to its NUL or maxStringBytes+1 bytes, whichever is first. A string past
+// maxStringBytes is returned at that length, and clip reports it as too long.
+func readString(blob io.ReaderAt, directory codeDirectory, offset uint32) ([]byte, error) {
+	buffer := make([]byte, min(int64(maxStringBytes+1), directory.length-int64(offset)))
 	if _, err := blob.ReadAt(buffer, directory.offset+int64(offset)); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	for index, char := range buffer {
-		if char == 0 {
-			return buffer[:index], true, nil
-		}
+	if end := bytes.IndexByte(buffer, 0); end >= 0 {
+		return buffer[:end], nil
 	}
-	// No NUL in what was read: refused when that was the rest of the code directory.
-	return buffer, want < available, nil
+	return buffer, nil
 }
 
 // clip returns value as a string, or "" and true when it is longer than maxStringBytes.
