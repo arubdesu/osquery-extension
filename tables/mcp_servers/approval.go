@@ -404,8 +404,11 @@ func userApprovalSettings(home, owner string) (claudeApproval, []warning) {
 // local approvals read as unknown rather than applying; that is the safe direction.
 //
 // Applied lowest precedence first, so the local file's scalar overrides the committed one's.
-func projectApprovalSettings(home, owner, projRel string, trusted bool) (claudeApproval,
-	[]warning) {
+//
+// budgetRemains is asked before each file is opened. When it says no, the reads stop and stopped
+// is true, and the caller discards the evidence, since a half-read pair is not the answer.
+func projectApprovalSettings(home, owner, projRel string, trusted bool,
+	budgetRemains func() bool) (claudeApproval, []warning, bool) {
 	committed := cannotApprove
 	if trusted {
 		committed = mayApprove
@@ -422,11 +425,14 @@ func projectApprovalSettings(home, owner, projRel string, trusted bool) (claudeA
 		{relFile: filepath.Join(".claude", "settings.json"), eligibility: committed},
 		{relFile: filepath.Join(".claude", "settings.local.json"), eligibility: local},
 	} {
+		if !budgetRemains() {
+			return claudeApproval{}, nil, true
+		}
 		evidence, sourceWarnings := readApprovalSettings(home, owner, projRel, source)
 		out = out.overlay(evidence)
 		warnings = append(warnings, sourceWarnings...)
 	}
-	return out, warnings
+	return out, warnings, false
 }
 
 // settingsSourceKey names which settings file a warning concerns, in a form the warning

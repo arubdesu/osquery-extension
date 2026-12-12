@@ -34,6 +34,7 @@ go_test(
     name = "mcp_servers_test",
     srcs = [
         "allowlist_test.go",
+        "approval_cancel_test.go",
         "approval_test.go",
         "bench_test.go",
         "command_test.go",

@@ -1260,7 +1260,14 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			// precedence over them, and overlaid by the project's own files.
 			if src.client == "claude_code" && !approvalRead && declaresServers(rows) {
 				approvalRead = true
+				// Each settings file is a read like any probe, so the budget is checked before
+				// each. A stop here drops this file's servers, whose approval was never read,
+				// and reports the scan as stopped.
+				budgetRemains := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
 				if !userSettingsRead {
+					if !budgetRemains() {
+						return append(out, aggregatedRefusals(user, home, refusals)...), true
+					}
 					userSettingsRead = true
 					var userWarnings []warning
 					userSettings, userWarnings = userApprovalSettings(home, owner)
@@ -1268,8 +1275,11 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 						out = append(out, diagnosticRow(user, home, "", w))
 					}
 				}
-				evidence, settingsWarnings := projectApprovalSettings(
-					home, owner, project.Rel, project.TrustDialogAccepted)
+				evidence, settingsWarnings, stopped := projectApprovalSettings(
+					home, owner, project.Rel, project.TrustDialogAccepted, budgetRemains)
+				if stopped {
+					return append(out, aggregatedRefusals(user, home, refusals)...), true
+				}
 				project.Approval = userSettings.merge(project.Approval).overlay(evidence)
 				for _, w := range settingsWarnings {
 					out = append(out, diagnosticRow(user, project.Abs, "claude_code", w))
