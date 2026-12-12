@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "cache.go",
         "construct.go",
+        "construction.go",
         "discover.go",
         "parse.go",
         "precommit_hooks.go",

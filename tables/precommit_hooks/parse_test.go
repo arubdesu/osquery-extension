@@ -4,9 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // hookSpot is one listed hook, compared field by field.
@@ -57,6 +54,18 @@ func TestParseConfigLists(t *testing.T) {
 		{"byte order mark", "\ufeffrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"YAML 1.2 directive", "# comment\n%YAML 1.2 # libyaml accepts 1.1 and 1.2\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"cyclic merge in construction order", "base: &base {id: first}\na: &a {<<: [*base, &b {<<: [*a, {id: second}], name: n, entry: e, language: system}]}\nrepos:\n- repo: local\n  hooks:\n  - *b\n",
+			[]hookSpot{{"second", kindLocal, "", "", "system", ""}}},
+		{"non-specific tag on a quoted scalar", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {id: ! 'check', e: ! \"12\", ! '<<': {language: system}}\n",
+			[]hookSpot{{"check", kindRemote, "example.com", "v1", "system", ""}}},
+		{"merge wrapper tag", "repos:\n- <<: !unused {repo: local}\n  hooks: [{id: a, name: a, entry: a, language: system}]\n",
+			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
+		{"pairs and omap keys", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!omap [{[x]: v}]\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"alias to a retagged value key", "extra: {&id !!value first: 0}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: *id}]\n",
+			[]hookSpot{{"first", kindRemote, "example.com", "v1", "", ""}}},
+		{"decimal at the digit limit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [" + strings.Repeat("1", maxIntDigits) + ", 0" + strings.Repeat("1", 5000) + "]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"tagged merge key", "d: &d {id: check}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!merge \"<<\": *d}\n  - {id: a, !!merge \"x\": {id: b}}\n",
 			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""},
@@ -117,6 +126,12 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"unhashable", "? [a]\n: b\nrepos: []\n"},
 		{"unknown_tag", "repos:\n- repo: https://example.com/a\n  rev: !custom v1\n  hooks: [{id: a}]\n"},
 		{"unknown_tag_elsewhere", "files: !!python/name:os.system\nrepos: []\n"},
+		{"cyclic_merge_hides_id", "a: &a {<<: {id: check}, <<: &b {<<: *a}}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - *b\n"},
+		{"non_specific_tag_bool", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: ! 'yes'\n"},
+		{"pairs_merge_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!pairs [{<<: {k: v}}]\n"},
+		{"pairs_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!pairs [{[x]: v}, {=: 1}]\n"},
+		{"alias_to_value_key_before_retag", "x: {&k =: 0}\nb: *k\nrepos: []\n"},
+		{"decimal_past_digit_limit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: " + strings.Repeat("1", maxIntDigits+1) + "\n"},
 		{"yaml_1_3_directive", "%YAML 1.3\n---\nrepos: []\n"},
 		{"yaml_directive_twice", "%YAML 1.2\n%YAML 1.2\n---\nrepos: []\n"},
 		{"alias_of_merge_key_as_value", "k: {&k <<: {id: z}}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: *k}]\n"},
@@ -187,14 +202,32 @@ func TestParseConfigTruncates(t *testing.T) {
 		t.Errorf("listed %d, truncated %v, want %d and truncated", len(result.Entries),
 			result.Truncated, maxEntriesPerFile)
 	}
-	for name, data := range map[string]string{"alias bomb": aliasBomb(),
-		"merge chain": mergeChain(maxMergeDepth + 10)} {
-		if result := parseConfig([]byte(data)); !result.Truncated || result.Malformed ||
-			len(result.Entries) != 0 {
-			t.Errorf("%s: listed %d, truncated %v, malformed %v, want nothing listed and truncated",
-				name, len(result.Entries), result.Truncated, result.Malformed)
+	for name, testCase := range map[string]struct {
+		data  string
+		limit int
+	}{
+		"alias bomb":    {aliasBomb(), maxKeysScanned},
+		"nested merges": {nestedMerges(maxMergeDepth + 10), maxMergeDepth},
+	} {
+		if result := parseConfig([]byte(testCase.data)); !result.Truncated || result.Malformed ||
+			len(result.Entries) != 0 || result.TruncatedLimit != testCase.limit {
+			t.Errorf("%s: listed %d, truncated %v at %d, malformed %v, want nothing listed and "+
+				"truncated at %d", name, len(result.Entries), result.Truncated,
+				result.TruncatedLimit, result.Malformed, testCase.limit)
 		}
 	}
+	// Each mapping of a chain written in order is flattened when it is constructed, after the
+	// one it merges, so PyYAML never follows the chain deeper than one merge.
+	if result := parseConfig([]byte(mergeChain(maxMergeDepth + 10))); len(result.Entries) != 1 {
+		t.Errorf("chain written in order: result = %+v, want its hook listed", result)
+	}
+}
+
+// nestedMerges is a configuration whose one hook takes its id through depth merge keys, each
+// merging a mapping written inside the one before, so flatten_mapping follows them all at once.
+func nestedMerges(depth int) string {
+	return "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - " +
+		strings.Repeat("{<<: ", depth) + "{id: deep}" + strings.Repeat("}", depth) + "\n"
 }
 
 // mergeChain is a configuration whose one hook takes its id through depth merge keys, each
@@ -228,29 +261,41 @@ func utf16Config() string {
 }
 
 // TestAliasesAreCheckedOnce: a long plain scalar that many hooks name through an alias is typed
-// once, and an anchored merge sequence that many mappings merge is checked once, so neither costs
-// more than writing the value out once.
+// once, and an anchored merge sequence that many mappings merge is charged to the work budget,
+// which stops the parse.
 func TestAliasesAreCheckedOnce(t *testing.T) {
 	var config strings.Builder
 	config.WriteString("long: &n " + strings.Repeat("1", 60000) + "x\nrepos:\n- repo: local\n  hooks:\n")
 	for range 1300 {
 		config.WriteString("  - {id: a, name: *n, entry: e, language: system}\n")
 	}
-	start := time.Now()
-	if result := parseConfig([]byte(config.String())); len(result.Entries) != 1300 {
-		t.Errorf("listed %d hooks, want 1300", len(result.Entries))
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Errorf("parse took %v, want the aliased scalar typed once", elapsed)
-	}
-	document, err := loadDocument([]byte("sources: &s [" + strings.Repeat("{},", 1000) +
-		"{}]\nmerged: [" + strings.Repeat("{<<: *s},", 1000) + "{}]\n"))
+	document, err := loadDocument([]byte(config.String()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	checker := treeChecker{anchors: map[string]struct{}{}, merges: map[*yaml.Node]bool{}}
-	if err := checker.check(document, 0, false); err != nil || len(checker.merges) != 1 {
-		t.Errorf("check = %v with %d merge values checked, want one", err, len(checker.merges))
+	build := newConstruction([]byte(config.String()))
+	reader := configReader{build: build}
+	if err := build.run(document); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.read(document); err != nil || len(reader.result.Entries) != 1300 ||
+		build.longTypings != 1 {
+		t.Errorf("read = %v, %d hooks, long scalars typed %d times, want 1300 hooks and once", err,
+			len(reader.result.Entries), build.longTypings)
+	}
+	merged := "sources: &s [" + strings.Repeat("{},", 16000) + "{}]\nmerged: [" +
+		strings.Repeat("{<<: *s},", 9000) + "{}]\nrepos: []\n"
+	if result := parseConfig([]byte(merged)); !result.Truncated || result.TruncatedLimit != maxKeysScanned {
+		t.Errorf("result = %+v, want the work budget reached", result)
+	}
+}
+
+// TestWindowsDriveRelativePath: on Windows, git reads a drive letter and a colon as a path.
+func TestWindowsDriveRelativePath(t *testing.T) {
+	defer func(saved bool) { onWindows = saved }(onWindows)
+	onWindows = true
+	if got, clean := repoLocation("c:hooks"); got.Kind != kindFile || got.Host != "" || !clean {
+		t.Errorf("repoLocation(c:hooks) on Windows = %+v, %v; want a clean file location", got, clean)
 	}
 }
 
@@ -298,6 +343,7 @@ func TestRepoLocation(t *testing.T) {
 		{"/srv/hooks", kindFile, "", true},
 		{"../hooks", kindFile, "", true},
 		{`C:\hooks`, kindFile, "", true},
+		{"c:hooks", kindGit, "c", true},
 		{"hooks", kindFile, "", true},
 		{"ftp://example.com/hooks", "", "", false},
 		{"", "", "", false},

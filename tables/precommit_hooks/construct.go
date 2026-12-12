@@ -5,13 +5,10 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	"gopkg.in/yaml.v3"
 )
 
-// The checks in this file decide whether PyYAML's SafeConstructor (constructor.py at PyYAML 6.0.3)
-// can construct a node, since yaml.load constructs every node of the document before pre-commit
-// reads any, and a constructor that raises makes pre-commit refuse the file.
+// The checks in this file decide whether a scalar constructor of PyYAML's SafeConstructor
+// (constructor.py at PyYAML 6.0.3) accepts a scalar's text.
 
 // The tags of YAML merge keys and of the `=` value key, which SafeConstructor resolves in a
 // mapping key and has no constructor for elsewhere.
@@ -19,73 +16,6 @@ const (
 	mergeTag = "!!merge"
 	valueTag = "!!value"
 )
-
-// constructs reports whether SafeConstructor can construct a node written in the document, with
-// isKey set for a mapping key. An explicit tag must be one SafeConstructor knows on a node of the
-// kind its constructor reads, and a scalar's text must be one that constructor accepts. A plain
-// scalar is typed by PyYAML's implicit resolvers, and the ones that can fail to construct are
-// checked: an int with no digits after `0b` or `0x`, and a timestamp that is not a date. A plain
-// `<<` or `=` is a merge or value key, which constructs only in a mapping key.
-func constructs(node *yaml.Node, isKey bool) bool {
-	tag := node.ShortTag()
-	if isKey && tag == mergeTag {
-		return true
-	}
-	switch node.Kind {
-	case yaml.SequenceNode:
-		switch tag {
-		case "!!seq":
-			return true
-		case "!!omap", "!!pairs":
-			// construct_yaml_omap and construct_yaml_pairs read a sequence of one-pair mappings.
-			for _, item := range node.Content {
-				if item = resolve(item); item == nil || item.Kind != yaml.MappingNode ||
-					len(item.Content) != 2 {
-					return false
-				}
-			}
-			return true
-		}
-		return false
-	case yaml.MappingNode:
-		return tag == "!!map" || tag == "!!set"
-	case yaml.ScalarNode:
-	default:
-		return false
-	}
-	if plain(node) {
-		switch value := node.Value; {
-		case value == "=" || value == "<<":
-			return isKey && value == "="
-		case yamlIntRe.MatchString(value) && !yamlFloatRe.MatchString(value):
-			return pyYAMLInt(value)
-		case yamlTimestampRe.MatchString(value):
-			return pyYAMLTimestamp(value)
-		}
-		return true
-	}
-	if node.Style&yaml.TaggedStyle == 0 {
-		return true
-	}
-	switch tag {
-	case "!!str", "!!null":
-		return true
-	case valueTag:
-		return isKey
-	case "!!bool":
-		_, known := pyYAMLBools[strings.ToLower(node.Value)]
-		return known
-	case "!!int":
-		return pyYAMLInt(node.Value)
-	case "!!float":
-		return pyYAMLFloat(node.Value)
-	case "!!timestamp":
-		return pyYAMLTimestamp(node.Value)
-	case "!!binary":
-		return pyYAMLBinary(node.Value)
-	}
-	return false
-}
 
 // pyYAMLBools are the keys of SafeConstructor.bool_values, which construct_yaml_bool looks the
 // lowercased text up in.
@@ -143,8 +73,13 @@ func pythonInt(text string, base int) bool {
 			return false
 		}
 	}
-	return true
+	// CPython refuses a conversion in a base that is not a power of two past
+	// sys.get_int_max_str_digits(), 4,300 digits by default.
+	return base != 10 || len(text) <= maxIntDigits
 }
+
+// maxIntDigits is CPython's default limit on the digits of a decimal integer conversion.
+const maxIntDigits = 4300
 
 // digitValue is the value of an ASCII digit or letter as a digit in base 36, or 36 for any other
 // byte.

@@ -123,7 +123,9 @@ func TestCacheFindings(t *testing.T) {
 }
 
 // TestCacheEntriesThisScanCannotDecide: a .git that is a symbolic link or a file is read as a
-// clone, so its FETCH_HEAD is a finding and the clone lists nothing rather than reading as local, an install state that is a symbolic link or sits under an
+// clone, so its FETCH_HEAD is a finding and the clone lists nothing rather than reading as local,
+// a Python environment with no install state and a directory in it may be one named with a path,
+// a clone whose location is withheld is still listed, an install state that is a symbolic link or sits under an
 // environment directory named with a path makes the clone incomplete, a directory named
 // .install_state_v2 counts as pre-commit's os.path.exists counts it, and one named
 // .install_state_v1, which pre-commit reads as a file, does not.
@@ -152,6 +154,11 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	pathVersion := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n")
 	testutil.WriteFile(t, filepath.Join(pathVersion, "py_env-", "usr", "bin", "python3",
 		installStateV2File), "")
+	tildeVersion := writeClone(t, home, "repoffffffff", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(tildeVersion, "py_env-~", "bin", "python3",
+		installStateV2File), "")
+	longLocation := writeClone(t, home, "repogggggggg", commitA+"\t\ttag 'v1' of file:///srv/"+
+		strings.Repeat("a", maxRepoLen)+"\n", commitA+"\n")
 	markerDirs := writeClone(t, home, "repodddddddd", shallowFetchHead, commitA+"\n")
 	for _, marker := range []string{filepath.Join("py_env-python3", installStateV2File),
 		filepath.Join("node_env-system", installStateV1File)} {
@@ -171,9 +178,13 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 			warnSentences[warnGitFileUnreadable] + " [reason=refused_path]"},
 		gitFile: {"   0 " + fetchHeadFile + ": " + warnSentences[warnGitFileUnreadable] +
 			" [reason=refused_path]"},
-		linkedState: {"cache remote  0 ", incomplete},
-		pathVersion: {"cache remote  0 ", incomplete},
-		markerDirs:  {"cache remote python 1 "},
+		linkedState:  {"cache remote  0 ", incomplete},
+		pathVersion:  {"cache remote  0 ", incomplete},
+		tildeVersion: {"cache remote  0 ", incomplete},
+		// A withheld location leaves the kind empty, and the clone is still listed.
+		longLocation: {"cache   0 ", "   0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
+			" [count=1]"},
+		markerDirs: {"cache remote python 1 "},
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)

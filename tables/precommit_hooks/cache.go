@@ -174,8 +174,10 @@ func cloneRows(home, owner, cloneRel string) []row {
 			unread = unread || isPathEnvironment(name)
 			continue
 		}
-		isInstalled, known := installed(home, filepath.Join(cloneRel, name))
-		unread = unread || !known
+		envRel := filepath.Join(cloneRel, name)
+		isInstalled, known := installed(home, envRel)
+		unread = unread || !known || (!isInstalled && language == "python" &&
+			hasSubdirectory(home, envRel))
 		if !isInstalled {
 			continue
 		}
@@ -222,6 +224,16 @@ func isPathEnvironment(name string) bool {
 	dir, found := strings.CutSuffix(name, "-")
 	_, known := environmentDirs[dir]
 	return found && known
+}
+
+// hasSubdirectory reports whether a directory has any entry a listing finds as a directory or a
+// link, or could not be listed. A Python environment directory with no install state and such an
+// entry may be the first directory of one whose language_version is a path with `/` in it, such
+// as py_env-~/bin/python3, whose install state is further down than this scan looks, or an
+// install pre-commit did not finish. The two cannot be told apart from here.
+func hasSubdirectory(home, dirRel string) bool {
+	names, links, truncated, err := fsscan.ListSubdirNames(home, dirRel, 1)
+	return err != nil || len(names) > 0 || links > 0 || truncated
 }
 
 // installed reports whether an environment directory has the install state pre-commit writes

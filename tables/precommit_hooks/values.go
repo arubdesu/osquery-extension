@@ -3,6 +3,7 @@ package precommit_hooks
 import (
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -29,7 +30,15 @@ var (
 	scpRe = regexp.MustCompile(`^(?:([^@/:]+)@)?([^@/:]+):`)
 	// A Windows drive path, which git does not read as scp-like.
 	drivePathRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	// A drive letter and a colon, which git on Windows reads as a path on that drive, relative to
+	// its current directory there when no separator follows (has_dos_drive_prefix in
+	// url_is_local_not_ssh, git's connect.c), and elsewhere as an scp-like host.
+	driveRe = regexp.MustCompile(`^[A-Za-z]:`)
 )
+
+// onWindows is whether the table runs on Windows, where git reads a location by Windows rules. A
+// variable so tests can read a location as on either.
+var onWindows = runtime.GOOS == "windows"
 
 // credentialFree reports whether no value contains a known credential format. The grammars admit
 // letters, digits and a few punctuation marks, which a token is made of, so the grammar alone does
@@ -112,7 +121,8 @@ func repoLocation(raw string) (location, bool) {
 		return location{}, false
 	}
 	clean := credentialFree(raw)
-	if drivePathRe.MatchString(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, ".") ||
+	if drivePathRe.MatchString(raw) || (onWindows && driveRe.MatchString(raw)) ||
+		strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, ".") ||
 		strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, "~") {
 		return location{Kind: kindFile}, clean
 	}

@@ -92,7 +92,7 @@ func parseFile(_ string, data []byte) projectscan.Parsed[configResult] {
 	var findings []projectscan.Warning
 	if result.Truncated {
 		findings = append(findings,
-			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxEntriesPerFile})
+			projectscan.Warning{Code: warnEntriesTruncated, Limit: int64(result.TruncatedLimit)})
 	}
 	if result.Dropped > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesDropped, Count: result.Dropped})

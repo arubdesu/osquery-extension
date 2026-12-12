@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"regexp"
-	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -24,16 +23,17 @@ import (
 // configuration lists about 20 hooks, and a large monorepo's a few hundred.
 const maxEntriesPerFile = 2000
 
-// maxRecordsPerFile bounds the repository, hook and merged mappings a parse visits, counted
-// through aliases, so a file that names one large mapping many times through YAML aliases costs no
-// more than the budget. A file under the size cap that writes each mapping out visits fewer.
+// maxRecordsPerFile bounds the repository and hook mappings a parse reads, counted through
+// aliases, so a file that names one large list many times through YAML aliases costs no more than
+// the budget. A file under the size cap that writes each mapping out reads fewer.
 const maxRecordsPerFile = 1 << 18
 
-// maxKeysScanned bounds the mapping keys the lookups of one parse compare, so a mapping with many
-// keys that aliases name many times cannot make the parse quadratic.
+// maxKeysScanned bounds the pairs one parse constructs, flattens and compares, each through
+// aliases and merge keys, so a mapping with many keys that aliases or merge keys name many times
+// cannot make the parse quadratic.
 const maxKeysScanned = 1 << 20
 
-// maxMergeDepth bounds how deep YAML merge keys (`<<`) are followed when a key is looked up.
+// maxMergeDepth bounds how deep YAML merge keys (`<<`) are followed.
 // PyYAML follows them by recursion, so a chain past Python's recursion limit is one pre-commit
 // refuses, and a chain past this bound is one this scan does not decide.
 const maxMergeDepth = 256
@@ -112,8 +112,9 @@ type configResult struct {
 	ErrorLine int
 	// Truncated is set when the file lists more hooks than this scan lists, or when a work budget
 	// ran out before the whole file was checked, which lists nothing, because the rest of the file
-	// can make pre-commit refuse it.
-	Truncated bool
+	// can make pre-commit refuse it. TruncatedLimit is the limit reached.
+	Truncated      bool
+	TruncatedLimit int
 	// Dropped counts hooks not listed because a value that identifies the hook is outside its
 	// grammar, too long or contains a known credential format.
 	Dropped int
@@ -126,9 +127,6 @@ type configResult struct {
 type errMalformed struct{ line int }
 
 func (err errMalformed) Error() string { return "malformed pre-commit configuration" }
-
-// errTruncated stops a parse that spent a work budget before the file was checked to the end.
-var errTruncated = errors.New("pre-commit configuration past this scan's limits")
 
 // malformedAt returns the refusal for node.
 func malformedAt(node *yaml.Node) error {
@@ -148,21 +146,25 @@ func parseConfig(data []byte) configResult {
 	data = asYAML11(devclients.StripBOM(data))
 	document, err := loadDocument(data)
 	if err == nil {
-		checker := treeChecker{anchors: map[string]struct{}{}, merges: map[*yaml.Node]bool{}}
-		err = checker.check(document, 0, false)
+		err = checkAnchors(document, map[string]struct{}{}, 0)
+	}
+	build := newConstruction(data)
+	if err == nil {
+		err = build.run(document)
+	}
+	reader := configReader{build: build}
+	if err == nil {
+		err = reader.read(document)
+	}
+	if limit := limitOf(err); limit > 0 {
+		return configResult{Truncated: true, TruncatedLimit: limit}
 	}
 	if err != nil {
 		return refused(err)
 	}
-	reader := configReader{strings: map[*yaml.Node]bool{}}
-	err = reader.read(document)
-	switch {
-	case errors.Is(err, errTruncated):
-		return configResult{Truncated: true}
-	case err != nil:
-		return refused(err)
+	if reader.capped {
+		reader.result.Truncated, reader.result.TruncatedLimit = true, maxEntriesPerFile
 	}
-	reader.result.Truncated = reader.capped
 	return reader.result
 }
 
@@ -246,97 +248,35 @@ func syntaxLine(err error) int {
 // yamlLineRe finds the line number yaml.v3 puts in a syntax error.
 var yamlLineRe = regexp.MustCompile(`^yaml: line ([0-9]{1,8}):`)
 
-// treeChecker refuses what makes PyYAML's safe loader raise anywhere in the document, since
-// yaml.load composes and constructs every node before pre-commit reads any: an anchor defined
-// twice, a node SafeConstructor cannot construct (constructs), a mapping key that is a mapping or
-// a sequence, which Python cannot hash, and a merge key whose value is not a mapping or a sequence
-// of mappings. Aliases are not followed, because the node an alias names is checked where it is
-// written. The YAML parser limits nesting depth, and depth bounds the recursion here too.
-type treeChecker struct {
-	anchors map[string]struct{}
-	// merges has the verdict for each merge value checked, by the node an alias names, so a
-	// sequence that many merge keys name is checked once.
-	merges map[*yaml.Node]bool
-}
-
-// maxYAMLDepth bounds the nesting the checker follows. yaml.v3 refuses a document nested past
-// 10,000 levels, and a configuration nests about six.
-const maxYAMLDepth = 10000
-
-func (checker treeChecker) check(node *yaml.Node, depth int, isKey bool) error {
+// checkAnchors refuses a document that defines an anchor twice, which PyYAML's composer refuses
+// ("found duplicate anchor") and yaml.v3 accepts, an alias then naming the later node. Aliases
+// are not followed. The YAML parser limits nesting depth, and depth bounds the recursion here too.
+func checkAnchors(node *yaml.Node, anchors map[string]struct{}, depth int) error {
 	if depth > maxYAMLDepth {
 		return malformedAt(node)
 	}
 	if node.Kind == yaml.AliasNode {
-		// A merge key that an alias names as a value has no constructor there.
-		if target := resolve(node); !isKey && target != nil && target.Kind == yaml.ScalarNode &&
-			target.ShortTag() == mergeTag {
-			return malformedAt(node)
-		}
 		return nil
 	}
 	if node.Anchor != "" {
-		// PyYAML's composer refuses a second definition ("found duplicate anchor").
-		if _, defined := checker.anchors[node.Anchor]; defined {
+		if _, defined := anchors[node.Anchor]; defined {
 			return malformedAt(node)
 		}
-		checker.anchors[node.Anchor] = struct{}{}
-	}
-	if !constructs(node, isKey) {
-		return malformedAt(node)
-	}
-	if node.Kind == yaml.MappingNode {
-		for index := 0; index+1 < len(node.Content); index += 2 {
-			keyNode, value := node.Content[index], node.Content[index+1]
-			if isMergeKey(keyNode) {
-				if !checker.validMerge(value) {
-					return malformedAt(value)
-				}
-			} else if key := resolve(keyNode); key == nil || key.Kind != yaml.ScalarNode {
-				return malformedAt(keyNode)
-			}
-			if err := checker.check(keyNode, depth+1, true); err != nil {
-				return err
-			}
-			if err := checker.check(value, depth+1, false); err != nil {
-				return err
-			}
-		}
-		return nil
+		anchors[node.Anchor] = struct{}{}
 	}
 	for _, child := range node.Content {
-		if err := checker.check(child, depth+1, false); err != nil {
+		if err := checkAnchors(child, anchors, depth+1); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// validMerge reports whether a merge key's value is one SafeConstructor's flatten_mapping
-// accepts: a mapping, or a sequence of mappings, through aliases.
-func (checker treeChecker) validMerge(value *yaml.Node) bool {
-	value = resolve(value)
-	if value == nil {
-		return false
-	}
-	if verdict, checked := checker.merges[value]; checked {
-		return verdict
-	}
-	verdict := value.Kind == yaml.MappingNode || value.Kind == yaml.SequenceNode
-	if value.Kind == yaml.SequenceNode {
-		for _, item := range value.Content {
-			if target := resolve(item); target == nil || target.Kind != yaml.MappingNode {
-				verdict = false
-				break
-			}
-		}
-	}
-	checker.merges[value] = verdict
-	return verdict
-}
+// maxYAMLDepth bounds the nesting checkAnchors follows. yaml.v3 refuses a document nested past
+// 10,000 levels, and a configuration nests about six.
+const maxYAMLDepth = 10000
 
-// resolve follows an alias to the node it names. yaml.v3 refuses an alias to an anchor not yet
-// defined, so an alias names a node written before it or one that contains it.
+// resolve follows an alias to the node it names, the same node PyYAML's composer returns for it.
 func resolve(node *yaml.Node) *yaml.Node {
 	if node != nil && node.Kind == yaml.AliasNode {
 		return node.Alias
@@ -345,157 +285,85 @@ func resolve(node *yaml.Node) *yaml.Node {
 }
 
 // plain reports whether a scalar has no quotes, block style or explicit tag, the only kind
-// PyYAML's implicit resolvers apply to.
+// PyYAML's implicit resolvers apply to without the tag `!`.
 func plain(node *yaml.Node) bool {
 	return node.Style&(yaml.TaggedStyle|yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|
 		yaml.LiteralStyle|yaml.FoldedStyle) == 0
 }
 
-// isMergeKey reports whether a mapping key is one PyYAML's flatten_mapping merges: a node whose
-// resolved tag is the merge tag, a plain `<<` or one tagged !!merge, written or named by an alias.
-func isMergeKey(key *yaml.Node) bool {
-	target := resolve(key)
-	return target != nil && target.ShortTag() == mergeTag
-}
-
-// isMapping reports whether a node constructs as a Python dict, which cfgv.check_type requires
-// where the schema reads a mapping: a mapping not tagged !!set.
-func isMapping(node *yaml.Node) bool {
-	return node != nil && node.Kind == yaml.MappingNode && node.ShortTag() == "!!map"
-}
-
-// configReader walks one document, with the work budgets shared by every mapping it visits.
+// configReader reads the constructed document, with the work budgets shared by every mapping it
+// visits.
 type configReader struct {
 	result configResult
+	build  *construction
 	// capped is set once the file has more hooks than maxEntriesPerFile. The rest are still
 	// checked, because one of them can make pre-commit refuse the file.
 	capped  bool
 	records int
 	// scanned counts the mapping keys lookups have compared.
 	scanned int
-	// strings has, for each scalar typed so far, whether PyYAML constructs it as a str, so a
-	// scalar that aliases name many times is typed once.
-	strings map[*yaml.Node]bool
 }
 
-// visit counts one mapping against the record budget, and returns errTruncated once it is spent.
+// visit counts one mapping against the record budget, and returns errLimit once it is spent.
 func (reader *configReader) visit() error {
 	if reader.records >= maxRecordsPerFile {
-		return errTruncated
+		return errLimit{limit: maxRecordsPerFile}
 	}
 	reader.records++
 	return nil
 }
 
+// isMapping reports whether a node constructs as a Python dict, which cfgv.check_type requires
+// where the schema reads a mapping: a mapping not tagged !!set.
+func (reader *configReader) isMapping(node *yaml.Node) bool {
+	return node != nil && node.Kind == yaml.MappingNode && reader.build.tagOf(node) == "!!map"
+}
+
 // stringValue returns a scalar's text when PyYAML constructs it as a Python str, which is what
-// cfgv.check_string requires: a quoted or block scalar, one tagged !!str, or a plain scalar no
-// implicit resolver claims. In a mapping key, isKey, a plain `=` or a scalar tagged !!value is a
-// str too, because flatten_mapping retags it.
-func (reader *configReader) stringValue(node *yaml.Node, isKey bool) (string, bool) {
+// cfgv.check_string requires.
+func (reader *configReader) stringValue(node *yaml.Node) (string, bool) {
 	node = resolve(node)
-	if node == nil || node.Kind != yaml.ScalarNode {
-		return "", false
-	}
-	if isKey && (node.ShortTag() == valueTag || (plain(node) && node.Value == "=")) {
-		return node.Value, true
-	}
-	isString, typed := reader.strings[node]
-	if !typed {
-		isString = scalarIsString(node)
-		reader.strings[node] = isString
-	}
-	if !isString {
+	if node == nil || node.Kind != yaml.ScalarNode || reader.build.tagOf(node) != "!!str" {
 		return "", false
 	}
 	return node.Value, true
 }
 
-// scalarIsString types one scalar as stringValue describes.
-func scalarIsString(node *yaml.Node) bool {
-	if node.Style&yaml.TaggedStyle != 0 {
-		return node.ShortTag() == "!!str"
-	}
-	if !plain(node) {
-		return true
-	}
-	value := node.Value
-	return !yamlBoolRe.MatchString(value) && !yamlFloatRe.MatchString(value) &&
-		!yamlIntRe.MatchString(value) && !yamlNullRe.MatchString(value) &&
-		!yamlTimestampRe.MatchString(value) && value != "<<" && value != "="
-}
-
-// lookup returns the value of key in a mapping as PyYAML constructs it: the last occurrence of
-// the key written in the mapping, then the mappings its merge keys name, the first of a sequence
-// first, each searched the same way. Keys are compared as the strings PyYAML constructs. path has
-// the mappings whose merge keys led here. A merge back to one of them adds no key, because
-// flatten_mapping removes a merge key before it follows it.
-func (reader *configReader) lookup(mapping *yaml.Node, key string, path []*yaml.Node) (*yaml.Node, error) {
-	if len(path) > maxMergeDepth {
-		return nil, errTruncated
-	}
-	reader.scanned += len(mapping.Content) / 2
+// lookup returns the value of key in a constructed mapping: the last pair with that key in the
+// pairs flatten_mapping left, as dict construction keeps the last. Keys are compared as the
+// strings PyYAML constructs.
+func (reader *configReader) lookup(mapping *yaml.Node, key string) (*yaml.Node, error) {
+	items := reader.build.items(mapping)
+	reader.scanned += len(items) / 2
 	if reader.scanned > maxKeysScanned {
-		return nil, errTruncated
+		return nil, errLimit{limit: maxKeysScanned}
 	}
 	var found *yaml.Node
-	var merges []*yaml.Node
-	for index := 0; index+1 < len(mapping.Content); index += 2 {
-		keyNode := mapping.Content[index]
-		if isMergeKey(keyNode) {
-			merges = append(merges, mapping.Content[index+1])
-			continue
-		}
-		// The text is compared first, so the resolver patterns run only on a key that matches.
-		if target := resolve(keyNode); target != nil && target.Value == key {
-			if _, isString := reader.stringValue(target, true); isString {
-				found = mapping.Content[index+1]
+	for index := 0; index+1 < len(items); index += 2 {
+		// The text is compared first, so a key is typed only when it matches.
+		if target := resolve(items[index]); target != nil && target.Value == key {
+			if _, isString := reader.stringValue(target); isString {
+				found = items[index+1]
 			}
 		}
 	}
-	if found != nil {
-		return found, nil
-	}
-	path = append(path, mapping)
-	// PyYAML's flatten_mapping places merged pairs before the mapping's own, the first merge key's
-	// first, so the mapping's own keys win, then a later merge key over an earlier one, and within
-	// one sequence the first mapping over the rest.
-	for merge := len(merges) - 1; merge >= 0; merge-- {
-		value := resolve(merges[merge])
-		sources := []*yaml.Node{value}
-		if value.Kind == yaml.SequenceNode {
-			sources = value.Content
-		}
-		for _, source := range sources {
-			source = resolve(source)
-			if slices.Contains(path, source) {
-				continue
-			}
-			if err := reader.visit(); err != nil {
-				return nil, err
-			}
-			value, err := reader.lookup(source, key, path)
-			if err != nil || value != nil {
-				return value, err
-			}
-		}
-	}
-	return nil, nil
+	return found, nil
 }
 
-// has reports whether a mapping has key, through its merge keys.
+// has reports whether a mapping has key.
 func (reader *configReader) has(mapping *yaml.Node, key string) (bool, error) {
-	value, err := reader.lookup(mapping, key, nil)
+	value, err := reader.lookup(mapping, key)
 	return value != nil, err
 }
 
 // optionalString returns the string value of an optional key and whether it is present, or the
 // refusal when it is present and not a string.
 func (reader *configReader) optionalString(mapping *yaml.Node, key string) (string, bool, error) {
-	value, err := reader.lookup(mapping, key, nil)
+	value, err := reader.lookup(mapping, key)
 	if err != nil || value == nil {
 		return "", false, err
 	}
-	text, ok := reader.stringValue(value, false)
+	text, ok := reader.stringValue(value)
 	if !ok {
 		return "", false, malformedAt(value)
 	}
@@ -515,7 +383,7 @@ func (reader *configReader) requiredString(mapping *yaml.Node, key string) (stri
 // sequence returns the items of a required sequence, which must construct as a Python list, or
 // the refusal.
 func (reader *configReader) sequence(mapping *yaml.Node, key string) ([]*yaml.Node, error) {
-	value, err := reader.lookup(mapping, key, nil)
+	value, err := reader.lookup(mapping, key)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +391,7 @@ func (reader *configReader) sequence(mapping *yaml.Node, key string) ([]*yaml.No
 	if value == nil {
 		return nil, malformedAt(mapping)
 	}
-	if value.Kind != yaml.SequenceNode || value.ShortTag() != "!!seq" {
+	if value.Kind != yaml.SequenceNode || reader.build.tagOf(value) != "!!seq" {
 		return nil, malformedAt(value)
 	}
 	return value.Content, nil
@@ -533,38 +401,15 @@ func (reader *configReader) sequence(mapping *yaml.Node, key string) ([]*yaml.No
 // included. pre-commit's warn_unknown_keys_root and warn_unknown_keys_repo join the unknown keys
 // of the top level and of each repository with ', '.join, which raises TypeError for any other
 // key, so load_config fails. A hook's unknown keys are only logged, and are not checked.
-func (reader *configReader) stringKeys(mapping *yaml.Node, path []*yaml.Node) error {
-	if len(path) > maxMergeDepth {
-		return errTruncated
-	}
-	reader.scanned += len(mapping.Content) / 2
+func (reader *configReader) stringKeys(mapping *yaml.Node) error {
+	items := reader.build.items(mapping)
+	reader.scanned += len(items) / 2
 	if reader.scanned > maxKeysScanned {
-		return errTruncated
+		return errLimit{limit: maxKeysScanned}
 	}
-	path = append(path, mapping)
-	for index := 0; index+1 < len(mapping.Content); index += 2 {
-		keyNode := mapping.Content[index]
-		if !isMergeKey(keyNode) {
-			if _, isString := reader.stringValue(keyNode, true); !isString {
-				return malformedAt(keyNode)
-			}
-			continue
-		}
-		value := resolve(mapping.Content[index+1])
-		sources := []*yaml.Node{value}
-		if value.Kind == yaml.SequenceNode {
-			sources = value.Content
-		}
-		for _, source := range sources {
-			if source = resolve(source); slices.Contains(path, source) {
-				continue
-			}
-			if err := reader.visit(); err != nil {
-				return err
-			}
-			if err := reader.stringKeys(source, path); err != nil {
-				return err
-			}
+	for index := 0; index+1 < len(items); index += 2 {
+		if _, isString := reader.stringValue(items[index]); !isString {
+			return malformedAt(items[index])
 		}
 	}
 	return nil
@@ -573,10 +418,10 @@ func (reader *configReader) stringKeys(mapping *yaml.Node, path []*yaml.Node) er
 // read checks the top level and each repository, and lists each hook.
 func (reader *configReader) read(root *yaml.Node) error {
 	root = resolve(root)
-	if !isMapping(root) {
+	if !reader.isMapping(root) {
 		return malformedAt(root)
 	}
-	if err := reader.stringKeys(root, nil); err != nil {
+	if err := reader.stringKeys(root); err != nil {
 		return err
 	}
 	repos, err := reader.sequence(root, "repos")
@@ -598,10 +443,10 @@ func (reader *configReader) read(root *yaml.Node) error {
 // required for a hook repository and refused for local and meta, and `hooks` is required for
 // every kind.
 func (reader *configReader) readRepo(repo *yaml.Node) error {
-	if !isMapping(repo) {
+	if !reader.isMapping(repo) {
 		return malformedAt(repo)
 	}
-	if err := reader.stringKeys(repo, nil); err != nil {
+	if err := reader.stringKeys(repo); err != nil {
 		return err
 	}
 	location, err := reader.requiredString(repo, "repo")
@@ -642,7 +487,7 @@ func (reader *configReader) readRepo(repo *yaml.Node) error {
 // readHook checks one hook against CONFIG_HOOK_DICT, LOCAL_HOOK_DICT or META_HOOK_DICT, for the
 // keys this table reads and the keys each requires.
 func (reader *configReader) readHook(hook *yaml.Node, location string) (configHook, error) {
-	if !isMapping(hook) {
+	if !reader.isMapping(hook) {
 		return configHook{}, malformedAt(hook)
 	}
 	id, err := reader.requiredString(hook, "id")
