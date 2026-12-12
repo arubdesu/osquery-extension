@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/macadmins/osquery-extension/pkg/profiles"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
@@ -156,17 +157,16 @@ func getMDMProfile() (*profilesOutput, error) {
 		return nil, fmt.Errorf("calling /usr/bin/profiles to get MDM profile payload: %w", err)
 	}
 
-	var profiles profilesOutput
-	if err := plist.Unmarshal(out, &profiles); err != nil {
-		return nil, fmt.Errorf("unmarshal profiles output: %w", err)
+	var decoded profilesOutput
+	if err := profiles.DecodeXML(out, &decoded); err != nil {
+		return nil, err
 	}
 
-	return &profiles, nil
+	return &decoded, nil
 }
 
 var runProfilesListCmd = func() ([]byte, error) {
-	cmd := exec.Command("/usr/bin/profiles", "-L", "-o", "stdout-xml")
-	return cmd.Output()
+	return profiles.RunXML("-L")
 }
 
 func getMDMProfileStatus(fs utils.FileSystem) (profileStatus, error) {

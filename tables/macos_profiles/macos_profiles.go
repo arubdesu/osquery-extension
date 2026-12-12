@@ -5,9 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 
-	"github.com/micromdm/plist"
+	"github.com/macadmins/osquery-extension/pkg/profiles"
 	"github.com/osquery/osquery-go/plugin/table"
 )
 
@@ -97,19 +96,18 @@ func profileItemsChecksum(payload profilePayload) (string, error) {
 }
 
 func unmarshalProfilesOutput(theBytes []byte) (profilesOutput, error) {
-	var profiles profilesOutput
-	if err := plist.Unmarshal(theBytes, &profiles); err != nil {
-		return profiles, fmt.Errorf("unmarshal profiles output: %w", err)
+	var decoded profilesOutput
+	if err := profiles.DecodeXML(theBytes, &decoded); err != nil {
+		return decoded, err
 	}
 
-	return profiles, nil
+	return decoded, nil
 }
 
 var runProfilesCmd = runProfilesCmdCommand
 
 func runProfilesCmdCommand() ([]byte, error) {
-	cmd := exec.Command("/usr/bin/profiles", "-C", "-o", "stdout-xml")
-	out, err := cmd.Output()
+	out, err := profiles.RunXML("-C")
 	if err != nil {
 		return out, fmt.Errorf("calling /usr/bin/profiles to get profile payloads: %w", err)
 	}
