@@ -1456,8 +1456,8 @@ func TestPoetryMarkerTypes(t *testing.T) {
 		`markers = { main = "*", other = 1 }`:            false,
 		`markers = { main = false }`:                     false,
 		`markers = { main = 0 }`:                         false,
-		`markers = { main = [] }`:                        false,
-		`markers = { main = {} }`:                        false,
+		`markers = { main = [] }`:                        true,
+		`markers = { main = {} }`:                        true,
 		`markers = {}`:                                   false,
 		`markers = { main = 1 }`:                         true,
 		`markers = { main = true }`:                      true,
@@ -1746,6 +1746,26 @@ func TestPipenvPrefetch(t *testing.T) {
 		entry := byName(result)["demo@1.0"]
 		if entry.Host != testCase.host || (testCase.host == "" && entry.Kind != kindRemote) {
 			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+		}
+	}
+}
+
+// TestUVRegistryVCSScheme: uv reads a registry with a `git+`, `hg+`, `svn+` or `bzr+` scheme as
+// an index URL, so it is remote at its transport's host, or local at a `file:` transport.
+func TestUVRegistryVCSScheme(t *testing.T) {
+	for registry, want := range map[string][2]string{
+		"git+https://example.com/simple": {kindRemote, "example.com"},
+		"hg+https://example.com/simple":  {kindRemote, "example.com"},
+		"svn+http://example.com/simple":  {kindRemote, "example.com"},
+		"bzr+https://example.com/simple": {kindRemote, "example.com"},
+		"git+ssh://example.com/simple":   {kindRemote, "example.com"},
+		"git+file:///srv/simple":         {kindLocal, ""},
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +
+			"source = { registry = \"" + registry + "\" }\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
+		entry := byName(result)["idna@3.10"]
+		if got := [2]string{entry.Kind, entry.Host}; got != want {
+			t.Errorf("%s: %+v, want %v", registry, result, want)
 		}
 	}
 }

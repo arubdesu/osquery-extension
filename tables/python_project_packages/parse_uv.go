@@ -1523,7 +1523,16 @@ func uvLocation(read uvPackage) (resolution, bool, string) {
 	switch read.sourceKind {
 	case "registry":
 		if uvRegistryURL(read.sourceValue) {
-			location, ok := remoteLocation(uvSpecialSlashes(uvURLInput(read.sourceValue)), nil)
+			// A `git+`, `hg+`, `svn+` or `bzr+` scheme is still an index URL, at its transport.
+			value := uvURLInput(read.sourceValue)
+			if scheme, rest, _ := strings.Cut(value, ":"); strings.Contains(scheme, "+") {
+				_, transport, _ := strings.Cut(scheme, "+")
+				value = transport + ":" + rest
+			}
+			location, ok := remoteLocation(uvSpecialSlashes(value), nil)
+			if location.Kind != kindLocal {
+				location.Kind = kindRemote
+			}
 			return location, ok, ""
 		}
 		location, ok := localLocation(read.sourceValue)

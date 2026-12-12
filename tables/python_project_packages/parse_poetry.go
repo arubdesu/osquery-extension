@@ -158,9 +158,10 @@ func readPoetryPackage(table map[string]any, version string,
 
 // poetryMarkers reports whether Poetry reads a package's `markers` for its groups
 // (`Locker.locked_packages`): a string, or a table whose value for each group is a string or a
-// value Python reads as false, which Poetry takes as any marker. Poetry reads nothing when the
-// package has no groups. A marker string is parsed by poetry-core's grammar, which this table
-// does not check.
+// scalar Python reads as false, which Poetry takes as any marker. `parse_marker` is cached by its
+// argument (`functools.cache`), so a list or table, empty or not, fails as unhashable. Poetry
+// reads nothing when the package has no groups. A marker string is parsed by poetry-core's
+// grammar, which this table does not check.
 func poetryMarkers(value any, groups []string) bool {
 	if _, isString := value.(string); isString || value == nil || len(groups) == 0 {
 		return true
@@ -171,8 +172,14 @@ func poetryMarkers(value any, groups []string) bool {
 	}
 	for _, group := range groups {
 		marker, present := markers[group]
-		if _, isString := marker.(string); present && !isString && pythonTrue(marker) {
+		switch marker.(type) {
+		case string:
+		case []any, []map[string]any, map[string]any:
 			return false
+		default:
+			if present && pythonTrue(marker) {
+				return false
+			}
 		}
 	}
 	return true
