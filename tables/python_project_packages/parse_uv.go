@@ -286,6 +286,14 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		return read, false
 	}
 	for _, wheel := range wheels {
+		// uv names a wheel by its url, path or filename, and refuses one with none
+		// (`TryFrom<WheelWire> for Wheel`).
+		_, hasURL := wheel["url"].(string)
+		_, hasPath := wheel["path"].(string)
+		_, hasFilename := wheel["filename"].(string)
+		if !hasURL && !hasPath && !hasFilename {
+			return read, false
+		}
 		if read.hashes, ok = appendUVHash(read.hashes, wheel["hash"]); !ok {
 			return read, false
 		}
@@ -605,6 +613,9 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		}
 		found := candidate{name: read.name, version: read.version, hashes: checkHashes(read.hashes)}
 		found.location, found.locationOK, found.identity = uvLocation(read)
+		if read.sourceKind == "registry" {
+			found.index = read.sourceValue
+		}
 		if known {
 			found.relationship = relationshipIndirect
 		}
@@ -635,7 +646,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 }
 
 // uvLocation reads a package's source as a kind and a host, with the source as written as its
-// identity, except for a registry, whose packages are told apart by host and hashes.
+// identity, except for a registry, whose packages are told apart by host and hashes, and by the
+// registry when no hash passes.
 func uvLocation(read uvPackage) (resolution, bool, string) {
 	switch read.sourceKind {
 	case "registry":

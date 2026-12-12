@@ -20,9 +20,12 @@ func TestMergedGroupsAreCapped(t *testing.T) {
 	}
 	over := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, categories(maxGroupsPerItem+1,
 		func(index int) string { return "c" + strconv.Itoa(index) }))))
-	if len(over.Entries) != 1 || len(over.Entries[0].Groups) != maxGroupsPerItem || over.DroppedValues != 1 {
-		t.Errorf("65 groups: %d entries, %d groups, %d dropped values, want 1, 64 and 1",
-			len(over.Entries), len(over.Entries[0].Groups), over.DroppedValues)
+	if len(over.Entries) != 1 {
+		t.Fatalf("65 groups: %d entries, want 1", len(over.Entries))
+	}
+	if len(over.Entries[0].Groups) != maxGroupsPerItem || over.DroppedValues != 1 {
+		t.Errorf("65 groups: %d groups, %d dropped values, want 64 and 1",
+			len(over.Entries[0].Groups), over.DroppedValues)
 	}
 	// Python's json keeps the last of a repeated key, so a repeat is written as another spelling
 	// of an existing name: the 65th record repeats a group through Poetry's own list instead.
@@ -220,9 +223,11 @@ func TestPoetrySharedFilesAreReadOnce(t *testing.T) {
 	}
 	built.WriteString("]\n")
 	result, allocated := allocatedBy(parsePoetry, []byte(built.String()))
-	if len(result.Entries) != records || len(result.Entries[0].Hashes) != 1 {
-		t.Errorf("%d entries, first %+v, want every record with the one shared hash",
-			len(result.Entries), result.Entries[0])
+	if len(result.Entries) != records {
+		t.Fatalf("%d entries, want %d", len(result.Entries), records)
+	}
+	if len(result.Entries[0].Hashes) != 1 {
+		t.Errorf("first %+v, want the one shared hash", result.Entries[0])
 	}
 	if !raceEnabled && allocated > maxDecodeAllocation {
 		t.Errorf("allocated %d bytes, want at most %d", allocated, maxDecodeAllocation)
@@ -594,5 +599,119 @@ func TestTOMLDecodeBytes(t *testing.T) {
 		if !result.TooManyValues || result.ValueLimit != maxTOMLDecodeBytes {
 			t.Errorf("%s: %+v, want too many values", name, result)
 		}
+	}
+}
+
+// TestIndexesOnOneHost: packages of one name and version from two indexes on one host, with no
+// hash to tell their artifacts apart, are two rows, in each format, and one with a hash is told
+// apart by its hashes alone.
+func TestIndexesOnOneHost(t *testing.T) {
+	uvPackage := func(index string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { registry = " +
+			"\"https://packages.example.com/" + index + "/simple\" }\nsdist = { url = " +
+			"\"https://packages.example.com/" + index + "/demo-1.0.tar.gz\" }\n\n"
+	}
+	root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+		"dependencies = [{ name = \"demo\", version = \"1.0\", source = { registry = " +
+		"\"https://packages.example.com/a/simple\" } }]\n\n"
+	uv := parseUV([]byte(uvLock(root, uvPackage("a"), uvPackage("b"))))
+	poetryPackageFrom := func(index string) string {
+		return poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []",
+			"[package.source]\ntype = \"legacy\"\nurl = \"https://packages.example.com/"+index+
+				"/simple\"\nreference = \""+index+"\"")
+	}
+	poetry := parsePoetry([]byte(poetryLock("2.1", poetryPackageFrom("a"), poetryPackageFrom("b"))))
+	pipenv := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		`{"name": "a", "url": "https://packages.example.com/a/simple"}, ` +
+		`{"name": "b", "url": "https://packages.example.com/b/simple"}]}, ` +
+		`"default": {"demo": {"version": "==1.0", "index": "a"}}, ` +
+		`"develop": {"demo": {"version": "==1.0", "index": "b"}}}`))
+	for name, result := range map[string]parseResult{"uv": uv, "poetry": poetry, "pipenv": pipenv} {
+		if result.Malformed || len(result.Entries) != 2 {
+			t.Errorf("%s: %+v, want two rows", name, result)
+		}
+	}
+	hashed := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		`{"name": "a", "url": "https://packages.example.com/a/simple"}, ` +
+		`{"name": "b", "url": "https://packages.example.com/b/simple"}]}, ` +
+		`"default": {"demo": {"version": "==1.0", "index": "a", "hashes": ["` + sdistHash + `"]}}, ` +
+		`"develop": {"demo": {"version": "==1.0", "index": "b", "hashes": ["` + sdistHash + `"]}}}`))
+	if len(hashed.Entries) != 1 {
+		t.Errorf("hashed: %+v, want one row", hashed)
+	}
+}
+
+// TestPoetryLocalSourceURL: a `file` or `directory` source with no url is malformed, as Poetry
+// joins the url to the lock file's directory, and one with a url, or a package with no source,
+// is read.
+func TestPoetryLocalSourceURL(t *testing.T) {
+	for source, wantMalformed := range map[string]bool{
+		"[package.source]\ntype = \"directory\"":                    true,
+		"[package.source]\ntype = \"file\"":                         true,
+		"[package.source]\ntype = \"directory\"\nurl = \"../demo\"": false,
+		"[package.source]\ntype = \"file\"\nurl = \"demo-1.0.whl\"": false,
+		"": false,
+	} {
+		result := parsePoetry([]byte(poetryLock("2.1",
+			poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []", source))))
+		if result.Malformed != wantMalformed || (!wantMalformed && len(result.Entries) != 1) {
+			t.Errorf("%q: %+v, want malformed %v", source, result, wantMalformed)
+		}
+	}
+}
+
+// TestUVWheelName: a wheel with none of url, path and filename is malformed, as uv names every
+// wheel by one of them, and a wheel with any one is read.
+func TestUVWheelName(t *testing.T) {
+	for wheel, wantMalformed := range map[string]bool{
+		`{ hash = "` + wheelHash + `" }`: true,
+		`{ url = "https://files.pythonhosted.org/demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`: false,
+		`{ path = "demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`:                               false,
+		`{ filename = "demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`:                           false,
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [" + wheel + "]\n\n")))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", wheel, result, wantMalformed)
+		}
+	}
+}
+
+// TestPipenvLargeNumbers: a number past float64's range, which Python reads as infinity, is read
+// past where pipenv does not use it, in `_meta`, a custom category and a package, and the
+// `default` category's value is still malformed.
+func TestPipenvLargeNumbers(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		meta, categories string
+		wantDropped      int
+		wantMalformed    bool
+	}{
+		"in _meta":             {`"pipfile-spec": 6, "x": 1e400, "y": [1e400, {"z": -1e400}], `, "", 0, false},
+		"a custom category":    {`"pipfile-spec": 6, `, `, "docs": 1e400`, 1, false},
+		"a package field":      {`"pipfile-spec": 6, `, `, "docs": {"x": {"version": "==1.0", "n": 1e400}}`, 0, false},
+		"the default category": {`"pipfile-spec": 6, `, `, "default": 1e400`, 0, true},
+	} {
+		result := parsePipenv([]byte(pipfileLock(testCase.meta,
+			`, "develop": {"requests": {"version": "==2.32.3", "index": "pypi"}}`+testCase.categories)))
+		if result.Malformed != testCase.wantMalformed || result.Dropped != testCase.wantDropped {
+			t.Errorf("%s: %+v, want malformed %v, %d dropped", name, result, testCase.wantMalformed,
+				testCase.wantDropped)
+		}
+	}
+}
+
+// TestPipenvReplacedPastTheCap: a pin whose later value for the same name is past the record cap
+// is not listed, as pipenv reads the later value.
+func TestPipenvReplacedPastTheCap(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"_meta": {"pipfile-spec": 6}, "default": {"demo": {"version": "==1.0"}`)
+	for index := range maxRecordsPerFile - 1 {
+		built.WriteString(`, "p` + strconv.Itoa(index) + `": {"version": "==1.0"}`)
+	}
+	built.WriteString(`, "demo": {"version": "==2.0"}}}`)
+	result := parsePipenv([]byte(built.String()))
+	if _, listed := byName(result)["demo@1.0"]; listed || !result.Truncated {
+		t.Errorf("demo@1.0 listed %v, truncated %v, want it withheld from a truncated result",
+			listed, result.Truncated)
 	}
 }

@@ -45,6 +45,9 @@ type pipenvEntry struct {
 	name     string
 	category string
 	fields   map[string]json.RawMessage
+	// replaced is set when a later value for the name was past the record budget, so neither is
+	// listed.
+	replaced bool
 }
 
 // parsePipenv parses a Pipfile.lock. A file that is not JSON, or that pipenv fails to read, is
@@ -77,13 +80,13 @@ func parsePipenv(data []byte) parseResult {
 			// _meta is read past here and read from the input once the packages are known, so
 			// it is never copied.
 			start := decoder.InputOffset()
-			if !skipJSONValue(decoder) {
+			if !skipJSONValue(decoder, data) {
 				return malformed
 			}
 			meta = bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:")
 			continue
 		}
-		entries, isObject, ok := readPipenvCategory(decoder, key, &budget)
+		entries, isObject, ok := readPipenvCategory(decoder, data, key, &budget)
 		if !ok {
 			return malformed
 		}
@@ -123,7 +126,9 @@ func parsePipenv(data []byte) parseResult {
 	}
 	for _, category := range order {
 		for _, entry := range categories[category] {
-			listPipenvEntry(gathered, entry, sources)
+			if !entry.replaced {
+				listPipenvEntry(gathered, entry, sources)
+			}
 		}
 	}
 	budget.mark(&gathered.result)
@@ -133,21 +138,19 @@ func parsePipenv(data []byte) parseResult {
 // readPipenvCategory reads one category's packages, keyed by name, and reports whether pipenv
 // reads it as a category, an object or null, which pipenv reads as empty, and whether the value
 // was read at all. Another value is read past and not kept. Past the record budget the rest of
-// the packages are read past and not kept.
-func readPipenvCategory(decoder *json.Decoder, category string,
+// the packages are read past and not kept, and an earlier entry such a package replaces is not
+// listed.
+func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 	budget *recordBudget) ([]pipenvEntry, bool, bool) {
-	token, err := decoder.Token()
-	if err != nil {
+	switch jsonNext(decoder, data) {
+	case '{':
+	case 'n':
+		return nil, true, skipJSONValue(decoder, data)
+	default:
+		return nil, false, skipJSONValue(decoder, data)
+	}
+	if _, err := decoder.Token(); err != nil {
 		return nil, false, false
-	}
-	if token == nil {
-		return nil, true, true
-	}
-	if token == json.Delim('[') {
-		return nil, false, skipJSONRest(decoder)
-	}
-	if token != json.Delim('{') {
-		return nil, false, true
 	}
 	var entries []pipenvEntry
 	byName := map[string]int{}
@@ -158,8 +161,10 @@ func readPipenvCategory(decoder *json.Decoder, category string,
 		}
 		name, _ := token.(string)
 		if !budget.record() {
-			var discard json.RawMessage
-			if decoder.Decode(&discard) != nil {
+			if index, seen := byName[name]; seen {
+				entries[index].replaced = true
+			}
+			if !skipJSONValue(decoder, data) {
 				return nil, false, false
 			}
 			continue
@@ -180,27 +185,31 @@ func readPipenvCategory(decoder *json.Decoder, category string,
 		byName[name] = len(entries)
 		entries = append(entries, entry)
 	}
-	_, err = decoder.Token()
+	_, err := decoder.Token()
 	return entries, true, err == nil
 }
 
-// skipJSONRest reads past the rest of an array or object whose opening delimiter was read, and
-// reports whether it was read in full.
-func skipJSONRest(decoder *json.Decoder) bool {
-	for depth := 1; depth > 0; {
-		token, err := decoder.Token()
-		if err != nil {
+// skipJSONRest reads past the rest of an array or object whose opening delimiter, open, was read
+// from input, and reports whether it was read in full.
+func skipJSONRest(decoder *json.Decoder, input []byte, open json.Delim) bool {
+	for decoder.More() {
+		if open == '{' {
+			if _, err := decoder.Token(); err != nil {
+				return false
+			}
+		}
+		if !skipJSONValue(decoder, input) {
 			return false
 		}
-		switch token {
-		case json.Delim('['), json.Delim('{'):
-			depth++
-		case json.Delim(']'), json.Delim('}'):
-			depth--
-		}
 	}
-	return true
+	_, err := decoder.Token()
+	return err == nil
 }
+
+// jsonSkipped reads past a JSON value without converting it.
+type jsonSkipped struct{}
+
+func (*jsonSkipped) UnmarshalJSON([]byte) error { return nil }
 
 // readPipenvMeta reads `_meta`: whether its pipfile-spec is the one this table reads, a number
 // equal to 6 as Python compares it, and the URL
@@ -235,11 +244,11 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (map[string
 			// Python's json keeps the last of a repeated key.
 			clear(sources)
 			var read bool
-			if sourcesOK, read = readPipenvSources(decoder, wanted, sources); !read {
+			if sourcesOK, read = readPipenvSources(decoder, raw, wanted, sources); !read {
 				return nil, false, false
 			}
 		default:
-			if !skipJSONValue(decoder) {
+			if !skipJSONValue(decoder, raw) {
 				return nil, false, false
 			}
 		}
@@ -279,38 +288,39 @@ func jsonFalsy(raw []byte) bool {
 // value and reads each item's `url`, so null, a non-empty object, an item that is not an object,
 // or an item with no `url` or one that is not a string or null fails, while an empty object or
 // list is no sources.
-func readPipenvSources(decoder *json.Decoder, wanted map[string]struct{},
+func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]struct{},
 	sources map[string]string) (bool, bool) {
-	token, err := decoder.Token()
-	if err != nil {
-		return false, false
-	}
-	switch token {
-	case json.Delim('{'):
+	switch jsonNext(decoder, raw) {
+	case '{':
+		if _, err := decoder.Token(); err != nil {
+			return false, false
+		}
 		if !decoder.More() {
-			_, err = decoder.Token()
+			_, err := decoder.Token()
 			return true, err == nil
 		}
-		return false, skipJSONRest(decoder)
-	case json.Delim('['):
+		return false, skipJSONRest(decoder, raw, '{')
+	case '[':
+		if _, err := decoder.Token(); err != nil {
+			return false, false
+		}
 	default:
-		return false, true
+		return false, skipJSONValue(decoder, raw)
 	}
 	valid := true
 	// name and location are declared once, as each item decoded into them would otherwise
 	// allocate them again.
 	var name, location string
 	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return false, false
-		}
-		if token != json.Delim('{') {
+		if jsonNext(decoder, raw) != '{' {
 			valid = false
-			if (token == json.Delim('[')) && !skipJSONRest(decoder) {
+			if !skipJSONValue(decoder, raw) {
 				return false, false
 			}
 			continue
+		}
+		if _, err := decoder.Token(); err != nil {
+			return false, false
 		}
 		name, location = "", ""
 		named, hasURL := false, false
@@ -343,20 +353,33 @@ func readPipenvSources(decoder *json.Decoder, wanted map[string]struct{},
 			}
 		}
 	}
-	_, err = decoder.Token()
+	_, err := decoder.Token()
 	return valid, err == nil
 }
 
-// skipJSONValue reads past one value, and reports whether it was read in full.
-func skipJSONValue(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil {
-		return false
+// jsonNext returns the first byte of the next value in input, which follows the last token the
+// decoder read after spaces and a `:` or `,`, or 0 at the end. A scalar is never read as a token,
+// as the decoder converts a number to a float64 and fails on one past its range, which Python
+// reads as infinity.
+func jsonNext(decoder *json.Decoder, input []byte) byte {
+	next := bytes.TrimLeft(input[decoder.InputOffset():], " \t\r\n:,")
+	if len(next) == 0 {
+		return 0
 	}
-	if token == json.Delim('[') || token == json.Delim('{') {
-		return skipJSONRest(decoder)
+	return next[0]
+}
+
+// skipJSONValue reads past one value of input, and reports whether it was read in full.
+func skipJSONValue(decoder *json.Decoder, input []byte) bool {
+	// An array or object is read token by token, as decoding one buffers all of it.
+	if next := jsonNext(decoder, input); next == '{' || next == '[' {
+		if _, err := decoder.Token(); err != nil {
+			return false
+		}
+		return skipJSONRest(decoder, input, json.Delim(next))
 	}
-	return true
+	var skipped jsonSkipped
+	return decoder.Decode(&skipped) == nil
 }
 
 // listPipenvEntry checks one package and lists it. A package with no version that names another
@@ -446,6 +469,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 		if location, named := sources[index]; named && index != "" {
 			// An index is remote, unless it is a `file:` location on this disk.
 			found.location, found.locationOK = remoteLocation(location, nil)
+			found.index = location
 			if found.location.Kind != kindLocal {
 				found.location.Kind = kindRemote
 			}

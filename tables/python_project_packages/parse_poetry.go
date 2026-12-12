@@ -102,6 +102,9 @@ func readPoetryPackage(table map[string]any, version string,
 		return found, false
 	}
 	found.location, found.locationOK, found.identity = poetryLocation(source)
+	if source.kind == "legacy" {
+		found.index = source.url
+	}
 	files, ok := tableList(table["files"])
 	if !ok {
 		return found, false
@@ -245,7 +248,8 @@ type poetryPackageSource struct {
 }
 
 // poetrySource reads a package's [package.source] table: its type, url, resolved reference and
-// subdirectory, each a string when present.
+// subdirectory, each a string when present, and a url for a `file` or `directory` source, which
+// Poetry joins to the lock file's directory (`Locker._get_locked_package`) and fails without.
 func poetrySource(value any) (poetryPackageSource, bool) {
 	var source poetryPackageSource
 	if value == nil {
@@ -263,7 +267,8 @@ func poetrySource(value any) (poetryPackageSource, bool) {
 		}
 		*field = text
 	}
-	return source, true
+	_, hasURL := table["url"]
+	return source, hasURL || (source.kind != "file" && source.kind != "directory")
 }
 
 // poetryLocation reads a package's source as a kind and a host, with the source as written as its

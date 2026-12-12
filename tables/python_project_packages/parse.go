@@ -385,10 +385,12 @@ type candidate struct {
 	// location is how the package is fetched, already read by the format's rules, and
 	// locationOK is false when part of it was withheld. identity is the location as written,
 	// which tells apart two artifacts with the same name and version from different git commits,
-	// URLs or directories. It is never reported.
+	// URLs or directories. index is the index a package came from, which tells apart two with no
+	// hash that passes, served by two indexes on one host. Neither is reported.
 	location       resolution
 	locationOK     bool
 	identity       string
+	index          string
 	hashes         checkedList
 	relationship   string
 	dependencyType string
@@ -545,6 +547,9 @@ func (gathered *collector) add(found candidate) {
 		location.Host = ""
 	}
 	identity := ""
+	if found.identity == "" && len(found.hashes.values) == 0 {
+		found.identity = found.index
+	}
 	if found.identity != "" {
 		sum := sha256.Sum256([]byte(found.identity))
 		identity = string(sum[:])
