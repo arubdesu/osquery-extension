@@ -959,3 +959,114 @@ func TestAMultilevelCodeDirectoryIsDecidedOnlyWhenTheRebuildCannotMatter(t *test
 		}
 	}
 }
+
+// TestSegmentsTheKernelRefusesAreRefused: parse_machfile in xnu-12377.121.6
+// bsd/kern/mach_loader.c refuses a segment command of the other width than the image's CPU type,
+// even at full size, and one shorter than its structure, so HasSection reports no section after
+// such a command and Read reads an image with one as malformed, whatever its signature.
+func TestSegmentsTheKernelRefusesAreRefused(t *testing.T) {
+	segment := func(command uint32, size int) []byte {
+		bytes := make([]byte, size)
+		binary.LittleEndian.PutUint32(bytes[0:], command)
+		binary.LittleEndian.PutUint32(bytes[4:], uint32(size))
+		return bytes
+	}
+	refused := map[string][]byte{
+		"LC_SEGMENT in a 64-bit image": segment(loadSegment, segmentCmdSize),
+		"LC_SEGMENT_64 of eight bytes": segment(loadSegment64, 8),
+	}
+	for name, extra := range refused {
+		image := segmentImage(1, "__go_buildinfo")
+		image = append(image, extra...)
+		binary.LittleEndian.PutUint32(image[16:], 2)
+		binary.LittleEndian.PutUint32(image[20:], binary.LittleEndian.Uint32(image[20:])+
+			uint32(len(extra)))
+		if got, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo"); err != nil || got {
+			t.Errorf("%s: HasSection = %v %v, want no section", name, got, err)
+		}
+	}
+	signature := superblob(slotBlob{slotCodeDirectory, codeDirectoryBlob(0x20400, flagAdhoc, 2,
+		"tool", "")})
+	for name, extra := range map[string][]byte{
+		"LC_SEGMENT in a 64-bit image":      segment(loadSegment, segmentCmdSize),
+		"LC_SEGMENT_64 of eight bytes":      segment(loadSegment64, 8),
+		"a full LC_SEGMENT_64, which is ok": segment(loadSegment64, segmentCmd64Size),
+	} {
+		const dataOffset = 128
+		header := make([]byte, 32)
+		binary.LittleEndian.PutUint32(header[0:], magic64)
+		binary.LittleEndian.PutUint32(header[4:], cpuTypeARM64)
+		binary.LittleEndian.PutUint32(header[12:], 2) // MH_EXECUTE
+		binary.LittleEndian.PutUint32(header[16:], 2)
+		binary.LittleEndian.PutUint32(header[20:], uint32(linkeditCmdSize+len(extra)))
+		command := make([]byte, linkeditCmdSize)
+		binary.LittleEndian.PutUint32(command[0:], loadCodeSig)
+		binary.LittleEndian.PutUint32(command[4:], linkeditCmdSize)
+		binary.LittleEndian.PutUint32(command[8:], dataOffset)
+		binary.LittleEndian.PutUint32(command[12:], uint32(len(signature)))
+		image := append(append(header, command...), extra...)
+		image = append(image, make([]byte, dataOffset-len(image))...)
+		image = append(image, signature...)
+		want := StatusMalformed
+		if name == "a full LC_SEGMENT_64, which is ok" {
+			want = StatusAdhoc
+		}
+		if got, err := read(t, image, HostAppleSilicon); err != nil || got.Status != want {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, want)
+		}
+	}
+}
+
+// rangeRecorder records each range served through it.
+type rangeRecorder struct {
+	file   io.ReaderAt
+	ranges [][2]int64
+}
+
+func (recorder *rangeRecorder) ReadAt(buffer []byte, offset int64) (int, error) {
+	recorder.ranges = append(recorder.ranges, [2]int64{offset, offset + int64(len(buffer))})
+	return recorder.file.ReadAt(buffer, offset)
+}
+
+// TestReadReadsOnlyTheHeadersAndTheSignature: in a 1 GiB file, sparse, whose signature lies
+// 512 MiB in, past a gap standing for the code, Read requests only the universal header and
+// slice table, the slice's header and load commands, and the signature, and HasSection only the
+// header and load commands.
+func TestReadReadsOnlyTheHeadersAndTheSignature(t *testing.T) {
+	const signatureAt, size = 512 << 20, 1 << 30
+	signature := superblob(slotBlob{slotCodeDirectory, codeDirectoryBlob(0x20400, flagAdhoc, 2,
+		"tool", "")})
+	image := thinMachO(cpuTypeARM64, signature)[:64]
+	binary.LittleEndian.PutUint32(image[32+8:], signatureAt)
+	headers := [2]int64{0, 32 + linkeditCmdSize}
+	recorder := &rangeRecorder{file: sparseFile{regions: map[int64][]byte{0: image,
+		signatureAt: signature}, size: size}}
+	got, err := Read(recorder, size, HostAppleSilicon)
+	if err != nil || got.Status != StatusAdhoc {
+		t.Fatalf("Read = %+v %v, want adhoc", got, err)
+	}
+	allowed := [][2]int64{headers, {signatureAt, signatureAt + int64(len(signature))}}
+	inside := func(served [2]int64) bool {
+		for _, region := range allowed {
+			if served[0] >= region[0] && served[1] <= region[1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, served := range recorder.ranges {
+		if !inside(served) {
+			t.Errorf("Read requested %v, outside the headers and the signature", served)
+		}
+	}
+	recorder.ranges = nil
+	if _, err := HasSection(recorder, size, "__go_buildinfo"); err != nil {
+		t.Fatal(err)
+	}
+	allowed = allowed[:1]
+	for _, served := range recorder.ranges {
+		if !inside(served) {
+			t.Errorf("HasSection requested %v, outside the header and load commands", served)
+		}
+	}
+}

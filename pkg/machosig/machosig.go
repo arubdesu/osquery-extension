@@ -291,6 +291,35 @@ func Slice(file io.ReaderAt, size int64, host Host) (offset, length int64, err e
 	return chooseSlice(file, size, head[:], host)
 }
 
+// segmentRefused reports whether parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c
+// refuses the load command, whatever else the image has: a segment command shorter than its
+// structure, one of the other width than the image's CPU type, which LC_SEGMENT in a 64-bit
+// image is, or, in load_segment, one whose sections do not fit it. load_segment's checks of the
+// segment's file and memory ranges are not made.
+func segmentRefused(command []byte, abi64 bool) bool {
+	kind := binary.LittleEndian.Uint32(command[0:4])
+	segmentSize, sectSize := uint32(segmentCmd64Size), uint32(section64Size)
+	switch {
+	case kind == loadSegment:
+		segmentSize, sectSize = segmentCmdSize, sectionSize
+	case kind != loadSegment64:
+		return false
+	}
+	length := uint32(len(command))
+	if length < segmentSize || (kind == loadSegment64) != abi64 {
+		return true
+	}
+	// nsects is the segment command's last field, and its sections follow it.
+	sections := binary.LittleEndian.Uint32(command[segmentSize-8:])
+	return uint64(sections)*uint64(sectSize) > uint64(length-segmentSize)
+}
+
+// abi64 reports whether a thin Mach-O header's CPU type has CPU_ARCH_ABI64, which is how
+// parse_machfile decides the width of the segment commands it accepts.
+func abi64(header []byte) bool {
+	return binary.LittleEndian.Uint32(header[4:8])&0x01000000 != 0
+}
+
 // The load commands HasSection reads, and the sizes of their structures in mach-o/loader.h.
 const (
 	loadSegment       = 0x1  // LC_SEGMENT
@@ -346,17 +375,12 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 		if commandSize < 8 || commandSize > commandBytes-offset {
 			return false, nil
 		}
-		// parse_machfile refuses a segment command of either width shorter than its structure.
-		if command == loadSegment && commandSize < segmentCmdSize ||
-			command == loadSegment64 && commandSize < segmentCmd64Size {
+		if segmentRefused(commands[offset:offset+commandSize], abi64(header[:])) {
 			return false, nil
 		}
 		if command == segmentCommand {
-			// nsects is the segment command's last field, and its sections follow it.
+			// segmentRefused has checked that the sections fit the command.
 			sections := binary.LittleEndian.Uint32(commands[offset+segmentSize-8:])
-			if uint64(sections)*uint64(sectSize) > uint64(commandSize-segmentSize) {
-				return false, nil
-			}
 			for section := uint32(0); section < sections; section++ {
 				start := offset + segmentSize + section*sectSize
 				sectname := commands[start : start+sectionNameLength]
@@ -551,6 +575,9 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 		command := binary.LittleEndian.Uint32(commands[offset:])
 		commandSize := binary.LittleEndian.Uint32(commands[offset+4:])
 		if commandSize < 8 || commandSize > commandBytes-offset {
+			return Signature{Status: StatusMalformed}, nil
+		}
+		if segmentRefused(commands[offset:offset+commandSize], abi64(header[:])) {
 			return Signature{Status: StatusMalformed}, nil
 		}
 		if command == loadCodeSig {
