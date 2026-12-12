@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "discover.go",
         "elfpin.go",
+        "machopin.go",
         "fileid_darwin.go",
         "fileid_linux.go",
         "fileid_other.go",

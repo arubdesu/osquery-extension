@@ -378,11 +378,16 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 		}
 		if err == nil {
 			slice := io.NewSectionReader(counted, offset, length)
+			var checked, parsed io.ReaderAt
 			var has bool
-			if has, err = machosig.HasSection(slice, length, goBuildInfoSection); err == nil && !has {
+			if checked, parsed, err = pinMachO(slice, length); err == nil {
+				has, err = machosig.HasSection(checked, length, goBuildInfoSection)
+			}
+			// An image pinMachO could not pin is checked for HasSection's finding, never parsed.
+			if err == nil && (!has || parsed == nil) {
 				return true
 			}
-			image = slice
+			image = parsed
 		}
 		if err != nil && !counted.refused {
 			return true
