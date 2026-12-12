@@ -287,7 +287,8 @@ const (
 // marker after ` ;` in it, and reads the rest with `Requirement` (poetryRequirement). When that
 // raises InvalidRequirementError, the string as written is matched with
 // `^(.+?)(?:\[(.+?)])?(?:\s+\((.+)\))?$` and the constraint in parentheses, or `*`, is read with
-// `parse_constraint`. A string that does not match, or whose constraint does not parse, fails.
+// `parse_constraint`, where `\s` also takes a line feed. A string that does not match, or whose
+// constraint does not parse, fails. A marker comparison `SingleMarker` refuses fails too.
 // After `Requirement` reads a name, `create_from_pep_508` treats one that ends like an archive
 // as a file on the disk, so it is unchecked.
 func poetryExtraRequirement(requirement string, forms map[string]uint8,
@@ -302,13 +303,14 @@ func poetryExtraRequirement(requirement string, forms map[string]uint8,
 	case poetryRequirementRead:
 		return true, flagged
 	case poetryRequirementError:
-		return flagged, flagged
+		// A comparison `SingleMarker` refuses is refused whatever else is unchecked.
+		return false, false
 	case poetryRequirementUnknown:
 		return true, true
 	}
-	legacy := strings.TrimSuffix(requirement, "\n")
-	match := poetryLegacyRequirementRe.FindStringSubmatch(legacy)
-	if match == nil || strings.Contains(legacy, "\n") {
+	// Python's `$` also matches before a last line feed, which no part of the pattern can take.
+	match := poetryLegacyRequirementRe.FindStringSubmatch(strings.TrimSuffix(requirement, "\n"))
+	if match == nil {
 		return false, false
 	}
 	if match[3] == "" {

@@ -617,26 +617,6 @@ func TestUVVersionEquality(t *testing.T) {
 	}
 }
 
-// TestPoetryFileName: a `file` source's name is the last part of its path, with `\` a separator
-// only where Python's Path reads it as one.
-func TestPoetryFileName(t *testing.T) {
-	for _, testCase := range []struct {
-		location  string
-		backslash bool
-		want      string
-	}{
-		{"dist/wheel-1.0.tar.gz", false, "wheel-1.0.tar.gz"},
-		{`dist\wheel-1.0.tar.gz`, false, `dist\wheel-1.0.tar.gz`},
-		{`dist\wheel-1.0.tar.gz`, true, "wheel-1.0.tar.gz"},
-		{"dist/wheel-1.0.tar.gz", true, "wheel-1.0.tar.gz"},
-	} {
-		if got := poetryFileName(testCase.location, testCase.backslash); got != testCase.want {
-			t.Errorf("poetryFileName(%q, %v) = %q, want %q", testCase.location, testCase.backslash,
-				got, testCase.want)
-		}
-	}
-}
-
 // TestUVURLSubdirectory: two packages from different subdirectories of one archive are two
 // entries, and a dependency naming one subdirectory picks only that package.
 func TestUVURLSubdirectory(t *testing.T) {

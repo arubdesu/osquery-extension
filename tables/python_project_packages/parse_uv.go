@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,9 +75,9 @@ type uvDependency struct {
 	// edge is a package dependency's extras and marker, which with the package it names tell
 	// apart two edges, and which uvKey leaves out.
 	edge string
-	// selective is true for a manifest requirement with a key other than its name, extras and
-	// groups, such as a marker, a specifier or a source, which may select some of the packages of
-	// its name and not others. uvKey leaves it out.
+	// selective is true for a manifest requirement with a marker, a source, or a registry's
+	// specifier, index or conflict, which may select some of the packages of its name and not
+	// others. uvKey leaves it out.
 	selective bool
 }
 
@@ -325,7 +326,7 @@ func uvWheelVersion(wheel map[string]any) (string, bool, bool) {
 		}
 	} else if path, isPath := wheel["path"].(string); isPath {
 		var named bool
-		if name, named = rustFileName(path, poetryBackslashSeparates); !named {
+		if name, named = rustFileName(path, backslashSeparates); !named {
 			return "", false, false
 		}
 	} else if !hasFilename {
@@ -882,6 +883,9 @@ func uvArtifactMetadata(fields map[string]any) (ok, unchecked bool) {
 // which jiff refuses a timestamp.
 const uvTimestampMax = 253402207200
 
+// backslashSeparates is true where `\` separates the parts of a path, which is Windows only.
+var backslashSeparates = runtime.GOOS == "windows"
+
 // uvTimestampRe is the timestamp form uv writes.
 var uvTimestampRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$`)
 
@@ -903,7 +907,7 @@ func uvGitArchivePath(location string) bool {
 	if !present {
 		return true
 	}
-	name, named := rustFileName(path, poetryBackslashSeparates)
+	name, named := rustFileName(path, backslashSeparates)
 	extension := func(name string) (stem, extension string, found bool) {
 		dot := strings.LastIndexByte(name, '.')
 		if dot <= 0 {
@@ -1203,16 +1207,20 @@ func uvRequirementNames(table map[string]any) bool {
 // with `specifier`, is tried after the git, url, path, directory, editable and virtual forms, so
 // the specifier is read only when none of them matches: a string for each key, and for url a
 // `subdirectory` that is absent or a string. The git form takes any string, and uv then refuses
-// the file when rust-url refuses it (`TryFrom<RequirementSourceWire>`). A url that rust-url
-// refuses fails its form and reaches the registry form. This table does not parse either URL,
-// so neither refusal is caught. The registry form's `index` is a URL, and its `conflict` is not
-// read.
+// the file when it is not a git URL (`TryFrom<RequirementSourceWire>`), checked as a package's
+// git source is but with the commit fragment optional (uvGitURL). A url that rust-url refuses
+// fails its form and reaches the registry form, which this table does not catch. The registry
+// form's `index` is a URL, and its `conflict` is not read.
 func uvRequirementSpecifier(table map[string]any) bool {
 	for _, key := range []string{"git", "url", "path", "directory", "editable", "virtual"} {
-		_, isString := table[key].(string)
+		location, isString := table[key].(string)
 		// The url form also has an optional `subdirectory` path, and fails without a string one.
 		if _, subdirectoryOK := optionalString(table["subdirectory"]); isString &&
 			(key != "url" || subdirectoryOK) {
+			if key == "git" {
+				location = uvURLInput(location)
+				return uvGitURL(location, false) && uvGitArchivePath(location)
+			}
 			return true
 		}
 	}
@@ -1541,8 +1549,15 @@ func uvURLInput(location string) string {
 // of `tag`, `branch` and `rev` is the requested reference. The URL's authority must be one uv's
 // URL parser accepts (`InvalidGitSourceUrl`).
 func uvGitSource(location string) bool {
+	return uvGitURL(location, true)
+}
+
+// uvGitURL is uvGitSource with the commit fragment required, as for a package's source, or
+// optional, as for a manifest requirement, whose fragment, when present, is still a commit
+// (`GitOid::from_str`).
+func uvGitURL(location string, commitRequired bool) bool {
 	rest, fragment, found := strings.Cut(location, "#")
-	if !found || !uvCommit(fragment) {
+	if (commitRequired || found) && !uvCommit(fragment) {
 		return false
 	}
 	scheme, after, hasScheme := strings.Cut(rest, ":")
@@ -1566,7 +1581,7 @@ func uvGitSource(location string) bool {
 			revision, isRevision = formValue(value), true
 		}
 	}
-	return !isRevision || !uvCommit(revision) || strings.EqualFold(revision, fragment)
+	return !found || !isRevision || !uvCommit(revision) || strings.EqualFold(revision, fragment)
 }
 
 // uvWheelHashRule reports whether uv requires a package's wheels to have or to lack a hash, and
@@ -1903,8 +1918,11 @@ func readUVDependencies(value any, requirements bool,
 			return nil, false
 		}
 		if requirements {
-			for key := range table {
-				if key != "name" && key != "extras" && key != "groups" {
+			// A marker, a source or a registry's specifier, index or conflict may select some
+			// of the packages of a name. `Requirement` ignores the keys it does not know.
+			for _, key := range []string{"marker", "git", "url", "path", "directory", "editable",
+				"virtual", "specifier", "index", "conflict"} {
+				if _, present := table[key]; present {
 					dependency.selective = true
 				}
 			}

@@ -787,10 +787,13 @@ func TestPoetryColumns(t *testing.T) {
 		"\n[metadata.files]\nwheel = [\n {file = \"wheel-1.0-py3-none-any.whl\", hash = \"" + sdistHash + "\"},\n" +
 		" {file = \"wheel-1.0.tar.gz\", hash = \"" + wheelHash + "\"},\n]\n" +
 		"requests = [\n {file = \"requests.whl\", hash = \"" + sdistHash + "\"},\n {file = \"requests.tar.gz\", hash = \"" + wheelHash + "\"},\n]\n"
-	entries = byName(parsePoetry([]byte(shared)))
-	if got := entries["wheel@1.0"]; len(got.Hashes) != 1 || got.Hashes[0] != sdistHash ||
-		got.DependencyType != dependencyTypeDev || got.Kind != kindLocal {
-		t.Errorf("file source = %+v, want the one file its URL names", got)
+	sharedResult := parsePoetry([]byte(shared))
+	entries = byName(sharedResult)
+	// Poetry matches the shared files by the name of the path it resolves on the disk, so the
+	// hashes are withheld and counted.
+	if got := entries["wheel@1.0"]; len(got.Hashes) != 0 || !got.HashesRecorded ||
+		got.DependencyType != dependencyTypeDev || got.Kind != kindLocal || sharedResult.DroppedValues != 1 {
+		t.Errorf("file source = %+v, %d dropped, want its hashes withheld", got, sharedResult.DroppedValues)
 	}
 	if got := entries["requests@2.32.3"]; len(got.Hashes) != 2 || got.DependencyType != dependencyTypeProd {
 		t.Errorf("index package = %+v, want both shared hashes", got)
@@ -1081,10 +1084,17 @@ func TestUVGitArchivePath(t *testing.T) {
 func TestUVManifestDeclarationForks(t *testing.T) {
 	member := "[[package]]\nname = \"member\"\nversion = \"0.1.0\"\nsource = { editable = \"member\" }\n" +
 		"dependencies = [{ name = \"demo\", version = \"2.0\", source = { registry = \"https://pypi.org/simple\" } }]\n\n"
-	for requirement, want := range map[string]string{
-		`{ name = "demo", marker = "sys_platform == 'linux'" }`: "withheld",
-		`{ name = "demo", specifier = ">=1,<2" }`:               "withheld",
-		`{ name = "demo" }`: "declared",
+	// Each pin as relationship, dependency type and groups. A withheld requirement withholds the
+	// root's attribution of both pins, and the member's of 2.0 too, as the root's may outrank it.
+	withheld := map[string]string{"1.0": "  ", "2.0": " prod "}
+	declared := map[string]string{"1.0": "direct_root dev lint", "2.0": "direct_root prod lint"}
+	for requirement, want := range map[string]map[string]string{
+		`{ name = "demo", marker = "sys_platform == 'linux'" }`: withheld,
+		`{ name = "demo", specifier = ">=1,<2" }`:               withheld,
+		`{ name = "demo", index = "https://pypi.org/simple" }`:  withheld,
+		`{ name = "demo" }`: declared,
+		// uv's Requirement ignores a key it does not know, so it selects nothing.
+		`{ name = "demo", version = "" }`: declared,
 	} {
 		lock := "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[manifest]\n" +
 			"members = [\"member\"]\n\n[manifest.dependency-groups]\nlint = [" + requirement + "]\n\n" +
@@ -1093,20 +1103,16 @@ func TestUVManifestDeclarationForks(t *testing.T) {
 		if result.Malformed {
 			t.Fatalf("%s: malformed", requirement)
 		}
-		for _, entry := range result.Entries {
-			got := "declared"
-			if entry.Relationship == "" && len(entry.Groups) == 0 {
-				got = "withheld"
-			} else if entry.Relationship != relationshipDirectRoot ||
-				!slices.Equal(entry.Groups, []string{"lint"}) {
-				got = entry.Relationship + " " + strings.Join(entry.Groups, ",")
-			}
-			if entry.Version == "1.0" && got != want {
-				t.Errorf("%s: demo 1.0 %s, want %s", requirement, got, want)
+		entries := byName(result)
+		for version, wantPin := range want {
+			entry, listed := entries["demo@"+version]
+			got := entry.Relationship + " " + entry.DependencyType + " " + strings.Join(entry.Groups, ",")
+			if !listed || got != wantPin {
+				t.Errorf("%s: demo %s listed %v as %q, want %q", requirement, version, listed, got, wantPin)
 			}
 		}
-		if want == "withheld" && result.DroppedValues != 2 {
-			t.Errorf("%s: %d dropped values, want 2", requirement, result.DroppedValues)
+		if wantDropped := map[bool]int{true: 2}[want["1.0"] == "  "]; result.DroppedValues != wantDropped {
+			t.Errorf("%s: %d dropped values, want %d", requirement, result.DroppedValues, wantDropped)
 		}
 	}
 }
@@ -1635,5 +1641,54 @@ func TestPoetryEmptinessGeminiInput(t *testing.T) {
 	}
 	if !ok || !unchecked {
 		t.Errorf("ok %v unchecked %v, want read and unchecked", ok, unchecked)
+	}
+}
+
+// TestPoetrySharedFileHashesWithheld: a lock-version 1.1 `file` source with no hash among its
+// shared files has none whatever its name, one whose shared file lacks `file` fails Poetry's
+// match, and one with a hash that is not a string may fail it, so it is unchecked.
+func TestPoetrySharedFileHashesWithheld(t *testing.T) {
+	source := poetryPackage("wheel", "1.0", `category = "main"`,
+		"[package.source]\ntype = \"file\"\nurl = \"dist/wheel-1.0-py3-none-any.whl\"")
+	for files, want := range map[string]string{
+		`[{file = "wheel-1.0-py3-none-any.whl"}]`:                             "read",
+		`[{hash = "` + sdistHash + `"}]`:                                      "malformed",
+		`[{file = "other.whl", hash = 5}]`:                                    "unchecked",
+		`[{file = "wheel-1.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: "dropped",
+	} {
+		result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " + files + "\n"))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		case result.DroppedValues > 0:
+			got = "dropped"
+		}
+		if got != want {
+			t.Errorf("%s: %s %+v, want %s", files, got, result, want)
+		}
+	}
+}
+
+// TestUVManifestGitRequirement: uv parses a manifest requirement's `git` string as a git URL
+// (`TryFrom<RequirementSourceWire>`), with a commit fragment optional, and refuses the file when
+// it does not.
+func TestUVManifestGitRequirement(t *testing.T) {
+	for git, wantMalformed := range map[string]bool{
+		"not-a-url":                            true,
+		"https://github.com/o/r":               false,
+		"https://github.com/o/r#" + uvCommit40: false,
+		"https://github.com/o/r#abc":           true,
+		"ftp://github.com/o/r":                 true,
+		"https://github.com/o/r?path=pkg.txt":  true,
+		"https://github.com/o/r?rev=" + strings.Repeat("b", 40) + "#" + uvCommit40: true,
+	} {
+		manifest := "[manifest]\nrequirements = [{ name = \"demo\", git = \"" + git + "\" }]\n\n"
+		result := parseUV([]byte(uvLock(manifest, uvGitPackage("demo", "https://github.com/o/r"))))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: malformed %v, want %v", git, result.Malformed, wantMalformed)
+		}
 	}
 }
