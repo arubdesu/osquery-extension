@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"bytes"
 	"path"
 	"runtime"
 	"slices"
@@ -31,6 +32,11 @@ var poetryNoFiles = map[string]struct{}{"git": {}, "directory": {}, "url": {}}
 // malformed, and one whose lock-version is missing or not one a Poetry release writes is
 // unsupported.
 func parsePoetry(data []byte) parseResult {
+	// Poetry decodes the file as UTF-8 with no byte order mark (`tomllib.load`), so a leading
+	// mark is a character its TOML parser refuses.
+	if bytes.HasPrefix(data, utf8BOM) {
+		return parseResult{Malformed: true}
+	}
 	document, refused, ok := decodeTOML(data)
 	if !ok {
 		return refused

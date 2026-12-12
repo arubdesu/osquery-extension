@@ -683,21 +683,42 @@ func TestUVEmptyVersion(t *testing.T) {
 	}
 }
 
-// TestTOMLByteOrderMark: a byte order mark the decoder reads past does not hide the table header
-// after it from the decode estimate, and the other pre-scan limits apply after it too.
+// TestTOMLByteOrderMark: a UTF-8 byte order mark the decoder reads past does not hide the table
+// header after it from the decode estimate, and the other pre-scan limits apply after it too. uv
+// reads a uv.lock after a UTF-8 mark, Poetry refuses a poetry.lock with one, and a UTF-16 mark is
+// not UTF-8, which every tool refuses.
 func TestTOMLByteOrderMark(t *testing.T) {
 	var body strings.Builder
 	body.WriteString("[" + strings.Repeat("a", 1<<16) + "]\n")
 	for index := range 2000 {
 		body.WriteString("k" + strconv.Itoa(index) + " = 1\n")
 	}
-	for _, mark := range []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"} {
-		result := parseUV([]byte(mark + body.String()))
-		if !result.TooManyValues || result.ValueLimit != maxTOMLDecodeBytes {
-			t.Errorf("%q and a long table name: %+v, want too many values", mark, result)
+	mark := "\xef\xbb\xbf"
+	if result := parseUV([]byte(mark + body.String())); !result.TooManyValues ||
+		result.ValueLimit != maxTOMLDecodeBytes {
+		t.Errorf("a mark and a long table name: %+v, want too many values", result)
+	}
+	if result := parseUV([]byte(mark + "a.b.c.d.e.f.g.h.i.j = 1\n")); !result.Malformed {
+		t.Errorf("a mark and a dotted key: %+v, want malformed", result)
+	}
+	uvContent := uvLock(uvRegistry("requests", "2.32.3"))
+	poetryContent := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`,
+		poetryFiles))
+	if result := parseUV([]byte(mark + uvContent)); result.Malformed || len(result.Entries) != 1 {
+		t.Errorf("uv.lock after a UTF-8 mark: %+v, want requests", result)
+	}
+	if result := parsePoetry([]byte(poetryContent)); result.Malformed || len(result.Entries) != 1 {
+		t.Errorf("poetry.lock: %+v, want requests", result)
+	}
+	if result := parsePoetry([]byte(mark + poetryContent)); !result.Malformed {
+		t.Errorf("poetry.lock after a UTF-8 mark: %+v, want malformed", result)
+	}
+	for _, utf16 := range []string{"\xff\xfe", "\xfe\xff"} {
+		if result := parseUV([]byte(utf16 + uvContent)); !result.Malformed {
+			t.Errorf("uv.lock after %q: %+v, want malformed", utf16, result)
 		}
-		if result := parseUV([]byte(mark + "a.b.c.d.e.f.g.h.i.j = 1\n")); !result.Malformed {
-			t.Errorf("%q and a dotted key: %+v, want malformed", mark, result)
+		if result := parsePoetry([]byte(utf16 + poetryContent)); !result.Malformed {
+			t.Errorf("poetry.lock after %q: %+v, want malformed", utf16, result)
 		}
 	}
 }
@@ -1440,6 +1461,119 @@ func TestPoetryMarkerTypes(t *testing.T) {
 			if result.Malformed != want {
 				t.Errorf("%s, %s: %+v, want malformed %v", markers, groups, result, want)
 			}
+		}
+	}
+}
+
+// TestUVVersionsUVRefuses: uv reads every package's, dependency's and `dependency-metadata`
+// version with its PEP 440 parser, which trims ASCII white space and refuses anything else, so
+// a version outside it makes the file malformed, the root's included, while a padded version uv
+// reads is the same version, dropped and counted when listed.
+func TestUVVersionsUVRefuses(t *testing.T) {
+	root := func(version string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"" + version + "\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [{ name = \"idna\" }]\n\n"
+	}
+	for name, content := range map[string]string{
+		"a root version": uvLock(root("not-a-version"), uvRegistry("idna", "3.10")),
+		"a listed version": uvLock(root("0.1.0"), uvRegistry("idna", "3.10"),
+			"[[package]]\nname = \"six\"\nversion = \"1.16.0.\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n"),
+		"a metadata version": uvLock("[[manifest.dependency-metadata]]\nname = \"idna\"\nversion = \"x\"\n\n", uvRegistry("idna", "3.10")),
+		"an empty metadata version": uvLock("[[manifest.dependency-metadata]]\nname = \"idna\"\nversion = \"\"\n\n",
+			uvRegistry("idna", "3.10")),
+		"a vertical tab": uvLock(root("\v0.1.0"), uvRegistry("idna", "3.10")),
+	} {
+		if result := parseUV([]byte(content)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	padded := parseUV([]byte(uvLock(root(" 0.1.0\t"), strings.Replace(uvRegistry("idna", "3.10"),
+		"version = \"3.10\"", "version = \"3.10\\n\"", 1),
+		"[[manifest.dependency-metadata]]\nname = \"six\"\nversion = \" 1.0 \"\n\n")))
+	if padded.Malformed || padded.Dropped != 1 || len(padded.Entries) != 0 {
+		t.Errorf("padded versions: %+v, want read with idna dropped", padded)
+	}
+}
+
+// TestUVWheelFilenames: uv reads a wheel's file name, and a `filename` beside its url, as a wheel
+// file name: a package name, a version, an optional build tag, three tags and an optional
+// variant label.
+func TestUVWheelFilenames(t *testing.T) {
+	for filename, wantMalformed := range map[string]bool{
+		"idna-3.10-py3-none-any.whl":                      false,
+		"IDNA-3.10-py3-none-any.whl":                      false,
+		"idna-3.10-1-py3-none-any.whl":                    false,
+		"idna-3.10-1abc_.x-py3-none-any.whl":              false,
+		"idna-3.10-py3-none-any-x86_64_v3.whl":            false,
+		"idna-3.10-1-py3-none-any-x86_64_v3.whl":          false,
+		"idna-3.10-py2.py3-none-any.whl":                  false,
+		"idna-3.10-cp312-cp312-manylinux_2_17_x86_64.whl": false,
+		"idna-3.10-py3+1-none-any.whl":                    false,
+		"bad!name-3.10-py3-none-any.whl":                  true,
+		"-3.10-py3-none-any.whl":                          true,
+		"idna-3.10-x-py3-none-any.whl":                    false,
+		"idna-3.10-1-py3-none-any-X86.whl":                true,
+		"idna-3.10--py3-none-any-v.whl":                   true,
+		"idna-3.10-18446744073709551616-py3-none-any.whl": true,
+		"idna-3.10-1!-py3-none-any.whl":                   true,
+		"idna-3.10-py3-none-any-.whl":                     true,
+		"idna-3.10-3py-none-any.whl":                      true,
+		"idna-3.10-py3..py2-none-any.whl":                 true,
+		"idna-3.10-py3-none-an!y.whl":                     true,
+		"idna-3.10-py3+1.py2-none-any.whl":                true,
+		"idna-3.10-1-py3+1-none-any.whl":                  true,
+		"idna-3.10-py3--any.whl":                          true,
+	} {
+		for _, wheel := range []string{
+			`{ filename = "` + filename + `" }`,
+			`{ url = "https://files.example.com/idna-3.10-py3-none-any.whl", filename = "` + filename + `" }`,
+			`{ url = "https://files.example.com/` + strings.ReplaceAll(filename, "!", "%21") + `" }`,
+		} {
+			result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +
+				"source = { registry = \"https://pypi.org/simple\" }\nwheels = [" + wheel + "]\n\n")))
+			if result.Malformed != wantMalformed {
+				t.Errorf("%s: %+v, want malformed %v", wheel, result, wantMalformed)
+			}
+		}
+	}
+}
+
+// TestUVManifestArraysOfTables: uv reads `overrides` and `excludes` written as arrays of tables.
+func TestUVManifestArraysOfTables(t *testing.T) {
+	for name, manifest := range map[string]string{
+		"overrides": "[[manifest.overrides]]\nname = \"idna\"\n\n",
+		"excludes":  "[[manifest.excludes]]\npackage = { name = \"idna\" }\ndependencies = [\"foo\"]\n\n",
+	} {
+		result := parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))
+		if result.Malformed || len(result.Entries) != 1 {
+			t.Errorf("%s: %+v, want idna", name, result)
+		}
+		bad := strings.Replace(manifest, "\"idna\"", "\"bad!\"", 1)
+		if result := parseUV([]byte(uvLock(bad, uvRegistry("idna", "3.10")))); !result.Malformed {
+			t.Errorf("%s with a bad name: %+v, want malformed", name, result)
+		}
+	}
+}
+
+// TestUVRegistryScheme: uv reads a registry source as a URL when it starts with a scheme uv
+// knows, matched case-sensitively, and as a path to a local index otherwise, and reads an `http`
+// or `https` URL, a registry's or a `url` source's, with no `//` after its scheme as rust-url does.
+func TestUVRegistryScheme(t *testing.T) {
+	for source, want := range map[string][2]string{
+		`{ registry = "https:pypi.org/simple" }`:               {kindRemote, "pypi.org"},
+		`{ registry = "https:\\pypi.org/simple" }`:             {kindRemote, "pypi.org"},
+		`{ registry = " https://pypi.org/simple" }`:            {kindRemote, "pypi.org"},
+		`{ registry = "HTTPS://pypi.org/simple" }`:             {kindLocal, ""},
+		`{ registry = "ftp://pypi.org/simple" }`:               {kindLocal, ""},
+		`{ registry = "file:///srv/simple" }`:                  {kindLocal, ""},
+		`{ registry = "../simple" }`:                           {kindLocal, ""},
+		`{ url = "https:files.example.com/idna-3.10.tar.gz" }`: {kindRemote, "files.example.com"},
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = " +
+			source + "\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
+		entry := byName(result)["idna@3.10"]
+		if got := [2]string{entry.Kind, entry.Host}; got != want || result.DroppedValues != 0 {
+			t.Errorf("%s: %+v, want %v", source, result, want)
 		}
 	}
 }

@@ -194,8 +194,8 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 
 // uvWheelVersion returns the version in a wheel's file name, which uv takes from its url's last
 // path segment, its path's last component or its filename, in that order, and reports whether uv
-// reads the name as a wheel's (`TryFrom<WheelWire> for Wheel`): a name ending `.whl` with five to
-// seven `-`-separated parts, the second a version. The tags in the other parts are not checked.
+// reads the wheel (`TryFrom<WheelWire> for Wheel`). A `filename` beside a url or path is read as
+// a wheel file name too (`WheelWire`).
 func uvWheelVersion(wheel map[string]any) (string, bool) {
 	// Each of the three that is present is a string, as uv reads them as typed values.
 	for _, key := range []string{"url", "path", "filename"} {
@@ -203,7 +203,11 @@ func uvWheelVersion(wheel map[string]any) (string, bool) {
 			return "", false
 		}
 	}
-	var name string
+	filename, hasFilename := wheel["filename"].(string)
+	if _, ok := uvWheelFilename(filename); hasFilename && !ok {
+		return "", false
+	}
+	name := filename
 	if location, isURL := wheel["url"].(string); isURL {
 		location, _, _ = strings.Cut(location, "#")
 		location, _, _ = strings.Cut(location, "?")
@@ -213,17 +217,85 @@ func uvWheelVersion(wheel map[string]any) (string, bool) {
 		}
 	} else if path, isPath := wheel["path"].(string); isPath {
 		name = path[strings.LastIndexByte(path, '/')+1:]
-	} else if name, isPath = wheel["filename"].(string); !isPath {
+	} else if !hasFilename {
 		return "", false
 	}
+	return uvWheelFilename(name)
+}
+
+// uvWheelFilename returns the version in a wheel file name and reports whether uv reads the name
+// (`WheelFilename::parse` in crates/uv-distribution-filename/src/wheel.rs): a name ending `.whl`
+// whose stem has five to seven `-`-separated parts, a package name, a version, an optional build
+// tag, a Python tag, an ABI tag, a platform tag and an optional variant label. With six parts the
+// third is a build tag when it starts with a digit. A build tag starts with a digit, its leading
+// digits fit 64 bits, and the rest is ASCII letters, digits, `_` and `.`. A variant label is
+// lowercase ASCII letters, digits, `_` and `.`. The Python tag does not start with a digit, and
+// each tag is `.`-separated parts of ASCII letters, digits and `_`. With five parts and no `.` in
+// the tags, uv first tries its own readers of known tags, whose numbers Rust parses with an
+// optional leading `+`, so a tag whose only other character is `+` is accepted here.
+func uvWheelFilename(name string) (string, bool) {
 	stem, isWheel := strings.CutSuffix(name, ".whl")
 	parts := strings.Split(stem, "-")
-	if !isWheel || len(parts) < 5 || len(parts) > 7 || !versionPartsRe.MatchString(parts[1]) ||
-		!uvVersionNumbers(parts[1]) {
+	if !isWheel || len(parts) < 5 || len(parts) > 7 || !nameRe.MatchString(parts[0]) ||
+		!uvPEP440(parts[1]) {
 		return "", false
+	}
+	var build, variant string
+	hasBuild, hasVariant := false, false
+	tags := parts[2:]
+	startsWithDigit := func(part string) bool { return part != "" && part[0] >= '0' && part[0] <= '9' }
+	switch {
+	case len(parts) == 7:
+		build, tags, variant, hasBuild, hasVariant = parts[2], parts[3:6], parts[6], true, true
+	case len(parts) == 6 && startsWithDigit(parts[2]):
+		build, tags, hasBuild = parts[2], parts[3:], true
+	case len(parts) == 6:
+		tags, variant, hasVariant = parts[2:5], parts[5], true
+	}
+	if hasBuild {
+		digits := strings.TrimLeft(build, "0123456789")
+		number := build[:len(build)-len(digits)]
+		if _, err := strconv.ParseUint(number, 10, 64); err != nil ||
+			strings.Trim(digits, uvTagCharacters+".") != "" {
+			return "", false
+		}
+	}
+	if hasVariant &&
+		(variant == "" || strings.Trim(variant, "abcdefghijklmnopqrstuvwxyz0123456789_.") != "") {
+		return "", false
+	}
+	if startsWithDigit(tags[0]) {
+		return "", false
+	}
+	joined := strings.Join(tags, "-")
+	small := len(parts) == 5 && !strings.Contains(joined, ".")
+	for _, tag := range tags {
+		for part := range strings.SplitSeq(tag, ".") {
+			allowed := uvTagCharacters
+			if small {
+				allowed += "+"
+			}
+			if part == "" || strings.Trim(part, allowed) != "" {
+				return "", false
+			}
+		}
 	}
 	return parts[1], true
 }
+
+// uvTagCharacters are the characters of a wheel tag's parts.
+const uvTagCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+
+// uvPEP440 reports whether uv's `Version` parser reads a value (`Parser::parse_pattern` in
+// crates/uv-pep440/src/version.rs): a PEP 440 version, matched case-insensitively, after ASCII
+// white space is trimmed from both ends, with no number past uvVersionNumbers' limit.
+func uvPEP440(version string) bool {
+	trimmed := uvTrimVersion(version)
+	return versionPartsRe.MatchString(trimmed) && uvVersionNumbers(trimmed)
+}
+
+// uvTrimVersion trims the white space uv's version parser skips, Rust's ASCII white space.
+func uvTrimVersion(version string) string { return strings.Trim(version, " \t\n\f\r") }
 
 // uvVersionNumbers reports whether each number of a version's epoch, release, pre-release,
 // post-release and development parts is below 2^64-1, as uv's parser refuses a larger one and
@@ -252,8 +324,8 @@ func uvVersionNumbers(version string) bool {
 // version, and a path, a source tree's, a local registry's or a subdirectory, by its components.
 func uvKey(dependency uvDependency) uvDependency {
 	dependency.name = pep503Name(dependency.name)
-	dependency.version = pep440Key(dependency.version)
-	_, _, isURL := strings.Cut(dependency.sourceValue, "://")
+	dependency.version = pep440Key(uvTrimVersion(dependency.version))
+	isURL := dependency.sourceKind == "registry" && uvRegistryURL(dependency.sourceValue)
 	if dependency.sourceKind != "git" && dependency.sourceKind != "url" && !isURL {
 		dependency.sourceValue = uvPathKey(dependency.sourceValue)
 	}
@@ -379,7 +451,8 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	// uv parses a present `version` as a PEP 440 version, which an empty string is not, and
 	// refuses a number in it past uvVersionNumbers' limit.
 	if read.version, ok = optionalString(table["version"]); !ok ||
-		(read.version == "" && table["version"] != nil) || !uvVersionNumbers(read.version) {
+		(read.version == "" && table["version"] != nil) ||
+		(read.version != "" && !uvPEP440(read.version)) {
 		return read, false
 	}
 	if read.sourceKind, read.sourceValue, read.sourceSubdirectory, ok = readUVSource(
@@ -416,7 +489,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		}
 		// uv refuses a wheel whose version differs from the package's, with or without the
 		// wheel's local label (`InconsistentVersions` in `PackageWire::unwire`).
-		locked, whole := pep440Key(read.version), pep440Key(version)
+		locked, whole := pep440Key(uvTrimVersion(read.version)), pep440Key(uvTrimVersion(version))
 		withoutLocal, _, _ := strings.Cut(whole, "+")
 		if read.version != "" && locked != whole && locked != withoutLocal {
 			return read, false
@@ -490,8 +563,10 @@ func uvLockNames(document map[string]any) bool {
 			return false
 		}
 	}
-	overrides, ok := manifest["overrides"].([]any)
-	if !ok && manifest["overrides"] != nil {
+	// A list of tables may be written as an array of tables, which the decoder returns as a list
+	// of tables, and uv reads either.
+	overrides, ok := uvList(manifest["overrides"])
+	if !ok {
 		return false
 	}
 	for _, entry := range overrides {
@@ -503,8 +578,8 @@ func uvLockNames(document map[string]any) bool {
 			return false
 		}
 	}
-	excludes, ok := manifest["excludes"].([]any)
-	if !ok && manifest["excludes"] != nil {
+	excludes, ok := uvList(manifest["excludes"])
+	if !ok {
 		return false
 	}
 	for _, entry := range excludes {
@@ -542,7 +617,9 @@ func uvLockNames(document map[string]any) bool {
 		}
 		name, ok := static["name"].(string)
 		requires, listed := stringList(static["requires-dist"])
-		if !ok || !nameRe.MatchString(name) || !uvNames(extras) || !listed {
+		version, isVersion := optionalString(static["version"])
+		if !ok || !nameRe.MatchString(name) || !uvNames(extras) || !listed || !isVersion ||
+			(static["version"] != nil && !uvPEP440(version)) {
 			return false
 		}
 		for _, requirement := range requires {
@@ -552,6 +629,24 @@ func uvLockNames(document map[string]any) bool {
 		}
 	}
 	return true
+}
+
+// uvList returns a TOML array, an array of tables included, and reports whether the value is
+// one or absent.
+func uvList(value any) ([]any, bool) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, true
+	case []any:
+		return typed, true
+	case []map[string]any:
+		list := make([]any, 0, len(typed))
+		for _, table := range typed {
+			list = append(list, table)
+		}
+		return list, true
+	}
+	return nil, false
 }
 
 // uvPackageNames reports whether a package's names that the table does not otherwise read are
@@ -1238,7 +1333,7 @@ func readUVDependencies(value any, requirements bool,
 		// As for a package, a present version is a PEP 440 version, which an empty string is not.
 		if dependency.version, ok = optionalString(table["version"]); !ok ||
 			(dependency.version == "" && table["version"] != nil) ||
-			!uvVersionNumbers(dependency.version) {
+			(dependency.version != "" && !uvPEP440(dependency.version)) {
 			return nil, false
 		}
 		if source, present := table["source"]; present {
@@ -1355,10 +1450,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 func uvLocation(read uvPackage) (resolution, bool, string) {
 	switch read.sourceKind {
 	case "registry":
-		// uv reads a registry with a URL scheme as a URL and anything else as a path to a local
-		// index (`RegistrySourceWire`).
-		if scheme, _, found := strings.Cut(read.sourceValue, "://"); found && scheme != "" {
-			location, ok := remoteLocation(read.sourceValue, nil)
+		if uvRegistryURL(read.sourceValue) {
+			location, ok := remoteLocation(uvSpecialSlashes(uvURLInput(read.sourceValue)), nil)
 			return location, ok, ""
 		}
 		location, ok := localLocation(read.sourceValue)
@@ -1368,13 +1461,38 @@ func uvLocation(read uvPackage) (resolution, bool, string) {
 		location.Kind = kindGit
 		return location, ok, read.sourceValue
 	case "url":
-		location, ok := remoteLocation(read.sourceValue, nil)
+		// uv fetches the archive at the URL as rust-url reads it.
+		location, ok := remoteLocation(uvSpecialSlashes(uvURLInput(read.sourceValue)), nil)
 		// The subdirectory, after a NUL when present, tells apart packages built from one archive.
 		return location, ok, read.sourceValue + read.sourceSubdirectory
 	}
 	location, ok := localLocation(read.sourceValue)
 	return location, ok, read.sourceValue
 }
+
+// uvRegistryURL reports whether uv reads a registry source as a URL, which it does when the
+// value, with control characters and spaces trimmed from both ends, starts with a scheme uv knows,
+// matched case-sensitively, and otherwise reads as a path to a local index (`RegistrySourceWire`,
+// with `split_scheme` and `Scheme::parse` in crates/uv-pep508/src/verbatim_url.rs).
+func uvRegistryURL(value string) bool {
+	value = strings.TrimFunc(value, func(char rune) bool { return char <= ' ' })
+	scheme, _, found := strings.Cut(value, ":")
+	letters := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if !found || scheme == "" || !strings.ContainsRune(letters, rune(scheme[0])) ||
+		strings.Trim(scheme, letters+"0123456789+-.") != "" {
+		return false
+	}
+	// `Scheme::parse` reads `git+` and any transport after it as git.
+	_, known := uvRegistrySchemes[scheme]
+	return known || strings.HasPrefix(scheme, "git+")
+}
+
+// uvRegistrySchemes are the schemes `Scheme::parse` knows besides `git+` and a transport.
+var uvRegistrySchemes = map[string]struct{}{"file": {}, "http": {}, "https": {},
+	"bzr+http": {}, "bzr+https": {}, "bzr+ssh": {}, "bzr+sftp": {}, "bzr+ftp": {}, "bzr+lp": {},
+	"bzr+file": {}, "hg+file": {}, "hg+http": {}, "hg+https": {}, "hg+ssh": {},
+	"hg+static-http": {}, "svn+ssh": {}, "svn+http": {}, "svn+https": {}, "svn+svn": {},
+	"svn+file": {}}
 
 // uvSpecialSlashes writes an `http` or `https` URL with `//` after its scheme and `/` for `\`, as
 // uv's URL parser reads one with any run of slashes or backslashes there, and returns any other

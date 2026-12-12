@@ -15,6 +15,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
+	"unicode/utf8"
 )
 
 // lockEntry is one package a lock file pins: the name and version the file records, where it is
@@ -1039,15 +1040,14 @@ func skipTOMLString(data []byte, index int) int {
 // is malformed, with the line of the first syntax error, and too many values or too large an
 // estimate is TooManyValues.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
-	// The decoder reads past a leading UTF-8 or UTF-16 byte order mark (`parser.parse`), so the
-	// scans start where it does, and a table header after the mark is at the start of a line.
-	scanned := data
-	for _, mark := range []string{"\xff\xfe", "\xfe\xff", "\xef\xbb\xbf"} {
-		if bytes.HasPrefix(data, []byte(mark)) {
-			scanned = data[len(mark):]
-			break
-		}
+	// uv, Poetry and pipenv read the file as UTF-8 and refuse other bytes, which a UTF-16 byte
+	// order mark is. The decoder reads past a leading UTF-8 mark (`parser.parse`), as uv's TOML
+	// lexer does, so the scans start where it does, and a table header after the mark is at the
+	// start of a line.
+	if !utf8.Valid(data) {
+		return nil, parseResult{Malformed: true}, false
 	}
+	scanned := bytes.TrimPrefix(data, utf8BOM)
 	tooDeep, tooMany := tomlLimits(scanned)
 	if tooDeep {
 		return nil, parseResult{Malformed: true}, false
