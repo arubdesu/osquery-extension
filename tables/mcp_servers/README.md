@@ -300,7 +300,7 @@ Every `warning` value is one sentence from `warnSentences` in `warnings.go`, fol
 | `source=` | which client's list of projects, from `pkg/devclients`' closed set: `claude_json`, `codex_toml`, `vscode_workspace`, `cursor_workspace` or `windsurf_workspace` |
 | `shape=` | what defeated the parser: `unterminated_block_comment`, `top_level_is_not_an_object` for a document that is `null`, `envelope_present_but_undecodable` for a JSON envelope or a Codex `mcp_servers` table none of whose entries decode, `value_has_the_wrong_type` or `unrecognised` |
 | `value=` | a JSON value kind: `string`, `number`, `bool`, `array`, `object` or `null` |
-| `key=` | a configuration key that passed `^[A-Za-z_][A-Za-z0-9_.-]*$` and is at most 64 characters |
+| `key=` | a configuration key that passed `^[A-Za-z_][A-Za-z0-9_.-]*$`, is at most 64 characters and contains no known credential format |
 
 **User scope: rows for the user, and no server row changes.** `source_path` names the home, or the roster's default directory when the finding has no home. A directory the roster declares for an account it skipped is published only when it is absolute and clean, so an `account_home_not_absolute` row has an empty `source_path` when the directory is relative or has a `..`.
 

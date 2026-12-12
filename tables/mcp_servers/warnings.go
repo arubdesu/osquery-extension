@@ -12,6 +12,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
 // The warning column, as a closed catalogue rather than as assembled prose.
@@ -196,14 +197,16 @@ type warning struct {
 // what a healthy server row carries.
 func (w warning) empty() bool { return w.Code == "" }
 
-// withKey sets Key only if the candidate passes the grammar, and reports nothing otherwise.
+// withKey sets Key only if the candidate passes the grammar and contains no distinctive
+// credential format, and reports nothing otherwise.
 //
 // A method rather than a check at the call site, because there are several call sites and the
 // one that forgot would be the one that leaked. Over-length keys are dropped whole rather
 // than truncated: a truncated identifier is not an identifier, and half of a quoted TOML key
 // is exactly the shape that looks safe and is not.
 func (w warning) withKey(candidate string) warning {
-	if len(candidate) <= maxReportedKeyLength && identifierRe.MatchString(candidate) {
+	if len(candidate) <= maxReportedKeyLength && identifierRe.MatchString(candidate) &&
+		!redact.ContainsDistinctiveToken(candidate) {
 		w.Key = candidate
 	}
 	return w
@@ -510,7 +513,8 @@ func (w warning) render() string {
 	// The one user-chosen field, already through the grammar. Checked again here rather
 	// than trusted: withKey is the only intended setter, but the struct is assignable
 	// within the package and this is the last point before the bytes become a column.
-	if w.Key != "" && len(w.Key) <= maxReportedKeyLength && identifierRe.MatchString(w.Key) {
+	if w.Key != "" && len(w.Key) <= maxReportedKeyLength && identifierRe.MatchString(w.Key) &&
+		!redact.ContainsDistinctiveToken(w.Key) {
 		details = append(details, "key="+w.Key)
 	}
 	if len(details) == 0 {
@@ -558,7 +562,7 @@ func parseWarning(err error) warning {
 
 	// TOML. Position.Line rather than the deprecated Line field, which the library keeps
 	// only for compatibility.
-	if tomlErr, ok := errors.AsType[*toml.ParseError](err); ok {
+	if tomlErr, ok := errors.AsType[toml.ParseError](err); ok {
 		return base.withKey(tomlErr.LastKey).withLine(tomlErr.Position.Line)
 	}
 

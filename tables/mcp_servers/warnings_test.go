@@ -181,6 +181,36 @@ func TestWarningColumnCarriesNoInputBytes(t *testing.T) {
 }
 
 // The one user-chosen field that may be reported, and the grammar that lets it through.
+// A malformed Codex config.toml reports the line and the last key parsed. The decoder returns
+// toml.ParseError by value, so a match on the pointer type never fires and the row would say
+// only that the file's structure was unrecognised.
+func TestARealTOMLParseErrorReportsLineAndKey(t *testing.T) {
+	doc := []byte("[mcp_servers.docs]\ncommand = \"npx\"\nargs = [\n")
+	_, err := extractCodexTOML(doc)
+	if err == nil {
+		t.Fatal("the fixture is wrong: this TOML must fail to parse")
+	}
+	got := parseWarning(err)
+	if got.Shape != "" || got.Line != 3 || got.Key != "mcp_servers.docs.args" {
+		t.Errorf("parseWarning(%v) = shape %q line %d key %q; want no shape, line 3, key mcp_servers.docs.args",
+			err, got.Shape, got.Line, got.Key)
+	}
+}
+
+// A bare TOML key passes the identifier grammar, so a key that is a credential is dropped by
+// the credential check, and the line is still reported.
+func TestATOMLParseErrorDropsACredentialKey(t *testing.T) {
+	doc := []byte("[mcp_servers.docs]\nghp_" + strings.Repeat("A1", 18) + " = [\n")
+	_, err := extractCodexTOML(doc)
+	if err == nil {
+		t.Fatal("the fixture is wrong: this TOML must fail to parse")
+	}
+	got := parseWarning(err)
+	if got.Key != "" || got.Line != 2 {
+		t.Errorf("parseWarning(%v) = line %d key %q; want line 2 and no key", err, got.Line, got.Key)
+	}
+}
+
 func TestWarningKeyGrammar(t *testing.T) {
 	for _, tc := range []struct {
 		candidate string
