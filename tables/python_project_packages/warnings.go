@@ -1,0 +1,50 @@
+package python_project_packages
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
+// project lists, storage and the output caps, and this file adds the ones for what the lock file
+// parsers find. The codes for conditions the go_modules, terraform_providers and js_packages
+// tables report too, such as a truncated file or a dropped value, keep their names.
+const (
+	warnLockfileMalformed     warnCode = "python_lockfile_malformed"
+	warnLockfileUnsupported   warnCode = "python_lockfile_version_unsupported"
+	warnLockfileTooManyValues warnCode = "python_lockfile_too_many_values"
+	warnEntriesTruncated      warnCode = "entries_truncated"
+	warnEntriesDropped        warnCode = "entries_dropped"
+	warnValuesDropped         warnCode = "values_dropped"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
+// this table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "package row",
+	Rows:    "package rows",
+	Items:   "packages",
+	File:    "lock file",
+	Files:   "lock files",
+	Sources: "uv.lock",
+	Unread:  "its lock files list no packages or were not read",
+}, map[warnCode]string{
+	warnLockfileMalformed: "this lock file could not be parsed as the format its name says, " +
+		"or has a structure the tool that writes it refuses, so none of its packages are listed",
+	warnLockfileUnsupported: "this lock file declares a format version this table does not " +
+		"read, or none, so none of its packages are listed",
+	warnLockfileTooManyValues: "this lock file has more TOML keys, values and tables than this " +
+		"scan decodes, so none of its packages are listed",
+	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +
+		"package grammar, longer than this table reports, or containing a known credential " +
+		"format, or are not structured as the format writes an entry, and are not listed",
+	warnValuesDropped: "values in this lock file, a package's location, file hashes or group " +
+		"names, are outside their grammar, longer than this table reports, or contain a known " +
+		"credential format, a query, a password or a user name other than git, so they are not " +
+		"reported, and the packages are listed without them; a location's kind and host are " +
+		"still reported when they pass their checks",
+	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +
+		"reads, so packages past the limit are not listed, or are listed with relationships " +
+		"that can be incomplete",
+})

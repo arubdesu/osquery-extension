@@ -26,6 +26,7 @@ import (
 	"github.com/macadmins/osquery-extension/tables/pendingappleupdates"
 	"github.com/macadmins/osquery-extension/tables/privileges"
 	"github.com/macadmins/osquery-extension/tables/puppet"
+	pythonprojectpackages "github.com/macadmins/osquery-extension/tables/python_project_packages"
 	"github.com/macadmins/osquery-extension/tables/socpower"
 	"github.com/macadmins/osquery-extension/tables/sofa"
 	terraformproviders "github.com/macadmins/osquery-extension/tables/terraform_providers"
@@ -118,6 +119,11 @@ func main() {
 			"js_packages", jspackages.JSPackagesColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
+			}))
+		plugins = append(plugins, newTable(
+			"python_project_packages", pythonprojectpackages.PythonProjectPackagesColumns(),
+			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+				return pythonprojectpackages.PythonProjectPackagesGenerate(ctx, queryContext, *flSocketPath)
 			}))
 	}
 

@@ -1,0 +1,667 @@
+package python_project_packages
+
+import (
+	"crypto/sha256"
+	"errors"
+	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// lockEntry is one package a lock file pins: the name and version the file records, where it is
+// fetched from, the file hashes it records, and what the file says about how the project depends
+// on it. A row establishes what the lock file states, not what is installed in an environment.
+type lockEntry struct {
+	Name    string
+	Version string
+	// SourceFile is the lock file the entry came from, and LockfileVersion the format version it
+	// declares, such as "1" for uv, "2.1" for Poetry or "6" for Pipfile.lock.
+	SourceFile      string
+	LockfileVersion string
+	// Relationship is direct_root when the project's root package declares the package,
+	// direct_workspace when only another workspace member declares it, indirect when the lock
+	// file records the declarations and this is not one, and empty when the file cannot say.
+	Relationship string
+	// DependencyType is prod, dev or optional where the lock file records it, and empty otherwise.
+	DependencyType string
+	// Groups are the dependency groups or categories the file assigns the package to, as written,
+	// sorted and without repeats.
+	Groups []string
+	// Kind is remote for a package fetched from an index or an http or https URL, git, or local
+	// for a path on this disk. Host is the host of the fetch location when the file records one,
+	// with a port when it has one. It is not set for a local kind.
+	Kind string
+	Host string
+	// HashesRecorded is true when the file has a hash for any of the package's files, whether or
+	// not it is in a form this table reports. Hashes are the ones in the form `<algorithm>:<hex
+	// digest>`, in the order the file writes them, without repeats.
+	HashesRecorded bool
+	Hashes         []string
+}
+
+// Listed reports whether the entry names a package, which a diagnostic row's does not.
+func (entry lockEntry) Listed() bool { return entry.Name != "" }
+
+// parseResult is what one lock file yielded.
+type parseResult struct {
+	Entries []lockEntry
+	// Dropped counts entries that are not listed: a name or version outside its grammar, longer
+	// than this table reports or containing a known credential format, or an entry that is not
+	// structured as the format writes one.
+	Dropped int
+	// DroppedValues counts, once for each listed entry, a location, a hash list and a group list
+	// that had a value fail its check, where the package is still listed.
+	DroppedValues int
+	// Truncated is true when the file has more packages than maxEntriesPerFile or more records or
+	// declared names than maxRecordsPerFile, and RecordCapReached is true for the second.
+	Truncated        bool
+	RecordCapReached bool
+	// ErrorLine is the line of the first syntax error, or 0 when it is not known. It is set only
+	// with Malformed.
+	ErrorLine int
+	// Malformed is true when the file is not a lock file the tool that wrote it reads. Nothing is
+	// listed from it. Unsupported is true when the file declares a format version this parser does
+	// not read, and TooManyValues when a TOML file has more keys, values and tables than
+	// maxTOMLValues, and nothing is listed from either.
+	Malformed     bool
+	Unsupported   bool
+	TooManyValues bool
+}
+
+// maxEntriesPerFile bounds the packages, and so the rows, one lock file contributes. A large
+// project's lock file pins about a thousand.
+const maxEntriesPerFile = 10000
+
+// maxRecordsPerFile bounds the raw records a parser reads from one file, before any is checked,
+// merged or dropped: package records, and separately the dependency names a root or workspace
+// member declares.
+const maxRecordsPerFile = 4 * maxEntriesPerFile
+
+// maxTOMLValues bounds the keys, array elements, inline tables and table headers a TOML lock file
+// may have before it is decoded. The decoder builds the whole document in memory, at up to about
+// 850 bytes of allocation for each of them, so the count, not the file size, bounds what a decode
+// allocates. apache/airflow's uv.lock, 3.3 MB with 1,006 packages, has about 122,000.
+const maxTOMLValues = 150000
+
+// maxTOMLDepth bounds the arrays and inline tables a TOML lock file nests, checked before it is
+// decoded, because the decoder recurses once per level. uv and Poetry nest four deep.
+const maxTOMLDepth = 32
+
+// The caps on reported values. A value over a cap is dropped and counted like one outside the
+// grammar, never truncated.
+const (
+	maxNameLen       = 214
+	maxVersionLen    = 128
+	maxLocationLen   = 2048
+	maxHostLen       = 253
+	maxGroupLen      = 128
+	maxGroupsPerItem = 64
+	// maxHashesPerEntry bounds the hashes one package reports. A package with a wheel for every
+	// platform records about a hundred.
+	maxHashesPerEntry = 1024
+)
+
+// The values of the closed-set columns.
+const (
+	relationshipDirectRoot      = "direct_root"
+	relationshipDirectWorkspace = "direct_workspace"
+	relationshipIndirect        = "indirect"
+
+	dependencyTypeProd     = "prod"
+	dependencyTypeDev      = "dev"
+	dependencyTypeOptional = "optional"
+
+	kindRemote = "remote"
+	kindGit    = "git"
+	kindLocal  = "local"
+)
+
+// The grammars of the reported values. They are narrower than what the tools accept where free
+// text could otherwise reach a column: a value they accept and these refuse is dropped and
+// counted, never reported altered.
+var (
+	// A project name as PEP 508 defines it: letters, digits, `.`, `_` and `-`, starting and ending
+	// with a letter or digit.
+	nameRe = regexp.MustCompile(`^([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])$`)
+	// A version in any spelling PEP 440 accepts, as the packaging library's VERSION_PATTERN reads
+	// it, without the surrounding white space it also strips.
+	versionRe = regexp.MustCompile(`^(?i)v?([0-9]+!)?[0-9]+(\.[0-9]+)*` +
+		`([-_.]?(alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?` +
+		`((-[0-9]+)|([-_.]?(post|rev|r)[-_.]?[0-9]*))?` +
+		`([-_.]?dev[-_.]?[0-9]*)?` +
+		`(\+[a-z0-9]+([-_.][a-z0-9]+)*)?$`)
+	// A DNS name in lowercase or an IPv4 address, with an optional port.
+	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
+	// The format version a lock file declares: one or two numbers.
+	lockfileVersionRe = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3})?$`)
+	// scp-like git addresses: git@host:owner/repo.
+	scpRe = regexp.MustCompile(`^git@([A-Za-z0-9.-]+):[^/]`)
+	// A file hash: an algorithm and its digest in hexadecimal, either case.
+	hashRe = regexp.MustCompile(`^([a-z0-9]+):([0-9A-Fa-f]+)$`)
+)
+
+// hashHexLengths are the digest lengths, in hexadecimal digits, of the algorithms a lock file's
+// hash can name. blake2b is the 256-bit form PyPI and uv name blake2b.
+var hashHexLengths = map[string]int{
+	"md5": 32, "sha1": 40, "sha224": 56, "sha256": 64, "sha384": 96, "sha512": 128, "blake2b": 64,
+}
+
+// credentialFree reports whether no value contains a known credential format
+// (redact.ContainsDistinctiveToken). A value that matches is dropped and counted, never reported
+// rewritten.
+func credentialFree(values ...string) bool {
+	for _, value := range values {
+		if redact.ContainsDistinctiveToken(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// validName reports whether a package name can be reported. The length check runs first, so the
+// grammar and credential checks never scan an oversized value.
+func validName(name string) bool {
+	return len(name) <= maxNameLen && nameRe.MatchString(name) && credentialFree(name)
+}
+
+// validVersion reports whether a package version can be reported.
+func validVersion(version string) bool {
+	return len(version) <= maxVersionLen && versionRe.MatchString(version) &&
+		credentialFree(version)
+}
+
+// validGroup reports whether a dependency group or category name can be reported. Poetry and
+// Pipfile.lock accept any name, and PEP 735 group names follow the project name grammar, which
+// this check applies to all three.
+func validGroup(group string) bool {
+	return len(group) <= maxGroupLen && nameRe.MatchString(group) && credentialFree(group)
+}
+
+// validHash reports whether a file hash can be reported: a known algorithm and a hexadecimal
+// digest of the length it produces.
+func validHash(hash string) bool {
+	if len(hash) > 140 {
+		return false
+	}
+	match := hashRe.FindStringSubmatch(hash)
+	return match != nil && hashHexLengths[match[1]] == len(match[2]) && credentialFree(hash)
+}
+
+// validHost reports whether a fetch host can be reported: hostRe's characters, each dot-separated
+// label 1 to 63 characters with a letter or digit at both ends, and a port, when there is one,
+// from 1 to 65535.
+func validHost(host string) bool {
+	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
+		return false
+	}
+	name, port, hasPort := strings.Cut(host, ":")
+	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
+		return false
+	}
+	for rest := name; ; {
+		var label string
+		label, rest, _ = strings.Cut(rest, ".")
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		if rest == "" {
+			return true
+		}
+	}
+}
+
+// validLockfileVersion reports whether a declared format version can be reported.
+func validLockfileVersion(version string) bool {
+	return lockfileVersionRe.MatchString(version) && credentialFree(version)
+}
+
+// resolution is what a lock file's fetch location says: how the package is fetched and the host
+// it is fetched from.
+type resolution struct {
+	Kind, Host string
+}
+
+// remoteLocation reads a URL location as a kind and a host. A `git+` scheme, or git, ssh or an
+// scp-style address, is git, and http and https are remote. ok is false when anything is
+// withheld that could be a credential: a value longer than this table reads, a known credential
+// format anywhere in it, a query string, a password or a user name other than git. The host is
+// still returned when it is valid, because it never contains the secret. A fragment is ignored
+// without being counted, because it names a revision or a digest. A value in a scheme this table
+// does not know has no kind, and is ok unless it has a known credential format. allowQuery, when
+// set, decides whether a query is one the format writes, such as uv's `?rev=` on a git location,
+// which is then not counted.
+func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, bool) {
+	if raw == "" {
+		return resolution{}, true
+	}
+	if len(raw) > maxLocationLen {
+		return resolution{}, false
+	}
+	clean := credentialFree(raw)
+	if match := scpRe.FindStringSubmatch(raw); match != nil {
+		return locate(kindGit, match[1], clean && !strings.Contains(raw, "?"))
+	}
+	scheme, _, hasScheme := strings.Cut(raw, ":")
+	scheme = strings.ToLower(scheme)
+	if !hasScheme {
+		return resolution{}, clean
+	}
+	kind, target := kindRemote, raw
+	if after, found := strings.CutPrefix(scheme, "git+"); found {
+		scheme, kind, target = after, kindGit, raw[len("git+"):]
+	}
+	switch scheme {
+	case "git", "ssh":
+		kind = kindGit
+	case "http", "https":
+	case "file":
+		// A `git+file:` location is a repository on this disk, which is git with no host.
+		if kind == kindGit {
+			return resolution{Kind: kindGit}, clean && !strings.Contains(raw, "?")
+		}
+		return resolution{Kind: kindLocal}, clean && !strings.Contains(raw, "?")
+	default:
+		return resolution{}, clean
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return resolution{}, false
+	}
+	urlClean := !parsed.ForceQuery && secretFree(parsed.RawQuery)
+	if parsed.RawQuery != "" {
+		query, err := url.ParseQuery(parsed.RawQuery)
+		urlClean = urlClean && err == nil && allowQuery != nil && allowQuery(query)
+	}
+	if parsed.User != nil {
+		_, hasPassword := parsed.User.Password()
+		if hasPassword || parsed.User.Username() != "git" || !secretFree(parsed.User.String()) {
+			urlClean = false
+		}
+	}
+	return locate(kind, parsed.Host, clean && urlClean)
+}
+
+// localLocation is a path on this disk, which reports a kind and no host, and is ok unless it is
+// longer than this table reads or has a known credential format.
+func localLocation(raw string) (resolution, bool) {
+	return resolution{Kind: kindLocal}, len(raw) <= maxLocationLen && credentialFree(raw)
+}
+
+// secretFree reports whether the broad credential check, redact.Secret, leaves a part unchanged.
+func secretFree(part string) bool { return redact.Secret(part) == part }
+
+// locate builds the resolution for a host. A host that fails its check, an uppercase one or an
+// IPv6 literal included, is left out and counted, and the kind is still reported.
+func locate(kind, host string, clean bool) (resolution, bool) {
+	if !validHost(host) {
+		return resolution{Kind: kind}, false
+	}
+	return resolution{Kind: kind, Host: host}, clean
+}
+
+// candidate is what a format's parser read for one entry, before the per-value checks.
+type candidate struct {
+	name, version string
+	// location is how the package is fetched, already read by the format's rules, and
+	// locationOK is false when part of it was withheld. identity is the location as written,
+	// which tells apart two artifacts with the same name and version from different git commits,
+	// URLs or directories. It is never reported.
+	location   resolution
+	locationOK bool
+	identity   string
+	// hashes are the file hashes as written, and hashesRecorded is true when the file has any.
+	hashes         []string
+	hashesRecorded bool
+	relationship   string
+	dependencyType string
+	groups         []string
+}
+
+// collector gathers a file's entries: it applies every grammar, the credential check and the
+// per-file cap, and merges two records of one artifact into one entry.
+type collector struct {
+	result          parseResult
+	lockfileVersion string
+	byKey           map[string]int
+}
+
+func newCollector(lockfileVersion string) *collector {
+	return &collector{lockfileVersion: lockfileVersion, byKey: make(map[string]int)}
+}
+
+// drop counts an entry that is not listed. Past the per-file cap nothing more is counted, as
+// nothing more is listed.
+func (gathered *collector) drop() {
+	if !gathered.result.Truncated {
+		gathered.result.Dropped++
+	}
+}
+
+// add checks a candidate and lists it. An entry is one artifact: the name, version, kind, host,
+// the location as written and the hashes that pass their check. Two records of one artifact, as
+// Pipfile.lock writes a package in both `default` and `develop`, are one entry, which takes the
+// most direct relationship, the broadest dependency type and every group. A dropped value is
+// counted once for a listed entry: its location, its hash list and its group list, each once.
+func (gathered *collector) add(found candidate) {
+	if gathered.result.Truncated {
+		return
+	}
+	if !validName(found.name) || !validVersion(found.version) {
+		gathered.drop()
+		return
+	}
+	hashes, hashesOK := checkedHashes(found.hashes)
+	groups, groupsOK := checkedGroups(found.groups)
+	location := found.location
+	if location.Kind == kindLocal {
+		location.Host = ""
+	}
+	identity := ""
+	if found.identity != "" {
+		sum := sha256.Sum256([]byte(found.identity))
+		identity = string(sum[:])
+	}
+	key := strings.Join([]string{found.name, found.version, location.Kind, location.Host, identity,
+		strings.Join(hashes, ",")}, "\x00")
+	index, seen := gathered.byKey[key]
+	if !seen && len(gathered.result.Entries) >= maxEntriesPerFile {
+		gathered.result.Truncated = true
+		return
+	}
+	if seen {
+		merged := &gathered.result.Entries[index]
+		if relationshipRank[found.relationship] > relationshipRank[merged.Relationship] {
+			merged.Relationship = found.relationship
+		}
+		if dependencyTypeRank[found.dependencyType] > dependencyTypeRank[merged.DependencyType] {
+			merged.DependencyType = found.dependencyType
+		}
+		merged.Groups = unionSorted(merged.Groups, groups)
+		return
+	}
+	for _, ok := range []bool{found.locationOK, hashesOK, groupsOK} {
+		if !ok {
+			gathered.result.DroppedValues++
+		}
+	}
+	// A value read from the file can be part of a longer string, which a listed entry would
+	// otherwise keep in memory until the query ends, so each is copied.
+	entry := lockEntry{Name: strings.Clone(found.name), Version: strings.Clone(found.version),
+		LockfileVersion: gathered.lockfileVersion, Relationship: found.relationship,
+		DependencyType: found.dependencyType, Groups: unionSorted(nil, groups),
+		Kind: location.Kind, Host: strings.Clone(location.Host),
+		HashesRecorded: found.hashesRecorded || len(found.hashes) > 0, Hashes: hashes}
+	gathered.byKey[key] = len(gathered.result.Entries)
+	gathered.result.Entries = append(gathered.result.Entries, entry)
+}
+
+// checkedHashes returns the hashes that pass their check, in order and without repeats, each
+// copied, and whether every one passed. Past maxHashesPerEntry the rest are not kept and the
+// list counts as dropped.
+func checkedHashes(raw []string) ([]string, bool) {
+	ok := true
+	var kept []string
+	seen := make(map[string]struct{}, len(raw))
+	for _, hash := range raw {
+		if !validHash(hash) {
+			ok = false
+			continue
+		}
+		if _, repeat := seen[hash]; repeat {
+			continue
+		}
+		if len(kept) == maxHashesPerEntry {
+			ok = false
+			break
+		}
+		seen[hash] = struct{}{}
+		kept = append(kept, strings.Clone(hash))
+	}
+	return kept, ok
+}
+
+// checkedGroups returns the group names that pass their check, and whether every one passed.
+func checkedGroups(raw []string) ([]string, bool) {
+	ok := true
+	var kept []string
+	for _, group := range raw {
+		if !validGroup(group) || len(kept) == maxGroupsPerItem {
+			ok = false
+			continue
+		}
+		kept = append(kept, strings.Clone(group))
+	}
+	return kept, ok
+}
+
+// unionSorted returns the sorted union of two lists of names without repeats.
+func unionSorted(first, second []string) []string {
+	if len(second) == 0 {
+		return first
+	}
+	union := slices.Concat(first, second)
+	slices.Sort(union)
+	return slices.Compact(union)
+}
+
+// The order in which a merged entry's relationship and dependency type are chosen: a package any
+// record of which the root declares is direct_root, then direct_workspace and indirect, and one
+// any record of which is a production dependency is prod, before optional and dev.
+var (
+	relationshipRank = map[string]int{"": 0, relationshipIndirect: 1, relationshipDirectWorkspace: 2,
+		relationshipDirectRoot: 3}
+	dependencyTypeRank = map[string]int{"": 0, dependencyTypeDev: 1, dependencyTypeOptional: 2,
+		dependencyTypeProd: 3}
+)
+
+// finish returns the result with its entries sorted by name, version, kind and host, so the order
+// depends on the file's content and not on map iteration.
+func (gathered *collector) finish() parseResult {
+	entries := gathered.result.Entries
+	sort.SliceStable(entries, func(first, second int) bool {
+		left, right := entries[first], entries[second]
+		if left.Name != right.Name {
+			return left.Name < right.Name
+		}
+		if left.Version != right.Version {
+			return left.Version < right.Version
+		}
+		if left.Kind != right.Kind {
+			return left.Kind < right.Kind
+		}
+		return left.Host < right.Host
+	})
+	return gathered.result
+}
+
+// recordBudget counts the raw records and declared names a parser has read from one file.
+type recordBudget struct {
+	records, names int
+	spent          bool
+}
+
+// record reports whether one more package record may be read.
+func (budget *recordBudget) record() bool {
+	if budget.records >= maxRecordsPerFile {
+		budget.spent = true
+		return false
+	}
+	budget.records++
+	return true
+}
+
+// name reports whether one more declared name may be kept.
+func (budget *recordBudget) name() bool {
+	if budget.names >= maxRecordsPerFile {
+		budget.spent = true
+		return false
+	}
+	budget.names++
+	return true
+}
+
+// mark records in result that the file had more records or names than were read.
+func (budget *recordBudget) mark(result *parseResult) {
+	if budget.spent {
+		result.Truncated, result.RecordCapReached = true, true
+	}
+}
+
+// tomlShape scans a TOML document once, outside strings and comments, and reports whether its
+// arrays and inline tables nest deeper than maxTOMLDepth and whether it has more than
+// maxTOMLValues keys, array separators, inline tables and table headers, counting `=`, `,`, `[`
+// and `{`. It runs before the document is decoded, so a crafted file is refused in one linear pass
+// that keeps nothing. A multi-line string's closing delimiter is the last three quotes of a run of
+// three to five, as TOML allows one or two quotes before it, so a bracket after it is counted.
+// A single-line string ends at its closing quote or at the end of the line, so a bracket the
+// scan wrongly takes as inside an unclosed string is one the decoder refuses anyway.
+func tomlShape(data []byte) (tooDeep, tooMany bool) {
+	depth, values := 0, 0
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		switch char {
+		case '#':
+			for index < len(data) && data[index] != '\n' {
+				index++
+			}
+		case '"', '\'':
+			index = skipTOMLString(data, index)
+		case '[', '{':
+			depth++
+			values++
+			if depth > maxTOMLDepth {
+				return true, false
+			}
+		case ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '=', ',':
+			values++
+		}
+		if values > maxTOMLValues {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// skipTOMLString returns the index of the last byte of the string that starts at index: a basic
+// string, with backslash escapes, or a literal string, each single-line or multi-line.
+func skipTOMLString(data []byte, index int) int {
+	quote := data[index]
+	escapes := quote == '"'
+	if index+2 < len(data) && data[index+1] == quote && data[index+2] == quote {
+		for position := index + 3; position < len(data); position++ {
+			if escapes && data[position] == '\\' {
+				position++
+				continue
+			}
+			if data[position] != quote {
+				continue
+			}
+			run := 0
+			for position+run < len(data) && data[position+run] == quote {
+				run++
+			}
+			if run >= 3 {
+				return position + run - 1
+			}
+			position += run - 1
+		}
+		return len(data)
+	}
+	for position := index + 1; position < len(data); position++ {
+		switch data[position] {
+		case '\\':
+			if escapes {
+				position++
+			}
+		case quote, '\n':
+			return position
+		}
+	}
+	return len(data)
+}
+
+// decodeTOML checks a TOML lock file's shape and decodes it into a generic document, or returns
+// the result that refuses it: too deep or not TOML is malformed, with the line of the first syntax
+// error, and too many values is TooManyValues.
+func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
+	tooDeep, tooMany := tomlShape(data)
+	if tooDeep {
+		return nil, parseResult{Malformed: true}, false
+	}
+	if tooMany {
+		return nil, parseResult{TooManyValues: true}, false
+	}
+	var document map[string]any
+	if _, err := toml.Decode(string(data), &document); err != nil {
+		result := parseResult{Malformed: true}
+		var parseErr toml.ParseError
+		if errors.As(err, &parseErr) {
+			result.ErrorLine = parseErr.Position.Line
+		}
+		return nil, result, false
+	}
+	return document, parseResult{}, true
+}
+
+// tableList returns a TOML value that is an array of tables, written as `[[name]]` sections or as
+// an inline array of inline tables, and reports whether it is one. An absent value is an empty
+// list.
+func tableList(value any) ([]map[string]any, bool) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, true
+	case []map[string]any:
+		return typed, true
+	case []any:
+		tables := make([]map[string]any, 0, len(typed))
+		for _, element := range typed {
+			table, ok := element.(map[string]any)
+			if !ok {
+				return nil, false
+			}
+			tables = append(tables, table)
+		}
+		return tables, true
+	}
+	return nil, false
+}
+
+// stringList returns a TOML or JSON array of strings, and reports whether it is one. An absent
+// value is an empty list.
+func stringList(value any) ([]string, bool) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, true
+	case []any:
+		values := make([]string, 0, len(typed))
+		for _, element := range typed {
+			text, ok := element.(string)
+			if !ok {
+				return nil, false
+			}
+			values = append(values, text)
+		}
+		return values, true
+	}
+	return nil, false
+}
+
+// optionalString returns a value that is a string or absent, and reports whether it is one.
+func optionalString(value any) (string, bool) {
+	if value == nil {
+		return "", true
+	}
+	text, ok := value.(string)
+	return text, ok
+}

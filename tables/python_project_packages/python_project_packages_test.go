@@ -1,0 +1,503 @@
+package python_project_packages
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// wantUID is the uid column the test account reports.
+var wantUID, _ = testutil.Account()
+
+// ownerID is the owner the test account's files have, in the form the scan's reads take: the
+// whole SID on Windows and the uid on POSIX.
+func ownerID() string {
+	uid, uuid := testutil.Account()
+	if uuid != "" {
+		return uuid
+	}
+	return uid
+}
+
+// roster answers the users query with one login account per home. Every account is the account
+// running the test, because the files under its home belong to that account and a different
+// identity would make the table refuse them.
+func roster(homes map[string]string) utils.OsqueryClienter {
+	names := make([]string, 0, len(homes))
+	for name := range homes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var rows []map[string]string
+	uid, uuid := testutil.Account()
+	for _, name := range names {
+		rows = append(rows, map[string]string{
+			"uid": uid, "uuid": uuid, "username": name,
+			"directory": homes[name], "shell": "/bin/zsh",
+		})
+	}
+	return &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: rows}}
+}
+
+type unreachable struct{}
+
+func (unreachable) NewOsqueryClient() (utils.OsqueryClient, error) {
+	return nil, errors.New("no socket")
+}
+
+func run(t *testing.T, clienter utils.OsqueryClienter, qc table.QueryContext) []map[string]string {
+	t.Helper()
+	rows, err := generate(context.Background(), qc, clienter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func onPath(paths ...string) table.QueryContext {
+	var constraints []table.Constraint
+	for _, path := range paths {
+		constraints = append(constraints, table.Constraint{Operator: table.OperatorEquals, Expression: path})
+	}
+	return table.QueryContext{Constraints: map[string]table.ConstraintList{"project_path": {Constraints: constraints}}}
+}
+
+// claudeList writes a ~/.claude.json recording the given project directories.
+func claudeList(t testing.TB, home string, projects ...string) {
+	t.Helper()
+	var entries []string
+	for _, project := range projects {
+		entries = append(entries, strconv.Quote(project)+`:{"lastSessionFirstPrompt":"never read"}`)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strings.Join(entries, ",")+`}}`)
+}
+
+// The hashes the test lock files record.
+const (
+	sdistHash = "sha256:a3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	wheelHash = "sha256:b3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)
+
+// uvRoot is the project's own package in a uv.lock, declaring requests and, in its dev group,
+// pytest.
+const uvRoot = "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+	"dependencies = [{ name = \"requests\" }]\n\n[package.dev-dependencies]\n" +
+	"dev = [{ name = \"pytest\" }]\n\n"
+
+// uvRegistry is a registry package with an sdist and one wheel.
+func uvRegistry(name, version string) string {
+	return "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\n" +
+		"source = { registry = \"https://pypi.org/simple\" }\n" +
+		"sdist = { url = \"https://files.pythonhosted.org/" + name + ".tar.gz\", hash = \"" + sdistHash + "\" }\n" +
+		"wheels = [{ url = \"https://files.pythonhosted.org/" + name + ".whl\", hash = \"" + wheelHash + "\" }]\n\n"
+}
+
+// uvLock is a uv.lock with the given packages after its header.
+func uvLock(packages ...string) string {
+	return "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n" + strings.Join(packages, "")
+}
+
+// packages returns "<name>@<version> <source_file>" for each package row.
+func packages(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			out = append(out, r["package_name"]+"@"+r["version"]+" "+r["source_file"])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func warnings(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			out = append(out, r["warning"])
+		}
+	}
+	return out
+}
+
+// projectWith writes a project containing the given files and records it in Claude Code's list.
+func projectWith(t *testing.T, files map[string]string) (home, project string) {
+	t.Helper()
+	home = filepath.Join(t.TempDir(), "alice")
+	project = filepath.Join(home, "service")
+	for name, content := range files {
+		testutil.WriteFile(t, filepath.Join(project, name), content)
+	}
+	claudeList(t, home, project)
+	return home, project
+}
+
+// TestListsPackagesFromARecordedProject: a recorded project's lock file is listed under the
+// account that recorded it, with every column the table reports, and the project's own package is
+// not listed.
+func TestListsPackagesFromARecordedProject(t *testing.T) {
+	home, project := projectWith(t, map[string]string{uvLockFile: uvLock(uvRoot,
+		uvRegistry("requests", "2.32.3"), uvRegistry("pytest", "8.3.3"), uvRegistry("idna", "3.10"))})
+	other := filepath.Join(home, "notes")
+	testutil.WriteFile(t, filepath.Join(other, "README"), "no lock file")
+	claudeList(t, home, project, other, filepath.Join(home, "deleted"))
+
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	byName := map[string]map[string]string{}
+	for _, r := range rows {
+		byName[r["package_name"]] = r
+	}
+	if len(rows) != 3 || byName["app"] != nil {
+		t.Fatalf("rows = %v, want the three dependencies, not the project, and no warning", rows)
+	}
+	for column, want := range map[string]string{
+		"package_name": "requests", "version": "2.32.3", "relationship": relationshipDirectRoot,
+		"dependency_type": dependencyTypeProd, "dependency_groups": "", "source": sourceLockfile,
+		"source_file": uvLockFile, "lockfile_version": "1", "resolved_kind": kindRemote,
+		"resolved_host": "pypi.org", "hashes_recorded": "1", "hash_count": "2",
+		"hashes": sdistHash + "," + wheelHash, "project_path": project, "user": "alice",
+		"uid": wantUID, "user_id": ownerID(), "scan_complete": "1", "warning": "",
+	} {
+		if got := byName["requests"][column]; got != want {
+			t.Errorf("%s = %q, want %q", column, got, want)
+		}
+	}
+	if len(byName["requests"]) != len(PythonProjectPackagesColumns()) {
+		t.Errorf("a row has %d columns, the schema %d", len(byName["requests"]),
+			len(PythonProjectPackagesColumns()))
+	}
+	if got := byName["pytest"]; got["dependency_type"] != dependencyTypeDev ||
+		got["dependency_groups"] != "dev" || got["relationship"] != relationshipDirectRoot {
+		t.Errorf("dev group row = %v", got)
+	}
+	if got := byName["idna"]; got["relationship"] != relationshipIndirect || got["dependency_type"] != "" {
+		t.Errorf("indirect row = %v", got)
+	}
+}
+
+// TestFileFindingsReachTheTable: each reason a lock file's listing is short is one warning row
+// about the file, and the package rows beside it are marked incomplete.
+func TestFileFindingsReachTheTable(t *testing.T) {
+	var many strings.Builder
+	for index := range maxEntriesPerFile + 1 {
+		many.WriteString("[[package]]\nname = \"p" + strconv.Itoa(index) +
+			"\"\nversion = \"1.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")
+	}
+	for _, testCase := range []struct {
+		name    string
+		content string
+		code    projectscan.Code
+		listed  int
+	}{
+		{"malformed", uvLock(uvRegistry("idna", "3.10")) + "[[package]\n", warnLockfileMalformed, 0},
+		{"unsupported", "version = 2\n" + uvRegistry("idna", "3.10"), warnLockfileUnsupported, 0},
+		{"too many values", "version = 1\na = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n",
+			warnLockfileTooManyValues, 0},
+		{"a dropped package", uvLock(uvRegistry("idna", "3.10"), uvRegistry("bad_", "1.0")),
+			warnEntriesDropped, 1},
+		{"a dropped value", uvLock(uvRegistry("idna", "3.10"),
+			strings.Replace(uvRegistry("six", "1.16.0"), "https://pypi.org/simple",
+				"https://user:secret@pypi.corp.example.com/simple", 1)), warnValuesDropped, 2},
+		{"too many packages", uvLock(many.String()), warnEntriesTruncated, maxEntriesPerFile},
+		{"an oversized file", strings.Repeat("#", maxLockfileSize+1), projectscan.WarnSourceTooLarge, 0},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			home, _ := projectWith(t, map[string]string{uvLockFile: testCase.content})
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			got := warnings(rows)
+			if len(got) != 1 || !strings.HasPrefix(got[0], uvLockFile+": "+warnSentences[testCase.code]) {
+				t.Fatalf("warnings = %v, want one %s about the lock file", got, testCase.code)
+			}
+			if listed := len(packages(rows)); listed != testCase.listed {
+				t.Errorf("%d packages listed, want %d", listed, testCase.listed)
+			}
+			for _, r := range rows {
+				if r["scan_complete"] != "0" {
+					t.Errorf("a row of an incomplete lock file reads scan_complete = 1: %v", r)
+				}
+			}
+		})
+	}
+}
+
+// TestACraftedValueNeverReachesAColumn: a credential in a lock file is dropped before it reaches
+// any column, including the warning.
+func TestACraftedValueNeverReachesAColumn(t *testing.T) {
+	token := "ghp_" + strings.Repeat("A1b2", 9)
+	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10"),
+		uvRegistry("pkg-"+token, "1.0"),
+		strings.Replace(uvRegistry("six", "1.16.0"), "https://pypi.org/simple",
+			"https://"+token+"@pypi.corp.example.com/simple", 1))})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "ghp_") {
+		t.Errorf("a credential reached the output: %s", encoded)
+	}
+	if got := packages(rows); len(got) != 2 {
+		t.Errorf("packages = %v, want idna and six", got)
+	}
+	for _, r := range rows {
+		if r["package_name"] == "six" && r["resolved_host"] != "pypi.corp.example.com" {
+			t.Errorf("six = %v, want its host kept and the userinfo withheld", r)
+		}
+	}
+}
+
+// TestRosterFailures: an unreachable roster and a requested account that does not exist are
+// reported rather than answered with no rows.
+func TestRosterFailures(t *testing.T) {
+	rows := run(t, unreachable{}, table.QueryContext{})
+	if len(rows) != 1 || !strings.HasPrefix(rows[0]["warning"], warnSentences[projectscan.WarnRosterUnreachable]) {
+		t.Errorf("rows = %v, want one roster_unreachable", rows)
+	}
+	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10"))})
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{Constraints: map[string]table.ConstraintList{
+		"user": {Constraints: []table.Constraint{{Operator: table.OperatorEquals, Expression: "nobody"}}}}})
+	if len(rows) != 1 || rows[0]["user"] != "nobody" ||
+		!strings.HasPrefix(rows[0]["warning"], warnSentences[projectscan.WarnAccountNotInRoster]) {
+		t.Errorf("rows = %v, want one account_not_in_roster for nobody", rows)
+	}
+}
+
+// TestANamedProjectIsReadAlone: a project_path constraint reads the named directory whether or
+// not a client recorded it, and a named path with no lock file, or with a lock file that lists no
+// packages, says so, naming both possibilities.
+func TestANamedProjectIsReadAlone(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	named := filepath.Join(home, "terminal-only")
+	empty := filepath.Join(home, "empty")
+	noPackages := filepath.Join(home, "no-packages")
+	testutil.WriteFile(t, filepath.Join(named, uvLockFile), uvLock(uvRegistry("idna", "3.10")))
+	testutil.WriteFile(t, filepath.Join(empty, "README"), "x")
+	testutil.WriteFile(t, filepath.Join(noPackages, uvLockFile), uvLock(uvRoot))
+
+	rows := run(t, roster(map[string]string{"alice": home}), onPath(named, empty, noPackages))
+	if got := packages(rows); len(got) != 1 || got[0] != "idna@3.10 uv.lock" {
+		t.Errorf("packages = %v, want the named project's", got)
+	}
+	flagged := map[string]bool{}
+	for _, r := range rows {
+		if r["warning"] == "" {
+			continue
+		}
+		flagged[r["project_path"]] = true
+		// Checked against the words themselves, not the catalog that produced them.
+		if r["warning"] != warnSentences[projectscan.WarnNamedPathNoRows] ||
+			!strings.Contains(r["warning"], "no uv.lock") ||
+			!strings.Contains(r["warning"], "list no packages") {
+			t.Errorf("warning for %q = %q, want project_path_without_rows naming a missing lock "+
+				"file and one that lists no packages", r["project_path"], r["warning"])
+		}
+	}
+	if len(flagged) != 2 || !flagged[empty] || !flagged[noPackages] {
+		t.Errorf("warnings for %v, want one each for %q and %q", flagged, empty, noPackages)
+	}
+}
+
+// TestTheRowCapIsReported: past the row cap a user's remaining packages are cut, the project it
+// stops in keeps what fits and is marked incomplete, and the next user is told.
+func TestTheRowCapIsReported(t *testing.T) {
+	aliceHome, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10"),
+		uvRegistry("six", "1.16.0"))})
+	bobHome, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10"))})
+	found := scanner.DiscoverWithin(context.Background(),
+		roster(map[string]string{"alice": aliceHome, "bob": bobHome}), nil, nil,
+		projectscan.Limits{Rows: 1, Bytes: maxOutputBytes})
+	var rows []map[string]string
+	for _, r := range found {
+		rows = append(rows, publish(r))
+	}
+	if got := packages(rows); len(got) != 1 {
+		t.Errorf("packages = %v, want one", got)
+	}
+	got := warnings(rows)
+	sort.Strings(got)
+	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[projectscan.WarnRowLimitPreHome]) ||
+		!strings.HasPrefix(got[1], warnSentences[projectscan.WarnRowLimitInHome]) {
+		t.Errorf("warnings = %v, want row_limit_reached_during_home and _before_home", got)
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && r["scan_complete"] != "0" {
+			t.Errorf("a row kept from the project the cap stopped in is complete: %v", r)
+		}
+	}
+}
+
+// TestTheByteCapMeasuresThePublishedRow: the estimate is at least the encoded row, including the
+// hashes, and a cap below one row keeps none.
+func TestTheByteCapMeasuresThePublishedRow(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10"))})
+	account := fsscan.UserHome{Name: "alice", UID: wantUID, ID: ownerID(), Path: home}
+	unlimited := scanner.DiscoverWithin(context.Background(), roster(map[string]string{"alice": home}), nil, nil,
+		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
+	if len(unlimited) != 1 {
+		t.Fatalf("rows = %+v, want one", unlimited)
+	}
+	encoded, err := json.Marshal(publish(unlimited[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := scanner.RowBytes(unlimited[0], account)
+	if size < len(encoded) || size > len(encoded)+len(encoded)/4 {
+		t.Errorf("RowBytes = %d for %d encoded bytes", size, len(encoded))
+	}
+	found := scanner.DiscoverWithin(context.Background(), roster(map[string]string{"alice": home}), nil, nil,
+		projectscan.Limits{Rows: maxRows, Bytes: size - 1})
+	var rows []map[string]string
+	for _, r := range found {
+		rows = append(rows, publish(r))
+	}
+	got := warnings(rows)
+	if len(packages(rows)) != 0 || len(got) != 1 || !strings.HasPrefix(got[0], warnSentences[projectscan.WarnOutputSizeInHome]) {
+		t.Errorf("rows = %v, want no package and one output_size_reached_during_home", rows)
+	}
+}
+
+// TestProjectsStoredElsewhereAreCounted: a project in a cloud provider's folder and one a network
+// filesystem hosts are counted and not read, and a lock file whose content is not on this disk is
+// a finding about that file. The local project is listed and stays complete.
+func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	local := filepath.Join(home, "local")
+	cloudFolder := filepath.Join(home, "cloud")
+	network := filepath.Join(home, "network")
+	evicted := filepath.Join(home, "evicted")
+	for _, project := range []string{local, cloudFolder, network, evicted} {
+		testutil.WriteFile(t, filepath.Join(project, uvLockFile), uvLock(uvRegistry("idna", "3.10")))
+	}
+	claudeList(t, home, local, cloudFolder, network, evicted)
+
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.UnderCloudStorage = func(rel string) bool { return rel == "cloud" }
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == "network" {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		return strings.Contains(file.Name(), "evicted"), nil
+	}
+
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 {
+		t.Errorf("packages = %v, want only the local project's", got)
+	}
+	got := warnings(rows)
+	sort.Strings(got)
+	if len(got) != 3 || !strings.HasPrefix(got[0], warnSentences[projectscan.WarnProjectOnNetworkFS]) ||
+		!strings.HasPrefix(got[1], warnSentences[projectscan.WarnProjectInCloudStorage]) ||
+		!strings.HasPrefix(got[2], uvLockFile+": "+warnSentences[projectscan.WarnSourceCloudPlaceholder]) {
+		t.Errorf("warnings = %v, want a network row, a cloud row and a placeholder row", got)
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && r["scan_complete"] != "1" {
+			t.Errorf("a descriptive count marked the local project incomplete: %v", r)
+		}
+	}
+}
+
+// TestACancelledQueryAfterTheRosterReportsEachAccount: a query cancelled after the roster is read
+// reports each account with a cancelled_before_home row with its uid.
+func TestACancelledQueryAfterTheRosterReportsEachAccount(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10"))})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clienter := &utils.CancelAfterQueryClienter{Inner: roster(map[string]string{"alice": home}), Cancel: cancel}
+	rows, err := generate(ctx, table.QueryContext{}, clienter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || !strings.HasPrefix(rows[0]["warning"], warnSentences[projectscan.WarnCancelledPreHome]) ||
+		rows[0]["user"] != "alice" || rows[0]["uid"] != wantUID {
+		t.Errorf("rows = %v, want one cancelled_before_home row for alice with uid %s", rows, wantUID)
+	}
+}
+
+// TestTheAccountAndPathColumnsAreIndexed: user and project_path are the constraints the scan
+// narrows by, so they are declared as indexed and optimized columns, and uid is optimized only.
+func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
+	want := map[string]table.ColumnDefinition{
+		"user":         table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		"project_path": table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
+		"uid":          table.BigIntColumn("uid", table.OptimizedColumn()),
+	}
+	found := 0
+	for _, column := range PythonProjectPackagesColumns() {
+		if expected, ok := want[column.Name]; ok {
+			found++
+			if column != expected {
+				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
+			}
+		}
+	}
+	if found != len(want) {
+		t.Errorf("found %d of the user, project_path and uid columns, want %d", found, len(want))
+	}
+}
+
+// TestEveryWarningHasASentence: every code in the catalog renders as its sentence, so none can
+// reach the warning column as the unclassified fallback, and none speaks of another table.
+func TestEveryWarningHasASentence(t *testing.T) {
+	for code, sentence := range warnSentences {
+		if sentence == "" || !strings.HasPrefix(projectscan.Warning{Code: code}.Render(warnSentences), sentence) {
+			t.Errorf("%s does not render as its sentence", code)
+		}
+		if strings.ContainsAny(sentence, "{}") || strings.Contains(sentence, "module") ||
+			strings.Contains(sentence, "npm") || strings.Contains(sentence, "Terraform") {
+			t.Errorf("%s speaks of another table: %q", code, sentence)
+		}
+	}
+	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
+		warnLockfileTooManyValues, warnEntriesTruncated, warnEntriesDropped, warnValuesDropped} {
+		if warnSentences[code] == "" {
+			t.Errorf("%s has no sentence", code)
+		}
+	}
+}
+
+// TestPublicationRules covers each column rule that publish applies.
+func TestPublicationRules(t *testing.T) {
+	r := publish(row{UserID: "not-an-id", Entry: lockEntry{Name: "bad name", Version: "1.0",
+		SourceFile: "../x", LockfileVersion: "one", Relationship: "direct", DependencyType: "peer",
+		Groups: []string{"dev", "bad group"}, Kind: "svn", Host: "Example.COM",
+		HashesRecorded: true, Hashes: []string{"sha256:short", wheelHash}}})
+	for _, column := range []string{"user_id", "package_name", "version", "source_file", "source",
+		"lockfile_version", "relationship", "dependency_type", "resolved_kind", "resolved_host"} {
+		if r[column] != "" {
+			t.Errorf("%s = %q, a value outside its form was reported", column, r[column])
+		}
+	}
+	if r["dependency_groups"] != "dev" || r["hash_count"] != "1" || r["hashes"] != wheelHash ||
+		r["hashes_recorded"] != "1" {
+		t.Errorf("groups %q, hashes %q (%q), want only the well-formed ones", r["dependency_groups"],
+			r["hashes"], r["hash_count"])
+	}
+	finding := projectscan.Warning{Code: projectscan.WarnSourceUnreadable}
+	rendered := finding.Render(warnSentences)
+	if got := publish(row{SourceFile: uvLockFile, Warning: finding}); got["warning"] != uvLockFile+": "+rendered ||
+		got["source"] != "" {
+		t.Errorf("a finding about the lock file = %v, want the file prefix and no source", got)
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	if got := publish(row{Home: home, ProjectPath: filepath.Join(home, "repo --token=opaque")})["project_path"]; got !=
+		filepath.Join(home, "repo --token=[REDACTED]") {
+		t.Errorf("project_path = %q, want the credential assignment redacted", got)
+	}
+}
