@@ -1,6 +1,7 @@
 package precommit_hooks
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"strings"
@@ -42,6 +43,11 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		"flow mapping": {dense("x: {", "a: b,", "a: b", "}\nrepos: []\n"), listed},
 		// Each merge key is deleted from the mapping's pairs without copying the rest.
 		"merge keys": {dense("m: &m {}\nx:\n", "  <<: *m\n", "", "repos: []\n"), listed},
+		// Merged pairs are charged before they are collected, so a merge past the work budget
+		// stops before it allocates them.
+		"merge past the budget": {mergePastTheBudget(), func(result configResult) bool {
+			return result.Truncated && result.TruncatedLimit == maxKeysScanned
+		}},
 		// A file with a merge key is constructed for both PyYAML versions.
 		"merged sequences": {dense("x: {<<: [", "{a: b},", "{a: b}", "]}\nrepos: []\n"), listed},
 		"merged hooks": {dense("d: &d {language: python}\nrepos:\n- repo: https://example.com/a\n"+
@@ -105,4 +111,15 @@ func TestLongLinesParseInLinearTime(t *testing.T) {
 			t.Errorf("%s: %v to parse the flow line, %v the block form", name, flow, block)
 		}
 	}
+}
+
+// mergePastTheBudget is a mapping that merges one mapping of 1,000 pairs through 1,040 aliases,
+// about a million merged pairs from a file of 13 KiB.
+func mergePastTheBudget() string {
+	pairs := make([]string, 1000)
+	for index := range pairs {
+		pairs[index] = fmt.Sprintf("a%d: 1", index)
+	}
+	return "m: &m {" + strings.Join(pairs, ", ") + "}\nx: {<<: [" +
+		strings.TrimSuffix(strings.Repeat("*m, ", 1040), ", ") + "]}\nrepos: []\n"
 }

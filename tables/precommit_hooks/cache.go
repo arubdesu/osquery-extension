@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -280,10 +281,12 @@ func installed(home, owner, envRel string) (isInstalled, known bool) {
 		// Infinity, which Go's does not, so anything else is undecided.
 		return false, known && json.Valid(data)
 	}
-	var dependencies []string
+	// A null item decodes as a nil pointer. hook.additional_dependencies is a list of strings,
+	// so a list with None in it, or with any other item that is not a string, is never equal.
+	var dependencies []*string
 	listed, found := state["additional_dependencies"]
 	if len(state) == 1 && found && json.Unmarshal(listed, &dependencies) == nil &&
-		dependencies != nil {
+		dependencies != nil && !slices.Contains(dependencies, nil) {
 		return true, true
 	}
 	return false, known

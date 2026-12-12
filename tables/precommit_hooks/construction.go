@@ -3,6 +3,7 @@ package precommit_hooks
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -165,7 +166,7 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 		if checked, seen := build.constructs[node]; seen && checked == tag {
 			return nil
 		}
-		if !build.scalarConstructs(node, tag) {
+		if !scalarConstructs(node.Value, tag) {
 			return malformedAt(node)
 		}
 		if len(node.Value) > longScalar {
@@ -174,6 +175,19 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 		}
 		return nil
 	case yaml.MappingNode:
+		if _, scalar := scalarTags[tag]; scalar {
+			// construct_scalar reads a mapping as the value of its first `=` key, and constructs
+			// none of its pairs, so the mapping is hashable. construct_yaml_timestamp then
+			// matches node.value, a list, and raises TypeError.
+			text, err := build.valueText(node)
+			if err != nil {
+				return err
+			}
+			if tag == "!!timestamp" || !scalarConstructs(text, tag) {
+				return malformedAt(node)
+			}
+			return nil
+		}
 		if tag != "!!map" && tag != "!!set" {
 			return malformedAt(node)
 		}
@@ -300,7 +314,9 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 		case mergeTag:
 			build.merged = true
 			build.list(node).remove(index * 2)
-			value, before := resolve(valueNode), len(merge)
+			// Merged pairs are charged before they are collected, so a merge past the budget
+			// stops before it allocates.
+			value := resolve(valueNode)
 			switch {
 			case value == nil:
 				return errMalformed{}
@@ -308,7 +324,11 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 				if err := build.flatten(value, depth+1); err != nil {
 					return err
 				}
-				merge, seen = build.collect(merge, seen, build.items(value))
+				items := build.items(value)
+				if err := build.charge(len(items)); err != nil {
+					return err
+				}
+				merge, seen = build.collect(merge, seen, items)
 			case value.Kind == yaml.SequenceNode:
 				var lists []*pairList
 				if err := build.charge(len(value.Content)); err != nil {
@@ -323,20 +343,29 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 						return err
 					}
 					if build.dedupe {
-						merge, seen = build.collect(merge, seen, build.items(source))
+						items := build.items(source)
+						if err := build.charge(len(items)); err != nil {
+							return err
+						}
+						merge, seen = build.collect(merge, seen, items)
 					} else {
 						lists = append(lists, build.current(source))
 					}
 				}
+				total := 0
+				for _, list := range lists {
+					list.compact()
+					total += len(list.items)
+				}
+				if err := build.charge(total); err != nil {
+					return err
+				}
+				merge = slices.Grow(merge, total)
 				for reverse := len(lists) - 1; reverse >= 0; reverse-- {
-					lists[reverse].compact()
 					merge = append(merge, lists[reverse].items...)
 				}
 			default:
 				return malformedAt(value)
-			}
-			if err := build.charge(len(merge) - before); err != nil {
-				return err
 			}
 		case valueTag:
 			build.retagged[keyNode] = true
@@ -430,7 +459,7 @@ func (build *construction) nonSpecific(node *yaml.Node) bool {
 	}
 	text := build.data[offset:]
 	if bytes.HasPrefix(text, []byte("&")) {
-		end := bytes.IndexAny(text, " \t\n")
+		end := bytes.IndexAny(text, separators)
 		if end < 0 {
 			return false
 		}
@@ -439,18 +468,29 @@ func (build *construction) nonSpecific(node *yaml.Node) bool {
 	if bytes.HasPrefix(text, []byte("!<!>")) {
 		return true
 	}
-	return len(text) > 1 && text[0] == '!' && bytes.IndexByte([]byte(" \t\n"), text[1]) >= 0
+	if len(text) < 2 || text[0] != '!' {
+		return false
+	}
+	next, _ := utf8.DecodeRune(text[1:])
+	return strings.ContainsRune(separators, next)
 }
+
+// separators are white space and the line breaks yaml.v3 and libyaml count: a line feed, NEL, LS
+// and PS. A CR is already a line feed (textMode).
+const separators = " \t\n\u0085\u2028\u2029"
+
+// lineBreaks are the line breaks among separators.
+const lineBreaks = "\n\u0085\u2028\u2029"
 
 // skipSpace skips the white space, line breaks and comments at the start of text. A comment
 // starts at a `#` after white space, which an anchor always ends with here.
 func skipSpace(text []byte) []byte {
 	for {
-		text = bytes.TrimLeft(text, " \t\n")
+		text = bytes.TrimLeft(text, separators)
 		if !bytes.HasPrefix(text, []byte("#")) {
 			return text
 		}
-		end := bytes.IndexByte(text, '\n')
+		end := bytes.IndexAny(text, lineBreaks)
 		if end < 0 {
 			return nil
 		}
@@ -539,25 +579,70 @@ func implicitTag(value string) string {
 	return "!!str"
 }
 
+// scalarTags are the tags whose constructor calls construct_scalar.
+var scalarTags = map[string]struct{}{"!!str": {}, "!!null": {}, "!!bool": {}, "!!int": {},
+	"!!float": {}, "!!timestamp": {}, "!!binary": {}}
+
 // scalarConstructs reports whether the constructor for a scalar's tag accepts its text. A merge
 // key has no constructor where it is constructed, and a `=` key only once it is retagged.
-func (build *construction) scalarConstructs(node *yaml.Node, tag string) bool {
+func scalarConstructs(value, tag string) bool {
 	switch tag {
 	case "!!str", "!!null":
 		return true
 	case "!!bool":
-		_, known := pyYAMLBools[strings.ToLower(node.Value)]
+		_, known := pyYAMLBools[strings.ToLower(value)]
 		return known
 	case "!!int":
-		return pyYAMLInt(node.Value)
+		return pyYAMLInt(value)
 	case "!!float":
-		return pyYAMLFloat(node.Value)
+		return pyYAMLFloat(value)
 	case "!!timestamp":
-		return pyYAMLTimestamp(node.Value)
+		return pyYAMLTimestamp(value)
 	case "!!binary":
-		return pyYAMLBinary(node.Value)
+		return pyYAMLBinary(value)
 	}
 	return false
+}
+
+// valueText is SafeConstructor.construct_scalar on a node: a scalar's text, or for a mapping the
+// value of its first key resolved as `=` in its pairs as they are then, read the same way
+// whatever that value's tag. A mapping with no `=` key or a sequence raises ConstructorError, and
+// a mapping that leads back to itself raises RecursionError, so the file is refused. A chain past
+// this scan's depth is one it does not decide.
+func (build *construction) valueText(node *yaml.Node) (string, error) {
+	var visited map[*yaml.Node]bool
+	for depth := 0; node.Kind == yaml.MappingNode; depth++ {
+		if depth > maxMergeDepth {
+			return "", errLimit{limit: maxMergeDepth}
+		}
+		if visited[node] {
+			return "", malformedAt(node)
+		}
+		if depth > 0 {
+			if visited == nil {
+				visited = map[*yaml.Node]bool{}
+			}
+			visited[node] = true
+		}
+		items := build.items(node)
+		if err := build.charge(len(items) / 2); err != nil {
+			return "", err
+		}
+		var value *yaml.Node
+		for index := 0; index+1 < len(items) && value == nil; index += 2 {
+			if key := resolve(items[index]); key != nil && build.tagOf(key) == valueTag {
+				value = resolve(items[index+1])
+			}
+		}
+		if value == nil {
+			return "", malformedAt(node)
+		}
+		node = value
+	}
+	if node.Kind != yaml.ScalarNode {
+		return "", malformedAt(node)
+	}
+	return node.Value, nil
 }
 
 // limitOf returns the limit an errLimit reached, or 0 for any other error.

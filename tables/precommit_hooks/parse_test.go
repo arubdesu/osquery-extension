@@ -85,6 +85,13 @@ func TestParseConfigLists(t *testing.T) {
 		{"empty pairs repos", "repos: !!pairs []\n", []hookSpot{}},
 		{"decimal digits of other scripts", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [!!int '١٢', !!int '0١٧', !!int '0x١F', !!int '١:٣٠', !!int '𝟏𝟐', !!float '١.٥e٣', !!float '١:٣٠.٥', !!float 1e999]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"value mappings", "x: !!str {=: hello}\nb: !!bool {=: yes}\ni: !!int {=: '12'}\nbin: !!binary {=: aGk=}\nrepos:\n- repo: !!str {=: https://example.com/a}\n  rev: v1\n  hooks:\n  - {!!str {=: id}: !!str {x: !!int bad, =: check}, language: !!str {=: {=: python}}}\n  - {id: !!str {=: !!int nope, !!value x: two}}\n",
+			[]hookSpot{{"check", kindRemote, "example.com", "v1", "python", ""},
+				{"nope", kindRemote, "example.com", "v1", "", ""}}},
+		{"value mapping through an alias", "v: &v check\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: !!str {=: *v}}]\n",
+			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""}}},
+		{"YAML directive then a comment", "%YAML 1.2#comment\n---\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: a}]\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
@@ -262,6 +269,17 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"non_specific_after_anchor_comment", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: &id # comment\n      ! \"true\"\n"},
 		{"non_specific_cr", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! \"true\"\r"},
 		{"non_specific_crlf", "repos:\r\n- repo: https://example.com/a\r\n  rev: v1\r\n  hooks:\r\n  - id: ! \"true\"\r\n"},
+		{"value_mapping_without_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !!str {a: b}}]\n"},
+		{"value_mapping_to_sequence", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !!str {=: [a]}}]\n"},
+		{"value_mapping_bad_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!int {=: abc}\n"},
+		{"value_mapping_timestamp", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!timestamp {=: 2024-01-01}\n"},
+		{"value_mapping_null_without_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!null {a: b}\n"},
+		{"value_mapping_cycle", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: &c !!str {=: *c}\n"},
+		{"non_specific_then_nel", "repos:\n- repo: https://example.com/a\n  rev: !\u0085    '123'\n  hooks: [{id: a}]\n"},
+		{"non_specific_then_ls", "repos:\n- repo: https://example.com/a\n  rev: !\u2028    '123'\n  hooks: [{id: a}]\n"},
+		{"non_specific_then_ps", "repos:\n- repo: https://example.com/a\n  rev: !\u2029    '123'\n  hooks: [{id: a}]\n"},
+		{"non_specific_after_anchor_nel", "repos:\n- repo: https://example.com/a\n  rev: &a\u0085    ! '123'\n  hooks: [{id: a}]\n"},
+		{"non_specific_after_comment_nel", "repos:\n- repo: https://example.com/a\n  rev: &a # c\u0085    ! '123'\n  hooks: [{id: a}]\n"},
 		{"float_text_naming_the_range_error", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 'value out of range'\n"},
 		{"superscript_digit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '²'\n"},
 		{"other_script_zero_before_x", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '٠x1f'\n"},
@@ -417,7 +435,8 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 
 // TestDisagreeingHooksListsPastTheCap: when the PyYAML versions take different hooks lists, each
 // longer than the hook limit, every hook of the longer one is counted, those past the limit
-// included, and the file is not truncated, because none of them is listed.
+// included, and the file is truncated. A disagreeing list after the limit is reached is counted
+// and truncates the file too.
 func TestDisagreeingHooksListsPastTheCap(t *testing.T) {
 	list := func(prefix string, count int) string {
 		var hooks strings.Builder
@@ -429,9 +448,17 @@ func TestDisagreeingHooksListsPastTheCap(t *testing.T) {
 	data := "repos:\n- repo: https://example.com/a\n  rev: v1\n  <<: [{hooks: " +
 		list("a", maxEntriesPerFile+1) + "}, {hooks: " + list("b", maxEntriesPerFile+2) + "}]\n"
 	result := parseConfig([]byte(data))
-	if result.Ambiguous != maxEntriesPerFile+2 || result.Truncated || len(result.Entries) != 0 {
-		t.Errorf("ambiguous %d, truncated %v, %d hooks; want %d, false and 0", result.Ambiguous,
+	if result.Ambiguous != maxEntriesPerFile+2 || !result.Truncated || len(result.Entries) != 0 {
+		t.Errorf("ambiguous %d, truncated %v, %d hooks; want %d, true and 0", result.Ambiguous,
 			result.Truncated, len(result.Entries), maxEntriesPerFile+2)
+	}
+	data = "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " +
+		list("h", maxEntriesPerFile) + "\n- repo: https://example.com/b\n  rev: v1\n" +
+		"  <<: [{hooks: []}, {hooks: [{id: extra}]}]\n"
+	result = parseConfig([]byte(data))
+	if result.Ambiguous != 1 || !result.Truncated || len(result.Entries) != maxEntriesPerFile {
+		t.Errorf("ambiguous %d, truncated %v, %d hooks; want 1, true and %d", result.Ambiguous,
+			result.Truncated, len(result.Entries), maxEntriesPerFile)
 	}
 }
 

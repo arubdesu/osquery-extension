@@ -101,6 +101,8 @@ func TestInstallStateV1(t *testing.T) {
 		filepath.Join(decided, "py_env-python3.13"):   `{"additional_dependencies": null}`,
 		filepath.Join(decided, "node_env-system"):     `{"other": []}`,
 		filepath.Join(decided, "py_env-python3.12"):   `null`,
+		filepath.Join(decided, "py_env-python3.11"):   `{"additional_dependencies": [null]}`,
+		filepath.Join(decided, "py_env-python3.10"):   `{"additional_dependencies": ["a", null]}`,
 		filepath.Join(undecided, "py_env-python3"):    "not json",
 		filepath.Join(undecided, "py_env-python3.14"): `{"additional_dependencies": NaN}`,
 	} {

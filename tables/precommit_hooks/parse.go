@@ -170,6 +170,9 @@ func parseConfig(data []byte) configResult {
 	builds := []*construction{newConstruction(data)}
 	reader := configReader{builds: builds}
 	errs := []error{builds[0].run(document)}
+	if limit := limitOf(errs[0]); limit > 0 {
+		return configResult{Truncated: true, TruncatedLimit: limit}
+	}
 	if builds[0].merged {
 		latest := newConstruction(data)
 		latest.dedupe = true
@@ -238,7 +241,7 @@ func asYAML11(data []byte) []byte {
 		case len(line) > 5 && bytes.HasPrefix(line, []byte("%YAML")) && (line[5] == ' ' || line[5] == '\t'):
 			version := bytes.TrimLeft(line[5:], " \t")
 			if bytes.HasPrefix(version, []byte("1.2")) &&
-				(len(version) == 3 || bytes.IndexByte([]byte(" \t\r"), version[3]) >= 0) {
+				(len(version) == 3 || bytes.IndexByte([]byte(" \t\r#"), version[3]) >= 0) {
 				if rewritten == nil {
 					rewritten = bytes.Clone(data)
 				}
@@ -415,7 +418,7 @@ func sameNode(mask int, nodes [2]*yaml.Node) bool {
 // apart reads a sequence the two versions in mask disagree on, each version's on its own with
 // walk, and lists the hooks only when both list the same ones with the same counts. Otherwise
 // each hook of the longer sequence is counted as ambiguous, those past maxEntriesPerFile
-// included, and none is listed, so neither walk's cap applies to the file. With one version in mask, walk lists
+// included, none is listed, and the file is capped when either sequence reaches the cap. With one version in mask, walk lists
 // as usual.
 func (reader *configReader) apart(mask int, walk func(version int) error) error {
 	if !both(mask) {
@@ -442,6 +445,7 @@ func (reader *configReader) apart(mask int, walk func(version int) error) error 
 		first.Dropped != second.Dropped || first.DroppedValues != second.DroppedValues ||
 		capped[0] != capped[1]) {
 		reader.result.Ambiguous += max(first.seen, second.seen)
+		reader.capped = reader.capped || capped[0] || capped[1]
 		return nil
 	}
 	reader.result.Entries = append(reader.result.Entries, listings[kept].Entries...)
@@ -466,14 +470,22 @@ func (reader *configReader) isMapping(node *yaml.Node) bool {
 	return node != nil && node.Kind == yaml.MappingNode && reader.build.tagOf(node) == "!!map"
 }
 
-// stringValue returns a scalar's text when PyYAML constructs it as a Python str, which is what
-// cfgv.check_string requires.
+// stringValue returns a node's text when PyYAML constructs it as a Python str, which is what
+// cfgv.check_string requires: a scalar, or a mapping tagged !!str, which construct_scalar reads
+// through its `=` key.
 func (reader *configReader) stringValue(node *yaml.Node) (string, bool) {
 	node = resolve(node)
-	if node == nil || node.Kind != yaml.ScalarNode || reader.build.tagOf(node) != "!!str" {
+	if node == nil || reader.build.tagOf(node) != "!!str" {
 		return "", false
 	}
-	return node.Value, true
+	switch node.Kind {
+	case yaml.ScalarNode:
+		return node.Value, true
+	case yaml.MappingNode:
+		text, err := reader.build.valueText(node)
+		return text, err == nil
+	}
+	return "", false
 }
 
 // lookup returns the value of key in a constructed mapping: the last pair with that key in the
@@ -487,11 +499,13 @@ func (reader *configReader) lookup(mapping *yaml.Node, key string) (*yaml.Node, 
 	}
 	var found *yaml.Node
 	for index := 0; index+1 < len(items); index += 2 {
-		// The text is compared first, so a key is typed only when it matches.
-		if target := resolve(items[index]); target != nil && target.Value == key {
-			if _, isString := reader.stringValue(target); isString {
-				found = items[index+1]
-			}
+		// A scalar's text is compared first, so a key is typed only when it matches.
+		target := resolve(items[index])
+		if target == nil || (target.Kind == yaml.ScalarNode && target.Value != key) {
+			continue
+		}
+		if text, isString := reader.stringValue(target); isString && text == key {
+			found = items[index+1]
 		}
 	}
 	return found, nil
