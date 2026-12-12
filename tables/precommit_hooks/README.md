@@ -36,7 +36,7 @@ In each recorded project the table reads `.pre-commit-config.yaml` at the projec
 
 After the projects, the table reads the account's pre-commit cache at `~/.cache/pre-commit`, the default location in pre-commit 4.7.0 (`_get_default_directory` in [`pre_commit/store.py`](https://github.com/pre-commit/pre-commit/blob/65bb884a567e8be6adc51e8bfbcf26f708eb35a2/pre_commit/store.py#L25-L36)), which is `.cache\pre-commit` in the profile on Windows. pre-commit uses `PRE_COMMIT_HOME`, or `$XDG_CACHE_HOME/pre-commit`, instead when either variable is set. Both exist only in the environment of the process that ran pre-commit, which this table cannot read for an account, so a cache they move is not read. A query with a `project_path` constraint does not read the cache, because its rows belong to no project.
 
-pre-commit records each hook repository it clones in the SQLite database `db.db` in the cache: the repository, the revision and the clone's directory (the `repos` table that `Store.__init__` creates). This table does not read `db.db`, because that needs a SQLite reader. It reads what git wrote in each clone instead: the location git fetched from and the ref as git names it, which can differ from what `db.db` stores. A `url.<base>.insteadOf` rewrite in the account's git configuration changes the location git fetches from, so `repo_kind` and `repo_host` describe the rewritten location, and a revision written as `refs/heads/main` is reported as git names it, `main`:
+pre-commit records each hook repository it clones in the SQLite database `db.db` in the cache: the repository, the revision and the clone's directory (the `repos` table that `Store.__init__` creates). This table does not read `db.db`, which is meant to be read with osquery's automatic table construction (ATC), as [Reading `db.db` with ATC](#reading-dbdb-with-atc) describes. It reads what git wrote in each clone instead: the location git fetched from and the ref as git names it, which can differ from what `db.db` stores. A `url.<base>.insteadOf` rewrite in the account's git configuration changes the location git fetches from, so `repo_kind` and `repo_host` describe the rewritten location, and a revision written as `refs/heads/main` is reported as git names it, `main`:
 
 - One listing of the cache directory. Each directory named `repo` followed by eight characters from `a` to `z`, `0` to `9` and `_` is a clone: `Store._new_repo` creates it with Python's `tempfile.mkdtemp(prefix='repo')`. The `db.db` file, the lock file and the log are not read.
 - In each clone, one listing of its top directory, `.git/FETCH_HEAD` and `.git/HEAD`. `Store.clone` runs `git init`, `git remote add origin <repo>`, `git fetch origin <rev> --depth=1` and `git checkout FETCH_HEAD`, so FETCH_HEAD has one line naming the location and the revision fetched, marked for merge because the command line names it (`get_ref_map` in `builtin/fetch.c`), and HEAD the commit checked out. git writes a FETCH_HEAD line as the object, a tab, `not-for-merge` or nothing, a tab, a note such as `tag 'v6.0.0' of` and a space, or no note for `HEAD`, which pre-commit fetches for `rev: HEAD`, so a single for-merge line with no note reports `rev = 'HEAD'`, and the location with its user information removed (`append_fetch_head` and `transport_anonymize_url` in [git 2.52.0's `builtin/fetch.c`](https://github.com/git/git/blob/8273149fa7c8cbc30474b3d0028b62e2a474e152/builtin/fetch.c#L1033-L1075)). git writes a ref name with a `'` in it as it is, so the name ends at the `' of` and space after it, and a note with that text more than once is one this table cannot split, so its revision and location are left out and counted in `values_dropped`. When the shallow fetch fails, pre-commit fetches every branch and tag and checks out the revision (`_complete_clone`), so FETCH_HEAD has a line per ref, each not-for-merge, and `rev` is empty, even when there is only one. When that checkout leaves HEAD on a branch, `commit_id` is empty.
@@ -64,12 +64,62 @@ pre-commit records each hook repository it clones in the SQLite database `db.db`
 
 These are the `ENVIRONMENT_DIR` values in `pre_commit/languages/*.py` at 4.7.0. `docker_image`, `fail`, `pygrep`, `unsupported` (`system`) and `unsupported_script` (`script`) create no environment.
 
+### Reading `db.db` with ATC
+
+`db.db` is pre-commit's own record of what it cloned, so it is read with osquery's automatic table construction rather than by this table. pre-commit 4.7.0's `Store.__init__` creates two tables in it ([`pre_commit/store.py`](https://github.com/pre-commit/pre-commit/blob/65bb884a567e8be6adc51e8bfbcf26f708eb35a2/pre_commit/store.py#L88-L98) and [`_create_configs_table`](https://github.com/pre-commit/pre-commit/blob/65bb884a567e8be6adc51e8bfbcf26f708eb35a2/pre_commit/store.py#L217-L223)):
+
+- `repos (repo TEXT NOT NULL, ref TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (repo, ref))`. `Store._new_repo` inserts the repository as the configuration writes it, followed by `:` and the hook's `additional_dependencies` joined with `,` when it has any (`db_repo_name`), the `rev` as written, and the clone's directory, which is under the `os.path.realpath` of the store.
+- `configs (path TEXT NOT NULL, PRIMARY KEY (path))`. `mark_config_used` inserts the `os.path.realpath` of each configuration pre-commit ran with.
+
+ATC at osquery 5.24.1 ([`plugins/config/parsers/auto_constructed_tables.cpp`](https://github.com/osquery/osquery/blob/5.24.1/plugins/config/parsers/auto_constructed_tables.cpp) and [`osquery/sql/virtual_sqlite_table.cpp`](https://github.com/osquery/osquery/blob/5.24.1/osquery/sql/virtual_sqlite_table.cpp)) works as follows:
+
+- `path` is a reserved column name. A table that lists a column named `path` is not registered, and each row gets the path of the database file it came from in a `path` column. So the query renames `db.db`'s own `path` columns.
+- The `path` setting goes through `resolveFilePattern` in [`osquery/filesystem/filesystem.cpp`](https://github.com/osquery/osquery/blob/5.24.1/osquery/filesystem/filesystem.cpp): each `%` becomes `*`, and on macOS and Linux the result is passed to `glob(3)` with `GLOB_TILDE` and `GLOB_BRACE` ([`osquery/filesystem/posix/fileops.cpp`](https://github.com/osquery/osquery/blob/5.24.1/osquery/filesystem/posix/fileops.cpp)). On Windows, `*`, `?` and braces are matched one path component at a time. `~` is the home of the osquery process, not of each user, so a pattern has to name the directories the homes are in.
+- Each database is opened read-only, and opened again with `immutable=1` when a query on it cannot be prepared. Every column is `TEXT`.
+
+A minimal configuration for macOS and Linux:
+
+```json
+{
+  "auto_table_construction": {
+    "precommit_db_repos": {
+      "query": "SELECT repo, ref, path AS clone_path FROM repos",
+      "path": "/{Users/%,home/%,root,var/root}/.cache/pre-commit/db.db",
+      "columns": ["repo", "ref", "clone_path"],
+      "platform": "posix"
+    },
+    "precommit_db_configs": {
+      "query": "SELECT path AS config_path FROM configs",
+      "path": "/{Users/%,home/%,root,var/root}/.cache/pre-commit/db.db",
+      "columns": ["config_path"],
+      "platform": "posix"
+    }
+  }
+}
+```
+
+On Windows, the same tables use `"path": "C:\\Users\\%\\.cache\\pre-commit\\db.db"` and `"platform": "windows"`.
+
+ATC does not cover every home. A pattern reads only the homes under the directories it names, so a home elsewhere, such as a service account's or one on another volume, needs its own pattern, and a store that `PRE_COMMIT_HOME` or `XDG_CACHE_HOME` moved is not read, as it is not read by this table. ATC reports `repo` as pre-commit stored it, with no grammar or credential check, so a location with a token in it is reported as written, which this table never does.
+
+A cache row joins the ATC table on the clone's directory:
+
+```sql
+SELECT hooks.user, hooks.cache_path, hooks.language, hooks.language_version, hooks.commit_id,
+       ledger.repo, ledger.ref
+FROM precommit_hooks AS hooks
+JOIN precommit_db_repos AS ledger ON ledger.clone_path = hooks.cache_path
+WHERE hooks.source = 'cache';
+```
+
+The two paths match when the home is reached by the path the user roster records. A home reached through a symbolic link gives a `clone_path` under the link's target, because pre-commit stores the real path.
+
 ### What is not covered
 
 - A project that the user never opened in one of the clients above. A project worked on only from a terminal is not listed, unless a query names it with `project_path`. See [Narrowing by project](#narrowing-by-project).
 - A configuration that is not at the project root, or that `--config` names.
 - A pre-commit cache that `PRE_COMMIT_HOME` or `XDG_CACHE_HOME` moved, and a `~/.cache` or cache directory that is a symbolic link, which is a `precommit_cache_unreadable` row.
-- The repository and revision of a cached clone that git's files do not record, as after the complete clone above. `db.db` records them.
+- The repository and revision of a cached clone that git's files do not record, as after the complete clone above. `db.db` records them, and ATC reads them, as [Reading `db.db` with ATC](#reading-dbdb-with-atc) describes.
 - A recorded project outside the account's home, on another host, or recorded as an unusable path. Each is counted in a `warning` row and not read.
 - A recorded project stored somewhere other than this computer's disk: in a cloud storage provider's folder, on a network filesystem or, on Linux, a userspace filesystem such as sshfs or rclone, or with a configuration whose content is stored by a cloud provider. Such a project is counted in a `warning` row and not read. A project stored the same way as the home is read.
 
