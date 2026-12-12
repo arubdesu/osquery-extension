@@ -16,9 +16,7 @@ func poetryMarker(marker string) (ok, unchecked bool) {
 		return true, false
 	}
 	parser := poetryMarkerParser{text: marker}
-	ok = parser.marker(0)
-	parser.skip()
-	ok = ok && parser.pos == len(parser.text)
+	ok = parser.marker()
 	return ok, parser.unchecked || poetryLongNumber(marker)
 }
 
@@ -57,12 +55,32 @@ func (parser *poetryMarkerParser) skip() {
 	}
 }
 
-func (parser *poetryMarkerParser) marker(depth int) bool {
-	if !parser.atom(depth) {
-		return false
-	}
+// marker reads the whole text with a count of open parentheses rather than recursion, as the
+// grammar keeps no other state, so a deep nesting costs no stack.
+func (parser *poetryMarkerParser) marker() bool {
+	depth := 0
 	for {
+		// An atom: any number of `(`, then an item.
 		parser.skip()
+		for strings.HasPrefix(parser.text[parser.pos:], "(") {
+			parser.pos++
+			if depth++; depth > poetryMarkerDepth {
+				parser.unchecked = true
+			}
+			parser.skip()
+		}
+		if !parser.item() {
+			return false
+		}
+		// After an atom: any number of `)` closing open ones, then `and`, `or` or the end.
+		for {
+			parser.skip()
+			if depth == 0 || !strings.HasPrefix(parser.text[parser.pos:], ")") {
+				break
+			}
+			parser.pos++
+			depth--
+		}
 		rest := parser.text[parser.pos:]
 		switch {
 		case strings.HasPrefix(rest, "and"):
@@ -70,32 +88,9 @@ func (parser *poetryMarkerParser) marker(depth int) bool {
 		case strings.HasPrefix(rest, "or"):
 			parser.pos += 2
 		default:
-			return true
-		}
-		if !parser.atom(depth) {
-			return false
+			return depth == 0 && rest == ""
 		}
 	}
-}
-
-func (parser *poetryMarkerParser) atom(depth int) bool {
-	parser.skip()
-	if !strings.HasPrefix(parser.text[parser.pos:], "(") {
-		return parser.item()
-	}
-	parser.pos++
-	if depth >= poetryMarkerDepth {
-		parser.unchecked = true
-	}
-	if !parser.marker(depth + 1) {
-		return false
-	}
-	parser.skip()
-	if !strings.HasPrefix(parser.text[parser.pos:], ")") {
-		return false
-	}
-	parser.pos++
-	return true
 }
 
 // poetryMarkerNames are MARKER_NAME's strings, and poetryMarkerOperators MARKER_OP's, each tried
@@ -258,16 +253,17 @@ func poetrySingleMarker(name, operator, value string, swapped bool) bool {
 func poetryPattern1Value(value string) (string, bool) {
 	rest := " " + value
 	spaces := len(rest) - len(strings.TrimLeftFunc(rest, pyIsSpace))
-	for skip := spaces; skip >= 0; skip-- {
-		if !pyRuneBoundary(rest, skip) {
-			continue
-		}
-		candidate := strings.TrimSuffix(rest[skip:], "\n")
-		if candidate != "" && !strings.Contains(candidate, "\n") {
-			return candidate, true
-		}
+	// The value is the text without one final line feed, from the latest start within the white
+	// space that leaves one character and no line feed, which is the one the regex tries first.
+	text := strings.TrimSuffix(rest, "\n")
+	skip := min(spaces, len(text)-1)
+	for skip > 0 && !pyRuneBoundary(text, skip) {
+		skip--
 	}
-	return "", false
+	if skip < 0 || skip <= strings.LastIndexByte(text, '\n') {
+		return "", false
+	}
+	return text[skip:], true
 }
 
 // pyRuneBoundary reports whether index starts a rune of text, as Python steps by character.

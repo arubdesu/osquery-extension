@@ -110,6 +110,11 @@ func TestUVDistributionAlias(t *testing.T) {
 // from it is listed.
 func TestUVStructureRefusals(t *testing.T) {
 	good := uvRegistry("requests", "2.32.3")
+	// resolved completes uvRoot whose dependencies resolve, so a case built on it is refused for its change.
+	resolved := uvRegistry("requests", "2.32.3") + uvRegistry("pytest", "8.3.3")
+	if result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + uvRoot + resolved)); result.Malformed {
+		t.Fatalf("the unchanged root: %+v, want read", result)
+	}
 	for name, content := range map[string]string{
 		"not TOML":            good + "[[package]\n",
 		"no name":             strings.Replace(good, "name = \"requests\"\n", "", 1),
@@ -123,9 +128,9 @@ func TestUVStructureRefusals(t *testing.T) {
 		"a hash not a string":  strings.Replace(good, "hash = \""+sdistHash+"\"", "hash = 1", 1),
 		"wheels not tables":    strings.Replace(good, "wheels = [{", "wheels = [1, {", 1),
 		"package not tables":   "package = [1]\n",
-		"both group spellings": uvRoot + "[package.dependency-groups]\ndev = []\n",
+		"both group spellings": uvRoot + "[package.dependency-groups]\ndev = []\n\n" + resolved,
 		"a dependency without a name": strings.Replace(uvRoot, "{ name = \"requests\" }",
-			"{ version = \"1\" }", 1),
+			"{ version = \"1\" }", 1) + resolved,
 		"members not strings":                 "[manifest]\nmembers = [1]\n",
 		"an unknown algorithm with no digest": strings.Replace(good, sdistHash, "unknown:", 1),
 		"a url subdirectory not a string": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
@@ -141,7 +146,7 @@ func TestUVStructureRefusals(t *testing.T) {
 		"a registry package with no version": good + strings.Replace(uvRegistry("idna", "3.10"),
 			"version = \"3.10\"\n", "", 1),
 		"a dependency source not a table": strings.Replace(uvRoot, "{ name = \"requests\" }",
-			"{ name = \"requests\", source = \"pypi\" }", 1),
+			"{ name = \"requests\", source = \"pypi\" }", 1) + resolved,
 	} {
 		if result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + content)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want malformed with nothing listed", name, result)

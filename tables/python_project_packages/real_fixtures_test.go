@@ -124,7 +124,8 @@ func TestRealRefusedLockfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		parsed := parseFile(poetryLockFile, data)
-		if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != want {
+		if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != want ||
+			len(parsed.Value.Entries) != 0 {
 			t.Errorf("%s: %+v, want unusable with %s", dir, parsed, want)
 		}
 	}

@@ -534,6 +534,9 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 	if len(got) != 1 || !strings.HasPrefix(got[0], poetryLockFile+": "+warnSentences[warnLockfileMalformed]) {
 		t.Errorf("warnings = %v, want one python_lockfile_malformed about poetry.lock", got)
 	}
+	if listed := packages(rows); len(listed) != 1 || listed[0] != "idna@3.10 "+uvLockFile {
+		t.Errorf("packages = %v, want idna from uv.lock only", listed)
+	}
 	for _, r := range rows {
 		if r["package_name"] != "" && r["scan_complete"] != "1" {
 			t.Errorf("a malformed poetry.lock marked the uv.lock row incomplete: %v", r)

@@ -3,7 +3,9 @@ package python_project_packages
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestPoetryCoreMarkerCases runs poetry-core 2.5.0's own cases, extracted from its tests into
@@ -90,5 +92,23 @@ func TestPoetryMarkerFromSource(t *testing.T) {
 		if got, _ := poetryMarker(marker); got != want {
 			t.Errorf("poetryMarker(%q) = %v, want %v", marker, got, want)
 		}
+	}
+}
+
+// TestPoetryMarkerIsBounded: a marker as deep or as long as the largest lock file this table reads
+// is read without exhausting the stack or taking quadratic time.
+func TestPoetryMarkerIsBounded(t *testing.T) {
+	depth := maxLockfileSize
+	deep := strings.Repeat("(", depth) + `os_name == "nt"` + strings.Repeat(")", depth)
+	start := time.Now()
+	if ok, unchecked := poetryMarker(deep); !ok || !unchecked {
+		t.Errorf("a marker %d deep: %v, %v, want read and unchecked", depth, ok, unchecked)
+	}
+	spaces := `python_version == '` + strings.Repeat(" ", maxLockfileSize) + "\n\n'"
+	if ok, _ := poetryMarker(spaces); ok {
+		t.Errorf("a value of white space ending in two line feeds was read")
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("took %v", elapsed)
 	}
 }

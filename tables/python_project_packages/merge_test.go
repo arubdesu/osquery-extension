@@ -643,17 +643,18 @@ func TestUVURLSubdirectory(t *testing.T) {
 		return "[[package]]\nname = \"foo\"\nversion = \"1.0\"\nsource = { url = " +
 			"\"https://files.example.com/repo.tar.gz\", subdirectory = \"" + subdirectory + "\" }\n\n"
 	}
-	result := parseUV([]byte(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
-		"source = { virtual = \".\" }\ndependencies = [{ name = \"foo\", version = \"1.0\", source = "+
-		"{ url = \"https://files.example.com/repo.tar.gz\", subdirectory = \"one\" } }]\n\n",
-		archive("one"), archive("two"))))
-	relationships := []string{}
-	for _, entry := range result.Entries {
-		relationships = append(relationships, entry.Relationship)
-	}
-	slices.Sort(relationships)
-	if result.Malformed || strings.Join(relationships, ",") != "direct_root,indirect" {
-		t.Errorf("%+v, want one direct_root and one indirect entry", result)
+	root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n" +
+		"source = { virtual = \".\" }\ndependencies = [{ name = \"foo\", version = \"1.0\", source = " +
+		"{ url = \"https://files.example.com/repo.tar.gz\", subdirectory = \"one\" } }]\n\n"
+	// Entries are in file order, so the direct one is at the position of `one` in either order.
+	for _, order := range [][2]string{{"one", "two"}, {"two", "one"}} {
+		result := parseUV([]byte(uvLock(root, archive(order[0]), archive(order[1]))))
+		direct := slices.Index(order[:], "one")
+		if result.Malformed || len(result.Entries) != 2 ||
+			result.Entries[direct].Relationship != "direct_root" ||
+			result.Entries[1-direct].Relationship != "indirect" {
+			t.Errorf("order %v: %+v, want the one subdirectory direct_root", order, result)
+		}
 	}
 }
 
@@ -1050,7 +1051,10 @@ func TestHostsAsUsed(t *testing.T) {
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n" +
 			"source = { git = \"https://" + host + "/o/r#" + commit + "\" }\n\n")))
-		entry := byName(result)["demo@1.0.0"]
+		entry, listed := byName(result)["demo@1.0.0"]
+		if !listed {
+			t.Errorf("%s: %+v, want demo listed", host, result)
+		}
 		reported := entry.Host == host && result.DroppedValues == 0
 		dropped := entry.Host == "" && result.DroppedValues == 1
 		if result.Malformed || (wantReported && !reported) || (!wantReported && !dropped) {
@@ -1497,7 +1501,7 @@ func TestUVVersionsUVRefuses(t *testing.T) {
 		"a metadata version": uvLock("[[manifest.dependency-metadata]]\nname = \"idna\"\nversion = \"x\"\n\n", uvRegistry("idna", "3.10")),
 		"an empty metadata version": uvLock("[[manifest.dependency-metadata]]\nname = \"idna\"\nversion = \"\"\n\n",
 			uvRegistry("idna", "3.10")),
-		"a vertical tab": uvLock(root("\v0.1.0"), uvRegistry("idna", "3.10")),
+		"a vertical tab": uvLock(root(`\u000b0.1.0`), uvRegistry("idna", "3.10")),
 	} {
 		if result := parseUV([]byte(content)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want malformed", name, result)
@@ -1675,7 +1679,7 @@ func TestRustFileName(t *testing.T) {
 		"./demo.whl": "demo.whl", "demo.whl": "demo.whl", ".": "", "/": "", "dist/..": "", "": "",
 		`dist\demo.whl`: `dist\demo.whl`,
 	} {
-		if got, ok := rustFileName(path, false); got != want && (want != "" || ok) {
+		if got, ok := rustFileName(path, false); ok != (want != "") || (ok && got != want) {
 			t.Errorf("rustFileName(%q) = %q, %v, want %q", path, got, ok, want)
 		}
 	}
@@ -1683,7 +1687,7 @@ func TestRustFileName(t *testing.T) {
 		`dist\demo.whl`: "demo.whl", `C:demo.whl`: "demo.whl", `C:\dist\demo.whl\.`: "demo.whl",
 		`\\server\share`: "", `\\server\share\demo.whl`: "demo.whl", `C:`: "",
 	} {
-		if got, ok := rustFileName(path, true); got != want && (want != "" || ok) {
+		if got, ok := rustFileName(path, true); ok != (want != "") || (ok && got != want) {
 			t.Errorf("Windows rustFileName(%q) = %q, %v, want %q", path, got, ok, want)
 		}
 	}
