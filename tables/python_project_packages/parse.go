@@ -267,8 +267,9 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 	scheme, _, hasScheme := strings.Cut(raw, ":")
 	scheme = strings.ToLower(scheme)
 	// A URL with `//` never matches, as the user part has no `/`. A `file:` value is a URL even
-	// with an `@` and a later `:`, such as `file:user@host:pkg.whl`.
-	if match := scpRe.FindStringSubmatch(raw); match != nil && scheme != "file" {
+	// with an `@` and a later `:`, such as `file:user@host:pkg.whl`, and so is a `git+file:` value.
+	local := scheme == "file" || scheme == "git+file"
+	if match := scpRe.FindStringSubmatch(raw); match != nil && !local {
 		// Only the `git` user is the address's form, and any other user or a password is counted.
 		return locate(kindGit, match[2], clean && match[1] == "git" && !strings.Contains(raw, "?"))
 	}
@@ -763,22 +764,33 @@ const maxTOMLDecodeBytes = 256 << 20
 
 // What the decoder allocates, as tomlDecodeBytes charges it. Every key, table header, inline table
 // and value array makes the decoder build its full path, the parts above it and its own, as a new
-// string, sized at 25 bytes a part and grown as it is written (`Key.String`), up to about five
-// times the path's bytes when long parts outgrow that size, and twelve times for the bytes of a
-// quoted part, which is escaped again and copied. Each also copies the path into slices of 16
-// bytes a part, and makes map entries, maps and slices of a fixed size.
+// string, sized at 25 bytes a part and grown as it is written (`Key.String`), up to about six
+// times the path's bytes when long parts outgrow that size, and up to 24 times for the bytes of a
+// quoted part, which is escaped again, up to three times as long for a TOML 1.1 `\e`, and copied.
+// Each also copies the path into slices of 16 bytes a part, and makes map entries, maps and slices
+// of a fixed size. A value costs by its kind: a date or time is tried against up to seven layouts,
+// each failure an error, a float is split and rewritten, and a bare word other than a number is
+// collected rune by rune, four bytes each, and named in an error.
 const (
 	tomlPartBytes        = 28
 	tomlPathByteCost     = 6
-	tomlQuotedByteCost   = 14
+	tomlQuotedByteCost   = 24
 	tomlSliceBytes       = 64
 	tomlEscapedByteCost  = 8
 	tomlFileByteCost     = 5
+	tomlBaseBytes        = 8 << 10
+	tomlLineBytes        = 32
 	tomlHeaderBytes      = 1000
 	tomlKeyBytes         = 900
 	tomlInlineTableBytes = 700
 	tomlArrayBytes       = 200
 	tomlElementBytes     = 64
+	tomlScalarBytes      = 128
+	tomlFloatBytes       = 192
+	tomlDatetimeBytes    = 1024
+	tomlValueByteCost    = 16
+	tomlWordByteCost     = 48
+	tomlFloatByteCost    = 80
 )
 
 // tomlPath is a key path as the decoder's string building costs it: the bytes it allocates to
@@ -797,15 +809,21 @@ type tomlPath struct{ cost, parts int }
 //     three times when the key's value replaces the mark, and once as an element of an array.
 //
 // Each adds tomlSliceBytes a part for the path's slices and a fixed size for its maps and entries.
-// The file is copied about five times as it is read, and a basic string with a backslash is
-// rebuilt as its escapes are replaced. It runs after tomlLimits, which bounds the nesting it
-// follows. A table header is a `[` or `[[` at the start of a line outside any value.
+// The file is copied about five times as it is read, and split into lines for an error's
+// position, a basic string with a backslash, and every multi-line basic string, is rebuilt as its
+// escapes are replaced, and each value is charged by its kind (tomlValueBytes). It runs after
+// tomlLimits, which bounds the nesting it follows. A table header is a `[` or `[[` at the start of
+// a line outside any value.
 func tomlDecodeBytes(data []byte) int {
 	var contexts []tomlPath
+	// inArray is, for each context, whether it is a value array, whose elements are values, or an
+	// inline table, whose entries start with a key.
+	var inArray []bool
 	var header, lastKey tomlPath
 	keyStart, dots, quoted := 0, 0, 0
-	total := tomlFileByteCost * len(data)
-	lineStart, afterEquals, inHeader, headerStart := true, false, false, 0
+	lines := bytes.Count(data, []byte("\n"))
+	total := tomlBaseBytes + tomlFileByteCost*len(data) + tomlLineBytes*lines
+	lineStart, afterEquals, inHeader, headerStart, valueStart := true, false, false, 0, false
 	context := func() tomlPath {
 		if len(contexts) == 0 {
 			return header
@@ -822,15 +840,21 @@ func tomlDecodeBytes(data []byte) int {
 	}
 	// open charges a value array or inline table, built four times directly after its key and
 	// once as an element of an array, and makes its path the context of the values inside it.
-	open := func(fixed int) {
+	open := func(fixed int, array bool) {
 		at, times := context(), 1
 		if afterEquals {
 			at, times = lastKey, 4
 		}
 		total += fixed
 		charge(at, times)
-		contexts = append(contexts, at)
-		afterEquals = false
+		contexts, inArray = append(contexts, at), append(inArray, array)
+		afterEquals, valueStart = false, array
+	}
+	closeContext := func() {
+		if len(contexts) > 0 {
+			contexts, inArray = contexts[:len(contexts)-1], inArray[:len(inArray)-1]
+		}
+		valueStart = false
 	}
 	for index := 0; index < len(data) && total <= maxTOMLDecodeBytes; index++ {
 		switch char := data[index]; char {
@@ -851,10 +875,14 @@ func tomlDecodeBytes(data []byte) int {
 			end := skipTOMLString(data, index)
 			length := min(end+1, len(data)) - index
 			quoted += length
-			if char == '"' && bytes.IndexByte(data[index:index+length], '\\') >= 0 {
+			multiline := bytes.HasPrefix(data[index:], []byte(`"""`))
+			if char == '"' && (multiline || bytes.IndexByte(data[index:index+length], '\\') >= 0) {
 				total += tomlEscapedByteCost * length
 			}
-			index, afterEquals = end, false
+			if valueStart {
+				total += tomlScalarBytes
+			}
+			index, afterEquals, valueStart = end, false, false
 		case '[':
 			if len(contexts) == 0 && lineStart {
 				inHeader = true
@@ -863,7 +891,7 @@ func tomlDecodeBytes(data []byte) int {
 				}
 				headerStart, dots, quoted = index+1, 0, 0
 			} else {
-				open(tomlArrayBytes)
+				open(tomlArrayBytes, true)
 			}
 		case ']':
 			if inHeader {
@@ -873,20 +901,19 @@ func tomlDecodeBytes(data []byte) int {
 				if index+1 < len(data) && data[index+1] == ']' {
 					index++
 				}
-			} else if len(contexts) > 0 {
-				contexts = contexts[:len(contexts)-1]
+			} else {
+				closeContext()
 			}
 		case '{':
-			open(tomlInlineTableBytes)
+			open(tomlInlineTableBytes, false)
 			keyStart, dots, quoted = index+1, 0, 0
 		case '}':
-			if len(contexts) > 0 {
-				contexts = contexts[:len(contexts)-1]
-			}
+			closeContext()
 		case ',':
 			total += tomlElementBytes
 			keyStart, dots, quoted = index+1, 0, 0
 			afterEquals = false
+			valueStart = len(inArray) > 0 && inArray[len(inArray)-1]
 		case '.':
 			dots++
 			afterEquals = false
@@ -895,13 +922,39 @@ func tomlDecodeBytes(data []byte) int {
 			lastKey = tomlPath{above.cost + own.cost, above.parts + own.parts}
 			total += tomlKeyBytes
 			charge(lastKey, 4*dots+1)
-			afterEquals = true
+			afterEquals, valueStart = true, true
 		default:
+			if valueStart {
+				// A bare value: a number, date, time, boolean or a word the decoder refuses.
+				end := index
+				for end < len(data) && bytes.IndexByte([]byte(" \t\r\n,]}#"), data[end]) < 0 {
+					end++
+				}
+				total += tomlValueBytes(data[index:end])
+				index, valueStart = end-1, false
+			}
 			afterEquals = false
 		}
 		lineStart = false
 	}
 	return total
+}
+
+// tomlValueBytes returns what the decoder allocates for one bare value, by its kind as the lexer
+// reads it: a word starting with a letter, which is `true`, `false`, `inf` or `nan` or an error
+// that collects it rune by rune, a date or time, which has a `:` or a `-` after a four-digit year,
+// a float, which has a `.`, an exponent or a letter, and an integer.
+func tomlValueBytes(token []byte) int {
+	first, length := token[0], len(token)
+	switch {
+	case first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z' || first >= 0x80:
+		return tomlFloatBytes + tomlWordByteCost*length
+	case bytes.IndexByte(token, ':') >= 0 || length >= 10 && token[4] == '-':
+		return tomlDatetimeBytes + tomlWordByteCost*length
+	case bytes.ContainsAny(token, ".eEinaf"):
+		return tomlFloatBytes + tomlFloatByteCost*length
+	}
+	return tomlScalarBytes + tomlValueByteCost*length
 }
 
 // skipTOMLString returns the index of the last byte of the string that starts at index: a basic

@@ -346,14 +346,15 @@ func TestSCPAddressUsers(t *testing.T) {
 	}
 }
 
-// TestLocationSchemes: a `file:` value with an `@` and a later `:` is a local URL, not an
-// scp-like address, and a query on a URL of a scheme this reader does not know is counted.
+// TestLocationSchemes: a `file:` or `git+file:` value with an `@` and a later `:` is a local URL,
+// not an scp-like address, and a query on a URL of a scheme this reader does not know is counted.
 func TestLocationSchemes(t *testing.T) {
 	for raw, want := range map[string]struct {
 		kind  string
 		clean bool
 	}{
 		"file:alice@example.com:pkg-1.0.0.whl":    {kindLocal, true},
+		"git+file:alice@example.com:repo":         {kindGit, true},
 		"svn://svn.example.com/repo?token=secret": {"", false},
 		"svn://svn.example.com/repo#frag?x":       {"", true},
 	} {
@@ -366,19 +367,29 @@ func TestLocationSchemes(t *testing.T) {
 }
 
 // TestUVGitSourceAuthority: a git source whose URL uv's parser refuses, with no host for https,
-// an unclosed bracket or a port past 65535, makes the file malformed.
+// an unclosed bracket, a bracketed value that is not an IPv6 address, a second port, a port with
+// no host, a space in the host or a port past 65535, makes the file malformed.
 func TestUVGitSourceAuthority(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	for location, want := range map[string]bool{
-		"https://github.com/o/r#" + commit:      true,
-		"https://[::1]:8080/r#" + commit:        true,
-		"ssh://git@github.com:22/o/r#" + commit: true,
-		"file:///srv/r#" + commit:               true,
-		"https://#" + commit:                    false,
-		"https://user@/r#" + commit:             false,
-		"https://[bad/r#" + commit:              false,
-		"http://host:99999/r#" + commit:         false,
-		"http://host:8a/r#" + commit:            false,
+		"https://github.com/o/r#" + commit:        true,
+		"https://[::1]:8080/r#" + commit:          true,
+		"ssh://git@github.com:22/o/r#" + commit:   true,
+		"file:///srv/r#" + commit:                 true,
+		"https://#" + commit:                      false,
+		"https://user@/r#" + commit:               false,
+		"https://[bad/r#" + commit:                false,
+		"http://host:99999/r#" + commit:           false,
+		"http://host:8a/r#" + commit:              false,
+		"https://github.com:443:80/o/r#" + commit: false,
+		"https://[]/o/r#" + commit:                false,
+		"https://[notipv6]/o/r#" + commit:         false,
+		"https://[127.0.0.1]/o/r#" + commit:       false,
+		"https://[fe80::1%25eth0]/o/r#" + commit:  false,
+		"ssh://:22/o/r#" + commit:                 false,
+		"ssh://git@:/o/r#" + commit:               false,
+		"https://git hub.com/o/r#" + commit:       false,
+		"ssh://git@host:/o/r#" + commit:           true,
 	} {
 		if got := uvGitSource(location); got != want {
 			t.Errorf("uvGitSource(%q) = %v, want %v", location, got, want)
@@ -550,7 +561,8 @@ func TestPipenvPaddedEmptyMeta(t *testing.T) {
 }
 
 // TestTOMLDecodeBytes: the reported repeats of a long path above many keys, empty inline tables
-// or empty arrays are refused before they are decoded.
+// or empty arrays, of dates in an array, of long numbers, words and dates, and of lines after an
+// error, are refused before they are decoded.
 func TestTOMLDecodeBytes(t *testing.T) {
 	repeat, number := strings.Repeat, strconv.Itoa
 	keys := func(count int) string {
@@ -571,6 +583,12 @@ func TestTOMLDecodeBytes(t *testing.T) {
 		"empty tables, 16 KB name":       "[" + repeat("a", 16384) + "]\nk = [" + repeat("{}, ", 20000) + "]\n",
 		"empty tables, 64 KB name":       "[" + repeat("a", 65536) + "]\nk = [" + repeat("{}, ", 10000) + "]\n",
 		"empty arrays under a long key":  repeat("k", 1<<16) + " = [" + repeat("[], ", 20000) + "]\n",
+		"dates with offsets in an array": "a = [" + repeat("2006-01-02t15:04+00:01,", 148000) + "]\n",
+		"exponents":                      "x = 1" + repeat("e1", 3_670_000),
+		"a word":                         "x = " + repeat("a", 7_340_032),
+		"dates":                          "x = " + repeat("2026-01-01T07:32:00Z", 350_000),
+		"lines after an error":           "x = nope\n" + repeat("\n", 8_388_500),
+		"lines before an error":          repeat("\n", 8<<20) + "?",
 	} {
 		result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + document))
 		if !result.TooManyValues || result.ValueLimit != maxTOMLDecodeBytes {

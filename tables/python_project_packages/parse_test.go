@@ -290,7 +290,7 @@ func allocatedBy(parse func([]byte) parseResult, data []byte) (parseResult, uint
 const maxDecodeAllocation = maxTOMLDecodeBytes
 
 // TestTOMLDecodeIsBounded: a lock file just under the value cap and the decode estimate, made of
-// the values and paths that cost the decoder most, allocates at most what the estimate allows,
+// the values and paths that cost the decoder most, allocates at most its estimate and the cap,
 // and the entry cap bounds what is listed from it.
 func TestTOMLDecodeIsBounded(t *testing.T) {
 	number := strconv.Itoa
@@ -373,8 +373,19 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 			return built.String() + strings.Repeat(" }", 25) + "\n"
 		}, 2)
 	}
+	escapedTables := strings.Repeat(`"`+strings.Repeat(`\e`, 300)+`" = { `, 20)
+	element := func(value string) func(int) string { return func(int) string { return value + ", " } }
 	for name, build := range map[string]func() string{
-		"distinct keys":                  repeated("", key, ""),
+		"distinct keys":                    repeated("", key, ""),
+		"times in an array":                repeated("x = [", element("00:00"), "]\n"),
+		"dates with offsets in an array":   repeated("x = [", element("2006-01-02t15:04+00:01"), "]\n"),
+		"floats in an array":               repeated("x = [", element("-1.5e-300"), "]\n"),
+		"keys under a name of \\e escapes": repeated("[\""+strings.Repeat(`\e`, 1<<13)+"\"]\n", key, ""),
+		"empty tables under \\e-escaped keys": repeated("k = { "+escapedTables+"x = [", emptyTable,
+			"]"+strings.Repeat("}", 20)+" }\n"),
+		"a multi-line string": func() string {
+			return header + "x = \"\"\"" + strings.Repeat("a", 7<<20) + "\"\"\"\n"
+		},
 		"nested inline tables":           nested,
 		"a long table name":              repeated(long(1<<18), key, ""),
 		"keys under a header":            repeated(long(200), key, ""),
@@ -405,6 +416,11 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 		if !raceEnabled && allocated > maxDecodeAllocation {
 			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxDecodeAllocation)
 		}
+		// Listing package records allocates past decoding, which the estimate does not cover.
+		if estimate := tomlDecodeBytes(data); !raceEnabled && name != "package records" &&
+			allocated > uint64(estimate) {
+			t.Errorf("%s: allocated %d bytes, estimated %d", name, allocated, estimate)
+		}
 		if name == "package records" && (len(result.Entries) != maxEntriesPerFile || !result.Truncated) {
 			t.Errorf("package records: %d entries, truncated %v, want the entry cap", len(result.Entries),
 				result.Truncated)
@@ -412,25 +428,82 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 	}
 }
 
+// TestTOMLDecodeBytesBoundsMalformed: a malformed lock file under the decode estimate allocates at
+// most what the estimate allows before the decoder refuses it: long numbers, words and dates the
+// lexer collects and parses, and the lines an error's position splits the file into.
+func TestTOMLDecodeBytesBoundsMalformed(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector allocates for itself")
+	}
+	repeat := strings.Repeat
+	for name, body := range map[string]string{
+		"exponents":                     "x = 1" + repeat("e1", 1_000_000),
+		"decimal points":                "x = -" + repeat("1.", 1_000_000),
+		"a word":                        "x = " + repeat("a", 2_000_000),
+		"a word after true":             "x = true" + repeat("a", 2_000_000),
+		"a word of runes":               "x = " + repeat("é", 1_000_000),
+		"a word in an array":            "x = [1, " + repeat("a", 2_000_000),
+		"a word in a table":             "x = { y = " + repeat("a", 2_000_000),
+		"dates":                         "x = " + repeat("2026-01-01T07:32:00Z", 100_000),
+		"digits":                        "x = " + repeat("1", 2_000_000),
+		"hexadecimal digits":            "x = 0x" + repeat("f", 2_000_000),
+		"lines after an error":          "x = nope" + repeat("\n", 2_000_000),
+		"lines before an error":         repeat("\n", 2_000_000) + "?",
+		"an unclosed multi-line string": "x = \"\"\"" + repeat("a\n", 1_000_000),
+	} {
+		data := []byte("version = 1\nrequires-python = \">=3.9\"\n" + body + "\n")
+		estimate := tomlDecodeBytes(data)
+		result, allocated := allocatedBy(parseUV, data)
+		if !result.Malformed || estimate > maxTOMLDecodeBytes || allocated > uint64(estimate) {
+			t.Errorf("%s: malformed %v, %d bytes allocated, estimated %d", name, result.Malformed,
+				allocated, estimate)
+		}
+	}
+}
+
 // tomlDocument writes random TOML documents that mix what costs the decoder most: table headers
-// and arrays of tables, keys with up to 8 dots, parts from 1 byte to a long length, nested inline
-// tables, and wide arrays of values, empty inline tables, empty arrays and inline tables.
+// and arrays of tables, keys with up to 8 dots, bare and quoted parts from 1 byte to a long length,
+// quoted parts of `\e` and tab escapes, nested inline tables, wide arrays of values, of one value,
+// of empty inline tables, of empty arrays and of inline tables, and integers, floats, booleans,
+// dates and times, and strings with escapes or on many lines.
 type tomlDocument struct {
 	random             *rand.Rand
 	built              strings.Builder
 	parts, long, width int
 	limit              int
+	// flat writes keys of one part of at most 3 bytes and arrays of one value, so values cost
+	// more than paths.
+	flat bool
 }
 
 // part is a key part, unique in the document so no key is defined twice.
 func (document *tomlDocument) part() string {
 	document.parts++
 	lengths := []int{1, 3, 8, 30, 200, document.long}
-	return strings.Repeat("a", lengths[document.random.Intn(len(lengths))]) + strconv.Itoa(document.parts)
+	if document.flat {
+		lengths = lengths[:2]
+	}
+	length, unique := lengths[document.random.Intn(len(lengths))], strconv.Itoa(document.parts)
+	switch document.random.Intn(4) {
+	case 0:
+		return `"` + strings.Repeat(`\e`, length) + unique + `"`
+	case 1:
+		return `"` + strings.Repeat(`\t`, length) + unique + `"`
+	}
+	return strings.Repeat("a", length) + unique
 }
+
+// tomlScalars are values of each kind the decoder reads differently.
+var tomlScalars = []string{"1", "-9223372036854775808", "0x1f", "1_000", "1.5", "-1.5e-300",
+	"1_000.000_1", "inf", "nan", "true", "false", "00:00", "07:32:00.123456789", "2006-01-02",
+	"2006-01-02t15:04+00:01", "2006-01-02T15:04:05.999999999-07:00", "2006-01-02 15:04:05",
+	"1979-05-27T07:32:00Z", `"s\t"`, `"\e\e"`, "'s'", "\"\"\"\nline\nline\n\"\"\"", "'''\nline\n'''"}
 
 func (document *tomlDocument) key() string {
 	parts := make([]string, 1+document.random.Intn(maxTOMLKeyDots+1))
+	if document.flat {
+		parts = parts[:1]
+	}
 	for index := range parts {
 		parts[index] = document.part()
 	}
@@ -443,15 +516,18 @@ func (document *tomlDocument) value(depth int) {
 	choice := document.random.Intn(7)
 	if depth > 6 || document.full() {
 		choice = 0
+	} else if document.flat {
+		choice = document.random.Intn(5)
 	}
 	switch choice {
-	case 0:
-		document.built.WriteString("1")
-	case 1:
-		document.built.WriteString(`"s\\t"`)
+	case 0, 1:
+		document.built.WriteString(tomlScalars[document.random.Intn(len(tomlScalars))])
 	case 2, 3, 4:
 		document.built.WriteString("[")
-		element := document.random.Intn(4)
+		element, scalar := document.random.Intn(5), tomlScalars[document.random.Intn(len(tomlScalars))]
+		if document.flat {
+			element = 3
+		}
 		for index := range document.random.Intn(document.width) {
 			if document.full() {
 				break
@@ -466,6 +542,8 @@ func (document *tomlDocument) value(depth int) {
 				document.built.WriteString("[]")
 			case 2:
 				document.inline(depth + 1)
+			case 3:
+				document.built.WriteString(scalar)
 			default:
 				document.value(depth + 1)
 			}
@@ -521,7 +599,7 @@ func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
 	for seed := range 400 {
 		random := rand.New(rand.NewSource(int64(seed)))
 		document := &tomlDocument{random: random, long: []int{50, 2000, 1 << 16}[seed%3],
-			width: []int{4, 64, 2048}[seed/3%3], limit: 128 << 10}
+			width: []int{4, 64, 2048}[seed/3%3], limit: 128 << 10, flat: seed%4 == 3}
 		data := document.write(1+random.Intn(20), 1+random.Intn(30))
 		estimate := tomlDecodeBytes(data)
 		if estimate > maxTOMLDecodeBytes {

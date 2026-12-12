@@ -3,6 +3,7 @@ package python_project_packages
 import (
 	"maps"
 	"math"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -382,8 +383,9 @@ func uvGitSource(location string) bool {
 }
 
 // uvAuthority reports whether the part of a URL after its scheme has an authority the WHATWG URL
-// parser uv uses accepts: a bracketed IPv6 host closed by its bracket, a port of at most 65535,
-// and, for `http` and `https`, a host.
+// parser uv uses accepts (rust-url's `Host::parse_cow` and `parse_opaque_cow`): a bracketed IPv6
+// address with no zone, a host with none of the characters a host refuses, a port of at most 65535
+// that follows a host, and, for `http` and `https`, a host.
 func uvAuthority(scheme, rest string) bool {
 	authority, found := strings.CutPrefix(rest, "//")
 	if !found {
@@ -393,19 +395,29 @@ func uvAuthority(scheme, rest string) bool {
 		authority = authority[:end]
 	}
 	host := authority[strings.LastIndex(authority, "@")+1:]
-	port := ""
+	port, hasPort := "", false
 	if strings.HasPrefix(host, "[") {
 		closing := strings.Index(host, "]")
 		if closing < 0 {
+			return false
+		}
+		address, err := netip.ParseAddr(host[1:closing])
+		if err != nil || !address.Is6() || address.Zone() != "" {
 			return false
 		}
 		host, port = host[:closing+1], host[closing+1:]
 		if port != "" && !strings.HasPrefix(port, ":") {
 			return false
 		}
-		port = strings.TrimPrefix(port, ":")
-	} else if colon := strings.LastIndex(host, ":"); colon >= 0 {
-		host, port = host[:colon], host[colon+1:]
+		port, hasPort = strings.CutPrefix(port, ":")
+	} else {
+		host, port, hasPort = strings.Cut(host, ":")
+		if strings.ContainsAny(host, "\x00 #<>@[\\]^|") {
+			return false
+		}
+	}
+	if hasPort && host == "" {
+		return false
 	}
 	if port != "" {
 		number, err := strconv.Atoi(port)
