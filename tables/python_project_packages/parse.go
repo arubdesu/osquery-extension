@@ -681,21 +681,28 @@ func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 	return false, false
 }
 
-// maxTOMLKeyBytes bounds the bytes of every key's full path in a TOML lock file, the table header
-// or inline table it is in followed by the key itself, summed over its keys and checked before
-// it is decoded. The decoder builds that full path as a new string for each key, so a long table
-// name above many keys costs its length once per key, which the value count does not bound.
-// apache/airflow's uv.lock has about 1.3 MB.
-const maxTOMLKeyBytes = 8 << 20
+// tomlPartBytes is what the decoder allocates for each part of a key's full path beyond its bytes:
+// it sizes the path's string at 25 bytes a part before writing it (`Key.String`).
+const tomlPartBytes = 25
 
-// tomlKeyBytes scans a TOML document once, outside strings and comments, and returns the bytes of
-// every key's full path summed over its keys: for each `=`, the bytes from the start of its key
-// to the `=`, plus the length of the table header above it, or the path of the key whose inline
-// table or array it is in. It runs after tomlLimits, which bounds the nesting it follows. A table
-// header is a `[` or `[[` at the start of a line outside any value.
+// maxTOMLKeyBytes bounds what the decoder allocates for the full paths of a TOML lock file's
+// keys, as tomlKeyBytes charges them, checked before the file is decoded. The decoder builds a
+// key's full path, the table header or inline table it is in followed by the key itself, as a new
+// string, and again for each table a dotted key implies, so a long table name or a deep path above
+// many keys costs its length once for each key and each part, which the value count does not
+// bound. apache/airflow's uv.lock is charged about 5.6 MB.
+const maxTOMLKeyBytes = 32 << 20
+
+// tomlKeyBytes scans a TOML document once, outside strings and comments, and returns what the
+// decoder allocates for its keys' full paths: for each `=`, the bytes from the start of its key to
+// the `=` plus tomlPartBytes for each of its parts, added to the charge of the table header above
+// it or of the key whose inline table or array it is in, all once for each part of the key. A
+// table header is charged its own bytes and parts the same way. It runs after tomlLimits, which
+// bounds the nesting it follows. A table header is a `[` or `[[` at the start of a line outside
+// any value.
 func tomlKeyBytes(data []byte) int {
 	var contexts []int
-	header, keyStart, lastKey, total := 0, 0, 0, 0
+	header, keyStart, lastKey, total, dots := 0, 0, 0, 0, 0
 	lineStart, afterEquals, inHeader, headerStart := true, false, false, 0
 	context := func() int {
 		if len(contexts) == 0 {
@@ -717,7 +724,7 @@ func tomlKeyBytes(data []byte) int {
 			continue
 		case '\n':
 			if len(contexts) == 0 {
-				keyStart = index + 1
+				keyStart, dots = index+1, 0
 			}
 			lineStart, afterEquals = true, false
 			continue
@@ -735,13 +742,14 @@ func tomlKeyBytes(data []byte) int {
 				if index+1 < len(data) && data[index+1] == '[' {
 					index++
 				}
-				headerStart = index + 1
+				headerStart, dots = index+1, 0
 			} else {
 				open()
 			}
 		case ']':
 			if inHeader {
-				header, inHeader = index-headerStart, false
+				header, inHeader = index-headerStart+tomlPartBytes*(dots+1), false
+				total += header * (dots + 1)
 				if index+1 < len(data) && data[index+1] == ']' {
 					index++
 				}
@@ -750,17 +758,20 @@ func tomlKeyBytes(data []byte) int {
 			}
 		case '{':
 			open()
-			keyStart = index + 1
+			keyStart, dots = index+1, 0
 		case '}':
 			if len(contexts) > 0 {
 				contexts = contexts[:len(contexts)-1]
 			}
 		case ',':
-			keyStart = index + 1
+			keyStart, dots = index+1, 0
+			afterEquals = false
+		case '.':
+			dots++
 			afterEquals = false
 		case '=':
-			lastKey = context() + index - keyStart
-			total += lastKey
+			lastKey = context() + index - keyStart + tomlPartBytes*(dots+1)
+			total += lastKey * (dots + 1)
 			afterEquals = true
 		default:
 			afterEquals = false

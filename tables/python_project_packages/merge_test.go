@@ -337,12 +337,17 @@ func TestTOMLKeyBytes(t *testing.T) {
 	if result := parseUV([]byte(built.String())); !result.TooManyValues || result.ValueLimit != maxTOMLKeyBytes {
 		t.Errorf("a long table name: %+v, want too many values", result)
 	}
-	// A key's bytes run from its start to its `=`, the space before the `=` included.
+	// A key's charge is its context's, plus its bytes from its start to its `=`, the space before
+	// the `=` included, plus tomlPartBytes for each part, all once for each part. A header is
+	// charged its own bytes and parts the same way.
+	part := tomlPartBytes
 	for document, want := range map[string]int{
-		"[a]\nb = 1\n":                      1 + 2,
-		"[[ab]]\nc = 1\nd = 2\n":            2 + 2 + 2 + 2,
-		"a = { bc = 1, d = [{ e = 1 }] }\n": 2 + (2 + 4) + (2 + 3) + (2 + 3 + 3),
-		"a = \"=\" # x = 1\nb = 1\n":        2 + 2,
+		"[a]\nb = 1\n":           (1 + part) + (1 + part + 2 + part),
+		"[[ab]]\nc = 1\nd = 2\n": (2 + part) + 2*(2+part+2+part),
+		"a = { bc = 1, d = [{ e = 1 }] }\n": (2 + part) + (2 + part + 4 + part) + (2 + part + 3 + part) +
+			(2 + part + 3 + part + 3 + part),
+		"a = \"=\" # x = 1\nb = 1\n": 2 * (2 + part),
+		"a.b = 1\n":                  2 * (4 + 2*part),
 	} {
 		if got := tomlKeyBytes([]byte(document)); got != want {
 			t.Errorf("tomlKeyBytes(%q) = %d, want %d", document, got, want)

@@ -312,40 +312,77 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 		}
 		return built.String()
 	}
-	// A key or header with the most dots the scan accepts, each dot a table the decoder builds.
-	dotted := func(header bool) func() string {
-		return func() string {
-			var built strings.Builder
-			built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
-			path := strings.Repeat(".a", maxTOMLKeyDots)
-			for index := range maxTOMLValues/(maxTOMLKeyDots+1) - 1 {
-				if header {
-					built.WriteString("[k" + number(index) + path + "]\n")
-				} else {
-					built.WriteString("k" + number(index) + path + " = 1\n")
-				}
+	// fit returns the largest count of repeated parts, each adding perValues to the value count,
+	// that both the value cap and the key-path budget allow.
+	fit := func(document func(int) string, perValues int) string {
+		low, high := 1, maxTOMLValues/perValues-4
+		for low < high {
+			middle := (low + high + 1) / 2
+			if tomlKeyBytes([]byte(document(middle))) <= maxTOMLKeyBytes {
+				low = middle
+			} else {
+				high = middle - 1
 			}
-			return built.String()
+		}
+		return document(low)
+	}
+	header := "version = 1\nrequires-python = \">=3.9\"\n"
+	path := strings.Repeat(".a", maxTOMLKeyDots)
+	// Keys or headers with the most dots the scan accepts, each dot a table the decoder builds,
+	// with or without a long table name above the keys.
+	dotted := func(line func(int) string, above string) func() string {
+		return func() string {
+			return fit(func(count int) string {
+				var built strings.Builder
+				built.WriteString(header + above)
+				for index := range count {
+					built.WriteString(line(index))
+				}
+				return built.String()
+			}, maxTOMLKeyDots+1)
 		}
 	}
+	dottedKey := func(index int) string { return "k" + number(index) + path + " = 1\n" }
+	dottedHeader := func(index int) string { return "[k" + number(index) + path + "]\n" }
 	// Keys under one table header, as long as the key-path budget allows for their count.
-	underHeader := func(count int) func() string {
+	underHeader := func(length int) func() string {
 		return func() string {
-			var built strings.Builder
-			built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[" +
-				strings.Repeat("a", maxTOMLKeyBytes/count-12) + "]\n")
-			for index := range count {
-				built.WriteString("k" + number(index) + " = 1\n")
-			}
-			return built.String()
+			return fit(func(count int) string {
+				var built strings.Builder
+				built.WriteString(header + "[" + strings.Repeat("a", length) + "]\n")
+				for index := range count {
+					built.WriteString("k" + number(index) + " = 1\n")
+				}
+				return built.String()
+			}, 1)
 		}
+	}
+	// Keys in inline tables nested 25 deep under a header, each table's key with 8 dots, as many
+	// as the key-path budget allows.
+	nested := func() string {
+		inner := "a" + path
+		return fit(func(count int) string {
+			var built strings.Builder
+			built.WriteString(header + "[" + inner + "]\n")
+			built.WriteString(strings.Repeat(inner+" = { ", 25))
+			for index := range count {
+				if index > 0 {
+					built.WriteString(", ")
+				}
+				built.WriteString("k" + number(index) + " = 1")
+			}
+			return built.String() + strings.Repeat(" }", 25) + "\n"
+		}, 2)
 	}
 	for name, build := range map[string]func() string{
-		"distinct keys":       keys,
-		"a long table name":   underHeader(128),
-		"keys under a header": underHeader(maxTOMLValues - 4),
-		"dotted keys":         dotted(false),
-		"dotted headers":      dotted(true),
+		"distinct keys":        keys,
+		"nested inline tables": nested,
+		"a long table name":    underHeader(1 << 18),
+		"keys under a header":  underHeader(maxTOMLKeyBytes/maxTOMLValues - 3*tomlPartBytes),
+		"dotted keys":          dotted(dottedKey, ""),
+		"dotted headers":       dotted(dottedHeader, ""),
+		"dotted keys under a long table name": dotted(dottedKey,
+			"["+strings.Repeat("h", 1700)+"]\n"),
 		"inline tables": func() string {
 			return "version = 1\nrequires-python = \">=3.9\"\na = [" + strings.Repeat("{},", maxTOMLValues/2-3) + "{}]\n"
 		},
