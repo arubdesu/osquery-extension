@@ -178,3 +178,31 @@ func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
 		t.Errorf("rows = %+v, want one budget row for alice in the prefix", rows)
 	}
 }
+
+// TestThePrefixIsNotProbedWithoutAccountsOrTime: with no accounts the prefix is not probed and
+// gives no row, and with the time budget spent before it is probed, each account is told, with
+// the prefix's directory, without probing or listing it.
+func TestThePrefixIsNotProbedWithoutAccountsOrTime(t *testing.T) {
+	probes := 0
+	seams := testSeams()
+	probe := seams.ProbeProject
+	seams.ProbeProject = func(home, project string) error {
+		probes++
+		return probe(home, project)
+	}
+	state := newQueryState(nil, seams, "linux")
+	state.prefix = homebrewFixture(t)
+	if rows := state.prefixRows(t.Context(), nil, farDeadline()); probes != 0 || len(rows) != 0 {
+		t.Errorf("no accounts: probed %d times, rows %+v, want neither", probes, rows)
+	}
+	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
+		{Name: "bob", UID: "502", ID: "502"}}
+	rows := state.prefixRows(t.Context(), accounts, time.Now().Add(-time.Second))
+	bin := filepath.ToSlash(filepath.Join(state.prefix, "bin"))
+	if probes != 0 || len(rows) != 2 || rows[0].User != "alice" || rows[1].User != "bob" ||
+		rows[1].Warning.Code != projectscan.WarnBudgetExhaustedInHome ||
+		rows[1].Entry.Directory != bin {
+		t.Errorf("past the deadline: probed %d times, rows %+v, want a budget row for each", probes,
+			rows)
+	}
+}

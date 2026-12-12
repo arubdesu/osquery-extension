@@ -45,12 +45,23 @@ func homebrewPrefix(goos string, host machosig.Host) string {
 // inspection cache are the homes'.
 func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserHome,
 	deadline time.Time) []row {
-	if query.prefix == "" || query.goos == "windows" {
+	if query.prefix == "" || query.goos == "windows" || len(accounts) == 0 {
 		return nil
 	}
 	dir := path.Join(query.prefix, prefixBinDir)
 	diagnostic := func(w projectscan.Warning) row {
 		return row{Entry: binaryEntry{Directory: dir}, Warning: w}
+	}
+	// Under every account, since which own an entry is not known before the listing.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		var out []row
+		for _, account := range accounts {
+			stopped := budgetRow(ctx)
+			stopped.Entry.Directory = dir
+			stopped.User, stopped.UID, stopped.UserID = account.Name, account.UID, account.ID
+			out = append(out, stopped)
+		}
+		return out
 	}
 	// The prefix is probed as a home is: its storage decides what is cached and where a link may
 	// lead.
