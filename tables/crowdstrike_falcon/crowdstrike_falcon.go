@@ -46,7 +46,7 @@ type falconctlInfo struct {
 type falconctlBool bool
 
 // UnmarshalPlist decodes a boolean, and leaves any other plist value false.
-func (b *falconctlBool) UnmarshalPlist(unmarshal func(interface{}) error) error {
+func (b *falconctlBool) UnmarshalPlist(unmarshal func(any) error) error {
 	var value bool
 	if err := unmarshal(&value); err != nil {
 		*b = false

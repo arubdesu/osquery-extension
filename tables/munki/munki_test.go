@@ -269,7 +269,7 @@ func TestJoinProblemInstalls(t *testing.T) {
 
 func TestMunkiDateUnmarshalInvalidString(t *testing.T) {
 	var md MunkiDate
-	err := md.UnmarshalPlist(func(v interface{}) error {
+	err := md.UnmarshalPlist(func(v any) error {
 		switch target := v.(type) {
 		case *time.Time:
 			return errors.New("not a date")

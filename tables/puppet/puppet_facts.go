@@ -14,7 +14,7 @@ import (
 
 type puppetFacts struct {
 	Name   string
-	Values map[string]interface{}
+	Values map[string]any
 }
 
 var puppetPath = map[string]string{
@@ -43,7 +43,7 @@ func PuppetFactsGenerate(ctx context.Context, queryContext table.QueryContext) (
 		var value string
 
 		switch factValue.(type) {
-		case map[string]interface{}, []interface{}:
+		case map[string]any, []any:
 			// serialize it as json string if it is a map or a slice
 			if jsonStr, err := json.Marshal(factValue); err != nil {
 				return nil, errors.Wrap(err, "marshal to json string")

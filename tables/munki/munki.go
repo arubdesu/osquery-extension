@@ -20,7 +20,7 @@ import (
 type MunkiDate time.Time
 
 // UnmarshalPlist handles plist unmarshaling for both string and date types
-func (md *MunkiDate) UnmarshalPlist(unmarshal func(interface{}) error) error {
+func (md *MunkiDate) UnmarshalPlist(unmarshal func(any) error) error {
 	// First try to unmarshal as time.Time (Munki 7 date format)
 	var t time.Time
 	if err := unmarshal(&t); err == nil {

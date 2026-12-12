@@ -136,7 +136,7 @@ func ioregClassPresent(cmder utils.CmdRunner, class string) (bool, error) {
 		// No instances: ioreg prints nothing.
 		return false, nil
 	}
-	var nodes []map[string]interface{}
+	var nodes []map[string]any
 	if err := plist.Unmarshal(buf, &nodes); err != nil {
 		// Unexpected shape — be conservative and report not present rather than
 		// erroring the whole table.

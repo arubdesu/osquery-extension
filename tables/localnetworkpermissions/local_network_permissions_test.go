@@ -145,7 +145,7 @@ func TestExtractPermissionsFromObjects(t *testing.T) {
 	t.Parallel()
 
 	// Test with empty objects
-	permissions := extractPermissionsFromObjects([]interface{}{})
+	permissions := extractPermissionsFromObjects([]any{})
 	assert.Empty(t, permissions)
 
 	// Test with nil
@@ -154,13 +154,13 @@ func TestExtractPermissionsFromObjects(t *testing.T) {
 }
 
 func TestExtractPermissionFromDictPartialAndMismatchedObjects(t *testing.T) {
-	objects := []interface{}{
+	objects := []any{
 		"bundleid",
 		"path",
 		"com.example.testapp",
-		map[string]interface{}{
-			"NS.keys":    []interface{}{uint64(0), uint64(1), "displayname"},
-			"NS.objects": []interface{}{uint64(2), "file:///Applications/Test.app"},
+		map[string]any{
+			"NS.keys":    []any{uint64(0), uint64(1), "displayname"},
+			"NS.objects": []any{uint64(2), "file:///Applications/Test.app"},
 		},
 	}
 
@@ -174,15 +174,15 @@ func TestExtractPermissionFromDictPartialAndMismatchedObjects(t *testing.T) {
 }
 
 func TestIsAppPermissionDictRejectsNonPermissionDictionaries(t *testing.T) {
-	assert.False(t, isAppPermissionDict(map[string]interface{}{}, nil))
-	assert.False(t, isAppPermissionDict(map[string]interface{}{
-		"NS.keys":    []interface{}{"unrelated"},
-		"NS.objects": []interface{}{"value"},
+	assert.False(t, isAppPermissionDict(map[string]any{}, nil))
+	assert.False(t, isAppPermissionDict(map[string]any{
+		"NS.keys":    []any{"unrelated"},
+		"NS.objects": []any{"value"},
 	}, nil))
 }
 
 func TestResolveUID(t *testing.T) {
-	objects := []interface{}{"zero", "one"}
+	objects := []any{"zero", "one"}
 	assert.Equal(t, "one", resolveUID(uint64(1), objects))
 	assert.Equal(t, "one", resolveUID(plist.UID(1), objects))
 	assert.Equal(t, uint64(3), resolveUID(uint64(3), objects))

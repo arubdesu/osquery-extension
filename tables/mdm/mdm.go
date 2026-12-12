@@ -295,7 +295,7 @@ func cachedDEPStatus(fs utils.FileSystem, notFoundPath, foundPath string) bool {
 		return false
 	}
 
-	var cloudConfigRecordFound map[string]interface{}
+	var cloudConfigRecordFound map[string]any
 	plistFile, err := os.Open(foundPath)
 	if err != nil {
 		// could not open file
