@@ -1451,3 +1451,44 @@ func assertPluginRowAlso(t *testing.T, home string, wantCode, wantAlso warnCode)
 	}
 	t.Fatal("no row for srv")
 }
+
+// A server declared after a manifest source that fails is not shadowed, so it keeps
+// scan_complete = 1. finalizeBySource read the earlier server's plugin_declaration_shadowed as
+// a failure of the whole manifest and marked the later server incomplete too, but only when the
+// earlier server had no other warning, because the code was then in Also.
+func TestAServerAfterAFailedSourceIsNotShadowed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		srv1 string
+	}{
+		{"clean earlier server", `{"command":"npx","args":["x"]}`},
+		{"earlier server with a dropped key", `{"command":"npx","args":["x"],"env":{"bad-name":"v"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(version, "broken.json"),
+				`{"mcpServers":{"bad":{"command":123}}}`)
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"srv1":`+tc.srv1+`},"./broken.json",`+
+					`{"srv2":{"command":"npx","args":["y"]}}]}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			seen := map[string]Server{}
+			for _, row := range discoverForTest("alice", home) {
+				seen[row.ServerName] = row
+			}
+			srv1, srv2 := seen["srv1"], seen["srv2"]
+			if srv1.ScanComplete || !slices.Contains(append([]warnCode{srv1.Warning.Code},
+				srv1.Warning.Also...), warnPluginShadowedDecl) {
+				t.Errorf("srv1 scan_complete=%v warning=%+v, want 0 and %s (fixture wrong)",
+					srv1.ScanComplete, srv1.Warning, warnPluginShadowedDecl)
+			}
+			if !srv2.ScanComplete || !srv2.Warning.empty() {
+				t.Errorf("srv2 scan_complete=%v warning=%+v, want 1 and no warning",
+					srv2.ScanComplete, srv2.Warning)
+			}
+		})
+	}
+}

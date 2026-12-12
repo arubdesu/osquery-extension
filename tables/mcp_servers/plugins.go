@@ -985,11 +985,19 @@ func finalizeBySource(home string, rows []Server) []Server {
 		// A copy per group, because assignNamePlaceholders numbers a contiguous slice and a
 		// group's rows are not contiguous. Only the two placeholder fields are read back.
 		group := make([]Server, 0, len(indices))
+		// The file's own findings, which are rows with no server name. A server row's
+		// plugin_declaration_shadowed is source scope too, but it is about that server, which
+		// the shadowing step has already marked, and a server declared after the failed
+		// source is not shadowed.
+		var fileFindings []Server
 		for _, i := range indices {
 			rows[i].PlaceholderSource, rows[i].PlaceholderIndex = "", 0
 			group = append(group, rows[i])
+			if rows[i].rawName == "" {
+				fileFindings = append(fileFindings, rows[i])
+			}
 		}
-		if hasScope(group, scopeSource) {
+		if hasScope(fileFindings, scopeSource) {
 			for _, i := range indices {
 				rows[i].ScanComplete = false
 			}
