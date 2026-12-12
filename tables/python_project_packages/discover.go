@@ -85,7 +85,8 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 			Findings: []projectscan.Warning{{Code: warnLockfileUnsupported}}}
 	case result.TooManyValues:
 		return projectscan.Parsed[parseResult]{Unusable: true,
-			Findings: []projectscan.Warning{{Code: warnLockfileTooManyValues, Limit: maxTOMLValues}}}
+			Findings: []projectscan.Warning{{Code: warnLockfileTooManyValues,
+				Limit: int64(result.ValueLimit)}}}
 	}
 	var findings []projectscan.Warning
 	if result.Truncated {

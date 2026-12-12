@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -300,6 +301,51 @@ func TestPoetryFileName(t *testing.T) {
 		if got := poetryFileName(testCase.location, testCase.backslash); got != testCase.want {
 			t.Errorf("poetryFileName(%q, %v) = %q, want %q", testCase.location, testCase.backslash,
 				got, testCase.want)
+		}
+	}
+}
+
+// TestUVURLSubdirectory: two packages from different subdirectories of one archive are two
+// entries, and a dependency naming one subdirectory picks only that package.
+func TestUVURLSubdirectory(t *testing.T) {
+	archive := func(subdirectory string) string {
+		return "[[package]]\nname = \"foo\"\nversion = \"1.0\"\nsource = { url = " +
+			"\"https://files.example.com/repo.tar.gz\", subdirectory = \"" + subdirectory + "\" }\n\n"
+	}
+	result := parseUV([]byte(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
+		"source = { virtual = \".\" }\ndependencies = [{ name = \"foo\", version = \"1.0\", source = "+
+		"{ url = \"https://files.example.com/repo.tar.gz\", subdirectory = \"one\" } }]\n\n",
+		archive("one"), archive("two"))))
+	relationships := []string{}
+	for _, entry := range result.Entries {
+		relationships = append(relationships, entry.Relationship)
+	}
+	slices.Sort(relationships)
+	if result.Malformed || strings.Join(relationships, ",") != "direct_root,indirect" {
+		t.Errorf("%+v, want one direct_root and one indirect entry", result)
+	}
+}
+
+// TestTOMLKeyBytes: a long table name above many keys is refused before it is decoded, and real
+// lock files are far under the budget.
+func TestTOMLKeyBytes(t *testing.T) {
+	var built strings.Builder
+	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[" + strings.Repeat("a", 1<<16) + "]\n")
+	for index := range maxTOMLKeyBytes>>16 + 1 {
+		built.WriteString("k" + strconv.Itoa(index) + " = 1\n")
+	}
+	if result := parseUV([]byte(built.String())); !result.TooManyValues || result.ValueLimit != maxTOMLKeyBytes {
+		t.Errorf("a long table name: %+v, want too many values", result)
+	}
+	// A key's bytes run from its start to its `=`, the space before the `=` included.
+	for document, want := range map[string]int{
+		"[a]\nb = 1\n":                      1 + 2,
+		"[[ab]]\nc = 1\nd = 2\n":            2 + 2 + 2 + 2,
+		"a = { bc = 1, d = [{ e = 1 }] }\n": 2 + (2 + 4) + (2 + 3) + (2 + 3 + 3),
+		"a = \"=\" # x = 1\nb = 1\n":        2 + 2,
+	} {
+		if got := tomlKeyBytes([]byte(document)); got != want {
+			t.Errorf("tomlKeyBytes(%q) = %d, want %d", document, got, want)
 		}
 	}
 }

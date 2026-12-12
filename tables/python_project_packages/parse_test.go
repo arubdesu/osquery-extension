@@ -125,7 +125,10 @@ func TestUVStructureRefusals(t *testing.T) {
 		"both group spellings": uvRoot + "[package.dependency-groups]\ndev = []\n",
 		"a dependency without a name": strings.Replace(uvRoot, "{ name = \"requests\" }",
 			"{ version = \"1\" }", 1),
-		"members not strings": "[manifest]\nmembers = [1]\n",
+		"members not strings":                 "[manifest]\nmembers = [1]\n",
+		"an unknown algorithm with no digest": strings.Replace(good, sdistHash, "unknown:", 1),
+		"a url subdirectory not a string": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
+			"{ url = \"https://files.example.com/a.tar.gz\", subdirectory = 1 }", 1),
 		"a git+https source": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
 			"{ git = \"git+https://github.com/o/r.git#"+strings.Repeat("a", 40)+"\" }", 1),
 		"an scp-style git source": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
@@ -325,10 +328,24 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 			return built.String()
 		}
 	}
+	// Keys under one table header, as long as the key-path budget allows for their count.
+	underHeader := func(count int) func() string {
+		return func() string {
+			var built strings.Builder
+			built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[" +
+				strings.Repeat("a", maxTOMLKeyBytes/count-12) + "]\n")
+			for index := range count {
+				built.WriteString("k" + number(index) + " = 1\n")
+			}
+			return built.String()
+		}
+	}
 	for name, build := range map[string]func() string{
-		"distinct keys":  keys,
-		"dotted keys":    dotted(false),
-		"dotted headers": dotted(true),
+		"distinct keys":       keys,
+		"a long table name":   underHeader(128),
+		"keys under a header": underHeader(maxTOMLValues - 4),
+		"dotted keys":         dotted(false),
+		"dotted headers":      dotted(true),
 		"inline tables": func() string {
 			return "version = 1\nrequires-python = \">=3.9\"\na = [" + strings.Repeat("{},", maxTOMLValues/2-3) + "{}]\n"
 		},

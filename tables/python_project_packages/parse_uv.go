@@ -41,9 +41,10 @@ var uvGitQueryKeys = map[string]struct{}{
 // uvPackage is one `[[package]]` table, read before any value is checked.
 type uvPackage struct {
 	name, version string
-	sourceKind    string
-	sourceValue   string
-	hashes        []string
+	// sourceKind and sourceValue are the source's key and value, and sourceSubdirectory the
+	// `subdirectory` of a `url` source, the directory of the archive uv builds the package from.
+	sourceKind, sourceValue, sourceSubdirectory string
+	hashes                                      []string
 	// sections are the package's declarations: `dependencies`, each extra of
 	// `optional-dependencies` and each group of `dev-dependencies`.
 	sections []uvSection
@@ -60,8 +61,8 @@ type uvSection struct {
 // alone does not pick one package, as uv writes them when the file has two packages of that name
 // (`write_package_id` in crates/uv-lock/src/lock/serialize.rs).
 type uvDependency struct {
-	name, version           string
-	sourceKind, sourceValue string
+	name, version                               string
+	sourceKind, sourceValue, sourceSubdirectory string
 }
 
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
@@ -200,7 +201,8 @@ func readUVPackage(table map[string]any, budget *recordBudget) (uvPackage, bool)
 	if read.version, ok = optionalString(table["version"]); !ok {
 		return read, false
 	}
-	if read.sourceKind, read.sourceValue, ok = readUVSource(table["source"]); !ok {
+	if read.sourceKind, read.sourceValue, read.sourceSubdirectory, ok = readUVSource(
+		table["source"]); !ok {
 		return read, false
 	}
 	// uv refuses a registry package with no version (`LockErrorKind::MissingPackageVersion`).
@@ -254,27 +256,33 @@ func readUVPackage(table map[string]any, budget *recordBudget) (uvPackage, bool)
 	return read, true
 }
 
-// readUVSource reads a package's or a dependency's `source` table as its kind and value, and
-// reports whether uv's schema accepts it: a table with one of uvSourceKeys, read in that order,
-// whose value is a string, and for git the commit uv locked.
-func readUVSource(value any) (kind, location string, ok bool) {
+// readUVSource reads a package's or a dependency's `source` table as its kind and value, and for
+// a `url` source its `subdirectory`, and reports whether uv's schema accepts it: a table with one
+// of uvSourceKeys, read in that order, whose value is a string, for git the commit uv locked, and
+// a `subdirectory` that is a string when present (`SourceWire::Direct`).
+func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 	source, isTable := value.(map[string]any)
 	if !isTable {
-		return "", "", false
+		return "", "", "", false
 	}
 	for _, key := range uvSourceKeys {
 		if found, present := source[key]; present {
 			if location, ok = found.(string); !ok {
-				return "", "", false
+				return "", "", "", false
 			}
 			kind = key
 			break
 		}
 	}
 	if kind == "" || (kind == "git" && !uvGitSource(location)) {
-		return "", "", false
+		return "", "", "", false
 	}
-	return kind, location, true
+	if kind == "url" {
+		if subdirectory, ok = optionalString(source["subdirectory"]); !ok {
+			return "", "", "", false
+		}
+	}
+	return kind, location, subdirectory, true
 }
 
 // uvGitSource reports whether uv reads a git source (the git arm of `SourceWire`, with
@@ -340,7 +348,8 @@ func appendUVHash(hashes []string, value any) ([]string, bool) {
 		return hashes, false
 	}
 	algorithm, digest, found := strings.Cut(hash, ":")
-	if !found || uvHashHexLengths[algorithm] != len(digest) || strings.Contains(digest, ":") {
+	length, known := uvHashHexLengths[algorithm]
+	if !found || !known || length != len(digest) || strings.Contains(digest, ":") {
 		return hashes, false
 	}
 	for _, char := range []byte(digest) {
@@ -397,7 +406,8 @@ func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) 
 			return nil, false
 		}
 		if source, present := table["source"]; present {
-			if dependency.sourceKind, dependency.sourceValue, ok = readUVSource(source); !ok {
+			if dependency.sourceKind, dependency.sourceValue, dependency.sourceSubdirectory,
+				ok = readUVSource(source); !ok {
 				return nil, false
 			}
 		}
@@ -477,11 +487,12 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		if known {
 			found.relationship = relationshipIndirect
 		}
+		source := uvDependency{name: read.name, sourceKind: read.sourceKind,
+			sourceValue: read.sourceValue, sourceSubdirectory: read.sourceSubdirectory}
+		versioned := source
+		versioned.version = read.version
 		for _, key := range []uvDependency{{name: read.name},
-			{name: read.name, version: read.version},
-			{name: read.name, sourceKind: read.sourceKind, sourceValue: read.sourceValue},
-			{name: read.name, version: read.version, sourceKind: read.sourceKind,
-				sourceValue: read.sourceValue}} {
+			{name: read.name, version: read.version}, source, versioned} {
 			each, seen := declared[key]
 			if !seen {
 				continue
@@ -521,7 +532,11 @@ func uvLocation(read uvPackage) (resolution, bool, string) {
 		return location, ok, read.sourceValue
 	case "url":
 		location, ok := remoteLocation(read.sourceValue, nil)
-		return location, ok, read.sourceValue
+		identity := read.sourceValue
+		if read.sourceSubdirectory != "" {
+			identity += "\x00" + read.sourceSubdirectory
+		}
+		return location, ok, identity
 	}
 	location, ok := localLocation(read.sourceValue)
 	return location, ok, read.sourceValue

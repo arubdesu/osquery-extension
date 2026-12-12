@@ -69,10 +69,13 @@ type parseResult struct {
 	// Malformed is true when the file is not a lock file the tool that wrote it reads. Nothing is
 	// listed from it. Unsupported is true when the file declares a format version this parser does
 	// not read, and TooManyValues when a TOML file has more keys, values and tables than
-	// maxTOMLValues, and nothing is listed from either.
+	// maxTOMLValues or key-path bytes than maxTOMLKeyBytes, and nothing is listed from either.
 	Malformed     bool
 	Unsupported   bool
 	TooManyValues bool
+	// ValueLimit is the limit TooManyValues reached: maxTOMLValues, or maxTOMLKeyBytes for the
+	// bytes of the key paths.
+	ValueLimit int
 }
 
 // maxEntriesPerFile bounds the packages, and so the rows, one lock file contributes. A large
@@ -478,8 +481,11 @@ type collector struct {
 	counted         [][droppedClasses]bool
 }
 
+// newCollector returns a collector for a file of the given format version, which is copied, as a
+// value the decoder returns can be part of the whole file, which a row would otherwise keep in
+// memory until the query ends.
 func newCollector(lockfileVersion string) *collector {
-	return &collector{lockfileVersion: lockfileVersion, byKey: make(map[string]int)}
+	return &collector{lockfileVersion: strings.Clone(lockfileVersion), byKey: make(map[string]int)}
 }
 
 // drop counts an entry that is not listed. Past the per-file cap nothing more is counted, as
@@ -675,6 +681,95 @@ func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 	return false, false
 }
 
+// maxTOMLKeyBytes bounds the bytes of every key's full path in a TOML lock file, the table header
+// or inline table it is in followed by the key itself, summed over its keys and checked before
+// it is decoded. The decoder builds that full path as a new string for each key, so a long table
+// name above many keys costs its length once per key, which the value count does not bound.
+// apache/airflow's uv.lock has about 1.3 MB.
+const maxTOMLKeyBytes = 8 << 20
+
+// tomlKeyBytes scans a TOML document once, outside strings and comments, and returns the bytes of
+// every key's full path summed over its keys: for each `=`, the bytes from the start of its key
+// to the `=`, plus the length of the table header above it, or the path of the key whose inline
+// table or array it is in. It runs after tomlLimits, which bounds the nesting it follows. A table
+// header is a `[` or `[[` at the start of a line outside any value.
+func tomlKeyBytes(data []byte) int {
+	var contexts []int
+	header, keyStart, lastKey, total := 0, 0, 0, 0
+	lineStart, afterEquals, inHeader, headerStart := true, false, false, 0
+	context := func() int {
+		if len(contexts) == 0 {
+			return header
+		}
+		return contexts[len(contexts)-1]
+	}
+	open := func() {
+		if afterEquals {
+			contexts = append(contexts, lastKey)
+		} else {
+			contexts = append(contexts, context())
+		}
+		afterEquals = false
+	}
+	for index := 0; index < len(data); index++ {
+		switch char := data[index]; char {
+		case ' ', '\t', '\r':
+			continue
+		case '\n':
+			if len(contexts) == 0 {
+				keyStart = index + 1
+			}
+			lineStart, afterEquals = true, false
+			continue
+		case '#':
+			for index+1 < len(data) && data[index+1] != '\n' {
+				index++
+			}
+			continue
+		case '"', '\'':
+			index = skipTOMLString(data, index)
+			afterEquals = false
+		case '[':
+			if len(contexts) == 0 && lineStart {
+				inHeader = true
+				if index+1 < len(data) && data[index+1] == '[' {
+					index++
+				}
+				headerStart = index + 1
+			} else {
+				open()
+			}
+		case ']':
+			if inHeader {
+				header, inHeader = index-headerStart, false
+				if index+1 < len(data) && data[index+1] == ']' {
+					index++
+				}
+			} else if len(contexts) > 0 {
+				contexts = contexts[:len(contexts)-1]
+			}
+		case '{':
+			open()
+			keyStart = index + 1
+		case '}':
+			if len(contexts) > 0 {
+				contexts = contexts[:len(contexts)-1]
+			}
+		case ',':
+			keyStart = index + 1
+			afterEquals = false
+		case '=':
+			lastKey = context() + index - keyStart
+			total += lastKey
+			afterEquals = true
+		default:
+			afterEquals = false
+		}
+		lineStart = false
+	}
+	return total
+}
+
 // skipTOMLString returns the index of the last byte of the string that starts at index: a basic
 // string, with backslash escapes, or a literal string, each single-line or multi-line.
 func skipTOMLString(data []byte, index int) int {
@@ -722,7 +817,10 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 		return nil, parseResult{Malformed: true}, false
 	}
 	if tooMany {
-		return nil, parseResult{TooManyValues: true}, false
+		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLValues}, false
+	}
+	if tomlKeyBytes(data) > maxTOMLKeyBytes {
+		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLKeyBytes}, false
 	}
 	var document map[string]any
 	if _, err := toml.Decode(string(data), &document); err != nil {
