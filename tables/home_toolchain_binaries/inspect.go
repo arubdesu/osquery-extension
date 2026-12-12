@@ -88,12 +88,16 @@ type queryState struct {
 	maxVersionBytes int64
 	// prefix is the Homebrew prefix whose bin directory is listed, or "" for none.
 	prefix string
+	// listPrefix lists the prefix's bin directory, fsscan.ListEntriesUnder outside tests, which
+	// give entries owners other than the account running them.
+	listPrefix func(root, rel string, limit int) ([]fsscan.ListedEntry, bool, error)
 }
 
 // newQueryState returns the state for one query on goos.
 func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos string) *queryState {
 	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
-		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes}
+		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes,
+		listPrefix: fsscan.ListEntriesUnder}
 }
 
 // currentHost is this Mac's CPU, or where macOS does not report it, the Mac the extension's own

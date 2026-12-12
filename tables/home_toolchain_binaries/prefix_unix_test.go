@@ -5,6 +5,7 @@ package home_toolchain_binaries
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,5 +224,58 @@ func TestThePrefixIsNotProbedWithoutAccountsOrTime(t *testing.T) {
 		rows[1].Warning.Code != projectscan.WarnCancelledPreHome || rows[0].Entry.Directory != bin {
 		t.Errorf("cancelled: probed %d times, rows %+v, want a before-home cancelled row for each",
 			probes, rows)
+	}
+}
+
+// TestNoPrefixGivesNoPrefixFinding: with no prefix, as on Windows, a cap the homes fill exactly
+// does not report a prefix that was never going to be listed.
+func TestNoPrefixGivesNoPrefixFinding(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".local", "bin", "tool"), "#!/bin/sh\n")
+	makeExecutable(t, filepath.Join(home, ".local", "bin", "tool"))
+	state := newQueryState(nil, testSeams(), "linux")
+	found := state.scanner().DiscoverWithin(t.Context(), roster(home, "", ""), nil, nil,
+		projectscan.Limits{Rows: 1, Bytes: 1 << 20})
+	for _, r := range found {
+		if r.Warning.Code != "" {
+			t.Errorf("row %+v, want only the tool", r)
+		}
+	}
+	windows := newQueryState(nil, testSeams(), "windows")
+	windows.prefix = "/opt/homebrew"
+	if windows.scanner().SharedRows != nil {
+		t.Error("Windows scanner lists a prefix, want none")
+	}
+}
+
+// TestThePrefixBudgetStopNamesEveryUnreadOwner: a time budget spent before the first of alice's
+// two entries is reported under alice once and under bob, whose entry after hers is unread too,
+// and not under carol, who owns nothing in the prefix.
+func TestThePrefixBudgetStopNamesEveryUnreadOwner(t *testing.T) {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	seams := testSeams()
+	probe := seams.ProbeProject
+	// The deadline passes while the prefix is probed.
+	seams.ProbeProject = func(home, project string) error {
+		time.Sleep(time.Until(deadline) + time.Millisecond)
+		return probe(home, project)
+	}
+	state := newQueryState(nil, seams, "linux")
+	state.prefix = homebrewFixture(t)
+	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
+		return []fsscan.ListedEntry{{Name: "brew", Owner: "501"}, {Name: "jq", Owner: "501"},
+			{Name: "rg", Owner: "502"}}, false, nil
+	}
+	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
+		{Name: "bob", UID: "502", ID: "502"}, {Name: "carol", UID: "503", ID: "503"}}
+	rows := state.prefixRows(t.Context(), accounts, deadline)
+	var told []string
+	for _, r := range rows {
+		if r.Warning.Code == projectscan.WarnBudgetExhaustedInHome {
+			told = append(told, r.User)
+		}
+	}
+	if strings.Join(told, ",") != "alice,bob" || len(rows) != 2 {
+		t.Errorf("told %v in rows %+v, want alice and bob once each", told, rows)
 	}
 }

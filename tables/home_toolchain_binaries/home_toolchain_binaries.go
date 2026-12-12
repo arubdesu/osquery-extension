@@ -113,20 +113,30 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	}
 	query := newQueryState(names, seams, runtime.GOOS)
 	query.prefix = prefix
+	found := query.scanner().DiscoverAll(ctx, clienter, userFilter, nil)
+	rows := make([]map[string]string, 0, len(found))
+	for _, r := range found {
+		rows = append(rows, publish(r))
+	}
+	return rows, nil
+}
+
+// scanner is the scan of the homes, and of the Homebrew prefix where there is one. With no
+// prefix SharedRows is left unset, so a cap or deadline spent after the homes does not report a
+// prefix that was never going to be listed.
+func (query *queryState) scanner() projectscan.Scanner[binaryEntry, struct{}, struct{}] {
+	seams := query.seams
 	scanner := projectscan.Scanner[binaryEntry, struct{}, struct{}]{
 		MaxRows:        maxRows,
 		MaxOutputBytes: maxOutputBytes,
 		Seams:          func() projectscan.Seams { return seams },
 		Publish:        publish,
 		HomeRows:       query.homeRows,
-		SharedRows:     query.prefixRows,
 	}
-	found := scanner.DiscoverAll(ctx, clienter, userFilter, nil)
-	rows := make([]map[string]string, 0, len(found))
-	for _, r := range found {
-		rows = append(rows, publish(r))
+	if query.prefix != "" && query.goos != "windows" {
+		scanner.SharedRows = query.prefixRows
 	}
-	return rows, nil
+	return scanner
 }
 
 // maxRows bounds the binary rows one query returns across every account, and maxOutputBytes

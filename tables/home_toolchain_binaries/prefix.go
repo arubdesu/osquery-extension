@@ -79,8 +79,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 	default:
 		return []row{diagnostic(projectscan.Warning{Code: warnDirectoryUnreadable, Class: storage})}
 	}
-	entries, truncated, err := fsscan.ListEntriesUnder(query.prefix, prefixBinDir,
-		maxDirectoryEntries)
+	entries, truncated, err := query.listPrefix(query.prefix, prefixBinDir, maxDirectoryEntries)
 	if err != nil {
 		return []row{diagnostic(projectscan.Warning{Code: warnDirectoryUnreadable,
 			Class: fsscan.ClassifyError(err)})}
@@ -88,6 +87,13 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 	owners := ownersByID(accounts)
 	var out []row
 	dropped := 0
+	// The entries to read and the accounts each is reported under, chosen before any is read, so
+	// a stop part way names every account with an entry left unread.
+	type candidate struct {
+		entry fsscan.ListedEntry
+		owned []fsscan.UserHome
+	}
+	var candidates []candidate
 	for _, entry := range entries {
 		owned := attributedTo(entry.Owner, owners)
 		switch {
@@ -102,28 +108,37 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		if _, wanted := query.names[entry.Name]; query.names != nil && !wanted {
 			continue
 		}
+		candidates = append(candidates, candidate{entry, owned})
+	}
+	for index, next := range candidates {
 		if !fsscan.BudgetRemains(ctx, deadline) {
-			// Under the accounts the unread entry belongs to, so a `user =` query keeps it.
+			// Under each account with an entry left unread, once, so a `user =` query keeps it.
 			stopped := budgetRow(ctx)
 			stopped.Entry.Directory = dir
-			for _, owner := range owned {
-				stopped.User, stopped.UID, stopped.UserID = owner.Name, owner.UID, owner.ID
-				out = append(out, stopped)
+			told := map[fsscan.UserHome]bool{}
+			for _, unread := range candidates[index:] {
+				for _, owner := range unread.owned {
+					if !told[owner] {
+						told[owner] = true
+						stopped.User, stopped.UID, stopped.UserID = owner.Name, owner.UID, owner.ID
+						out = append(out, stopped)
+					}
+				}
 			}
 			break
 		}
 		// The prefix stands in for the home: links are followed inside it, and the file must be
 		// the owner's or root's.
-		account := owned[0]
+		account := next.owned[0]
 		account.Path = query.prefix
-		inspected, listed := query.inspectEntry(account, storage, prefixBinDir, entry)
+		inspected, listed := query.inspectEntry(account, storage, prefixBinDir, next.entry)
 		if !listed {
 			continue
 		}
 		inspected.Entry.Directory = dir
 		inspected.Home = query.prefix
 		// Accounts that share a uid each get the row, as accounts that share a home do.
-		for _, owner := range owned {
+		for _, owner := range next.owned {
 			inspected.User, inspected.UID, inspected.UserID = owner.Name, owner.UID, owner.ID
 			out = append(out, inspected)
 		}
