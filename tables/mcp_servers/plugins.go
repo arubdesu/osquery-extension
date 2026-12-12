@@ -808,8 +808,8 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		cache := map[readKey]cachedRead{}
 		// shadowEarlier marks every server row taken so far as possibly replaced by the current
 		// source, which is later and so higher precedence. Used when that source failed to parse,
-		// and when it exists and was not read, because either way it may redefine a name this
-		// scan already listed.
+		// and when it was not read and no read established that it is absent, because either way
+		// it may redefine a name this scan already listed.
 		shadowEarlier := func() {
 			for i := range rows {
 				if rows[i].rawName == "" {
