@@ -340,7 +340,12 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 		if commandSize < 8 || commandSize > commandBytes-offset {
 			return false, nil
 		}
-		if command == segmentCommand && commandSize >= segmentSize {
+		// parse_machfile refuses a segment command of either width shorter than its structure.
+		if command == loadSegment && commandSize < segmentCmdSize ||
+			command == loadSegment64 && commandSize < segmentCmd64Size {
+			return false, nil
+		}
+		if command == segmentCommand {
 			// nsects is the segment command's last field, and its sections follow it.
 			sections := binary.LittleEndian.Uint32(commands[offset+segmentSize-8:])
 			if uint64(sections)*uint64(sectSize) > uint64(commandSize-segmentSize) {
@@ -427,7 +432,22 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 	if best < 0 {
 		return 0, 0, ErrNoSlice
 	}
-	return int64(slices[best].offset), int64(slices[best].length), nil
+	chosen := slices[best]
+	// exec_mach_imgact refuses a thin header whose CPU type or subtype, compared whole, is not
+	// the fat entry's. A slice that is not a thin Mach-O is left to readThin.
+	if chosen.length >= 12 {
+		var header [12]byte
+		if err := readFull(file, header[:], int64(chosen.offset)); err != nil {
+			return 0, 0, err
+		}
+		magic := binary.LittleEndian.Uint32(header[0:4])
+		if (magic == magic64 || magic == magic32) &&
+			(binary.LittleEndian.Uint32(header[4:8]) != chosen.cpuType ||
+				binary.LittleEndian.Uint32(header[8:12]) != chosen.subtype) {
+			return 0, -1, nil
+		}
+	}
+	return int64(chosen.offset), int64(chosen.length), nil
 }
 
 // sliceRank is the grade ml_grade_binary in bsd/dev/arm/kern_machdep.c and
@@ -561,6 +581,9 @@ type codeDirectory struct {
 	version        uint32
 	identOffset    uint32
 	teamOffset     uint32
+	// covers is whether the range the code directory signs, which ubc_cs_blob_add refuses
+	// when empty, has any bytes.
+	covers bool
 }
 
 // readSuperblob reads the signature of size bytes as cs_validate_csblob does. A code directory
@@ -703,13 +726,26 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 	if length > maxCodeDirectoryBytes {
 		return codeDirectory{}, false, ErrTooLarge
 	}
+	// ubc_cs_blob_add signs from the first scatter entry's page, or 0, to codeLimit rounded up
+	// to a page. A platform binary whose hashes it converts to the host's page size is measured
+	// differently, which a binary in a home is not.
+	pageShift := fields[39]
+	start := uint64(0)
 	if scatterOffset := int64(binary.BigEndian.Uint32(fields[44:48])); directory.version >=
 		supportsScatter && scatterOffset != 0 {
 		valid, err := scatterWithin(blob, offset, length, scatterOffset)
 		if err != nil || !valid {
 			return codeDirectory{}, false, err
 		}
+		var base [4]byte
+		if err := readFull(blob, base[:], offset+scatterOffset+4); err != nil {
+			return codeDirectory{}, false, err
+		}
+		start = uint64(binary.BigEndian.Uint32(base[:])) << pageShift
 	}
+	pageMask := uint64(1)<<pageShift - 1
+	end := (uint64(binary.BigEndian.Uint32(fields[32:36])) + pageMask) &^ pageMask
+	directory.covers = start < end
 	// The linkage, from version 0x20600 with a linkage hash type, lies inside the code
 	// directory.
 	if directory.version >= supportsLinkage && fields[96] != 0 {
@@ -791,6 +827,8 @@ func terminatedWithin(blob io.ReaderAt, start, available int64) (bool, error) {
 func describe(blob io.ReaderAt, directory codeDirectory, cms bool) (Signature, error) {
 	var signature Signature
 	switch {
+	case !directory.covers:
+		return Signature{Status: StatusMalformed}, nil
 	case directory.flags&flagAdhoc != 0 && directory.flags&flagLinkerSigned != 0:
 		signature.Status = StatusLinkerSigned
 	case directory.flags&flagAdhoc != 0:

@@ -32,6 +32,7 @@ func codeDirectoryBlob(version, flags uint32, hashType uint8, identifier, team s
 	binary.BigEndian.PutUint32(header[16:], uint32(hashOffset))
 	binary.BigEndian.PutUint32(header[20:], uint32(len(header)))
 	binary.BigEndian.PutUint32(header[28:], 2)
+	binary.BigEndian.PutUint32(header[32:], 2<<12) // codeLimit, the two 4 KiB pages hashed
 	header[36], header[37], header[39] = uint8(size), hashType, 12
 	binary.BigEndian.PutUint32(header[48:], teamOffset)
 	blob := append(header, strings...)
@@ -105,7 +106,14 @@ func universal(slices ...struct {
 		binary.BigEndian.PutUint32(entry[4:], slice.subtype)
 		binary.BigEndian.PutUint32(entry[8:], uint32(len(header)+len(body)))
 		binary.BigEndian.PutUint32(entry[12:], uint32(len(slice.image)))
-		body = append(body, slice.image...)
+		image := append([]byte(nil), slice.image...)
+		// A thin image's header names the CPU type and subtype its entry does, as the kernel
+		// requires.
+		if len(image) >= 12 && binary.LittleEndian.Uint32(image) == magic64 {
+			binary.LittleEndian.PutUint32(image[4:], slice.cpuType)
+			binary.LittleEndian.PutUint32(image[8:], slice.subtype)
+		}
+		body = append(body, image...)
 	}
 	return append(header, body...)
 }
@@ -683,6 +691,7 @@ func TestSliceIsTheImageReadReads(t *testing.T) {
 		thinMachO(cpuTypeX86_64, superblob(slotBlob{0, directory("intel")}))}
 	arm := slice{cpuTypeARM64, cpuSubtypeARM64E | 0x80000000,
 		thinMachO(cpuTypeARM64, superblob(slotBlob{0, directory("arm")}))}
+	binary.LittleEndian.PutUint32(arm.image[8:], arm.subtype) // as universal writes it
 	fat := universal(intel, arm)
 	offset, length, err := Slice(bytes.NewReader(fat), int64(len(fat)), HostAppleSilicon)
 	if err != nil || length != int64(len(arm.image)) ||
@@ -820,7 +829,11 @@ func TestEndsPastFourGiBAreRefused(t *testing.T) {
 		thin := sparseFile{regions: map[int64][]byte{0: header, signatureStart: signature},
 			size: size}
 		got, err := Read(thin, size, HostAppleSilicon)
-		if err != nil || (got.Status == StatusAdhoc) != test.want {
+		want := StatusMalformed
+		if test.want {
+			want = StatusAdhoc
+		}
+		if err != nil || got.Status != want {
 			t.Errorf("signature %s: Read = %+v %v, want read %v", name, got, err, test.want)
 		}
 	}
@@ -834,5 +847,59 @@ func TestHasSectionChecksEveryCommand(t *testing.T) {
 	binary.LittleEndian.PutUint32(image[16:], 2)
 	if got, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo"); err != nil || got {
 		t.Errorf("HasSection = %v %v, want no section", got, err)
+	}
+}
+
+// TestHasSectionRefusesAShortSegment: a segment command shorter than its structure after the
+// section is found is one parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c refuses, for
+// LC_SEGMENT as for LC_SEGMENT_64, so the image has no section.
+func TestHasSectionRefusesAShortSegment(t *testing.T) {
+	for _, command := range []uint32{loadSegment64, loadSegment} {
+		image := segmentImage(1, "__go_buildinfo")
+		short := make([]byte, 8)
+		binary.LittleEndian.PutUint32(short[0:], command)
+		binary.LittleEndian.PutUint32(short[4:], 8)
+		image = append(image, short...)
+		binary.LittleEndian.PutUint32(image[16:], 2)
+		binary.LittleEndian.PutUint32(image[20:], binary.LittleEndian.Uint32(image[20:])+8)
+		if got, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo"); err != nil || got {
+			t.Errorf("short command %#x: HasSection = %v %v, want no section", command, got, err)
+		}
+	}
+}
+
+// TestACodeDirectoryCoveringNothingIsMalformed: ubc_cs_blob_add in xnu-12377.121.6
+// bsd/kern/ubc_subr.c refuses a signature whose code directory's range, from the scatter
+// vector's first page, or 0, to codeLimit rounded up to a page, is empty, so a codeLimit of 0 is
+// malformed, and a codeLimit of 1, which rounds up to a page, is not.
+func TestACodeDirectoryCoveringNothingIsMalformed(t *testing.T) {
+	for limit, want := range map[uint32]Status{0: StatusMalformed, 1: StatusAdhoc} {
+		directory := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+		binary.BigEndian.PutUint32(directory[32:], limit)
+		image := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+		if got, err := read(t, image, HostAppleSilicon); err != nil || got.Status != want {
+			t.Errorf("codeLimit %d: Read = %+v %v, want %s", limit, got, err, want)
+		}
+	}
+}
+
+// TestASliceWhoseHeaderDisagreesIsMalformed: exec_mach_imgact in xnu-12377.121.6
+// bsd/kern/kern_exec.c refuses a slice whose thin header's CPU type and subtype are not its fat
+// entry's, so Read reads it as malformed and Slice returns no image.
+func TestASliceWhoseHeaderDisagreesIsMalformed(t *testing.T) {
+	image := thinMachO(cpuTypeARM64, superblob(slotBlob{0, codeDirectoryBlob(0x20400, flagAdhoc, 2,
+		"tool", "")}))
+	file := universal(struct {
+		cpuType, subtype uint32
+		image            []byte
+	}{cpuTypeARM64, cpuSubtypeARM64E, image})
+	// The arm64e entry's image says arm64.
+	binary.LittleEndian.PutUint32(file[8+20+8:], cpuSubtypeARM64All)
+	if got, err := read(t, file, HostAppleSilicon); err != nil || got.Status != StatusMalformed {
+		t.Errorf("Read = %+v %v, want malformed", got, err)
+	}
+	if _, length, err := Slice(bytes.NewReader(file), int64(len(file)), HostAppleSilicon); err != nil ||
+		length >= 0 {
+		t.Errorf("Slice length %d %v, want a negative length", length, err)
 	}
 }
