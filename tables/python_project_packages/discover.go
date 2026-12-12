@@ -139,7 +139,10 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			continue
 		}
 		if file.SearchAll != nil && setting != pipfileOff {
-			if setting == pipfileUnusable && file.SearchAll.DroppedValues > file.DroppedValues {
+			// An unusable Pipfile is reported when the setting changes a package's kind or host.
+			sameSource := func(off, on lockEntry) bool { return off.Kind == on.Kind && off.Host == on.Host }
+			if setting == pipfileUnusable &&
+				!slices.EqualFunc(file.Entries, file.SearchAll.Entries, sameSource) {
 				notes = append(notes, row{SourceFile: pipfileFile,
 					Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
 			}

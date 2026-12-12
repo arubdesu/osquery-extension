@@ -111,7 +111,7 @@ func TestUVDistributionAlias(t *testing.T) {
 func TestUVStructureRefusals(t *testing.T) {
 	good := uvRegistry("requests", "2.32.3")
 	for name, content := range map[string]string{
-		"not TOML":            uvLock(good) + "[[package]\n",
+		"not TOML":            good + "[[package]\n",
 		"no name":             strings.Replace(good, "name = \"requests\"\n", "", 1),
 		"a name not a string": strings.Replace(good, "name = \"requests\"", "name = 1", 1),
 		"no source":           strings.Replace(good, "source = { registry = \"https://pypi.org/simple\" }\n", "", 1),
@@ -871,16 +871,16 @@ func TestPipenvColumns(t *testing.T) {
 	if _, replaced := entries["requests@2.31.0"]; replaced || entries["sphinx@8.1.3"].Name != "" {
 		t.Errorf("a repeated package or category kept its earlier value: %+v", result.Entries)
 	}
-	// A package that names no index, of sources both remote and local, has neither kind nor host.
+	// A package that names no index installs from the first source, pypi.
 	for key, want := range map[string][4]string{
 		"requests@2.32.3": {dependencyTypeProd, "default,develop", kindRemote, "pypi.org"},
 		"internal@1.0":    {dependencyTypeProd, "default", kindRemote, "pypi.corp.example.com"},
 		"viagit@1.0":      {dependencyTypeProd, "default", kindGit, "github.com"},
 		"wheel@1.0":       {dependencyTypeProd, "default", kindRemote, "files.example.com"},
 		"vendored@0.1":    {dependencyTypeProd, "default", kindLocal, ""},
-		"pytest@8.3.3":    {dependencyTypeDev, "develop", "", ""},
-		"mkdocs@1.6.1":    {"", "docs", "", ""},
-		"badhash@1.0":     {dependencyTypeProd, "default", "", ""},
+		"pytest@8.3.3":    {dependencyTypeDev, "develop", kindRemote, "pypi.org"},
+		"mkdocs@1.6.1":    {"", "docs", kindRemote, "pypi.org"},
+		"badhash@1.0":     {dependencyTypeProd, "default", kindRemote, "pypi.org"},
 		"localfile@1.0":   {dependencyTypeProd, "default", kindLocal, ""},
 		"fromlocal@1.0":   {dependencyTypeProd, "default", kindLocal, ""},
 	} {
@@ -892,10 +892,9 @@ func TestPipenvColumns(t *testing.T) {
 	}
 	// ranged, broken, badtype, and unpinned and bare from an index with no version, are dropped,
 	// nover, viahg and app are skipped without a count, and the corp source's userinfo, badhash's
-	// hash, localfile's userinfo, and the index of pytest, mkdocs and badhash, which name none of
-	// the three sources, are dropped values.
-	if len(result.Entries) != 10 || result.Dropped != 5 || result.DroppedValues != 6 {
-		t.Errorf("%d entries, %d dropped, %d dropped values, want 10, 5 and 6", len(result.Entries),
+	// hash and localfile's userinfo are dropped values.
+	if len(result.Entries) != 10 || result.Dropped != 5 || result.DroppedValues != 3 {
+		t.Errorf("%d entries, %d dropped, %d dropped values, want 10, 5 and 3", len(result.Entries),
 			result.Dropped, result.DroppedValues)
 	}
 }

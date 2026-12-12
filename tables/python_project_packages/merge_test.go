@@ -1023,9 +1023,11 @@ func TestHostsAsUsed(t *testing.T) {
 	}
 }
 
-// TestPipenvDefaultSource: a pin that names no index installs from the lock file's only source,
-// and is withheld and counted when there are several, as the Pipfile can let pip take it from
-// any of them, while a named index is read as before.
+// TestPipenvDefaultSource: a pin that names no index installs from the lock file's first source
+// when pipenv can read that source's name, and a named index from the source pipenv's lookup
+// finds. A pin whose source this table cannot tell, as the first source has no `name`, the lookup
+// finds none or meets a source with no `name` first, or the lock file has no sources and pipenv
+// reads the Pipfile's, is withheld with no kind and counted.
 func TestPipenvDefaultSource(t *testing.T) {
 	lock := func(sources, pin string) parseResult {
 		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
@@ -1042,8 +1044,27 @@ func TestPipenvDefaultSource(t *testing.T) {
 	two := `{"name": "corp", "url": "https://pypi.example.com/simple"}, ` +
 		`{"name": "pypi", "url": "https://pypi.org/simple"}`
 	several := lock(two, `{"version": "==1.0"}`)
-	if entry := byName(several)["demo@1.0"]; entry.Host != "" || several.DroppedValues != 1 {
-		t.Errorf("several sources: %+v, want no host and one dropped value", several)
+	if entry := byName(several)["demo@1.0"]; entry.Host != "pypi.example.com" ||
+		several.DroppedValues != 0 {
+		t.Errorf("several sources: %+v, want the first, pypi.example.com", several)
+	}
+	nullName := lock(`{"name": null, "url": "file:///srv/simple"}, {"name": "pypi", "url": "https://pypi.org/simple"}`,
+		`{"version": "==1.0"}`)
+	if entry := byName(nullName)["demo@1.0"]; entry.Kind != kindLocal || nullName.DroppedValues != 0 {
+		t.Errorf("a first source with a null name: %+v, want local", nullName)
+	}
+	keyless := `{"url": "https://pypi.example.com/simple"}, {"name": "pypi", "url": "https://pypi.org/simple"}`
+	for name, withheld := range map[string]parseResult{
+		"no sources":                      lock(``, `{"version": "==1.0"}`),
+		"no sources, a named index":       lock(``, `{"version": "==1.0", "index": "pypi"}`),
+		"an index no source names":        lock(two, `{"version": "==1.0", "index": "other"}`),
+		"a first source with no name":     lock(keyless, `{"version": "==1.0"}`),
+		"a name after a source with none": lock(keyless, `{"version": "==1.0", "index": "pypi"}`),
+	} {
+		if entry := byName(withheld)["demo@1.0"]; entry.Name == "" || entry.Kind != "" ||
+			entry.Host != "" || withheld.DroppedValues != 1 {
+			t.Errorf("%s: %+v, want no kind or host and one dropped value", name, withheld)
+		}
 	}
 	named := lock(two, `{"version": "==1.0", "index": "pypi"}`)
 	if entry := byName(named)["demo@1.0"]; entry.Host != "pypi.org" || named.DroppedValues != 0 {
@@ -1251,9 +1272,9 @@ func TestPipenvSearchAllListing(t *testing.T) {
 		byName(single)["six@1.16.0"].Host != "pypi.org" {
 		t.Errorf("one source: %+v, want both from pypi.org and no second listing", single)
 	}
-	if byName(remote)["requests@2.32.3"].Host != "pypi.org" || remote.DroppedValues != 1 ||
-		remote.SearchAll == nil {
-		t.Fatalf("several sources, setting off: %+v, want requests from pypi.org and six withheld", remote)
+	if byName(remote)["requests@2.32.3"].Host != "pypi.org" || remote.DroppedValues != 0 ||
+		byName(remote)["six@1.16.0"].Host != "pypi.org" || remote.SearchAll == nil {
+		t.Fatalf("several sources, setting off: %+v, want both from pypi.org, the first", remote)
 	}
 	all := *remote.SearchAll
 	if entry := byName(all)["requests@2.32.3"]; entry.Host != "" || entry.Kind != kindRemote ||
@@ -1351,6 +1372,74 @@ func TestUVMarkersAndStaticMetadata(t *testing.T) {
 		result := parseUV([]byte(lock(testCase.top, testCase.extra)))
 		if result.Malformed != testCase.malformed {
 			t.Errorf("%s: %+v, want malformed %v", name, result, testCase.malformed)
+		}
+	}
+}
+
+// TestUVWheelHashRule: uv requires a hash on each wheel of a url or path package, and of a git
+// package whose query has a `path` pair, refuses one on a directory, editable or virtual
+// package's wheel and on any other git package's, and allows either on a registry package's.
+func TestUVWheelHashRule(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	git := func(query string) string {
+		return `{ git = "https://github.com/o/r` + query + `#` + commit + `" }`
+	}
+	for source, needsHash := range map[string]string{
+		`{ registry = "https://pypi.org/simple" }`:          "either",
+		`{ url = "https://files.example.com/demo.tar.gz" }`: "yes",
+		`{ path = "dist/demo-1.0.tar.gz" }`:                 "yes",
+		git("?path=sub/demo.tar.gz"):                        "yes",
+		git("?p%61th=sub"):                                  "yes",
+		git("?rev=" + commit):                               "no",
+		git(""):                                             "no",
+		`{ directory = "demo" }`:                            "no",
+		`{ editable = "demo" }`:                             "no",
+		`{ virtual = "demo" }`:                              "no",
+	} {
+		for _, hashed := range []bool{true, false} {
+			wheel := `{ filename = "demo-1.0-py3-none-any.whl" }`
+			if hashed {
+				wheel = `{ filename = "demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`
+			}
+			result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+				"source = " + source + "\nwheels = [" + wheel + "]\n\n")))
+			wantMalformed := (needsHash == "yes" && !hashed) || (needsHash == "no" && hashed)
+			if result.Malformed != wantMalformed {
+				t.Errorf("%s, hash %v: %+v, want malformed %v", source, hashed, result, wantMalformed)
+			}
+		}
+	}
+}
+
+// TestPoetryMarkerTypes: Poetry 2.1 reads a package's `markers` as a string, or as a table whose
+// value for each of the package's groups is a string or a value Python reads as false, and fails
+// on any other, unless the package has no groups.
+func TestPoetryMarkerTypes(t *testing.T) {
+	for markers, wantMalformed := range map[string]bool{
+		``:                                    false,
+		`markers = "python_version >= '3.9'"`: false,
+		`markers = { main = "sys_platform == 'linux'" }`: false,
+		`markers = { main = "*", other = 1 }`:            false,
+		`markers = { main = false }`:                     false,
+		`markers = { main = 0 }`:                         false,
+		`markers = { main = [] }`:                        false,
+		`markers = { main = {} }`:                        false,
+		`markers = {}`:                                   false,
+		`markers = { main = 1 }`:                         true,
+		`markers = { main = true }`:                      true,
+		`markers = { main = ["x"] }`:                     true,
+		`markers = { main = 1979-05-27 }`:                true,
+		`markers = 1`:                                    true,
+		`markers = ["python_version >= '3.9'"]`:          true,
+		`markers = false`:                                true,
+	} {
+		for _, groups := range []string{`groups = ["main"]`, `groups = []`} {
+			result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("requests", "2.32.3",
+				groups, markers, poetryFiles))))
+			want := wantMalformed && groups != `groups = []`
+			if result.Malformed != want {
+				t.Errorf("%s, %s: %+v, want malformed %v", markers, groups, result, want)
+			}
 		}
 	}
 }

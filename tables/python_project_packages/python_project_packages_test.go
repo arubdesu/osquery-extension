@@ -544,7 +544,8 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 // TestPipfileSearchAllSources: a named index's host in a Pipfile.lock with several sources is
 // reported only when the Pipfile beside it was read and leaves `install_search_all_sources` off,
 // and is otherwise withheld and counted, with a row about a Pipfile that could not be parsed. A
-// lock file with one source reports its host whatever the Pipfile says.
+// lock file with one source reports its host whatever the Pipfile says, and a uv.lock beside them
+// keeps its own completeness.
 func TestPipfileSearchAllSources(t *testing.T) {
 	lock := func(sources string) string {
 		return `{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, "default": ` +
@@ -553,23 +554,30 @@ func TestPipfileSearchAllSources(t *testing.T) {
 	two := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
 		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`)
 	one := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
+	userinfo := lock(`{"name": "pypi", "url": "https://user@pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`)
 	off := "[pipenv]\ninstall_search_all_sources = false\n"
 	for name, testCase := range map[string]struct {
 		lock, pipfile string
 		host          string
 		warnings      []string
 	}{
-		"setting off":      {two, off, "pypi.org", nil},
-		"no pipenv table":  {two, "[packages]\nrequests = \"*\"\n", "pypi.org", nil},
-		"setting on":       {two, "[pipenv]\ninstall_search_all_sources = true\n", "", []string{"values"}},
-		"setting a string": {two, "[pipenv]\ninstall_search_all_sources = \"false\"\n", "", []string{"values"}},
-		"no Pipfile":       {two, "", "", []string{"values"}},
-		"malformed":        {two, "[pipenv\n", "", []string{"unusable", "values"}},
-		"one source":       {one, "", "pypi.org", nil},
-		"too large":        {two, strings.Repeat("#", maxLockfileSize+1), "", []string{"values", "large"}},
-		"one source, on":   {one, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
+		// The userinfo dropped with the setting off counts as many values as the host withheld
+		// with it on.
+		"userinfo, setting off": {userinfo, off, "pypi.org", []string{"values"}},
+		"userinfo, malformed":   {userinfo, "[pipenv\n", "", []string{"unusable", "values"}},
+		"setting off":           {two, off, "pypi.org", nil},
+		"no pipenv table":       {two, "[packages]\nrequests = \"*\"\n", "pypi.org", nil},
+		"setting on":            {two, "[pipenv]\ninstall_search_all_sources = true\n", "", []string{"values"}},
+		"setting a string":      {two, "[pipenv]\ninstall_search_all_sources = \"false\"\n", "", []string{"values"}},
+		"no Pipfile":            {two, "", "", []string{"values"}},
+		"malformed":             {two, "[pipenv\n", "", []string{"unusable", "values"}},
+		"one source":            {one, "", "pypi.org", nil},
+		"too large":             {two, strings.Repeat("#", maxLockfileSize+1), "", []string{"values", "large"}},
+		"one source, on":        {one, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
 	} {
-		files := map[string]string{pipenvLockFile: testCase.lock}
+		files := map[string]string{pipenvLockFile: testCase.lock, uvLockFile: uvLock(
+			"[[package]]\nname = \"six\"\nversion = \"1.16.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")}
 		if testCase.pipfile != "" {
 			files[pipfileFile] = testCase.pipfile
 		}
@@ -595,15 +603,27 @@ func TestPipfileSearchAllSources(t *testing.T) {
 				t.Errorf("%s: warning %q, want %q", name, got[index], want[index])
 			}
 		}
+		complete := "1"
+		if len(testCase.warnings) > 0 {
+			complete = "0"
+		}
+		found := map[string]int{}
 		for _, r := range rows {
-			complete := "1"
-			if testCase.host == "" {
-				complete = "0"
+			found[r["package_name"]]++
+			switch r["package_name"] {
+			case "requests":
+				if r["resolved_host"] != testCase.host || r["resolved_kind"] != kindRemote ||
+					r["scan_complete"] != complete {
+					t.Errorf("%s: row = %v, want host %q", name, r, testCase.host)
+				}
+			case "six":
+				if r["source_file"] != uvLockFile || r["scan_complete"] != "1" {
+					t.Errorf("%s: uv.lock row = %v, want complete", name, r)
+				}
 			}
-			if r["package_name"] == "requests" && (r["resolved_host"] != testCase.host ||
-				r["resolved_kind"] != kindRemote || r["scan_complete"] != complete) {
-				t.Errorf("%s: row = %v, want host %q", name, r, testCase.host)
-			}
+		}
+		if found["requests"] != 1 || found["six"] != 1 {
+			t.Errorf("%s: rows %v, want one requests and one six", name, found)
 		}
 	}
 }

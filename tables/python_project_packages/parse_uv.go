@@ -406,6 +406,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	if !ok {
 		return read, false
 	}
+	hashRule, needsHash := uvWheelHashRule(read.sourceKind, read.sourceValue)
 	for _, wheel := range wheels {
 		// uv names a wheel by its url, path or filename, and refuses one with none
 		// (`TryFrom<WheelWire> for Wheel`).
@@ -421,6 +422,9 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 			return read, false
 		}
 		if read.hashes, ok = appendUVHash(read.hashes, wheel["hash"]); !ok {
+			return read, false
+		}
+		if _, hashed := wheel["hash"]; hashRule && hashed != needsHash {
 			return read, false
 		}
 	}
@@ -888,6 +892,31 @@ func uvGitSource(location string) bool {
 		}
 	}
 	return !isRevision || !uvCommit(revision) || strings.EqualFold(revision, fragment)
+}
+
+// uvWheelHashRule reports whether uv requires a package's wheels to have or to lack a hash, and
+// which (`Source::requires_hash`, checked in `Lock::new`): a url or path source requires one, a git
+// source requires one when its query has a `path` pair (`GitSource::from_url`) and otherwise
+// refuses one, a directory, editable or virtual source refuses one, and a registry source allows
+// either.
+func uvWheelHashRule(kind, location string) (rule, needsHash bool) {
+	switch kind {
+	case "url", "path":
+		return true, true
+	case "directory", "editable", "virtual":
+		return true, false
+	case "git":
+		rest, _, _ := strings.Cut(location, "#")
+		_, query, _ := strings.Cut(rest, "?")
+		for pair := range strings.SplitSeq(query, "&") {
+			key, _, _ := strings.Cut(pair, "=")
+			if formValue(key) == "path" {
+				return true, true
+			}
+		}
+		return true, false
+	}
+	return false, false
 }
 
 // uvAmbiguousCredentials reports whether uv refuses a URL as one whose credentials are ambiguous

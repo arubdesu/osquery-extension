@@ -137,10 +137,11 @@ func parsePipenv(data []byte) parseResult {
 	for name, location := range sources.byName {
 		indexes[name] = newPipenvIndex(location)
 	}
-	var unnamed *pipenvIndex
-	if sources.count == 1 {
-		first := newPipenvIndex(sources.first)
-		unnamed = &first
+	// A package that names no index installs from the first source, whose `name` pipenv reads.
+	var first *pipenvIndex
+	if sources.count > 0 && sources.firstKeyed {
+		index := newPipenvIndex(sources.first)
+		first = &index
 	}
 	switch {
 	case !ok:
@@ -167,7 +168,7 @@ func parsePipenv(data []byte) parseResult {
 		for _, category := range order {
 			for _, entry := range categories[category] {
 				if !entry.replaced {
-					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, unnamed: unnamed,
+					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
 						count: sources.count, anyKind: anyKind}, searchAll)
 				}
 			}
@@ -183,11 +184,12 @@ func parsePipenv(data []byte) parseResult {
 	return result
 }
 
-// pipenvIndexes are what a package's index is read from: the named sources, the only source when
-// there is one, the number of sources and the kind every source has, or empty when they differ.
+// pipenvIndexes are what a package's index is read from: the named sources pipenv's lookup
+// reaches, the first source when pipenv can read its name, the number of sources and the kind
+// every source has, or empty when they differ.
 type pipenvIndexes struct {
 	named   map[string]pipenvIndex
-	unnamed *pipenvIndex
+	first   *pipenvIndex
 	count   int
 	anyKind string
 }
@@ -349,6 +351,10 @@ type pipenvSources struct {
 	count  int
 	// local and remote report whether any source is a `file:` index on this disk, and any other.
 	local, remote bool
+	// firstKeyed reports whether the first source has a `name` key, which pipenv reads for a
+	// package that names no index, and keyless whether a source before the one a name finds has
+	// none, where pipenv's lookup fails (`source["name"]` in `do_install_dependencies`).
+	firstKeyed, keyless bool
 }
 
 // pipenvIndex is a source's location, read once for every package from it, and its identity, a
@@ -421,7 +427,7 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			return false, false
 		}
 		name, location = "", ""
-		named, hasURL := false, false
+		named, hasURL, keyed := false, false, false
 		for decoder.More() {
 			key, err := decoder.Token()
 			if err != nil {
@@ -437,7 +443,7 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 				hasURL = json.Unmarshal(value, &location) == nil
 			case "name":
 				// JSON keeps the last of a repeated key, and decoding null leaves a string as it was.
-				name = ""
+				name, keyed = "", true
 				named = !jsonNull(value) && json.Unmarshal(value, &name) == nil
 			}
 		}
@@ -451,13 +457,14 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			sources.remote = true
 		}
 		if sources.count++; sources.count == 1 {
-			sources.first = strings.Clone(location)
+			sources.first, sources.firstKeyed = strings.Clone(location), keyed
 		}
-		if _, keep := wanted[name]; keep && named && hasURL {
+		if _, keep := wanted[name]; keep && named && hasURL && !sources.keyless {
 			if _, seen := sources.byName[name]; !seen {
 				sources.byName[strings.Clone(name)] = strings.Clone(location)
 			}
 		}
+		sources.keyless = sources.keyless || !keyed
 	}
 	_, err := decoder.Token()
 	return valid, err == nil
@@ -572,22 +579,23 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		found.location, found.locationOK = localLocation(file + localPath)
 		found.identity = file + localPath
 	default:
-		found.location, found.locationOK = resolution{Kind: kindRemote}, true
+		// A package is withheld and counted unless its source is known: with the setting off, the
+		// source it names, or the first for one that names none (`do_install_dependencies`).
+		// With no sources in the lock file pipenv reads the Pipfile's, and a name its lookup
+		// does not reach stops the install, so neither has a kind. A named index still tells
+		// apart two packages with no hash that passes.
+		found.location, found.locationOK = resolution{}, false
 		source, named := indexes.named[index]
 		switch {
-		case indexes.count > 1 && (index == "" || searchAll):
-			// One of several sources, which this table cannot tell, is withheld and counted, and
-			// a named index still tells apart two packages with no hash that passes.
-			found.location, found.locationOK = resolution{Kind: indexes.anyKind}, false
+		case indexes.count > 1 && searchAll:
+			found.location.Kind = indexes.anyKind
 			if named {
 				found.index = source.identity
 			}
-			named = false
+		case index == "" && indexes.first != nil:
+			found.location, found.locationOK, found.index = indexes.first.location,
+				indexes.first.ok, indexes.first.identity
 		case index != "" && named:
-		case index == "" && indexes.unnamed != nil:
-			source, named = *indexes.unnamed, true
-		}
-		if named {
 			found.location, found.locationOK, found.index = source.location, source.ok,
 				source.identity
 		}

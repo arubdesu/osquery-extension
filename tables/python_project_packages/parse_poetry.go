@@ -126,7 +126,8 @@ func readPoetryPackage(table map[string]any, version string,
 	}
 	var groups []string
 	if version == poetryGroupsVersion {
-		if groups, ok = stringList(table["groups"]); !ok || table["groups"] == nil {
+		if groups, ok = stringList(table["groups"]); !ok || table["groups"] == nil ||
+			!poetryMarkers(table["markers"], groups) {
 			return found, false
 		}
 	} else if category, present := table["category"]; present {
@@ -147,6 +148,28 @@ func readPoetryPackage(table map[string]any, version string,
 		found.dependencyType = dependencyTypeOptional
 	}
 	return found, true
+}
+
+// poetryMarkers reports whether Poetry reads a package's `markers` for its groups
+// (`Locker.locked_packages`): a string, or a table whose value for each group is a string or a
+// value Python reads as false, which Poetry takes as any marker. Poetry reads nothing when the
+// package has no groups. A marker string is parsed by poetry-core's grammar, which this table
+// does not check.
+func poetryMarkers(value any, groups []string) bool {
+	if _, isString := value.(string); isString || value == nil || len(groups) == 0 {
+		return true
+	}
+	markers, isTable := value.(map[string]any)
+	if !isTable {
+		return false
+	}
+	for _, group := range groups {
+		marker, present := markers[group]
+		if _, isString := marker.(string); present && !isString && pythonTrue(marker) {
+			return false
+		}
+	}
+	return true
 }
 
 // poetryBackslashSeparates is true where Python's `Path` reads `\` as a path separator, which is
