@@ -192,7 +192,8 @@ func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
 
 // TestThePrefixIsNotProbedWithoutAccountsOrTime: with no accounts the prefix is not probed and
 // gives no row, and with the time budget spent or the query cancelled before it is probed, each
-// account gets the before-home finding, with the prefix's directory, without probing or listing.
+// account gets the before-shared-directory finding, which does not say its home went unscanned,
+// with the prefix's directory, without probing or listing.
 func TestThePrefixIsNotProbedWithoutAccountsOrTime(t *testing.T) {
 	probes := 0
 	seams := testSeams()
@@ -211,18 +212,18 @@ func TestThePrefixIsNotProbedWithoutAccountsOrTime(t *testing.T) {
 	rows := state.prefixRows(t.Context(), accounts, time.Now().Add(-time.Second))
 	bin := filepath.ToSlash(filepath.Join(state.prefix, "bin"))
 	if probes != 0 || len(rows) != 2 || rows[0].User != "alice" || rows[1].User != "bob" ||
-		rows[0].Warning.Code != projectscan.WarnBudgetExhaustedPreHome ||
-		rows[1].Warning.Code != projectscan.WarnBudgetExhaustedPreHome ||
+		rows[0].Warning.Code != projectscan.WarnBudgetExhaustedPreShared ||
+		rows[1].Warning.Code != projectscan.WarnBudgetExhaustedPreShared ||
 		rows[1].Entry.Directory != bin {
-		t.Errorf("past the deadline: probed %d times, rows %+v, want a before-home budget row "+
+		t.Errorf("past the deadline: probed %d times, rows %+v, want a before-shared budget row "+
 			"for each", probes, rows)
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	rows = state.prefixRows(cancelled, accounts, farDeadline())
-	if probes != 0 || len(rows) != 2 || rows[0].Warning.Code != projectscan.WarnCancelledPreHome ||
-		rows[1].Warning.Code != projectscan.WarnCancelledPreHome || rows[0].Entry.Directory != bin {
-		t.Errorf("cancelled: probed %d times, rows %+v, want a before-home cancelled row for each",
+	if probes != 0 || len(rows) != 2 || rows[0].Warning.Code != projectscan.WarnCancelledPreShared ||
+		rows[1].Warning.Code != projectscan.WarnCancelledPreShared || rows[0].Entry.Directory != bin {
+		t.Errorf("cancelled: probed %d times, rows %+v, want a before-shared cancelled row for each",
 			probes, rows)
 	}
 }

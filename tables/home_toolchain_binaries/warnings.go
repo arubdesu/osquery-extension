@@ -51,6 +51,17 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"account, so some of its binaries may not be listed",
 	projectscan.WarnCancelledInHome: "the query was cancelled part way through this account, so " +
 		"some of its binaries may not be listed",
+	projectscan.WarnBudgetExhaustedPreShared: "the query budget was exhausted before the " +
+		"Homebrew prefix's bin directory was listed, so this account's binaries there are not " +
+		"listed",
+	projectscan.WarnCancelledPreShared: "the query was cancelled before the Homebrew prefix's " +
+		"bin directory was listed, so this account's binaries there are not listed",
+	projectscan.WarnRowLimitPreShared: "the query reached the number of binary rows this table " +
+		"returns before the Homebrew prefix's bin directory was listed, so this account's " +
+		"binaries there are not listed",
+	projectscan.WarnOutputSizePreShared: "the query reached the number of bytes this table " +
+		"returns before the Homebrew prefix's bin directory was listed, so this account's " +
+		"binaries there are not listed",
 
 	warnDirectoryUnreadable: "this directory exists and could not be listed, or is a symbolic " +
 		"link, which is not followed, so its binaries are not listed",

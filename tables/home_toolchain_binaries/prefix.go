@@ -53,12 +53,13 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		return row{Entry: binaryEntry{Directory: dir}, Warning: w}
 	}
 	// Under every account, since which own an entry is not known before the listing, and with
-	// the before-home codes, since nothing of the prefix was listed. A cancellation reaches this
-	// when it lands after projectscan's own check, which returns before calling this.
+	// the before-shared-directory codes, which say only that nothing of the prefix was listed.
+	// A cancellation reaches this when it lands after projectscan's own check, which returns
+	// before calling this.
 	if !fsscan.BudgetRemains(ctx, deadline) {
-		code := projectscan.WarnBudgetExhaustedPreHome
+		code := projectscan.WarnBudgetExhaustedPreShared
 		if ctx.Err() != nil {
-			code = projectscan.WarnCancelledPreHome
+			code = projectscan.WarnCancelledPreShared
 		}
 		var out []row
 		for _, account := range accounts {
