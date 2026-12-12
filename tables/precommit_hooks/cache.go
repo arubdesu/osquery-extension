@@ -20,8 +20,10 @@ import (
 // the environment of the process that ran pre-commit, which a table cannot read for an account, so
 // only the default location is read. Store._new_repo clones each hook repository into
 // tempfile.mkdtemp(prefix='repo') under the store, and records the repository, the revision and
-// the clone's path in the SQLite database db.db. This table does not read db.db, which would
-// need a SQLite reader: it reads what git wrote in each clone instead. Store.clone runs
+// the clone's path in the SQLite database db.db. db.db is pre-commit's own ledger, which
+// osquery's automatic table construction (ATC) reads, so this table reads what git wrote in each
+// clone instead, and the README gives the ATC configuration and the join on the clone's path.
+// Store.clone runs
 // `git init`, `git remote add origin <repo>`, `git fetch origin <rev> --depth=1` and
 // `git checkout FETCH_HEAD`, so .git/FETCH_HEAD records the location and the revision fetched and
 // .git/HEAD the commit checked out. When the shallow fetch fails, pre-commit fetches every branch
@@ -103,30 +105,38 @@ func cacheRows(ctx context.Context, account fsscan.UserHome, _ fsscan.ErrClass,
 			continue
 		}
 		if !fsscan.BudgetRemains(ctx, deadline) {
-			code := projectscan.WarnBudgetExhaustedInHome
-			if ctx.Err() != nil {
-				code = projectscan.WarnCancelledInHome
-			}
-			emit([]row{{Warning: projectscan.Warning{Code: code}}})
+			emit([]row{{Warning: projectscan.Warning{Code: budgetCode(ctx)}}})
 			return
 		}
-		if !emit(cloneRows(home, owner, filepath.Join(cacheRel, name))) {
+		rows, stopped := cloneRows(ctx, deadline, home, owner, filepath.Join(cacheRel, name))
+		if !emit(rows) || stopped {
 			return
 		}
 	}
 }
 
+// budgetCode is the warning for a read stopped by the query budget or a cancelled query.
+func budgetCode(ctx context.Context) projectscan.Code {
+	if ctx.Err() != nil {
+		return projectscan.WarnCancelledInHome
+	}
+	return projectscan.WarnBudgetExhaustedInHome
+}
+
 // cloneRows lists one clone. A finding about one of its files is a row with the clone's path, and
 // the clone's rows read scan_complete = 0. A clone whose git files pre-commit and git would not
-// have written lists nothing.
-func cloneRows(home, owner, cloneRel string) []row {
+// have written lists nothing. The budget is checked before each environment's install state is
+// read, and stopped is set when it ran out, with a finding and the environments read so far.
+func cloneRows(ctx context.Context, deadline time.Time, home, owner, cloneRel string) (
+	rows []row, stopped bool) {
 	cachePath := filepath.Join(home, cloneRel)
 	note := func(file string, w projectscan.Warning) []row {
 		return []row{{SourceFile: file, Entry: hookEntry{CachePath: cachePath}, Warning: w}}
 	}
 	names, links, truncated, err := fsscan.ListSubdirNames(home, cloneRel, maxCloneEntries)
 	if err != nil {
-		return note("", projectscan.Warning{Code: warnCloneUnreadable, Class: fsscan.ClassifyError(err)})
+		unreadable := projectscan.Warning{Code: warnCloneUnreadable, Class: fsscan.ClassifyError(err)}
+		return note("", unreadable), false
 	}
 	var findings []row
 	if links > 0 || truncated {
@@ -153,11 +163,11 @@ func cloneRows(home, owner, cloneRel string) []row {
 		entry.RepoKind = ""
 		fetched, finding := readFetchHead(home, owner, cloneRel)
 		if finding != nil {
-			return append(findings, note(fetchHeadFile, *finding)...)
+			return append(findings, note(fetchHeadFile, *finding)...), false
 		}
 		commit, finding := readHead(home, owner, cloneRel)
 		if finding != nil {
-			return append(findings, note(headFile, *finding)...)
+			return append(findings, note(headFile, *finding)...), false
 		}
 		entry.RepoKind, entry.RepoHost, entry.Rev, entry.Commit = fetched.kind, fetched.host,
 			fetched.rev, commit
@@ -166,9 +176,13 @@ func cloneRows(home, owner, cloneRel string) []row {
 				Code: warnValuesDropped, Count: fetched.dropped})...)
 		}
 	}
-	var rows []row
 	dropped, unread := 0, false
 	for _, name := range names {
+		if !fsscan.BudgetRemains(ctx, deadline) {
+			stopped = true
+			findings = append(findings, note("", projectscan.Warning{Code: budgetCode(ctx)})...)
+			break
+		}
 		language, version, isEnvironment := environmentOf(name)
 		if !isEnvironment {
 			// An environment directory with an empty version is the first directory of one whose
@@ -208,7 +222,7 @@ func cloneRows(home, owner, cloneRel string) []row {
 	for index := range rows {
 		rows[index].ScanComplete = complete
 	}
-	return append(rows, findings...)
+	return append(rows, findings...), stopped
 }
 
 // environmentOf reads a directory name in a clone as a hook environment: a known

@@ -1,14 +1,17 @@
 package precommit_hooks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -116,6 +119,36 @@ func TestInstallStateV1(t *testing.T) {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
 		}
+	}
+}
+
+// TestCloneStopsWhenTheBudgetRunsOut: a clone whose read the query budget or a cancellation
+// stops before an environment's install state is read lists what it read, incomplete, with the
+// warning for the stop, and reports that it stopped, so no further clone is read.
+func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	cloneRel := filepath.Join(cacheRel, "repoaaaaaaaa")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, testCase := range map[string]struct {
+		ctx      context.Context
+		deadline time.Time
+		code     projectscan.Code
+	}{
+		"cancelled": {cancelled, time.Now().Add(time.Hour), projectscan.WarnCancelledInHome},
+		"budget":    {context.Background(), time.Now(), projectscan.WarnBudgetExhaustedInHome},
+	} {
+		rows, stopped := cloneRows(testCase.ctx, testCase.deadline, home, "", cloneRel)
+		if !stopped || len(rows) != 2 || rows[0].Entry.Language != "" || rows[0].ScanComplete ||
+			rows[1].Warning.Code != testCase.code {
+			t.Errorf("%s: rows = %+v, stopped %v, want the clone incomplete and %s", name, rows,
+				stopped, testCase.code)
+		}
+	}
+	rows, stopped := cloneRows(context.Background(), time.Now().Add(time.Hour), home, "", cloneRel)
+	if stopped || len(rows) != 1 || rows[0].Entry.Language != "python" || !rows[0].ScanComplete {
+		t.Errorf("rows = %+v, stopped %v, want the environment listed in full", rows, stopped)
 	}
 }
 

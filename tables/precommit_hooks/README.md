@@ -314,7 +314,7 @@ The YAML parser builds a tree of the whole document, which takes up to about 130
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read, and before each clone in the cache, and it does not interrupt an operation already under way. The cache is read after the projects, so a budget the projects use up leaves the cache unread, with a `budget_exhausted_during_home` row.
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read, and before each clone in the cache and each hook environment's install state in a clone, and it does not interrupt an operation already under way. The cache is read after the projects, so a budget the projects use up leaves the cache unread, with a `budget_exhausted_during_home` row. A clone the budget stops partway lists the environments read so far, marked incomplete, with that row and its `cache_path`, and no clone after it is read.
 
 ## Accounts that share a home
 
