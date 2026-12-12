@@ -133,26 +133,26 @@ func parseUV(data []byte) parseResult {
 // and with a source, and a version unless the source is a source tree, when several do or none
 // does. The package it names, with the version and source of the one package of that name filled
 // in where the dependency leaves them out, must be in the file, as `Lock::new` refuses an
-// unrecognized dependency. It runs only when every record and declaration was read, as one past a
-// limit can be the package a declaration names. The manifest's requirements are specifiers, not
-// package names, so they are not checked.
+// unrecognized dependency, and no two packages may have one ID. It runs only when every record and
+// declaration was read, as one past a limit can be the package a declaration names. The
+// manifest's requirements are specifiers, not package names, so they are not checked.
 func uvDependenciesResolve(packages []uvPackage) bool {
-	type packageID struct{ name, version, kind, value, subdirectory string }
-	// id is a package's identity, with a source tree at "." and at "" the same.
-	id := func(name, version, kind, value, subdirectory string) packageID {
-		if value == "." {
-			value = ""
-		}
-		return packageID{name, version, kind, value, subdirectory}
+	id := func(name, version, kind, value, subdirectory string) uvDependency {
+		return uvKey(uvDependency{name, version, kind, value, subdirectory})
 	}
 	count := make(map[string]int, len(packages))
 	only := make(map[string]uvPackage, len(packages))
-	ids := make(map[packageID]struct{}, len(packages))
+	ids := make(map[uvDependency]struct{}, len(packages))
 	for _, read := range packages {
 		count[read.name]++
 		only[read.name] = read
-		ids[id(read.name, read.version, read.sourceKind, read.sourceValue,
-			read.sourceSubdirectory)] = struct{}{}
+		// Two packages with one name, version and source are one ID twice, which uv refuses
+		// (`DuplicatePackage`).
+		own := id(read.name, read.version, read.sourceKind, read.sourceValue, read.sourceSubdirectory)
+		if _, duplicate := ids[own]; duplicate {
+			return false
+		}
+		ids[own] = struct{}{}
 	}
 	for _, read := range packages {
 		for _, section := range read.sections {
@@ -181,6 +181,16 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 		}
 	}
 	return true
+}
+
+// uvKey is a package or dependency as uv compares them: its version as PEP 440 defines equal
+// versions, so `1.0` and `1.0.0` are one version, and a source tree at "." the same as at "".
+func uvKey(dependency uvDependency) uvDependency {
+	dependency.version = pep440Key(dependency.version)
+	if dependency.sourceValue == "." {
+		dependency.sourceValue = ""
+	}
+	return dependency
 }
 
 // uvOwnership reports whether a package is the project's root, the package whose source is
@@ -541,10 +551,11 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	declare := func(sections []uvSection, relationship string) {
 		for _, section := range sections {
 			for _, dependency := range section.dependencies {
-				each, seen := declared[dependency]
+				key := uvKey(dependency)
+				each, seen := declared[key]
 				if !seen {
 					each = &declaration{groups: map[string]struct{}{}}
-					declared[dependency] = each
+					declared[key] = each
 				}
 				if relationshipRank[relationship] > relationshipRank[each.relationship] {
 					each.relationship = relationship
@@ -591,7 +602,7 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		versioned.version = read.version
 		for _, key := range []uvDependency{{name: read.name},
 			{name: read.name, version: read.version}, source, versioned} {
-			each, seen := declared[key]
+			each, seen := declared[uvKey(key)]
 			if !seen {
 				continue
 			}

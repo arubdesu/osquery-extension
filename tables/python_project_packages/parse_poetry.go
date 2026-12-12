@@ -10,10 +10,10 @@ import (
 // poetry.lock is TOML that Poetry writes and reads with its `Locker` (src/poetry/packages/
 // locker.py at 2.5.3). Poetry reads a `lock-version` from 1 to below 3 and refuses a file with
 // none. This table reads the versions a Poetry release writes, `Locker._VERSION` at each release
-// tag: 1.1 from Poetry 1.1 to 1.2, 2.0 from 1.3 to 1.8, and 2.1 from 2.0.
+// tag: 1.0 from Poetry 1.0.10, 1.1 from 1.1 to 1.2, 2.0 from 1.3 to 1.8, and 2.1 from 2.0.
 
 // poetryVersions are the lock-version values a Poetry release writes.
-var poetryVersions = map[string]struct{}{"1.1": {}, "2.0": {}, "2.1": {}}
+var poetryVersions = map[string]struct{}{"1.0": {}, "1.1": {}, "2.0": {}, "2.1": {}}
 
 // poetryGroupsVersion is the first lock-version that writes each package's `groups`, which Poetry
 // then requires (`Locker.locked_packages`).
@@ -51,7 +51,7 @@ func parsePoetry(data []byte) parseResult {
 	if _, known := poetryVersions[version]; !known {
 		return parseResult{Unsupported: true}
 	}
-	// lock-version 1.1 keeps each package's files under [metadata.files], keyed by name.
+	// lock-version 1.0 and 1.1 keep each package's files under [metadata.files], keyed by name.
 	sharedFiles, ok := metadata["files"].(map[string]any)
 	if !ok && metadata["files"] != nil {
 		return malformed
@@ -179,8 +179,9 @@ func poetryHashes(files []map[string]any) ([]string, bool) {
 	return hashes, true
 }
 
-// poetrySharedFiles is lock-version 1.1's [metadata.files], keyed by package name, with each
-// name's list read and checked at most once, however many package records have that name.
+// poetrySharedFiles is the [metadata.files] of lock-version 1.0 and 1.1, keyed by package name,
+// with each name's list read and checked at most once, however many package records have that
+// name.
 type poetrySharedFiles struct {
 	files  map[string]any
 	byName map[string]*poetryNameFiles

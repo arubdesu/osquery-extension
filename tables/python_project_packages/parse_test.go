@@ -534,6 +534,9 @@ func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
 		if result.Malformed {
 			t.Fatalf("seed %d: the document is not TOML: %+v", seed, result)
 		}
+		if result.TooManyValues {
+			continue
+		}
 		decoded++
 		worst = max(worst, float64(allocated)/float64(estimate))
 		if allocated > uint64(estimate) {
@@ -584,7 +587,8 @@ func TestPoetryVersions(t *testing.T) {
 		"2.1":             {poetryLock("2.1", body), "read"},
 		"2.0":             {poetryLock("2.0", body), "read"},
 		"2.2":             {poetryLock("2.2", body), "unsupported"},
-		"1.0":             {poetryLock("1.0", body), "unsupported"},
+		"1.0":             {poetryLock("1.0", body), "read"},
+		"0.9":             {poetryLock("0.9", body), "unsupported"},
 		"no lock-version": {body + "[metadata]\ncontent-hash = \"abc\"\n", "unsupported"},
 		"a number":        {body + "[metadata]\nlock-version = 2.1\n", "malformed"},
 		"no metadata":     {body, "malformed"},

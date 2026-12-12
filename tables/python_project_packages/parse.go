@@ -147,6 +147,14 @@ var (
 		`((-[0-9]+)|([-_.]?(post|rev|r)[-_.]?[0-9]*))?` +
 		`([-_.]?dev[-_.]?[0-9]*)?` +
 		`(\+[a-z0-9]+([-_.][a-z0-9]+)*)?$`)
+	// The same pattern with the parts pep440Key normalizes captured: epoch, release, pre-release
+	// letter and number, post-release number in either spelling, development number and local
+	// label.
+	versionPartsRe = regexp.MustCompile(`^(?i)v?(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+)*)` +
+		`(?:[-_.]?(alpha|a|beta|b|preview|pre|c|rc)[-_.]?([0-9]*))?` +
+		`(?:-([0-9]+)|[-_.]?(post|rev|r)[-_.]?([0-9]*))?` +
+		`(?:[-_.]?(dev)[-_.]?([0-9]*))?` +
+		`(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$`)
 	// A DNS name in lowercase or an IPv4 address, with an optional port.
 	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// The format version a lock file declares: one or two numbers.
@@ -633,6 +641,62 @@ func (budget *recordBudget) mark(result *parseResult) {
 	if budget.spent {
 		result.Truncated, result.RecordCapReached = true, true
 	}
+}
+
+// pep440Key returns a version in one spelling for every spelling PEP 440 defines as equal, as uv's
+// `Version` compares them: no leading `v`, numbers without leading zeros, trailing zeros of the
+// release dropped, `alpha`, `beta`, `c`, `pre` and `preview` as `a`, `b` and `rc`, an implicit
+// pre-release, post-release or development number as 0, and the local label in lowercase with `.`
+// separators. A value that is not a version is returned as written.
+func pep440Key(version string) string {
+	parts := versionPartsRe.FindStringSubmatch(version)
+	if parts == nil {
+		return version
+	}
+	number := func(digits string) string {
+		trimmed := strings.TrimLeft(digits, "0")
+		if trimmed == "" {
+			return "0"
+		}
+		return trimmed
+	}
+	release := strings.Split(parts[2], ".")
+	for index := range release {
+		release[index] = number(release[index])
+	}
+	for len(release) > 1 && release[len(release)-1] == "0" {
+		release = release[:len(release)-1]
+	}
+	key := number(parts[1]) + "!" + strings.Join(release, ".")
+	if parts[3] != "" {
+		letter := map[string]string{"alpha": "a", "a": "a", "beta": "b", "b": "b"}[strings.ToLower(parts[3])]
+		if letter == "" {
+			letter = "rc"
+		}
+		key += letter + number(parts[4])
+	}
+	switch {
+	case parts[5] != "":
+		key += ".post" + number(parts[5])
+	case parts[6] != "":
+		key += ".post" + number(parts[7])
+	}
+	if parts[8] != "" {
+		key += ".dev" + number(parts[9])
+	}
+	if parts[10] != "" {
+		local := strings.FieldsFunc(strings.ToLower(parts[10]), func(char rune) bool {
+			return char == '-' || char == '_' || char == '.'
+		})
+		// A local segment of digits compares as a number, and one with a letter as text.
+		for index, segment := range local {
+			if strings.Trim(segment, "0123456789") == "" {
+				local[index] = number(segment)
+			}
+		}
+		key += "+" + strings.Join(local, ".")
+	}
+	return key
 }
 
 // tomlLimits scans a TOML document once, outside strings and comments, and reports whether its

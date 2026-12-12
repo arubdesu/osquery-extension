@@ -154,6 +154,7 @@ func TestUVDependencyResolution(t *testing.T) {
 		"a name one package has":   {root(`{ name = "sphinx" }`) + uvRegistry("sphinx", "9.0.4"), false},
 		"a version no package has": {root(`{ name = "sphinx", version = "2.0.0" }`) + uvRegistry("sphinx", "9.0.4"), true},
 		"an explicit missing name": {root(`{ name = "ghost", version = "1.0.0", source = { registry = "https://pypi.org/simple" } }`) + uvRegistry("sphinx", "9.0.4"), true},
+		"one package twice":        {root(`{ name = "sphinx", version = "9.0.4", source = { registry = "https://pypi.org/simple" } }`) + uvRegistry("sphinx", "9.0.4") + uvRegistry("sphinx", "9.0.4.0"), true},
 		"another source":           {root(`{ name = "sphinx", source = { registry = "https://other.example/simple" } }`) + uvRegistry("sphinx", "9.0.4"), true},
 	} {
 		result := parseUV([]byte(uvLock(testCase.content)))
@@ -394,6 +395,31 @@ func TestUVManifestRequirements(t *testing.T) {
 	if entry := byName(result)["requests@2.32.3"]; result.Malformed ||
 		entry.Relationship != relationshipDirectRoot {
 		t.Errorf("%+v, want requests direct_root", result)
+	}
+}
+
+// TestUVVersionEquality: a dependency's version names the package whose version PEP 440 defines as
+// equal, as uv compares them, and a source tree at "." is the one at "".
+func TestUVVersionEquality(t *testing.T) {
+	for version, want := range map[string]string{
+		"1.0": "0!1", "1.0.0": "0!1", "v01.2": "0!1.2", "1!2.0": "1!2", "1.0ALPHA1": "0!1a1",
+		"1.0-preview.2": "0!1rc2", "1.0c": "0!1rc0", "1.0-1": "0!1.post1", "1.0.rev": "0!1.post0",
+		"1.0_DEV-3": "0!1.dev3", "1.0+Ubuntu-01": "0!1+ubuntu.1", "x": "x", "": "",
+	} {
+		if got := pep440Key(version); got != want {
+			t.Errorf("pep440Key(%q) = %q, want %q", version, got, want)
+		}
+	}
+	result := parseUV([]byte(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
+		"source = { virtual = \".\" }\ndependencies = [{ name = \"sphinx\", version = \"9.0.4.0\", "+
+		"source = { registry = \"https://pypi.org/simple\" } }, { name = \"tree\", source = "+
+		"{ directory = \".\" } }]\n\n", uvRegistry("sphinx", "8.0.0"), uvRegistry("sphinx", "9.0.4"),
+		"[[package]]\nname = \"tree\"\nversion = \"1.0\"\nsource = { directory = \"\" }\n\n")))
+	entries := byName(result)
+	if result.Malformed || entries["sphinx@9.0.4"].Relationship != relationshipDirectRoot ||
+		entries["sphinx@8.0.0"].Relationship != relationshipIndirect ||
+		entries["tree@1.0"].Relationship != relationshipDirectRoot {
+		t.Errorf("%+v, want sphinx 9.0.4 and tree direct_root", result)
 	}
 }
 

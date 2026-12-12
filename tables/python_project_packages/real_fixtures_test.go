@@ -110,7 +110,7 @@ var realLockfiles = []realFixture{
 // the finding that says so, and lists nothing.
 func TestRealRefusedLockfiles(t *testing.T) {
 	for dir, want := range map[string]warnCode{
-		// Poetry 1.0 wrote no lock-version, and Poetry 2.5.3 refuses the file.
+		// Poetry 1.0.0 to 1.0.9 wrote no lock-version, and Poetry 2.5.3 refuses the file.
 		"poetry-no-lock-version/poetry": warnLockfileUnsupported,
 	} {
 		data, err := os.ReadFile(filepath.Join("testdata", "refused", filepath.FromSlash(dir), poetryLockFile))
