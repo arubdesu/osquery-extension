@@ -433,9 +433,11 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 		if !raceEnabled && allocated > maxDecodeAllocation {
 			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxDecodeAllocation)
 		}
-		// Listing package records allocates past decoding, which the estimate does not cover.
+		// Listing package records allocates past decoding, which the estimate does not cover, and
+		// the checks after decoding, the first use of a regular expression's matcher included,
+		// allocate a small constant amount.
 		if estimate := tomlDecodeBytes(data); !raceEnabled && name != "package records" &&
-			allocated > uint64(estimate) {
+			allocated > uint64(estimate)+64<<10 {
 			t.Errorf("%s: allocated %d bytes, estimated %d", name, allocated, estimate)
 		}
 		if name == "package records" && (len(result.Entries) != maxEntriesPerFile || !result.Truncated) {

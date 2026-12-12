@@ -3,8 +3,11 @@ package python_project_packages
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
 // realFixture is one unmodified lock file under testdata/real, the name parseFile reads it as,
@@ -17,6 +20,8 @@ type realFixture struct {
 	spots   []realSpot
 	// absent are names the file records that are never listed.
 	absent []string
+	// unchecked is the count of a values_unchecked finding, the file's only finding when set.
+	unchecked int
 }
 
 // realSpot is one listed row checked against the file. The name, version and kind find the row,
@@ -83,7 +88,8 @@ var realLockfiles = []realFixture{
 			{"poetry-core", "2.0.0.dev0", kindGit, "github.com", "", "", "", 0},
 		}},
 	// 77 packages, each with its `groups`. mypy has a wheel for every platform.
-	{dir: "poetry-2.1/poetry", source: poetryLockFile, entries: 77,
+	// 19 packages have a marker string, which this table does not check against Poetry's grammar.
+	{dir: "poetry-2.1/poetry", source: poetryLockFile, entries: 77, unchecked: 19,
 		spots: []realSpot{
 			{"cachecontrol", "0.14.4", kindRemote, "", "", dependencyTypeProd, "main", 2},
 			{"mypy", "2.4.1", kindRemote, "", "", dependencyTypeDev, "typing", 52},
@@ -133,8 +139,12 @@ func TestRealLockfiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			parsed := parseFile(fixture.source, data)
-			if parsed.Unusable || len(parsed.Findings) != 0 {
-				t.Fatalf("unusable = %v, findings = %+v, want none", parsed.Unusable, parsed.Findings)
+			var want []projectscan.Warning
+			if fixture.unchecked > 0 {
+				want = []projectscan.Warning{{Code: warnValuesUnchecked, Count: fixture.unchecked}}
+			}
+			if parsed.Unusable || !slices.Equal(parsed.Findings, want) {
+				t.Fatalf("unusable = %v, findings = %+v, want %+v", parsed.Unusable, parsed.Findings, want)
 			}
 			if got := len(parsed.Value.Entries); got != fixture.entries {
 				t.Errorf("entries = %d, want %d", got, fixture.entries)

@@ -1753,6 +1753,35 @@ func TestPipenvPrefetch(t *testing.T) {
 	}
 }
 
+// TestUVWheelPlusUnchecked: a five-part wheel name whose tags have no `.` and a `+` is read by
+// uv's readers of known tags, which this table does not port, so the file is listed and the name
+// counted as unchecked, while any other wheel name with a `+` in a tag is malformed.
+func TestUVWheelPlusUnchecked(t *testing.T) {
+	for filename, want := range map[string]string{
+		"idna-3.10-py3-none-any.whl":       "read",
+		"idna-3.10-py3+1-none-any.whl":     "unchecked",
+		"idna-3.10-py+3-none-any.whl":      "unchecked",
+		"idna-3.10-py3+1.py2-none-any.whl": "malformed",
+		"idna-3.10-1-py3+1-none-any.whl":   "malformed",
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [{ filename = \"" +
+			filename + "\" }]\n\n")))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked == 1 && len(result.Entries) == 1:
+			got = "unchecked"
+		case result.Unchecked != 0:
+			got = "miscounted"
+		}
+		if got != want {
+			t.Errorf("%s: %s (%+v), want %s", filename, got, result, want)
+		}
+	}
+}
+
 // TestUVRegistryVCSScheme: uv reads a registry with a `git+`, `hg+`, `svn+` or `bzr+` scheme as
 // an index URL, so it is remote at its transport's host, or local at a `file:` transport.
 func TestUVRegistryVCSScheme(t *testing.T) {
@@ -1769,6 +1798,128 @@ func TestUVRegistryVCSScheme(t *testing.T) {
 		entry := byName(result)["idna@3.10"]
 		if got := [2]string{entry.Kind, entry.Host}; got != want {
 			t.Errorf("%s: %+v, want %v", registry, result, want)
+		}
+	}
+}
+
+// TestUVSpecifier: one version specifier is read as uv's `VersionSpecifier::from_str` reads it.
+func TestUVSpecifier(t *testing.T) {
+	for specifier, want := range map[string]bool{
+		">=3.9": true, " >= 3.9 ": true, "==1.*": true, "!=1.0.*": true, "==v1!2.*": true,
+		"==1.0+local": true, "!=1.0+local": true, "~=1.0": true, "===1.0": true, "<3": true,
+		">=1.0.post1.dev1": true,
+		"":                 false, ">=": false, "=>3": false, "=1": false, "<>1": false, "1.0": false,
+		"~=1": false, "~=1.0+local": false, "<1.0+local": false, ">=1.0+local": false,
+		">=1.*": false, "~=1.0.*": false, "===1.*": false, "==1.0+local.*": false,
+		"==1.0a1.*": false, "== 1.0 x": false, "===foo": false, ">=1.0.": false,
+	} {
+		if got := uvSpecifier(specifier); got != want {
+			t.Errorf("uvSpecifier(%q) = %v, want %v", specifier, got, want)
+		}
+	}
+	for specifiers, want := range map[string]bool{
+		"": true, ">=3.9,<4": true, ">=3.9, <4": true, ">=3.9,": false, ",": false, " ": false,
+	} {
+		if got := uvSpecifiers(specifiers); got != want {
+			t.Errorf("uvSpecifiers(%q) = %v, want %v", specifiers, got, want)
+		}
+	}
+}
+
+// TestPEP508Requirement: a requirement string is read as uv's `parse_pep508_requirement` reads
+// it, and the `name @ url` form is reported.
+func TestPEP508Requirement(t *testing.T) {
+	for requirement, want := range map[string][2]bool{
+		"idna":                                {false, true},
+		"idna>=1":                             {false, true},
+		"idna (>=1, <2)":                      {false, true},
+		"idna (>=1,)":                         {false, true},
+		"idna >=1,<2,":                        {false, true},
+		"idna[a] >=1 ; python_version >= '3'": {false, true},
+		"idna (>=1) # comment":                {false, true},
+		"idna.tar.gz>=1":                      {false, true},
+		"idna @ https://example.com/idna.whl": {true, true},
+		"idna[a]@file:///srv/idna":            {true, true},
+		"idna,":                               {false, false},
+		"idna (,)":                            {false, false},
+		"idna (>=1":                           {false, false},
+		"idna >=1 # comment":                  {false, false},
+		"idna; nope == 'x'":                   {false, false},
+		"idna >=1.*":                          {false, false},
+		"idna x":                              {false, false},
+		"idna.whl":                            {false, false},
+		"idna.tar.gz":                         {false, false},
+		"idna.zip ; os_name == 'nt'":          {false, false},
+	} {
+		url, ok := pep508Requirement(requirement)
+		if got := [2]bool{url, ok}; got != want {
+			t.Errorf("pep508Requirement(%q) = %v, want %v", requirement, got, want)
+		}
+	}
+}
+
+// TestUVSpecifierFields: uv refuses a file with a version specifier it does not read in
+// `requires-python`, `group-requires-python`, a dependency-metadata `requires-python` or
+// `requires-dist` entry, or a requirement's `specifier` it reads, and lists a file with a
+// `name @ url` requires-dist entry, whose URL is not checked.
+func TestUVSpecifierFields(t *testing.T) {
+	lock := func(requiresPython, top, extra string) string {
+		return "version = 1\nrequires-python = \"" + requiresPython + "\"\n" + top +
+			"\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			extra + "\n\n" + uvRegistry("idna", "3.10")
+	}
+	for name, testCase := range map[string]struct {
+		requiresPython, top, extra string
+		malformed                  bool
+		unchecked                  int
+	}{
+		"valid": {">=3.12,<4", "[manifest]\n" + `requirements = [{ name = "idna", specifier = ">=1" }]` +
+			"\n" + `dependency-metadata = [{ name = "six", requires-python = ">=3", requires-dist = ["idna (>=1) ; os_name == 'nt'"] }]`,
+			"[package.metadata]\n" + `requires-dist = [{ name = "idna", specifier = "==3.*" }]` +
+				"\n[package.group-requires-python]\n" + `dev = ">=3.12"`, false, 0},
+		"requires-python":                {">=3.12,", "", "", true, 0},
+		"requires-python empty":          {"", "", "", false, 0},
+		"group-requires-python":          {">=3.12", "", "[package.group-requires-python]\n" + `dev = ">=3,<"`, true, 0},
+		"manifest group-requires-python": {">=3.12", "[manifest.group-requires-python]\n" + `dev = ">=3,<"`, "", true, 0},
+		"metadata requires-python":       {">=3.12", "[manifest]\n" + `dependency-metadata = [{ name = "six", requires-python = "=>3" }]`, "", true, 0},
+		"manifest specifier":             {">=3.12", "[manifest]\n" + `requirements = [{ name = "idna", specifier = ">=1.*" }]`, "", true, 0},
+		"specifier beside a url": {">=3.12", "[manifest]\n" +
+			`requirements = [{ name = "idna", url = "https://example.com/idna.whl", specifier = ">=1.*" }]`, "", false, 0},
+		"requires-dist specifier": {">=3.12", "", "[package.metadata]\n" + `requires-dist = [{ name = "idna", specifier = "~=1" }]`, true, 0},
+		"metadata list":           {">=3.12", "[manifest]\n" + `dependency-metadata = [{ name = "six", requires-dist = ["idna (>=1"] }]`, "", true, 0},
+		"metadata marker":         {">=3.12", "[manifest]\n" + `dependency-metadata = [{ name = "six", requires-dist = ["idna; nope == 'x'"] }]`, "", true, 0},
+		"metadata url": {">=3.12", "[manifest]\n" +
+			`dependency-metadata = [{ name = "six", requires-dist = ["idna @ https://example.com/idna.whl", "x @ y"] }]`, "", false, 2},
+	} {
+		result := parseUV([]byte(lock(testCase.requiresPython, testCase.top, testCase.extra)))
+		if result.Malformed != testCase.malformed || result.Unchecked != testCase.unchecked ||
+			(!result.Malformed && len(result.Entries) != 1) {
+			t.Errorf("%s: %+v, want malformed %v, %d unchecked", name, result, testCase.malformed, testCase.unchecked)
+		}
+	}
+}
+
+// TestPoetryMarkerUnchecked: a Poetry 2.1 package with a marker string other than an empty one,
+// `*` or `<empty>` is counted as unchecked, and a 2.0 file's markers, which Poetry does not read,
+// are not.
+func TestPoetryMarkerUnchecked(t *testing.T) {
+	for _, testCase := range []struct {
+		version, markers string
+		unchecked        int
+	}{
+		{"2.1", ``, 0},
+		{"2.1", `markers = "*"`, 0},
+		{"2.1", `markers = ""`, 0},
+		{"2.1", `markers = "<empty>"`, 0},
+		{"2.1", `markers = { main = "*", dev = false }`, 0},
+		{"2.1", `markers = "python_version >= '3.9'"`, 1},
+		{"2.1", `markers = { main = "*", dev = "os_name == 'nt'" }`, 1},
+		{"2.0", `markers = "python_version >= '3.9'"`, 0},
+	} {
+		result := parsePoetry([]byte(poetryLock(testCase.version, poetryPackage("requests", "2.32.3",
+			`groups = ["main", "dev"]`, testCase.markers, poetryFiles))))
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != testCase.unchecked {
+			t.Errorf("%s %s: %+v, want %d unchecked", testCase.version, testCase.markers, result, testCase.unchecked)
 		}
 	}
 }

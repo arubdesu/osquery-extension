@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +53,8 @@ type uvPackage struct {
 	// sections are the package's declarations: `dependencies`, each extra of
 	// `optional-dependencies` and each group of `dev-dependencies`.
 	sections []uvSection
+	// unchecked counts the package's wheel file names this table cannot tell uv reads.
+	unchecked int
 }
 
 // uvSection is one list of dependencies a package or the manifest declares, with the dependency
@@ -94,7 +97,9 @@ func parseUV(data []byte) parseResult {
 			return malformed
 		}
 	}
-	if _, ok := document["requires-python"].(string); !ok {
+	// uv reads `requires-python` as version specifiers (`RequiresPython`).
+	if requiresPython, ok := document["requires-python"].(string); !ok ||
+		!uvSpecifiers(requiresPython) {
 		return malformed
 	}
 	// uv reads `distribution` as an alias of `package`, the name uv 0.2 wrote, and refuses a file
@@ -110,7 +115,8 @@ func parseUV(data []byte) parseResult {
 	if !ok {
 		return malformed
 	}
-	if !uvLockNames(document) {
+	unchecked := 0
+	if !uvLockNames(document, &unchecked) {
 		return malformed
 	}
 	var budget recordBudget
@@ -128,6 +134,7 @@ func parseUV(data []byte) parseResult {
 			return malformed
 		}
 		packages = append(packages, read)
+		unchecked += read.unchecked
 	}
 	resolver := newUVResolver(packages)
 	if !budget.spent && !resolver.check(packages) {
@@ -136,7 +143,9 @@ func parseUV(data []byte) parseResult {
 	gathered := newCollector(strconv.FormatInt(version, 10))
 	listUVPackages(gathered, packages, manifestSections, members, resolver)
 	budget.mark(&gathered.result)
-	return gathered.finish()
+	result := gathered.finish()
+	result.Unchecked = unchecked
+	return result
 }
 
 // uvResolver finds the package a dependency names as uv's `PackageIdForDependency::unwire` does:
@@ -230,16 +239,17 @@ func (resolver uvResolver) check(packages []uvPackage) bool {
 // path segment, its path's last component or its filename, in that order, and reports whether uv
 // reads the wheel (`TryFrom<WheelWire> for Wheel`). A `filename` beside a url or path is read as
 // a wheel file name too (`WheelWire`).
-func uvWheelVersion(wheel map[string]any) (string, bool) {
+func uvWheelVersion(wheel map[string]any) (string, bool, bool) {
 	// Each of the three that is present is a string, as uv reads them as typed values.
 	for _, key := range []string{"url", "path", "filename"} {
 		if _, ok := optionalString(wheel[key]); !ok {
-			return "", false
+			return "", false, false
 		}
 	}
 	filename, hasFilename := wheel["filename"].(string)
-	if _, ok := uvWheelFilename(filename); hasFilename && !ok {
-		return "", false
+	_, ok, filenameUnchecked := uvWheelFilename(filename)
+	if hasFilename && !ok {
+		return "", false, false
 	}
 	name := filename
 	if location, isURL := wheel["url"].(string); isURL {
@@ -252,12 +262,13 @@ func uvWheelVersion(wheel map[string]any) (string, bool) {
 	} else if path, isPath := wheel["path"].(string); isPath {
 		var named bool
 		if name, named = rustFileName(path, poetryBackslashSeparates); !named {
-			return "", false
+			return "", false, false
 		}
 	} else if !hasFilename {
-		return "", false
+		return "", false, false
 	}
-	return uvWheelFilename(name)
+	version, ok, unchecked := uvWheelFilename(name)
+	return version, ok, unchecked || (hasFilename && filenameUnchecked)
 }
 
 // rustFileName returns a path's last component as Rust's `Path::file_name` reads it, and reports
@@ -295,13 +306,14 @@ func rustFileName(path string, backslashSeparates bool) (string, bool) {
 // lowercase ASCII letters, digits, `_` and `.`. The Python tag does not start with a digit, and
 // each tag is `.`-separated parts of ASCII letters, digits and `_`. With five parts and no `.` in
 // the tags, uv first tries its own readers of known tags, whose numbers Rust parses with an
-// optional leading `+`, so a tag whose only other character is `+` is accepted here.
-func uvWheelFilename(name string) (string, bool) {
+// optional leading `+`, and refuses a `+` otherwise. This table does not port those readers, so
+// such a tag with a `+` is reported as unchecked, the third result.
+func uvWheelFilename(name string) (string, bool, bool) {
 	stem, isWheel := strings.CutSuffix(name, ".whl")
 	parts := strings.Split(stem, "-")
 	if !isWheel || len(parts) < 5 || len(parts) > 7 || !nameRe.MatchString(parts[0]) ||
 		!uvPEP440(parts[1]) {
-		return "", false
+		return "", false, false
 	}
 	var build, variant string
 	hasBuild, hasVariant := false, false
@@ -320,30 +332,32 @@ func uvWheelFilename(name string) (string, bool) {
 		number := build[:len(build)-len(digits)]
 		if _, err := strconv.ParseUint(number, 10, 64); err != nil ||
 			strings.Trim(digits, uvTagCharacters+".") != "" {
-			return "", false
+			return "", false, false
 		}
 	}
 	if hasVariant &&
 		(variant == "" || strings.Trim(variant, "abcdefghijklmnopqrstuvwxyz0123456789_.") != "") {
-		return "", false
+		return "", false, false
 	}
 	if startsWithDigit(tags[0]) {
-		return "", false
+		return "", false, false
 	}
 	joined := strings.Join(tags, "-")
 	small := len(parts) == 5 && !strings.Contains(joined, ".")
+	unchecked := false
 	for _, tag := range tags {
 		for part := range strings.SplitSeq(tag, ".") {
-			allowed := uvTagCharacters
-			if small {
-				allowed += "+"
+			if part != "" && small && strings.Contains(part, "+") &&
+				strings.Trim(part, uvTagCharacters+"+") == "" {
+				unchecked = true
+				continue
 			}
-			if part == "" || strings.Trim(part, allowed) != "" {
-				return "", false
+			if part == "" || strings.Trim(part, uvTagCharacters) != "" {
+				return "", false, false
 			}
 		}
 	}
-	return parts[1], true
+	return parts[1], true, unchecked
 }
 
 // uvTagCharacters are the characters of a wheel tag's parts.
@@ -547,9 +561,12 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	for _, wheel := range wheels {
 		// uv names a wheel by its url, path or filename, and refuses one with none
 		// (`TryFrom<WheelWire> for Wheel`).
-		version, named := uvWheelVersion(wheel)
+		version, named, unchecked := uvWheelVersion(wheel)
 		if !named {
 			return read, false
+		}
+		if unchecked {
+			read.unchecked++
 		}
 		// uv refuses a wheel whose version differs from the package's, with or without the
 		// wheel's local label (`InconsistentVersions` in `PackageWire::unwire`).
@@ -598,7 +615,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 // not otherwise read, is one uv's name grammar accepts, as uv refuses the file otherwise: the
 // `conflicts` items, the `[options]` per-package settings and the `[manifest]` default groups,
 // group settings, constraints, overrides, exclusions, build constraints and dependency metadata.
-func uvLockNames(document map[string]any) bool {
+func uvLockNames(document map[string]any, unchecked *int) bool {
 	if value, present := document["conflicts"]; present && !uvConflicts(value) {
 		return false
 	}
@@ -619,7 +636,7 @@ func uvLockNames(document map[string]any) bool {
 		return true
 	}
 	if !uvDefaultGroups(manifest["default-groups"]) ||
-		!uvNameKeys(manifest["group-requires-python"]) {
+		!uvGroupRequiresPython(manifest["group-requires-python"]) {
 		return false
 	}
 	for _, key := range []string{"constraints", "build-constraints"} {
@@ -682,13 +699,19 @@ func uvLockNames(document map[string]any) bool {
 		name, ok := static["name"].(string)
 		requires, listed := stringList(static["requires-dist"])
 		version, isVersion := optionalString(static["version"])
+		requiresPython, isSpecifiers := optionalString(static["requires-python"])
 		if !ok || !nameRe.MatchString(name) || !uvNames(extras) || !listed || !isVersion ||
-			(static["version"] != nil && !uvPEP440(version)) {
+			(static["version"] != nil && !uvPEP440(version)) || !isSpecifiers ||
+			(static["requires-python"] != nil && !uvSpecifiers(requiresPython)) {
 			return false
 		}
 		for _, requirement := range requires {
-			if !pep508Names(requirement) {
+			url, ok := pep508Requirement(requirement)
+			if !ok {
 				return false
+			}
+			if url {
+				*unchecked++
 			}
 		}
 	}
@@ -717,7 +740,7 @@ func uvList(value any) ([]any, bool) {
 // ones uv's name grammar accepts: its `[package.metadata]` requirements, extras and groups, its
 // default groups and its group settings (`PackageWire` and `PackageMetadataWire`).
 func uvPackageNames(table map[string]any) bool {
-	if !uvDefaultGroups(table["default-groups"]) || !uvNameKeys(table["group-requires-python"]) ||
+	if !uvDefaultGroups(table["default-groups"]) || !uvGroupRequiresPython(table["group-requires-python"]) ||
 		!uvMarkerList(table["resolution-markers"]) {
 		return false
 	}
@@ -858,7 +881,161 @@ func uvRequirementList(value any) bool {
 func uvRequirementNames(table map[string]any) bool {
 	name, ok := table["name"].(string)
 	return ok && nameRe.MatchString(name) && uvNames(table["extras"]) && uvNames(table["groups"]) &&
-		uvMarker(table["marker"], false)
+		uvMarker(table["marker"], false) && uvRequirementSpecifier(table)
+}
+
+// uvRequirementSpecifier reports whether uv reads a requirement's `specifier`. A requirement's
+// source is an untagged enum flattened into it (`RequirementSourceWire`), whose registry form,
+// with `specifier`, is tried after the git, url, path, directory, editable and virtual forms, so
+// the specifier is read only when none of their keys is a string. A url that rust-url refuses
+// fails its form and reaches the registry form, and this table does not parse URLs, so the
+// specifier beside any url is not checked.
+func uvRequirementSpecifier(table map[string]any) bool {
+	for _, key := range []string{"git", "url", "path", "directory", "editable", "virtual"} {
+		if _, isString := table[key].(string); isString {
+			return true
+		}
+	}
+	specifier, ok := optionalString(table["specifier"])
+	return ok && uvSpecifiers(specifier)
+}
+
+// uvGroupRequiresPython reports whether a `group-requires-python` table has group names for keys
+// and version specifiers for values (`GroupMetadata`).
+func uvGroupRequiresPython(value any) bool {
+	if !uvNameKeys(value) {
+		return false
+	}
+	table, _ := value.(map[string]any)
+	for _, specifiers := range table {
+		if text, ok := specifiers.(string); !ok || !uvSpecifiers(text) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvSpecifiers reports whether uv reads a list of version specifiers (`VersionSpecifiers::from_str`
+// in crates/uv-pep440/src/version_specifier.rs): an empty string, or one specifier, or several
+// separated by commas, each read by uvSpecifier.
+func uvSpecifiers(text string) bool {
+	if text == "" {
+		return true
+	}
+	for specifier := range strings.SplitSeq(text, ",") {
+		if !uvSpecifier(specifier) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvSpecifier reports whether uv reads one version specifier (`VersionSpecifier::from_str`,
+// `from_pattern` and `from_version`): after white space, an operator, `==`, `!=`, `<`, `<=`, `>`,
+// `>=`, `~=` or `===`, then after white space a version up to the next white space, then only
+// white space. The version is a version uv's parser reads, or a release with a trailing `.*` after
+// `==` or `!=`. A local label is refused after `<`, `<=`, `>`, `>=` and `~=`, and `~=` needs two
+// release numbers. `===` takes a version as the others do.
+func uvSpecifier(specifier string) bool {
+	rest := strings.TrimLeftFunc(specifier, unicode.IsSpace)
+	operatorEnd := strings.IndexFunc(rest, func(char rune) bool { return !strings.ContainsRune("=!~<>", char) })
+	if operatorEnd < 0 {
+		operatorEnd = len(rest)
+	}
+	operator := rest[:operatorEnd]
+	rest = strings.TrimLeftFunc(rest[operatorEnd:], unicode.IsSpace)
+	versionEnd := strings.IndexFunc(rest, unicode.IsSpace)
+	if versionEnd < 0 {
+		versionEnd = len(rest)
+	}
+	version := rest[:versionEnd]
+	if strings.TrimLeftFunc(rest[versionEnd:], unicode.IsSpace) != "" || version == "" {
+		return false
+	}
+	switch operator {
+	case "==", "!=", "<", "<=", ">", ">=", "~=", "===":
+	default:
+		return false
+	}
+	if release, star := strings.CutSuffix(version, ".*"); star {
+		parts := uvWildcardRe.FindStringSubmatch(release)
+		return parts != nil && (operator == "==" || operator == "!=") && uvVersionNumbers(release)
+	}
+	parts := versionPartsRe.FindStringSubmatch(version)
+	if parts == nil || !uvVersionNumbers(version) {
+		return false
+	}
+	local := strings.Contains(version, "+")
+	switch operator {
+	case "<", "<=", ">", ">=":
+		return !local
+	case "~=":
+		return !local && strings.Contains(parts[2], ".")
+	}
+	return true
+}
+
+// uvWildcardRe matches the version before a trailing `.*`: an optional `v` and epoch and a
+// release, as uv's parser reads a wildcard only right after the release.
+var uvWildcardRe = regexp.MustCompile(`^(?i)v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*$`)
+
+// pep508Requirement reports whether uv's PEP 508 parser reads a requirement string
+// (`parse_pep508_requirement` in crates/uv-pep508/src/lib.rs), and whether it is the `name @ url`
+// form, whose URL this table does not read. After the name and extras (pep508NameEnd) and white
+// space comes `@` and a URL, a parenthesized list of version specifiers, a list of them starting
+// with an operator character and ending at `;` or the end, or nothing. A list may end in a comma.
+// After white space, `;` starts a marker that runs to the end, read as a dependency's, and after a
+// parenthesized list a `#` starts text uv ignores. With nothing after the name, a name that looks
+// like an archive (`.whl`, `.zip`, `.tgz`, `.tar` or `.tar.gz`) is refused.
+func pep508Requirement(requirement string) (url, ok bool) {
+	name, rest, ok := pep508NameEnd(requirement)
+	if !ok {
+		return false, false
+	}
+	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+	// specifierList reads a comma-separated list, which may end in a comma after one specifier.
+	specifierList := func(list string) bool {
+		parts := strings.Split(list, ",")
+		if len(parts) > 1 && strings.TrimFunc(parts[len(parts)-1], unicode.IsSpace) == "" {
+			parts = parts[:len(parts)-1]
+		}
+		for _, part := range parts {
+			if !uvSpecifier(part) {
+				return false
+			}
+		}
+		return true
+	}
+	parenthesized := false
+	switch {
+	case strings.HasPrefix(rest, "@"):
+		return true, true
+	case strings.HasPrefix(rest, "("):
+		list, after, closed := strings.Cut(strings.TrimLeftFunc(rest[1:], unicode.IsSpace), ")")
+		if !closed || !specifierList(list) {
+			return false, false
+		}
+		rest, parenthesized = after, true
+	case rest != "" && strings.ContainsRune("<=>~!", rune(rest[0])):
+		list, _, _ := strings.Cut(rest, ";")
+		if !specifierList(list) {
+			return false, false
+		}
+		rest = rest[len(list):]
+	case rest == "" || rest[0] == ';':
+		extension := name[strings.LastIndexByte(name, '.')+1:]
+		if strings.Contains(name, ".") && (extension == "whl" || extension == "zip" ||
+			extension == "tgz" || extension == "tar" || strings.HasSuffix(name, ".tar.gz")) {
+			return false, false
+		}
+	default:
+		return false, false
+	}
+	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+	if marker, found := strings.CutPrefix(rest, ";"); found {
+		return false, pep508Marker(marker, false)
+	}
+	return false, rest == "" || (parenthesized && rest[0] == '#')
 }
 
 // uvMarkerList reports whether a value is absent or a list of markers uv's marker parser reads as
@@ -932,9 +1109,16 @@ func uvNameKeys(value any) bool {
 // letter or digit, then after any white space an optional `[`, a comma-separated list of such
 // names with white space around them, and `]`. The rest of the string is not read.
 func pep508Names(requirement string) bool {
-	// readName returns the text after the run of name characters at its start, and whether the
-	// run is a name, which nameRe matches.
-	readName := func(text string) (string, bool) {
+	_, _, ok := pep508NameEnd(requirement)
+	return ok
+}
+
+// pep508NameEnd reads the name and extras that begin a requirement string as pep508Names does,
+// and returns the name, the text after them and whether uv's parser reads them.
+func pep508NameEnd(requirement string) (name, after string, ok bool) {
+	// readName returns the run of name characters at its start, the text after it, and whether
+	// the run is a name, which nameRe matches.
+	readName := func(text string) (string, string, bool) {
 		end := strings.IndexFunc(text, func(char rune) bool {
 			return !(char < 0x80 && (char == '-' || char == '_' || char == '.' ||
 				unicode.IsLetter(char) || unicode.IsDigit(char)))
@@ -942,34 +1126,35 @@ func pep508Names(requirement string) bool {
 		if end < 0 {
 			end = len(text)
 		}
-		return text[end:], nameRe.MatchString(text[:end])
+		return text[:end], text[end:], nameRe.MatchString(text[:end])
 	}
-	rest, ok := readName(strings.TrimLeftFunc(requirement, unicode.IsSpace))
+	name, rest, ok := readName(strings.TrimLeftFunc(requirement, unicode.IsSpace))
 	if !ok {
-		return false
+		return "", "", false
 	}
+	afterName := rest
 	rest, open := strings.CutPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), "[")
 	if !open {
-		return true
+		return name, afterName, true
 	}
 	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
 	for first := true; ; first = false {
-		if strings.HasPrefix(rest, "]") {
-			return true
+		if closed, found := strings.CutPrefix(rest, "]"); found {
+			return name, closed, true
 		}
 		if !first {
 			if rest, ok = strings.CutPrefix(rest, ","); !ok {
-				return false
+				return "", "", false
 			}
 			rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
 		}
 		var named bool
-		if rest, named = readName(rest); !named {
-			return false
+		if _, rest, named = readName(rest); !named {
+			return "", "", false
 		}
 		if next, _ := utf8.DecodeRuneInString(rest); rest != "" && next != ',' && next != ']' &&
 			!unicode.IsSpace(next) {
-			return false
+			return "", "", false
 		}
 		rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
 	}

@@ -17,6 +17,7 @@ const (
 	warnEntriesTruncated      warnCode = "entries_truncated"
 	warnEntriesDropped        warnCode = "entries_dropped"
 	warnValuesDropped         warnCode = "values_dropped"
+	warnValuesUnchecked       warnCode = "values_unchecked"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
@@ -45,6 +46,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"tool may not fetch the package from, so they are not reported, and the packages are " +
 		"listed without them, and a location's kind and host are still reported when they pass " +
 		"their checks",
+	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement " +
+		"with a URL or wheel file name with a + in a tag, or a poetry.lock marker, are in a form " +
+		"the tool reads and this table does not check, so the tool may refuse the file, and its " +
+		"packages are listed",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +
 		"reads, so packages past the limit are not listed, or are listed with relationships " +
 		"that can be incomplete",

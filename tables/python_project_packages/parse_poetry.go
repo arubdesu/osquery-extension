@@ -69,6 +69,7 @@ func parsePoetry(data []byte) parseResult {
 	gathered := newCollector(version)
 	var budget recordBudget
 	cache := poetrySharedFiles{files: sharedFiles, byName: map[string]*poetryNameFiles{}}
+	unchecked := 0
 	for _, table := range tables {
 		if !budget.record() {
 			break
@@ -77,10 +78,15 @@ func parsePoetry(data []byte) parseResult {
 		if !ok {
 			return malformed
 		}
+		if version == poetryGroupsVersion && poetryMarkerUnchecked(table["markers"]) {
+			unchecked++
+		}
 		gathered.add(found)
 	}
 	budget.mark(&gathered.result)
-	return gathered.finish()
+	result := gathered.finish()
+	result.Unchecked = unchecked
+	return result
 }
 
 // readPoetryPackage reads one `[[package]]` table and reports whether Poetry reads it: a string
@@ -161,7 +167,7 @@ func readPoetryPackage(table map[string]any, version string,
 // scalar Python reads as false, which Poetry takes as any marker. `parse_marker` is cached by its
 // argument (`functools.cache`), so a list or table, empty or not, fails as unhashable. Poetry
 // reads nothing when the package has no groups. A marker string is parsed by poetry-core's
-// grammar, which this table does not check.
+// grammar, which this table does not check (poetryMarkerUnchecked).
 func poetryMarkers(value any, groups []string) bool {
 	if _, isString := value.(string); isString || value == nil || len(groups) == 0 {
 		return true
@@ -183,6 +189,26 @@ func poetryMarkers(value any, groups []string) bool {
 		}
 	}
 	return true
+}
+
+// poetryMarkerUnchecked reports whether a package's `markers` has a marker string Poetry parses
+// with poetry-core's marker grammar, which this table does not port, so it cannot tell whether
+// Poetry reads it. An empty string and `*`, which Poetry reads as any marker, and `<empty>`, which
+// it reads as no environment, are not parsed, and neither is a value of another type.
+func poetryMarkerUnchecked(value any) bool {
+	parsed := func(marker any) bool {
+		text, isString := marker.(string)
+		return isString && text != "" && text != "*" && text != "<empty>"
+	}
+	if table, isTable := value.(map[string]any); isTable {
+		for _, marker := range table {
+			if parsed(marker) {
+				return true
+			}
+		}
+		return false
+	}
+	return parsed(value)
 }
 
 // poetryBackslashSeparates is true where Python's `Path` reads `\` as a path separator, which is

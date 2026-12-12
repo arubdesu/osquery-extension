@@ -110,6 +110,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if result.Dropped > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesDropped, Count: result.Dropped})
 	}
+	if result.Unchecked > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnValuesUnchecked, Count: result.Unchecked})
+	}
 	if result.DroppedValues > 0 && file != pipenvLockFile {
 		findings = append(findings,
 			projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})

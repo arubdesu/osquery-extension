@@ -89,6 +89,10 @@ type parseResult struct {
 	SearchAllWhenOn bool
 	// Pipfile is what a Pipfile says of `install_search_all_sources`.
 	Pipfile pipfileSetting
+	// Unchecked counts values the tool reads that this table does not check, a uv.lock
+	// `dependency-metadata` requirement with a URL and a poetry.lock 2.1 marker string, so the
+	// tool may refuse the file while its packages are listed.
+	Unchecked int
 }
 
 // maxEntriesPerFile bounds the packages, and so the rows, one lock file contributes. A large
