@@ -557,6 +557,12 @@ type manifestSource struct {
 	// path the manifest named is documented to have to exist, so its absence is a broken
 	// reference and a real loss of coverage.
 	Declared bool
+
+	// Unread stands at the position of one or more declarations the manifest's checks refused
+	// before any read: over the per-version cap, a path too long to open, or a form this table
+	// does not follow. None of them is read, so any may redefine a server an earlier source
+	// declared, and the merge marks those servers there. Neither Rel nor Inline is set.
+	Unread bool
 }
 
 // pluginManifestSources returns the MCP configuration a plugin's manifest declares, beyond
@@ -613,7 +619,15 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	// do not use up the eight, and the truncation count is of the usable declarations.
 	var sources []manifestSource
 	var warnings []warning
-	usable, unsupported, invalid, tooLong := 0, 0, 0, 0
+	usable, taken, unsupported, invalid, tooLong := 0, 0, 0, 0, 0
+	// unread records a refused declaration's position. A run of them with no source between is
+	// one entry, since marking the same rows twice changes nothing, which also bounds the
+	// entries at one more than the cap however many elements the manifest has.
+	unread := func() {
+		if len(sources) == 0 || !sources[len(sources)-1].Unread {
+			sources = append(sources, manifestSource{Unread: true})
+		}
+	}
 	for _, element := range elements {
 		source, kind := manifestDeclaration(home, versionRel, element)
 		switch kind {
@@ -623,12 +637,17 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 			invalid++
 		case declUnsupported:
 			unsupported++
+			unread()
 		case declTooLong:
 			tooLong++
+			unread()
 		case declUsable:
 			usable++
-			if len(sources) < maxManifestSourcesPerVersion {
+			if taken < maxManifestSourcesPerVersion {
+				taken++
 				sources = append(sources, source)
+			} else {
+				unread()
 			}
 		}
 	}
@@ -810,6 +829,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// declaration.
 				interrupted = true
 				break
+			}
+			// A declaration refused before any read, which may redefine an earlier server.
+			if source.Unread {
+				shadowEarlier()
+				continue
 			}
 			path := manifestPath
 			data := source.Inline
