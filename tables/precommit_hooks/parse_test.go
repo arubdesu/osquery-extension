@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // hookSpot is one listed hook, compared field by field.
@@ -53,6 +56,18 @@ func TestParseConfigLists(t *testing.T) {
 				{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"byte order mark", "\ufeffrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"tagged merge key", "d: &d {id: check}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!merge \"<<\": *d}\n  - {id: a, !!merge \"x\": {id: b}}\n",
+			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""},
+				{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"aliased merge key", "d: &d {id: check}\nfirst: {&k <<: *d}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {*k : *d}\n",
+			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""}}},
+		{"merge chain", mergeChain(17), []hookSpot{{"deep", kindRemote, "example.com", "v1", "", ""}}},
+		{"merge of itself", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - &h {<<: *h, id: x}\n",
+			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
+		{"value keys", "=: 1\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!value id: a, extra: {=: value}}\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"constructed tags", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: a\n    e: [!!float 1.5, !!bool YES, !!null x, !!int 0x1F, !!binary \"ab==cd\", !!timestamp 2024-02-29, !!omap [{a: 1}], !!set {a}]\n    3: non-string key in a hook\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || result.Truncated || result.Dropped != 0 || result.DroppedValues != 0 {
@@ -100,6 +115,24 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"unhashable", "? [a]\n: b\nrepos: []\n"},
 		{"unknown_tag", "repos:\n- repo: https://example.com/a\n  rev: !custom v1\n  hooks: [{id: a}]\n"},
 		{"unknown_tag_elsewhere", "files: !!python/name:os.system\nrepos: []\n"},
+		{"alias_of_merge_key_as_value", "k: {&k <<: {id: z}}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: *k}]\n"},
+		{"bool_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!bool maybe}]\n"},
+		{"cap_then_refused", capThenRefused()},
+		{"duplicate_anchor", "a: &id 1\nb: &id 2\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
+		{"float_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!float nope}]\n"},
+		{"implicit_date", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: 2024-02-30}]\n"},
+		{"implicit_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: 0x_}]\n"},
+		{"int_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, extra: !!int nope}]\n"},
+		{"map_tag_on_sequence", "repos: !!map [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]\n"},
+		{"merge_tag_value", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: <<}]\n"},
+		{"merged_non_string_repo_key", "d: &d {3: x}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  <<: *d\n  hooks: [{id: a}]\n"},
+		{"non_string_repo_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  yes: x\n  hooks: [{id: a}]\n"},
+		{"non_string_root_key", "2024-01-01: 1\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
+		{"omap_on_mapping", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!omap {a: 1}}]\n"},
+		{"set_hook", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - !!set {id: check}\n"},
+		{"str_on_sequence", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!str [a]}]\n"},
+		{"timestamp_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!timestamp nope}]\n"},
+		{"utf16", utf16Config()},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if !result.Malformed || len(result.Entries) != 0 {
@@ -113,28 +146,32 @@ func TestParseConfigMalformed(t *testing.T) {
 }
 
 // TestParseConfigDrops: a hook whose id or revision is outside its grammar or contains a known
-// credential format is dropped and counted, and a location or language version that cannot be
-// reported is left out and counted, with the hook still listed.
+// credential format is dropped and counted, an empty revision included, and a location or
+// language version that cannot be reported, an empty one included, is left out and counted, with
+// the hook still listed.
 func TestParseConfigDrops(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a1", 18)
 	data := "repos:\n" +
 		"- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: 'has space'}, {id: " + token + "}, {id: ok}]\n" +
 		"- repo: https://example.com/b\n  rev: 'v1 2'\n  hooks: [{id: b}]\n" +
 		"- repo: https://user:pass@example.com/c\n  rev: v1\n  hooks: [{id: c}]\n" +
-		"- repo: https://Example.com/d\n  rev: v1\n  hooks: [{id: d, language_version: /usr/bin/python3}]\n"
+		"- repo: https://Example.com/d\n  rev: v1\n  hooks: [{id: d, language_version: /usr/bin/python3}]\n" +
+		"- repo: https://example.com/e\n  rev: ''\n  hooks: [{id: e}]\n" +
+		"- repo: https://example.com/f\n  rev: v1\n  hooks: [{id: f, language_version: ''}]\n"
 	result := parseConfig([]byte(data))
 	want := []hookSpot{{"ok", kindRemote, "example.com", "v1", "", ""},
 		{"c", kindRemote, "example.com", "v1", "", ""},
-		{"d", kindRemote, "", "v1", "", ""}}
-	if got := spotsOf(result); fmt.Sprint(got) != fmt.Sprint(want) || result.Dropped != 3 ||
-		result.DroppedValues != 3 {
-		t.Errorf("hooks = %v, dropped %d, values dropped %d; want %v, 3 and 3", got,
+		{"d", kindRemote, "", "v1", "", ""},
+		{"f", kindRemote, "example.com", "v1", "", ""}}
+	if got := spotsOf(result); fmt.Sprint(got) != fmt.Sprint(want) || result.Dropped != 4 ||
+		result.DroppedValues != 4 {
+		t.Errorf("hooks = %v, dropped %d, values dropped %d; want %v, 4 and 4", got,
 			result.Dropped, result.DroppedValues, want)
 	}
 }
 
-// TestParseConfigTruncates: past maxEntriesPerFile hooks the rest are not listed, and a file that
-// names one mapping through many aliases stops at the record budget.
+// TestParseConfigTruncates: past maxEntriesPerFile hooks the rest are not listed, and a file whose
+// aliases or merge keys spend a work budget before it is checked to the end lists nothing.
 func TestParseConfigTruncates(t *testing.T) {
 	var many strings.Builder
 	many.WriteString("repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n")
@@ -146,9 +183,70 @@ func TestParseConfigTruncates(t *testing.T) {
 		t.Errorf("listed %d, truncated %v, want %d and truncated", len(result.Entries),
 			result.Truncated, maxEntriesPerFile)
 	}
-	if result := parseConfig([]byte(aliasBomb())); !result.Truncated || result.Malformed {
-		t.Errorf("alias bomb: listed %d, truncated %v, malformed %v, want it truncated",
-			len(result.Entries), result.Truncated, result.Malformed)
+	for name, data := range map[string]string{"alias bomb": aliasBomb(),
+		"merge chain": mergeChain(maxMergeDepth + 10)} {
+		if result := parseConfig([]byte(data)); !result.Truncated || result.Malformed ||
+			len(result.Entries) != 0 {
+			t.Errorf("%s: listed %d, truncated %v, malformed %v, want nothing listed and truncated",
+				name, len(result.Entries), result.Truncated, result.Malformed)
+		}
+	}
+}
+
+// mergeChain is a configuration whose one hook takes its id through depth merge keys, each
+// mapping merging the one before.
+func mergeChain(depth int) string {
+	var chain strings.Builder
+	chain.WriteString("m0: &m0 {id: deep}\n")
+	for index := 1; index <= depth; index++ {
+		fmt.Fprintf(&chain, "m%d: &m%d {<<: *m%d}\n", index, index, index-1)
+	}
+	fmt.Fprintf(&chain, "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - *m%d\n", depth)
+	return chain.String()
+}
+
+// capThenRefused names one hook more times than maxEntriesPerFile, then has a hook whose id is
+// not a string, which makes pre-commit refuse the file.
+func capThenRefused() string {
+	return "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [&h {id: check}" +
+		strings.Repeat(", *h", maxEntriesPerFile) + ", {id: false}]\n"
+}
+
+// utf16Config is a valid configuration encoded as UTF-16 with a byte order mark, which
+// pre-commit cannot decode as UTF-8.
+func utf16Config() string {
+	text := "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"
+	encoded := []byte{0xff, 0xfe}
+	for _, char := range text {
+		encoded = append(encoded, byte(char), 0)
+	}
+	return string(encoded)
+}
+
+// TestAliasesAreCheckedOnce: a long plain scalar that many hooks name through an alias is typed
+// once, and an anchored merge sequence that many mappings merge is checked once, so neither costs
+// more than writing the value out once.
+func TestAliasesAreCheckedOnce(t *testing.T) {
+	var config strings.Builder
+	config.WriteString("long: &n " + strings.Repeat("1", 60000) + "x\nrepos:\n- repo: local\n  hooks:\n")
+	for range 1300 {
+		config.WriteString("  - {id: a, name: *n, entry: e, language: system}\n")
+	}
+	start := time.Now()
+	if result := parseConfig([]byte(config.String())); len(result.Entries) != 1300 {
+		t.Errorf("listed %d hooks, want 1300", len(result.Entries))
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("parse took %v, want the aliased scalar typed once", elapsed)
+	}
+	document, err := loadDocument([]byte("sources: &s [" + strings.Repeat("{},", 1000) +
+		"{}]\nmerged: [" + strings.Repeat("{<<: *s},", 1000) + "{}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := treeChecker{anchors: map[string]struct{}{}, merges: map[*yaml.Node]bool{}}
+	if err := checker.check(document, 0, false); err != nil || len(checker.merges) != 1 {
+		t.Errorf("check = %v with %d merge values checked, want one", err, len(checker.merges))
 	}
 }
 
@@ -191,6 +289,8 @@ func TestRepoLocation(t *testing.T) {
 		{"https://GitHub.com/org/hooks", kindRemote, "", false},
 		{"https://[::1]/hooks", kindRemote, "", false},
 		{"file:///srv/hooks", kindFile, "", true},
+		{"file://alice:hunter2@localhost/srv/hooks", kindFile, "", false},
+		{"file:///srv/hooks?x", kindFile, "", false},
 		{"/srv/hooks", kindFile, "", true},
 		{"../hooks", kindFile, "", true},
 		{`C:\hooks`, kindFile, "", true},

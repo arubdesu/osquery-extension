@@ -4,6 +4,7 @@ go_library(
     name = "precommit_hooks",
     srcs = [
         "cache.go",
+        "construct.go",
         "discover.go",
         "parse.go",
         "precommit_hooks.go",

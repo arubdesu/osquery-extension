@@ -115,7 +115,7 @@ func repoLocation(raw string) (location, bool) {
 		strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, "~") {
 		return location{Kind: kindFile}, clean
 	}
-	scheme, rest, hasScheme := strings.Cut(raw, "://")
+	scheme, _, hasScheme := strings.Cut(raw, "://")
 	if !hasScheme {
 		match := scpRe.FindStringSubmatch(raw)
 		if match == nil {
@@ -132,7 +132,7 @@ func repoLocation(raw string) (location, bool) {
 	case "ssh", "git", "git+ssh", "ssh+git":
 		kind = kindGit
 	case "file":
-		return location{Kind: kindFile}, clean && !strings.Contains(rest, "?")
+		kind = kindFile
 	default:
 		return location{}, false
 	}
@@ -144,6 +144,10 @@ func repoLocation(raw string) (location, bool) {
 	if parsed.User != nil {
 		_, hasPassword := parsed.User.Password()
 		clean = clean && !hasPassword && parsed.User.Username() == "git"
+	}
+	// A file URL is a path on this computer, so its host is not reported.
+	if kind == kindFile {
+		return location{Kind: kindFile}, clean
 	}
 	return locate(kind, parsed.Host, clean)
 }
