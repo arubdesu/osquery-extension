@@ -61,6 +61,6 @@ five minutes. Existing disk cache files are ignored.
 
 ## Development
 
-- Install Go 1.27.3 or newer (either directly from [go.dev](https://go.dev/dl/) or via [GVM](https://github.com/moovweb/gvm#installing))
-  - `gvm install go1.27.3`
+- Install Go 1.27.5 or newer (either directly from [go.dev](https://go.dev/dl/) or via [GVM](https://github.com/moovweb/gvm#installing))
+  - `gvm install go1.27.5`
 - Install [Bazelisk](https://github.com/bazelbuild/bazelisk/blob/master/README.md)
