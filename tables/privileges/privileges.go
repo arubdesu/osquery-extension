@@ -2,15 +2,24 @@ package privileges
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
-
-	"github.com/macadmins/osquery-extension/pkg/utils"
+	"syscall"
 )
 
 // cliPath is the fixed location of the PrivilegesCLI binary bundled with
 // SAP's Privileges.app.
 const cliPath = "/Applications/Privileges.app/Contents/MacOS/PrivilegesCLI"
+
+// infoPlistPath is the Info.plist of Privileges.app, whose CFBundleShortVersionString is the
+// installed version. SAP installs the app at /Applications/Privileges.app.
+const infoPlistPath = "/Applications/Privileges.app/Contents/Info.plist"
+
+// sudoPath starts PrivilegesCLI as the console user when the extension runs as root.
+const sudoPath = "/usr/bin/sudo"
 
 // privilegesEvent models one line of NDJSON emitted by
 // `PrivilegesCLI --history --json`.
@@ -38,8 +47,37 @@ type privilegesEvent struct {
 	} `json:"privileges"`
 }
 
-func cliInstalled(fs utils.FileSystem) bool {
-	return utils.FileExists(fs, cliPath)
+// maxInfoPlistSize caps how much of Info.plist readInfoPlist reads. Privileges 2.6.0's is a few
+// kilobytes.
+const maxInfoPlistSize = 1 << 20
+
+// readInfoPlist reads the file at path, which must be a regular file of at most
+// maxInfoPlistSize bytes. It opens without blocking, so a FIFO or a device in place of the plist
+// is refused rather than waited on.
+func readInfoPlist(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if info.Size() > maxInfoPlistSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxInfoPlistSize)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxInfoPlistSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxInfoPlistSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxInfoPlistSize)
+	}
+	return data, nil
 }
 
 func parseEvents(output []byte) []privilegesEvent {

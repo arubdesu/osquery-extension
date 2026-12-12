@@ -3,13 +3,17 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "privileges",
     srcs = [
+        "console_unix.go",
+        "console_windows.go",
         "privileges.go",
         "privileges_events.go",
     ],
     importpath = "github.com/macadmins/osquery-extension/tables/privileges",
     visibility = ["//visibility:public"],
     deps = [
+        "//pkg/redact",
         "//pkg/utils",
+        "@com_github_micromdm_plist//:plist",
         "@com_github_osquery_osquery_go//plugin/table",
     ],
 )
@@ -19,9 +23,11 @@ go_test(
     srcs = [
         "privileges_events_test.go",
         "privileges_test.go",
+        "privileges_unix_test.go",
     ],
     embed = [":privileges"],
     deps = [
+        "//pkg/redact",
         "//pkg/utils",
         "@com_github_osquery_osquery_go//plugin/table",
         "@com_github_stretchr_testify//assert",

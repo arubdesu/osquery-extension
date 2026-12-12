@@ -1,0 +1,64 @@
+# `privileges_events`
+
+One row per audit event that [Privileges](https://github.com/SAP/macOS-enterprise-privileges) 2.6.0 or later recorded: an administrator change (`ADMIN_ADD` or `ADMIN_REMOVE`, with the user or group in `principal`) or a tamper attempt on Privileges' own files and launchd jobs (`CLONE`, `CREATE`, `DELETE`, `RENAME` or `EXEC`, with the path in `subject`), and the Endpoint Security data of the process that acted.
+
+## Where the events come from
+
+The table runs `PrivilegesCLI --history --json`, with `--last <value>` when the query constrains `last`. Privileges' daemon and system extension write each event to the unified log, and the CLI asks the Privileges helper, which runs as root, to read them back through `OSLogStore` and prints each JSON event on stderr. Only the system extension writes events in JSON, so a disabled extension records no new events, and events it recorded while enabled are listed for as long as the unified log keeps them. The helper discards errors from the log store, so a failed read reaches the table as an empty history it cannot tell apart from a real one. The JSON has no event time, and `process_start_time` is when the acting process started.
+
+The subsystem, category and process names the events are logged under are internal to Privileges and undocumented, so the table reads the history through the CLI, which is SAP's interface to it. Core osquery's `unified_log` table can read the same entries without the CLI, with each entry's time, for example `SELECT timestamp, process, message FROM unified_log WHERE subsystem = 'com.apple.defaults' AND category = 'audit' AND process IN ('PrivilegesDaemon', 'corp.sap.privileges.extension') AND timestamp > unixepoch('now', '-1 day') AND max_rows = 10000`, for as long as Privileges keeps those names. `unified_log` returns at most 100 rows unless `max_rows` is given, oldest first, and stops at the limit without saying so. A result with exactly `max_rows` rows may be missing later entries, so split that interval or query it again with a later start before it leaves the window. A scheduled query can use `timestamp > -1` instead, which makes `unified_log` continue from the last entry it returned on the previous run. osquery keeps one such cursor per host, and every `unified_log` scan saves it when it finishes, even a scan without `timestamp > -1`. Another query with `timestamp > -1` moves it, so this query skips the entries that query read, and a scan that runs at the same time can set it back, so this query returns entries again. Use `timestamp > -1` only on hosts where nothing else reads `unified_log`, and otherwise give an explicit time window as in the first example and drop duplicate entries where the results are stored. The cursor is also shared by every scan of the table in a query, and `process IN (...)` scans once per process, so the two processes' entries skip each other. Name both in one `predicate` instead, so there is one scan: `SELECT timestamp, process, message FROM unified_log WHERE subsystem = 'com.apple.defaults' AND category = 'audit' AND predicate = 'process == "PrivilegesDaemon" OR process == "corp.sap.privileges.extension"' AND timestamp > -1 AND max_rows = 10000`.
+
+## Control flow
+
+1. Every `last` constraint must match the CLI's own grammar, a number above zero with an optional `m`, `h` or `d` unit (minutes when there is none). The CLI lists the whole history for any other value, so the table refuses it with an error and does not run the CLI. Each value is checked, because SQLite filters the rows on every one. osquery does not pass an empty value to an extension table (`xFilter` in osquery's `virtual_table.cpp` skips it), so `WHERE last = ''` reaches the table as no `last` constraint and lists the whole history, like a query without `last`. The CLI's grammar also accepts a value with a final line break, such as `'1m'` followed by a newline, which the table refuses as a typing error.
+2. With neither `/Applications/Privileges.app/Contents/MacOS/PrivilegesCLI` nor `/Applications/Privileges.app/Contents/Info.plist`, Privileges is not installed and the table returns zero rows. Any other error checking either path, such as a permission error, fails the query, because the install could not be inspected. The check follows symlinks, so a path that reads as missing is checked again without following them, and a symlink whose target is missing fails the query too, since an entry is there. That includes a symlink above the path inside `/Applications`, such as `/Applications/Privileges.app` itself. An app directory that is there without either path is not installed. An app with only one of them goes on to step 3: Privileges 1.x keeps its CLI in `Contents/Resources`, so it fails the version check, and a 2.6.0 or later app without its CLI fails when the CLI cannot start.
+3. The table reads `CFBundleShortVersionString` from `/Applications/Privileges.app/Contents/Info.plist`. Before 2.6.0 the CLI has no `--history` and answers it with its usage text and exit status 0, which would read as an empty history, so an older version fails the query. The Info.plist is opened without blocking and must be a regular file of at most 1 MiB. An XML Info.plist must be well-formed XML with exactly one value inside `<plist>`, no `<plist>` nested in it, and only XML whitespace (space, tab, carriage return, line feed, written out rather than as a character reference or CDATA), comments and processing instructions outside it, with a DOCTYPE only before it. Anything else is damaged and cannot be parsed. An Info.plist that cannot be read or parsed, one that is not a regular file or is larger, one with no version, and a version that is not one to four dotted numbers each fail the query with their own error.
+4. PrivilegesCLI exits with status 3 and "You cannot run this application as root!" when its real uid is 0, and osqueryd and fleetd run as root. As root, the table finds the console user as the owner of `/dev/console` (what `stat -f %Su /dev/console` reports) and runs `/usr/bin/sudo -n -u #<uid> PrivilegesCLI ...`. When the extension runs as any other user, it runs the CLI directly.
+5. When root owns `/dev/console`, at the login window or with only SSH sessions, nobody is logged in at the console, and the table runs `/usr/bin/sudo -n -u nobody PrivilegesCLI ...` instead. macOS has `nobody` (uid -2) in its local directory. Privileges' helper checks the caller's code signature, not its uid or session, so this run reads the same history. When it fails too, the query fails with an error that says nobody was at the console and gives the failure of the run as `nobody`.
+6. With several users logged in through fast user switching, the CLI runs as the one that owns the console. The history is system-wide, so any user's run returns the same events.
+7. The CLI has 15 seconds per attempt. `sudo`, or the CLI when it runs directly, starts in a session of its own, which is also a process group of its own and has no controlling terminal, so `sudo` keeps the CLI in that group rather than in a session on a pseudo-terminal. At the deadline the group gets SIGTERM, which reaches the CLI directly and through `sudo`, and `sudo` gets SIGKILL a second later if it is still running. Then whatever is left of the group, such as a CLI that did not stop on SIGTERM, gets SIGKILL, and the table waits up to a second for the group to be gone. After a timeout the console user is found again, as in steps 4 and 5, and the CLI is run once more. A second timeout fails the query. When the CLI printed `Failed to access log entries` before it was stopped, which it can do and then not exit, the error adds that line, and leaves out any events it printed. The second attempt's output is searched first, then the first attempt's, so the line is kept when only the first attempt printed it.
+8. Any other non-zero exit fails the query with an error that gives the exit status and the CLI's output, with known credential formats replaced by `[REDACTED]`, then trimmed and cut at a character boundary to at most 1,024 bytes, including a closing `...`. `sudo` exits with the status of the command it ran, and with 1 when it fails on its own, for example `sudo: a password is required` or a sudoers denial such as `Sorry, user root is not allowed to execute ...`. PrivilegesCLI's history run exits only with 0, 3 or 8, so through `sudo`, status 1 names `sudo` instead of the CLI. A `sudo:` warning such as `sudo: unable to resolve host` followed by another status, which means sudo ran the CLI, stays the CLI's failure. A run with no exit status, one that cannot start, is ended by a signal, or leaves its output open after it exits, fails the query with the reason, such as `signal: killed`, and the same trimmed, capped output.
+9. On exit status 0, output with a line that starts `Usage: PrivilegesCLI` fails the query, with the step 5 explanation when the run was as `nobody`, because it is the CLI's usage text, which Privileges before 2.6.0 prints for `--history`, for example after the app was replaced between step 3 and the run. Otherwise each output line that parses as a JSON event is a row, and any other line is skipped.
+
+## Errors
+
+An extension table's error fails the query, and osquery reports the message to whoever ran it and to its status log. Each message starts with `privileges_events:`.
+
+| Condition | Message |
+| --- | --- |
+| `last` outside the CLI's grammar | `last = "<value>" is not a positive number of minutes, or of hours or days with an h or d suffix, ...` |
+| Either path cannot be checked, for example a permission error | `checking whether Privileges is installed: <reason>` |
+| Either path, or a directory above it inside `/Applications`, is a symlink whose target is missing | `checking whether Privileges is installed: <path> is a symlink whose target is missing` |
+| Info.plist cannot be read or parsed, is malformed XML, is not a regular file, or is larger than 1 MiB | `reading Privileges' version from /Applications/Privileges.app/Contents/Info.plist: <reason>` |
+| Info.plist has no version | `/Applications/Privileges.app/Contents/Info.plist has no CFBundleShortVersionString` |
+| Version that is not dotted numbers | `Privileges version "<version>" in /Applications/Privileges.app/Contents/Info.plist is not a dotted version number` |
+| Privileges before 2.6.0 | `Privileges <version> has no --history, which needs 2.6.0 or later` |
+| Usage text on exit status 0 | `PrivilegesCLI printed its usage text instead of the history, as Privileges before 2.6.0 does` |
+| `/dev/console` cannot be read as root | `finding the console user: <reason>` |
+| Two timeouts in a row | `PrivilegesCLI: <command>: command timed out after 15s`, followed by `, after it printed: Failed to access log entries...` when the CLI printed that line |
+| Non-zero exit | `PrivilegesCLI exited with status <n>: <output>` |
+| `sudo` fails on its own (status 1), for example `sudo: unknown user #<uid>` or a sudoers denial | `sudo -u <user> exited with status 1: <output>` |
+| No exit status | `running PrivilegesCLI: <reason>` or `running PrivilegesCLI: <reason>: <output>` |
+| No user at the console as root, and the run as `nobody` fails | `no user is logged in at the console, and PrivilegesCLI refuses to run as root, so it was run as nobody, and that failed too: <one of the three messages above, the timeout message, or the usage text message>` |
+
+PrivilegesCLI exits with status 3 when it runs as root and 8 when it cannot reach the Privileges helper. `sudo` exits with status 1 when it cannot run the CLI as the user it was given.
+
+## Example queries
+
+```sql
+SELECT event_type, principal, executable, uid FROM privileges_events WHERE last = '1d' AND event_type LIKE 'ADMIN_%';
+```
+
+```sql
+SELECT event_type, subject, executable, signing_id, responsible_pid FROM privileges_events WHERE last = '7d' AND event_type NOT LIKE 'ADMIN_%';
+```
+
+### Discovery query
+
+On a Mac without Privileges, with neither its CLI nor its Info.plist at `/Applications/Privileges.app`, the table returns zero rows, and on a Mac with Privileges before 2.6.0 the query fails with the `has no --history` error. A Fleet discovery query, or any query that should run only where the table applies, can select Macs with Privileges 2.6.0 or later from core osquery's `apps` table:
+
+```sql
+SELECT 1 FROM apps WHERE path = '/Applications/Privileges.app' AND bundle_identifier = 'corp.sap.privileges' AND version_compare(bundle_short_version, '2.6.0') >= 0;
+```
+
+`corp.sap.privileges` is the app's bundle identifier in SAP's source. Compare versions with `version_compare`, not as strings: `'2.10.0' >= '2.6.0'` is false, and `version_compare('2.10.0', '2.6.0')` is 1. `version_compare` also orders `2.6` before `2.6.0`, which the table accepts, so a Mac whose Info.plist gives a two-part version is left out by this query. SAP's 2.6.0 release gives `2.6.0`.
