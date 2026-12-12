@@ -380,57 +380,118 @@ func TestLocationSchemes(t *testing.T) {
 func TestUVGitSourceAuthority(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	for location, want := range map[string]bool{
-		"https://github.com/o/r#" + commit:        true,
-		"https://[::1]:8080/r#" + commit:          true,
-		"ssh://git@github.com:22/o/r#" + commit:   true,
-		"file:///srv/r#" + commit:                 true,
-		"https://#" + commit:                      false,
-		"https://user@/r#" + commit:               false,
-		"https://[bad/r#" + commit:                false,
-		"http://host:99999/r#" + commit:           false,
-		"http://host:8a/r#" + commit:              false,
-		"https://github.com:443:80/o/r#" + commit: false,
-		"https://[]/o/r#" + commit:                false,
-		"https://[notipv6]/o/r#" + commit:         false,
-		"https://[127.0.0.1]/o/r#" + commit:       false,
-		"https://[fe80::1%25eth0]/o/r#" + commit:  false,
-		"ssh://:22/o/r#" + commit:                 false,
-		"ssh://git@:/o/r#" + commit:               false,
-		"https://git hub.com/o/r#" + commit:       false,
-		"ssh://git@host:/o/r#" + commit:           true,
-		"http#" + commit:                          false,
-		"HTTPS#" + commit:                         false,
-		"ssh#" + commit:                           false,
-		"file#" + commit:                          false,
-		"file://localhost:8080/srv/r#" + commit:   false,
-		"file://user@localhost/srv/r#" + commit:   false,
-		"file://256.256.256.256/srv/r#" + commit:  false,
-		"file://localhost/srv/r#" + commit:        true,
-		"file://C:/srv/r#" + commit:               true,
-		"https://256.1.1.1/o/r#" + commit:         false,
-		"https://1.2.3.4.5/o/r#" + commit:         false,
-		"https://git%20hub.com/o/r#" + commit:     false,
-		"https://a%2fb/o/r#" + commit:             false,
-		"https://%zz.example/o/r#" + commit:       false,
-		"https://git\x01hub.com/o/r#" + commit:    false,
-		"https://127.1/o/r#" + commit:             true,
-		"https://0x7f.1/o/r#" + commit:            true,
-		"https://1.2.3.04/o/r#" + commit:          true,
-		"https://1.2.3.4./o/r#" + commit:          true,
-		"https:github.com/o/r#" + commit:          true,
-		"https:/github.com/o/r#" + commit:         true,
-		"https://github.com\\o\\r#" + commit:      true,
-		"ssh:github.com/o/r#" + commit:            true,
-		"https://1.08/repo#" + commit:             false,
-		"https://foo.08/repo#" + commit:           false,
-		"https://foo.8/repo#" + commit:            false,
-		"file://[::1]@host/repo#" + commit:        false,
-		"ssh://user@/repo#" + commit:              false,
-		"ssh://@/repo#" + commit:                  false,
+		"https://github.com/o/r#" + commit:              true,
+		"https://[::1]:8080/r#" + commit:                true,
+		"ssh://git@github.com:22/o/r#" + commit:         true,
+		"file:///srv/r#" + commit:                       true,
+		"https://#" + commit:                            false,
+		"https://user@/r#" + commit:                     false,
+		"https://[bad/r#" + commit:                      false,
+		"http://host:99999/r#" + commit:                 false,
+		"http://host:8a/r#" + commit:                    false,
+		"https://github.com:443:80/o/r#" + commit:       false,
+		"https://[]/o/r#" + commit:                      false,
+		"https://[notipv6]/o/r#" + commit:               false,
+		"https://[127.0.0.1]/o/r#" + commit:             false,
+		"https://[fe80::1%25eth0]/o/r#" + commit:        false,
+		"ssh://:22/o/r#" + commit:                       false,
+		"ssh://git@:/o/r#" + commit:                     false,
+		"https://git hub.com/o/r#" + commit:             false,
+		"ssh://git@host:/o/r#" + commit:                 true,
+		"http#" + commit:                                false,
+		"HTTPS#" + commit:                               false,
+		"ssh#" + commit:                                 false,
+		"file#" + commit:                                false,
+		"file://localhost:8080/srv/r#" + commit:         false,
+		"file://user@localhost/srv/r#" + commit:         false,
+		"file://256.256.256.256/srv/r#" + commit:        false,
+		"file://localhost/srv/r#" + commit:              true,
+		"file://C:/srv/r#" + commit:                     true,
+		"https://256.1.1.1/o/r#" + commit:               false,
+		"https://1.2.3.4.5/o/r#" + commit:               false,
+		"https://git%20hub.com/o/r#" + commit:           false,
+		"https://a%2fb/o/r#" + commit:                   false,
+		"https://%zz.example/o/r#" + commit:             false,
+		"https://git\x01hub.com/o/r#" + commit:          false,
+		"https://127.1/o/r#" + commit:                   true,
+		"https://0x7f.1/o/r#" + commit:                  true,
+		"https://1.2.3.04/o/r#" + commit:                true,
+		"https://1.2.3.4./o/r#" + commit:                true,
+		"https:github.com/o/r#" + commit:                true,
+		"https:/github.com/o/r#" + commit:               true,
+		"https://github.com\\o\\r#" + commit:            true,
+		"ssh:github.com/o/r#" + commit:                  true,
+		"https://1.08/repo#" + commit:                   false,
+		"https://foo.08/repo#" + commit:                 false,
+		"https://foo.8/repo#" + commit:                  false,
+		"file://[::1]@host/repo#" + commit:              false,
+		"ssh://user@/repo#" + commit:                    false,
+		"ssh://@/repo#" + commit:                        false,
+		"ssh://git@/o/r#" + commit:                      false,
+		"https://1.2.3.08/o/r#" + commit:                false,
+		"https://08/o/r#" + commit:                      false,
+		"file://1.2.3.08/o/r#" + commit:                 false,
+		"https://user/name:password@domain/a#" + commit: false,
+		"ssh://git@host/a:b@c#" + commit:                false,
+		"https:/x/a:b@c#" + commit:                      false,
+		"https://u:p@host/a:b@c#" + commit:              true,
+		"https://u:@host/a:b@c#" + commit:               false,
+		"https://host/a://b@c#" + commit:                true,
+		"file:///srv/a:b@c#" + commit:                   true,
 	} {
 		if got := uvGitSource(location); got != want {
 			t.Errorf("uvGitSource(%q) = %v, want %v", location, got, want)
 		}
+	}
+}
+
+// TestUVGitSourceInputCleaning: uv's URL parser removes tabs and newlines and trims control
+// characters and spaces from both ends of a git source, so such a source is listed with its host,
+// and a dependency that names it without them names the same package.
+func TestUVGitSourceInputCleaning(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for _, written := range []string{`https://exa\tmple.com/o/r#` + commit,
+		` https://example.com/o/r\n#` + commit, `\u0001https://example.com/o/\rr#` + commit + ` `} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
+			"source = { virtual = \".\" }\ndependencies = [{ name = \"demo\", source = { git = "+
+			"\"https://example.com/o/r#"+commit+"\" } }]\n\n",
+			"[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\nsource = { git = \""+written+
+				"\" }\n\n")))
+		entry := byName(result)["demo@1.0.0"]
+		if result.Malformed || entry.Host != "example.com" ||
+			entry.Relationship != relationshipDirectRoot {
+			t.Errorf("%s: %+v, want demo direct_root from example.com", written, result)
+		}
+	}
+}
+
+// TestUVNamesUVRefuses: uv refuses a file with a package, dependency or member name, or an extra
+// or group name, its name grammar does not accept, so such a file is malformed, while a name uv
+// accepts that the table does not report is dropped and counted.
+func TestUVNamesUVRefuses(t *testing.T) {
+	root := func(extra string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			extra + "\n"
+	}
+	for name, lock := range map[string]string{
+		"package":    uvLock(uvRegistry("idna", "3.10"), uvRegistry("-pkg", "1.0")),
+		"dependency": uvLock(root("dependencies = [{ name = \"idna_\" }]\n"), uvRegistry("idna", "3.10")),
+		"member":     uvLock("[manifest]\nmembers = [\"app.\"]\n\n", root(""), uvRegistry("idna", "3.10")),
+		"requirement": uvLock("[manifest]\nrequirements = [{ name = \"\" }]\n\n", root(""),
+			uvRegistry("idna", "3.10")),
+		"extra": uvLock(root("\n[package.optional-dependencies]\n\"a b\" = [{ name = \"idna\" }]\n"),
+			uvRegistry("idna", "3.10")),
+		"group": uvLock(root("\n[package.dev-dependencies]\n\"_dev\" = [{ name = \"idna\" }]\n"),
+			uvRegistry("idna", "3.10")),
+	} {
+		if result := parseUV([]byte(lock)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	result := parseUV([]byte(uvLock(uvRegistry("idna", "3.10"),
+		uvRegistry(strings.Repeat("a", maxNameLen+1), "1.0"))))
+	if result.Malformed || len(result.Entries) != 1 || result.Dropped != 1 {
+		t.Errorf("%+v, want idna listed and one package dropped", result)
 	}
 }
 
@@ -1014,8 +1075,11 @@ func TestUVWheelFieldTypes(t *testing.T) {
 	for wheel, wantMalformed := range map[string]bool{
 		`{ url = 123, filename = "demo-1.0-py3-none-any.whl" }`:   true,
 		`{ path = true, filename = "demo-1.0-py3-none-any.whl" }`: true,
-		`{ filename = "" }`:                          true,
-		`{ filename = "demo-1.0-py3-none-any.whl" }`: false,
+		`{ filename = "" }`:                                     true,
+		`{ filename = "demo-1.0-py3-none-any.whl" }`:            false,
+		`{ filename = "not-a-wheel" }`:                          true,
+		`{ url = "https://files.example.com/demo-1.0.tar.gz" }`: true,
+		`{ url = 1, filename = "demo-1.0-py3-none-any.whl" }`:   true,
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
 			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [" + wheel + "]\n\n")))
@@ -1028,7 +1092,7 @@ func TestUVWheelFieldTypes(t *testing.T) {
 // TestUVLocalSegmentsPastRange: a local label's number past 64 bits is text with its leading
 // zeros, so two versions that differ only there are two packages, as uv reads them.
 func TestUVLocalSegmentsPastRange(t *testing.T) {
-	result := parseUV([]byte(uvLock(uvRegistry("pkg", "1.0+018446744073709551616"),
+	result := parseUV([]byte(uvLock(uvRegistry("pkg", "1.0+00018446744073709551616"),
 		uvRegistry("pkg", "1.0+18446744073709551616"))))
 	if result.Malformed || len(result.Entries) != 2 {
 		t.Errorf("%+v, want two rows", result)

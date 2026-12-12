@@ -205,7 +205,7 @@ func TestFileFindingsReachTheTable(t *testing.T) {
 		{"unsupported", "version = 2\n" + uvRegistry("idna", "3.10"), warnLockfileUnsupported, 0},
 		{"too many values", "version = 1\na = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n",
 			warnLockfileTooManyValues, 0},
-		{"a dropped package", uvLock(uvRegistry("idna", "3.10"), uvRegistry("bad_", "1.0")),
+		{"a dropped package", uvLock(uvRegistry("idna", "3.10"), uvRegistry(strings.Repeat("a", maxNameLen+1), "1.0")),
 			warnEntriesDropped, 1},
 		{"a dropped value", uvLock(uvRegistry("idna", "3.10"),
 			strings.Replace(uvRegistry("six", "1.16.0"), "https://pypi.org/simple",

@@ -336,6 +336,9 @@ func readUVManifest(value any, budget *recordBudget) ([]uvSection, map[string]st
 		return nil, nil, false
 	}
 	for _, name := range names {
+		if !nameRe.MatchString(name) {
+			return nil, nil, false
+		}
 		members[pep503Name(name)] = struct{}{}
 	}
 	var sections []uvSection
@@ -361,7 +364,10 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	budget *recordBudget) (uvPackage, bool) {
 	var read uvPackage
 	var ok bool
-	if read.name, ok = table["name"].(string); !ok {
+	// uv refuses a file with a package, dependency or member name, or an extra or group name, that
+	// is not a name its grammar accepts (`PackageName`, `ExtraName` and `GroupName` in
+	// crates/uv-normalize), which nameRe matches.
+	if read.name, ok = table["name"].(string); !ok || !nameRe.MatchString(read.name) {
 		return read, false
 	}
 	// uv parses a present `version` as a PEP 440 version, which an empty string is not, and
@@ -459,6 +465,11 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 			break
 		}
 	}
+	// uv parses a git source with rust-url, which first removes each tab and newline and trims
+	// control characters and spaces from both ends, so the cleaned string is the source.
+	if kind == "git" {
+		location = uvURLInput(location)
+	}
 	if kind == "" || (kind == "git" && !uvGitSource(location)) {
 		return "", "", "", false
 	}
@@ -471,6 +482,18 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 		}
 	}
 	return kind, location, subdirectory, true
+}
+
+// uvURLInput is a URL as rust-url's `Input::new` reads it: with leading and trailing control
+// characters and spaces trimmed and each tab, line feed and carriage return removed.
+func uvURLInput(location string) string {
+	location = strings.TrimFunc(location, func(char rune) bool { return char <= ' ' })
+	return strings.Map(func(char rune) rune {
+		if char == '\t' || char == '\n' || char == '\r' {
+			return -1
+		}
+		return char
+	}, location)
 }
 
 // uvGitSource reports whether uv reads a git source (the git arm of `SourceWire`, with
@@ -491,7 +514,7 @@ func uvGitSource(location string) bool {
 	default:
 		return false
 	}
-	if !hasScheme || !uvAuthority(scheme, after) {
+	if !hasScheme || !uvAuthority(scheme, after) || uvAmbiguousCredentials(scheme, after) {
 		return false
 	}
 	_, query, _ := strings.Cut(rest, "?")
@@ -506,6 +529,46 @@ func uvGitSource(location string) bool {
 		}
 	}
 	return !isRevision || !uvCommit(revision) || strings.EqualFold(revision, fragment)
+}
+
+// uvAmbiguousCredentials reports whether uv refuses a URL as one whose credentials are ambiguous
+// (`SafeUrl::reject_ambiguous_credentials` in crates/uv-redacted/src/lib.rs): a scheme other than
+// `file`, no password, and a path with a `:`, not followed by `//`, and a later `@`.
+func uvAmbiguousCredentials(scheme, rest string) bool {
+	if scheme == "file" {
+		return false
+	}
+	rest, _, _ = strings.Cut(rest, "?")
+	authority, path := "", rest
+	if scheme == "ssh" {
+		if after, found := strings.CutPrefix(rest, "//"); found {
+			authority, path = after, ""
+			if end := strings.IndexByte(after, '/'); end >= 0 {
+				authority, path = after[:end], after[end:]
+			}
+		}
+	} else {
+		authority = strings.TrimLeft(strings.ReplaceAll(rest, `\`, "/"), "/")
+		path = ""
+		if end := strings.IndexByte(authority, '/'); end >= 0 {
+			authority, path = authority[:end], authority[end:]
+		}
+	}
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		if _, password, _ := strings.Cut(authority[:at], ":"); password != "" {
+			return false
+		}
+	}
+	for {
+		colon := strings.IndexByte(path, ':')
+		if colon < 0 {
+			return false
+		}
+		path = path[colon+1:]
+		if !strings.HasPrefix(path, "//") && strings.Contains(path, "@") {
+			return true
+		}
+	}
 }
 
 // uvAuthority reports whether the part of a URL after its scheme has an authority the WHATWG URL
@@ -710,7 +773,7 @@ func readUVSections(value any, dependencyType string, named, requirements bool,
 	// for the same file.
 	for _, name := range slices.Sorted(maps.Keys(table)) {
 		dependencies, ok := readUVDependencies(table[name], requirements, budget)
-		if !ok {
+		if !ok || !nameRe.MatchString(name) {
 			return nil, false
 		}
 		section := uvSection{dependencyType: dependencyType, dependencies: dependencies}
@@ -735,7 +798,7 @@ func readUVDependencies(value any, requirements bool,
 	dependencies := make([]uvDependency, 0, len(tables))
 	for _, table := range tables {
 		var dependency uvDependency
-		if dependency.name, ok = table["name"].(string); !ok {
+		if dependency.name, ok = table["name"].(string); !ok || !nameRe.MatchString(dependency.name) {
 			return nil, false
 		}
 		if requirements {
