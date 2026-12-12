@@ -62,6 +62,28 @@ On macOS a Mach-O file's embedded signature is parsed from the same open file th
 
 `signing_id` is the code directory's identifier, such as `com.example.tool` or a linker's `a.out`, and `team_id` is reported only for `certificate`. On Linux and Windows the signing columns are empty.
 
+### Confirming rows with core osquery's `signature` table
+
+Core osquery's `signature` table gives a verified reading of a path: `signed = 1` means the Security framework's `SecStaticCodeCheckValidityWithErrors` accepted the signature. This table does not call it for every binary, because of what each call costs and what it reports:
+
+- It always validates with `kSecCSStrictValidate`, `kSecCSCheckAllArchitectures` and `kSecCSCheckNestedCode`, and hashes every executable page unless the query sets `hash_executable = 0`.
+- It never sets `kSecCSNoNetworkAccess`, so a validation can wait on an online revocation check.
+- It tries up to 6 architectures per file, the default slice then `i386`, `ppc`, `arm`, `x86_64` and `arm64`, and each call validates every slice of a universal file. All of it runs inside the osqueryd worker, where the watchdog's CPU and memory limits apply.
+- It does not try `arm64e`.
+- It has no signature kind column: a malformed signature and no signature both read `signed = 0`,.
+
+To confirm a few rows, join on the path built from the account's home, with the resource and executable hashing turned off, which still checks the code directory and its CMS signature. A link is followed. It returns a row for the default slice, with an empty `arch`, which is the slice this Mac runs, and one for each named architecture it found:
+
+```sql
+SELECT b.user, b.directory, b.name, b.signing_status, b.cdhash, s.arch, s.signed,
+       s.cdhash AS verified_cdhash, s.team_identifier, s.authority
+FROM home_toolchain_binaries b
+JOIN users u USING (uid)
+JOIN signature s ON s.path = u.directory || '/' || b.directory || '/' || b.name
+  AND s.hash_resources = 0 AND s.hash_executable = 0
+WHERE b.name = 'claude' AND b.format = 'mach_o';
+```
+
 ## Columns
 
 | Column | Type | Description |
