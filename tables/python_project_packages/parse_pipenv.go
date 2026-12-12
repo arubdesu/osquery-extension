@@ -144,6 +144,9 @@ func parsePipenv(data []byte) parseResult {
 		index := newPipenvIndex(sources.first)
 		first = &index
 	}
+	// With `install_search_all_sources` pipenv passes every source to pip without its lookup, so
+	// with one source every index package installs from it.
+	sole := newPipenvIndex(sources.first)
 	if sources.hasNullName {
 		index := newPipenvIndex(sources.nullName)
 		null = &index
@@ -174,7 +177,7 @@ func parsePipenv(data []byte) parseResult {
 			for _, entry := range categories[category] {
 				if !entry.replaced {
 					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
-						null: null, count: sources.count, anyKind: anyKind}, searchAll)
+						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, searchAll)
 				}
 			}
 		}
@@ -182,21 +185,22 @@ func parsePipenv(data []byte) parseResult {
 		return gathered.finish()
 	}
 	result := list(false)
-	if sources.count > 1 {
+	if sources.count > 0 {
 		searchAll := list(true)
-		result.SearchAll = &searchAll
+		result.SearchAll, result.SearchAllWhenOn = &searchAll, sources.count == 1
 	}
 	return result
 }
 
 // pipenvIndexes are what a package's index is read from: the named sources pipenv's lookup
-// reaches, the first source when pipenv can read its name, the number of sources and the kind
-// every source has, or empty when they differ.
+// reaches, the first source when pipenv can read its name, the source named null, the first
+// source whatever its name, the number of sources and the kind every source has, or empty when
+// they differ.
 type pipenvIndexes struct {
-	named       map[string]pipenvIndex
-	first, null *pipenvIndex
-	count       int
-	anyKind     string
+	named             map[string]pipenvIndex
+	first, null, sole *pipenvIndex
+	count             int
+	anyKind           string
 }
 
 // readPipenvCategory reads one category's packages, keyed by name, and reports whether pipenv
@@ -548,6 +552,18 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 			vcs, repository = key, other
 		}
 	}
+	pipArgs := false
+	if value, present := entry.fields["pip_args"]; present && !jsonNull(value) {
+		var single string
+		var list []json.RawMessage
+		pipArgs = json.Unmarshal(value, &single) == nil
+		if json.Unmarshal(value, &list) == nil && len(list) > 0 {
+			// pipenv ignores a list with an item that is not a string, null included.
+			pipArgs = !slices.ContainsFunc(list, func(item json.RawMessage) bool {
+				return jsonNull(item) || json.Unmarshal(item, &single) != nil
+			})
+		}
+	}
 	indexValue, indexPresent := entry.fields["index"]
 	indexNull := indexPresent && jsonNull(indexValue)
 	var hashes []string
@@ -622,15 +638,24 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		case named:
 			resolved = &source
 		}
+		// With `install_search_all_sources` pip searches every source for every package, so the
+		// index a package names does not tell two apart.
 		switch {
-		case (indexes.count > 1 && searchAll) || (prefetched && resolved != nil):
+		case searchAll && indexes.count == 1:
+			found.location, found.locationOK = indexes.sole.location, indexes.sole.ok
+		case searchAll:
 			found.location.Kind = indexes.anyKind
-			if resolved != nil {
-				found.index = resolved.identity
-			}
+		case prefetched && resolved != nil:
+			found.location.Kind, found.index = indexes.anyKind, resolved.identity
 		case resolved != nil:
 			found.location, found.locationOK, found.index = resolved.location, resolved.ok,
 				resolved.identity
+		}
+		// pipenv adds a package's `pip_args`, a string or a list of strings, to pip's command
+		// line (`_pip_args_for_dependency` in pipenv/routines/install.py), where an option such
+		// as `--index-url` or `--find-links` may name another source, so its source is withheld.
+		if pipArgs {
+			found.location, found.locationOK = resolution{}, false
 		}
 	}
 	gathered.add(found)

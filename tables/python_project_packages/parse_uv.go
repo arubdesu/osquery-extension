@@ -807,6 +807,12 @@ func uvScoped(table map[string]any, dependencies func(any) bool) bool {
 			return false
 		}
 	}
+	// The package's `version` is uv's `Option<Version>`.
+	if value, present := target["version"]; present {
+		if version, isString := value.(string); !isString || !uvPEP440(version) {
+			return false
+		}
+	}
 	name, ok := target["name"].(string)
 	listed, present := table["dependencies"]
 	return ok && nameRe.MatchString(name) && present && dependencies(listed)

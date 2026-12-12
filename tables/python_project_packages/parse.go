@@ -80,9 +80,13 @@ type parseResult struct {
 	// ValueLimit is the limit TooManyValues reached: maxTOMLValues, or maxTOMLDecodeBytes for what
 	// the decode would allocate.
 	ValueLimit int
-	// SearchAll is a Pipfile.lock with several sources listed as pipenv installs it when the
-	// Pipfile sets `install_search_all_sources`, with every index host withheld.
-	SearchAll *parseResult
+	// SearchAll is a Pipfile.lock listed as pipenv installs it when the Pipfile sets
+	// `install_search_all_sources`: with several sources, every index host withheld, and with one,
+	// every index package from it. SearchAllWhenOn is true for one source, where SearchAll is
+	// what pipenv installs only when the Pipfile sets it, as a package whose source pipenv's
+	// lookup does not reach otherwise stops the install.
+	SearchAll       *parseResult
+	SearchAllWhenOn bool
 	// Pipfile is what a Pipfile says of `install_search_all_sources`.
 	Pipfile pipfileSetting
 }

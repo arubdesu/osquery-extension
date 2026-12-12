@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 )
 
 // TestMergedGroupsAreCapped: an artifact that 65 categories list is one entry with the first 64
@@ -1291,8 +1293,9 @@ func TestParsePipfile(t *testing.T) {
 }
 
 // TestPipenvSearchAllListing: with several sources, the listing for a Pipfile that sets
-// `install_search_all_sources` withholds every index host and counts each, keeps a named
-// index's identity, and gives the kind every source has, or none when they differ.
+// `install_search_all_sources` withholds every index host and counts each, and gives the kind
+// every source has, or none when they differ. With one source, it is the listing only a Pipfile
+// that sets it gives.
 func TestPipenvSearchAllListing(t *testing.T) {
 	lock := func(sources string) parseResult {
 		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
@@ -1302,9 +1305,9 @@ func TestPipenvSearchAllListing(t *testing.T) {
 	remote := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "b", "url": "https://b.example/simple"}`)
 	mixed := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "b", "url": "file:///srv/simple"}`)
 	single := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
-	if single.SearchAll != nil || byName(single)["requests@2.32.3"].Host != "pypi.org" ||
+	if !single.SearchAllWhenOn || byName(single)["requests@2.32.3"].Host != "pypi.org" ||
 		byName(single)["six@1.16.0"].Host != "pypi.org" {
-		t.Errorf("one source: %+v, want both from pypi.org and no second listing", single)
+		t.Errorf("one source: %+v, want both from pypi.org and a listing only for the setting on", single)
 	}
 	if byName(remote)["requests@2.32.3"].Host != "pypi.org" || remote.DroppedValues != 0 ||
 		byName(remote)["six@1.16.0"].Host != "pypi.org" || remote.SearchAll == nil {
@@ -1766,6 +1769,76 @@ func TestUVRegistryVCSScheme(t *testing.T) {
 		entry := byName(result)["idna@3.10"]
 		if got := [2]string{entry.Kind, entry.Host}; got != want {
 			t.Errorf("%s: %+v, want %v", registry, result, want)
+		}
+	}
+}
+
+// TestPipenvSearchAllMerges: with `install_search_all_sources` the index a package names does not
+// tell two apart, so one package in two categories, one naming an index and one not, is one row,
+// and an unusable Pipfile that changes no package's kind or host has no row of its own.
+func TestPipenvSearchAllMerges(t *testing.T) {
+	lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "file:///wheels/b"}]}, ` +
+		`"default": {"demo": {"version": "==1.0.0"}}, ` +
+		`"develop": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
+	if lock.SearchAll == nil || len(lock.SearchAll.Entries) != 1 {
+		t.Fatalf("%+v, want one listing with one row for the setting on", lock.SearchAll)
+	}
+	files := make([]parseResult, len(projectFiles))
+	files[slices.Index(projectFiles, pipenvLockFile)] = lock
+	files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
+	rows := buildRows(devclients.Project{}, files)
+	var codes []string
+	for _, built := range rows {
+		codes = append(codes, string(built.Warning.Code))
+	}
+	if len(rows) != 2 || rows[0].Entry.Kind != kindLocal ||
+		!slices.Equal(codes, []string{"", string(warnValuesDropped)}) {
+		t.Errorf("rows %+v, warnings %v, want one local row and values_dropped", rows, codes)
+	}
+}
+
+// TestPipenvPipArgs: pipenv adds a package's `pip_args` to pip's command line, where they may name
+// another source, so an index package with a string or a list of strings there has its source
+// withheld and counted, and pipenv ignores any other value.
+func TestPipenvPipArgs(t *testing.T) {
+	for pipArgs, withheld := range map[string]bool{
+		`"--index-url https://other.example/simple"`: true,
+		`""`:              true,
+		`["--pre"]`:       true,
+		`[]`:              false,
+		`null`:            false,
+		`["--pre", null]`: false,
+		`["--pre", 1]`:    false,
+		`1`:               false,
+		`{"a": "b"}`:      false,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"requests": ` +
+			`{"version": "==2.32.3", "pip_args": ` + pipArgs + `}}, "develop": {}}`))
+		entry := byName(result)["requests@2.32.3"]
+		if got := entry.Host == "" && entry.Kind == "" && result.DroppedValues == 1; got != withheld ||
+			(!withheld && entry.Host != "pypi.org") {
+			t.Errorf("pip_args %s: %+v, want withheld %v", pipArgs, result, withheld)
+		}
+	}
+}
+
+// TestUVScopedVersion: uv reads the `version` of a scoped override's or exclusion's package as a
+// version (`PackageOverrideTarget` and `PackageExclusionTarget`), so a value it does not read
+// makes the file malformed.
+func TestUVScopedVersion(t *testing.T) {
+	for version, wantMalformed := range map[string]bool{
+		`"1.0"`: false, `" 1.0 "`: false, `"not-a-version"`: true, `""`: true, `123`: true,
+	} {
+		for _, manifest := range []string{
+			`overrides = [{ package = { name = "idna", version = ` + version + ` }, dependencies = [] }]`,
+			`excludes = [{ package = { name = "idna", version = ` + version + ` }, dependencies = ["six"] }]`,
+		} {
+			result := parseUV([]byte(uvLock("[manifest]\n"+manifest+"\n\n", uvRegistry("idna", "3.10"))))
+			if result.Malformed != wantMalformed {
+				t.Errorf("%s: %+v, want malformed %v", manifest, result, wantMalformed)
+			}
 		}
 	}
 }

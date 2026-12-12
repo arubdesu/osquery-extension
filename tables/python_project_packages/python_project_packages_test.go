@@ -544,8 +544,9 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 // TestPipfileSearchAllSources: a named index's host in a Pipfile.lock with several sources is
 // reported only when the Pipfile beside it was read and leaves `install_search_all_sources` off,
 // and is otherwise withheld and counted, with a row about a Pipfile that could not be parsed. A
-// lock file with one source reports its host whatever the Pipfile says, and a uv.lock beside them
-// keeps its own completeness.
+// lock file with one source reports its host for a package pipenv's lookup reaches whatever the
+// Pipfile says, and for any other only when the Pipfile sets the setting, as pipenv then skips
+// the lookup, and a uv.lock beside them keeps its own completeness.
 func TestPipfileSearchAllSources(t *testing.T) {
 	lock := func(sources string) string {
 		return `{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, "default": ` +
@@ -556,6 +557,7 @@ func TestPipfileSearchAllSources(t *testing.T) {
 	one := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
 	userinfo := lock(`{"name": "pypi", "url": "https://user@pypi.org/simple"}, ` +
 		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`)
+	unnamed := lock(`{"url": "https://pypi.org/simple"}`)
 	off := "[pipenv]\ninstall_search_all_sources = false\n"
 	for name, testCase := range map[string]struct {
 		lock, pipfile string
@@ -564,17 +566,21 @@ func TestPipfileSearchAllSources(t *testing.T) {
 	}{
 		// The userinfo dropped with the setting off counts as many values as the host withheld
 		// with it on.
-		"userinfo, setting off": {userinfo, off, "pypi.org", []string{"values"}},
-		"userinfo, malformed":   {userinfo, "[pipenv\n", "", []string{"unusable", "values"}},
-		"setting off":           {two, off, "pypi.org", nil},
-		"no pipenv table":       {two, "[packages]\nrequests = \"*\"\n", "pypi.org", nil},
-		"setting on":            {two, "[pipenv]\ninstall_search_all_sources = true\n", "", []string{"values"}},
-		"setting a string":      {two, "[pipenv]\ninstall_search_all_sources = \"false\"\n", "", []string{"values"}},
-		"no Pipfile":            {two, "", "", []string{"values"}},
-		"malformed":             {two, "[pipenv\n", "", []string{"unusable", "values"}},
-		"one source":            {one, "", "pypi.org", nil},
-		"too large":             {two, strings.Repeat("#", maxLockfileSize+1), "", []string{"values", "large"}},
-		"one source, on":        {one, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
+		"userinfo, setting off":          {userinfo, off, "pypi.org", []string{"values"}},
+		"userinfo, malformed":            {userinfo, "[pipenv\n", "", []string{"unusable", "values"}},
+		"setting off":                    {two, off, "pypi.org", nil},
+		"no pipenv table":                {two, "[packages]\nrequests = \"*\"\n", "pypi.org", nil},
+		"setting on":                     {two, "[pipenv]\ninstall_search_all_sources = true\n", "", []string{"values"}},
+		"setting a string":               {two, "[pipenv]\ninstall_search_all_sources = \"false\"\n", "", []string{"values"}},
+		"no Pipfile":                     {two, "", "", []string{"values"}},
+		"malformed":                      {two, "[pipenv\n", "", []string{"unusable", "values"}},
+		"one source":                     {one, "", "pypi.org", nil},
+		"too large":                      {two, strings.Repeat("#", maxLockfileSize+1), "", []string{"values", "large"}},
+		"one source, on":                 {one, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
+		"one unnamed source, on":         {unnamed, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
+		"one unnamed source, off":        {unnamed, off, "", []string{"values"}},
+		"one unnamed source, no Pipfile": {unnamed, "", "", []string{"values"}},
+		"one unnamed source, malformed":  {unnamed, "[pipenv\n", "", []string{"unusable", "values"}},
 	} {
 		files := map[string]string{pipenvLockFile: testCase.lock, uvLockFile: uvLock(
 			"[[package]]\nname = \"six\"\nversion = \"1.16.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")}
@@ -612,7 +618,12 @@ func TestPipfileSearchAllSources(t *testing.T) {
 			found[r["package_name"]]++
 			switch r["package_name"] {
 			case "requests":
-				if r["resolved_host"] != testCase.host || r["resolved_kind"] != kindRemote ||
+				// A package pipenv's lookup does not reach has no kind.
+				kind := kindRemote
+				if testCase.lock == unnamed && testCase.host == "" {
+					kind = ""
+				}
+				if r["resolved_host"] != testCase.host || r["resolved_kind"] != kind ||
 					r["scan_complete"] != complete {
 					t.Errorf("%s: row = %v, want host %q", name, r, testCase.host)
 				}

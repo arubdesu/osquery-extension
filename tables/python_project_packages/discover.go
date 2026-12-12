@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -124,7 +125,8 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // buildRows lists one row per package in each of a project's lock files, in the order of
 // projectFiles. A package two of a project's lock files pin is a row for each, because source_file
 // says where each came from. A Pipfile.lock with several sources is listed with every index host
-// withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, and
+// withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, one
+// with one source lists each index package from it only when the Pipfile was read and sets it, and
 // its dropped values are a diagnostic row that marks its rows incomplete, as a finding would. A
 // Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host. A
 // Pipfile the scan could not read has its finding from the scan, and a missing one has none.
@@ -138,14 +140,14 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			}
 			continue
 		}
-		if file.SearchAll != nil && setting != pipfileOff {
+		if file.SearchAll != nil && setting == pipfileUnusable &&
+			pipenvSourcesDiffer(file.Entries, file.SearchAll.Entries) {
 			// An unusable Pipfile is reported when the setting changes a package's kind or host.
-			sameSource := func(off, on lockEntry) bool { return off.Kind == on.Kind && off.Host == on.Host }
-			if setting == pipfileUnusable &&
-				!slices.EqualFunc(file.Entries, file.SearchAll.Entries, sameSource) {
-				notes = append(notes, row{SourceFile: pipfileFile,
-					Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
-			}
+			notes = append(notes, row{SourceFile: pipfileFile,
+				Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
+		}
+		if file.SearchAll != nil && (setting == pipfileOn ||
+			(setting != pipfileOff && !file.SearchAllWhenOn)) {
 			file = *file.SearchAll
 		}
 		for _, entry := range file.Entries {
@@ -158,4 +160,20 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 		}
 	}
 	return append(rows, notes...)
+}
+
+// pipenvSourcesDiffer reports whether a Pipfile.lock's packages have another kind or host when the
+// Pipfile sets `install_search_all_sources`. Each package version is compared by the kinds and
+// hosts it has in each listing, as a setting that makes two packages one row, or one two, while
+// their kind and host stay the same changes no reported source.
+func pipenvSourcesDiffer(off, on []lockEntry) bool {
+	// sources maps each name and version to the set of kind and host pairs its rows have.
+	sources := func(entries []lockEntry) map[[4]string]struct{} {
+		set := make(map[[4]string]struct{}, len(entries))
+		for _, entry := range entries {
+			set[[4]string{entry.Name, entry.Version, entry.Kind, entry.Host}] = struct{}{}
+		}
+		return set
+	}
+	return !maps.Equal(sources(off), sources(on))
 }
