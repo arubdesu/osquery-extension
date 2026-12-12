@@ -454,15 +454,7 @@ func TouchIDUserConfigColumns() []table.ColumnDefinition {
 
 // uidConstraints extracts the values of all `uid =` constraints from the query.
 func uidConstraints(queryContext table.QueryContext) []string {
-	var uids []string
-	if c, ok := queryContext.Constraints["uid"]; ok {
-		for _, con := range c.Constraints {
-			if con.Operator == table.OperatorEquals {
-				uids = append(uids, con.Expression)
-			}
-		}
-	}
-	return uids
+	return utils.AllEqualities(queryContext, "uid")
 }
 
 // defaultPerUserRunner runs `bioutil -r` inside the target uid's login session

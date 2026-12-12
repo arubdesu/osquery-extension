@@ -194,12 +194,7 @@ func matchesFeedURL(queryContext table.QueryContext, endpoint string) bool {
 }
 
 func osVersionConstraint(queryContext table.QueryContext) string {
-	osVersion := ""
-	for _, constraint := range queryContext.Constraints["os_version"].Constraints {
-		if constraint.Operator == table.OperatorEquals {
-			osVersion = constraint.Expression
-		}
-	}
+	osVersion, _ := utils.LastEquality(queryContext, "os_version")
 	return osVersion
 }
 

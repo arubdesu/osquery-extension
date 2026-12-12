@@ -78,36 +78,10 @@ func UnifiedLogGenerate(ctx context.Context, queryContext table.QueryContext) ([
 }
 
 func generateWithRunner(queryContext table.QueryContext, r utils.Runner) ([]map[string]string, error) {
-	predicate := ""
-	last := ""
-	logLevel := ""
-
-	if constraintList, present := queryContext.Constraints["predicate"]; present {
-		// 'predicate' is in the where clause
-		for _, constraint := range constraintList.Constraints {
-			if constraint.Operator == table.OperatorEquals {
-				predicate = constraint.Expression
-			}
-		}
-	}
-
-	if constraintList, present := queryContext.Constraints["last"]; present {
-		// 'last' is in the where clause
-		for _, constraint := range constraintList.Constraints {
-			if constraint.Operator == table.OperatorEquals {
-				last = constraint.Expression
-			}
-		}
-	}
-
-	if constraintList, present := queryContext.Constraints["log_level"]; present {
-		// 'log_level' is in the where clause
-		for _, constraint := range constraintList.Constraints {
-			if constraint.Operator == table.OperatorEquals {
-				logLevel = constraint.Expression
-			}
-		}
-	}
+	// predicate, last and log_level may be in the where clause
+	predicate, _ := utils.LastEquality(queryContext, "predicate")
+	last, _ := utils.LastEquality(queryContext, "last")
+	logLevel, _ := utils.LastEquality(queryContext, "log_level")
 
 	// If there's no predicate, return empty results. This prevents crashing
 	// osquery or the extension when the table attempts to load everything in
