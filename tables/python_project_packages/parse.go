@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"net/url"
@@ -826,14 +827,23 @@ func skipTOMLString(data []byte, index int) int {
 // the result that refuses it: too deep or not TOML is malformed, with the line of the first syntax
 // error, and too many values is TooManyValues.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
-	tooDeep, tooMany := tomlLimits(data)
+	// The decoder reads past a leading UTF-8 or UTF-16 byte order mark (`parser.parse`), so the
+	// scans start where it does, and a table header after the mark is at the start of a line.
+	scanned := data
+	for _, mark := range []string{"\xff\xfe", "\xfe\xff", "\xef\xbb\xbf"} {
+		if bytes.HasPrefix(data, []byte(mark)) {
+			scanned = data[len(mark):]
+			break
+		}
+	}
+	tooDeep, tooMany := tomlLimits(scanned)
 	if tooDeep {
 		return nil, parseResult{Malformed: true}, false
 	}
 	if tooMany {
 		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLValues}, false
 	}
-	if tomlKeyBytes(data) > maxTOMLKeyBytes {
+	if tomlKeyBytes(scanned) > maxTOMLKeyBytes {
 		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLKeyBytes}, false
 	}
 	var document map[string]any

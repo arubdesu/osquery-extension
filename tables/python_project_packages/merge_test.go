@@ -409,6 +409,25 @@ func TestUVEmptyVersion(t *testing.T) {
 	}
 }
 
+// TestTOMLByteOrderMark: a byte order mark the decoder reads past does not hide the table header
+// after it from the key-path budget, and the other pre-scan limits apply after it too.
+func TestTOMLByteOrderMark(t *testing.T) {
+	var body strings.Builder
+	body.WriteString("[" + strings.Repeat("a", 1<<16) + "]\n")
+	for index := range 2000 {
+		body.WriteString("k" + strconv.Itoa(index) + " = 1\n")
+	}
+	for _, mark := range []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"} {
+		result := parseUV([]byte(mark + body.String()))
+		if !result.TooManyValues || result.ValueLimit != maxTOMLKeyBytes {
+			t.Errorf("%q and a long table name: %+v, want too many values", mark, result)
+		}
+		if result := parseUV([]byte(mark + "a.b.c.d.e.f.g.h.i.j = 1\n")); !result.Malformed {
+			t.Errorf("%q and a dotted key: %+v, want malformed", mark, result)
+		}
+	}
+}
+
 // TestTOMLKeyBytes: a long table name above many keys is refused before it is decoded, and real
 // lock files are far under the budget.
 func TestTOMLKeyBytes(t *testing.T) {
