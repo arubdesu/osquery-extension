@@ -461,6 +461,11 @@ func uvLockNames(document map[string]any) bool {
 	if value, present := document["conflicts"]; present && !uvConflicts(value) {
 		return false
 	}
+	for _, key := range []string{"resolution-markers", "supported-markers", "required-markers"} {
+		if !uvMarkerList(document[key]) {
+			return false
+		}
+	}
 	if value, present := document["options"]; present {
 		options, ok := value.(map[string]any)
 		if !ok || !uvNameKeys(options["prerelease-package"]) ||
@@ -513,11 +518,27 @@ func uvLockNames(document map[string]any) bool {
 		return false
 	}
 	for _, static := range metadata {
-		// `StaticMetadata` in crates/uv-distribution-types/src/dependency_metadata.rs, whose
-		// `requires-dist` are PEP 508 strings.
+		// `StaticMetadata` in crates/uv-distribution-types/src/dependency_metadata.rs, with
+		// `deny_unknown_fields`, `provides-extras` an alias of `provides-extra`, which serde
+		// refuses together, and `requires-dist` PEP 508 strings.
+		for key := range static {
+			switch key {
+			case "name", "version", "requires-dist", "requires-python", "provides-extra",
+				"provides-extras":
+			default:
+				return false
+			}
+		}
+		extras, hasExtra := static["provides-extra"]
+		if alias, hasAlias := static["provides-extras"]; hasAlias {
+			if hasExtra {
+				return false
+			}
+			extras = alias
+		}
 		name, ok := static["name"].(string)
 		requires, listed := stringList(static["requires-dist"])
-		if !ok || !nameRe.MatchString(name) || !uvNames(static["provides-extras"]) || !listed {
+		if !ok || !nameRe.MatchString(name) || !uvNames(extras) || !listed {
 			return false
 		}
 		for _, requirement := range requires {
@@ -533,7 +554,8 @@ func uvLockNames(document map[string]any) bool {
 // ones uv's name grammar accepts: its `[package.metadata]` requirements, extras and groups, its
 // default groups and its group settings (`PackageWire` and `PackageMetadataWire`).
 func uvPackageNames(table map[string]any) bool {
-	if !uvDefaultGroups(table["default-groups"]) || !uvNameKeys(table["group-requires-python"]) {
+	if !uvDefaultGroups(table["default-groups"]) || !uvNameKeys(table["group-requires-python"]) ||
+		!uvMarkerList(table["resolution-markers"]) {
 		return false
 	}
 	value, present := table["metadata"]
@@ -661,11 +683,38 @@ func uvRequirementList(value any) bool {
 }
 
 // uvRequirementNames reports whether a requirement table has a `name`, and `extras` and `groups`
-// when present, that uv's grammar accepts (`Requirement` in
-// crates/uv-distribution-types/src/requirement.rs).
+// when present, that uv's grammar accepts, and a `marker`, when present, that uv's marker parser
+// reads as a dependency's (`Requirement` in crates/uv-distribution-types/src/requirement.rs,
+// `MarkerTree::deserialize_dependency`).
 func uvRequirementNames(table map[string]any) bool {
 	name, ok := table["name"].(string)
-	return ok && nameRe.MatchString(name) && uvNames(table["extras"]) && uvNames(table["groups"])
+	return ok && nameRe.MatchString(name) && uvNames(table["extras"]) && uvNames(table["groups"]) &&
+		uvMarker(table["marker"], false)
+}
+
+// uvMarkerList reports whether a value is absent or a list of markers uv's marker parser reads as
+// environment selectors (`SimplifiedMarkerTree`, read with `MarkerTree::deserialize_environment`).
+func uvMarkerList(value any) bool {
+	markers, ok := stringList(value)
+	if !ok {
+		return false
+	}
+	for _, marker := range markers {
+		if !pep508Marker(marker, true) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvMarker reports whether a value is absent or a marker string uv's marker parser reads, as an
+// environment selector or as a dependency's.
+func uvMarker(value any, environment bool) bool {
+	if value == nil {
+		return true
+	}
+	marker, ok := value.(string)
+	return ok && pep508Marker(marker, environment)
 }
 
 // uvDefaultGroups reports whether uv reads a `default-groups` value: absent, the string `all`, or
@@ -1146,7 +1195,9 @@ func readUVDependencies(value any, requirements bool,
 			return nil, false
 		}
 		// A requirement's `extras` and `groups`, and a dependency's `extra`, are names.
-		if (requirements && !uvRequirementNames(table)) || (!requirements && !uvNames(table["extra"])) {
+		// A dependency's `marker` is a `SimplifiedMarkerTree`, an environment selector.
+		if (requirements && !uvRequirementNames(table)) ||
+			(!requirements && (!uvNames(table["extra"]) || !uvMarker(table["marker"], true))) {
 			return nil, false
 		}
 		if requirements {
@@ -1321,4 +1372,199 @@ func uvGitQuery(query url.Values) bool {
 		}
 	}
 	return true
+}
+
+// markerKind is what an unquoted marker value names, or a quoted string.
+type markerKind int
+
+const (
+	markerQuoted markerKind = iota
+	markerVersion
+	markerString
+	markerExtra
+	markerList
+)
+
+// markerValue is one side of a marker expression: its kind, for a list which list, whether it is
+// a wheel variant marker, and a quoted string's text.
+type markerValue struct {
+	kind    markerKind
+	key     string
+	variant bool
+	text    string
+}
+
+// markerKeys are the marker names uv's parser knows (`MarkerValue::from_str` in
+// crates/uv-pep508/src/marker/tree.rs), by kind.
+var markerKeys = map[string]markerKind{
+	"implementation_name": markerString, "implementation_version": markerVersion,
+	"os_name": markerString, "os.name": markerString, "platform_machine": markerString,
+	"platform.machine": markerString, "platform_python_implementation": markerString,
+	"platform.python_implementation": markerString, "python_implementation": markerString,
+	"platform_release": markerString, "platform_system": markerString,
+	"platform_version": markerString, "platform.version": markerString,
+	"python_full_version": markerVersion, "python_version": markerVersion,
+	"sys_platform": markerString, "sys.platform": markerString, "variant_label": markerString,
+	"variant_namespaces": markerList, "variant_features": markerList,
+	"variant_properties": markerList, "extras": markerList, "dependency_groups": markerList,
+	"extra": markerExtra,
+}
+
+// pep508Marker reports whether uv's marker parser reads a marker string without an error
+// (`parse_markers_cursor_with_context` and the functions it calls in
+// crates/uv-pep508/src/marker/parse.rs), as an environment selector, which refuses the wheel
+// variant markers, or as a dependency's. An expression is `and` and `or` joined terms, each a
+// parenthesized expression or a value, an operator and a value, read iteratively so a deep nesting
+// costs no stack. A version that does not parse, a comparison of two markers or two strings, and
+// the other comparisons uv ignores with a warning are accepted, as uv accepts them.
+func pep508Marker(marker string, environment bool) bool {
+	rest, depth := marker, 0
+	space := func() { rest = strings.TrimLeftFunc(rest, unicode.IsSpace) }
+	for {
+		space()
+		if after, open := strings.CutPrefix(rest, "("); open {
+			rest, depth = after, depth+1
+			continue
+		}
+		var ok bool
+		if rest, ok = markerExpression(rest, environment); !ok {
+			return false
+		}
+		for {
+			space()
+			// The next word, up to white space or `(`, is `and` or `or`.
+			word := ""
+			for _, operator := range []string{"and", "or"} {
+				after, found := strings.CutPrefix(rest, operator)
+				next, _ := utf8.DecodeRuneInString(after)
+				if found && (after == "" || unicode.IsSpace(next) || next == '(') {
+					word, rest = operator, after
+				}
+			}
+			if word != "" {
+				break
+			}
+			if depth == 0 {
+				return rest == ""
+			}
+			if rest, ok = strings.CutPrefix(rest, ")"); !ok {
+				return false
+			}
+			depth--
+		}
+	}
+}
+
+// markerExpression reads one value, operator and value at the start of text, after any white
+// space, and returns the text after it and whether uv's parser reads it without an error
+// (`parse_marker_key_op_value`).
+func markerExpression(text string, environment bool) (string, bool) {
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	left, text, ok := markerSide(text, environment)
+	if !ok {
+		return "", false
+	}
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	operator, text, ok := markerOperator(text)
+	if !ok {
+		return "", false
+	}
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	right, text, ok := markerSide(text, environment)
+	if !ok {
+		return "", false
+	}
+	membership := operator == "in" || operator == "not in"
+	switch {
+	case (left.variant && right.kind != markerQuoted) || (right.variant && left.kind != markerQuoted):
+		return "", false
+	case (left.key == "variant_label" || right.key == "variant_label") &&
+		operator != "==" && operator != "!=" && !membership:
+		return "", false
+	case left.kind == markerList:
+		return "", false
+	case left.kind == markerQuoted && right.kind == markerList:
+		if !membership {
+			return "", false
+		}
+		parts := strings.Split(left.text, "::")
+		switch right.key {
+		case "variant_namespaces":
+			return text, variantComponent(left.text, false)
+		case "variant_features":
+			return text, len(parts) == 2 &&
+				variantComponent(strings.TrimRightFunc(parts[0], unicode.IsSpace), false) &&
+				variantComponent(strings.TrimLeftFunc(parts[1], unicode.IsSpace), false)
+		case "variant_properties":
+			return text, len(parts) == 3 &&
+				variantComponent(strings.TrimRightFunc(parts[0], unicode.IsSpace), false) &&
+				variantComponent(strings.TrimFunc(parts[1], unicode.IsSpace), false) &&
+				variantComponent(strings.TrimLeftFunc(parts[2], unicode.IsSpace), true)
+		}
+	}
+	return text, true
+}
+
+// markerSide reads a marker value at the start of text: a string in single or double quotes, or a
+// run up to white space, `>`, `=`, `<`, `!`, `~` or `)` that is a marker name, which as an
+// environment selector is not a wheel variant marker (`parse_marker_value`).
+func markerSide(text string, environment bool) (markerValue, string, bool) {
+	if text == "" {
+		return markerValue{}, "", false
+	}
+	if quote := text[0]; quote == '"' || quote == '\'' {
+		closing := strings.IndexByte(text[1:], quote)
+		if closing < 0 {
+			return markerValue{}, "", false
+		}
+		return markerValue{kind: markerQuoted, text: text[1 : 1+closing]}, text[2+closing:], true
+	}
+	end := strings.IndexFunc(text, func(char rune) bool {
+		return unicode.IsSpace(char) || strings.ContainsRune("><=!~)", char)
+	})
+	if end < 0 {
+		end = len(text)
+	}
+	key := text[:end]
+	kind, known := markerKeys[key]
+	value := markerValue{kind: kind, key: key, variant: key == "variant_label" ||
+		key == "variant_namespaces" || key == "variant_features" || key == "variant_properties"}
+	return value, text[end:], known && !(environment && value.variant)
+}
+
+// markerOperator reads a marker operator at the start of text: `in`, `not`, white space and `in`,
+// or one of `==`, `!=`, `>`, `>=`, `<`, `<=` and `~=` (`parse_marker_operator`).
+func markerOperator(text string) (string, string, bool) {
+	var end int
+	if first, _ := utf8.DecodeRuneInString(text); text != "" && unicode.IsLetter(first) {
+		end = strings.IndexFunc(text, func(char rune) bool {
+			return unicode.IsSpace(char) || char == '\'' || char == '"'
+		})
+	} else {
+		end = strings.IndexFunc(text, func(char rune) bool { return !strings.ContainsRune("<=>~!", char) })
+	}
+	if end < 0 {
+		end = len(text)
+	}
+	operator, rest := text[:end], text[end:]
+	switch operator {
+	case "==", "!=", ">", ">=", "<", "<=", "~=", "in":
+		return operator, rest, true
+	case "not":
+		next, size := utf8.DecodeRuneInString(rest)
+		if rest == "" || !unicode.IsSpace(next) {
+			return "", "", false
+		}
+		rest, found := strings.CutPrefix(strings.TrimLeftFunc(rest[size:], unicode.IsSpace), "in")
+		return "not in", rest, found
+	}
+	return "", "", false
+}
+
+// variantComponent reports whether a wheel variant namespace, feature or, with periods, value is
+// one uv accepts: lowercase ASCII letters, digits and `_` (`valid_component` in
+// crates/uv-normalize/src/variant.rs).
+func variantComponent(component string, periods bool) bool {
+	return component != "" && strings.Trim(component, "abcdefghijklmnopqrstuvwxyz0123456789_"+
+		map[bool]string{true: ".", false: ""}[periods]) == ""
 }

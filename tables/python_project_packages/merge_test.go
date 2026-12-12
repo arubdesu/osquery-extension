@@ -1264,3 +1264,93 @@ func TestPipenvSearchAllListing(t *testing.T) {
 		t.Errorf("remote and local sources, setting on: %+v, want no kind or host", entry)
 	}
 }
+
+// TestPEP508Marker: a marker is read as uv's marker parser reads it, refusing only what it
+// refuses with an error, and accepting the comparisons it ignores with a warning.
+func TestPEP508Marker(t *testing.T) {
+	for marker, want := range map[string][2]bool{ // {as an environment selector, as a dependency's}
+		"":    {false, false},
+		"   ": {false, false},
+		`python_full_version >= '3.12' and sys_platform == "linux"`:                               {true, true},
+		`(python_version < "3.10" or (extra == 'a' and os_name != "nt")) and 'x' in sys_platform`: {true, true},
+		`python_version not  in '3.8 3.9'`:                                                        {true, true},
+		`python_version notin '3.8'`:                                                              {false, false},
+		`python_version not`:                                                                      {false, false},
+		`python_version not'in' '3'`:                                                              {false, false},
+		`python_version === '3'`:                                                                  {false, false},
+		`python_version => '3'`:                                                                   {false, false},
+		`python_version '3'`:                                                                      {false, false},
+		`python_version >= 'nonsense'`:                                                            {true, true},
+		`python_version >= sys_platform`:                                                          {true, true},
+		`'a' == 'b'`:                                                                              {true, true},
+		`sys_platform ~= 'linux'`:                                                                 {true, true},
+		`extra == "-bad"`:                                                                         {true, true},
+		`'-bad' in extras`:                                                                        {true, true},
+		`implementation == 'cpython'`:                                                             {false, false},
+		`os.name == 'nt'`:                                                                         {true, true},
+		`extras in 'a'`:                                                                           {false, false},
+		`'a' == extras`:                                                                           {false, false},
+		`sys_platform == extras`:                                                                  {true, true},
+		`python_version >= '3.12`:                                                                 {false, false},
+		`(python_version >= '3.12'`:                                                               {false, false},
+		`python_version >= '3.12')`:                                                               {false, false},
+		`python_version >= '3.12' and`:                                                            {false, false},
+		`python_version >= '3.12' andx sys_platform == 'linux'`:                                   {false, false},
+		`python_version >= '3.12' xor sys_platform == 'linux'`:                                    {false, false},
+		`python_version >= '3.12'and(sys_platform == 'linux')`:                                    {true, true},
+		`variant_label == 'cpu'`:                                                                  {false, true},
+		`variant_label >= 'cpu'`:                                                                  {false, false},
+		`variant_label == sys_platform`:                                                           {false, false},
+		`'cpu' in variant_namespaces`:                                                             {false, true},
+		`'Cpu' in variant_namespaces`:                                                             {false, false},
+		`'ns :: feat' in variant_features`:                                                        {false, true},
+		`'ns::feat::x' in variant_features`:                                                       {false, false},
+		`'ns :: feat :: 1.2' in variant_properties`:                                               {false, true},
+		`'ns :: feat :: 1-2' in variant_properties`:                                               {false, false},
+		`'cpu' == variant_namespaces`:                                                             {false, false},
+		strings.Repeat("(", 100000) + "os_name == 'nt'" + strings.Repeat(")", 100000): {true, true},
+	} {
+		for index, environment := range []bool{true, false} {
+			if got := pep508Marker(marker, environment); got != want[index] {
+				t.Errorf("pep508Marker(%.60q, environment %v) = %v, want %v", marker, environment,
+					got, want[index])
+			}
+		}
+	}
+}
+
+// TestUVMarkersAndStaticMetadata: a marker uv's parser refuses, in a dependency, a requirement or
+// a list of markers, and a dependency-metadata table with a key uv does not know, or both
+// spellings of `provides-extra`, make the file malformed.
+func TestUVMarkersAndStaticMetadata(t *testing.T) {
+	lock := func(top, extra string) string {
+		return "version = 1\nrequires-python = \">=3.12\"\n" + top + "\n\n[[package]]\nname = \"app\"\n" +
+			"version = \"0.1.0\"\nsource = { virtual = \".\" }\n" + extra + "\n\n" +
+			uvRegistry("idna", "3.10")
+	}
+	for name, testCase := range map[string]struct {
+		top, extra string
+		malformed  bool
+	}{
+		"valid": {`resolution-markers = ["python_full_version >= '3.13'"]` + "\n[manifest]\n" +
+			`requirements = [{ name = "idna", marker = "variant_label == 'cpu'" }]` + "\n" +
+			`dependency-metadata = [{ name = "six", version = "1", requires-python = ">=3", provides-extra = ["a"] }]`,
+			`dependencies = [{ name = "idna", marker = "sys_platform == 'linux'" }]`, false},
+		"dependency marker":          {"", `dependencies = [{ name = "idna", marker = "sys_platform = 'linux'" }]`, true},
+		"dependency variant marker":  {"", `dependencies = [{ name = "idna", marker = "variant_label == 'cpu'" }]`, true},
+		"dependency marker type":     {"", `dependencies = [{ name = "idna", marker = 1 }]`, true},
+		"requirement marker":         {"[manifest]\n" + `requirements = [{ name = "idna", marker = "(os_name == 'nt'" }]`, "", true},
+		"metadata requirement":       {"", "[package.metadata]\n" + `requires-dist = [{ name = "idna", marker = "nope == 'x'" }]`, true},
+		"resolution-markers":         {`resolution-markers = ["python_version >"]`, "", true},
+		"supported-markers":          {`supported-markers = ["variant_label == 'x'"]`, "", true},
+		"package resolution-markers": {"", `resolution-markers = ["os_name == 'nt' or"]`, true},
+		"metadata unknown key":       {"[manifest]\n" + `dependency-metadata = [{ name = "six", requires = [] }]`, "", true},
+		"metadata both extras":       {"[manifest]\n" + `dependency-metadata = [{ name = "six", provides-extra = [], provides-extras = [] }]`, "", true},
+		"metadata extra name":        {"[manifest]\n" + `dependency-metadata = [{ name = "six", provides-extra = ["-a"] }]`, "", true},
+	} {
+		result := parseUV([]byte(lock(testCase.top, testCase.extra)))
+		if result.Malformed != testCase.malformed {
+			t.Errorf("%s: %+v, want malformed %v", name, result, testCase.malformed)
+		}
+	}
+}
