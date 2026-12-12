@@ -88,8 +88,7 @@ func MDMInfoGenerate(
 	fs := utils.OSFileSystem{}
 	// There might not be any profiles installed, but we still care if the device is DEP capable, so only fail if profiles could not be started
 	profiles, err := getMDMProfileFunc()
-	var startErr *os.PathError
-	if errors.As(err, &startErr) {
+	if _, ok := errors.AsType[*os.PathError](err); ok {
 		return nil, err
 	}
 
