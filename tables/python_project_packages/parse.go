@@ -339,33 +339,31 @@ func queryClean(parsed *url.URL, allowQuery func(url.Values) bool) bool {
 	return err == nil && allowQuery != nil && allowQuery(query)
 }
 
-// authorityHost returns the host and port of a URL's authority, the part after `//` up to the
-// first `/`, `?` or `#`, without the userinfo before its last `@`, or "" when it has none.
+// authorityHost returns the host and port of a URL's authority, without the userinfo before its
+// last `@`, or "" when it has none.
 func authorityHost(location string) string {
-	_, rest, found := strings.Cut(location, "//")
+	authority := urlAuthority(location)
+	return authority[strings.LastIndexByte(authority, '@')+1:]
+}
+
+// hasUserinfo reports whether a URL's authority has userinfo before an `@`.
+func hasUserinfo(location string) bool {
+	return strings.Contains(urlAuthority(location), "@")
+}
+
+// urlAuthority returns a URL's authority: the part after the `//` that directly follows its
+// scheme's `:`, up to the first `/`, `?` or `#`, or "" when the scheme is not followed by `//`, so
+// a `//` later in the path is never read as one.
+func urlAuthority(location string) string {
+	_, rest, _ := strings.Cut(location, ":")
+	rest, found := strings.CutPrefix(rest, "//")
 	if !found {
 		return ""
 	}
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		rest = rest[:end]
 	}
-	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
-		rest = rest[at+1:]
-	}
 	return rest
-}
-
-// hasUserinfo reports whether a URL's authority, the part after `//` up to the first `/`, `?` or
-// `#`, has userinfo before an `@`.
-func hasUserinfo(location string) bool {
-	_, rest, found := strings.Cut(location, "//")
-	if !found {
-		return false
-	}
-	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-		rest = rest[:end]
-	}
-	return strings.Contains(rest, "@")
 }
 
 // localLocation is a path on this disk, which reports a kind and no host, and is ok unless it is

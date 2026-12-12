@@ -102,7 +102,7 @@ func uvRegistry(name, version string) string {
 	return "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\n" +
 		"source = { registry = \"https://pypi.org/simple\" }\n" +
 		"sdist = { url = \"https://files.pythonhosted.org/" + name + ".tar.gz\", hash = \"" + sdistHash + "\" }\n" +
-		"wheels = [{ url = \"https://files.pythonhosted.org/" + name + ".whl\", hash = \"" + wheelHash + "\" }]\n\n"
+		"wheels = [{ url = \"https://files.pythonhosted.org/" + strings.ReplaceAll(name, "-", "_") + "-" + version + "-py3-none-any.whl\", hash = \"" + wheelHash + "\" }]\n\n"
 }
 
 // uvLock is a uv.lock with the given packages after its header.

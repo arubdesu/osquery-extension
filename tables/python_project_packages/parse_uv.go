@@ -187,6 +187,33 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 	return true
 }
 
+// uvWheelVersion returns the version in a wheel's file name, which uv takes from its url's last
+// path segment, its path's last component or its filename, in that order, and reports whether uv
+// reads the name as a wheel's (`TryFrom<WheelWire> for Wheel`): a name ending `.whl` with five to
+// seven `-`-separated parts, the second a version. The tags in the other parts are not checked.
+func uvWheelVersion(wheel map[string]any) (string, bool) {
+	var name string
+	if location, isURL := wheel["url"].(string); isURL {
+		location, _, _ = strings.Cut(location, "#")
+		location, _, _ = strings.Cut(location, "?")
+		name = location[strings.LastIndexByte(location, '/')+1:]
+		if decoded, err := url.PathUnescape(name); err == nil {
+			name = decoded
+		}
+	} else if path, isPath := wheel["path"].(string); isPath {
+		name = path[strings.LastIndexByte(path, '/')+1:]
+	} else if name, isPath = wheel["filename"].(string); !isPath {
+		return "", false
+	}
+	stem, isWheel := strings.CutSuffix(name, ".whl")
+	parts := strings.Split(stem, "-")
+	if !isWheel || len(parts) < 5 || len(parts) > 7 || !versionPartsRe.MatchString(parts[1]) ||
+		!uvVersionNumbers(parts[1]) {
+		return "", false
+	}
+	return parts[1], true
+}
+
 // uvVersionNumbers reports whether each number of a version's epoch, release, pre-release,
 // post-release and development parts is below 2^64-1, as uv's parser refuses a larger one and
 // 2^64-1 itself (`parse_number` in crates/uv-pep440/src/version.rs). A number in the local label
@@ -211,17 +238,39 @@ func uvVersionNumbers(version string) bool {
 
 // uvKey is a package or dependency as uv compares them: its name normalized as PEP 503 defines
 // it (`PackageName`), its version as PEP 440 defines equal versions, so `1.0` and `1.0.0` are one
-// version, and a source tree or subdirectory at "." the same as at "" (`PortablePathBuf`).
+// version, and a path, a source tree's, a local registry's or a subdirectory, by its components.
 func uvKey(dependency uvDependency) uvDependency {
 	dependency.name = pep503Name(dependency.name)
 	dependency.version = pep440Key(dependency.version)
-	if dependency.sourceValue == "." {
-		dependency.sourceValue = ""
+	_, _, isURL := strings.Cut(dependency.sourceValue, "://")
+	if dependency.sourceKind != "git" && dependency.sourceKind != "url" && !isURL {
+		dependency.sourceValue = uvPathKey(dependency.sourceValue)
 	}
-	if dependency.sourceSubdirectory == "\x00." {
-		dependency.sourceSubdirectory = "\x00"
+	if subdirectory, present := strings.CutPrefix(dependency.sourceSubdirectory, "\x00"); present {
+		dependency.sourceSubdirectory = "\x00" + uvPathKey(subdirectory)
 	}
 	return dependency
+}
+
+// uvPathKey is a path as uv compares two (`PortablePathBuf`, compared by Rust's `Path`
+// components): "." is the empty path, and otherwise empty parts and `.` parts after the first
+// are not parts, while a leading `/` or `.` and every `..` are kept.
+func uvPathKey(path string) string {
+	if path == "." {
+		return ""
+	}
+	var parts []string
+	for index, part := range strings.Split(path, "/") {
+		if part == "" || (part == "." && index > 0) {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	key := strings.Join(parts, "/")
+	if strings.HasPrefix(path, "/") {
+		key = "/" + key
+	}
+	return key
 }
 
 // pep503Name is a name as PEP 503 normalizes it: in lowercase, with each run of `-`, `_` and `.`
@@ -342,10 +391,15 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	for _, wheel := range wheels {
 		// uv names a wheel by its url, path or filename, and refuses one with none
 		// (`TryFrom<WheelWire> for Wheel`).
-		_, hasURL := wheel["url"].(string)
-		_, hasPath := wheel["path"].(string)
-		_, hasFilename := wheel["filename"].(string)
-		if !hasURL && !hasPath && !hasFilename {
+		version, named := uvWheelVersion(wheel)
+		if !named {
+			return read, false
+		}
+		// uv refuses a wheel whose version differs from the package's, with or without the
+		// wheel's local label (`InconsistentVersions` in `PackageWire::unwire`).
+		locked, whole := pep440Key(read.version), pep440Key(version)
+		withoutLocal, _, _ := strings.Cut(whole, "+")
+		if read.version != "" && locked != whole && locked != withoutLocal {
 			return read, false
 		}
 		if read.hashes, ok = appendUVHash(read.hashes, wheel["hash"]); !ok {

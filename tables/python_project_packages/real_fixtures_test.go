@@ -96,7 +96,7 @@ var realLockfiles = []realFixture{
 		spots: []realSpot{
 			{"virtualenv", "21.15.1", kindRemote, "pypi.org", "", dependencyTypeProd, "default,develop", 2},
 			{"requests", "2.34.2", kindRemote, "pypi.org", "", dependencyTypeDev, "develop", 2},
-			{"certifi", "2026.10.23", kindRemote, "", "", dependencyTypeDev, "develop", 2},
+			{"certifi", "2026.10.23", kindRemote, "pypi.org", "", dependencyTypeDev, "develop", 2},
 		}},
 	// 5 default and 5 develop packages, each from the pypi index.
 	{dir: "pipfile-spec-6/pipenv-examples", source: pipenvLockFile, entries: 10,

@@ -242,7 +242,8 @@ func (shared *poetrySharedFiles) hashes(name string, named bool, file string) (c
 	return files.checked[file], true
 }
 
-// poetryPackageSource is a package's [package.source] table.
+// poetryPackageSource is a package's [package.source] table, with reference the commit a git
+// source resolved.
 type poetryPackageSource struct {
 	kind, url, reference, subdirectory string
 }
@@ -259,13 +260,20 @@ func poetrySource(value any) (poetryPackageSource, bool) {
 	if !isTable {
 		return source, false
 	}
+	var requested string
 	for key, field := range map[string]*string{"type": &source.kind, "url": &source.url,
-		"resolved_reference": &source.reference, "subdirectory": &source.subdirectory} {
+		"resolved_reference": &source.reference, "reference": &requested,
+		"subdirectory": &source.subdirectory} {
 		text, ok := optionalString(table[key])
 		if !ok {
 			return source, false
 		}
 		*field = text
+	}
+	// Poetry 1.0 writes the commit it resolved as `reference`, and later versions as
+	// `resolved_reference`, keeping `reference` for the one requested.
+	if _, resolved := table["resolved_reference"]; !resolved {
+		source.reference = requested
 	}
 	_, hasURL := table["url"]
 	return source, hasURL || (source.kind != "file" && source.kind != "directory")

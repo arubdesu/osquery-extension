@@ -14,7 +14,7 @@ func TestMergedGroupsAreCapped(t *testing.T) {
 	categories := func(count int, name func(int) string) string {
 		var built strings.Builder
 		for index := range count {
-			built.WriteString(`, "` + name(index) + `": {"demo": {"version": "==1.0"}}`)
+			built.WriteString(`, "` + name(index) + `": {"demo": {"version": "==1.0", "index": "pypi"}}`)
 		}
 		return built.String()
 	}
@@ -57,8 +57,8 @@ func TestHashOrderDoesNotSplitAnArtifact(t *testing.T) {
 // TestMergedRecordsKeepDroppedValues: a record with no hashes and one with only a hash that fails
 // its check are one entry, which has hashes_recorded and one dropped value in either order.
 func TestMergedRecordsKeepDroppedValues(t *testing.T) {
-	without := `"demo": {"version": "==1.0"}`
-	invalid := `"demo": {"version": "==1.0", "hashes": ["sha256:nope"]}`
+	without := `"demo": {"version": "==1.0", "index": "pypi"}`
+	invalid := `"demo": {"version": "==1.0", "index": "pypi", "hashes": ["sha256:nope"]}`
 	for name, pair := range map[string][2]string{"invalid last": {without, invalid},
 		"invalid first": {invalid, without}} {
 		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
@@ -873,6 +873,130 @@ func TestHostsAsUsed(t *testing.T) {
 		dropped := entry.Host == "" && result.DroppedValues == 1
 		if result.Malformed || (wantReported && !reported) || (!wantReported && !dropped) {
 			t.Errorf("%s: %+v, want reported %v", host, result, wantReported)
+		}
+	}
+}
+
+// TestPipenvDefaultSource: a pin that names no index installs from the lock file's only source,
+// and is withheld and counted when there are several, as the Pipfile can let pip take it from
+// any of them, while a named index is read as before.
+func TestPipenvDefaultSource(t *testing.T) {
+	lock := func(sources, pin string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
+			`"default": {"demo": ` + pin + `}}`))
+	}
+	local := lock(`{"name": "local", "url": "file:///srv/simple"}`, `{"version": "==1.0"}`)
+	if entry := byName(local)["demo@1.0"]; entry.Kind != kindLocal || local.DroppedValues != 0 {
+		t.Errorf("one local source: %+v, want local", local)
+	}
+	one := lock(`{"name": "corp", "url": "https://pypi.example.com/simple"}`, `{"version": "==1.0"}`)
+	if entry := byName(one)["demo@1.0"]; entry.Host != "pypi.example.com" || one.DroppedValues != 0 {
+		t.Errorf("one source: %+v, want pypi.example.com", one)
+	}
+	two := `{"name": "corp", "url": "https://pypi.example.com/simple"}, ` +
+		`{"name": "pypi", "url": "https://pypi.org/simple"}`
+	several := lock(two, `{"version": "==1.0"}`)
+	if entry := byName(several)["demo@1.0"]; entry.Host != "" || several.DroppedValues != 1 {
+		t.Errorf("several sources: %+v, want no host and one dropped value", several)
+	}
+	named := lock(two, `{"version": "==1.0", "index": "pypi"}`)
+	if entry := byName(named)["demo@1.0"]; entry.Host != "pypi.org" || named.DroppedValues != 0 {
+		t.Errorf("named index: %+v, want pypi.org", named)
+	}
+}
+
+// TestAuthorityAfterScheme: a host is read only from the `//` right after a URL's scheme, so a
+// `//` later in a path Go's parser refuses names no host.
+func TestAuthorityAfterScheme(t *testing.T) {
+	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+		`, "default": {"demo": {"version": "==1.0", "file": "https:/dist%ZZ//mirror.example/demo-1.0.whl"}}`)))
+	if entry := byName(result)["demo@1.0"]; entry.Host != "" {
+		t.Errorf("%+v, want no host", result)
+	}
+}
+
+// TestUVWheelVersion: a wheel whose file name has another version than its package is malformed,
+// as uv refuses it, unless they match without the wheel's local label, and a name that is not a
+// wheel's is malformed.
+func TestUVWheelVersion(t *testing.T) {
+	for wheel, wantMalformed := range map[string]bool{
+		"demo-1.0-py3-none-any.whl":         false,
+		"demo-1.0.0-py3-none-any.whl":       false,
+		"demo-1.0+local.1-py3-none-any.whl": false,
+		"demo-2.0-py3-none-any.whl":         true,
+		"demo-1.0.whl":                      true,
+		"demo-1.0-py3-none-any.zip":         true,
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [{ url = " +
+			"\"https://files.example.com/" + wheel + "\", hash = \"" + wheelHash + "\" }]\n\n")))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", wheel, result, wantMalformed)
+		}
+	}
+}
+
+// TestPipenvCategoryBudget: each category is a record, so past the record cap empty categories
+// truncate the file, and a later value of a kept category still replaces its pins.
+func TestPipenvCategoryBudget(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"_meta": {"pipfile-spec": 6}, "default": {"demo": {"version": "==1.0"}}`)
+	for index := range maxRecordsPerFile {
+		built.WriteString(`, "c` + strconv.Itoa(index) + `": {}`)
+	}
+	built.WriteString(`, "default": {"demo": {"version": "==2.0"}}}`)
+	result := parsePipenv([]byte(built.String()))
+	if _, listed := byName(result)["demo@1.0"]; listed || !result.Truncated || !result.RecordCapReached {
+		t.Errorf("demo@1.0 listed %v, truncated %v, record cap %v, want a truncated result without it",
+			listed, result.Truncated, result.RecordCapReached)
+	}
+}
+
+// TestPipenvInvalidUTF8: a byte that is not UTF-8, even in a value pipenv does not use, is
+// malformed, as pipenv decodes the file as strict UTF-8, and a byte order mark is read.
+func TestPipenvInvalidUTF8(t *testing.T) {
+	body := pipfileLock(`"pipfile-spec": 6, "x": "`+"\xff"+`", `,
+		`, "default": {"demo": {"version": "==1.0", "index": "pypi"}}`)
+	if result := parsePipenv([]byte(body)); !result.Malformed {
+		t.Errorf("%+v, want malformed", result)
+	}
+	valid := "\xef\xbb\xbf" + pipfileLock(`"pipfile-spec": 6, "x": "é", `,
+		`, "default": {"demo": {"version": "==1.0", "index": "pypi"}}`)
+	if result := parsePipenv([]byte(valid)); result.Malformed || len(result.Entries) != 1 {
+		t.Errorf("%+v, want demo listed", result)
+	}
+}
+
+// TestPoetryReferenceAsCommit: Poetry 1.0 writes the commit a git source resolved as `reference`,
+// so two records of one repository at two commits are two rows.
+func TestPoetryReferenceAsCommit(t *testing.T) {
+	git := func(commit string) string {
+		return poetryPackage("demo", "1.0", "category = \"main\"",
+			"[package.source]\ntype = \"git\"\nurl = \"https://github.com/o/r.git\"\nreference = \""+
+				commit+"\"")
+	}
+	result := parsePoetry([]byte(poetryLock("1.0", git(strings.Repeat("a", 40)),
+		git(strings.Repeat("b", 40))) + "\n[metadata.files]\ndemo = []\n"))
+	if result.Malformed || len(result.Entries) != 2 {
+		t.Errorf("%+v, want two rows", result)
+	}
+}
+
+// TestUVPathComponents: uv compares a path by its components, so a dependency on `vendor/./demo`
+// names the package at `vendor/demo`, while `..` and a leading `.` are kept.
+func TestUVPathComponents(t *testing.T) {
+	root := func(path string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [{ name = \"demo\", source = { directory = \"" + path + "\" } }]\n\n"
+	}
+	locked := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { directory = \"vendor/demo\" }\n\n"
+	for path, wantMalformed := range map[string]bool{
+		"vendor/./demo": false, "vendor//demo/": false, "vendor/demo": false,
+		"vendor/../vendor/demo": true, "./vendor/demo": true, "vendor/demo/.": false,
+	} {
+		result := parseUV([]byte(uvLock(root(path), locked)))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", path, result, wantMalformed)
 		}
 	}
 }

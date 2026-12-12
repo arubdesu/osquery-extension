@@ -2,10 +2,12 @@ package python_project_packages
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Pipfile.lock is JSON that pipenv writes and reads with `Lockfile.load` (pipenv/utils/lockfile.py
@@ -54,6 +56,11 @@ type pipenvEntry struct {
 // malformed, and one whose pipfile-spec is not 6 is unsupported.
 func parsePipenv(data []byte) parseResult {
 	data = bytes.TrimPrefix(data, utf8BOM)
+	// pipenv decodes the file as strict `utf-8-sig` (`Lockfile.load`), so a byte that is not
+	// UTF-8 anywhere in it, even in a value pipenv does not use, fails the read.
+	if !utf8.Valid(data) {
+		return parseResult{Malformed: true}
+	}
 	if refused, bad := malformedJSON(data); bad {
 		return refused
 	}
@@ -86,6 +93,14 @@ func parsePipenv(data []byte) parseResult {
 			meta = bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:")
 			continue
 		}
+		// A category is a record of its own, so many empty categories reach the record cap. One
+		// past the cap is read past, and a later value of a kept category still replaces it.
+		if _, seen := categories[key]; !seen && !budget.record() {
+			if !skipJSONValue(decoder, data) {
+				return malformed
+			}
+			continue
+		}
 		entries, isObject, ok := readPipenvCategory(decoder, data, key, &budget)
 		if !ok {
 			return malformed
@@ -112,6 +127,19 @@ func parsePipenv(data []byte) parseResult {
 		}
 	}
 	sources, supported, ok := readPipenvMeta(meta, wanted)
+	// Each source is read once, however many packages name it. A package that names no index
+	// installs from the first source, unless the Pipfile, which this table does not read, sets
+	// `install_search_all_sources`, which lets pip take it from any source, so its index is known
+	// only when the lock file has one source (`do_install_dependencies` in routines/install.py).
+	indexes := make(map[string]pipenvIndex, len(sources.byName)+1)
+	for name, location := range sources.byName {
+		indexes[name] = newPipenvIndex(location)
+	}
+	var unnamed *pipenvIndex
+	if sources.count == 1 {
+		first := newPipenvIndex(sources.first)
+		unnamed = &first
+	}
 	switch {
 	case !ok:
 		return malformed
@@ -127,7 +155,7 @@ func parsePipenv(data []byte) parseResult {
 	for _, category := range order {
 		for _, entry := range categories[category] {
 			if !entry.replaced {
-				listPipenvEntry(gathered, entry, sources)
+				listPipenvEntry(gathered, entry, indexes, unnamed, sources.count)
 			}
 		}
 	}
@@ -216,40 +244,41 @@ func (*jsonSkipped) UnmarshalJSON([]byte) error { return nil }
 // of each named source that wanted has. pipenv expands each source's URL as it reads the file, so
 // a `_meta` that is not an object, or a last `sources` value it fails to expand, makes the file
 // malformed. `_meta` is read as a stream, so nothing it has but those values is kept.
-func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (map[string]string, bool, bool) {
+func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSources, bool, bool) {
+	sources := pipenvSources{byName: map[string]string{}}
 	// pipenv replaces a missing or empty `_meta` with one of pipfile-spec 6, from the Pipfile, which
 	// this table does not read, so the file has no sources it can name.
 	if jsonFalsy(raw) {
-		return map[string]string{}, true, true
+		return sources, true, true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, false, false
+		return sources, false, false
 	}
-	supported, sources, sourcesOK := false, map[string]string{}, true
+	supported, sourcesOK := false, true
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, false, false
+			return sources, false, false
 		}
 		switch token {
 		case "pipfile-spec":
 			var value json.RawMessage
 			if decoder.Decode(&value) != nil {
-				return nil, false, false
+				return sources, false, false
 			}
 			var number float64
 			supported = json.Unmarshal(value, &number) == nil && number == pipenvSpec
 		case "sources":
 			// Python's json keeps the last of a repeated key.
-			clear(sources)
+			sources = pipenvSources{byName: map[string]string{}}
 			var read bool
-			if sourcesOK, read = readPipenvSources(decoder, raw, wanted, sources); !read {
-				return nil, false, false
+			if sourcesOK, read = readPipenvSources(decoder, raw, wanted, &sources); !read {
+				return sources, false, false
 			}
 		default:
 			if !skipJSONValue(decoder, raw) {
-				return nil, false, false
+				return sources, false, false
 			}
 		}
 	}
@@ -283,13 +312,42 @@ func jsonFalsy(raw []byte) bool {
 	return false
 }
 
+// pipenvSources is what `_meta.sources` says: the URL of each source name a package names, the
+// first source's URL and how many sources there are.
+type pipenvSources struct {
+	byName map[string]string
+	first  string
+	count  int
+}
+
+// pipenvIndex is a source's location, read once for every package from it, and its identity, a
+// digest of its URL.
+type pipenvIndex struct {
+	location resolution
+	ok       bool
+	identity string
+}
+
+// newPipenvIndex reads a source URL as an index: remote, unless it is a `file:` location on this
+// disk.
+func newPipenvIndex(location string) pipenvIndex {
+	index := pipenvIndex{}
+	index.location, index.ok = remoteLocation(location, nil)
+	if index.location.Kind != kindLocal {
+		index.location.Kind = kindRemote
+	}
+	sum := sha256.Sum256([]byte(location))
+	index.identity = string(sum[:])
+	return index
+}
+
 // readPipenvSources reads `_meta.sources` into sources, keeping the first URL of each name wanted
 // has, and reports whether pipenv expands it and whether it was read at all. pipenv iterates the
 // value and reads each item's `url`, so null, a non-empty object, an item that is not an object,
 // or an item with no `url` or one that is not a string or null fails, while an empty object or
 // list is no sources.
 func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]struct{},
-	sources map[string]string) (bool, bool) {
+	sources *pipenvSources) (bool, bool) {
 	switch jsonNext(decoder, raw) {
 	case '{':
 		if _, err := decoder.Token(); err != nil {
@@ -347,9 +405,12 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			return false, false
 		}
 		valid = valid && hasURL
+		if sources.count++; sources.count == 1 {
+			sources.first = strings.Clone(location)
+		}
 		if _, keep := wanted[name]; keep && named && hasURL {
-			if _, seen := sources[name]; !seen {
-				sources[strings.Clone(name)] = strings.Clone(location)
+			if _, seen := sources.byName[name]; !seen {
+				sources.byName[strings.Clone(name)] = strings.Clone(location)
 			}
 		}
 	}
@@ -387,7 +448,8 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 // a count. A package from an index with no version, a version that is not pipenv's `==` pin, or a
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
-func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]string) {
+func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes map[string]pipenvIndex,
+	unnamed *pipenvIndex, sourceCount int) {
 	if entry.fields == nil {
 		gathered.drop()
 		return
@@ -466,13 +528,18 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 		found.identity = file + localPath
 	default:
 		found.location, found.locationOK = resolution{Kind: kindRemote}, true
-		if location, named := sources[index]; named && index != "" {
-			// An index is remote, unless it is a `file:` location on this disk.
-			found.location, found.locationOK = remoteLocation(location, nil)
-			found.index = location
-			if found.location.Kind != kindLocal {
-				found.location.Kind = kindRemote
-			}
+		source, named := indexes[index]
+		switch {
+		case index != "" && named:
+		case index == "" && unnamed != nil:
+			source, named = *unnamed, true
+		case index == "" && sourceCount > 1:
+			// One of several sources, which this table cannot tell, is withheld and counted.
+			found.locationOK = false
+		}
+		if named {
+			found.location, found.locationOK, found.index = source.location, source.ok,
+				source.identity
 		}
 	}
 	gathered.add(found)

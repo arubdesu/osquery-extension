@@ -889,9 +889,10 @@ func TestPipenvColumns(t *testing.T) {
 	}
 	// ranged, broken, badtype, and unpinned and bare from an index with no version, are dropped,
 	// nover, viahg and app are skipped without a count, and the corp source's userinfo, badhash's
-	// hash and localfile's userinfo are dropped values.
-	if len(result.Entries) != 10 || result.Dropped != 5 || result.DroppedValues != 3 {
-		t.Errorf("%d entries, %d dropped, %d dropped values, want 10, 5 and 3", len(result.Entries),
+	// hash, localfile's userinfo, and the index of pytest, mkdocs and badhash, which name none of
+	// the three sources, are dropped values.
+	if len(result.Entries) != 10 || result.Dropped != 5 || result.DroppedValues != 6 {
+		t.Errorf("%d entries, %d dropped, %d dropped values, want 10, 5 and 6", len(result.Entries),
 			result.Dropped, result.DroppedValues)
 	}
 }
