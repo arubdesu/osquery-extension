@@ -193,13 +193,19 @@ func TestReadChoosesTheSliceThisComputerRuns(t *testing.T) {
 	armE := named(cpuTypeARM64, cpuSubtypeARM64E|0x80000000, "arm64e")
 	armEFuture := named(cpuTypeARM64, cpuSubtypeARM64E|0x80000000|5<<24, "arm64e-v5")
 	armEX1 := named(cpuTypeARM64, cpuSubtypeARM64EX1|0x80000000, "arm64e.x1")
+	hostCPA2 := Host{CPUType: cpuTypeARM64, CPUSubtype: cpuSubtypeARM64E, CPA2: true}
 	for name, test := range map[string]struct {
 		host   Host
 		slices []slice
 		want   string
 	}{
-		"arm64e before arm64":           {HostAppleSilicon, []slice{intel, arm, armE}, "arm64e"},
-		"arm64e.x1 before arm64e":       {HostAppleSilicon, []slice{armE, armEX1}, "arm64e.x1"},
+		"arm64e before arm64":       {HostAppleSilicon, []slice{intel, arm, armE}, "arm64e"},
+		"arm64e before arm64e.x1":   {HostAppleSilicon, []slice{armEX1, armE}, "arm64e"},
+		"arm64e.x1 first with CPA2": {hostCPA2, []slice{armE, armEX1}, "arm64e.x1"},
+		"arm64e.x1 first on its subtype": {Host{CPUType: cpuTypeARM64, CPUSubtype: cpuSubtypeARM64EX1},
+			[]slice{armE, armEX1}, "arm64e.x1"},
+		"arm64e on an arm64e.x1 host": {Host{CPUType: cpuTypeARM64, CPUSubtype: cpuSubtypeARM64EX1},
+			[]slice{arm, armE}, "arm64e"},
 		"preferred arm64e ABI first":    {HostAppleSilicon, []slice{armEFuture, armE}, "arm64e"},
 		"other arm64e ABI before arm64": {HostAppleSilicon, []slice{arm, armEFuture}, "arm64e-v5"},
 		"arm64 before x86_64":           {HostAppleSilicon, []slice{intel, arm}, "arm"},
@@ -225,6 +231,7 @@ func TestReadChoosesTheSliceThisComputerRuns(t *testing.T) {
 		"arm64 on Intel":                {HostIntelHaswell, []slice{arm, armE}},
 		"x86_64h only on Apple silicon": {HostAppleSilicon, []slice{haswell}},
 		"x86_64h on older":              {HostIntel, []slice{haswell}},
+		"arm64e.x1 without CPA2":        {HostAppleSilicon, []slice{armEX1}},
 	} {
 		if _, err := read(t, universal(test.slices...), test.host); !errors.Is(err, ErrNoSlice) {
 			t.Errorf("%s: err = %v, want ErrNoSlice", name, err)

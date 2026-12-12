@@ -153,9 +153,11 @@ const (
 
 // Host is the CPU a file would run on, as the kernel's hw.cputype and hw.cpusubtype report it.
 // It decides which slice of a universal file is read and which code directory page sizes are
-// accepted.
+// accepted. CPA2 is hw.optional.arm.FEAT_CPA2, the checked pointer arithmetic an arm64e.x1 slice
+// needs.
 type Host struct {
 	CPUType, CPUSubtype uint32
+	CPA2                bool
 }
 
 // The hosts of Apple silicon Macs and of Intel Macs with and without the Haswell feature set.
@@ -319,33 +321,35 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 // not run. On Apple silicon an x86_64 slice, which the kernel does not grade, ranks below every
 // graded slice, so it is read only when Rosetta would run it. Rosetta runs the generic x86_64
 // slice and refuses an x86_64h one with "bad CPU type in executable", whatever their order,
-// as measured on macOS 27.3, so x86_64h is not read there. An arm64e.x1 slice, CPU_SUBTYPE_ARM64E_X1 in the macOS 27 SDK's
-// mach/machine.h and absent from xnu-12377.121.6, ranks above arm64e, as macOS 27 chooses it
-// for its own universal binaries on Apple silicon.
+// as measured on macOS 27.3, so x86_64h is not read there. An arm64e.x1 slice,
+// CPU_SUBTYPE_ARM64E_X1 in the macOS 27 SDK's mach/machine.h, is graded 0, as xnu-12377.121.6
+// grades it, unless the host reports that subtype or FEAT_CPA2, and then ranks above arm64e.
+// macOS 27.3 on an M4 Pro, without FEAT_CPA2, refuses an arm64e.x1-only file with "bad CPU type
+// in executable" and runs the arm64e slice of a universal file that also has arm64e.x1.
 func sliceRank(host Host, cpuType, subtype uint32) int {
 	features, subtype := subtype&^cpuSubtypeMask, subtype&cpuSubtypeMask
 	hostSubtype := host.CPUSubtype & cpuSubtypeMask
 	appleSilicon := host.family() == cpuTypeARM64&cpuSubtypeMask
 	intel := host.family() == cpuTypeX86
+	runsX1 := hostSubtype == cpuSubtypeARM64EX1 || host.CPA2
+	runsARM64E := hostSubtype == cpuSubtypeARM64E || hostSubtype == cpuSubtypeARM64EX1
 	switch {
 	case appleSilicon && cpuType == cpuTypeARM64:
 		switch {
-		case subtype == cpuSubtypeARM64EX1 && hostSubtype == cpuSubtypeARM64E:
+		case subtype == cpuSubtypeARM64EX1 && runsX1:
 			if (features&ptrAuthVersionMask)>>24 <= ptrAuthMaxPreferred {
 				return 13
 			}
 			return 11
-		case subtype == cpuSubtypeARM64E && hostSubtype == cpuSubtypeARM64E:
+		case subtype == cpuSubtypeARM64E && runsARM64E:
 			// grade_arm64e_binary: the preferred pointer authentication ABI versions first.
 			if (features&ptrAuthVersionMask)>>24 <= ptrAuthMaxPreferred {
 				return 12
 			}
 			return 11
-		case subtype == cpuSubtypeARM64V8 && (hostSubtype == cpuSubtypeARM64V8 ||
-			hostSubtype == cpuSubtypeARM64E):
+		case subtype == cpuSubtypeARM64V8 && (hostSubtype == cpuSubtypeARM64V8 || runsARM64E):
 			return 10
-		case subtype == cpuSubtypeARM64All && (hostSubtype == cpuSubtypeARM64V8 ||
-			hostSubtype == cpuSubtypeARM64E):
+		case subtype == cpuSubtypeARM64All && (hostSubtype == cpuSubtypeARM64V8 || runsARM64E):
 			return 9
 		}
 	case appleSilicon && cpuType == cpuTypeX86_64 && subtype == cpuSubtypeX86All:

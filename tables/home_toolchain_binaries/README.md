@@ -50,7 +50,7 @@ A link out of the home, such as `~/bin/code` naming an application bundle or `~/
 
 ### Code signatures on macOS
 
-On macOS a Mach-O file's embedded signature is parsed from the same open file the hash is read from, so the two describe one file. For a universal binary, the slice this Mac runs is read, in the kernel's order of preference: on Apple silicon arm64e.x1, then arm64e, then arm64, then the generic x86_64 slice for Rosetta, which does not run x86_64h, and on an Intel Mac x86_64h when the CPU has the Haswell feature set, then x86_64. The arm64e.x1 slice is ranked first because macOS 27 runs it on Apple silicon, as `codesign -dvvv` on `/usr/bin/true` shows, and the published kernel source does not yet grade it. The parser follows the kernel's own checks in Apple's xnu, on the slice table, the signature's blobs and every code directory, and a signature those checks would refuse is `malformed`.
+On macOS a Mach-O file's embedded signature is parsed from the same open file the hash is read from, so the two describe one file. For a universal binary, the slice this Mac runs is read, in the kernel's order of preference: on Apple silicon arm64e.x1 when the Mac can run it, then arm64e, then arm64, then the generic x86_64 slice for Rosetta, which does not run x86_64h, and on an Intel Mac x86_64h when the CPU has the Haswell feature set, then x86_64. An arm64e.x1 slice needs checked pointer arithmetic, so it is read only when `hw.cpusubtype` reports arm64e.x1 or `hw.optional.arm.FEAT_CPA2` is 1, and otherwise never, as Apple's xnu-12377 source grades it. macOS 27 has arm64e.x1 slices in its own binaries, but an M4 Pro without FEAT_CPA2 refuses an arm64e.x1-only file with "bad CPU type in executable" and runs the arm64e slice beside it. Plain `codesign -dvvv` on such a file shows the arm64e.x1 slice, which is not the one that runs, so compare a row with `codesign -dvvv --arch arm64e`. No Mac with FEAT_CPA2 has been tested. The parser follows the kernel's own checks in Apple's xnu, on the slice table, the signature's blobs and every code directory, and a signature those checks would refuse is `malformed`.
 
 | `signing_status` | Meaning |
 | --- | --- |
@@ -72,7 +72,7 @@ Core osquery's `signature` table gives a verified reading of a path: `signed = 1
 - It does not try `arm64e`.
 - It has no signature kind column: a malformed signature and no signature both read `signed = 0`,.
 
-To confirm a few rows, join on the path built from the account's home, with the resource and executable hashing turned off, which still checks the code directory and its CMS signature. A link is followed. It returns a row for the default slice, with an empty `arch`, which is the slice this Mac runs, and one for each named architecture it found:
+To confirm a few rows, join on the path built from the account's home, with the resource and executable hashing turned off, which still checks the code directory and its CMS signature. A link is followed. It returns a row with an empty `arch` for the Security framework's default slice, and one for each named architecture it found. The default slice of a file with an arm64e.x1 slice is that slice, even on a Mac that runs arm64e, and the `arm64` row of an arm64e file is its arm64e slice, so compare the row for the slice this table read:
 
 ```sql
 SELECT b.user, b.directory, b.name, b.signing_status, b.cdhash, s.arch, s.signed,
@@ -103,7 +103,7 @@ WHERE b.name = 'claude' AND b.format = 'mach_o';
 | `size` | BIGINT | The file's size in bytes, NULL for a link not followed |
 | `mtime` | BIGINT | The file's modification time in seconds since the epoch, NULL for a link not followed |
 | `sha256` | TEXT | The SHA-256 of the whole file |
-| `cdhash` | TEXT | macOS only: the CDHash of a signed Mach-O, as `codesign -dvvv` shows it |
+| `cdhash` | TEXT | macOS only: the CDHash of a signed Mach-O's slice this Mac runs, as `codesign -dvvv --arch` shows it for that slice |
 | `scan_complete` | INTEGER | 1 when everything this table reports about the row's own file was read |
 | `warning` | TEXT | Why a row is incomplete, or a diagnostic row's finding |
 

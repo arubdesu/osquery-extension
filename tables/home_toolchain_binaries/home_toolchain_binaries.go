@@ -68,7 +68,8 @@ func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 		table.BigIntColumn("size"),
 		table.BigIntColumn("mtime"),
 		// The SHA-256 of the whole file, and on macOS the CDHash of a signed Mach-O: the first 20
-		// bytes of the digest of the code directory the kernel chooses, as codesign -dvvv shows it.
+		// bytes of the digest of the code directory the kernel chooses, as codesign -dvvv --arch
+		// shows it for the slice this Mac runs.
 		table.TextColumn("sha256"),
 		table.TextColumn("cdhash"),
 		// 1 when everything this table reports about the row's own file was read, 0 on a binary
