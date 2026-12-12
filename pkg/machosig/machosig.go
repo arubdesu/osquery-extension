@@ -262,6 +262,105 @@ func Read(file io.ReaderAt, size int64, host Host) (Signature, error) {
 	return readThin(file, size, host)
 }
 
+// Slice returns where the image Read reads for host starts in file, which is size bytes long,
+// and its length: the whole of a thin Mach-O, or the slice of a universal file host runs. A
+// universal file whose slice table fatfile_validate_fatarches refuses returns a negative length,
+// and the errors are Read's for the slice table.
+func Slice(file io.ReaderAt, size int64, host Host) (offset, length int64, err error) {
+	var head [8]byte
+	prefix := head[:min(max(size, 0), int64(len(head)))]
+	if err := readFull(file, prefix, 0); err != nil {
+		return 0, 0, err
+	}
+	if !IsMachO(prefix) {
+		return 0, 0, ErrNotMachO
+	}
+	if binary.BigEndian.Uint32(head[:4]) != magicFat {
+		return 0, size, nil
+	}
+	if len(prefix) < 8 {
+		return 0, -1, nil
+	}
+	return chooseSlice(file, size, head[:], host)
+}
+
+// The load commands HasSection reads, and the sizes of their structures in mach-o/loader.h.
+const (
+	loadSegment       = 0x1  // LC_SEGMENT
+	loadSegment64     = 0x19 // LC_SEGMENT_64
+	segmentCmdSize    = 56   // sizeof(struct segment_command)
+	segmentCmd64Size  = 72   // sizeof(struct segment_command_64)
+	sectionSize       = 68   // sizeof(struct section)
+	section64Size     = 80   // sizeof(struct section_64)
+	sectionNameLength = 16   // sectname
+)
+
+// HasSection reports whether the thin Mach-O image, size bytes long, has a section named name in
+// one of its segments, from its header and load commands alone. An image that is not a thin
+// Mach-O, or whose load commands do not fit in it, has none. A load command table larger than
+// Read reads is ErrTooLarge.
+func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
+	var header [32]byte
+	if size < int64(len(header)) {
+		return false, nil
+	}
+	if err := readFull(image, header[:], 0); err != nil {
+		return false, err
+	}
+	headerSize, segmentSize, sectSize := 32, uint32(segmentCmd64Size), uint32(section64Size)
+	segmentCommand := uint32(loadSegment64)
+	switch binary.LittleEndian.Uint32(header[0:4]) {
+	case magic64:
+	case magic32:
+		headerSize, segmentSize, sectSize = 28, segmentCmdSize, sectionSize
+		segmentCommand = loadSegment
+	default:
+		return false, nil
+	}
+	commandCount := binary.LittleEndian.Uint32(header[16:20])
+	commandBytes := binary.LittleEndian.Uint32(header[20:24])
+	if int64(headerSize)+int64(commandBytes) > size {
+		return false, nil
+	}
+	if commandBytes > maxLoadCommandBytes {
+		return false, ErrTooLarge
+	}
+	commands := make([]byte, commandBytes)
+	if err := readFull(image, commands, int64(headerSize)); err != nil {
+		return false, err
+	}
+	offset := uint32(0)
+	for index := uint32(0); index < commandCount; index++ {
+		if commandBytes-offset < 8 {
+			return false, nil
+		}
+		command := binary.LittleEndian.Uint32(commands[offset:])
+		commandSize := binary.LittleEndian.Uint32(commands[offset+4:])
+		if commandSize < 8 || commandSize > commandBytes-offset {
+			return false, nil
+		}
+		if command == segmentCommand && commandSize >= segmentSize {
+			// nsects is the segment command's last field, and its sections follow it.
+			sections := binary.LittleEndian.Uint32(commands[offset+segmentSize-8:])
+			if uint64(sections)*uint64(sectSize) > uint64(commandSize-segmentSize) {
+				return false, nil
+			}
+			for section := uint32(0); section < sections; section++ {
+				start := offset + segmentSize + section*sectSize
+				sectname := commands[start : start+sectionNameLength]
+				if end := bytes.IndexByte(sectname, 0); end >= 0 {
+					sectname = sectname[:end]
+				}
+				if string(sectname) == name {
+					return true, nil
+				}
+			}
+		}
+		offset += commandSize
+	}
+	return false, nil
+}
+
 // chooseSlice returns the offset and length of the slice host runs. A slice table
 // fatfile_validate_fatarches in bsd/kern/mach_fat.c refuses returns a negative length, which
 // Read reports as malformed: a slice that overlaps the header or another slice or ends past the

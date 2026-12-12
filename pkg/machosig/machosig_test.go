@@ -645,3 +645,94 @@ func TestReadBoundsWhatItReads(t *testing.T) {
 			64<<10)
 	}
 }
+
+// TestSliceIsTheImageReadReads: a thin file is its whole length, a universal file is the slice
+// host runs, a slice table with no slices is a negative length, and a file that is not a Mach-O
+// is ErrNotMachO.
+func TestSliceIsTheImageReadReads(t *testing.T) {
+	directory := func(identifier string) []byte {
+		return codeDirectoryBlob(0x20400, flagAdhoc, 2, identifier, "")
+	}
+	thin := thinMachO(cpuTypeARM64, superblob(slotBlob{0, directory("thin")}))
+	if offset, length, err := Slice(bytes.NewReader(thin), int64(len(thin)),
+		HostAppleSilicon); err != nil || offset != 0 || length != int64(len(thin)) {
+		t.Errorf("thin: %d %d %v, want 0 %d", offset, length, err, len(thin))
+	}
+	type slice = struct {
+		cpuType, subtype uint32
+		image            []byte
+	}
+	intel := slice{cpuTypeX86_64, cpuSubtypeX86All,
+		thinMachO(cpuTypeX86_64, superblob(slotBlob{0, directory("intel")}))}
+	arm := slice{cpuTypeARM64, cpuSubtypeARM64E | 0x80000000,
+		thinMachO(cpuTypeARM64, superblob(slotBlob{0, directory("arm")}))}
+	fat := universal(intel, arm)
+	offset, length, err := Slice(bytes.NewReader(fat), int64(len(fat)), HostAppleSilicon)
+	if err != nil || length != int64(len(arm.image)) ||
+		!bytes.Equal(fat[offset:offset+length], arm.image) {
+		t.Errorf("universal: %d %d %v, want the arm64e slice", offset, length, err)
+	}
+	empty := universal()
+	if _, length, err := Slice(bytes.NewReader(empty), int64(len(empty)),
+		HostAppleSilicon); err != nil || length >= 0 {
+		t.Errorf("no slices: length %d %v, want a negative length", length, err)
+	}
+	if _, _, err := Slice(bytes.NewReader([]byte("#!/bin/sh\n")), 10,
+		HostAppleSilicon); !errors.Is(err, ErrNotMachO) {
+		t.Errorf("script: err = %v, want ErrNotMachO", err)
+	}
+}
+
+// segmentImage is a thin 64-bit Mach-O with one LC_SEGMENT_64 whose sections have names, and
+// nsects as given.
+func segmentImage(nsects uint32, names ...string) []byte {
+	commandSize := segmentCmd64Size + section64Size*len(names)
+	header := make([]byte, 32)
+	binary.LittleEndian.PutUint32(header[0:], magic64)
+	binary.LittleEndian.PutUint32(header[4:], cpuTypeARM64)
+	binary.LittleEndian.PutUint32(header[16:], 1)
+	binary.LittleEndian.PutUint32(header[20:], uint32(commandSize))
+	command := make([]byte, commandSize)
+	binary.LittleEndian.PutUint32(command[0:], loadSegment64)
+	binary.LittleEndian.PutUint32(command[4:], uint32(commandSize))
+	copy(command[8:], "__DATA")
+	binary.LittleEndian.PutUint32(command[64:], nsects)
+	for index, name := range names {
+		copy(command[segmentCmd64Size+index*section64Size:], name)
+	}
+	return append(header, command...)
+}
+
+// TestHasSection finds a section by name among a segment's sections, a 16-byte name with no
+// terminator included, and reports none for a section count past the command, a file that is
+// not a thin Mach-O, and a load command table past the file.
+func TestHasSection(t *testing.T) {
+	for name, test := range map[string]struct {
+		image []byte
+		want  bool
+	}{
+		"second section":      {segmentImage(2, "__data", "__go_buildinfo"), true},
+		"sixteen-byte name":   {segmentImage(1, "__go_buildinfo16"), false},
+		"absent":              {segmentImage(2, "__data", "__bss"), false},
+		"nsects past the end": {segmentImage(3, "__data", "__go_buildinfo"), false},
+		"no segment":          {thinMachO(cpuTypeARM64, nil), false},
+		"script":              {[]byte("#!/bin/sh\necho hello there, this is long enough\n"), false},
+		"commands past file":  {segmentImage(1, "__go_buildinfo")[:40], false},
+	} {
+		got, err := HasSection(bytes.NewReader(test.image), int64(len(test.image)), "__go_buildinfo")
+		if err != nil || got != test.want {
+			t.Errorf("%s: HasSection = %v %v, want %v", name, got, err, test.want)
+		}
+	}
+	if got, err := HasSection(bytes.NewReader(segmentImage(1, "__go_buildinfo16")),
+		int64(len(segmentImage(1, "__go_buildinfo16"))), "__go_buildinfo16"); err != nil || !got {
+		t.Errorf("a full 16-byte name: %v %v, want found", got, err)
+	}
+	huge := segmentImage(0)
+	binary.LittleEndian.PutUint32(huge[20:], maxLoadCommandBytes+1)
+	huge = append(huge, make([]byte, maxLoadCommandBytes+1)...)
+	if _, err := HasSection(bytes.NewReader(huge), int64(len(huge)), "x"); !errors.Is(err,
+		ErrTooLarge) {
+		t.Errorf("a large load command table: err = %v, want ErrTooLarge", err)
+	}
+}

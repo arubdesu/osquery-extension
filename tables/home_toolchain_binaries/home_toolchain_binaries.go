@@ -2,8 +2,8 @@
 // command in the directories toolchain installers and version managers create in each home,
 // such as ~/.local/bin, ~/go/bin, ~/.cargo/bin and the pyenv and nvm directories, and in the
 // Homebrew prefix's bin directory for the account that owns each entry, with its
-// SHA-256 and, on macOS, the CDHash, signature kind, signing identifier and Team ID its embedded
-// code signature states.
+// SHA-256, a Go binary's build information and, on macOS, the CDHash, signature kind, signing
+// identifier and Team ID its embedded code signature states.
 //
 // It answers which binary a command name in a user's configuration names, such as the
 // command_basename of an mcp_servers row, and whether two computers have the same build of it.
@@ -13,7 +13,8 @@
 // Credential handling. Every column has a value from a closed set, an integer, a hash in
 // lowercase hex, the account's name and identifiers as osquery's users table reports them, or a
 // value checked against a grammar and the credential check: the file name, the directory's nvm
-// version, a symbolic link's text, the signing identifier and the Team ID. A value that fails is
+// version, a symbolic link's text, the signing identifier, the Team ID and a Go binary's module
+// version, module path and toolchain. A value that fails is
 // dropped and counted in the warning, never rewritten. A link's text is the one value written by
 // hand with no grammar narrower than printable ASCII, because a user names their directories, so
 // it is also dropped when redact.Secret would change it.
@@ -55,6 +56,15 @@ func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 		table.TextColumn("signing_status"),
 		table.TextColumn("signing_id"),
 		table.TextColumn("team_id"),
+		// From the Go build information a Go binary embeds, read with debug/buildinfo and never
+		// by running the binary: the main module's version as written, (devel) included, its
+		// path and the toolchain, such as go1.27.5. version_source is go_buildinfo when it was
+		// read and empty otherwise, so an empty version reads as not knowable without running
+		// the binary.
+		table.TextColumn("version"),
+		table.TextColumn("module_path"),
+		table.TextColumn("go_version"),
+		table.TextColumn("version_source"),
 		// The directory relative to the home, with forward slashes on every platform, such as
 		// .local/bin or .nvm/versions/node/v22.11.0/bin, or the absolute path of the Homebrew
 		// prefix's bin directory, such as /opt/homebrew/bin, for a row from there.
@@ -139,6 +149,10 @@ type binaryEntry struct {
 	SigningStatus string
 	SigningID     string
 	TeamID        string
+	Version       string
+	ModulePath    string
+	GoVersion     string
+	VersionSource string
 	// Stat is set when Size and Modified were read.
 	Stat     bool
 	Size     int64
@@ -169,6 +183,17 @@ var (
 	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	cdHashHex = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	directory = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,128}$`)
+	// moduleVersion admits a module version as the go command writes it: a semantic version
+	// with a v, with any pre-release, pseudo-version or build suffix such as +incompatible or
+	// +dirty, or (devel) for a binary built from a checkout.
+	moduleVersion = regexp.MustCompile(`^(\(devel\)|v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}([-+][0-9A-Za-z.+-]{1,120})?)$`)
+	// modulePath admits a module path: an ASCII letter or digit first, then those, dots,
+	// dashes, underscores, tildes, plus signs and slashes, as golang.org/x/mod/module checks.
+	modulePath = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~+/-]{0,254}$`)
+	// goToolchain admits a release toolchain, such as go1.27.5 or go1.28rc1, with the
+	// experiments it was built with, such as " X:nodwarf5". A development toolchain's version,
+	// which has spaces and a date, is outside it.
+	goToolchain = regexp.MustCompile(`^go[0-9]{1,3}(\.[0-9]{1,3}){1,2}((rc|beta)[0-9]{1,3})?( X:[A-Za-z0-9,]{1,64})?$`)
 )
 
 // maxLinkTargetLength bounds a link's text: macOS's PATH_MAX.
@@ -195,12 +220,29 @@ func checkValues(entry *binaryEntry) int {
 		entry.TeamID = ""
 		dropped++
 	}
+	if entry.Version != "" && !moduleVersion.MatchString(entry.Version) {
+		entry.Version = ""
+		dropped++
+	}
+	if entry.ModulePath != "" && !validModulePath(entry.ModulePath) {
+		entry.ModulePath = ""
+		dropped++
+	}
+	if entry.GoVersion != "" && !goToolchain.MatchString(entry.GoVersion) {
+		entry.GoVersion = ""
+		dropped++
+	}
 	dropped += entry.SigningValuesTooLong
 	return dropped
 }
 
 func validSigningID(value string) bool {
 	return signingID.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+}
+
+func validModulePath(value string) bool {
+	return modulePath.MatchString(value) && !redact.ContainsDistinctiveToken(value) &&
+		redact.Secret(value) == value
 }
 
 // The closed sets of the type, link_status, format and signing_status columns.
@@ -210,6 +252,7 @@ var (
 	allowedFormats         = map[string]struct{}{formatMachO: {}, formatELF: {}, formatPE: {}, formatScript: {}, formatOther: {}}
 	allowedSigningStatuses = map[string]struct{}{"unsigned": {}, "adhoc": {}, "linker_signed": {},
 		"cms": {}, "malformed": {}}
+	allowedVersionSources = map[string]struct{}{versionSourceGo: {}}
 )
 
 // publish converts a row to the strings osquery receives, checking each value again against its
@@ -236,6 +279,11 @@ func publish(r row) map[string]string {
 		allowedSigningStatuses)
 	published["signing_id"] = checked(entry.SigningID, validSigningID)
 	published["team_id"] = checked(entry.TeamID, teamID.MatchString)
+	published["version"] = checked(entry.Version, moduleVersion.MatchString)
+	published["module_path"] = checked(entry.ModulePath, validModulePath)
+	published["go_version"] = checked(entry.GoVersion, goToolchain.MatchString)
+	published["version_source"] = projectscan.ClosedValue(entry.VersionSource,
+		allowedVersionSources)
 	published["sha256"] = checked(entry.SHA256, sha256Hex.MatchString)
 	published["cdhash"] = checked(entry.CDHash, cdHashHex.MatchString)
 	if entry.Stat {

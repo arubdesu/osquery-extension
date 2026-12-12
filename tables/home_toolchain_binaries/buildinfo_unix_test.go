@@ -1,0 +1,266 @@
+//go:build unix
+
+package home_toolchain_binaries
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// buildGo builds a main package in module modulePath with the local toolchain into output, for
+// goarch, and returns the toolchain's version. It skips the test when no go command can build
+// here.
+func buildGo(t *testing.T, modulePath, goarch, output string) string {
+	t.Helper()
+	goCommand := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if _, err := os.Stat(goCommand); err != nil {
+		if goCommand, err = exec.LookPath("go"); err != nil {
+			t.Skip("no go command")
+		}
+	}
+	source := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(source, "go.mod"), "module "+modulePath+"\n\ngo 1.21\n")
+	testutil.WriteFile(t, filepath.Join(source, "main.go"), "package main\n\nfunc main() {}\n")
+	build := exec.Command(goCommand, "build", "-o", output, ".")
+	build.Dir = source
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOTOOLCHAIN=local",
+		"GOFLAGS=", "GOOS="+runtime.GOOS, "GOARCH="+goarch)
+	// Bazel runs a test with no HOME, so the go command has no build cache. Its test temporary
+	// directory, which Bazel removes, stands in.
+	if os.Getenv("HOME") == "" && os.Getenv("GOCACHE") == "" && os.Getenv("TEST_TMPDIR") != "" {
+		build.Env = append(build.Env, "GOCACHE="+filepath.Join(os.Getenv("TEST_TMPDIR"), "gocache"))
+	}
+	if message, err := build.CombinedOutput(); err != nil {
+		t.Skipf("go build: %v %s", err, message)
+	}
+	version, err := exec.Command(goCommand, "env", "GOVERSION").Output()
+	if err != nil {
+		t.Fatalf("go env GOVERSION: %v", err)
+	}
+	return strings.TrimSpace(string(version))
+}
+
+// goAccount is alice at home, with the identity of the account running the test.
+func goAccount(home string) fsscan.UserHome {
+	uid, _ := testutil.Account()
+	return fsscan.UserHome{Name: "alice", UID: uid, ID: uid, Path: home}
+}
+
+// TestAGoBinaryReportsItsBuildInformation: a Go binary built here reports its module path, the
+// (devel) version a build outside a tagged checkout has, the toolchain and go_buildinfo, and a
+// later query has them from the cache. A binary that is not Go, this computer's /usr/bin/true,
+// and a script have empty columns and no warning.
+func TestAGoBinaryReportsItsBuildInformation(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	toolchain := buildGo(t, "example.com/tool", runtime.GOARCH,
+		filepath.Join(home, "go", "bin", "tool"))
+	if content, err := os.ReadFile("/usr/bin/true"); err == nil {
+		testutil.WriteFile(t, filepath.Join(home, "go", "bin", "true"), string(content))
+		makeExecutable(t, filepath.Join(home, "go", "bin", "true"))
+	}
+	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "script"), "#!/bin/sh\n")
+	makeExecutable(t, filepath.Join(home, "go", "bin", "script"))
+	clearCache()
+	named := byName(query(t, home, nil))
+	tool := named["go/bin/tool"]
+	if tool == nil || tool["version"] != "(devel)" || tool["module_path"] != "example.com/tool" ||
+		tool["go_version"] != toolchain || tool["version_source"] != versionSourceGo ||
+		tool["scan_complete"] != "1" || tool["warning"] != "" {
+		t.Errorf("tool = %v, want (devel), example.com/tool, %s and go_buildinfo", tool,
+			toolchain)
+	}
+	for _, name := range []string{"true", "script"} {
+		published := named["go/bin/"+name]
+		if published == nil {
+			continue
+		}
+		if published["version"] != "" || published["module_path"] != "" ||
+			published["go_version"] != "" || published["version_source"] != "" ||
+			published["warning"] != "" {
+			t.Errorf("%s = %v, want no version columns and no warning", name, published)
+		}
+	}
+
+	state := settledState(runtime.GOOS)
+	listDir(state, goAccount(home), fsscan.ClassNone, "go/bin")
+	state = settledState(runtime.GOOS)
+	for _, cached := range listDir(state, goAccount(home), fsscan.ClassNone, "go/bin") {
+		if cached.Entry.Name == "tool" && cached.Entry.ModulePath != "example.com/tool" {
+			t.Errorf("cached tool = %+v, want its module path", cached.Entry)
+		}
+	}
+	if state.hashedBytes != 0 {
+		t.Errorf("a later query read %d bytes, want everything from the cache", state.hashedBytes)
+	}
+}
+
+// TestTheVersionReadIsBounded: a read past maxVersionBytes reports version_not_read, and one past
+// the query's byte budget reports hash_budget_reached with nothing hashed after it.
+func TestTheVersionReadIsBounded(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	buildGo(t, "example.com/tool", runtime.GOARCH, filepath.Join(home, "go", "bin", "tool"))
+	clearCache()
+	state := newQueryState(nil, testSeams(), runtime.GOOS)
+	state.maxVersionBytes = 4096
+	rows := listDir(state, goAccount(home), fsscan.ClassNone, "go/bin")
+	if len(rows) != 1 || rows[0].Warning.Code != warnVersionNotRead ||
+		rows[0].Entry.VersionSource != "" || rows[0].Entry.SHA256 == "" || rows[0].ScanComplete {
+		t.Errorf("rows = %+v, want version_not_read beside the sha256", rows)
+	}
+	state = newQueryState(nil, testSeams(), runtime.GOOS)
+	info, err := os.Stat(filepath.Join(home, "go", "bin", "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Room for the signature's reads on macOS, and not for the build information's.
+	state.maxHashBytes = 64 << 10
+	if info.Size() < state.maxHashBytes {
+		t.Skip("the binary is smaller than the budget")
+	}
+	rows = listDir(state, goAccount(home), fsscan.ClassNone, "go/bin")
+	if len(rows) != 1 || rows[0].Warning.Code != warnHashBudgetReached ||
+		rows[0].Entry.SHA256 != "" || rows[0].Entry.VersionSource != "" {
+		t.Errorf("rows = %+v, want hash_budget_reached with no version and no sha256", rows)
+	}
+}
+
+// TestTheVersionIsReadFromTheChosenSlice: in a universal file of an amd64 and an arm64 build of
+// two modules, the version columns are the slice's this Mac runs, the one the signature is read
+// from, not the first slice, which debug/buildinfo alone reads.
+func TestTheVersionIsReadFromTheChosenSlice(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("universal files are a macOS format")
+	}
+	lipo, err := exec.LookPath("lipo")
+	if err != nil {
+		t.Skip("no lipo")
+	}
+	scratch := t.TempDir()
+	buildGo(t, "example.com/intel", "amd64", filepath.Join(scratch, "intel"))
+	buildGo(t, "example.com/arm", "arm64", filepath.Join(scratch, "arm"))
+	home := filepath.Join(t.TempDir(), "alice")
+	output := filepath.Join(home, "go", "bin", "tool")
+	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// lipo orders the slices by CPU type, x86_64 first.
+	create := exec.Command(lipo, "-create", "-output", output, filepath.Join(scratch, "intel"),
+		filepath.Join(scratch, "arm"))
+	if message, err := create.CombinedOutput(); err != nil {
+		t.Fatalf("lipo: %v %s", err, message)
+	}
+	want := "example.com/arm"
+	if currentHost().Intel() {
+		want = "example.com/intel"
+	}
+	clearCache()
+	published := byName(query(t, home, nil))["go/bin/tool"]
+	if published == nil || published["module_path"] != want {
+		t.Errorf("tool = %v, want module_path %s", published, want)
+	}
+}
+
+// TestGoValuesOutsideTheirGrammarAreDropped: a version, module path or toolchain outside its
+// grammar, or a module path with a credential format, is dropped and counted.
+func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
+	entry := binaryEntry{Version: "1.2.3", ModulePath: "github.com/ghp_" + strings.Repeat("a1", 18),
+		GoVersion: "devel go1.28-abcdef Mon Jan 1"}
+	if dropped := checkValues(&entry); dropped != 3 || entry.Version != "" ||
+		entry.ModulePath != "" || entry.GoVersion != "" {
+		t.Errorf("dropped %d, entry = %+v, want all three dropped", dropped, entry)
+	}
+	entry = binaryEntry{Version: "v0.0.0-20260101000000-abcdef123456+dirty",
+		ModulePath: "golang.org/x/tools/gopls", GoVersion: "go1.27.5 X:nodwarf5"}
+	if dropped := checkValues(&entry); dropped != 0 {
+		t.Errorf("dropped %d of %+v, want none", dropped, entry)
+	}
+}
+
+// craftedGoMachO is a small 64-bit Mach-O with the Go build information section, whose segment,
+// section and symbol table claim sizes far past the file.
+func craftedGoMachO() []byte {
+	const (
+		segmentSize = 72 + 80
+		symtabSize  = 24
+	)
+	image := make([]byte, 4096)
+	binary.LittleEndian.PutUint32(image[0:], 0xfeedfacf) // MH_MAGIC_64
+	binary.LittleEndian.PutUint32(image[4:], 0x0100000c) // CPU_TYPE_ARM64
+	binary.LittleEndian.PutUint32(image[12:], 2)         // MH_EXECUTE
+	binary.LittleEndian.PutUint32(image[16:], 2)         // ncmds
+	binary.LittleEndian.PutUint32(image[20:], segmentSize+symtabSize)
+	segment := image[32:]
+	binary.LittleEndian.PutUint32(segment[0:], 0x19) // LC_SEGMENT_64
+	binary.LittleEndian.PutUint32(segment[4:], segmentSize)
+	copy(segment[8:], "__DATA")
+	binary.LittleEndian.PutUint64(segment[24:], 0x100000000) // vmaddr
+	binary.LittleEndian.PutUint64(segment[32:], 1<<40)       // vmsize
+	binary.LittleEndian.PutUint64(segment[40:], 1024)        // fileoff
+	binary.LittleEndian.PutUint64(segment[48:], 1<<40)       // filesize
+	binary.LittleEndian.PutUint32(segment[64:], 1)           // nsects
+	section := segment[72:]
+	copy(section[0:], "__go_buildinfo")
+	copy(section[16:], "__DATA")
+	binary.LittleEndian.PutUint64(section[32:], 0x100000000) // addr
+	binary.LittleEndian.PutUint64(section[40:], 1<<40)       // size
+	binary.LittleEndian.PutUint32(section[48:], 1024)        // offset
+	symtab := segment[segmentSize:]
+	binary.LittleEndian.PutUint32(symtab[0:], 0x2) // LC_SYMTAB
+	binary.LittleEndian.PutUint32(symtab[4:], symtabSize)
+	binary.LittleEndian.PutUint32(symtab[8:], 2048)       // symoff
+	binary.LittleEndian.PutUint32(symtab[12:], 1<<28)     // nsyms
+	binary.LittleEndian.PutUint32(symtab[16:], 2048)      // stroff
+	binary.LittleEndian.PutUint32(symtab[20:], 0xfffffff) // strsize
+	return image
+}
+
+// TestACraftedFileCannotGrowTheVersionRead: a Mach-O whose headers claim a terabyte of build
+// information and 2^28 symbols allocates at most 16 MiB, reads within maxVersionBytes, and
+// reports no version. debug/macho reads its symbol and string tables through internal/saferio,
+// which allocates at most 10 MiB ahead of the bytes that arrive, and debug/buildinfo searches in
+// 1 MiB chunks, so the claimed sizes do not reach an allocation.
+func TestACraftedFileCannotGrowTheVersionRead(t *testing.T) {
+	image := craftedGoMachO()
+	state := newQueryState(nil, testSeams(), "darwin")
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	found := inspection{format: formatMachO, complete: true}
+	if !state.readVersion(bytes.NewReader(image), int64(len(image)), &found) {
+		t.Fatal("readVersion stopped at the budget")
+	}
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 16<<20 {
+		t.Errorf("allocated %d bytes, want at most 16 MiB", allocated)
+	}
+	if state.hashedBytes > state.maxVersionBytes || found.version.source != "" {
+		t.Errorf("read %d bytes, version %+v, want at most %d and no version", state.hashedBytes,
+			found.version, state.maxVersionBytes)
+	}
+}
+
+// TestAMachOWithoutTheGoSectionIsNotParsed: a Mach-O without the Go build information section is
+// read only as far as its load commands, so a large binary's symbol table is not.
+func TestAMachOWithoutTheGoSectionIsNotParsed(t *testing.T) {
+	image := craftedGoMachO()
+	copy(image[32+72:], "__data\x00\x00\x00\x00\x00\x00\x00\x00")
+	state := newQueryState(nil, testSeams(), "darwin")
+	found := inspection{format: formatMachO, complete: true}
+	state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	// The universal check's eight bytes, then the header and the load commands.
+	if limit := int64(8 + 32 + 72 + 80 + 24); state.hashedBytes > limit {
+		t.Errorf("read %d bytes, want at most %d", state.hashedBytes, limit)
+	}
+	if found.version.source != "" || !found.finding.Empty() {
+		t.Errorf("found %+v, want no version and no finding", found)
+	}
+}

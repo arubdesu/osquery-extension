@@ -23,6 +23,7 @@ const (
 	warnSignatureNoSlice    warnCode = "signature_no_matching_slice"
 	warnSignatureNotRead    warnCode = "signature_not_read"
 	warnValuesDropped       warnCode = "values_dropped"
+	warnVersionNotRead      warnCode = "version_not_read"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for binaries, and
@@ -67,16 +68,18 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"reported, and the next query reads it again",
 	warnFileTooLargeToHash: "this binary is larger than the limit this table hashes, so its " +
 		"sha256 is not reported",
-	warnHashBudgetReached: "this query read as many bytes for hashes and signatures as one query " +
-		"reads before reaching this binary, so its sha256 is not reported, nor its signature when " +
-		"that was not yet read. A later query reads it " +
+	warnHashBudgetReached: "this query read as many bytes for hashes, signatures and versions as " +
+		"one query reads before reaching this binary, so its sha256 is not reported, nor its " +
+		"signature or Go version when those were not yet read. A later query reads it " +
 		"once the binaries before it are cached, which they are not on Windows or on a network " +
 		"filesystem, and there a query with a name constraint for fewer binaries reads it",
 	warnSignatureNoSlice: "this universal binary has no slice this Mac runs, so its signature " +
 		"is not reported",
 	warnSignatureNotRead: "this binary's load commands, slices or signature are larger than this " +
 		"table reads, so its signature is not reported",
-	warnValuesDropped: "values of this binary, its link target, signing identifier or Team ID, " +
-		"are outside their grammar or contain a known credential format, so they are not " +
-		"reported",
+	warnValuesDropped: "values of this binary, its link target, signing identifier, Team ID or " +
+		"Go build information, are outside their grammar or contain a known credential format, " +
+		"so they are not reported",
+	warnVersionNotRead: "this binary's Go build information is past the bytes this table reads " +
+		"from one binary for it, so its version is not reported",
 })

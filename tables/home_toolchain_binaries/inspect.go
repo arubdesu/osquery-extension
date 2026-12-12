@@ -2,6 +2,7 @@ package home_toolchain_binaries
 
 import (
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -34,6 +35,18 @@ const maxHashSize = 512 << 20
 // minutes. A file past it is listed without a sha256, and a later query, with the files before
 // it cached, hashes it.
 const maxHashBytesPerQuery = 4 << 30
+
+// maxVersionBytes bounds the bytes read from one binary for its Go build information, which
+// debug/buildinfo finds by parsing the executable's headers, and for a Mach-O its symbol table.
+// The largest measured, a 24 MB Go binary, read 1.5 MB.
+const maxVersionBytes = 32 << 20
+
+// goBuildInfoSection is the section the Go linker writes its build information into in a
+// Mach-O. A Mach-O without it is not parsed, so a large non-Go binary's symbol table is not read.
+const goBuildInfoSection = "__go_buildinfo"
+
+// versionSourceGo is the version_source of a binary whose Go build information was read.
+const versionSourceGo = "go_buildinfo"
 
 // settleWindow is how long before a query's read both of a file's times must be for its
 // inspection to be cached: longer than the coarsest timestamp tick of the filesystems a home is
@@ -68,9 +81,11 @@ type queryState struct {
 	hashedBytes int64
 	// now is the clock a file's times are compared with before its inspection is cached.
 	now func() time.Time
-	// maxHashSize and maxHashBytes are the constants of the same names, lowered by tests.
-	maxHashSize  int64
-	maxHashBytes int64
+	// maxHashSize, maxHashBytes and maxVersionBytes are the constants of the same names, lowered
+	// by tests.
+	maxHashSize     int64
+	maxHashBytes    int64
+	maxVersionBytes int64
 	// prefix is the Homebrew prefix whose bin directory is listed, or "" for none.
 	prefix string
 }
@@ -78,7 +93,7 @@ type queryState struct {
 // newQueryState returns the state for one query on goos.
 func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos string) *queryState {
 	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
-		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery}
+		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes}
 }
 
 // currentHost is this Mac's CPU, or where macOS does not report it, the Mac the extension's own
@@ -232,6 +247,7 @@ func (query *queryState) inspectFile(account fsscan.UserHome, homeStorage fsscan
 type inspection struct {
 	format    string
 	sha256    string
+	version   goVersion
 	signature machosig.Signature
 	signed    bool // signature was read
 	finding   projectscan.Warning
@@ -251,6 +267,8 @@ func (found *inspection) note(finding projectscan.Warning) {
 // applyInspection copies an inspection's values to the entry.
 func (entry *binaryEntry) applyInspection(found inspection) {
 	entry.Format, entry.SHA256 = found.format, found.sha256
+	entry.Version, entry.ModulePath = found.version.version, found.version.modulePath
+	entry.GoVersion, entry.VersionSource = found.version.goVersion, found.version.source
 	if found.signed {
 		entry.SigningStatus = string(found.signature.Status)
 		entry.CDHash = found.signature.CDHash
@@ -302,6 +320,13 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 				Code: warnFileUnreadable, Class: fsscan.ClassifyError(err)}}
 		}
 	}
+	switch found.format {
+	case formatMachO, formatELF, formatPE:
+		// A file too large to hash is not read for a version either, and its row says why.
+		if info.Size() <= query.maxHashSize && !query.readVersion(file, info.Size(), &found) {
+			return found
+		}
+	}
 	switch {
 	case info.Size() > query.maxHashSize:
 		found.note(projectscan.Warning{Code: warnFileTooLargeToHash, Limit: query.maxHashSize})
@@ -322,17 +347,71 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	return found
 }
 
-// errBudgetReached is a read the query's byte budget does not cover.
+// goVersion is what a binary's Go build information states.
+type goVersion struct {
+	version, modulePath, goVersion, source string
+}
+
+// readVersion reads the Go build information of the open file, size bytes long, into found: for
+// a Mach-O from the slice the signature is read from, and only when it has the Go linker's
+// section. A binary with none, or that debug/buildinfo cannot parse, gets no version and no
+// finding. The reads count toward the query's byte budget and stop at maxVersionBytes. It
+// returns false when the budget stopped it, so the hash is not read either.
+func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspection) bool {
+	budget := query.maxHashBytes - query.hashedBytes
+	counted := &countingReader{file: file, limit: min(query.maxVersionBytes, budget)}
+	defer func() { query.hashedBytes += counted.read }()
+	var image io.ReaderAt = counted
+	if found.format == formatMachO {
+		offset, length, err := machosig.Slice(counted, size, query.host)
+		if err == nil && length < 0 {
+			return true // a slice table the kernel refuses has no image to read
+		}
+		if err == nil {
+			slice := io.NewSectionReader(counted, offset, length)
+			var has bool
+			if has, err = machosig.HasSection(slice, length, goBuildInfoSection); err == nil && !has {
+				return true
+			}
+			image = slice
+		}
+		if err != nil && !counted.refused {
+			return true
+		}
+	}
+	var build *buildinfo.BuildInfo
+	err := errBudgetReached
+	if !counted.refused {
+		build, err = buildinfo.Read(image)
+	}
+	switch {
+	case counted.refused && budget <= query.maxVersionBytes:
+		found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
+		found.cacheable = false
+		return false
+	case counted.refused:
+		found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxVersionBytes})
+	case err == nil:
+		found.version = goVersion{version: build.Main.Version, modulePath: build.Main.Path,
+			goVersion: build.GoVersion, source: versionSourceGo}
+	}
+	return true
+}
+
+// errBudgetReached is a read the query's byte budget, or a per-file limit, does not cover.
 var errBudgetReached = errors.New("the query's byte budget is spent")
 
-// countingReader counts the bytes read through it, and refuses a read past limit of them.
+// countingReader counts the bytes read through it, and refuses a read past limit of them, which
+// it records in refused, since a parser can report the refusal as a malformed file.
 type countingReader struct {
 	file        io.ReaderAt
 	read, limit int64
+	refused     bool
 }
 
 func (reader *countingReader) ReadAt(buffer []byte, offset int64) (int, error) {
 	if int64(len(buffer)) > reader.limit-reader.read {
+		reader.refused = true
 		return 0, errBudgetReached
 	}
 	count, err := reader.file.ReadAt(buffer, offset)

@@ -6,7 +6,7 @@ Core osquery's `file` and `hash` tables can hash any path a query names, and `si
 
 ## What a row establishes
 
-A row records that a directory in a home, or the Homebrew prefix's `bin` directory, contains a file or a symbolic link with that name, and what the file's bytes are. It does not record that the command is on anyone's `$PATH`, that it has run, or which of two same-named commands a shell would pick. Nothing is executed: the format comes from the file's first bytes, the version is not read, and the signature is parsed from the file rather than by running `codesign`.
+A row records that a directory in a home, or the Homebrew prefix's `bin` directory, contains a file or a symbolic link with that name, and what the file's bytes are. It does not record that the command is on anyone's `$PATH`, that it has run, or which of two same-named commands a shell would pick. Nothing is executed: the format comes from the file's first bytes, a Go binary's version from the build information it embeds, and the signature is parsed from the file rather than by running `codesign`. No binary is run with `--version`, so a binary that is not Go has an empty `version`, and `version_source` says which binaries were read.
 
 The signature columns are what the code signature states, not a verification. A file can state any identifier and any Team ID, and `signing_status = 'cms'` means the signature has a CMS signature blob, not that its certificate chain is valid or that the code matches its hashes. Confirm a row with `codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"' <path>`. The CDHash is a digest of the code directory itself, so it identifies one build exactly, which is what a Santa CDHASH rule names, and it is the only stable identity an ad hoc or linker-signed binary has.
 
@@ -85,6 +85,10 @@ On macOS a Mach-O file's embedded signature is parsed from the same open file th
 
 `signing_id` is the code directory's identifier, such as `com.example.tool` or a linker's `a.out`, and `team_id` is reported only for `cms`. On Linux and Windows the signing columns are empty.
 
+### Go build information
+
+A Go binary embeds the module path and version of its main module and the toolchain that built it, which Go's `debug/buildinfo` reads from the file the hash is read from, the same way `go version -m` does. For a universal Mach-O it reads the slice the signature is read from, since `debug/buildinfo` alone would read the first slice, and an ELF or PE file as it is. A Mach-O is parsed only when its load commands have the Go linker's `__go_buildinfo` section, so a large binary that is not Go, whose symbol table Go's Mach-O parser would read, costs only its load commands. Scripts and other formats are not read for it. The reads count toward the query's byte budget and stop at 32 MiB per file, and the result is cached with the hash. Go's parsers allocate at most about 10 MiB ahead of the bytes a file has, whatever sizes its headers claim. A file whose build information cannot be parsed, like a binary that is not Go, has empty version columns and no warning.
+
 ### Confirming rows with core osquery's `signature` table
 
 Core osquery's `signature` table gives a verified reading of a path: `signed = 1` means the Security framework's `SecStaticCodeCheckValidityWithErrors` accepted the signature. This table does not call it for every binary, because of what each call costs and what it reports:
@@ -119,6 +123,10 @@ WHERE b.name = 'claude' AND b.format = 'mach_o';
 | `signing_status` | TEXT | macOS only, for a Mach-O: see "Code signatures on macOS" |
 | `signing_id` | TEXT | macOS only: the code directory's identifier |
 | `team_id` | TEXT | macOS only, for `cms`: the Team ID the code directory states |
+| `version` | TEXT | A Go binary's main module version as written, such as `v1.4.2`, a pseudo-version, or `(devel)` for a build outside a tagged module |
+| `module_path` | TEXT | A Go binary's main module path, such as `golang.org/x/tools/gopls` |
+| `go_version` | TEXT | The Go toolchain that built it, such as `go1.27.5` |
+| `version_source` | TEXT | `go_buildinfo` when the Go build information was read, empty otherwise, so an empty `version` means it is not knowable without running the binary |
 | `directory` | TEXT | The directory relative to the home, with forward slashes on every platform, or the absolute path of the Homebrew prefix's `bin` directory for a row from there |
 | `user` | TEXT | The account, as osquery's `users` table reports it |
 | `uid` | BIGINT | The account's uid, the last component of the SID on Windows |
@@ -132,7 +140,7 @@ WHERE b.name = 'claude' AND b.format = 'mach_o';
 
 ### Column order
 
-The columns run in the order the other inventory tables use: the binary and what its signature states, the directory and account it was found for, its size, time and hashes, and last `scan_complete` and `warning`.
+The columns run in the order the other inventory tables use: the binary, what its signature states and its Go build information, the directory and account it was found for, its size, time and hashes, and last `scan_complete` and `warning`.
 
 ### What `scan_complete` means
 
@@ -152,10 +160,11 @@ The warning column contains a fixed sentence for each code, integers and values 
 | `file_unreadable` | binary | the file could not be opened or read, with `reason=`, such as `owner_mismatch` or `cloud_placeholder` |
 | `file_changed_during_read` | binary | the file changed while it was read, so nothing read from it is reported |
 | `file_too_large_to_hash` | binary | the file is larger than the hash cap, with `limit=`, so `sha256` is empty |
-| `hash_budget_reached` | binary | the query read its byte budget for hashes and signatures before this file, with `limit=` |
+| `hash_budget_reached` | binary | the query read its byte budget for hashes, signatures and Go build information before this file, with `limit=` |
 | `signature_no_matching_slice` | binary | a universal binary with no slice this Mac runs |
 | `signature_not_read` | binary | load commands, slices, a signature index or a code directory past the parser's bounds |
-| `values_dropped` | binary | a link target, signing identifier or Team ID outside its grammar, with `count=` |
+| `values_dropped` | binary | a link target, signing identifier, Team ID, version, module path or Go version outside its grammar, with `count=` |
+| `version_not_read` | binary | reading the Go build information went past the bytes read for it from one file, with `limit=` |
 
 The codes for the account roster, the home, the time budget and the output caps are shared with the other tables in this family: `roster_unreachable`, `roster_query_failed`, `roster_account_unnamed`, `account_not_inspected`, `accounts_home_unusable`, `home_unreadable`, `account_not_in_roster`, `budget_exhausted_before_home`, `budget_exhausted_during_home`, `cancelled_before_home`, `cancelled_during_home`, `row_limit_reached_before_home`, `row_limit_reached_during_home`, `output_size_reached_before_home` and `output_size_reached_during_home`.
 
@@ -167,6 +176,10 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 - **`directory`** is one of the fixed paths above, or an nvm version directory whose version matches `v` and three numbers.
 - **`link_target`** is printable ASCII, a space included, at most 1,024 bytes, with no known credential format and no credential-named assignment. It is the one value written by hand with no narrower grammar, because a user names their directories, so a directory a user names after an opaque secret still reaches the column.
 - **`signing_id`** is an ASCII letter or digit first, then those, dots, dashes, underscores and plus signs, at most 255 bytes, and `team_id` is ten uppercase letters or digits.
+- **`version`** is `(devel)`, or `v` and three numbers, optionally followed by `-` or `+` and up to 120 ASCII letters, digits, dots, dashes and plus signs, as a pre-release, pseudo-version, `+incompatible` or `+dirty` suffix.
+- **`module_path`** is an ASCII letter or digit first, then those, dots, dashes, underscores, tildes, plus signs and slashes, at most 255 bytes, with no known credential format and no credential-named assignment.
+- **`go_version`** is `go` and two or three numbers, optionally `rc` or `beta` and a number, and optionally the experiments it was built with, such as `go1.27.5 X:nodwarf5`. A development toolchain's version, which has spaces and a date, is dropped.
+- **`version_source`** is `go_buildinfo` or empty.
 
 ## Containment and reads
 
@@ -183,10 +196,11 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 | --- | --- | --- |
 | entries read from one directory | 1,024 | the rest are not listed, and a `directory_truncated` row reports it |
 | nvm version directories | 32 listed, the most recently modified, of at most 256 entries read | the rest are not listed, and a `node_versions_not_listed` row reports it |
-| a file hashed | 512 MiB | `sha256` is empty, and the row is `file_too_large_to_hash`, and the signature is still read |
-| bytes read for hashes and signatures in one query that the cache did not have | 4 GiB | a signature read stops at what is left, and later files have no `sha256`, nor a signature when it was not yet read, and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them. Where nothing is cached, on Windows and on a network filesystem, the same files are read first each time, and a `name =` constraint reads the others |
+| a file hashed | 512 MiB | `sha256` is empty, and the row is `file_too_large_to_hash`, and the signature is still read, and the Go build information is not |
+| bytes read for hashes, signatures and Go build information in one query that the cache did not have | 4 GiB | a signature or build information read stops at what is left, and later files have no `sha256`, nor a signature or build information when it was not yet read, and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them. Where nothing is cached, on Windows and on a network filesystem, the same files are read first each time, and a `name =` constraint reads the others |
 | a Mach-O's load commands, its slices, its signature's blobs, a code directory and its code directories together | 1 MiB, 16 slices, 64 blobs, 32 MiB and 64 MiB | the signature is not read, and the row is `signature_not_read` |
 | the signing identifier and Team ID read | 256 bytes | the value is dropped and counted in `values_dropped` |
+| bytes read from one binary for its Go build information | 32 MiB | the version columns are empty, and the row is `version_not_read` |
 | binary rows in one query | 50,000 | the account being read keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each later account gets `row_limit_reached_before_home` |
 | bytes of binary rows in one query | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 
@@ -248,6 +262,13 @@ The Claude Code releases installed, from the link its installer maintains:
 ```sql
 SELECT user, link_target, team_id, cdhash FROM home_toolchain_binaries
 WHERE directory = '.local/bin' AND name = 'claude';
+```
+
+Go tools installed in homes, by module and version:
+
+```sql
+SELECT user, directory, name, module_path, version, go_version FROM home_toolchain_binaries
+WHERE version_source = 'go_buildinfo';
 ```
 
 Diagnostics, with the columns that say where:
