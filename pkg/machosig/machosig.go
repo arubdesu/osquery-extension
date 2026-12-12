@@ -599,7 +599,7 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		return Signature{}, err
 	}
 	var best *codeDirectory
-	primary, cms, directoryBytes := false, false, int64(0)
+	primary, cms, wrapperSeen, directoryBytes := false, false, false, int64(0)
 	seenAuxiliary := map[uint32]bool{}
 	for entry := int64(0); entry < count; entry++ {
 		slot := binary.BigEndian.Uint32(index[entry*8:])
@@ -638,9 +638,12 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 				return Signature{Status: StatusMalformed}, nil
 			}
 			seenAuxiliary[slot] = true
-		case slot == slotSignature:
-			// An ad hoc signature can have an empty wrapper, which is its header alone.
-			cms = magic == csMagicBlobWrapper && blobLength > 8
+		case slot == slotSignature && magic == csMagicBlobWrapper && !wrapperSeen:
+			// csblob_find_blob_bytes in bsd/kern/ubc_subr.c returns the first entry of the slot
+			// whose magic is the wrapper's, so a later one is not read. An ad hoc signature can
+			// have an empty wrapper, which is its header alone.
+			wrapperSeen = true
+			cms = blobLength > 8
 		}
 	}
 	if !primary || best == nil {

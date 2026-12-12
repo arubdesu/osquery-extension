@@ -191,9 +191,11 @@ var (
 	// dashes, underscores, tildes, plus signs and slashes, as golang.org/x/mod/module checks.
 	modulePath = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~+/-]{0,254}$`)
 	// goToolchain admits a release toolchain, such as go1.27.5 or go1.28rc1, with the
-	// experiments it was built with, such as " X:nodwarf5". A development toolchain's version,
-	// which has spaces and a date, is outside it.
-	goToolchain = regexp.MustCompile(`^go[0-9]{1,3}(\.[0-9]{1,3}){1,2}((rc|beta)[0-9]{1,3})?( X:[A-Za-z0-9,]{1,64})?$`)
+	// non-default experiments it was built with, which the linker appends after a hyphen, as in
+	// go1.27.5-X:arenas, or after a space when the version already has a hyphen
+	// (cmd/link/internal/ld/main.go). A development toolchain's version, which has spaces and a
+	// date, is outside it.
+	goToolchain = regexp.MustCompile(`^go[0-9]{1,3}(\.[0-9]{1,3}){1,2}((rc|beta)[0-9]{1,3})?([- ]X:[A-Za-z0-9,]{1,64})?$`)
 )
 
 // maxLinkTargetLength bounds a link's text: macOS's PATH_MAX.

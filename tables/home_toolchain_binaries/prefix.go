@@ -86,7 +86,13 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 			continue
 		}
 		if !fsscan.BudgetRemains(ctx, deadline) {
-			out = append(out, budgetRow(ctx))
+			// Under the accounts the unread entry belongs to, so a `user =` query keeps it.
+			stopped := budgetRow(ctx)
+			stopped.Entry.Directory = dir
+			for _, owner := range owned {
+				stopped.User, stopped.UID, stopped.UserID = owner.Name, owner.UID, owner.ID
+				out = append(out, stopped)
+			}
 			break
 		}
 		// The prefix stands in for the home: links are followed inside it, and the file must be

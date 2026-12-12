@@ -5,9 +5,11 @@ package home_toolchain_binaries
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/machosig"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -154,5 +156,25 @@ func TestHomebrewPrefixes(t *testing.T) {
 		if got := homebrewPrefix(test.goos, test.host); got != test.want {
 			t.Errorf("homebrewPrefix(%s, %+v) = %q, want %q", test.goos, test.host, got, test.want)
 		}
+	}
+}
+
+// TestThePrefixBudgetStopNamesTheAccount: a time budget spent before an entry of the prefix is
+// reported under the account that owns the entry, with the prefix's directory, so a `user =`
+// query keeps it.
+func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
+	prefix := homebrewFixture(t)
+	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "brew")) {
+		t.Skip("root owns the fixture, and root's entries are not attributed")
+	}
+	state := newQueryState(nil, testSeams(), "linux")
+	state.prefix = prefix
+	uid, _ := testutil.Account()
+	account := fsscan.UserHome{Name: "alice", UID: uid, ID: uid, Path: t.TempDir()}
+	rows := state.prefixRows(t.Context(), []fsscan.UserHome{account}, time.Now().Add(-time.Second))
+	if len(rows) != 1 || rows[0].Warning.Code != projectscan.WarnBudgetExhaustedInHome ||
+		rows[0].User != "alice" || rows[0].UID != uid ||
+		rows[0].Entry.Directory != filepath.ToSlash(filepath.Join(prefix, "bin")) {
+		t.Errorf("rows = %+v, want one budget row for alice in the prefix", rows)
 	}
 }

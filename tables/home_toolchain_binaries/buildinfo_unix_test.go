@@ -4,6 +4,7 @@ package home_toolchain_binaries
 
 import (
 	"bytes"
+	"debug/buildinfo"
 	"encoding/binary"
 	"os"
 	"os/exec"
@@ -17,9 +18,9 @@ import (
 )
 
 // buildGo builds a main package in module modulePath with the local toolchain into output, for
-// goarch, and returns the toolchain's version. It skips the test when no go command can build
-// here.
-func buildGo(t *testing.T, modulePath, goarch, output string) string {
+// goarch, with any extra environment, and returns the toolchain's version. It skips the test
+// when no go command can build here.
+func buildGo(t *testing.T, modulePath, goarch, output string, extra ...string) string {
 	t.Helper()
 	goCommand := filepath.Join(runtime.GOROOT(), "bin", "go")
 	if _, err := os.Stat(goCommand); err != nil {
@@ -34,6 +35,7 @@ func buildGo(t *testing.T, modulePath, goarch, output string) string {
 	build.Dir = source
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOTOOLCHAIN=local",
 		"GOFLAGS=", "GOOS="+runtime.GOOS, "GOARCH="+goarch)
+	build.Env = append(build.Env, extra...)
 	// Bazel runs a test with no HOME, so the go command has no build cache. Its test temporary
 	// directory, which Bazel removes, stands in.
 	if os.Getenv("HOME") == "" && os.Getenv("GOCACHE") == "" && os.Getenv("TEST_TMPDIR") != "" {
@@ -188,7 +190,7 @@ func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
 		t.Errorf("publish reported version %q, want it dropped", published["version"])
 	}
 	entry = binaryEntry{Version: "v0.0.0-20260101000000-abcdef123456+dirty",
-		ModulePath: "golang.org/x/tools/gopls", GoVersion: "go1.27.5 X:nodwarf5"}
+		ModulePath: "golang.org/x/tools/gopls", GoVersion: "go1.27.5-X:arenas,nogreenteagc"}
 	if dropped := checkValues(&entry); dropped != 0 {
 		t.Errorf("dropped %d of %+v, want none", dropped, entry)
 	}
@@ -271,5 +273,27 @@ func TestAMachOWithoutTheGoSectionIsNotParsed(t *testing.T) {
 	}
 	if found.version.source != "" || !found.finding.Empty() {
 		t.Errorf("found %+v, want no version and no finding", found)
+	}
+}
+
+// TestAToolchainWithAnExperimentIsReported: a binary built with a non-default experiment
+// records its toolchain as go1.27.5-X:arenas, with a hyphen when the version has none
+// (cmd/link/internal/ld/main.go, go.dev/issue/75953), and that value is reported, complete.
+func TestAToolchainWithAnExperimentIsReported(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	path := filepath.Join(home, "go", "bin", "tool")
+	buildGo(t, "example.com/tool", runtime.GOARCH, path, "GOEXPERIMENT=arenas")
+	build, err := buildinfo.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(build.GoVersion, "-X:") {
+		t.Skipf("the toolchain recorded %q, with no experiment suffix", build.GoVersion)
+	}
+	clearCache()
+	tool := byName(query(t, home, nil))["go/bin/tool"]
+	if tool == nil || tool["go_version"] != build.GoVersion || tool["scan_complete"] != "1" ||
+		tool["warning"] != "" {
+		t.Errorf("tool = %v, want go_version %s, complete", tool, build.GoVersion)
 	}
 }

@@ -143,6 +143,18 @@ func TestReadStatuses(t *testing.T) {
 			CDHash: cdHashOf(developer), Identifier: "com.example.tool", TeamID: "ABCDE12345"}},
 		"no CMS and not ad hoc": {thinMachO(cpuTypeARM64, superblob(
 			slotBlob{slotCodeDirectory, developer})), Signature{Status: StatusMalformed}},
+		// The kernel reads the first signature slot whose magic is the wrapper's.
+		"cms, then an empty wrapper": {thinMachO(cpuTypeARM64, superblob(
+			slotBlob{slotCodeDirectory, developer}, slotBlob{slotSignature, cmsBlob(64)},
+			slotBlob{slotSignature, cmsBlob(0)})), Signature{Status: StatusCMS,
+			CDHash: cdHashOf(developer), Identifier: "com.example.tool", TeamID: "ABCDE12345"}},
+		"another magic, then cms": {thinMachO(cpuTypeARM64, superblob(
+			slotBlob{slotCodeDirectory, developer}, slotBlob{slotSignature, adhoc},
+			slotBlob{slotSignature, cmsBlob(64)})), Signature{Status: StatusCMS,
+			CDHash: cdHashOf(developer), Identifier: "com.example.tool", TeamID: "ABCDE12345"}},
+		"an empty wrapper, then cms": {thinMachO(cpuTypeARM64, superblob(
+			slotBlob{slotCodeDirectory, developer}, slotBlob{slotSignature, cmsBlob(0)},
+			slotBlob{slotSignature, cmsBlob(64)})), Signature{Status: StatusMalformed}},
 	} {
 		got, err := read(t, test.image, HostAppleSilicon)
 		if err != nil || got != test.want {
