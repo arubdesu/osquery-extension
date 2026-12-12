@@ -204,6 +204,7 @@ func TestReadChoosesTheSliceThisComputerRuns(t *testing.T) {
 		"other arm64e ABI before arm64": {HostAppleSilicon, []slice{arm, armEFuture}, "arm64e-v5"},
 		"arm64 before x86_64":           {HostAppleSilicon, []slice{intel, arm}, "arm"},
 		"x86_64 under Rosetta":          {HostAppleSilicon, []slice{intel}, "intel"},
+		"not x86_64h under Rosetta":     {HostAppleSilicon, []slice{haswell, intel}, "intel"},
 		"x86_64h on Haswell":            {HostIntelHaswell, []slice{intel, haswell, armE}, "haswell"},
 		"x86_64 before Haswell":         {HostIntel, []slice{haswell, intel}, "intel"},
 	} {
@@ -216,8 +217,9 @@ func TestReadChoosesTheSliceThisComputerRuns(t *testing.T) {
 		host   Host
 		slices []slice
 	}{
-		"arm64 on Intel":   {HostIntelHaswell, []slice{arm, armE}},
-		"x86_64h on older": {HostIntel, []slice{haswell}},
+		"arm64 on Intel":                {HostIntelHaswell, []slice{arm, armE}},
+		"x86_64h only on Apple silicon": {HostAppleSilicon, []slice{haswell}},
+		"x86_64h on older":              {HostIntel, []slice{haswell}},
 	} {
 		if _, err := read(t, universal(test.slices...), test.host); !errors.Is(err, ErrNoSlice) {
 			t.Errorf("%s: err = %v, want ErrNoSlice", name, err)

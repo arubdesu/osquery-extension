@@ -315,8 +315,9 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 // sliceRank is the grade ml_grade_binary in bsd/dev/arm/kern_machdep.c and
 // bsd/dev/i386/kern_machdep.c gives a slice on host, higher preferred and 0 for a slice it does
 // not run. On Apple silicon an x86_64 slice, which the kernel does not grade, ranks below every
-// graded slice, so it is read only when Rosetta would run it. Among several x86_64 slices there,
-// the first is read. An arm64e.x1 slice, CPU_SUBTYPE_ARM64E_X1 in the macOS 27 SDK's
+// graded slice, so it is read only when Rosetta would run it. Rosetta runs the generic x86_64
+// slice and refuses an x86_64h one with "bad CPU type in executable", whatever their order,
+// as measured on macOS 27.3, so x86_64h is not read there. An arm64e.x1 slice, CPU_SUBTYPE_ARM64E_X1 in the macOS 27 SDK's
 // mach/machine.h and absent from xnu-12377.121.6, ranks above arm64e, as macOS 27 chooses it
 // for its own universal binaries on Apple silicon.
 func sliceRank(host Host, cpuType, subtype uint32) int {
@@ -343,7 +344,7 @@ func sliceRank(host Host, cpuType, subtype uint32) int {
 			hostSubtype == cpuSubtypeARM64E):
 			return 9
 		}
-	case host.CPUType == cpuTypeARM64 && cpuType == cpuTypeX86_64:
+	case host.CPUType == cpuTypeARM64 && cpuType == cpuTypeX86_64 && subtype == cpuSubtypeX86All:
 		return 1
 	case host.CPUType == cpuTypeX86_64 && cpuType == cpuTypeX86_64:
 		switch {
