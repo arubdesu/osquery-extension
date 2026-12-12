@@ -60,11 +60,33 @@ var reparsePointRefused = errors.New("fsscan: path component is a reparse point"
 // platform; isRefusedOrNotDirectory classifies it as a refusal.
 var errNotDirectory error = windows.ERROR_DIRECTORY
 
+// lstatNoFollow describes path itself, not what a reparse point there names, from a handle opened
+// with FILE_FLAG_OPEN_REPARSE_POINT, so its mode and its identity both describe the entry as it
+// was when the handle was opened. os.Lstat takes the attributes from GetFileAttributesEx and,
+// for an entry that is not a reparse point, reads the identity os.SameFile compares only when
+// SameFile runs, by opening the path again, so an entry replaced after the check and before
+// the comparison would be compared with itself.
+func lstatNoFollow(path string) (os.FileInfo, error) {
+	pathp, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, &os.PathError{Op: "lstat", Path: path, Err: err}
+	}
+	handle, err := windows.CreateFile(pathp, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "lstat", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(handle), path)
+	defer func() { _ = file.Close() }()
+	return file.Stat()
+}
+
 // openBaseDir opens baseDir itself, with the checks openBeneathComponents applies to its base:
 // a base that is a reparse point is refused, and one replaced between the check and the open
 // is refused too.
 func openBaseDir(baseDir string) (*os.File, error) {
-	before, err := os.Lstat(baseDir)
+	before, err := lstatNoFollow(baseDir)
 	if err != nil {
 		return nil, fmt.Errorf("openbeneath: stat base %q: %w", baseDir, err)
 	}
@@ -112,7 +134,7 @@ func openBeneathComponents(baseDir, relPath string, components []string) (*os.Fi
 	// this gap: O_NOFOLLOW on the base open refuses a swapped base in the same syscall.
 	// os.OpenRoot has no equivalent, so the check and the identity re-check around it are
 	// what close the window.
-	baseBefore, err := os.Lstat(baseDir)
+	baseBefore, err := lstatNoFollow(baseDir)
 	if err != nil {
 		return nil, fmt.Errorf("openbeneath: stat base %q: %w", baseDir, err)
 	}
@@ -293,7 +315,7 @@ func checkDescriptor(f *os.File, _ os.FileInfo, opts ReadOpts) error {
 			err = errNoOwner
 		}
 		if err != nil {
-			return fmt.Errorf("%w: the owner is unavailable for this file: %w", ErrOwnerMismatch,
+			return fmt.Errorf("%w: %w for this file: %w", ErrOwnerMismatch, errOwnerUnavailable,
 				err)
 		}
 		if ownerSID := owner.String(); ownerSID != opts.OwnerUID && !privilegedOwner(ownerSID) {

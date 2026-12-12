@@ -3,9 +3,11 @@
 package mcp_servers
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -62,19 +64,20 @@ func TestARedirectedAppDataIsCheckedAgainstItsDirectory(t *testing.T) {
 	saved := roamingAppDataFor
 	t.Cleanup(func() { roamingAppDataFor = saved })
 
+	ctx, deadline := context.Background(), time.Now().Add(time.Minute)
 	roamingAppDataFor = func(string, string) (string, bool, bool) { return redirected, true, true }
-	if root, note := roamingRootFor(account); root != redirected || !note.empty() {
+	if root, note, _ := roamingRootFor(ctx, account, deadline); root != redirected || !note.empty() {
 		t.Errorf("an ordinary redirected directory = %q, %+v, want it used with no note", root, note)
 	}
 	roamingAppDataFor = func(string, string) (string, bool, bool) { return junctioned, true, true }
-	root, note := roamingRootFor(account)
+	root, note, _ := roamingRootFor(ctx, account, deadline)
 	if root != "" || note.Code != warnAppDataUndetermined || note.Class != fsscan.ClassRefusedPath {
 		t.Errorf("a junctioned redirected directory = %q, %+v, want appdata_undetermined with "+
 			"reason=refused_path", root, note)
 	}
 	absent := filepath.Join(home, "NotYetCreated")
 	roamingAppDataFor = func(string, string) (string, bool, bool) { return absent, true, true }
-	if root, note := roamingRootFor(account); root != absent || !note.empty() {
+	if root, note, _ := roamingRootFor(ctx, account, deadline); root != absent || !note.empty() {
 		t.Errorf("a redirected directory that does not exist = %q, %+v, want it used with no "+
 			"note", root, note)
 	}
@@ -86,4 +89,27 @@ func TestARedirectedAppDataIsCheckedAgainstItsDirectory(t *testing.T) {
 // exercises the real lookup.
 func init() {
 	roamingAppDataFor = func(string, string) (string, bool, bool) { return "", false, true }
+}
+
+// TestARedirectedAppDataIsNotCheckedAfterTheBudget: a hive lookup that uses the rest of the
+// budget stops the account with the budget warning before the redirected directory is opened.
+func TestARedirectedAppDataIsNotCheckedAfterTheBudget(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	uid, uuid := testutil.Account()
+	account := fsscan.UserHome{Name: "alice", ID: uuid, UID: uid, Path: home}
+	savedLookup, savedVerify := roamingAppDataFor, verifyProfileDir
+	t.Cleanup(func() { roamingAppDataFor, verifyProfileDir = savedLookup, savedVerify })
+	roamingAppDataFor = func(string, string) (string, bool, bool) {
+		return filepath.Join(home, "Redirected"), true, true
+	}
+	checked := 0
+	verifyProfileDir = func(string, string, string) error {
+		checked++
+		return nil
+	}
+	root, note, stopped := roamingRootFor(context.Background(), account, time.Now().Add(-time.Second))
+	if checked != 0 || root != "" || note.Code != warnBudgetExhaustedInHome || !stopped {
+		t.Errorf("checks %d, root %q, note %+v, stopped %v; want no check and a stop with "+
+			"budget_exhausted_during_home", checked, root, note, stopped)
+	}
 }

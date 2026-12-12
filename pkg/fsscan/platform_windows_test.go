@@ -314,3 +314,35 @@ func TestVerifyProfileDirOnWindows(t *testing.T) {
 		t.Errorf("a profile another account owns = %v, want owner_mismatch", err)
 	}
 }
+
+// TestLstatNoFollowDescribesTheEntryItself: a junction is reported as a reparse point rather
+// than as its target, and an ordinary directory's identity matches a handle opened on it later,
+// because the identity is read from the handle lstatNoFollow opened.
+func TestLstatNoFollowDescribesTheEntryItself(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Junction(t, filepath.Join(root, "linked"), target)
+	linked, err := lstatNoFollow(filepath.Join(root, "linked"))
+	if err != nil || !redirectsElsewhere(linked.Mode()) {
+		t.Errorf("lstatNoFollow(junction) = %v, %v, want a reparse point", linked, err)
+	}
+	before, err := lstatNoFollow(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	after, err := dir.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		t.Errorf("lstatNoFollow(dir) and the opened directory differ: %v", err)
+	}
+	if _, err := lstatNoFollow(filepath.Join(root, "absent")); ClassifyError(err) != ClassAbsent {
+		t.Errorf("lstatNoFollow(absent) = %v, want absent", err)
+	}
+}

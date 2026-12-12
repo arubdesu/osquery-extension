@@ -24,9 +24,12 @@ func (scan Scanner[E, P, F]) AddRecordedProjects(ctx context.Context, account fs
 		note(Warning{Code: budgetCode(ctx)})
 		return false
 	}
-	appData, appDataNote := roamingRoot(seams, account)
+	appData, appDataNote, stopped := roamingRoot(ctx, seams, account, deadline)
 	if !appDataNote.Empty() {
 		note(appDataNote)
+	}
+	if stopped {
+		return false
 	}
 
 	// The lists fill the collector in the order developers use the clients, so a project cap
@@ -196,20 +199,26 @@ func listReadFailure(err error) Warning {
 // roamingRoot reports the account's redirected roaming application-data directory on
 // Windows, where editors keep their workspace lists, or "" for the conventional location.
 // The redirected path is never reported: it is read from the account's registry hive, so it
-// is a value this table did not choose.
-func roamingRoot(seams Seams, account fsscan.UserHome) (string, Warning) {
+// is a value this table did not choose. stopped reports that the budget ran out before a
+// redirected directory could be checked, with the budget warning, so the caller stops.
+func roamingRoot(ctx context.Context, seams Seams, account fsscan.UserHome,
+	deadline time.Time) (root string, note Warning, stopped bool) {
 	if runtime.GOOS != "windows" {
-		return "", Warning{}
+		return "", Warning{}, false
 	}
 	resolved, redirected, ok := seams.RoamingAppDataFor(account.ID, account.Path)
 	if !ok {
-		return "", Warning{Code: WarnAppDataUndetermined}
+		return "", Warning{Code: WarnAppDataUndetermined}, false
 	}
 	if !redirected {
-		return "", Warning{}
+		return "", Warning{}, false
 	}
 	if !devclients.WithinHome(resolved, account.Path) {
-		return resolved, Warning{Code: WarnAppDataRedirectedOut}
+		return resolved, Warning{Code: WarnAppDataRedirectedOut}, false
+	}
+	// The hive lookup can use the rest of the budget, and the check below opens a directory.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return "", Warning{Code: budgetCode(ctx)}, true
 	}
 	// The hive's answer is checked against the directory it names, as the profile is: a reparse
 	// point on the way, or a directory another account owns, is refused, and the conventional
@@ -223,7 +232,7 @@ func roamingRoot(seams Seams, account fsscan.UserHome) (string, Warning) {
 		err = seams.verifyProfileDir(account.Path, rel, account.OwnerID())
 	}
 	if fsscan.RefusesProfileDir(err) {
-		return "", Warning{Code: WarnAppDataUndetermined, Class: fsscan.ClassifyError(err)}
+		return "", Warning{Code: WarnAppDataUndetermined, Class: fsscan.ClassifyError(err)}, false
 	}
-	return resolved, Warning{}
+	return resolved, Warning{}, false
 }

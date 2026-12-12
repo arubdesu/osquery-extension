@@ -669,8 +669,9 @@ func TestVerifyProfileDir(t *testing.T) {
 	}
 }
 
-// Only a refusal of the directory itself counts. A redirect that is absent, denied or failed for
-// another reason keeps its location, so its reads report their own failures.
+// Only a refusal of the directory itself counts. A redirect that is absent, denied, has an owner
+// that could not be read, or failed for another reason keeps its location, so its reads report
+// their own failures.
 func TestRefusesProfileDirOnlyForRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -678,6 +679,9 @@ func TestRefusesProfileDirOnlyForRefusals(t *testing.T) {
 		want bool
 	}{
 		{"owner mismatch", fmt.Errorf("profile: %w", ErrOwnerMismatch), true},
+		{"owner unavailable", fmt.Errorf("profile: %w: %w: %w", ErrOwnerMismatch,
+			errOwnerUnavailable, os.ErrPermission), false},
+		{"a provider's reparse point", fmt.Errorf("profile: %w", ErrCloudPlaceholder), true},
 		{"not a directory", fmt.Errorf("profile: %w", errNotDirectory), true},
 		{"absent", fmt.Errorf("profile: %w", os.ErrNotExist), false},
 		{"denied", fmt.Errorf("profile: %w", os.ErrPermission), false},

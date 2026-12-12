@@ -658,16 +658,17 @@ var roamingAppDataFor = fsscan.RoamingAppDataFor
 // account. Tests substitute it to observe whether the check runs.
 var verifyProfileDir = fsscan.VerifyProfileDir
 
-func roamingRootFor(account fsscan.UserHome) (root string, note warning) {
+func roamingRootFor(ctx context.Context, account fsscan.UserHome,
+	deadline time.Time) (root string, note warning, stopped bool) {
 	if runtime.GOOS != "windows" {
-		return "", warning{}
+		return "", warning{}, false
 	}
 	resolved, redirected, ok := roamingAppDataFor(account.ID, account.Path)
 	if !ok {
-		return "", warning{Code: warnAppDataUndetermined}
+		return "", warning{Code: warnAppDataUndetermined}, false
 	}
 	if !redirected {
-		return "", warning{}
+		return "", warning{}, false
 	}
 	if !devclients.WithinHome(resolved, account.Path) {
 		// The redirected path is deliberately not reported. It was, through redact.Path,
@@ -676,7 +677,11 @@ func roamingRootFor(account fsscan.UserHome) (root string, note warning) {
 		// is one it did. The fact an operator needs is that the location is outside the
 		// profile and was not inspected; the path itself is in the hive they would go and
 		// read anyway.
-		return resolved, warning{Code: warnAppDataRedirectedOut}
+		return resolved, warning{Code: warnAppDataRedirectedOut}, false
+	}
+	// The hive lookup can use the rest of the budget, and the check below opens a directory.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return "", warning{Code: budgetCodeFor(ctx)}, true
 	}
 	// The hive's answer is checked against the directory it names, as the profile is: a reparse
 	// point on the way, or a directory another account owns, is refused, and the conventional
@@ -690,9 +695,9 @@ func roamingRootFor(account fsscan.UserHome) (root string, note warning) {
 		err = verifyProfileDir(account.Path, rel, account.OwnerID())
 	}
 	if fsscan.RefusesProfileDir(err) {
-		return "", warning{Code: warnAppDataUndetermined, Class: fsscan.ClassifyError(err)}
+		return "", warning{Code: warnAppDataUndetermined, Class: fsscan.ClassifyError(err)}, false
 	}
-	return resolved, warning{}
+	return resolved, warning{}, false
 }
 
 // copyRowsFor re-stamps a cached scan for another account sharing the same home.
@@ -805,10 +810,13 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// the home. An undetermined answer is reported rather than quietly assumed, because
 	// assuming the default on a redirected host is how every VS Code, Claude Desktop and
 	// Cline config for that account went missing with no warning.
-	appData, appDataNote := roamingRootFor(account)
+	appData, appDataNote, stopped := roamingRootFor(ctx, account, deadline)
 	var out []Server
 	if !appDataNote.empty() {
 		out = append(out, diagnosticRow(user, home, "", appDataNote))
+	}
+	if stopped {
+		return out
 	}
 	seen := make(map[string]struct{})
 
