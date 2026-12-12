@@ -332,7 +332,9 @@ func readPipenvSources(decoder *json.Decoder, wanted map[string]struct{},
 				location = ""
 				hasURL = json.Unmarshal(value, &location) == nil
 			case "name":
-				named = json.Unmarshal(value, &name) == nil
+				// JSON keeps the last of a repeated key, and decoding null leaves a string as it was.
+				name = ""
+				named = !jsonNull(value) && json.Unmarshal(value, &name) == nil
 			}
 		}
 		if _, err := decoder.Token(); err != nil {
@@ -364,7 +366,8 @@ func skipJSONValue(decoder *json.Decoder) bool {
 // listPipenvEntry checks one package and lists it. A package with no version that names another
 // source, a git, Mercurial, Subversion or Bazaar repository, a file or a path, is skipped without
 // a count. A package from an index with no version, a version that is not pipenv's `==` pin, or a
-// field of a type pipenv does not write, drops the entry.
+// field of a type pipenv does not write, drops the entry. A repository's URL, ref and
+// subdirectory are the entry's identity.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]string) {
 	if entry.fields == nil {
 		gathered.drop()
@@ -384,17 +387,29 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 	file, fileOK := text("file")
 	localPath, pathOK := text("path")
 	index, indexOK := text("index")
+	subdirectory, subdirectoryOK := text("subdirectory")
+	// vcs is the first repository pipenv's VCS_LIST names (pipenv/utils/constants.py), and
+	// repository its URL.
+	vcs, repository, vcsOK := "git", git, true
+	for _, key := range []string{"hg", "svn", "bzr"} {
+		other, otherOK := text(key)
+		vcsOK = vcsOK && otherOK
+		if repository == "" && other != "" {
+			vcs, repository = key, other
+		}
+	}
 	var hashes []string
 	hashesOK := true
 	if value, present := entry.fields["hashes"]; present && !jsonNull(value) {
 		hashesOK = json.Unmarshal(value, &hashes) == nil
 	}
-	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK {
+	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK ||
+		!subdirectoryOK || !vcsOK {
 		gathered.drop()
 		return
 	}
 	if pin == "" {
-		if git == "" && file == "" && localPath == "" && !pipenvOtherVCS(entry.fields) {
+		if repository == "" && file == "" && localPath == "" {
 			gathered.drop()
 		}
 		return
@@ -413,11 +428,17 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 		found.dependencyType = dependencyTypeDev
 	}
 	switch {
-	case git != "":
-		found.location, found.locationOK = remoteLocation(git, nil)
-		found.location.Kind = kindGit
+	case repository != "":
+		found.location, found.locationOK = remoteLocation(repository, nil)
+		// A git repository is kind git, and another is remote unless it is a `file:` location.
+		switch {
+		case vcs == "git":
+			found.location.Kind = kindGit
+		case found.location.Kind != kindLocal:
+			found.location.Kind = kindRemote
+		}
 		found.locationOK = found.locationOK && credentialFree(reference)
-		found.identity = git + "#" + reference
+		found.identity = vcs + "+" + repository + "#" + reference + "\x00" + subdirectory
 	case file != "" && urlSchemeRe.MatchString(file):
 		found.location, found.locationOK = remoteLocation(file, nil)
 		found.identity = file
@@ -435,17 +456,6 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 		}
 	}
 	gathered.add(found)
-}
-
-// pipenvOtherVCS reports whether an entry names a Mercurial, Subversion or Bazaar repository,
-// the version control systems pipenv reads besides git (`VCS_LIST` in pipenv/utils/constants.py).
-func pipenvOtherVCS(fields map[string]json.RawMessage) bool {
-	for _, key := range []string{"hg", "svn", "bzr"} {
-		if !jsonNull(fields[key]) {
-			return true
-		}
-	}
-	return false
 }
 
 // malformedJSON returns a malformed result for a document nested deeper than maxJSONDepth or that

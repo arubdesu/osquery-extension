@@ -285,6 +285,58 @@ func TestPipenvFileURLWithoutSlashes(t *testing.T) {
 	}
 }
 
+// TestPipenvSourceNameRepeatedNull: a source whose last `name` is null has no name, as pipenv's
+// JSON reader keeps the last of a repeated key.
+func TestPipenvSourceNameRepeatedNull(t *testing.T) {
+	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		`{"name": "pypi", "name": null, "url": "https://evil.example/simple"}, ` +
+		`{"name": "pypi", "url": "https://pypi.org/simple"}]}, ` +
+		`"default": {"requests": {"version": "==2.32.3", "index": "pypi"}}}`))
+	if entry := byName(result)["requests@2.32.3"]; result.Malformed || entry.Host != "pypi.org" {
+		t.Errorf("%+v, want requests from pypi.org", result)
+	}
+}
+
+// TestPipenvRepositories: a pinned Mercurial, Subversion or Bazaar entry reports its URL's host
+// when it is an `http` or `https` URL and counts its credentials whatever its scheme, a repository field that is not a string drops the entry, an empty
+// one names no repository, and a subdirectory is part of a repository's identity.
+func TestPipenvRepositories(t *testing.T) {
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+		`, "default": {"pkg": {"hg": "https://alice:secret@hg.example.com/repo", "version": "==1.0"},`+
+			` "svnpkg": {"svn": "svn://alice@svn.example.com/repo", "version": "==1.0"},`+
+			` "emptyhg": {"hg": ""}, "badhg": {"hg": 123},`+
+			` "sub": {"git": "https://github.com/o/r.git", "ref": "`+commit+`", "subdirectory": "a", "version": "==1.0"}},`+
+			` "develop": {"sub": {"git": "https://github.com/o/r.git", "ref": "`+commit+`", "subdirectory": "b", "version": "==1.0"}}`)))
+	subs := 0
+	for _, entry := range result.Entries {
+		if entry.Name == "sub" {
+			subs++
+		}
+	}
+	pkg := byName(result)["pkg@1.0"]
+	if pkg.Kind != kindRemote || pkg.Host != "hg.example.com" || result.DroppedValues != 2 ||
+		result.Dropped != 2 || subs != 2 {
+		t.Errorf("%+v, want pkg from hg.example.com, two values and two entries dropped, two sub", result)
+	}
+}
+
+// TestSCPAddressUsers: an scp-like address reports its host whatever its user, and is clean only
+// with the `git` user and no password.
+func TestSCPAddressUsers(t *testing.T) {
+	for raw, wantClean := range map[string]bool{
+		"git@github.com:o/r.git":          true,
+		"alice:secret@github.com:o/r.git": false,
+		"deploy@github.com:o/r.git":       false,
+	} {
+		location, clean := remoteLocation(raw, nil)
+		if location.Kind != kindGit || location.Host != "github.com" || clean != wantClean {
+			t.Errorf("remoteLocation(%q) = %+v, %v, want git from github.com, clean %v", raw,
+				location, clean, wantClean)
+		}
+	}
+}
+
 // TestPoetryFileName: a `file` source's name is the last part of its path, with `\` a separator
 // only where Python's Path reads it as one.
 func TestPoetryFileName(t *testing.T) {

@@ -149,8 +149,8 @@ var (
 	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// The format version a lock file declares: one or two numbers.
 	lockfileVersionRe = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3})?$`)
-	// scp-like git addresses: git@host:owner/repo.
-	scpRe = regexp.MustCompile(`^git@([A-Za-z0-9.-]+):[^/]`)
+	// scp-like git addresses: user@host:owner/repo, where the user part may include a password.
+	scpRe = regexp.MustCompile(`^([^/@]+)@([A-Za-z0-9.-]+):[^/]`)
 	// A file hash: an algorithm and its digest in hexadecimal, either case.
 	hashRe = regexp.MustCompile(`^([a-z0-9]+):([0-9A-Fa-f]+)$`)
 )
@@ -254,7 +254,8 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 	}
 	clean := credentialFree(raw)
 	if match := scpRe.FindStringSubmatch(raw); match != nil {
-		return locate(kindGit, match[1], clean && !strings.Contains(raw, "?"))
+		// Only the `git` user is the address's form, and any other user or a password is counted.
+		return locate(kindGit, match[2], clean && match[1] == "git" && !strings.Contains(raw, "?"))
 	}
 	scheme, _, hasScheme := strings.Cut(raw, ":")
 	scheme = strings.ToLower(scheme)
@@ -282,7 +283,9 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		}
 		return resolution{Kind: kind}, clean && parsed.User == nil && queryClean(parsed, allowQuery)
 	default:
-		return resolution{}, clean
+		// Another scheme, such as Subversion's `svn://`, reports no host, and its userinfo is
+		// counted.
+		return resolution{}, clean && !hasUserinfo(target)
 	}
 	parsed, err := url.Parse(target)
 	if err != nil {
