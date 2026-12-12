@@ -1,6 +1,7 @@
 package precommit_hooks
 
 import (
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,10 +55,10 @@ func pyYAMLInt(text string) bool {
 }
 
 // pythonInt reports whether Python's int(text, base) accepts text: surrounding whitespace, one
-// sign, the base's own prefix for 2, 8 and 16, then at least one digit of the base. Python also
-// accepts digits from other scripts, which this does not.
+// sign, the base's own prefix for 2, 8 and 16, then at least one digit of the base, a decimal
+// digit of any script included.
 func pythonInt(text string, base int) bool {
-	text = strings.TrimFunc(text, unicode.IsSpace)
+	text = strings.TrimFunc(asciiDigits(text), unicode.IsSpace)
 	if text != "" && (text[0] == '-' || text[0] == '+') {
 		text = text[1:]
 	}
@@ -76,6 +77,28 @@ func pythonInt(text string, base int) bool {
 	// CPython refuses a conversion in a base that is not a power of two past
 	// sys.get_int_max_str_digits(), 4,300 digits by default.
 	return base != 10 || len(text) <= maxIntDigits
+}
+
+// asciiDigits rewrites each decimal digit of another script as its ASCII digit, as CPython's int()
+// and float() do before parsing (_PyUnicode_TransformDecimalAndSpaceToASCII). Unicode lays out the
+// decimal digits (category Nd) in runs of ten from zero, so a digit's value is its distance from
+// the start of its run, modulo ten. The text is copied only when it has such a digit.
+func asciiDigits(text string) string {
+	if !strings.ContainsFunc(text, func(char rune) bool {
+		return char >= 0x80 && unicode.IsDigit(char)
+	}) {
+		return text
+	}
+	return strings.Map(func(char rune) rune {
+		if char < 0x80 || !unicode.IsDigit(char) {
+			return char
+		}
+		run := rune(0)
+		for unicode.IsDigit(char - run - 1) {
+			run++
+		}
+		return '0' + run%10
+	}, text)
 }
 
 // maxIntDigits is CPython's default limit on the digits of a decimal integer conversion.
@@ -112,16 +135,17 @@ func pyYAMLFloat(text string) bool {
 	return true
 }
 
-// pythonFloat reports whether Python's float() accepts text. strconv.ParseFloat reads the same
-// decimal forms, inf, infinity and nan, and also hexadecimal, which Python's float() refuses. A
-// number out of range is infinity in Python, not an error.
+// pythonFloat reports whether Python's float() accepts text, a decimal digit of any script
+// included. strconv.ParseFloat reads the same decimal forms, inf, infinity and nan, and also
+// hexadecimal, which Python's float() refuses. A number out of range is infinity in Python, not
+// an error.
 func pythonFloat(text string) bool {
-	text = strings.TrimFunc(text, unicode.IsSpace)
+	text = strings.TrimFunc(asciiDigits(text), unicode.IsSpace)
 	if strings.ContainsAny(text, "xXpP") {
 		return false
 	}
 	_, err := strconv.ParseFloat(text, 64)
-	return err == nil || strings.Contains(err.Error(), strconv.ErrRange.Error())
+	return err == nil || errors.Is(err, strconv.ErrRange)
 }
 
 // pyYAMLTimestampRe is SafeConstructor.timestamp_regexp, which construct_yaml_timestamp matches

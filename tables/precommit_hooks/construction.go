@@ -44,10 +44,11 @@ type construction struct {
 	retagged map[*yaml.Node]bool
 	// constructed has the mappings and sequences already reached.
 	constructed map[*yaml.Node]bool
-	// tags has the resolved tag of each long scalar typed so far, and constructs the tag each long
-	// scalar constructed as, so a scalar that aliases or merge keys reach many times is typed and
-	// checked once, as PyYAML constructs an anchored node once. A short one costs no more to check
-	// again.
+	// tags has the resolved tag of each long scalar typed so far, and of each anchored quoted or
+	// block scalar, whose typing reads the source after its anchor, comments included. constructs
+	// has the tag each long scalar constructed as. So a scalar that aliases or merge keys reach
+	// many times is typed and checked once, as PyYAML constructs an anchored node once. Any other
+	// short scalar costs no more to type and check again.
 	tags, constructs map[*yaml.Node]string
 	// charStarts has the offset of each character in data when data is not all ASCII, and
 	// lineChars the index in it of each line's first character.
@@ -55,9 +56,10 @@ type construction struct {
 	// work counts the pairs flattened and constructed, and scanned the mapping keys the reader's
 	// lookups compared, each against maxKeysScanned.
 	work, scanned int
-	// longTypings and longChecks count the long scalars typed and checked, which tests read to
-	// show each is typed and checked once.
-	longTypings, longChecks int
+	// longTypings and longChecks count the long scalars typed and checked, and sourceReads the
+	// scalars whose source was read for a non-specific tag, which tests read to show each is typed
+	// and checked once.
+	longTypings, longChecks, sourceReads int
 }
 
 // pairList is one Python list of (key, value) pairs, written as key and value nodes in turn.
@@ -403,13 +405,15 @@ func (build *construction) tagOf(node *yaml.Node) string {
 	if tag, typed := build.tags[node]; typed {
 		return tag
 	}
-	tag := "!!str"
-	if plain(node) || build.nonSpecific(node) {
+	tag, isPlain := "!!str", plain(node)
+	if isPlain || build.nonSpecific(node) {
 		tag = implicitTag(node.Value)
 	}
 	if len(node.Value) > longScalar {
 		build.tags[node] = tag
 		build.longTypings++
+	} else if !isPlain && node.Anchor != "" {
+		build.tags[node] = tag
 	}
 	return tag
 }
@@ -419,6 +423,7 @@ func (build *construction) tagOf(node *yaml.Node) string {
 // PyYAML's parser resolves such a scalar as a plain one (parse_node: implicit is (True, False)
 // when the tag is `!`).
 func (build *construction) nonSpecific(node *yaml.Node) bool {
+	build.sourceReads++
 	offset, ok := build.offsetOf(node.Line, node.Column)
 	if !ok {
 		return false

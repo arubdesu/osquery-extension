@@ -28,8 +28,6 @@ var (
 	// An scp-like address, which git reads as ssh: an optional user, a host and a colon, with no
 	// slash before the colon (git's url.c, is_url and parse_connect_url).
 	scpRe = regexp.MustCompile(`^(?:([^@/:]+)@)?([^@/:]+):`)
-	// A Windows drive path, which git does not read as scp-like.
-	drivePathRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 	// A drive letter and a colon, which git on Windows reads as a path on that drive, relative to
 	// its current directory there when no separator follows (has_dos_drive_prefix in
 	// url_is_local_not_ssh, git's connect.c), and elsewhere as an scp-like host.
@@ -121,7 +119,7 @@ func repoLocation(raw string) (location, bool) {
 		return location{}, false
 	}
 	clean := credentialFree(raw)
-	if drivePathRe.MatchString(raw) || (onWindows && driveRe.MatchString(raw)) ||
+	if (onWindows && driveRe.MatchString(raw)) ||
 		strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, ".") ||
 		strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, "~") {
 		return location{Kind: kindFile}, clean

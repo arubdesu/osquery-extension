@@ -83,6 +83,8 @@ func TestParseConfigLists(t *testing.T) {
 		{"empty pairs and omap hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs []\n- repo: https://example.com/b\n  rev: v1\n  hooks: !!omap []\n- repo: https://example.com/c\n  rev: v1\n  hooks: [{id: ok}]\n",
 			[]hookSpot{{"ok", kindRemote, "example.com", "v1", "", ""}}},
 		{"empty pairs repos", "repos: !!pairs []\n", []hookSpot{}},
+		{"decimal digits of other scripts", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [!!int '١٢', !!int '0١٧', !!int '0x١F', !!int '١:٣٠', !!int '𝟏𝟐', !!float '١.٥e٣', !!float '١:٣٠.٥', !!float 1e999]\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
@@ -260,6 +262,9 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"non_specific_after_anchor_comment", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: &id # comment\n      ! \"true\"\n"},
 		{"non_specific_cr", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! \"true\"\r"},
 		{"non_specific_crlf", "repos:\r\n- repo: https://example.com/a\r\n  rev: v1\r\n  hooks:\r\n  - id: ! \"true\"\r\n"},
+		{"float_text_naming_the_range_error", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 'value out of range'\n"},
+		{"superscript_digit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '²'\n"},
+		{"other_script_zero_before_x", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '٠x1f'\n"},
 		{"non_specific_after_multibyte", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{x: é, id: ! \"true\"}]\n"},
 	} {
 		result := parseConfig([]byte(testCase.data))
@@ -410,12 +415,57 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 	}
 }
 
+// TestDisagreeingHooksListsPastTheCap: when the PyYAML versions take different hooks lists, each
+// longer than the hook limit, every hook of the longer one is counted, those past the limit
+// included, and the file is not truncated, because none of them is listed.
+func TestDisagreeingHooksListsPastTheCap(t *testing.T) {
+	list := func(prefix string, count int) string {
+		var hooks strings.Builder
+		for index := range count {
+			fmt.Fprintf(&hooks, "{id: %s%d},", prefix, index)
+		}
+		return "[" + strings.TrimSuffix(hooks.String(), ",") + "]"
+	}
+	data := "repos:\n- repo: https://example.com/a\n  rev: v1\n  <<: [{hooks: " +
+		list("a", maxEntriesPerFile+1) + "}, {hooks: " + list("b", maxEntriesPerFile+2) + "}]\n"
+	result := parseConfig([]byte(data))
+	if result.Ambiguous != maxEntriesPerFile+2 || result.Truncated || len(result.Entries) != 0 {
+		t.Errorf("ambiguous %d, truncated %v, %d hooks; want %d, false and 0", result.Ambiguous,
+			result.Truncated, len(result.Entries), maxEntriesPerFile+2)
+	}
+}
+
+// TestAnchoredQuotedScalarsReadTheSourceOnce: a short quoted scalar with an anchor, a long comment
+// between the anchor and the value, and many aliases is typed once, so the comment is not read
+// again for each alias.
+func TestAnchoredQuotedScalarsReadTheSourceOnce(t *testing.T) {
+	data := "x: &q\n" + strings.Repeat("  #\n", 2000) + "  'v'\nrepos:\n- repo: local\n  hooks:\n" +
+		strings.Repeat("  - {id: a, name: *q, entry: *q, language: system}\n", 1000)
+	document, err := loadDocument([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := newConstruction([]byte(data))
+	reader := configReader{build: build}
+	if err := build.run(document); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.read(document); err != nil || len(reader.result.Entries) != 1000 ||
+		build.sourceReads != 1 {
+		t.Errorf("read = %v, %d hooks, source read %d times, want 1000 hooks and once", err,
+			len(reader.result.Entries), build.sourceReads)
+	}
+}
+
 // TestWindowsDriveRelativePath: on Windows, git reads a drive letter and a colon as a path.
 func TestWindowsDriveRelativePath(t *testing.T) {
 	defer func(saved bool) { onWindows = saved }(onWindows)
 	onWindows = true
-	if got, clean := repoLocation("c:hooks"); got.Kind != kindFile || got.Host != "" || !clean {
-		t.Errorf("repoLocation(c:hooks) on Windows = %+v, %v; want a clean file location", got, clean)
+	for _, raw := range []string{"c:hooks", "c:/srv/hooks", `C:\hooks`} {
+		if got, clean := repoLocation(raw); got.Kind != kindFile || got.Host != "" || !clean {
+			t.Errorf("repoLocation(%s) on Windows = %+v, %v; want a clean file location", raw, got,
+				clean)
+		}
 	}
 }
 
@@ -465,7 +515,10 @@ func TestRepoLocation(t *testing.T) {
 		{"file:///srv/hooks?x", kindFile, "", false},
 		{"/srv/hooks", kindFile, "", true},
 		{"../hooks", kindFile, "", true},
-		{`C:\hooks`, kindFile, "", true},
+		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
+		// 0 there), and a host in uppercase is left out.
+		{`C:\hooks`, kindGit, "", false},
+		{"c:/srv/hooks", kindGit, "c", true},
 		{"c:hooks", kindGit, "c", true},
 		{"hooks", kindFile, "", true},
 		{"ftp://example.com/hooks", "", "", false},

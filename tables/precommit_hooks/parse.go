@@ -125,6 +125,8 @@ type configResult struct {
 	// Undecided is set when PyYAML 6.0.3 loads the file and 6.0.4 refuses it, or the reverse,
 	// because of the order merge keys are applied in, so the file lists nothing.
 	Undecided bool
+	// seen counts the hooks offered to the listing, those past maxEntriesPerFile included.
+	seen int
 	// Ambiguous counts hooks whose id, revision, language, language version or repository kind or
 	// host depends on which of several merged mappings wins, where 6.0.3 and 6.0.4 disagree. Such
 	// a hook is not listed when its id, its revision or whether it is listed is undecided, and is
@@ -412,7 +414,8 @@ func sameNode(mask int, nodes [2]*yaml.Node) bool {
 
 // apart reads a sequence the two versions in mask disagree on, each version's on its own with
 // walk, and lists the hooks only when both list the same ones with the same counts. Otherwise
-// each hook of the longer listing is counted as ambiguous. With one version in mask, walk lists
+// each hook of the longer sequence is counted as ambiguous, those past maxEntriesPerFile
+// included, and none is listed, so neither walk's cap applies to the file. With one version in mask, walk lists
 // as usual.
 func (reader *configReader) apart(mask int, walk func(version int) error) error {
 	if !both(mask) {
@@ -438,8 +441,7 @@ func (reader *configReader) apart(mask int, walk func(version int) error) error 
 	if both(succeeded) && (!slices.Equal(first.Entries, second.Entries) ||
 		first.Dropped != second.Dropped || first.DroppedValues != second.DroppedValues ||
 		capped[0] != capped[1]) {
-		reader.result.Ambiguous += max(len(first.Entries)+first.Dropped,
-			len(second.Entries)+second.Dropped)
+		reader.result.Ambiguous += max(first.seen, second.seen)
 		return nil
 	}
 	reader.result.Entries = append(reader.result.Entries, listings[kept].Entries...)
@@ -808,6 +810,7 @@ func combine(first, second hookSlot) hookSlot {
 // add lists a hook, or counts it when it is not listed, and counts the values left out of it.
 // Past maxEntriesPerFile hooks nothing more is listed or counted.
 func (reader *configReader) add(slot hookSlot) {
+	reader.result.seen++
 	if reader.listedBefore+len(reader.result.Entries) >= maxEntriesPerFile {
 		reader.capped = true
 		return
