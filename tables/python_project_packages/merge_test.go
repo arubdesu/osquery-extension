@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMergedGroupsAreCapped: an artifact that 65 categories list is one entry with the first 64
@@ -106,8 +107,10 @@ func TestUVRepeatedDeclarationsAreBounded(t *testing.T) {
 		var built strings.Builder
 		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"app\"\n" +
 			"source = { virtual = \".\" }\n[package.dev-dependencies]\ndev = [\n")
-		for range count {
-			built.WriteString("{ name = \"demo\" },\n")
+		// Each edge has its own marker, as uv refuses one edge twice in a list.
+		for index := range count {
+			built.WriteString("{ name = \"demo\", marker = \"python_full_version >= '3." +
+				strconv.Itoa(index) + "'\" },\n")
 		}
 		built.WriteString("]\n\n")
 		for index := range records {
@@ -656,12 +659,22 @@ func TestUVURLSubdirectory(t *testing.T) {
 // declares more names than the budget keeps does not truncate the root's declarations.
 func TestUVOtherPackagesDoNotSpendTheNameBudget(t *testing.T) {
 	var many strings.Builder
+	// Each extra lists each of 100 packages once, as uv refuses one edge twice in a list.
+	const targets = 100
 	many.WriteString("[[package]]\nname = \"aaa\"\nversion = \"1.0\"\n" +
-		"source = { registry = \"https://pypi.org/simple\" }\ndependencies = [\n")
-	for range maxRecordsPerFile + 1 {
-		many.WriteString("{ name = \"requests\" },\n")
+		"source = { registry = \"https://pypi.org/simple\" }\n\n[package.optional-dependencies]\n")
+	for group := range maxRecordsPerFile/targets + 1 {
+		many.WriteString("e" + strconv.Itoa(group) + " = [")
+		for target := range targets {
+			many.WriteString("{ name = \"t" + strconv.Itoa(target) + "\" },")
+		}
+		many.WriteString("]\n")
 	}
-	many.WriteString("]\n\n")
+	many.WriteString("\n")
+	for target := range targets {
+		many.WriteString("[[package]]\nname = \"t" + strconv.Itoa(target) + "\"\nversion = \"1.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\n\n")
+	}
 	result := parseUV([]byte(uvLock(many.String(), uvRoot, uvRegistry("requests", "2.32.3"),
 		uvRegistry("pytest", "8.3.3"))))
 	relationships := map[string]string{}
@@ -1574,6 +1587,165 @@ func TestUVRegistryScheme(t *testing.T) {
 		entry := byName(result)["idna@3.10"]
 		if got := [2]string{entry.Kind, entry.Host}; got != want || result.DroppedValues != 0 {
 			t.Errorf("%s: %+v, want %v", source, result, want)
+		}
+	}
+}
+
+// TestUVDuplicateEdges: uv refuses a section that lists one edge twice, the same package with
+// the same extras and marker, and reads two edges to one package that differ in either.
+func TestUVDuplicateEdges(t *testing.T) {
+	root := func(dependencies string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [" + dependencies + "]\n\n[package.dev-dependencies]\n" +
+			"dev = [{ name = \"idna\" }]\n\n"
+	}
+	for dependencies, wantMalformed := range map[string]bool{
+		`{ name = "idna" }, { name = "idna" }`:                                                         true,
+		`{ name = "idna" }, { name = "IDNA", version = "3.10" }`:                                       true,
+		`{ name = "idna", extra = ["a", "b"] }, { name = "idna", extra = ["b", "a"] }`:                 true,
+		`{ name = "idna", extra = ["a"] }, { name = "idna", extra = ["a", "A"] }`:                      true,
+		`{ name = "idna", marker = "os_name == 'nt'" }, { name = "idna", marker = "os_name == 'nt'" }`: true,
+		`{ name = "idna" }, { name = "idna", extra = ["a"] }`:                                          false,
+		`{ name = "idna" }, { name = "idna", marker = "os_name == 'nt'" }`:                             false,
+		`{ name = "idna" }`: false,
+	} {
+		result := parseUV([]byte(uvLock(root(dependencies), uvRegistry("idna", "3.10"))))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", dependencies, result, wantMalformed)
+		}
+	}
+}
+
+// TestUVSourceTreeEdgeAttribution: a dependency on a source tree with no version names the
+// package with no version, so another version from the same directory is not declared by it.
+func TestUVSourceTreeEdgeAttribution(t *testing.T) {
+	result := parseUV([]byte(uvLock(
+		"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n"+
+			"dependencies = [{ name = \"tree\", source = { directory = \"tree\" } }]\n\n",
+		"[[package]]\nname = \"tree\"\nsource = { directory = \"tree\" }\n\n",
+		"[[package]]\nname = \"tree\"\nversion = \"1.0\"\nsource = { directory = \"tree\" }\n\n")))
+	entry := byName(result)["tree@1.0"]
+	if result.Malformed || entry.Name == "" || entry.Relationship != relationshipIndirect {
+		t.Errorf("%+v, want tree@1.0 indirect", result)
+	}
+}
+
+// TestUVInheritedSourceIsBounded: many dependencies that name a package with a long path by name
+// alone cost what their own text costs, not the path once for each.
+func TestUVInheritedSourceIsBounded(t *testing.T) {
+	var built strings.Builder
+	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"demo\"\n" +
+		"version = \"1.0\"\nsource = { directory = \"" + strings.Repeat("a/", 1<<20) + "x\" }\n\n")
+	for index := range 2000 {
+		built.WriteString("[[package]]\nname = \"p" + strconv.Itoa(index) + "\"\nversion = \"1.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\ndependencies = [{ name = \"demo\" }]\n\n")
+	}
+	start := time.Now()
+	result, allocated := allocatedBy(parseUV, []byte(built.String()))
+	if result.Malformed || len(result.Entries) != 2001 {
+		t.Fatalf("%d entries, malformed %v, want 2001", len(result.Entries), result.Malformed)
+	}
+	if !raceEnabled && allocated > 256<<20 {
+		t.Errorf("allocated %d bytes, want at most 256 MiB", allocated)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("took %s", elapsed)
+	}
+}
+
+// TestHashCaseDoesNotSplitAnArtifact: one digest written in either case is one hash, so two
+// records of it are one entry, which keeps the first spelling.
+func TestHashCaseDoesNotSplitAnArtifact(t *testing.T) {
+	upper := "sha256:" + strings.ToUpper(strings.TrimPrefix(sdistHash, "sha256:"))
+	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		`"url": "https://pypi.org/simple"}]}, "default": {"demo": {"version": "==1.0", "hashes": ["` +
+		sdistHash + `"]}}, "develop": {"demo": {"version": "==1.0", "hashes": ["` + upper + `"]}}}`))
+	if len(result.Entries) != 1 || strings.Join(result.Entries[0].Hashes, ",") != sdistHash {
+		t.Errorf("entries %+v, want one with the first spelling", result.Entries)
+	}
+}
+
+// TestRustFileName: a wheel path's file name is its last component as Rust reads it.
+func TestRustFileName(t *testing.T) {
+	for path, want := range map[string]string{
+		"dist/demo.whl": "demo.whl", "dist/demo.whl/.": "demo.whl", "dist//demo.whl/": "demo.whl",
+		"./demo.whl": "demo.whl", "demo.whl": "demo.whl", ".": "", "/": "", "dist/..": "", "": "",
+		`dist\demo.whl`: `dist\demo.whl`,
+	} {
+		if got, ok := rustFileName(path, false); got != want && (want != "" || ok) {
+			t.Errorf("rustFileName(%q) = %q, %v, want %q", path, got, ok, want)
+		}
+	}
+	for path, want := range map[string]string{
+		`dist\demo.whl`: "demo.whl", `C:demo.whl`: "demo.whl", `C:\dist\demo.whl\.`: "demo.whl",
+		`\\server\share`: "", `\\server\share\demo.whl`: "demo.whl", `C:`: "",
+	} {
+		if got, ok := rustFileName(path, true); got != want && (want != "" || ok) {
+			t.Errorf("Windows rustFileName(%q) = %q, %v, want %q", path, got, ok, want)
+		}
+	}
+	result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+		"source = { path = \"dist/demo-1.0-py3-none-any.whl\" }\n" +
+		"wheels = [{ path = \"dist/demo-1.0-py3-none-any.whl/.\", hash = \"" + wheelHash + "\" }]\n\n")))
+	if result.Malformed || len(result.Entries) != 1 {
+		t.Errorf("a wheel path ending in /.: %+v, want demo", result)
+	}
+}
+
+// TestPipenvExplicitIndex: an `index` key is the name pipenv looks up, an empty string or null
+// included, and only an absent one means the first source. A source with an empty or null URL
+// stops pipenv's install from it, so its packages have no kind and are counted.
+func TestPipenvExplicitIndex(t *testing.T) {
+	lock := func(sources, pin string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
+			`"default": {"demo": ` + pin + `}}`))
+	}
+	corp := `{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	for name, testCase := range map[string]struct {
+		result parseResult
+		host   string
+	}{
+		"an empty index":            {lock(corp, `{"version": "==1.0", "index": ""}`), ""},
+		"a null index":              {lock(corp, `{"version": "==1.0", "index": null}`), ""},
+		"a source named empty":      {lock(`{"name": "", "url": "https://e.example/simple"}, `+corp, `{"version": "==1.0", "index": ""}`), "e.example"},
+		"a null index, null source": {lock(corp+`, {"name": null, "url": "https://n.example/simple"}`, `{"version": "==1.0", "index": null}`), "n.example"},
+		"no index":                  {lock(corp, `{"version": "==1.0"}`), "pypi.corp.example.com"},
+		"an empty URL":              {lock(`{"name": "corp", "url": ""}`, `{"version": "==1.0"}`), ""},
+		"a null URL":                {lock(`{"name": "corp", "url": null}`, `{"version": "==1.0", "index": "corp"}`), ""},
+	} {
+		entry := byName(testCase.result)["demo@1.0"]
+		withheld := testCase.host == ""
+		if entry.Name == "" || entry.Host != testCase.host || (withheld && entry.Kind != "") ||
+			(testCase.result.DroppedValues == 1) != withheld {
+			t.Errorf("%s: %+v, want host %q", name, testCase.result, testCase.host)
+		}
+	}
+}
+
+// TestPipenvPrefetch: with several sources, a package with a SHA-256 hash pipenv's prefetch can
+// match may be fetched from any source whose cached index page lists it, so its host is withheld
+// and counted, while one with no such hash, or from a lock file with one source, keeps its host.
+func TestPipenvPrefetch(t *testing.T) {
+	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	one := `{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	upper := "sha256:" + strings.ToUpper(strings.TrimPrefix(sdistHash, "sha256:"))
+	for name, testCase := range map[string]struct {
+		sources, hashes string
+		host            string
+	}{
+		"several sources, a SHA-256 hash":    {two, `"` + sdistHash + `"`, ""},
+		"several sources, an uppercase hash": {two, `"` + upper + `"`, "pypi.corp.example.com"},
+		"several sources, a SHA-512 hash": {two, `"sha512:` + strings.Repeat("a", 128) + `"`,
+			"pypi.corp.example.com"},
+		"one source, a SHA-256 hash": {one, `"` + sdistHash + `"`, "pypi.corp.example.com"},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + testCase.sources +
+			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": [` +
+			testCase.hashes + `]}}}`))
+		entry := byName(result)["demo@1.0"]
+		if entry.Host != testCase.host || (testCase.host == "" && entry.Kind != kindRemote) {
+			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
 		}
 	}
 }

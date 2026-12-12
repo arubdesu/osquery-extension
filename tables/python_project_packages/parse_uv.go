@@ -67,6 +67,9 @@ type uvSection struct {
 type uvDependency struct {
 	name, version                               string
 	sourceKind, sourceValue, sourceSubdirectory string
+	// edge is a package dependency's extras and marker, which with the package it names tell
+	// apart two edges, and which uvKey leaves out.
+	edge string
 }
 
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
@@ -126,66 +129,97 @@ func parseUV(data []byte) parseResult {
 		}
 		packages = append(packages, read)
 	}
-	if !budget.spent && !uvDependenciesResolve(packages) {
+	resolver := newUVResolver(packages)
+	if !budget.spent && !resolver.check(packages) {
 		return malformed
 	}
 	gathered := newCollector(strconv.FormatInt(version, 10))
-	listUVPackages(gathered, packages, manifestSections, members)
+	listUVPackages(gathered, packages, manifestSections, members, resolver)
 	budget.mark(&gathered.result)
 	return gathered.finish()
 }
 
-// uvDependenciesResolve reports whether every dependency a package declares names a package as
-// uv's `PackageIdForDependency::unwire` requires: by name alone when one package has that name,
-// and with a source, and a version unless the source is a source tree, when several do or none
-// does. The package it names, with the version and source of the one package of that name filled
-// in where the dependency leaves them out, must be in the file, as `Lock::new` refuses an
-// unrecognized dependency, and no two packages may have one ID. It runs only when every record and
-// declaration was read, as one past a limit can be the package a declaration names. The
-// manifest's requirements are specifiers, not package names, so they are not checked.
-func uvDependenciesResolve(packages []uvPackage) bool {
-	id := func(name, version, kind, value, subdirectory string) uvDependency {
-		return uvKey(uvDependency{name, version, kind, value, subdirectory})
+// uvResolver finds the package a dependency names as uv's `PackageIdForDependency::unwire` does:
+// by name alone when one package has that name, and with a source, and a version unless the
+// source is a source tree, when several do or none does, with the version and source of the one
+// package of that name filled in where the dependency leaves them out. Each package's ID is
+// computed once, so a dependency that leaves its source out costs what its own text costs however
+// long the source it inherits.
+type uvResolver struct {
+	own   []uvDependency
+	count map[string]int
+	only  map[string]uvDependency
+}
+
+// newUVResolver computes each package's ID.
+func newUVResolver(packages []uvPackage) uvResolver {
+	resolver := uvResolver{own: make([]uvDependency, len(packages)),
+		count: make(map[string]int, len(packages)), only: make(map[string]uvDependency, len(packages))}
+	for index, read := range packages {
+		own := uvKey(uvDependency{name: read.name, version: read.version, sourceKind: read.sourceKind,
+			sourceValue: read.sourceValue, sourceSubdirectory: read.sourceSubdirectory})
+		resolver.own[index] = own
+		resolver.count[own.name]++
+		resolver.only[own.name] = own
 	}
-	count := make(map[string]int, len(packages))
-	only := make(map[string]uvPackage, len(packages))
+	return resolver
+}
+
+// resolve returns the ID a dependency names, and reports whether uv reads the dependency as one.
+func (resolver uvResolver) resolve(dependency uvDependency) (uvDependency, bool) {
+	name := pep503Name(dependency.name)
+	count := resolver.count[name]
+	if count != 1 {
+		explicit := dependency.sourceKind != "" &&
+			(dependency.version != "" || uvSourceTree(dependency.sourceKind))
+		return uvKey(dependency), explicit
+	}
+	id := resolver.only[name]
+	if dependency.version != "" {
+		id.version = pep440Key(uvTrimVersion(dependency.version))
+	}
+	if dependency.sourceKind != "" {
+		source := uvKey(uvDependency{sourceKind: dependency.sourceKind,
+			sourceValue: dependency.sourceValue, sourceSubdirectory: dependency.sourceSubdirectory})
+		id.sourceKind, id.sourceValue, id.sourceSubdirectory = source.sourceKind,
+			source.sourceValue, source.sourceSubdirectory
+	}
+	return id, true
+}
+
+// check reports whether every dependency a package declares names a package in the file, as
+// `Lock::new` refuses an unrecognized dependency, whether no two packages have one ID
+// (`DuplicatePackage`), and whether no section lists one edge twice, the same package with the
+// same extras and marker (`DuplicateDependency`, `DuplicateOptionalDependency` and
+// `DuplicateDevDependency`). uv compares markers by meaning, and two marker strings are compared
+// here as written, so only an edge repeated with the same marker text is refused. It runs only
+// when every record and declaration was read, as one past a limit can be the package a
+// declaration names. The manifest's requirements are specifiers, not package names, so they are
+// not checked.
+func (resolver uvResolver) check(packages []uvPackage) bool {
 	ids := make(map[uvDependency]struct{}, len(packages))
-	for _, read := range packages {
-		name := pep503Name(read.name)
-		count[name]++
-		only[name] = read
-		// Two packages with one name, version and source are one ID twice, which uv refuses
-		// (`DuplicatePackage`).
-		own := id(read.name, read.version, read.sourceKind, read.sourceValue, read.sourceSubdirectory)
+	for _, own := range resolver.own {
 		if _, duplicate := ids[own]; duplicate {
 			return false
 		}
 		ids[own] = struct{}{}
 	}
+	type edge struct {
+		id   uvDependency
+		edge string
+	}
 	for _, read := range packages {
 		for _, section := range read.sections {
+			edges := make(map[edge]struct{}, len(section.dependencies))
 			for _, dependency := range section.dependencies {
-				explicit := dependency.sourceKind != "" &&
-					(dependency.version != "" || uvSourceTree(dependency.sourceKind))
-				name := pep503Name(dependency.name)
-				if count[name] != 1 && !explicit {
+				id, ok := resolver.resolve(dependency)
+				if _, found := ids[id]; !ok || !found {
 					return false
 				}
-				version, kind := dependency.version, dependency.sourceKind
-				value, subdirectory := dependency.sourceValue, dependency.sourceSubdirectory
-				if count[name] == 1 {
-					named := only[name]
-					if version == "" {
-						version = named.version
-					}
-					if kind == "" {
-						kind, value, subdirectory = named.sourceKind, named.sourceValue,
-							named.sourceSubdirectory
-					}
-				}
-				if _, found := ids[id(dependency.name, version, kind, value, subdirectory)]; !found {
+				if _, repeated := edges[edge{id, dependency.edge}]; repeated {
 					return false
 				}
+				edges[edge{id, dependency.edge}] = struct{}{}
 			}
 		}
 	}
@@ -216,11 +250,40 @@ func uvWheelVersion(wheel map[string]any) (string, bool) {
 			name = decoded
 		}
 	} else if path, isPath := wheel["path"].(string); isPath {
-		name = path[strings.LastIndexByte(path, '/')+1:]
+		var named bool
+		if name, named = rustFileName(path, poetryBackslashSeparates); !named {
+			return "", false
+		}
 	} else if !hasFilename {
 		return "", false
 	}
 	return uvWheelFilename(name)
+}
+
+// rustFileName returns a path's last component as Rust's `Path::file_name` reads it, and reports
+// whether there is one: empty and `.` components are skipped, and a path that ends in `..`, a root
+// or a prefix has none. On Windows, where backslashSeparates, `\` separates components too, and a
+// leading drive (`C:`) or UNC server and share (`\\server\share`) is a prefix. Windows' verbatim
+// and device prefixes (`\\?\`, `\\.\`) are read as a UNC server and share.
+func rustFileName(path string, backslashSeparates bool) (string, bool) {
+	separator := func(char rune) bool { return char == '/' || (backslashSeparates && char == '\\') }
+	if backslashSeparates {
+		switch {
+		case len(path) >= 2 && path[1] == ':' && strings.ContainsRune(
+			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", rune(path[0])):
+			path = path[2:]
+		case strings.HasPrefix(path, `\\`):
+			parts := strings.FieldsFunc(path[2:], separator)
+			path = strings.Join(parts[min(2, len(parts)):], "/")
+		}
+	}
+	var last string
+	for part := range strings.FieldsFuncSeq(path, separator) {
+		if part != "." {
+			last = part
+		}
+	}
+	return last, last != "" && last != ".."
 }
 
 // uvWheelFilename returns the version in a wheel file name and reports whether uv reads the name
@@ -323,6 +386,7 @@ func uvVersionNumbers(version string) bool {
 // it (`PackageName`), its version as PEP 440 defines equal versions, so `1.0` and `1.0.0` are one
 // version, and a path, a source tree's, a local registry's or a subdirectory, by its components.
 func uvKey(dependency uvDependency) uvDependency {
+	dependency.edge = ""
 	dependency.name = pep503Name(dependency.name)
 	dependency.version = pep440Key(uvTrimVersion(dependency.version))
 	isURL := dependency.sourceKind == "registry" && uvRegistryURL(dependency.sourceValue)
@@ -1342,6 +1406,14 @@ func readUVDependencies(value any, requirements bool,
 				return nil, false
 			}
 		}
+		// uv reads `extra` as a set of normalized names, and an absent `marker` as no marker.
+		extras, _ := stringList(table["extra"])
+		for index, extra := range extras {
+			extras[index] = pep503Name(extra)
+		}
+		slices.Sort(extras)
+		marker, _ := table["marker"].(string)
+		dependency.edge = strings.Join(slices.Compact(extras), ",") + "\x00" + marker
 		if budget == nil || budget.name() {
 			dependencies = append(dependencies, dependency)
 		}
@@ -1358,7 +1430,7 @@ func readUVDependencies(value any, requirements bool,
 // name alone does not pick one, and each form is matched as written. A package with no version, a
 // source tree whose version is dynamic, is skipped without a count.
 func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSection,
-	members map[string]struct{}) {
+	members map[string]struct{}, resolver uvResolver) {
 	// declaration is what every declaration of one dependency key gives, gathered once, so
 	// attributing it to the packages it names costs the same however often it is declared.
 	type declaration struct {
@@ -1367,10 +1439,15 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		checked                      *checkedList
 	}
 	declared := map[uvDependency]*declaration{}
-	declare := func(sections []uvSection, relationship string) {
+	// A package's dependency is declared for the one package it names, and a manifest
+	// requirement, a specifier, for every package of its name.
+	declare := func(sections []uvSection, relationship string, requirements bool) {
 		for _, section := range sections {
 			for _, dependency := range section.dependencies {
-				key := uvKey(dependency)
+				key, resolved := resolver.resolve(dependency)
+				if requirements || !resolved {
+					key = uvKey(dependency)
+				}
 				each, seen := declared[key]
 				if !seen {
 					each = &declaration{groups: map[string]struct{}{}}
@@ -1388,7 +1465,7 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			}
 		}
 	}
-	declare(manifest, relationshipDirectRoot)
+	declare(manifest, relationshipDirectRoot, true)
 	own := make([]bool, len(packages))
 	known := len(members) > 0 || len(declared) > 0
 	for index, read := range packages {
@@ -1396,10 +1473,10 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		root, own[index] = uvOwnership(read, members)
 		switch {
 		case root:
-			declare(read.sections, relationshipDirectRoot)
+			declare(read.sections, relationshipDirectRoot, false)
 			known = true
 		case own[index]:
-			declare(read.sections, relationshipDirectWorkspace)
+			declare(read.sections, relationshipDirectWorkspace, false)
 			known = true
 		}
 	}
@@ -1418,13 +1495,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		if known {
 			found.relationship = relationshipIndirect
 		}
-		source := uvDependency{name: read.name, sourceKind: read.sourceKind,
-			sourceValue: read.sourceValue, sourceSubdirectory: read.sourceSubdirectory}
-		versioned := source
-		versioned.version = read.version
-		for _, key := range []uvDependency{{name: read.name},
-			{name: read.name, version: read.version}, source, versioned} {
-			each, seen := declared[uvKey(key)]
+		for _, key := range []uvDependency{{name: resolver.own[index].name}, resolver.own[index]} {
+			each, seen := declared[key]
 			if !seen {
 				continue
 			}

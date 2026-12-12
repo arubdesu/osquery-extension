@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -138,10 +139,14 @@ func parsePipenv(data []byte) parseResult {
 		indexes[name] = newPipenvIndex(location)
 	}
 	// A package that names no index installs from the first source, whose `name` pipenv reads.
-	var first *pipenvIndex
+	var first, null *pipenvIndex
 	if sources.count > 0 && sources.firstKeyed {
 		index := newPipenvIndex(sources.first)
 		first = &index
+	}
+	if sources.hasNullName {
+		index := newPipenvIndex(sources.nullName)
+		null = &index
 	}
 	switch {
 	case !ok:
@@ -169,7 +174,7 @@ func parsePipenv(data []byte) parseResult {
 			for _, entry := range categories[category] {
 				if !entry.replaced {
 					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
-						count: sources.count, anyKind: anyKind}, searchAll)
+						null: null, count: sources.count, anyKind: anyKind}, searchAll)
 				}
 			}
 		}
@@ -188,10 +193,10 @@ func parsePipenv(data []byte) parseResult {
 // reaches, the first source when pipenv can read its name, the number of sources and the kind
 // every source has, or empty when they differ.
 type pipenvIndexes struct {
-	named   map[string]pipenvIndex
-	first   *pipenvIndex
-	count   int
-	anyKind string
+	named       map[string]pipenvIndex
+	first, null *pipenvIndex
+	count       int
+	anyKind     string
 }
 
 // readPipenvCategory reads one category's packages, keyed by name, and reports whether pipenv
@@ -355,6 +360,10 @@ type pipenvSources struct {
 	// package that names no index, and keyless whether a source before the one a name finds has
 	// none, where pipenv's lookup fails (`source["name"]` in `do_install_dependencies`).
 	firstKeyed, keyless bool
+	// nullName is the URL of the first source whose `name` is null, which an `index` of null
+	// finds, when no source before it has no `name`, and hasNullName whether there is one.
+	nullName    string
+	hasNullName bool
 }
 
 // pipenvIndex is a source's location, read once for every package from it, and its identity, a
@@ -366,11 +375,15 @@ type pipenvIndex struct {
 }
 
 // newPipenvIndex reads a source URL as an index: remote, unless it is a `file:` location on this
-// disk.
+// disk. pipenv stops an install from a source with an empty or null URL
+// (`prepare_pip_source_args` in pipenv/utils/indexes.py), so such a source has no kind and is
+// counted.
 func newPipenvIndex(location string) pipenvIndex {
 	index := pipenvIndex{}
 	index.location, index.ok = remoteLocation(location, nil)
-	if index.location.Kind != kindLocal {
+	if location == "" {
+		index.location, index.ok = resolution{}, false
+	} else if index.location.Kind != kindLocal {
 		index.location.Kind = kindRemote
 	}
 	sum := sha256.Sum256([]byte(location))
@@ -427,7 +440,7 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			return false, false
 		}
 		name, location = "", ""
-		named, hasURL, keyed := false, false, false
+		named, hasURL, keyed, nullName := false, false, false, false
 		for decoder.More() {
 			key, err := decoder.Token()
 			if err != nil {
@@ -444,7 +457,8 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			case "name":
 				// JSON keeps the last of a repeated key, and decoding null leaves a string as it was.
 				name, keyed = "", true
-				named = !jsonNull(value) && json.Unmarshal(value, &name) == nil
+				nullName = jsonNull(value)
+				named = !nullName && json.Unmarshal(value, &name) == nil
 			}
 		}
 		if _, err := decoder.Token(); err != nil {
@@ -463,6 +477,9 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			if _, seen := sources.byName[name]; !seen {
 				sources.byName[strings.Clone(name)] = strings.Clone(location)
 			}
+		}
+		if nullName && keyed && hasURL && !sources.keyless && !sources.hasNullName {
+			sources.nullName, sources.hasNullName = strings.Clone(location), true
 		}
 		sources.keyless = sources.keyless || !keyed
 	}
@@ -531,6 +548,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 			vcs, repository = key, other
 		}
 	}
+	indexValue, indexPresent := entry.fields["index"]
+	indexNull := indexPresent && jsonNull(indexValue)
 	var hashes []string
 	hashesOK := true
 	if value, present := entry.fields["hashes"]; present && !jsonNull(value) {
@@ -584,23 +603,44 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		// With no sources in the lock file pipenv reads the Pipfile's, and a name its lookup
 		// does not reach stops the install, so neither has a kind. A named index still tells
 		// apart two packages with no hash that passes.
+		// An `index` key, an empty string or null included, is the name pipenv looks up.
+		// Before pip runs, pipenv fetches each package with a version and a `sha256:` hash
+		// from the first source whose cached index page lists a wheel with that hash, whatever
+		// source the package names, and keeps the wheel when its lowercase SHA-256 digest is the
+		// hash as written (`prefetch_wheels` and `_download_and_verify` in
+		// pipenv/utils/prefetch.py), so with several sources such a package may come from any of
+		// them.
+		prefetched := indexes.count > 1 && slices.ContainsFunc(hashes, pipenvPrefetchHash)
 		found.location, found.locationOK = resolution{}, false
 		source, named := indexes.named[index]
+		resolved := (*pipenvIndex)(nil)
 		switch {
-		case indexes.count > 1 && searchAll:
+		case !indexPresent:
+			resolved = indexes.first
+		case indexNull:
+			resolved = indexes.null
+		case named:
+			resolved = &source
+		}
+		switch {
+		case (indexes.count > 1 && searchAll) || (prefetched && resolved != nil):
 			found.location.Kind = indexes.anyKind
-			if named {
-				found.index = source.identity
+			if resolved != nil {
+				found.index = resolved.identity
 			}
-		case index == "" && indexes.first != nil:
-			found.location, found.locationOK, found.index = indexes.first.location,
-				indexes.first.ok, indexes.first.identity
-		case index != "" && named:
-			found.location, found.locationOK, found.index = source.location, source.ok,
-				source.identity
+		case resolved != nil:
+			found.location, found.locationOK, found.index = resolved.location, resolved.ok,
+				resolved.identity
 		}
 	}
 	gathered.add(found)
+}
+
+// pipenvPrefetchHash reports whether a hash is one pipenv's prefetch can match: `sha256:` and 64
+// lowercase hexadecimal digits.
+func pipenvPrefetchHash(hash string) bool {
+	digest, found := strings.CutPrefix(hash, "sha256:")
+	return found && len(digest) == 64 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 // malformedJSON returns a malformed result for a document nested deeper than maxJSONDepth or that

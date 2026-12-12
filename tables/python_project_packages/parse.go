@@ -422,27 +422,32 @@ type checkedList struct {
 }
 
 // checkHashes returns the hashes that pass their check, in file order and without repeats, each
-// copied. Past maxHashesPerEntry the rest are not kept and the list counts as dropped.
+// copied. A digest is compared by its bytes, so one written in either case is one hash, and the
+// first spelling is kept. Past maxHashesPerEntry the rest are not kept and the list counts as
+// dropped.
 func checkHashes(raw []string) checkedList {
 	checked := checkedList{recorded: len(raw) > 0}
 	seen := make(map[string]struct{}, len(raw))
+	var keys []string
 	for _, hash := range raw {
 		if !validHash(hash) {
 			checked.dropped = true
 			continue
 		}
-		if _, repeat := seen[hash]; repeat {
+		key := strings.ToLower(hash)
+		if _, repeat := seen[key]; repeat {
 			continue
 		}
 		if len(checked.values) == maxHashesPerEntry {
 			checked.dropped = true
 			break
 		}
-		seen[hash] = struct{}{}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
 		checked.values = append(checked.values, strings.Clone(hash))
 	}
 	if len(checked.values) > 0 {
-		sorted := slices.Sorted(slices.Values(checked.values))
+		sorted := slices.Sorted(slices.Values(keys))
 		sum := sha256.Sum256([]byte(strings.Join(sorted, ",")))
 		checked.key = string(sum[:])
 	}
