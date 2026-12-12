@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"debug/buildinfo"
 	"encoding/binary"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -473,4 +474,108 @@ func TestACachedVersionKeepsOnlyItsOwnBytes(t *testing.T) {
 	}
 	runtime.KeepAlive(found)
 	runtime.KeepAlive(image)
+}
+
+// allocatedBy reports the bytes the Go runtime allocated while read ran.
+func allocatedBy(read func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	read()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestManySectionsNamingOneLongNameAreNotParsed: an ELF file of 1,000 sections that each name
+// the same 64 KiB string, which debug/elf would copy into every section's name, 64 MiB from
+// 130 KB of file, is not parsed, and allocates nothing like that.
+func TestManySectionsNamingOneLongNameAreNotParsed(t *testing.T) {
+	const sections, nameLength = 1000, 64 << 10
+	sectionsAt := 64
+	namesAt := sectionsAt + sections*64
+	image := make([]byte, namesAt+nameLength+2)
+	copy(image, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(image[16:], 2)
+	binary.LittleEndian.PutUint16(image[18:], 0x3e)
+	binary.LittleEndian.PutUint32(image[20:], 1)
+	binary.LittleEndian.PutUint64(image[40:], uint64(sectionsAt))
+	binary.LittleEndian.PutUint16(image[52:], 64)
+	binary.LittleEndian.PutUint16(image[58:], 64)
+	binary.LittleEndian.PutUint16(image[60:], sections)
+	binary.LittleEndian.PutUint16(image[62:], 1) // e_shstrndx
+	for index := range sections {
+		entry := image[sectionsAt+index*64:]
+		binary.LittleEndian.PutUint32(entry[0:], 1) // sh_name, the long string
+		binary.LittleEndian.PutUint32(entry[4:], 1) // SHT_PROGBITS
+	}
+	names := image[sectionsAt+64:]
+	binary.LittleEndian.PutUint32(names[4:], 3) // SHT_STRTAB
+	binary.LittleEndian.PutUint64(names[24:], uint64(namesAt))
+	binary.LittleEndian.PutUint64(names[32:], nameLength+2)
+	copy(image[namesAt+1:], bytes.Repeat([]byte("A"), nameLength))
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	})
+	if allocated > 16<<20 || found.version.source != "" || !found.finding.Empty() {
+		t.Errorf("allocated %d bytes, found %+v, want at most 16 MiB, no version, no finding",
+			allocated, found)
+	}
+}
+
+// changingReader serves before the first time a byte is read and after every later time, so
+// what a check reads and what a parser reads again differ.
+type changingReader struct {
+	before, after []byte
+	read          map[int64]bool
+}
+
+func (reader *changingReader) ReadAt(buffer []byte, offset int64) (int, error) {
+	source := reader.before
+	if reader.read[offset] {
+		source = reader.after
+	}
+	reader.read[offset] = true
+	if offset >= int64(len(source)) {
+		return 0, io.EOF
+	}
+	count := copy(buffer, source[offset:])
+	if count < len(buffer) {
+		return count, io.EOF
+	}
+	return count, nil
+}
+
+// TestAnELFRewrittenAfterItsCheckIsParsedAsChecked: a file whose section name table is
+// uncompressed when checked and compressed, claiming 64 MiB, when read again is parsed from the
+// bytes that were checked, so it allocates nothing like 64 MiB.
+func TestAnELFRewrittenAfterItsCheckIsParsedAsChecked(t *testing.T) {
+	var payload bytes.Buffer
+	chdr := make([]byte, 24)
+	binary.LittleEndian.PutUint32(chdr[0:], 1)      // ELFCOMPRESS_ZLIB
+	binary.LittleEndian.PutUint64(chdr[8:], 64<<20) // ch_size
+	payload.Write(chdr)
+	writer := zlib.NewWriter(&payload)
+	if _, err := writer.Write(make([]byte, 64<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checked := append(smallELF(), payload.Bytes()...)
+	rewritten := append([]byte(nil), checked...)
+	shstrtab := rewritten[len(rewritten)-payload.Len()-64:]
+	binary.LittleEndian.PutUint64(shstrtab[8:], 0x800) // SHF_COMPRESSED
+	binary.LittleEndian.PutUint64(shstrtab[24:], uint64(len(checked)-payload.Len()))
+	binary.LittleEndian.PutUint64(shstrtab[32:], uint64(payload.Len()))
+	reader := &changingReader{before: checked, after: rewritten, read: map[int64]bool{}}
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(reader, int64(len(checked)), &found)
+	})
+	if allocated > 16<<20 {
+		t.Errorf("allocated %d bytes, want at most 16 MiB", allocated)
+	}
 }

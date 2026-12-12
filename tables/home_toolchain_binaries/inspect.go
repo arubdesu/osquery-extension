@@ -3,11 +3,9 @@ package home_toolchain_binaries
 import (
 	"crypto/sha256"
 	"debug/buildinfo"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -390,8 +388,16 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 			return true
 		}
 	}
-	if found.format == formatELF && elfNamesCompressed(image) {
-		return true // no version, as for any file whose build information is not read
+	if found.format == formatELF && !counted.refused {
+		pinned, parse, err := pinELF(image)
+		switch {
+		case counted.refused:
+			// The budget's refusal is reported below.
+		case err != nil || !parse:
+			return true // no version, as for any file whose build information is not read
+		default:
+			image = pinned
+		}
 	}
 	var build *buildinfo.BuildInfo
 	err := errBudgetReached
@@ -422,50 +428,6 @@ const maxCachedValue = 256
 // included, so keeping them as they are would keep that string alive in the inspection cache.
 func detached(value string) string {
 	return strings.Clone(value[:min(len(value), maxCachedValue)])
-}
-
-// elfNamesCompressed reports whether an ELF file's section name table is compressed. debug/elf
-// expands that table in full, to whatever size its compression header claims, inside
-// elf.NewFile and before debug/buildinfo looks for build information, and the byte budget counts
-// only the compressed bytes. Go's linker compresses only debug sections, never this table. The
-// index is found as debug/elf finds it, through section 0's sh_link for SHN_XINDEX. A header
-// that cannot be read reports false, and debug/elf then refuses the file itself.
-func elfNamesCompressed(image io.ReaderAt) bool {
-	header := make([]byte, 64)
-	if count, _ := image.ReadAt(header, 0); count < 52 {
-		return false
-	}
-	var order binary.ByteOrder = binary.LittleEndian
-	if header[5] == 2 { // ELFDATA2MSB
-		order = binary.BigEndian
-	}
-	wide := header[4] == 2 // ELFCLASS64
-	sectionsAt, entrySize := uint64(order.Uint32(header[32:])), uint64(order.Uint16(header[46:]))
-	index := uint64(order.Uint16(header[50:]))
-	flagsSize, linkAt := 4, uint64(24)
-	if wide {
-		sectionsAt, entrySize = order.Uint64(header[40:]), uint64(order.Uint16(header[58:]))
-		index = uint64(order.Uint16(header[62:]))
-		flagsSize, linkAt = 8, 40
-	}
-	field := make([]byte, 8)
-	if index == 0xffff { // SHN_XINDEX
-		if _, err := image.ReadAt(field[:4], int64(sectionsAt+linkAt)); err != nil {
-			return false
-		}
-		index = uint64(order.Uint32(field))
-	}
-	if index == 0 || entrySize == 0 || index > (math.MaxInt64-sectionsAt-8)/entrySize {
-		return false
-	}
-	if _, err := image.ReadAt(field[:flagsSize], int64(sectionsAt+index*entrySize+8)); err != nil {
-		return false
-	}
-	flags := uint64(order.Uint32(field))
-	if wide {
-		flags = order.Uint64(field)
-	}
-	return flags&0x800 != 0 // SHF_COMPRESSED
 }
 
 // errBudgetReached is a read the query's byte budget, or a per-file limit, does not cover.

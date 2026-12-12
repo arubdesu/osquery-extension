@@ -4,6 +4,7 @@ go_library(
     name = "home_toolchain_binaries",
     srcs = [
         "discover.go",
+        "elfpin.go",
         "fileid_darwin.go",
         "fileid_linux.go",
         "fileid_other.go",
