@@ -267,7 +267,7 @@ func TestGenerateInfo(t *testing.T) {
 
 	// Test with macOS 15.0 multiple times to ensure cache is working
 	cache := new(alt_system_info.Cache)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		data, err := alt_system_info.GenerateInfo(context.Background(), mockCmdRunner,
 			mockOsquery, cache)
 		require.NoError(t, err)
@@ -292,7 +292,7 @@ func TestGenerateInfo(t *testing.T) {
 	// Test not macOS 15.0 multiple times to ensure cache is working
 	mockOsquery.Data[isMacOS15Query] = []map[string]string{}
 	cache = new(alt_system_info.Cache)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		data, err := alt_system_info.GenerateInfo(context.Background(), mockCmdRunner,
 			mockOsquery, cache)
 		require.NoError(t, err)

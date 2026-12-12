@@ -89,7 +89,7 @@ func TestNewerLinksDoNotDisplaceAWorkspaceRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	elsewhere := t.TempDir()
-	for index := 0; index < MaxWorkspaceDirs; index++ {
+	for index := range MaxWorkspaceDirs {
 		if err := os.Symlink(elsewhere, filepath.Join(storage, fmt.Sprintf("l%04d", index))); err != nil {
 			t.Fatal(err)
 		}

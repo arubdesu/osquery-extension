@@ -228,7 +228,7 @@ func TestPlaceholderOrderingIsStableForCollidingRedactions(t *testing.T) {
 		`"ghp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB":{"command":"uvx","args":["b"]}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 8; attempt++ {
+	for range 8 {
 		rows := finishProcessing("/home/alice", []byte(docTemplate), nil,
 			"/home/alice/.cursor/mcp.json", "alice", "cursor", true, MaxFileSize,
 			extractEnvelopeSimple)
@@ -268,7 +268,7 @@ func TestPlaceholderOrderingIsStableForCollidingRedactions(t *testing.T) {
 // Cancellation stops the plugin and workspace passes rather than being noticed afterwards.
 func TestPluginAndWorkspacePassesObserveCancellation(t *testing.T) {
 	home := t.TempDir()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "cache", "mp",
 			"p"+itoaPad(i), "1.0.0", ".mcp.json"),
 			`{"mcpServers":{"s`+itoaPad(i)+`":{"command":"npx","args":["x"]}}}`)
@@ -537,7 +537,7 @@ func TestPlaceholderOrderIsTotalAcrossSections(t *testing.T) {
 		`"/home/alice/two":{"mcpServers":{"` + shared + `":{"command":"uvx","args":["b"]}}}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 10; attempt++ {
+	for range 10 {
 		rows := finishProcessing("/home/alice", []byte(doc), nil,
 			"/home/alice/.claude.json", "alice", "claude_code", false, devclients.ClaudeListMaxSize,
 			extractClaudeCode)
@@ -576,7 +576,7 @@ func TestPlaceholderOrderIsTotalForOverlongProjectKeys(t *testing.T) {
 		`"` + two + `":{"mcpServers":{"` + shared + `":{"command":"uvx","args":["b"]}}}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 20; attempt++ {
+	for range 20 {
 		rows := finishProcessing("/home/alice", []byte(doc), nil,
 			"/home/alice/.claude.json", "alice", "claude_code", false, devclients.ClaudeListMaxSize,
 			extractClaudeCode)
@@ -742,7 +742,7 @@ func TestPlaceholderOrderSurvivesContextRedaction(t *testing.T) {
 		`":{"command":"uvx","args":["second"]}}}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 12; attempt++ {
+	for attempt := range 12 {
 		rows := finishProcessing("/home/alice", []byte(doc), nil,
 			"/home/alice/.claude.json", "alice", "claude_code", false, devclients.ClaudeListMaxSize,
 			extractClaudeCode)

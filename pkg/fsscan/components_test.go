@@ -54,7 +54,7 @@ func TestSplitSafeComponentsTreatsBackslashPerPlatform(t *testing.T) {
 // TestIsPathSeparatorMatchesOS guards the rune adapter against drifting from the byte-based
 // answer it wraps, for every ASCII value rather than the two that happen to matter today.
 func TestIsPathSeparatorMatchesOS(t *testing.T) {
-	for c := 0; c < 0x80; c++ {
+	for c := range 0x80 {
 		if got, want := isPathSeparator(rune(c)), os.IsPathSeparator(byte(c)); got != want {
 			t.Errorf("isPathSeparator(%q) = %v, os.IsPathSeparator = %v", rune(c), got, want)
 		}

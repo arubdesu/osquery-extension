@@ -219,7 +219,7 @@ func TestWorkspaceFoldersKeepsTheMostRecentRecords(t *testing.T) {
 	storage := filepath.Join(home, AppSupportFork("Code", "User", "workspaceStorage")[0])
 	total := MaxWorkspaceDirs + 3
 	base := time.Now().Add(-time.Duration(total) * time.Hour)
-	for index := 0; index < total; index++ {
+	for index := range total {
 		name := fmt.Sprintf("w%04d", index)
 		dir := filepath.Join(storage, name)
 		testutil.WriteFile(t, filepath.Join(dir, "workspace.json"),
@@ -240,7 +240,7 @@ func TestWorkspaceFoldersKeepsTheMostRecentRecords(t *testing.T) {
 		t.Errorf("first folder = %q, want the newest, %q", scan.Folders[0].Recorded, newest)
 	}
 	for _, folder := range scan.Folders {
-		for index := 0; index < 3; index++ {
+		for index := range 3 {
 			if folder.Recorded == testutil.FileURL(filepath.Join(home, "code", fmt.Sprintf("w%04d", index))) {
 				t.Errorf("an older record was read: %s", folder.Recorded)
 			}
@@ -265,7 +265,7 @@ func TestNewerFilesDoNotDisplaceAWorkspaceRecord(t *testing.T) {
 	if err := os.Chtimes(record, past, past); err != nil {
 		t.Fatal(err)
 	}
-	for index := 0; index < MaxWorkspaceDirs; index++ {
+	for index := range MaxWorkspaceDirs {
 		testutil.WriteFile(t, filepath.Join(storage, fmt.Sprintf("f%04d", index)), "")
 	}
 	scan := WorkspaceFolders(context.Background(), home, "", fsscan.ClassNone, time.Now().Add(time.Minute),

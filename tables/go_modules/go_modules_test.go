@@ -801,7 +801,7 @@ func TestTheProjectCapKeepsTheMostUsedClients(t *testing.T) {
 	storage := filepath.Join(home, devclients.AppSupportFork("Code", "User", "workspaceStorage")[0])
 	testutil.WriteFile(t, filepath.Join(storage, "abc", "workspace.json"), `{"folder":"`+testutil.FileURL(vscodeProject)+`"}`)
 	var entries strings.Builder
-	for index := 0; index < devclients.MaxProjects-1; index++ {
+	for index := range devclients.MaxProjects - 1 {
 		entries.WriteString(`<entry key="$USER_HOME$/jb/` + strconv.Itoa(index) + `"><value><RecentProjectMetaInfo /></value></entry>`)
 	}
 	testutil.WriteFile(t, filepath.Join(home, devclients.AppSupportDir(), "JetBrains", "GoLand2026.2", "options", "recentProjects.xml"),

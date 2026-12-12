@@ -217,7 +217,7 @@ func TestAWorkspaceFileIsReadOnceAndBounded(t *testing.T) {
 	home := t.TempDir()
 	shared := filepath.Join(home, "ws", "shared.code-workspace")
 	long := strings.Repeat("d", MaxRecordedPathLen+1)
-	for index := 0; index < 50; index++ {
+	for index := range 50 {
 		body := ""
 		if index == 0 {
 			body = `{"folders":[{"path":"` + long + `"},{"path":"alpha"}]}`
@@ -234,11 +234,11 @@ func TestAWorkspaceFileIsReadOnceAndBounded(t *testing.T) {
 
 	home = t.TempDir()
 	var hundred []string
-	for index := 0; index < MaxWorkspaceFileFolders; index++ {
+	for index := range MaxWorkspaceFileFolders {
 		hundred = append(hundred, fmt.Sprintf(`{"path":"p%d"}`, index))
 	}
 	files := MaxWorkspaceFileFoldersTotal/MaxWorkspaceFileFolders + 1
-	for index := 0; index < files; index++ {
+	for index := range files {
 		multiRootRecord(t, home, fmt.Sprintf("f%02d", index),
 			filepath.Join(home, fmt.Sprintf("w%02d", index), "x.code-workspace"),
 			`{"folders":[`+strings.Join(hundred, ",")+`]}`)
@@ -431,7 +431,7 @@ func TestAWorkspaceFileNamedByTwoEditorsKeepsBoth(t *testing.T) {
 func TestNoWorkspaceFileIsOpenedPastTheTotal(t *testing.T) {
 	home := t.TempDir()
 	var hundred []string
-	for index := 0; index < MaxWorkspaceFileFolders; index++ {
+	for index := range MaxWorkspaceFileFolders {
 		hundred = append(hundred, fmt.Sprintf(`{"path":"p%d"}`, index))
 	}
 	full := MaxWorkspaceFileFoldersTotal / MaxWorkspaceFileFolders
@@ -459,14 +459,14 @@ func TestATruncatedFileTheTotalCutShortIsReportedOnce(t *testing.T) {
 	storage := filepath.Join(home, AppSupportFork("Code", "User", "workspaceStorage")[0])
 	folders := func(count int) string {
 		var entries []string
-		for index := 0; index < count; index++ {
+		for index := range count {
 			entries = append(entries, fmt.Sprintf(`{"path":"p%d"}`, index))
 		}
 		return `{"folders":[` + strings.Join(entries, ",") + `]}`
 	}
 	sizes := map[string]int{"big": MaxWorkspaceFileFolders + 50, "half": 50}
 	full := MaxWorkspaceFileFoldersTotal/MaxWorkspaceFileFolders - 1
-	for index := 0; index < full; index++ {
+	for index := range full {
 		sizes[fmt.Sprintf("f%02d", index)] = MaxWorkspaceFileFolders
 	}
 	now := time.Now()

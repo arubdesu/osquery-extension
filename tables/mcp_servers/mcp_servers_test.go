@@ -679,7 +679,7 @@ func TestEnvKeysColumnIsStableAcrossRepeatedParses(t *testing.T) {
 		"YANKEE":"5","CHARLIE":"6","XRAY":"7","DELTA":"8"}}}}`)
 
 	var first string
-	for attempt := 0; attempt < 20; attempt++ {
+	for attempt := range 20 {
 		servers, err := extractEnvelopeSimple(config)
 		if err != nil {
 			t.Fatalf("parse: %v", err)

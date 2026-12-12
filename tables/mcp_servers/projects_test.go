@@ -299,7 +299,7 @@ func TestAProjectRecordedInTwoCases(t *testing.T) {
 func TestProjectListCapIsReported(t *testing.T) {
 	home := testutil.AbsPath("Users", "alice")
 	collector := newProjectCollector(home)
-	for i := 0; i < devclients.MaxProjects+5; i++ {
+	for i := range devclients.MaxProjects + 5 {
 		collector.addClaude(filepath.Join(home, "p"+strconv.Itoa(i)), claudeApproval{Known: true}, false)
 	}
 	refs, warnings := collector.result()
@@ -364,7 +364,7 @@ func TestTheWorkspaceCapNamesTheForkThatReachedIt(t *testing.T) {
 func TestProjectListersAreDeterministic(t *testing.T) {
 	home := t.TempDir()
 	projects := map[string]any{}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		projects[filepath.Join(home, "p"+strconv.Itoa(i))] = map[string]any{}
 	}
 	data, err := json.Marshal(map[string]any{"projects": projects})
@@ -372,7 +372,7 @@ func TestProjectListersAreDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, _ := claudeProjects(home, data)
-	for attempt := 0; attempt < 5; attempt++ {
+	for range 5 {
 		again, _ := claudeProjects(home, data)
 		if !reflect.DeepEqual(first, again) {
 			t.Fatalf("project list differed between runs over identical bytes")
@@ -497,7 +497,7 @@ func TestAWorkspaceFileRecordedByTwoEditorsProbesBoth(t *testing.T) {
 // contract is applied.
 func TestListCappedUsesThePartialListing(t *testing.T) {
 	home := t.TempDir()
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		if err := os.MkdirAll(filepath.Join(home, "many", "d"+strconv.Itoa(i)), 0o755); err != nil {
 			t.Fatal(err)
 		}

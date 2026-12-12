@@ -409,12 +409,12 @@ func TestDiscoverAll_UserFilter(t *testing.T) {
 func TestDiscoverAllSharesOneWalkBudgetAcrossHomes(t *testing.T) {
 	root := t.TempDir()
 	const homes = 4
-	for homeIndex := 0; homeIndex < homes; homeIndex++ {
+	for homeIndex := range homes {
 		user := fmt.Sprintf("user%d", homeIndex)
 		// Wide enough under a recognised dev subdir that one walk cannot finish inside the
 		// budget below. If a machine is fast enough to finish anyway, the test skips rather
 		// than failing: with no walk truncated there is no budget behaviour to compare.
-		for project := 0; project < 400; project++ {
+		for project := range 400 {
 			dir := filepath.Join(root, user, "code", fmt.Sprintf("p%d", project), "a", "b")
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
@@ -458,7 +458,7 @@ func TestDiscoverAllSharesOneWalkBudgetAcrossHomes(t *testing.T) {
 func TestDiscoverAllReportsUsersTheBudgetNeverReached(t *testing.T) {
 	root := t.TempDir()
 	const homes = 5
-	for homeIndex := 0; homeIndex < homes; homeIndex++ {
+	for homeIndex := range homes {
 		dir := filepath.Join(root, fmt.Sprintf("user%d", homeIndex), "code")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -473,7 +473,7 @@ func TestDiscoverAllReportsUsersTheBudgetNeverReached(t *testing.T) {
 		}
 		reported[row.User] = row.Warning.Code
 	}
-	for homeIndex := 0; homeIndex < homes; homeIndex++ {
+	for homeIndex := range homes {
 		user := fmt.Sprintf("user%d", homeIndex)
 		if _, ok := reported[user]; !ok {
 			t.Errorf("user %q was skipped silently; reported: %v", user, reported)

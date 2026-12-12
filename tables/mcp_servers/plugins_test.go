@@ -231,13 +231,13 @@ func TestPluginEnumerationReportsTheLimitReached(t *testing.T) {
 		}, []truncation{{maxPluginVersions, maxPluginVersions}}},
 		"entries in a directory": {func(t *testing.T, cache string) {
 			mkdirs(t, filepath.Join(cache, "mp", "p", "1.0.0"))
-			for index := 0; index < maxPluginDirEntries; index++ {
+			for index := range maxPluginDirEntries {
 				testutil.WriteFile(t, filepath.Join(cache, "mp", fmt.Sprintf("f%03d", index)), "")
 			}
 		}, []truncation{{maxPluginDirEntries, maxPluginDirEntries}}},
 		"probe budget": {func(t *testing.T, cache string) {
-			for market := 0; market < 5; market++ {
-				for plugin := 0; plugin < 41; plugin++ {
+			for market := range 5 {
+				for plugin := range 41 {
 					mkdirs(t, filepath.Join(cache, fmt.Sprintf("m%d", market), fmt.Sprintf("p%02d", plugin), "1.0.0"))
 				}
 			}
@@ -247,7 +247,7 @@ func TestPluginEnumerationReportsTheLimitReached(t *testing.T) {
 		// reported when its names were listed, before its loop ran.
 		"probe budget before a level cap": {func(t *testing.T, cache string) {
 			for plugin := 0; plugin <= maxPluginsPerMarket; plugin++ {
-				for version := 0; version < 5; version++ {
+				for version := range 5 {
 					mkdirs(t, filepath.Join(cache, "mp", fmt.Sprintf("p%02d", plugin), fmt.Sprintf("1.0.%d", version)))
 				}
 			}
@@ -258,7 +258,7 @@ func TestPluginEnumerationReportsTheLimitReached(t *testing.T) {
 		// the bound was reported only when that loop finished.
 		"entry bound and probe budget": {func(t *testing.T, cache string) {
 			for plugin := 0; plugin <= maxPluginDirEntries; plugin++ {
-				for version := 0; version < maxPluginVersions; version++ {
+				for version := range maxPluginVersions {
 					mkdirs(t, filepath.Join(cache, "mp", fmt.Sprintf("p%03d", plugin), fmt.Sprintf("1.0.%d", version)))
 				}
 			}
@@ -741,7 +741,7 @@ func TestManifestSourceCountIsBounded(t *testing.T) {
 		`{"enabledPlugins":{"p@mp":true}}`)
 	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
 	var declarations []string
-	for index := 0; index < 500; index++ {
+	for index := range 500 {
 		rel := fmt.Sprintf("mcp/servers-%03d.json", index)
 		declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
 		testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
@@ -784,13 +784,13 @@ func TestManifestReadsAcrossPluginsAreBounded(t *testing.T) {
 	home := t.TempDir()
 	installs := map[string]string{}
 	var enabled []string
-	for plugin := 0; plugin < 10; plugin++ {
+	for plugin := range 10 {
 		id := fmt.Sprintf("p%d@mp", plugin)
 		installs[id] = "1.0.0"
 		enabled = append(enabled, fmt.Sprintf("%q:true", id))
 		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", fmt.Sprintf("p%d", plugin), "1.0.0")
 		var declarations []string
-		for index := 0; index < maxManifestSourcesPerVersion; index++ {
+		for index := range maxManifestSourcesPerVersion {
 			rel := fmt.Sprintf("mcp/servers-%d.json", index)
 			declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
 			testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
@@ -835,7 +835,7 @@ func TestRepeatedDeclarationsAreChargedOnce(t *testing.T) {
 	home := t.TempDir()
 	installs := map[string]string{}
 	var enabled []string
-	for plugin := 0; plugin < 9; plugin++ {
+	for plugin := range 9 {
 		id := fmt.Sprintf("p%d@mp", plugin)
 		installs[id] = "1.0.0"
 		enabled = append(enabled, fmt.Sprintf("%q:true", id))
@@ -1277,11 +1277,11 @@ func TestDeclarationsAfterTheReadBoundAreStillTaken(t *testing.T) {
 			home := t.TempDir()
 			cache := filepath.Join(home, ".claude", "plugins", "cache", "mp")
 			installs := map[string]string{"z@mp": "1.0.0"}
-			for plugin := 0; plugin < maxManifestSourcesPerPass/maxManifestSourcesPerVersion; plugin++ {
+			for plugin := range maxManifestSourcesPerPass / maxManifestSourcesPerVersion {
 				version := filepath.Join(cache, fmt.Sprintf("p%d", plugin), "1.0.0")
 				installs[fmt.Sprintf("p%d@mp", plugin)] = "1.0.0"
 				var declarations []string
-				for index := 0; index < maxManifestSourcesPerVersion; index++ {
+				for index := range maxManifestSourcesPerVersion {
 					rel := fmt.Sprintf("s%d.json", index)
 					declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
 					testutil.WriteFile(t, filepath.Join(version, rel),

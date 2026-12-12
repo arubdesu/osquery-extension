@@ -93,7 +93,7 @@ func compactTrailingCommas(buf []byte) []byte {
 	in := buf
 	out := buf[:0]
 	inString, escape := false, false
-	for i := 0; i < len(in); i++ {
+	for i := range in {
 		c := in[i]
 		if inString {
 			out = append(out, c)
