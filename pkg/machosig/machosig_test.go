@@ -207,6 +207,11 @@ func TestReadChoosesTheSliceThisComputerRuns(t *testing.T) {
 		"not x86_64h under Rosetta":     {HostAppleSilicon, []slice{haswell, intel}, "intel"},
 		"x86_64h on Haswell":            {HostIntelHaswell, []slice{intel, haswell, armE}, "haswell"},
 		"x86_64 before Haswell":         {HostIntel, []slice{haswell, intel}, "intel"},
+		"x86_64 beside arm64 on Intel":  {HostIntel, []slice{armE, intel}, "intel"},
+		"x86_64h beside arm64 on Haswell": {HostIntelHaswell, []slice{armE, intel, haswell},
+			"haswell"},
+		"hw.cputype with CPU_ARCH_ABI64": {Host{CPUType: cpuTypeX86_64, CPUSubtype: 4},
+			[]slice{armE, intel}, "intel"},
 	} {
 		if got, err := read(t, universal(test.slices...), test.host); err != nil ||
 			got.Identifier != test.want {
@@ -326,8 +331,9 @@ func TestReadReportsMalformedSignatures(t *testing.T) {
 			unterminatedTeam})),
 		"unterminated primary beside a valid alternate": thinMachO(cpuTypeARM64, superblob(
 			slotBlob{slotCodeDirectory, unterminatedPrimary}, slotBlob{slotAlternateFirst, valid()})),
-		"code directory under 108 bytes": func() []byte {
-			directory := valid()[:codeDirectoryMinimum-4]
+		// 108 bytes is every field, and sizeof(CS_CodeDirectory) pads them to 112.
+		"code directory of 108 bytes": func() []byte {
+			directory := valid()[:108]
 			binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
 			binary.BigEndian.PutUint32(directory[16:], uint32(len(directory)))
 			binary.BigEndian.PutUint32(directory[20:], 60)
@@ -552,6 +558,30 @@ func TestReadBoundsWhatItReads(t *testing.T) {
 		t.Errorf("code directory past the bound: err = %v, want ErrTooLarge", err)
 	}
 	largestDirectory := directoryOf(maxCodeDirectoryBytes)
+
+	// Index entries that name one large code directory many times are refused once the code
+	// directories they name add up past maxSignatureDirectoryBytes, before the reads multiply.
+	large := codeDirectoryBlob(0x20400, flagAdhoc, 1, "tool", "")
+	large = append(large, make([]byte, maxSignatureDirectoryBytes/3-len(large))...)
+	binary.BigEndian.PutUint32(large[4:], uint32(len(large)))
+	shared := superblob(slotBlob{slotCodeDirectory, codeDirectoryBlob(0x20400, flagAdhoc, 4,
+		"tool", "")}, slotBlob{slotAlternateFirst, large})
+	sharedOffset := binary.BigEndian.Uint32(shared[12+8+4:])
+	header := make([]byte, 12+8*5)
+	copy(header, shared[:12+16])
+	binary.BigEndian.PutUint32(header[8:], 5)
+	shift := uint32(len(header) - (12 + 16))
+	binary.BigEndian.PutUint32(header[16:], binary.BigEndian.Uint32(shared[16:])+shift)
+	for entry := 1; entry < 5; entry++ {
+		binary.BigEndian.PutUint32(header[12+8*entry:], slotAlternateFirst)
+		binary.BigEndian.PutUint32(header[16+8*entry:], sharedOffset+shift)
+	}
+	repeated := append(header, shared[12+16:]...)
+	binary.BigEndian.PutUint32(repeated[4:], uint32(len(repeated)))
+	if _, err := read(t, thinMachO(cpuTypeARM64, repeated), HostAppleSilicon); !errors.Is(err,
+		ErrTooLarge) {
+		t.Errorf("one code directory named four times: err = %v, want ErrTooLarge", err)
+	}
 
 	commands := thinMachO(cpuTypeARM64, nil)
 	binary.LittleEndian.PutUint32(commands[20:], maxLoadCommandBytes+8)

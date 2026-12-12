@@ -90,6 +90,11 @@ const (
 	maxBlobs = 64
 	// maxStringBytes bounds the identifier and Team ID read from a code directory.
 	maxStringBytes = 256
+	// maxSignatureDirectoryBytes bounds the code directories of one signature together, each
+	// read to check it, so index entries that name one large code directory many times cannot
+	// multiply the reads. Two code directories at maxCodeDirectoryBytes fit, which is more than
+	// the SHA-1 and SHA-256 code directories of a 4 GiB image.
+	maxSignatureDirectoryBytes = 2 * maxCodeDirectoryBytes
 	// maxCodeDirectoryBytes bounds a code directory's length, which is read in full to find
 	// its strings' terminators and to compute the CDHash. It is the length of a code directory
 	// that lists a SHA-256 hash for every 4 KiB page of a 4 GiB image, the largest an
@@ -124,15 +129,18 @@ const (
 	// adds scatterOffset and teamOffset.
 	codeDirectoryFixed = 44
 	codeDirectoryTeam  = 52
-	// codeDirectoryMinimum is sizeof(CS_CodeDirectory), every field through version 0x20600's
-	// linkage, which cs_validate_codedirectory requires of every code directory.
-	codeDirectoryMinimum = 108
+	// codeDirectoryFields is every field through version 0x20600's linkage, and
+	// codeDirectoryMinimum is sizeof(CS_CodeDirectory), those fields padded to the alignment of
+	// its 64-bit fields, which cs_validate_codedirectory requires of every code directory.
+	codeDirectoryFields  = 108
+	codeDirectoryMinimum = 112
 	supportsScatter      = 0x20100 // CS_SUPPORTSSCATTER
 	supportsLinkage      = 0x20600 // CS_SUPPORTSLINKAGE
 	scatterEntryBytes    = 24      // sizeof(SC_Scatter)
 
 	// The CPU types and subtypes of osfmk/mach/machine.h. A subtype's top byte has feature
 	// flags, which for arm64e include the pointer authentication ABI version.
+	cpuTypeX86          = 7          // CPU_TYPE_X86, an Intel Mac's hw.cputype
 	cpuTypeX86_64       = 0x01000007 // CPU_TYPE_X86_64
 	cpuTypeARM64        = 0x0100000c // CPU_TYPE_ARM64
 	cpuSubtypeMask      = 0x00ffffff // ~CPU_SUBTYPE_MASK
@@ -158,13 +166,19 @@ type Host struct {
 // The hosts of Apple silicon Macs and of Intel Macs with and without the Haswell feature set.
 var (
 	HostAppleSilicon = Host{CPUType: cpuTypeARM64, CPUSubtype: cpuSubtypeARM64E}
-	HostIntelHaswell = Host{CPUType: cpuTypeX86_64, CPUSubtype: cpuSubtypeX86Hasw}
-	HostIntel        = Host{CPUType: cpuTypeX86_64, CPUSubtype: 4} // CPU_SUBTYPE_X86_ARCH1
+	HostIntelHaswell = Host{CPUType: cpuTypeX86, CPUSubtype: cpuSubtypeX86Hasw}
+	HostIntel        = Host{CPUType: cpuTypeX86, CPUSubtype: 4} // CPU_SUBTYPE_X86_ARCH1
 )
+
+// family is host's CPU type without the CPU_ARCH_MASK bits. An Intel Mac reports hw.cputype as
+// CPU_TYPE_X86, which osfmk/i386/cpuid.c sets, and Apple silicon as CPU_TYPE_ARM64, which
+// includes CPU_ARCH_ABI64, so the family is what tells them apart, as fatfile_getbestarch
+// compares it.
+func (host Host) family() uint32 { return host.CPUType & cpuSubtypeMask }
 
 // pageShift is the kernel's PAGE_SHIFT on host.
 func (host Host) pageShift() uint8 {
-	if host.CPUType == cpuTypeARM64 {
+	if host.family() == cpuTypeARM64&cpuSubtypeMask {
 		return pageShiftARM64
 	}
 	return pageShift4K
@@ -323,8 +337,10 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 func sliceRank(host Host, cpuType, subtype uint32) int {
 	features, subtype := subtype&^cpuSubtypeMask, subtype&cpuSubtypeMask
 	hostSubtype := host.CPUSubtype & cpuSubtypeMask
+	appleSilicon := host.family() == cpuTypeARM64&cpuSubtypeMask
+	intel := host.family() == cpuTypeX86
 	switch {
-	case host.CPUType == cpuTypeARM64 && cpuType == cpuTypeARM64:
+	case appleSilicon && cpuType == cpuTypeARM64:
 		switch {
 		case subtype == cpuSubtypeARM64EX1 && hostSubtype == cpuSubtypeARM64E:
 			if (features&ptrAuthVersionMask)>>24 <= ptrAuthMaxPreferred {
@@ -344,9 +360,9 @@ func sliceRank(host Host, cpuType, subtype uint32) int {
 			hostSubtype == cpuSubtypeARM64E):
 			return 9
 		}
-	case host.CPUType == cpuTypeARM64 && cpuType == cpuTypeX86_64 && subtype == cpuSubtypeX86All:
+	case appleSilicon && cpuType == cpuTypeX86_64 && subtype == cpuSubtypeX86All:
 		return 1
-	case host.CPUType == cpuTypeX86_64 && cpuType == cpuTypeX86_64:
+	case intel && cpuType == cpuTypeX86_64:
 		switch {
 		case subtype == cpuSubtypeX86Hasw && hostSubtype == cpuSubtypeX86Hasw:
 			return 3
@@ -483,7 +499,7 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		return Signature{}, err
 	}
 	var best *codeDirectory
-	primary, cms := false, false
+	primary, cms, directoryBytes := false, false, int64(0)
 	seenAuxiliary := map[uint32]bool{}
 	for entry := int64(0); entry < count; entry++ {
 		slot := binary.BigEndian.Uint32(index[entry*8:])
@@ -503,6 +519,9 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		}
 		switch {
 		case slot == slotCodeDirectory || (slot >= slotAlternateFirst && slot < slotAlternateLimit):
+			if directoryBytes += blobLength; directoryBytes > maxSignatureDirectoryBytes {
+				return Signature{}, ErrTooLarge
+			}
 			directory, valid, err := readCodeDirectory(blob, offset, blobLength, host)
 			if err != nil {
 				return Signature{}, err
@@ -541,7 +560,7 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 	if length < codeDirectoryMinimum {
 		return codeDirectory{}, false, nil
 	}
-	fields := make([]byte, codeDirectoryMinimum)
+	fields := make([]byte, codeDirectoryFields)
 	if err := readFull(blob, fields, offset); err != nil {
 		return codeDirectory{}, false, err
 	}

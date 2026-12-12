@@ -140,7 +140,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 | nvm version directories | 32 listed, the most recently modified, of at most 256 entries read | the rest are not listed, and a `node_versions_not_listed` row reports it |
 | a file hashed | 512 MiB | `sha256` is empty, and the row is `file_too_large_to_hash`, and the signature is still read |
 | bytes read for hashes and signatures in one query that the cache did not have | 4 GiB | a signature read stops at what is left, and later files have no `sha256`, nor a signature when it was not yet read, and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them. Where nothing is cached, on Windows and on a network filesystem, the same files are read first each time, and a `name =` constraint reads the others |
-| a Mach-O's load commands, its slices, its signature's blobs and a code directory | 1 MiB, 16 slices, 64 blobs and 32 MiB | the signature is not read, and the row is `signature_not_read` |
+| a Mach-O's load commands, its slices, its signature's blobs, a code directory and its code directories together | 1 MiB, 16 slices, 64 blobs, 32 MiB and 64 MiB | the signature is not read, and the row is `signature_not_read` |
 | the signing identifier and Team ID read | 256 bytes | the value is dropped and counted in `values_dropped` |
 | binary rows in one query | 50,000 | the account being read keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each later account gets `row_limit_reached_before_home` |
 | bytes of binary rows in one query | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
