@@ -2,13 +2,11 @@ package socpower
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"strconv"
 
+	"github.com/macadmins/osquery-extension/pkg/powermetrics"
 	"github.com/macadmins/osquery-extension/pkg/utils"
-	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
 )
 
@@ -44,18 +42,7 @@ func SocPowerGenerate(ctx context.Context, queryContext table.QueryContext) ([]m
 }
 
 func parseInterval(queryContext table.QueryContext) int {
-	interval := defaultInterval
-	if constraintList, present := queryContext.Constraints["interval"]; present {
-		for _, constraint := range constraintList.Constraints {
-			if constraint.Operator == table.OperatorEquals {
-				if parsed, err := strconv.Atoi(constraint.Expression); err == nil {
-					interval = parsed
-				}
-			}
-		}
-	}
-
-	return interval
+	return powermetrics.ParseInterval(queryContext, defaultInterval)
 }
 
 func generateWithRunner(queryContext table.QueryContext, r utils.Runner, fs utils.FileSystem) ([]map[string]string, error) {
@@ -86,28 +73,11 @@ func buildOutput(result *powermetricsOutput, interval int) []map[string]string {
 }
 
 func runPowermetrics(r utils.Runner, fs utils.FileSystem, interval int) (*powermetricsOutput, error) {
-	_, err := fs.Stat("/usr/bin/powermetrics")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	out, err := r.Runner.RunCmd(
-		"/usr/bin/powermetrics",
-		"-f", "plist",
-		"-n", "1",
-		"-i", strconv.Itoa(interval),
-		"--samplers", "cpu_power,gpu_power,ane_power",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("running powermetrics: %w", err)
-	}
-
 	var output powermetricsOutput
-	if err := plist.Unmarshal(out, &output); err != nil {
-		return nil, fmt.Errorf("unmarshalling powermetrics output: %w", err)
+	samplers := []string{"cpu_power", "gpu_power", "ane_power"}
+	ran, err := powermetrics.Run(r, fs, interval, samplers, &output)
+	if err != nil || !ran {
+		return nil, err
 	}
 
 	return &output, nil

@@ -2,13 +2,11 @@ package energyimpact
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"strconv"
 
+	"github.com/macadmins/osquery-extension/pkg/powermetrics"
 	"github.com/macadmins/osquery-extension/pkg/utils"
-	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
 )
 
@@ -76,18 +74,7 @@ func EnergyImpactGenerate(ctx context.Context, queryContext table.QueryContext) 
 }
 
 func parseInterval(queryContext table.QueryContext) int {
-	interval := defaultInterval
-	if constraintList, present := queryContext.Constraints["interval"]; present {
-		for _, constraint := range constraintList.Constraints {
-			if constraint.Operator == table.OperatorEquals {
-				if parsed, err := strconv.Atoi(constraint.Expression); err == nil {
-					interval = parsed
-				}
-			}
-		}
-	}
-
-	return interval
+	return powermetrics.ParseInterval(queryContext, defaultInterval)
 }
 
 func generateWithRunner(queryContext table.QueryContext, r utils.Runner, fs utils.FileSystem) ([]map[string]string, error) {
@@ -134,32 +121,9 @@ func buildOutput(tasks []task, interval int) []map[string]string {
 // runPowermetrics executes the powermetrics command and parses the output
 func runPowermetrics(r utils.Runner, fs utils.FileSystem, interval int) ([]task, error) {
 	var output powermetricsOutput
-
-	// Check if powermetrics binary exists
-	_, err := fs.Stat("/usr/bin/powermetrics")
+	_, err := powermetrics.Run(r, fs, interval, []string{"tasks"}, &output, "--show-process-energy")
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, err
-	}
-
-	// Run powermetrics command
-	out, err := r.Runner.RunCmd(
-		"/usr/bin/powermetrics",
-		"-f", "plist",
-		"-n", "1",
-		"-i", strconv.Itoa(interval),
-		"--samplers", "tasks",
-		"--show-process-energy",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("running powermetrics: %w", err)
-	}
-
-	// Parse plist output
-	if err := plist.Unmarshal(out, &output); err != nil {
-		return nil, fmt.Errorf("unmarshalling powermetrics output: %w", err)
 	}
 
 	return output.Tasks, nil
