@@ -903,3 +903,59 @@ func TestASliceWhoseHeaderDisagreesIsMalformed(t *testing.T) {
 		t.Errorf("Slice length %d %v, want a negative length", length, err)
 	}
 }
+
+// TestAMultilevelCodeDirectoryIsDecidedOnlyWhenTheRebuildCannotMatter: on a 16 KiB kernel, a
+// code directory with 4 KiB pages, whole host pages of code slots and codeLimit, is one
+// ubc_cs_convert_to_multilevel_hash in xnu-12377.121.6 bsd/kern/ubc_subr.c rebuilds for a
+// platform binary from its bytes before hashOffset, and validates again. With its identifier
+// after the hashes, the rebuilt directory has new hashes there instead, so the verdict depends on
+// whether the binary is a platform binary, which the file does not say, and Read reports
+// ErrUndecided. With the identifier before the hashes, or slots that are not whole host pages, or
+// on Intel, whose kernel does not rebuild, the verdict is the same either way.
+func TestAMultilevelCodeDirectoryIsDecidedOnlyWhenTheRebuildCannotMatter(t *testing.T) {
+	build := func(slots uint32, identifierFirst bool) []byte {
+		size := hashTypes[2].size
+		header := make([]byte, codeDirectoryMinimum)
+		identifier := []byte("tool\x00")
+		hashOffset, identOffset := len(header), len(header)+int(slots)*size
+		if identifierFirst {
+			hashOffset, identOffset = len(header)+len(identifier), len(header)
+		}
+		total := len(header) + len(identifier) + int(slots)*size
+		binary.BigEndian.PutUint32(header[0:], csMagicCodeDirectory)
+		binary.BigEndian.PutUint32(header[4:], uint32(total))
+		binary.BigEndian.PutUint32(header[8:], 0x20400)
+		binary.BigEndian.PutUint32(header[12:], flagAdhoc)
+		binary.BigEndian.PutUint32(header[16:], uint32(hashOffset))
+		binary.BigEndian.PutUint32(header[20:], uint32(identOffset))
+		binary.BigEndian.PutUint32(header[28:], slots)
+		binary.BigEndian.PutUint32(header[32:], 1<<14) // codeLimit, one host page
+		header[36], header[37], header[39] = uint8(size), 2, 12
+		directory := make([]byte, total)
+		copy(directory, header)
+		copy(directory[identOffset:], identifier)
+		return directory
+	}
+	for name, test := range map[string]struct {
+		directory []byte
+		host      Host
+		undecided bool
+	}{
+		"identifier after the hashes":     {build(4, false), HostAppleSilicon, true},
+		"identifier before the hashes":    {build(4, true), HostAppleSilicon, false},
+		"slots not whole host pages":      {build(2, false), HostAppleSilicon, false},
+		"Intel, whose kernel keeps 4 KiB": {build(4, false), HostIntel, false},
+	} {
+		image := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, test.directory}))
+		if test.host == HostIntel {
+			image = thinMachO(cpuTypeX86_64, superblob(slotBlob{slotCodeDirectory, test.directory}))
+		}
+		got, err := read(t, image, test.host)
+		if test.undecided && (!errors.Is(err, ErrUndecided) || got != (Signature{})) {
+			t.Errorf("%s: Read = %+v %v, want ErrUndecided", name, got, err)
+		}
+		if !test.undecided && (err != nil || got.Status != StatusAdhoc) {
+			t.Errorf("%s: Read = %+v %v, want adhoc", name, got, err)
+		}
+	}
+}

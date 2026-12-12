@@ -72,6 +72,12 @@ var (
 	ErrNotMachO = errors.New("machosig: not a Mach-O file")
 	// ErrNoSlice is a universal file with no slice the host runs.
 	ErrNoSlice = errors.New("machosig: no slice for this architecture")
+	// ErrUndecided is a signature whose verdict depends on whether the kernel treats the binary
+	// as a platform binary, which a code signing policy decides from more than the file: a code
+	// directory the kernel would rebuild for multilevel hashing whose checked bytes do not all lie
+	// before its hashes.
+	ErrUndecided = errors.New("machosig: the kernel's verdict depends on whether the binary " +
+		"is a platform binary")
 	// ErrTooLarge is a header, load command table or superblob index larger than this package
 	// reads.
 	ErrTooLarge = errors.New("machosig: signature structures exceed the limits this reader reads")
@@ -584,6 +590,10 @@ type codeDirectory struct {
 	// covers is whether the range the code directory signs, which ubc_cs_blob_add refuses
 	// when empty, has any bytes.
 	covers bool
+	// undecided is a code directory whose verdict depends on whether the kernel rebuilds it
+	// for multilevel hashing, which it does only for a platform binary, as a code signing
+	// policy decides and the file does not say.
+	undecided bool
 }
 
 // readSuperblob reads the signature of size bytes as cs_validate_csblob does. A code directory
@@ -727,13 +737,23 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		return codeDirectory{}, false, ErrTooLarge
 	}
 	// ubc_cs_blob_add signs from the first scatter entry's page, or 0, to codeLimit rounded up
-	// to a page. A platform binary whose hashes it converts to the host's page size is measured
-	// differently, which a binary in a home is not.
-	pageShift := fields[39]
-	start := uint64(0)
-	if scatterOffset := int64(binary.BigEndian.Uint32(fields[44:48])); directory.version >=
-		supportsScatter && scatterOffset != 0 {
-		valid, err := scatterWithin(blob, offset, length, scatterOffset)
+	// to a page. The multilevel hashing below, when the kernel applies it, measures from the
+	// rebuilt directory's first scatter page to codeLimit, and it applies only when every scatter
+	// base and codeLimit are whole host pages, where both measures are the same range.
+	pageShift, hostShift := fields[39], host.pageShift()
+	// Within a host page, in this code directory's pages, and within a host page, in bytes.
+	slotMask, hostMask := uint32(0), uint32(1)<<hostShift-1
+	if pageShift < hostShift {
+		slotMask = uint32(1)<<(hostShift-pageShift) - 1
+	}
+	codeLimit := binary.BigEndian.Uint32(fields[32:36])
+	start, aligned := uint64(0), true
+	scatterOffset := int64(binary.BigEndian.Uint32(fields[44:48]))
+	scattered := directory.version >= supportsScatter && scatterOffset != 0
+	if scattered {
+		var valid bool
+		var err error
+		valid, aligned, err = scatterWithin(blob, offset, length, scatterOffset, slotMask)
 		if err != nil || !valid {
 			return codeDirectory{}, false, err
 		}
@@ -744,7 +764,7 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		start = uint64(binary.BigEndian.Uint32(base[:])) << pageShift
 	}
 	pageMask := uint64(1)<<pageShift - 1
-	end := (uint64(binary.BigEndian.Uint32(fields[32:36])) + pageMask) &^ pageMask
+	end := (uint64(codeLimit) + pageMask) &^ pageMask
 	directory.covers = start < end
 	// The linkage, from version 0x20600 with a linkage hash type, lies inside the code
 	// directory.
@@ -772,37 +792,92 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 			return codeDirectory{}, false, err
 		}
 	}
+	// ubc_cs_supports_multilevel_hash, for a platform binary with 4 KiB pages on a 16 KiB
+	// kernel, asks for whole host pages of code slots, scatter entries and codeLimit, and
+	// ubc_cs_convert_to_multilevel_hash then rebuilds the directory from its bytes before
+	// hashOffset, followed by new hashes, and validates it again. When everything the checks
+	// read lies before hashOffset, the rebuilt directory passes as this one did. Otherwise the
+	// verdict depends on the rebuild, and so on whether the binary is a platform binary.
+	if pageShift < hostShift && uint32(codeSlots)&slotMask == 0 && codeLimit&hostMask == 0 &&
+		aligned {
+		kept, err := keptBeforeHashes(blob, directory, fields, hashOffset, scattered,
+			scatterOffset)
+		if err != nil {
+			return codeDirectory{}, false, err
+		}
+		directory.undecided = !kept
+	}
 	return directory, true, nil
+}
+
+// keptBeforeHashes reports whether everything cs_validate_codedirectory reads in the code
+// directory, its fixed fields, scatter vector, identifier, Team ID and linkage, lies before
+// hashOffset, the bytes ubc_cs_convert_to_multilevel_hash copies into the rebuilt directory.
+func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
+	hashOffset int64, scattered bool, scatterOffset int64) (bool, error) {
+	if hashOffset < codeDirectoryMinimum {
+		return false, nil
+	}
+	if scattered {
+		valid, _, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
+		if err != nil || !valid {
+			return false, err
+		}
+	}
+	for _, stringOffset := range []uint32{directory.identOffset, directory.teamOffset} {
+		if stringOffset == 0 {
+			continue
+		}
+		if int64(stringOffset) >= hashOffset {
+			return false, nil
+		}
+		terminated, err := terminatedWithin(blob, directory.offset+int64(stringOffset),
+			hashOffset-int64(stringOffset))
+		if err != nil || !terminated {
+			return false, err
+		}
+	}
+	if directory.version >= supportsLinkage && fields[96] != 0 {
+		linkageOffset := int64(binary.BigEndian.Uint32(fields[100:104]))
+		if linkageOffset+int64(binary.BigEndian.Uint32(fields[104:108])) > hashOffset {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // scatterWithin reports whether the scatter vector at scatterOffset in the code directory at
 // offset, of length bytes, ends with a zero-count entry inside it with no page count overflow,
-// as cs_validate_codedirectory walks it, reading it through one fixed buffer.
-func scatterWithin(blob io.ReaderAt, offset, length, scatterOffset int64) (bool, error) {
+// as cs_validate_codedirectory walks it, reading it through one fixed buffer, and whether every
+// entry before that one has a base and a count with none of mask's bits set.
+func scatterWithin(blob io.ReaderAt, offset, length, scatterOffset int64, mask uint32) (bool,
+	bool, error) {
 	if length < scatterOffset {
-		return false, nil
+		return false, false, nil
 	}
+	aligned := true
 	var chunk [scanChunkBytes / scatterEntryBytes * scatterEntryBytes]byte
 	pages := uint32(0)
 	for position := scatterOffset; length-position >= scatterEntryBytes; {
 		whole := (length - position) / scatterEntryBytes * scatterEntryBytes
 		window := chunk[:min(int64(len(chunk)), whole)]
 		if err := readFull(blob, window, offset+position); err != nil {
-			return false, err
+			return false, false, err
 		}
 		for entry := 0; entry < len(window); entry += scatterEntryBytes {
 			count := binary.BigEndian.Uint32(window[entry:])
 			if count == 0 {
-				return true, nil
+				return true, aligned, nil
 			}
 			if pages+count < pages {
-				return false, nil
+				return false, false, nil
 			}
 			pages += count
+			aligned = aligned && (count|binary.BigEndian.Uint32(window[entry+4:]))&mask == 0
 		}
 		position += int64(len(window))
 	}
-	return false, nil
+	return false, false, nil
 }
 
 // terminatedWithin reports whether the available bytes at start contain a NUL, as the memchr in
@@ -837,6 +912,9 @@ func describe(blob io.ReaderAt, directory codeDirectory, cms bool) (Signature, e
 		signature.Status = StatusCMS
 	default:
 		return Signature{Status: StatusMalformed}, nil
+	}
+	if directory.undecided {
+		return Signature{}, ErrUndecided
 	}
 	digest := hashTypes[directory.hashType].new()
 	// CopyN, so a file that ends early is a read failure, not the CDHash of a prefix.

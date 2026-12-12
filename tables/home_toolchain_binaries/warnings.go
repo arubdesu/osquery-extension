@@ -22,6 +22,7 @@ const (
 	warnHashBudgetReached   warnCode = "hash_budget_reached"
 	warnSignatureNoSlice    warnCode = "signature_no_matching_slice"
 	warnSignatureNotRead    warnCode = "signature_not_read"
+	warnSignatureUndecided  warnCode = "signature_undecided"
 	warnValuesDropped       warnCode = "values_dropped"
 	warnVersionNotRead      warnCode = "version_not_read"
 )
@@ -77,6 +78,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"is not reported",
 	warnSignatureNotRead: "this binary's load commands, slices or signature are larger than this " +
 		"table reads, so its signature is not reported",
+	warnSignatureUndecided: "whether macOS accepts this binary's signature depends on whether " +
+		"it treats the binary as a platform binary, which the file does not say, so its " +
+		"signature is not reported",
 	warnValuesDropped: "values of this binary, its link target, signing identifier, Team ID or " +
 		"Go build information, are outside their grammar or contain a known credential format, " +
 		"so they are not reported",

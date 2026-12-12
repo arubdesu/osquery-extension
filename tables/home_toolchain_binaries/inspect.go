@@ -318,6 +318,8 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 			found.format = formatOther
 		case errors.Is(err, machosig.ErrTooLarge):
 			found.note(projectscan.Warning{Code: warnSignatureNotRead})
+		case errors.Is(err, machosig.ErrUndecided):
+			found.note(projectscan.Warning{Code: warnSignatureUndecided})
 		case errors.Is(err, errBudgetReached):
 			found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
 			found.cacheable = false

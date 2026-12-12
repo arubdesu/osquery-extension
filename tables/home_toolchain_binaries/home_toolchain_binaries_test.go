@@ -3,6 +3,7 @@ package home_toolchain_binaries
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -472,5 +473,58 @@ func TestHashingStreamsTheFile(t *testing.T) {
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > size/16 {
 		t.Errorf("hashing a %d byte file allocated %d bytes, want at most %d", size, allocated,
 			size/16)
+	}
+}
+
+// TestAnUndecidedSignatureIsNotReported: a code directory whose verdict depends on whether macOS
+// treats the binary as a platform binary, with 4 KiB pages, four code slots and one 16 KiB page
+// of codeLimit on Apple silicon, and its identifier after its hashes, reports no signing status
+// and signature_undecided, not adhoc.
+func TestAnUndecidedSignatureIsNotReported(t *testing.T) {
+	directory := make([]byte, 112+4*32+5)
+	binary.BigEndian.PutUint32(directory[0:], 0xfade0c02) // CSMAGIC_CODEDIRECTORY
+	binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
+	binary.BigEndian.PutUint32(directory[8:], 0x20400)
+	binary.BigEndian.PutUint32(directory[12:], 0x2)         // CS_ADHOC
+	binary.BigEndian.PutUint32(directory[16:], 112)         // hashOffset
+	binary.BigEndian.PutUint32(directory[20:], 112+4*32)    // identOffset, after the hashes
+	binary.BigEndian.PutUint32(directory[28:], 4)           // nCodeSlots
+	binary.BigEndian.PutUint32(directory[32:], 1<<14)       // codeLimit
+	directory[36], directory[37], directory[39] = 32, 2, 12 // SHA-256, 4 KiB pages
+	copy(directory[112+4*32:], "tool")
+	signature := make([]byte, 20)
+	binary.BigEndian.PutUint32(signature[0:], 0xfade0cc0) // CSMAGIC_EMBEDDED_SIGNATURE
+	binary.BigEndian.PutUint32(signature[4:], uint32(20+len(directory)))
+	binary.BigEndian.PutUint32(signature[8:], 1)
+	binary.BigEndian.PutUint32(signature[16:], 20)
+	signature = append(signature, directory...)
+	image := make([]byte, 64)
+	binary.LittleEndian.PutUint32(image[0:], 0xfeedfacf) // MH_MAGIC_64
+	binary.LittleEndian.PutUint32(image[4:], 0x0100000c) // CPU_TYPE_ARM64
+	binary.LittleEndian.PutUint32(image[12:], 2)         // MH_EXECUTE
+	binary.LittleEndian.PutUint32(image[16:], 1)
+	binary.LittleEndian.PutUint32(image[20:], 16)
+	binary.LittleEndian.PutUint32(image[32:], 0x1d) // LC_CODE_SIGNATURE
+	binary.LittleEndian.PutUint32(image[36:], 16)
+	binary.LittleEndian.PutUint32(image[40:], 64)
+	binary.LittleEndian.PutUint32(image[44:], uint32(len(signature)))
+	image = append(image, signature...)
+	home := filepath.Join(t.TempDir(), "alice")
+	path := filepath.Join(home, "go", "bin", "tool")
+	testutil.WriteFile(t, path, string(image))
+	makeExecutable(t, path)
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	if account.ID == "" {
+		account.ID = account.UID
+	}
+	clearCache()
+	state := settledState("darwin")
+	state.host = machosig.HostAppleSilicon
+	rows := listDir(state, account, fsscan.ClassNone, "go/bin")
+	if len(rows) != 1 || rows[0].Entry.SigningStatus != "" || rows[0].Entry.CDHash != "" ||
+		rows[0].Warning.Code != warnSignatureUndecided || rows[0].ScanComplete ||
+		rows[0].Entry.SHA256 == "" {
+		t.Errorf("rows = %+v, want no signature, %s, and the hash", rows, warnSignatureUndecided)
 	}
 }
