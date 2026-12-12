@@ -26,8 +26,8 @@ import (
 // paths the same way.
 //
 // So the column is built from a sentence table keyed by a code this package declares, plus
-// decimal integers, plus closed-enum spellings, plus -- in exactly one case -- a key that has
-// already passed a bare-identifier grammar. There is no fifth source. redact.ErrorText and
+// decimal integers, plus closed-enum spellings, the declared codes among them, plus -- in
+// exactly one case -- a key that has already passed a bare-identifier grammar. There is no fifth source. redact.ErrorText and
 // redact.Secret still run over the result when the row is published, as defense in depth.
 
 // warnCode names one thing that can go wrong. The set is closed: render refuses a code it
@@ -191,11 +191,48 @@ type warning struct {
 	Source devclients.Origin // which client's list, from devclients' closed set
 	Shape  parseShape        // what about the document defeated the parser
 	Value  string            // a JSON value kind, validated against jsonValueKinds
+
+	// Also lists the further codes noted on a row that already has a finding. Code and the
+	// details above stay those of the first finding, and render reports these as also=.
+	// Set it through note or merge.
+	Also []warnCode
 }
 
 // empty reports whether this warning says anything. The zero value is "no finding", which is
 // what a healthy server row carries.
 func (w warning) empty() bool { return w.Code == "" }
+
+// note returns w with code recorded: as the finding when w is empty, and otherwise in Also,
+// unless it is Code or Also already lists it. A row reports one warning, so this is how a
+// second finding on the same row stays visible without displacing the first.
+func (w warning) note(code warnCode) warning {
+	if code == "" {
+		return w
+	}
+	if w.empty() {
+		return warning{Code: code}
+	}
+	if code == w.Code || slices.Contains(w.Also, code) {
+		return w
+	}
+	// Clipped so the append allocates, and a copy of w that shares the backing array does
+	// not see this code.
+	w.Also = append(slices.Clip(w.Also), code)
+	return w
+}
+
+// merge returns w with other's codes noted, or other itself when w is empty, so a first
+// finding keeps its details and a later one adds only its codes.
+func (w warning) merge(other warning) warning {
+	if w.empty() {
+		return other
+	}
+	w = w.note(other.Code)
+	for _, code := range other.Also {
+		w = w.note(code)
+	}
+	return w
+}
 
 // withKey sets Key only if the candidate passes the grammar and the redaction the warning column
 // gets on output leaves it unchanged, and reports nothing otherwise. A key the redaction would
@@ -470,7 +507,7 @@ func hasScope(rows []Server, scope warnScope) bool {
 // render builds the column value.
 //
 // Everything appended here is from the sentence table, a decimal integer, a closed-enum
-// spelling, or a Key that passed identifierRe. That list is the contract, and it is short
+// spelling, a declared warning code, or a Key that passed identifierRe. That list is the contract, and it is short
 // enough to check by reading this function, which is the point of concentrating it here.
 func (w warning) render() string {
 	if w.empty() {
@@ -517,6 +554,19 @@ func (w warning) render() string {
 	if w.Key != "" && len(w.Key) <= maxReportedKeyLength && identifierRe.MatchString(w.Key) &&
 		redact.Secret(w.Key) == w.Key {
 		details = append(details, "key="+w.Key)
+	}
+	// Package constants, each checked against the sentence table, and sorted because Also
+	// is in the order the findings were noted, which differs by path.
+	var also []string
+	for _, code := range w.Also {
+		if _, declared := warnSentences[code]; declared && code != w.Code {
+			also = append(also, string(code))
+		}
+	}
+	slices.Sort(also)
+	also = slices.Compact(also)
+	if len(also) > 0 {
+		details = append(details, "also="+strings.Join(also, ","))
 	}
 	if len(details) == 0 {
 		return sentence

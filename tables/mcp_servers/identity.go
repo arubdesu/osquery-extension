@@ -101,23 +101,16 @@ func inferIdentity(s *Server) {
 //
 // Identity inference runs last, after the file has been parsed and the row materialized, so
 // anything already here came from a stage that knew more about the entry than this one can:
-// an environment variable name that is not an identifier, or an HTTP header holding the
-// credential itself rather than the name of the variable that holds it. Those name something
-// in the file an administrator has to go and change. Both sites below assigned over them
-// unconditionally, replacing that with warnUnknownLauncherOption -- which says only that this
-// table could not read a command line -- and the remediation went with it.
+// an environment variable name that is not an identifier, or an HTTP header containing the
+// credential itself rather than the name of the variable that contains it. Those name
+// something in the file an administrator has to go and change, so the earlier finding stays
+// the warning, with its sentence and details, and this one is noted in Also.
 //
-// The row also stops describing itself. scan_complete is computed from the warning one
-// statement before inference runs, so the flag reflects the warning that was erased while the
-// column reports the one that replaced it; every code reachable here today is descriptive, so
-// that inconsistency is latent rather than observed, and it is latent only by coincidence.
-//
-// A row carries one warning, so the choice is which of the two survives, and it is the
-// earlier and more specific one.
+// Displacing it would also make the row contradict itself. scan_complete is computed from the
+// warning one statement before inference runs, so the flag would describe one finding while
+// the column reported another.
 func (s *Server) noteWarning(w warning) {
-	if s.Warning.empty() {
-		s.Warning = w
-	}
+	s.Warning = s.Warning.merge(w)
 }
 
 // launcherIdentity is the one list of launchers this table understands. It dispatches

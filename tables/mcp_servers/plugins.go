@@ -895,9 +895,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 						continue
 					}
 					rows[i].ScanComplete = false
-					if rows[i].Warning.empty() {
-						rows[i].Warning = warning{Code: warnPluginShadowedDecl}
-					}
+					rows[i].Warning = rows[i].Warning.note(warnPluginShadowedDecl)
 				}
 			}
 			for _, row := range produced {
@@ -919,10 +917,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// Why the approval is unknown, when it is. Without this the row carried
 				// `unknown` with an empty warning, which reads as a scan that could not be
 				// bothered rather than as a version the client would not load. A warning
-				// already on the row wins: a parse problem in the file is a worse fact
-				// about this row than which release it came from.
-				if ref.Selection != versionSelected && row.Warning.empty() {
-					row.Warning = selectionWarning(ref.Selection)
+				// already on the row stays the warning, because a problem in the file is a
+				// worse fact about this row than which release it came from, and the
+				// selection code is noted in Also.
+				if ref.Selection != versionSelected {
+					row.Warning = row.Warning.merge(selectionWarning(ref.Selection))
 				}
 				row.rawContext = pluginSourceContext
 				row.SourceContext = pluginSourceContext

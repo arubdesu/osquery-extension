@@ -3,6 +3,7 @@ package mcp_servers
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -339,5 +340,78 @@ func TestEveryWarningCodeHasASentence(t *testing.T) {
 			t.Errorf("%s renders an empty warning, so a row would report a loss with no "+
 				"statement of what was lost", code)
 		}
+	}
+}
+
+// A row with one finding renders exactly as it did before also= existed.
+func TestAOneWarningRowHasNoAlsoDetail(t *testing.T) {
+	single := warning{}.note(warnEnvKeyDropped)
+	if got, want := single.render(), warnSentences[warnEnvKeyDropped]; got != want {
+		t.Errorf("render = %q, want %q", got, want)
+	}
+	counted := warning{Code: warnEnvHeaderLiteral, Count: 2}
+	want := warnSentences[warnEnvHeaderLiteral] + " [count=2]"
+	if got := counted.render(); got != want {
+		t.Errorf("render = %q, want %q", got, want)
+	}
+	// Noting the row's own code again adds nothing.
+	if got := counted.note(warnEnvHeaderLiteral).render(); got != want {
+		t.Errorf("render after noting the same code = %q, want %q", got, want)
+	}
+}
+
+// Every further code is listed once, sorted, after the first finding's details, and a code
+// with no sentence is not listed.
+func TestAlsoListsEachFurtherCodeOnceInSortedOrder(t *testing.T) {
+	noted := warning{Code: warnEnvHeaderLiteral, Count: 1}.
+		note(warnURLEndpointDropped).
+		note(warnEnvKeyDropped).
+		note(warnURLEndpointDropped).
+		note(warnCode("not_a_declared_code"))
+	want := warnSentences[warnEnvHeaderLiteral] +
+		" [count=1; also=env_key_dropped,url_endpoint_dropped]"
+	if got := noted.render(); got != want {
+		t.Errorf("render = %q, want %q", got, want)
+	}
+	// Two notes on copies of one warning stay separate even when its array has room.
+	base := warning{Code: warnEnvHeaderLiteral}.note(warnEnvKeyDropped)
+	base.Also = slices.Grow(base.Also, 4)
+	first := base.note(warnUserIDDropped)
+	_ = base.note(warnURLEndpointDropped)
+	if want := []warnCode{warnEnvKeyDropped, warnUserIDDropped}; !slices.Equal(first.Also, want) {
+		t.Errorf("Also = %v, want %v: a later note wrote into a shared array", first.Also, want)
+	}
+}
+
+// serverToRow kept the first column drop and discarded the rest, so a row whose env_keys and
+// endpoint were both emptied said only one of them was.
+func TestServerToRowListsEveryDroppedColumn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		warning warning
+		want    string
+	}{
+		{
+			name: "no earlier warning",
+			want: warnSentences[warnURLEndpointDropped] + " [also=env_key_dropped]",
+		},
+		{
+			name:    "an earlier warning",
+			warning: warning{Code: warnEnvHeaderLiteral, Count: 1},
+			want: warnSentences[warnEnvHeaderLiteral] +
+				" [count=1; also=env_key_dropped,url_endpoint_dropped]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := serverToRow(Server{
+				ServerName: "srv",
+				URL:        "not a url",
+				EnvKeys:    []string{"bad-name", "GOOD_NAME"},
+				Warning:    tc.warning,
+			})
+			if row["warning"] != tc.want {
+				t.Errorf("warning = %q, want %q", row["warning"], tc.want)
+			}
+		})
 	}
 }

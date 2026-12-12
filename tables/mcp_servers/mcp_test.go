@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1831,11 +1832,11 @@ func TestLaunchersReadTheirOwnOptions(t *testing.T) {
 	}
 }
 
-// Identity inference assigned its warning unconditionally, erasing whatever parsing or
-// materialization had already found -- an environment variable name that is not an identifier,
-// or a TOML header holding the credential itself. Those name something in the file to go and
-// change; warnUnknownLauncherOption says only that a command line could not be read. A row
-// carries one warning, so the more specific and earlier finding is the one that survives.
+// Identity inference must not erase what parsing or materialization already found, such as an
+// environment variable name that is not an identifier or a TOML header containing the
+// credential itself. Those name something in the file to go and change, while
+// warnUnknownLauncherOption says only that a command line could not be read. The earlier
+// finding stays the warning, with its details, and the launcher code is noted in Also.
 func TestIdentityInferenceKeepsAnEarlierWarning(t *testing.T) {
 	// One unrecognised option, spelled into each launcher's own grammar so that every
 	// scanner actually reaches the refusal: the npx closure assigns the warning itself and
@@ -1862,9 +1863,14 @@ func TestIdentityInferenceKeepsAnEarlierWarning(t *testing.T) {
 				Warning: earlier,
 			}
 			inferIdentity(&server)
-			if server.Warning != earlier {
+			if server.Warning.Code != earlier.Code || server.Warning.Count != earlier.Count {
 				t.Errorf("warning = %+v, want the earlier finding %+v",
 					server.Warning, earlier)
+			}
+			// Without this the launcher's finding is lost, and the row does not say the
+			// identity columns are empty because of an option this table could not read.
+			if !slices.Equal(server.Warning.Also, []warnCode{warnUnknownLauncherOption}) {
+				t.Errorf("Also = %v, want [%s]", server.Warning.Also, warnUnknownLauncherOption)
 			}
 			// The identity stays empty: keeping the earlier warning is about what the row
 			// reports, not about trusting an argument list this table cannot read.

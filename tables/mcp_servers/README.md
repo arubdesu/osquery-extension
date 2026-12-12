@@ -288,7 +288,7 @@ That is not fastidiousness. Four columns were built by concatenating an error me
 
 ### Warning codes
 
-Every `warning` value is one sentence from `warnSentences` in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use; the column publishes the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words. A warning either sits on a server row, about that row, or is a diagnostic row of its own, which always reads `scan_complete = 0`. A server row carries at most one warning, and a finding that rows are missing takes precedence over a dropped column. Each code's effect on `scan_complete` is its scope, set in `scope()` in `warnings.go`, and a code with no scope is treated as source scope.
+Every `warning` value is one sentence from `warnSentences` in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use. The column reports the first finding as its sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words. A warning either sits on a server row, about that row, or is a diagnostic row of its own, which always reads `scan_complete = 0`. A server row has one warning, whose sentence and details are those of its first finding, and a finding that rows are missing comes before a dropped column. Every further distinct code on the same row is listed in that warning's `also=` detail, so a row whose columns were emptied for more than one reason names each reason. Each code's effect on `scan_complete` is its scope, set in `scope()` in `warnings.go`, and a code with no scope is treated as source scope.
 
 | Detail | What it holds |
 | --- | --- |
@@ -301,6 +301,19 @@ Every `warning` value is one sentence from `warnSentences` in `warnings.go`, fol
 | `shape=` | what defeated the parser: `unterminated_block_comment`, `top_level_is_not_an_object` for a document that is `null`, `envelope_present_but_undecodable` for a JSON envelope or a Codex `mcp_servers` table none of whose entries decode, `value_has_the_wrong_type` or `unrecognised` |
 | `value=` | a JSON value kind: `string`, `number`, `bool`, `array`, `object` or `null` |
 | `key=` | a configuration key that passed `^[A-Za-z_][A-Za-z0-9_.-]*$`, is at most 64 characters and contains nothing the output redaction would replace, such as a known credential format |
+| `also=` | the codes of the further findings on a server row, after the first finding's details, separated by commas, sorted and each listed once, such as `[count=1; also=env_key_dropped,url_endpoint_dropped]`. Absent on a row with one finding |
+
+#### How findings on one server row combine
+
+The first finding a row gets is its warning, with its sentence and details. Each later finding adds only its code to `also=`, unless that code is already the warning's code or already listed, so the list is bounded by the codes in the tables below. Its details, such as a second `count=`, are not reported. A server row gets its findings in this order:
+
+1. Parsing the entry. A Codex entry that supplies an HTTP header value literally gets `env_header_literal_value` with its count, and environment variable names it drops add `env_key_dropped`. A JSON entry that drops names gets `env_key_dropped` with its count.
+2. Identity inference, after `scan_complete` is set from the warning so far: `unknown_launcher_option` and `identity_dropped`.
+3. A Claude Code plugin's merge: `plugin_declaration_shadowed` on an earlier definition when a later source in the plugin fails, and `plugin_version_superseded` or `plugin_selection_unknown` on a version the client would not load.
+4. Building the output row, where each column check that empties a column adds its code: `command_basename_dropped`, `identity_dropped`, `server_name_unrepresentable`, `source_context_path_dropped`, `url_endpoint_dropped`, `env_key_dropped` and `user_id_dropped`.
+5. Rendering, which writes the warning's sentence, its details, and then `also=`.
+
+Each column-drop code names the column it emptied, so `also=` also says which columns are empty on purpose. A query that looks for a code must match both places, because the first finding appears as its sentence and the rest appear as codes: `warning LIKE 'environment variable names%' OR warning LIKE '%also=%env_key_dropped%'`. Only the warning's own code decides `scan_complete`. Every code that can reach `also=` is descriptive except `plugin_declaration_shadowed`, which sets the row's `scan_complete` to `0` itself.
 
 **User scope: rows for the user, and no server row changes.** `source_path` names the home, or the roster's default directory when the finding has no home. A directory the roster declares for an account it skipped is published only when it is absolute and clean, so an `account_home_not_absolute` row has an empty `source_path` when the directory is relative or has a `..`.
 

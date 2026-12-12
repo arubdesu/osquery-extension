@@ -180,16 +180,15 @@ func userConstraint(qc table.QueryContext) map[string]struct{} {
 // value because the value did not match its format are different facts, and the second is
 // one an operator may want to go and look at.
 func serverToRow(s Server) map[string]string {
-	// The warning a column drop records, if the row does not already carry one.
+	// The warning a column drop records. A row with no warning gets the first drop's code as
+	// its warning, and every further code is noted in Also, so render lists each column this
+	// row emptied after the first finding's details.
 	//
-	// Discovery findings take precedence over column drops, because they mean rows are
-	// missing while a drop means one field of a present row is empty. A row with both keeps
-	// the more serious.
+	// Discovery findings keep their place as the warning, because they mean rows are
+	// missing while a drop means one field of a present row is empty.
 	note := s.Warning
 	recordDrop := func(code warnCode) {
-		if note.empty() {
-			note = warning{Code: code}
-		}
+		note = note.note(code)
 	}
 
 	basename, basenameDropped := allowedCommandBasename(

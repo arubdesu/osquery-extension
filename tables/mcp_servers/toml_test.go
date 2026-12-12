@@ -723,8 +723,9 @@ X-Other-Auth = "literal value two"
 	}
 }
 
-// When an entry does both things the row reports the literal header, because a credential in
-// the file outranks a name this column could not publish, and a row carries one warning.
+// When an entry does both things the row's warning is the literal header, because a credential
+// in the file outranks a name this column could not report, and the dropped name is noted in
+// Also so the row still says env_keys was emptied.
 func TestCodexLiteralHeaderOutranksADroppedKey(t *testing.T) {
 	servers, err := extractCodexTOML([]byte(`
 [mcp_servers.both]
@@ -740,6 +741,10 @@ Authorization = "Bearer literal-value"
 	if servers[0].Warning.Code != warnEnvHeaderLiteral || servers[0].Warning.Count != 1 {
 		t.Errorf("warning = %+v, want %s with Count 1",
 			servers[0].Warning, warnEnvHeaderLiteral)
+	}
+	if !slices.Equal(servers[0].Warning.Also, []warnCode{warnEnvKeyDropped}) {
+		t.Errorf("Also = %v, want [%s]: the dropped name is otherwise not reported",
+			servers[0].Warning.Also, warnEnvKeyDropped)
 	}
 }
 

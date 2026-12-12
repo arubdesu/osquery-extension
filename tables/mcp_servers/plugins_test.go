@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1403,4 +1404,50 @@ func TestARepeatedDeclarationReportsItsFileOnce(t *testing.T) {
 	if servers != 1 {
 		t.Errorf("the healthy server was listed %d times, want once", servers)
 	}
+}
+
+// A plugin row that already has a warning kept it and lost the plugin finding, so a superseded
+// version's row with a dropped environment key said nothing about the version, and a
+// shadowed definition's row said nothing about the shadowing.
+func TestPluginFindingsAreNotedBesideAnEarlierWarning(t *testing.T) {
+	const withBadKey = `{"mcpServers":{"srv":{"command":"npx","args":["x"],"env":{"bad-name":"v"}}}}`
+	t.Run("superseded version", func(t *testing.T) {
+		home := t.TempDir()
+		testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+			`{"enabledPlugins":{"p@mp":true}}`)
+		base := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p")
+		testutil.WriteFile(t, filepath.Join(base, "1.0.0", ".mcp.json"), withBadKey)
+		testutil.WriteFile(t, filepath.Join(base, "2.0.0", ".mcp.json"),
+			`{"mcpServers":{"current":{"command":"npx","args":["x"]}}}`)
+		writeInstalledPlugins(t, home, map[string]string{"p@mp": "2.0.0"})
+		assertPluginRowAlso(t, home, warnEnvKeyDropped, warnPluginSuperseded)
+	})
+	t.Run("shadowed definition", func(t *testing.T) {
+		home := t.TempDir()
+		testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+			`{"enabledPlugins":{"p@mp":true}}`)
+		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+		testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), withBadKey)
+		testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+			`{"name":"p","mcpServers":{"srv":{"command":123}}}`)
+		writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+		assertPluginRowAlso(t, home, warnEnvKeyDropped, warnPluginShadowedDecl)
+	})
+}
+
+func assertPluginRowAlso(t *testing.T, home string, wantCode, wantAlso warnCode) {
+	t.Helper()
+	for _, row := range discoverForTest("alice", home) {
+		if row.ServerName != "srv" {
+			continue
+		}
+		if row.Warning.Code != wantCode {
+			t.Fatalf("warning = %+v, want %s (fixture wrong)", row.Warning, wantCode)
+		}
+		if !slices.Equal(row.Warning.Also, []warnCode{wantAlso}) {
+			t.Errorf("Also = %v, want [%s]", row.Warning.Also, wantAlso)
+		}
+		return
+	}
+	t.Fatal("no row for srv")
 }

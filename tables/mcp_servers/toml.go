@@ -124,19 +124,18 @@ func materializeTOML(in map[string]tomlServerEntry) []Server {
 		}
 		keys, droppedKeys, literalHeaders := tomlEnvKeys(entry)
 		server.EnvKeys = keys
-		// A row carries one warning, so when an entry does both things the more serious one
-		// is reported: a header written as a literal value means the configuration file on
-		// disk holds the credential, while a dropped name means this column could not
-		// publish an identifier. The counts were wrong in both directions before -- the
-		// dropped names were not reported at all, and a literal header was reported as
-		// Count: 1 however many of them the entry had -- which left the TOML path quieter
-		// than the JSON one on identical configurations, since materialize() has always
-		// reported a real dropped count.
-		switch {
-		case literalHeaders > 0:
+		// A row reports one warning, so when an entry does both things the more serious one
+		// is the warning, with its count: a header written as a literal value means the
+		// configuration file on disk contains the credential, while a dropped name means this
+		// column could not report an identifier. The dropped names are then noted in Also,
+		// so the row still says env_keys was emptied, without their count. Each count is
+		// the real number, so the TOML path reports what materialize() reports for JSON.
+		if literalHeaders > 0 {
 			server.Warning = warning{Code: warnEnvHeaderLiteral, Count: literalHeaders}
-		case droppedKeys > 0:
-			server.Warning = warning{Code: warnEnvKeyDropped, Count: droppedKeys}
+		}
+		if droppedKeys > 0 {
+			server.Warning = server.Warning.merge(
+				warning{Code: warnEnvKeyDropped, Count: droppedKeys})
 		}
 		out = append(out, server)
 	}
