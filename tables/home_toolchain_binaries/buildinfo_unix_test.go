@@ -446,10 +446,11 @@ func TestACompressedNameTableIsNotExpanded(t *testing.T) {
 // TestACachedVersionKeepsOnlyItsOwnBytes: the build information string debug/buildinfo returns
 // has every build setting, such as a long -ldflags, and the module path and version it parses are
 // cut from it, so the values readVersion keeps, which the inspection cache retains, are copies.
-// A binary with 256 KiB of -ldflags leaves well under that alive once read.
+// A binary with 120 KiB of -ldflags, under Linux's 128 KiB limit on one environment string,
+// leaves well under that alive once read.
 func TestACachedVersionKeepsOnlyItsOwnBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tool")
-	padding := strings.Repeat("A", 256<<10)
+	padding := strings.Repeat("A", 120<<10)
 	buildGo(t, "example.com/tool", runtime.GOARCH, path, "GOFLAGS=-ldflags=-X=main.pad="+padding)
 	image, err := os.ReadFile(path)
 	if err != nil {
@@ -467,8 +468,8 @@ func TestACachedVersionKeepsOnlyItsOwnBytes(t *testing.T) {
 	if found.version.modulePath != "example.com/tool" {
 		t.Fatalf("version = %+v, want module path example.com/tool", found.version)
 	}
-	if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > 128<<10 {
-		t.Errorf("%d bytes retained after the read, want under 128 KiB", retained)
+	if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > 32<<10 {
+		t.Errorf("%d bytes retained after the read, want under 32 KiB", retained)
 	}
 	runtime.KeepAlive(found)
 	runtime.KeepAlive(image)
