@@ -97,8 +97,14 @@ func parsePipenv(data []byte) parseResult {
 		// A category is a record of its own, so many empty categories reach the record cap. One
 		// past the cap is read past, and a later value of a kept category still replaces it.
 		if _, seen := categories[key]; !seen && !budget.record() {
+			start := decoder.InputOffset()
 			if !skipJSONValue(decoder, data) {
 				return malformed
+			}
+			// pipenv still reads `default` and `develop`, so their type is kept.
+			if key == pipenvDefault || key == pipenvDevelop {
+				value := bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:")
+				notObject[key] = !bytes.HasPrefix(value, []byte("{")) && !jsonNull(value)
 			}
 			continue
 		}
@@ -642,7 +648,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 			!slices.ContainsFunc(items, func(item json.RawMessage) bool { return jsonNull(item) })
 	}
 	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK ||
-		!subdirectoryOK || !vcsOK {
+		!subdirectoryOK || !vcsOK || !pipenvJoinedFields(entry.fields, vcs == "" &&
+		(filePresent || pathPresent)) {
 		gathered.drop()
 		return
 	}
@@ -750,6 +757,36 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		}
 	}
 	gathered.add(found)
+}
+
+// pipenvJoinedFields reports whether `requirement_from_lockfile` joins an entry's `markers`,
+// `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is
+// text, and `extras`, when present, for a file or path when Python reads it as true, is a string,
+// an object, whose keys are strings, or a list of strings.
+func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
+	for _, key := range []string{"markers", "os_markers"} {
+		var value any
+		if raw, present := fields[key]; present && json.Unmarshal(raw, &value) == nil {
+			if _, isString := value.(string); pythonTrue(value) && !isString {
+				return false
+			}
+		}
+	}
+	raw, present := fields["extras"]
+	var extras any
+	if !present || json.Unmarshal(raw, &extras) != nil || (local && !pythonTrue(extras)) {
+		return true
+	}
+	switch extras := extras.(type) {
+	case string, map[string]any:
+		return true
+	case []any:
+		return !slices.ContainsFunc(extras, func(item any) bool {
+			_, isString := item.(string)
+			return !isString
+		})
+	}
+	return false
 }
 
 // pipenvPrefetchHash reports whether a hash is one pipenv's prefetch can match: `sha256:` and 64

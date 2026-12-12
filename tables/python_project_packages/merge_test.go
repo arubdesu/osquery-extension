@@ -1638,7 +1638,7 @@ func TestUVInheritedSourceIsBounded(t *testing.T) {
 	if !raceEnabled && allocated > 256<<20 {
 		t.Errorf("allocated %d bytes, want at most 256 MiB", allocated)
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
+	if elapsed := time.Since(start); !raceEnabled && elapsed > 10*time.Second {
 		t.Errorf("took %s", elapsed)
 	}
 }
@@ -1777,6 +1777,47 @@ func TestPipenvStringEntry(t *testing.T) {
 			t.Errorf("%s: %+v, want %s from pypi.org", value, result, want)
 		case want == "" && (len(result.Entries) != 0 || result.Dropped != 1):
 			t.Errorf("%s: %+v, want dropped", value, result)
+		}
+	}
+}
+
+// TestPipenvFieldTypes: `requirement_from_lockfile` joins a truthy `markers` or `os_markers` as
+// text and an index package's present `extras` as a list of strings, and a file's truthy
+// `extras`, so another type fails its requirement and the entry is dropped.
+func TestPipenvFieldTypes(t *testing.T) {
+	for fields, wantListed := range map[string]bool{
+		`"version": "==3.10", "markers": true`:                                   false,
+		`"version": "==3.10", "os_markers": 1`:                                   false,
+		`"version": "==3.10", "markers": ["os_name == 'nt'"]`:                    false,
+		`"version": "==3.10", "markers": false`:                                  true,
+		`"version": "==3.10", "markers": "os_name == 'nt'"`:                      true,
+		`"version": "==3.10", "extras": [1]`:                                     false,
+		`"version": "==3.10", "extras": null`:                                    false,
+		`"version": "==3.10", "extras": ["socks"]`:                               true,
+		`"version": "==3.10", "extras": "socks"`:                                 true,
+		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": null`: true,
+		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": [1]`:  false,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}]}, "default": {"idna": {` + fields + `}}}`))
+		if listed := len(result.Entries) == 1 && result.Dropped == 0; listed != wantListed {
+			t.Errorf("%s: %+v, want listed %v", fields, result, wantListed)
+		}
+	}
+}
+
+// TestPipenvRequiredCategoryPastCap: past the record cap, a `default` or `develop` that is not an
+// object or null still makes the file malformed, as pipenv reads both for every project.
+func TestPipenvRequiredCategoryPastCap(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": []}`)
+	for index := range maxRecordsPerFile {
+		built.WriteString(`, "c` + strconv.Itoa(index) + `": {}`)
+	}
+	for value, wantMalformed := range map[string]bool{`[]`: true, `null`: false, `{}`: false} {
+		result := parsePipenv([]byte(built.String() + `, "default": ` + value + `}`))
+		if result.Malformed != wantMalformed {
+			t.Errorf("default %s: malformed %v, want %v", value, result.Malformed, wantMalformed)
 		}
 	}
 }
@@ -1982,7 +2023,7 @@ func TestPoetryMarkerStringsOnce(t *testing.T) {
 		if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 {
 			t.Errorf("%+v, want one package", result)
 		}
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
+		if elapsed := time.Since(start); !raceEnabled && elapsed > 5*time.Second {
 			t.Errorf("took %v", elapsed)
 		}
 	}

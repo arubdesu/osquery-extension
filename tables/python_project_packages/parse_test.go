@@ -1783,6 +1783,85 @@ func TestPoetryOrderedWildcard(t *testing.T) {
 	}
 }
 
+// TestPoetryLongNumberOnlyInVersions: a run of more than 4,300 digits is unchecked in a comparison
+// `SingleMarker` reads as a version, where `int` reads it, and read in a string comparison.
+func TestPoetryLongNumberOnlyInVersions(t *testing.T) {
+	digits := strings.Repeat("1", 4301)
+	for marker, wantUnchecked := range map[string]bool{
+		`os_name == "` + digits + `"`:          false,
+		`python_version == "3.` + digits + `"`: true,
+		`platform_release == "` + digits + `"`: true,
+	} {
+		ok, unchecked := poetryMarker(marker)
+		if !ok || unchecked != wantUnchecked {
+			t.Errorf("%.40s: ok %v unchecked %v, want unchecked %v", marker, ok, unchecked,
+				wantUnchecked)
+		}
+	}
+}
+
+// TestUVRequirementIndexURL: a registry requirement's `index` is a URL rust-url parses, so one
+// with no scheme fails every form and the file, and one whose parse this table does not decide is
+// unchecked.
+func TestUVRequirementIndexURL(t *testing.T) {
+	for index, want := range map[string]string{
+		"not a url":                  "malformed",
+		"":                           "malformed",
+		"https://example.com/simple": "read",
+		"foo:bar":                    "unchecked",
+		"https://xn--/simple":        "unchecked",
+	} {
+		manifest := "[manifest]\nrequirements = [{ name = \"idna\", index = \"" + index + "\" }]\n\n"
+		result := parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != want {
+			t.Errorf("%q: %s, want %s", index, got, want)
+		}
+	}
+}
+
+// TestPoetryGitHostAsParsed: Poetry rewrites a git source's URL as `ParsedUrl.parse` reads it, so
+// a host its patterns read differently, such as `example.c` for `https://example.com`, is withheld
+// and counted.
+func TestPoetryGitHostAsParsed(t *testing.T) {
+	for location, want := range map[string]string{"https://example.com": "",
+		"https://github.com/o/r.git": "github.com", "git@github.com:o/r.git": "github.com"} {
+		source := poetryPackage("demo", "1.0", "files = []", "[package.source]\ntype = \"git\"\n"+
+			"url = \""+location+"\"\nresolved_reference = \""+strings.Repeat("a", 40)+"\"")
+		result := parsePoetry([]byte(poetryLock("2.0", source)))
+		if len(result.Entries) != 1 || result.Entries[0].Host != want ||
+			(want == "" && result.DroppedValues == 0) {
+			t.Errorf("%s: %+v, want host %q", location, result, want)
+		}
+	}
+}
+
+// TestUVInheritedSourceHashedOnce: many edges to one package with a long source cost time linear
+// in the file, as a package's source is compared by a number, not hashed for each edge.
+func TestUVInheritedSourceHashedOnce(t *testing.T) {
+	var built strings.Builder
+	built.WriteString("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\ndependencies = [\n")
+	for index := range 10000 {
+		built.WriteString("{ name = \"idna\", extra = [\"e" + strconv.Itoa(index) + "\"] },\n")
+	}
+	built.WriteString("]\n\n[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = { registry = " +
+		"\"https://example.com/" + strings.Repeat("a", 4<<20) + "\" }\n\n")
+	start := time.Now()
+	result := parseUV([]byte(uvLock(built.String())))
+	if elapsed := time.Since(start); !raceEnabled && elapsed > 2*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+	if result.Malformed || len(result.Entries) != 1 {
+		t.Errorf("result: %+v, want idna", result.Entries)
+	}
+}
+
 // TestPoetryConstraintModes: `parse_constraint`, which a dependency's `python` and an extra's
 // requirement are read with, lets pre-releases through where `parse_marker_version_constraint`,
 // for `python-versions`, does not, so `!=1.*` and `!=2` beside `<=2` leave `2.dev0`, and an
@@ -1840,7 +1919,7 @@ func TestPoetryGitURL(t *testing.T) {
 		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#egg=package&subdirectory=project_dir",
 		"https://github.com/python-poetry/poetry-core.git", "github.com:{}ab",
 		"https://github.com/o/r.git\n"} {
-		if ok, unchecked := poetryGitURL(location); !ok || unchecked {
+		if ok, unchecked, _, _ := poetryGitURL(location); !ok || unchecked {
 			t.Errorf("%q: ok %v unchecked %v, want read", location, ok, unchecked)
 		}
 	}
@@ -1850,7 +1929,7 @@ func TestPoetryGitURL(t *testing.T) {
 		"git@github.com:repo": false, "git@github.com:repo.git": false, "github.com::ab": false,
 		"github.com//ab":                false,
 		"https://example.com/o/r\u00e9": true} {
-		if ok, unchecked := poetryGitURL(location); ok || unchecked != want {
+		if ok, unchecked, _, _ := poetryGitURL(location); ok || unchecked != want {
 			t.Errorf("%q: ok %v unchecked %v, want refused with unchecked %v", location, ok,
 				unchecked, want)
 		}

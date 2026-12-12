@@ -80,6 +80,9 @@ type uvDependency struct {
 	// specifier, index or conflict, which may select some of the packages of its name and not
 	// others. uvKey leaves it out.
 	selective bool
+	// sourceID numbers a package's source in an ID, which then has no source value or
+	// subdirectory, so a map keyed by IDs never hashes a long source for each lookup.
+	sourceID int
 }
 
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
@@ -194,26 +197,50 @@ func uvGitTwin(packages []uvPackage, resolver uvResolver) bool {
 // by name alone when one package has that name, and with a source, and a version unless the
 // source is a source tree, when several do or none does, with the version and source of the one
 // package of that name filled in where the dependency leaves them out. Each package's ID is
-// computed once, so a dependency that leaves its source out costs what its own text costs however
-// long the source it inherits.
+// computed once, with its source numbered (intern), so a dependency that leaves its source out
+// costs what its own text costs however long the source it inherits.
 type uvResolver struct {
-	own   []uvDependency
-	count map[string]int
-	only  map[string]uvDependency
+	own     []uvDependency
+	count   map[string]int
+	only    map[string]uvDependency
+	sources map[uvSourceKey]int
+}
+
+// uvSourceKey is a package's source as uvKey compares it.
+type uvSourceKey struct {
+	kind, value, subdirectory string
 }
 
 // newUVResolver computes each package's ID.
 func newUVResolver(packages []uvPackage) uvResolver {
 	resolver := uvResolver{own: make([]uvDependency, len(packages)),
-		count: make(map[string]int, len(packages)), only: make(map[string]uvDependency, len(packages))}
+		count: make(map[string]int, len(packages)), only: make(map[string]uvDependency, len(packages)),
+		sources: make(map[uvSourceKey]int, len(packages))}
 	for index, read := range packages {
-		own := uvKey(uvDependency{name: read.name, version: read.version, sourceKind: read.sourceKind,
-			sourceValue: read.sourceValue, sourceSubdirectory: read.sourceSubdirectory})
+		own := resolver.intern(uvKey(uvDependency{name: read.name, version: read.version,
+			sourceKind: read.sourceKind, sourceValue: read.sourceValue,
+			sourceSubdirectory: read.sourceSubdirectory}), true)
 		resolver.own[index] = own
 		resolver.count[own.name]++
 		resolver.only[own.name] = own
 	}
 	return resolver
+}
+
+// intern replaces a key's source with its number, numbering a new one when add is set. A source
+// no package has keeps its value, and so equals no package's ID.
+func (resolver uvResolver) intern(id uvDependency, add bool) uvDependency {
+	key := uvSourceKey{id.sourceKind, id.sourceValue, id.sourceSubdirectory}
+	number, found := resolver.sources[key]
+	if !found {
+		if !add {
+			return id
+		}
+		number = len(resolver.sources) + 1
+		resolver.sources[key] = number
+	}
+	id.sourceValue, id.sourceSubdirectory, id.sourceID = "", "", number
+	return id
 }
 
 // resolve returns the ID a dependency names, and reports whether uv reads the dependency as one.
@@ -223,7 +250,7 @@ func (resolver uvResolver) resolve(dependency uvDependency) (uvDependency, bool)
 	if count != 1 {
 		explicit := dependency.sourceKind != "" &&
 			(dependency.version != "" || uvSourceTree(dependency.sourceKind))
-		return uvKey(dependency), explicit
+		return resolver.intern(uvKey(dependency), false), explicit
 	}
 	id := resolver.only[name]
 	if dependency.version != "" {
@@ -232,8 +259,9 @@ func (resolver uvResolver) resolve(dependency uvDependency) (uvDependency, bool)
 	if dependency.sourceKind != "" {
 		source := uvKey(uvDependency{sourceKind: dependency.sourceKind,
 			sourceValue: dependency.sourceValue, sourceSubdirectory: dependency.sourceSubdirectory})
-		id.sourceKind, id.sourceValue, id.sourceSubdirectory = source.sourceKind,
-			source.sourceValue, source.sourceSubdirectory
+		id.sourceKind, id.sourceValue, id.sourceSubdirectory, id.sourceID = source.sourceKind,
+			source.sourceValue, source.sourceSubdirectory, 0
+		id = resolver.intern(id, false)
 	}
 	return id, true
 }
@@ -1268,11 +1296,39 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 			return true, false
 		}
 	}
-	// The registry form also has an optional `index` URL, so one that is not a string fails it.
+	// The registry form also has an optional `index` URL, so one that is not a string, or that
+	// rust-url refuses, fails it, and with it every form.
 	specifier, ok := optionalString(table["specifier"])
-	_, indexOK := optionalString(table["index"])
-	return ok && indexOK && uvSpecifiers(specifier), false
+	index, indexOK := optionalString(table["index"])
+	if !ok || !indexOK || !uvSpecifiers(specifier) {
+		return false, false
+	}
+	if table["index"] == nil {
+		return true, false
+	}
+	decided, parsed := uvIndexURL(index)
+	return parsed || !decided, !decided
 }
+
+// uvIndexURL reports whether this table decides whether rust-url parses a URL, and if so whether
+// it does: one with no scheme is refused, as there is no base URL, and an http or https URL is
+// read when its authority is one uv's URL parser accepts (uvAuthority) and no host rust-url's
+// domain checks decide (uvHostUnsure). Another scheme is not decided.
+func uvIndexURL(location string) (decided, parsed bool) {
+	location = uvURLInput(location)
+	if !uvSchemeRe.MatchString(location) {
+		return true, false
+	}
+	scheme, rest, _ := strings.Cut(location, ":")
+	scheme = strings.ToLower(scheme)
+	if (scheme != "http" && scheme != "https") || uvHostUnsure(location) {
+		return false, false
+	}
+	return true, uvAuthority(scheme, rest)
+}
+
+// uvSchemeRe is a URL scheme as rust-url reads one, before its `:`.
+var uvSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 
 // uvDirectURL reports whether this table decides how uv reads a requirement's url, an http or
 // https URL whose authority uv's URL parser accepts (uvAuthority) with no host rust-url's domain
@@ -2092,7 +2148,7 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			for _, dependency := range section.dependencies {
 				key, resolved := resolver.resolve(dependency)
 				if requirements || !resolved {
-					key = uvKey(dependency)
+					key = resolver.intern(uvKey(dependency), false)
 				}
 				target := declared
 				switch {

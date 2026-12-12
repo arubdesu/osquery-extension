@@ -12,9 +12,10 @@ import (
 // poetryMarker reports whether poetry-core 2.5.0's `parse_marker` reads a marker string without an
 // error (src/poetry/core/version/markers.py), and whether the answer depends on what this table
 // cannot see: a nesting deeper than poetryMarkerDepth, where Python's recursion limit decides, or
-// a number of more than 4,300 digits, which `int` refuses on Python 3.11 and later only, a version
-// packaging 26.3 matches differently from Python 3.11.5 on (poetrySingleVersion), or comparisons
-// that `parse_marker` may merge into one it reads back from text that can differ (poetryMergeClass).
+// a version number of more than 4,300 digits, which `int` refuses on Python 3.11 and later only,
+// a version packaging 26.3 matches differently from Python 3.11.5 on (poetrySingleVersion), or
+// comparisons that `parse_marker` may merge into one it reads back from text that can differ
+// (poetryMergeClass).
 // `<empty>`, an empty string and `*` are read without parsing. Anything else is lexed and parsed
 // with the grammar in grammars/markers.lark, and each comparison is built as `SingleMarker` builds
 // it.
@@ -65,7 +66,7 @@ func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
 			parser.unchecked = parser.unchecked || most > poetryMergeCompound
 		}
 	}
-	return syntax, ok, parser.unchecked || poetryLongNumber(marker)
+	return syntax, ok, parser.unchecked
 }
 
 // poetryMarkerDepth is the parenthesis depth past which Python's recursion limit, reached in
@@ -184,7 +185,10 @@ func (parser *poetryMarkerParser) item() bool {
 		return false
 	}
 	ok, unchecked, level := poetrySingleMarker(name, operator, value, !nameFirst)
-	parser.unchecked = parser.unchecked || unchecked
+	// A version's number of more than 4,300 digits is read on Python 3.10 and refused by `int`
+	// from 3.11 on. A string comparison converts none.
+	parser.unchecked = parser.unchecked || unchecked ||
+		(poetryVersionLike[name] && poetryLongNumber(value))
 	// lark parses the whole text before `_compact_markers` builds a comparison.
 	parser.invalid = parser.invalid || !ok
 	if ok && parser.dependency && (name == "python_version" || name == "python_full_version") &&

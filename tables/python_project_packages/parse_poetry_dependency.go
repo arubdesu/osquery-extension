@@ -144,7 +144,7 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 	switch {
 	case present("git"):
 		if location, isString := constraint["git"].(string); isString && location != "" {
-			if ok, unchecked = poetryGitURL(location); !ok && !unchecked {
+			if ok, unchecked, _, _ = poetryGitURL(location); !ok && !unchecked {
 				return false, false
 			}
 		} else if !isString && pythonTrue(constraint["git"]) {
@@ -228,14 +228,25 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 // which `PackageSpecification` parses for a git source or dependency, and whether that is
 // unchecked. Its patterns are matched with `\w` and `\d` of ASCII only, which Python's Unicode ones
 // also match, so a URL read here is read by Poetry, and one refused with a character outside
-// ASCII is unchecked.
-func poetryGitURL(location string) (ok, unchecked bool) {
-	for _, pattern := range poetryGitURLRes {
-		if pyFullMatch(pattern, location) {
-			return true, false
+// ASCII is unchecked. It also returns the host the first pattern that matches reads, its
+// `resource`, which `ParsedUrl.url` writes the URL with, as Go's matcher picks the submatches a
+// backtracking one does, and reports whether that is the host Poetry reads, which is not known for
+// a URL with a character outside ASCII, where another pattern may match in Python first.
+func poetryGitURL(location string) (ok, unchecked bool, resource string, known bool) {
+	ascii := !strings.ContainsFunc(location, func(char rune) bool { return char > 0x7f })
+	// Python's `$` also matches before a last line feed.
+	texts := []string{location}
+	if trimmed, found := strings.CutSuffix(location, "\n"); found {
+		texts = append(texts, trimmed)
+	}
+	for _, text := range texts {
+		for _, pattern := range poetryGitURLRes {
+			if match := pattern.FindStringSubmatch(text); match != nil {
+				return true, false, match[pattern.SubexpIndex("resource")], ascii
+			}
 		}
 	}
-	return false, strings.ContainsFunc(location, func(char rune) bool { return char > 0x7f })
+	return false, !ascii, "", false
 }
 
 // poetryGitURLRes are PATTERNS of vcs/git.py, anchored at both ends as `re.match` and `$` are.
@@ -253,15 +264,19 @@ var poetryGitURLRes = func() []*regexp.Regexp {
 	)
 	var patterns []*regexp.Regexp
 	for _, pattern := range []string{
-		`^(?:git\+)?(?:git|ssh|rsync|file)://(?:` + user + `@)?(?:` + resource + `)?` + tail,
-		`^(?:git\+)?https?://(?:` + user + `(?::` + restricted + `*)?@)?(?:` + resource + `)?` + tail,
-		`^(?:git\+)?[A-Za-z0-9_]+://(?:` + user + `@)?` + resource + `:?(?::[0-9]+)?` + path + name +
+		`^(?:git\+)?(?:git|ssh|rsync|file)://(?:` + user + `@)?(?P<resource>` + resource + `)?` + tail,
+		`^(?:git\+)?https?://(?:` + user + `(?::` + restricted + `*)?@)?(?P<resource>` + resource +
+			`)?` + tail,
+		`^(?:git\+)?[A-Za-z0-9_]+://(?:` + user + `@)?(?P<resource>` + resource + `:?)(?::[0-9]+)?` +
+			path + name +
 			`(?:\.git|/)?` + suffix,
-		`^(?:` + user + `@)?` + resource + `(?::[0-9]+)?[:/]` + path + `/` + name + `(?:\.git|/)?` +
+		`^(?:` + user + `@)?(?P<resource>` + resource + `)(?::[0-9]+)?[:/]` + path + `/` + name +
+			`(?:\.git|/)?` +
 			suffix,
 		// `r"[:/]{{1,2}}"` is a raw string, not an f-string, so Python reads a `{` once or twice
 		// and then a `}`.
-		`^(?:` + user + `@)?` + resource + `[:/]\{{1,2}\}` + path + name + `(?:\.git|/)?` + suffix,
+		`^(?:` + user + `@)?(?P<resource>` + resource + `)[:/]\{{1,2}\}` + path + name +
+			`(?:\.git|/)?` + suffix,
 	} {
 		patterns = append(patterns, regexp.MustCompile(pattern))
 	}
