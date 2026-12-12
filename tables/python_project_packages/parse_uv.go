@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // uv.lock is TOML that uv writes and reads with its own schema (`LockWire`, `PackageWire`,
@@ -103,6 +105,9 @@ func parseUV(data []byte) parseResult {
 	}
 	tables, ok := tableList(packagesValue)
 	if !ok {
+		return malformed
+	}
+	if !uvLockNames(document) {
 		return malformed
 	}
 	var budget recordBudget
@@ -367,7 +372,8 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	// uv refuses a file with a package, dependency or member name, or an extra or group name, that
 	// is not a name its grammar accepts (`PackageName`, `ExtraName` and `GroupName` in
 	// crates/uv-normalize), which nameRe matches.
-	if read.name, ok = table["name"].(string); !ok || !nameRe.MatchString(read.name) {
+	if read.name, ok = table["name"].(string); !ok || !nameRe.MatchString(read.name) ||
+		!uvPackageNames(table) {
 		return read, false
 	}
 	// uv parses a present `version` as a PEP 440 version, which an empty string is not, and
@@ -445,6 +451,310 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	}
 	read.sections = append(read.sections, groups...)
 	return read, true
+}
+
+// uvLockNames reports whether every name uv reads outside the packages, in fields the table does
+// not otherwise read, is one uv's name grammar accepts, as uv refuses the file otherwise: the
+// `conflicts` items, the `[options]` per-package settings and the `[manifest]` default groups,
+// group settings, constraints, overrides, exclusions, build constraints and dependency metadata.
+func uvLockNames(document map[string]any) bool {
+	if value, present := document["conflicts"]; present && !uvConflicts(value) {
+		return false
+	}
+	if value, present := document["options"]; present {
+		options, ok := value.(map[string]any)
+		if !ok || !uvNameKeys(options["prerelease-package"]) ||
+			!uvNameKeys(options["exclude-newer-package"]) {
+			return false
+		}
+	}
+	manifest, ok := document["manifest"].(map[string]any)
+	if !ok {
+		return true
+	}
+	if !uvDefaultGroups(manifest["default-groups"]) ||
+		!uvNameKeys(manifest["group-requires-python"]) {
+		return false
+	}
+	for _, key := range []string{"constraints", "build-constraints"} {
+		if !uvRequirementList(manifest[key]) {
+			return false
+		}
+	}
+	overrides, ok := manifest["overrides"].([]any)
+	if !ok && manifest["overrides"] != nil {
+		return false
+	}
+	for _, entry := range overrides {
+		// An override is a table read as a package override, and failing that as a requirement
+		// (`Override` in crates/uv-configuration/src/overrides.rs), so it is refused here only
+		// when it fails as both.
+		table, ok := entry.(map[string]any)
+		if !ok || (!uvRequirementNames(table) && !uvScoped(table, uvRequirementList)) {
+			return false
+		}
+	}
+	excludes, ok := manifest["excludes"].([]any)
+	if !ok && manifest["excludes"] != nil {
+		return false
+	}
+	for _, entry := range excludes {
+		// An exclusion is a name, or a table of a package and the names it excludes
+		// (`ExcludeDependency` in crates/uv-configuration/src/excludes.rs).
+		name, isName := entry.(string)
+		table, isTable := entry.(map[string]any)
+		if (isName && !nameRe.MatchString(name)) || (isTable && !uvScoped(table, uvNames)) ||
+			(!isName && !isTable) {
+			return false
+		}
+	}
+	metadata, ok := tableList(manifest["dependency-metadata"])
+	if !ok {
+		return false
+	}
+	for _, static := range metadata {
+		// `StaticMetadata` in crates/uv-distribution-types/src/dependency_metadata.rs, whose
+		// `requires-dist` are PEP 508 strings.
+		name, ok := static["name"].(string)
+		requires, listed := stringList(static["requires-dist"])
+		if !ok || !nameRe.MatchString(name) || !uvNames(static["provides-extras"]) || !listed {
+			return false
+		}
+		for _, requirement := range requires {
+			if !pep508Names(requirement) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// uvPackageNames reports whether a package's names that the table does not otherwise read are
+// ones uv's name grammar accepts: its `[package.metadata]` requirements, extras and groups, its
+// default groups and its group settings (`PackageWire` and `PackageMetadataWire`).
+func uvPackageNames(table map[string]any) bool {
+	if !uvDefaultGroups(table["default-groups"]) || !uvNameKeys(table["group-requires-python"]) {
+		return false
+	}
+	value, present := table["metadata"]
+	if !present {
+		return true
+	}
+	metadata, ok := value.(map[string]any)
+	if !ok || !uvRequirementList(metadata["requires-dist"]) || !uvNames(metadata["provides-extras"]) {
+		return false
+	}
+	// `dependency-groups` is an alias of `requires-dev`, and serde refuses a table with both.
+	groups, hasDev := metadata["requires-dev"]
+	if alias, hasAlias := metadata["dependency-groups"]; hasAlias {
+		if hasDev {
+			return false
+		}
+		groups = alias
+	}
+	return uvRequirementTable(groups)
+}
+
+// uvConflicts reports whether uv reads a `conflicts` value (`Conflicts`, `ConflictSet` and
+// `ConflictItemWire` in crates/uv-pypi-types/src/conflicts.rs): a list of sets, each a list of at
+// least two different items, each a table with only `package`, `extra` and `group`, a `package`,
+// and not both an `extra` and a `group`, every one of them a name.
+func uvConflicts(value any) bool {
+	sets, ok := value.([]any)
+	if !ok {
+		return false
+	}
+	for _, set := range sets {
+		items, ok := tableList(set)
+		if !ok {
+			return false
+		}
+		distinct := map[string]struct{}{}
+		for _, item := range items {
+			for key := range item {
+				if key != "package" && key != "extra" && key != "group" {
+					return false
+				}
+			}
+			name, ok := item["package"].(string)
+			if !ok || !nameRe.MatchString(name) {
+				return false
+			}
+			identity := pep503Name(name)
+			_, hasExtra := item["extra"]
+			_, hasGroup := item["group"]
+			if hasExtra && hasGroup {
+				return false
+			}
+			for _, key := range []string{"extra", "group"} {
+				if part, present := item[key]; present {
+					text, ok := part.(string)
+					if !ok || !nameRe.MatchString(text) {
+						return false
+					}
+					identity += "\x00" + key + "\x00" + pep503Name(text)
+				}
+			}
+			distinct[identity] = struct{}{}
+		}
+		if len(distinct) < 2 {
+			return false
+		}
+	}
+	return true
+}
+
+// uvScoped reports whether a table is a package-scoped override or exclusion: only `package` and
+// `dependencies`, a `package` table with only a `name`, which is a name, and a `version`, and
+// `dependencies` that the given check accepts.
+func uvScoped(table map[string]any, dependencies func(any) bool) bool {
+	for key := range table {
+		if key != "package" && key != "dependencies" {
+			return false
+		}
+	}
+	target, ok := table["package"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for key := range target {
+		if key != "name" && key != "version" {
+			return false
+		}
+	}
+	name, ok := target["name"].(string)
+	listed, present := table["dependencies"]
+	return ok && nameRe.MatchString(name) && present && dependencies(listed)
+}
+
+// uvRequirementTable reports whether a table keyed by group names, with lists of requirements as
+// values, has names uv's grammar accepts throughout.
+func uvRequirementTable(value any) bool {
+	if value == nil {
+		return true
+	}
+	table, ok := value.(map[string]any)
+	if !ok || !uvNameKeys(table) {
+		return false
+	}
+	for _, requirements := range table {
+		if !uvRequirementList(requirements) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvRequirementList reports whether a value is a list of requirement tables whose names uv's
+// grammar accepts (uvRequirementNames).
+func uvRequirementList(value any) bool {
+	tables, ok := tableList(value)
+	if !ok {
+		return false
+	}
+	for _, table := range tables {
+		if !uvRequirementNames(table) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvRequirementNames reports whether a requirement table has a `name`, and `extras` and `groups`
+// when present, that uv's grammar accepts (`Requirement` in
+// crates/uv-distribution-types/src/requirement.rs).
+func uvRequirementNames(table map[string]any) bool {
+	name, ok := table["name"].(string)
+	return ok && nameRe.MatchString(name) && uvNames(table["extras"]) && uvNames(table["groups"])
+}
+
+// uvDefaultGroups reports whether uv reads a `default-groups` value: absent, the string `all`, or
+// a list of group names (`DefaultGroups` in crates/uv-normalize/src/group_name.rs).
+func uvDefaultGroups(value any) bool {
+	if text, ok := value.(string); ok {
+		return text == "all"
+	}
+	return uvNames(value)
+}
+
+// uvNames reports whether a value is absent or a list of strings that uv's name grammar accepts.
+func uvNames(value any) bool {
+	names, ok := stringList(value)
+	if !ok {
+		return false
+	}
+	for _, name := range names {
+		if !nameRe.MatchString(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvNameKeys reports whether a value is absent or a table whose keys uv's name grammar accepts.
+func uvNameKeys(value any) bool {
+	if value == nil {
+		return true
+	}
+	table, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	for name := range table {
+		if !nameRe.MatchString(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// pep508Names reports whether uv's PEP 508 parser reads the name and extras that begin a
+// requirement string (`parse_name` and `parse_extras_cursor` in crates/uv-pep508/src/lib.rs):
+// after any white space, a name of letters, digits, `-`, `_` and `.` that starts and ends with a
+// letter or digit, then after any white space an optional `[`, a comma-separated list of such
+// names with white space around them, and `]`. The rest of the string is not read.
+func pep508Names(requirement string) bool {
+	// readName returns the text after the run of name characters at its start, and whether the
+	// run is a name, which nameRe matches.
+	readName := func(text string) (string, bool) {
+		end := strings.IndexFunc(text, func(char rune) bool {
+			return !(char < 0x80 && (char == '-' || char == '_' || char == '.' ||
+				unicode.IsLetter(char) || unicode.IsDigit(char)))
+		})
+		if end < 0 {
+			end = len(text)
+		}
+		return text[end:], nameRe.MatchString(text[:end])
+	}
+	rest, ok := readName(strings.TrimLeftFunc(requirement, unicode.IsSpace))
+	if !ok {
+		return false
+	}
+	rest, open := strings.CutPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), "[")
+	if !open {
+		return true
+	}
+	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+	for first := true; ; first = false {
+		if strings.HasPrefix(rest, "]") {
+			return true
+		}
+		if !first {
+			if rest, ok = strings.CutPrefix(rest, ","); !ok {
+				return false
+			}
+			rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+		}
+		var named bool
+		if rest, named = readName(rest); !named {
+			return false
+		}
+		if next, _ := utf8.DecodeRuneInString(rest); rest != "" && next != ',' && next != ']' &&
+			!unicode.IsSpace(next) {
+			return false
+		}
+		rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+	}
 }
 
 // readUVSource reads a package's or a dependency's `source` table as its kind and value, and for
@@ -533,7 +843,8 @@ func uvGitSource(location string) bool {
 
 // uvAmbiguousCredentials reports whether uv refuses a URL as one whose credentials are ambiguous
 // (`SafeUrl::reject_ambiguous_credentials` in crates/uv-redacted/src/lib.rs): a scheme other than
-// `file`, no password, and a path with a `:`, not followed by `//`, and a later `@`.
+// `file`, no password, and a path, after rust-url removes its dot segments (uvDotSegments), with a
+// `:`, not followed by `//`, and a later `@`.
 func uvAmbiguousCredentials(scheme, rest string) bool {
 	if scheme == "file" {
 		return false
@@ -559,6 +870,7 @@ func uvAmbiguousCredentials(scheme, rest string) bool {
 			return false
 		}
 	}
+	path = uvDotSegments(path, scheme != "ssh")
 	for {
 		colon := strings.IndexByte(path, ':')
 		if colon < 0 {
@@ -569,6 +881,38 @@ func uvAmbiguousCredentials(scheme, rest string) bool {
 			return true
 		}
 	}
+}
+
+// uvDotSegments is a path as the WHATWG path state leaves it: a path that does not start with `/`
+// is opaque and kept, and otherwise a `.` segment, `%2e` in any case included, is dropped and a
+// `..` segment drops the one before it, each leaving an empty last segment when it is last. A
+// special scheme's `\` separates segments too.
+func uvDotSegments(path string, special bool) string {
+	if special {
+		path = strings.ReplaceAll(path, `\`, "/")
+	}
+	if !strings.HasPrefix(path, "/") {
+		return path
+	}
+	segments := strings.Split(path[1:], "/")
+	kept := make([]string, 0, len(segments))
+	for index, segment := range segments {
+		last := index == len(segments)-1
+		switch strings.ToLower(segment) {
+		case "..", ".%2e", "%2e.", "%2e%2e":
+			if len(kept) > 0 {
+				kept = kept[:len(kept)-1]
+			}
+		case ".", "%2e":
+		default:
+			kept = append(kept, segment)
+			continue
+		}
+		if last {
+			kept = append(kept, "")
+		}
+	}
+	return "/" + strings.Join(kept, "/")
 }
 
 // uvAuthority reports whether the part of a URL after its scheme has an authority the WHATWG URL
@@ -799,6 +1143,10 @@ func readUVDependencies(value any, requirements bool,
 	for _, table := range tables {
 		var dependency uvDependency
 		if dependency.name, ok = table["name"].(string); !ok || !nameRe.MatchString(dependency.name) {
+			return nil, false
+		}
+		// A requirement's `extras` and `groups`, and a dependency's `extra`, are names.
+		if (requirements && !uvRequirementNames(table)) || (!requirements && !uvNames(table["extra"])) {
 			return nil, false
 		}
 		if requirements {

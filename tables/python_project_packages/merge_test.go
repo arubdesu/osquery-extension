@@ -438,6 +438,12 @@ func TestUVGitSourceAuthority(t *testing.T) {
 		"https://u:@host/a:b@c#" + commit:               false,
 		"https://host/a://b@c#" + commit:                true,
 		"file:///srv/a:b@c#" + commit:                   true,
+		"https://h/a:b/../@c#" + commit:                 true,
+		"https://h/a:b/%2E%2e/@c#" + commit:             true,
+		"https://h/a:b/..\\@c#" + commit:                true,
+		"ssh://git@host/a:b/../@c#" + commit:            true,
+		"https://h/a/./b:c@d#" + commit:                 false,
+		"https://h/a:b/c/../@d#" + commit:               false,
 	} {
 		if got := uvGitSource(location); got != want {
 			t.Errorf("uvGitSource(%q) = %v, want %v", location, got, want)
@@ -492,6 +498,79 @@ func TestUVNamesUVRefuses(t *testing.T) {
 		uvRegistry(strings.Repeat("a", maxNameLen+1), "1.0"))))
 	if result.Malformed || len(result.Entries) != 1 || result.Dropped != 1 {
 		t.Errorf("%+v, want idna listed and one package dropped", result)
+	}
+}
+
+// TestUVNamesInUnreadFields: uv refuses a file with a name outside its grammar in a field the
+// table does not otherwise read, and a malformed `conflicts` set, so such a file is malformed.
+func TestUVNamesInUnreadFields(t *testing.T) {
+	lock := func(top, extra string) string {
+		return "version = 1\nrequires-python = \">=3.12\"\n" + top + "\n\n[[package]]\nname = \"app\"\n" +
+			"version = \"0.1.0\"\nsource = { virtual = \".\" }\n" + extra + "\n\n" +
+			uvRegistry("idna", "3.10")
+	}
+	for name, testCase := range map[string]struct {
+		top, extra string
+		malformed  bool
+	}{
+		"valid": {`conflicts = [[{ package = "app", extra = "a" }, { package = "app", group = "b" }]]` +
+			"\n[options]\nprerelease-package = { idna = \"allow\" }\n[manifest]\n" +
+			`default-groups = ["dev"]` + "\n" + `constraints = [{ name = "idna", extras = ["x"] }]` + "\n" +
+			`overrides = [{ package = { name = "idna" }, dependencies = [{ name = "six" }] }, { name = "six" }]` +
+			"\n" + `excludes = ["six", { package = { name = "idna" }, dependencies = ["six"] }]` + "\n" +
+			`dependency-metadata = [{ name = "six", requires-dist = [" idna [ a , b ] >=1", "x"] }]`,
+			`dependencies = [{ name = "idna", extra = ["socks"] }]` + "\ndefault-groups = \"all\"\n" +
+				"[package.metadata]\n" + `requires-dist = [{ name = "idna", extras = ["socks"] }]` + "\n" +
+				`provides-extras = ["a"]` + "\n[package.metadata.requires-dev]\n" + `dev = [{ name = "idna" }]`,
+			false},
+		"dependency extra":            {"", `dependencies = [{ name = "idna", extra = ["-socks"] }]`, true},
+		"provides-extras":             {"", "[package.metadata]\n" + `provides-extras = ["a_"]`, true},
+		"requires-dist":               {"", "[package.metadata]\n" + `requires-dist = [{ name = ".idna" }]`, true},
+		"requirement group":           {"", "[package.metadata]\n" + `requires-dist = [{ name = "idna", groups = ["a b"] }]`, true},
+		"requires-dev key":            {"", "[package.metadata.requires-dev]\n" + `"-dev" = []`, true},
+		"requires-dev and alias":      {"", "[package.metadata]\nrequires-dev = {}\ndependency-groups = {}", true},
+		"package default-groups":      {"", `default-groups = ["dev", "_x"]`, true},
+		"default-groups string":       {"", `default-groups = "dev"`, true},
+		"group-requires-python":       {"", "[package.group-requires-python]\n" + `"x-" = ">=3"`, true},
+		"conflict package":            {`conflicts = [[{ package = "-app", extra = "a" }, { package = "app", extra = "b" }]]`, "", true},
+		"conflict extra":              {`conflicts = [[{ package = "app", extra = "a." }, { package = "app", extra = "b" }]]`, "", true},
+		"conflict one item":           {`conflicts = [[{ package = "app", extra = "a" }, { package = "App", extra = "A" }]]`, "", true},
+		"conflict no package":         {`conflicts = [[{ extra = "a" }, { package = "app", extra = "b" }]]`, "", true},
+		"conflict both":               {`conflicts = [[{ package = "app", extra = "a", group = "g" }, { package = "app" }]]`, "", true},
+		"conflict unknown key":        {`conflicts = [[{ package = "app", marker = "x" }, { package = "app", extra = "b" }]]`, "", true},
+		"prerelease-package":          {"[options]\nprerelease-package = { \"idna-\" = \"allow\" }", "", true},
+		"exclude-newer-package":       {"[options]\nexclude-newer-package = { \"_idna\" = \"2024-01-01T00:00:00Z\" }", "", true},
+		"manifest default-groups":     {"[manifest]\ndefault-groups = [\"-\"]", "", true},
+		"constraint":                  {"[manifest]\n" + `constraints = [{ name = "idna", extras = ["x-"] }]`, "", true},
+		"build-constraint":            {"[manifest]\n" + `build-constraints = [{ name = "set uptools" }]`, "", true},
+		"override string":             {"[manifest]\n" + `overrides = ["six"]`, "", true},
+		"override both fail":          {"[manifest]\n" + `overrides = [{ package = { name = "idna" }, dependencies = [{ name = "-six" }] }]`, "", true},
+		"exclude name":                {"[manifest]\n" + `excludes = ["six_"]`, "", true},
+		"exclude table":               {"[manifest]\n" + `excludes = [{ package = { name = "idna" }, dependencies = ["-six"] }]`, "", true},
+		"metadata name":               {"[manifest]\n" + `dependency-metadata = [{ name = "-six" }]`, "", true},
+		"metadata requires-dist":      {"[manifest]\n" + `dependency-metadata = [{ name = "six", requires-dist = ["idna-"] }]`, "", true},
+		"metadata extras":             {"[manifest]\n" + `dependency-metadata = [{ name = "six", requires-dist = ["idna[a,]"] }]`, "", true},
+		"manifest requirement extras": {"[manifest]\n" + `requirements = [{ name = "idna", extras = ["."] }]`, "", true},
+	} {
+		result := parseUV([]byte(lock(testCase.top, testCase.extra)))
+		if result.Malformed != testCase.malformed {
+			t.Errorf("%s: %+v, want malformed %v", name, result, testCase.malformed)
+		}
+	}
+}
+
+// TestPEP508Names: the name and extras that begin a PEP 508 string are read as uv's parser reads
+// them, and the rest is not.
+func TestPEP508Names(t *testing.T) {
+	for requirement, want := range map[string]bool{
+		"idna": true, "  idna>=1": true, "idna [a, b.c ] ; x": true, "idna[]": true, "idna @ x": true,
+		"": false, "-idna": false, "idna-": false, "idna-[a]": false, "idna[,a]": false,
+		"idna[a b]": false, "idna[a": false, "idna[a,": false, "idna[a-]": false, "idna[a!]": false,
+		"idna[a]junk": true, "id\u00e9na": true, "\u00e9idna": false,
+	} {
+		if got := pep508Names(requirement); got != want {
+			t.Errorf("pep508Names(%q) = %v, want %v", requirement, got, want)
+		}
 	}
 }
 
