@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/machosig"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -106,28 +107,40 @@ func TestAGoBinaryReportsItsBuildInformation(t *testing.T) {
 }
 
 // TestTheVersionReadIsBounded: a read past maxVersionBytes reports version_not_read, and one past
-// the query's byte budget reports hash_budget_reached with nothing hashed after it.
+// the query's byte budget reports hash_budget_reached with nothing hashed after it. Both limits
+// are set below the executable headers debug/buildinfo reads first, since a small binary's
+// build information can be found in 4 KiB.
 func TestTheVersionReadIsBounded(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	buildGo(t, "example.com/tool", runtime.GOARCH, filepath.Join(home, "go", "bin", "tool"))
 	clearCache()
 	state := newQueryState(nil, testSeams(), runtime.GOOS)
-	state.maxVersionBytes = 4096
+	state.maxVersionBytes = 512
 	rows := listDir(state, goAccount(home), fsscan.ClassNone, "go/bin")
 	if len(rows) != 1 || rows[0].Warning.Code != warnVersionNotRead ||
 		rows[0].Entry.VersionSource != "" || rows[0].Entry.SHA256 == "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, want version_not_read beside the sha256", rows)
 	}
-	state = newQueryState(nil, testSeams(), runtime.GOOS)
-	info, err := os.Stat(filepath.Join(home, "go", "bin", "tool"))
+	// Room for the signature's reads on macOS, measured, and 512 bytes more.
+	file, err := os.Open(filepath.Join(home, "go", "bin", "tool"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Room for the signature's reads on macOS, and not for the build information's.
-	state.maxHashBytes = 64 << 10
-	if info.Size() < state.maxHashBytes {
-		t.Skip("the binary is smaller than the budget")
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
 	}
+	signatureBytes := int64(0)
+	if runtime.GOOS == "darwin" {
+		counted := &countingReader{file: file, limit: info.Size()}
+		if _, err := machosig.Read(counted, info.Size(), currentHost()); err != nil {
+			t.Fatal(err)
+		}
+		signatureBytes = counted.read
+	}
+	state = newQueryState(nil, testSeams(), runtime.GOOS)
+	state.maxHashBytes = signatureBytes + 512
 	rows = listDir(state, goAccount(home), fsscan.ClassNone, "go/bin")
 	if len(rows) != 1 || rows[0].Warning.Code != warnHashBudgetReached ||
 		rows[0].Entry.SHA256 != "" || rows[0].Entry.VersionSource != "" {
