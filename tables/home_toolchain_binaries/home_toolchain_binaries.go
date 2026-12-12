@@ -1,6 +1,7 @@
 // Package home_toolchain_binaries implements the home_toolchain_binaries table: one row per
 // command in the directories toolchain installers and version managers create in each home,
-// such as ~/.local/bin, ~/go/bin, ~/.cargo/bin and the pyenv and nvm directories, with its
+// such as ~/.local/bin, ~/go/bin, ~/.cargo/bin and the pyenv and nvm directories, and in the
+// Homebrew prefix's bin directory for the account that owns each entry, with its
 // SHA-256 and, on macOS, the CDHash, signature kind, signing identifier and Team ID its embedded
 // code signature states.
 //
@@ -55,7 +56,8 @@ func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 		table.TextColumn("signing_id"),
 		table.TextColumn("team_id"),
 		// The directory relative to the home, with forward slashes on every platform, such as
-		// .local/bin or .nvm/versions/node/v22.11.0/bin.
+		// .local/bin or .nvm/versions/node/v22.11.0/bin, or the absolute path of the Homebrew
+		// prefix's bin directory, such as /opt/homebrew/bin, for a row from there.
 		table.TextColumn("directory"),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
@@ -82,13 +84,17 @@ func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 // HomeToolchainBinariesGenerate generates the table's rows.
 func HomeToolchainBinariesGenerate(ctx context.Context, queryContext table.QueryContext,
 	socketPath string) ([]map[string]string, error) {
-	return generate(ctx, queryContext, utils.SocketClienter(socketPath), projectscan.DefaultSeams())
+	prefix := homebrewPrefix(runtime.GOOS, currentHost())
+	return generate(ctx, queryContext, utils.SocketClienter(socketPath), projectscan.DefaultSeams(),
+		prefix)
 }
 
-// generate is HomeToolchainBinariesGenerate with the osquery client and the seams injected, so
-// tests drive it through a mock. main.go registers the table through utils.RecoverPanics.
+// generate is HomeToolchainBinariesGenerate with the osquery client, the seams and the Homebrew
+// prefix injected, so tests drive it through a mock and a temporary prefix. main.go registers
+// the table through utils.RecoverPanics.
 func generate(ctx context.Context, queryContext table.QueryContext,
-	clienter utils.OsqueryClienter, seams projectscan.Seams) ([]map[string]string, error) {
+	clienter utils.OsqueryClienter, seams projectscan.Seams, prefix string) ([]map[string]string,
+	error) {
 	userFilter, _ := projectscan.Filters(queryContext)
 	names := utils.EqualityConstraints(queryContext, "name")
 	// `name = ''` selects the diagnostic rows, which only a full scan produces.
@@ -96,12 +102,14 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		names = nil
 	}
 	query := newQueryState(names, seams, runtime.GOOS)
+	query.prefix = prefix
 	scanner := projectscan.Scanner[binaryEntry, struct{}, struct{}]{
 		MaxRows:        maxRows,
 		MaxOutputBytes: maxOutputBytes,
 		Seams:          func() projectscan.Seams { return seams },
 		Publish:        publish,
 		HomeRows:       query.homeRows,
+		SharedRows:     query.prefixRows,
 	}
 	found := scanner.DiscoverAll(ctx, clienter, userFilter, nil)
 	rows := make([]map[string]string, 0, len(found))

@@ -745,11 +745,13 @@ func listDirectories(base, rel string, readLimit int) (dirs []datedName, links i
 }
 
 // ListedEntry is one entry ListEntriesUnder found: its name, its type as os.Lstat would report
-// it, and its modification time, both read without following a symlink.
+// it, its modification time and on POSIX its owner's uid in decimal, all read without following
+// a symlink. Owner is empty on Windows.
 type ListedEntry struct {
 	Name     string
 	Kind     os.FileMode
 	Modified time.Time
+	Owner    string
 }
 
 // ListEntriesUnder reads at most readLimit entries directly inside rel, which is relative to base,
@@ -790,8 +792,9 @@ func ListEntriesUnder(base, rel string, readLimit int) (entries []ListedEntry, t
 	}
 	entries = make([]ListedEntry, 0, len(listed))
 	for _, entry := range listed {
-		if modified, kind, present := entryStat(dir, entry); present {
-			entries = append(entries, ListedEntry{Name: entry.Name(), Kind: kind, Modified: modified})
+		if modified, kind, owner, present := entryStat(dir, entry); present {
+			entries = append(entries, ListedEntry{Name: entry.Name(), Kind: kind, Modified: modified,
+				Owner: owner})
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })

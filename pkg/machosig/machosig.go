@@ -173,6 +173,9 @@ var (
 // compares it.
 func (host Host) family() uint32 { return host.CPUType & cpuSubtypeMask }
 
+// Intel reports whether host is an Intel Mac.
+func (host Host) Intel() bool { return host.family() == cpuTypeX86 }
+
 // pageShift is the kernel's PAGE_SHIFT on host.
 func (host Host) pageShift() uint8 {
 	if host.family() == cpuTypeARM64&cpuSubtypeMask {

@@ -1,0 +1,152 @@
+//go:build unix
+
+package home_toolchain_binaries
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/machosig"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// homebrewFixture writes a prefix laid out as Homebrew's: a formula's file in Cellar, linked from
+// bin, a script written into bin, a link out of the prefix, and returns the prefix.
+func homebrewFixture(t *testing.T) string {
+	t.Helper()
+	prefix := filepath.Join(t.TempDir(), "homebrew")
+	formula := filepath.Join(prefix, "Cellar", "jq", "1.8.1", "bin", "jq")
+	testutil.WriteFile(t, formula, "#!/bin/sh\necho jq\n")
+	script := filepath.Join(prefix, "bin", "brew")
+	testutil.WriteFile(t, script, "#!/bin/sh\necho brew\n")
+	makeExecutable(t, formula, script)
+	symlink(t, "../Cellar/jq/1.8.1/bin/jq", filepath.Join(prefix, "bin", "jq"))
+	symlink(t, "/usr/bin/true", filepath.Join(prefix, "bin", "outside"))
+	symlink(t, "../../home/alice/tool", filepath.Join(prefix, "bin", "climbs"))
+	return prefix
+}
+
+// prefixQuery runs the table for alice at home, with the identity uid, and the prefix.
+func prefixQuery(t *testing.T, home, uid, prefix string) []map[string]string {
+	t.Helper()
+	rows, err := generate(t.Context(), emptyQuery(), roster(home, uid, ""), testSeams(), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// TestThePrefixIsAttributedToTheOwnerOfEachEntry: the prefix's bin directory is listed once, each
+// entry under the account that owns it, with the directory as an absolute path, which no home's
+// directory is. A link into Cellar is followed and describes the formula's file, and links out
+// of the prefix are not followed.
+func TestThePrefixIsAttributedToTheOwnerOfEachEntry(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".local", "bin", "jq"), "#!/bin/sh\n")
+	makeExecutable(t, filepath.Join(home, ".local", "bin", "jq"))
+	prefix := homebrewFixture(t)
+	rows := prefixQuery(t, home, "", prefix)
+	named := byName(rows)
+	bin := filepath.ToSlash(filepath.Join(prefix, "bin"))
+	uid, _ := testutil.Account()
+	for name, want := range map[string]map[string]string{
+		"jq": {"type": typeSymlink, "link_status": linkFollowed,
+			"link_target": "../Cellar/jq/1.8.1/bin/jq", "sha256": sha256Of("#!/bin/sh\necho jq\n"),
+			"scan_complete": "1"},
+		"brew":    {"type": typeFile, "sha256": sha256Of("#!/bin/sh\necho brew\n"), "scan_complete": "1"},
+		"outside": {"link_status": linkNotFollowed, "link_target": "/usr/bin/true", "sha256": ""},
+		"climbs":  {"link_status": linkNotFollowed, "sha256": ""},
+	} {
+		published := named[bin+"/"+name]
+		if published == nil {
+			t.Errorf("%s: no row in %s, rows = %v", name, bin, rows)
+			continue
+		}
+		if published["user"] != "alice" || published["uid"] != uid {
+			t.Errorf("%s: user %q uid %q, want alice %s", name, published["user"],
+				published["uid"], uid)
+		}
+		for column, value := range want {
+			if published[column] != value {
+				t.Errorf("%s: %s = %q, want %q", name, column, published[column], value)
+			}
+		}
+	}
+	if named[".local/bin/jq"] == nil {
+		t.Errorf("the home's jq is missing beside the prefix's: rows = %v", rows)
+	}
+	if got := len(prefixQuery(t, home, "", filepath.Join(t.TempDir(), "absent"))); got != 1 {
+		t.Errorf("an absent prefix gave %d rows, want only the home's", got)
+	}
+}
+
+// TestPrefixEntriesOfAnAccountOffTheRosterAreSkipped: an entry whose owner is not a rostered
+// account is skipped without a row, as root's files in /usr/local/bin are.
+func TestPrefixEntriesOfAnAccountOffTheRosterAreSkipped(t *testing.T) {
+	prefix := homebrewFixture(t)
+	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "brew")) {
+		t.Skip("a privileged account owns the fixture")
+	}
+	uid, _ := testutil.Account()
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".local", "bin", "tool"), "#!/bin/sh\n")
+	makeExecutable(t, filepath.Join(home, ".local", "bin", "tool"))
+	rows := prefixQuery(t, home, "1"+uid, prefix)
+	if byName(rows)[".local/bin/tool"] == nil {
+		t.Fatalf("rows = %v, want the home's tool, so the roster account was scanned", rows)
+	}
+	for _, published := range rows {
+		if published["directory"] == filepath.ToSlash(filepath.Join(prefix, "bin")) {
+			t.Errorf("row %v from the prefix, want none for an owner off the roster", published)
+		}
+	}
+}
+
+// TestRootsEntriesAreNotAttributed: root is on the roster, and its entries are still not
+// attributed to it, so the root-owned files of /usr/local/bin give no rows. An unknown owner
+// and an owner off the roster give none either, and accounts that share a uid each get the row.
+func TestRootsEntriesAreNotAttributed(t *testing.T) {
+	root := fsscan.UserHome{Name: "root", UID: "0", ID: "0", Path: "/var/root"}
+	alice := fsscan.UserHome{Name: "alice", UID: "501", ID: "501", Path: "/Users/alice"}
+	alias := fsscan.UserHome{Name: "alice2", UID: "501", ID: "501", Path: "/Users/alice"}
+	owners := ownersByID([]fsscan.UserHome{root, alice, alias})
+	for owner, want := range map[string]int{"0": 0, "": 0, "502": 0, "501": 2} {
+		if got := attributedTo(owner, owners); len(got) != want {
+			t.Errorf("owner %q: attributed to %v, want %d accounts", owner, got, want)
+		}
+	}
+}
+
+// TestThePrefixFollowsTheNameConstraint: a name constraint reads only that entry of the prefix.
+func TestThePrefixFollowsTheNameConstraint(t *testing.T) {
+	prefix := homebrewFixture(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	state := newQueryState(map[string]struct{}{"brew": {}}, testSeams(), "linux")
+	state.prefix = prefix
+	uid, _ := testutil.Account()
+	account := fsscan.UserHome{Name: "alice", UID: uid, ID: uid, Path: home}
+	rows := state.prefixRows(t.Context(), []fsscan.UserHome{account}, farDeadline())
+	if len(rows) != 1 || rows[0].Entry.Name != "brew" {
+		t.Errorf("rows = %+v, want only brew", rows)
+	}
+}
+
+// TestHomebrewPrefixes: Homebrew's default prefix on each platform.
+func TestHomebrewPrefixes(t *testing.T) {
+	for _, test := range []struct {
+		goos string
+		host machosig.Host
+		want string
+	}{
+		{"darwin", machosig.HostAppleSilicon, "/opt/homebrew"},
+		{"darwin", machosig.HostIntel, "/usr/local"},
+		{"darwin", machosig.HostIntelHaswell, "/usr/local"},
+		{"linux", machosig.Host{}, "/home/linuxbrew/.linuxbrew"},
+		{"windows", machosig.Host{}, ""},
+	} {
+		if got := homebrewPrefix(test.goos, test.host); got != test.want {
+			t.Errorf("homebrewPrefix(%s, %+v) = %q, want %q", test.goos, test.host, got, test.want)
+		}
+	}
+}

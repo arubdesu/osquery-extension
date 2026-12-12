@@ -49,7 +49,7 @@ func query(t *testing.T, home string, constraints map[string]string) []map[strin
 		queryContext.Constraints[column] = table.ConstraintList{Constraints: []table.Constraint{
 			{Operator: table.OperatorEquals, Expression: value}}}
 	}
-	rows, err := generate(context.Background(), queryContext, roster(home, "", ""), testSeams())
+	rows, err := generate(context.Background(), queryContext, roster(home, "", ""), testSeams(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

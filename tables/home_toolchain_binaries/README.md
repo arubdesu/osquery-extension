@@ -1,12 +1,12 @@
 # `home_toolchain_binaries`
 
-One row per command in the directories toolchain installers and version managers create in each home, such as `~/.local/bin`, `~/go/bin`, `~/.cargo/bin`, the pyenv, rbenv, asdf and mise shims and each nvm Node.js version, with its format, size, modification time and SHA-256, and on macOS the CDHash, signature kind, signing identifier and Team ID its embedded code signature states. It answers which binary a command name in a user's configuration names, such as the `command_basename` of an `mcp_servers` row, whether two computers have the same build of it, and which home-installed tools are unsigned, ad hoc signed or signed with a certificate. Security uses it to find a known-bad build by hash or CDHash and to write Santa rules, and IT and platform teams use it to see which self-updating tools are installed where.
+One row per command in the directories toolchain installers and version managers create in each home, such as `~/.local/bin`, `~/go/bin`, `~/.cargo/bin`, the pyenv, rbenv, asdf and mise shims and each nvm Node.js version, and in the Homebrew prefix's `bin` directory for the account that owns each entry, with its format, size, modification time and SHA-256, and on macOS the CDHash, signature kind, signing identifier and Team ID its embedded code signature states. It answers which binary a command name in a user's configuration names, such as the `command_basename` of an `mcp_servers` row, whether two computers have the same build of it, and which home-installed tools are unsigned, ad hoc signed or signed with a certificate. Security uses it to find a known-bad build by hash or CDHash and to write Santa rules, and IT and platform teams use it to see which self-updating tools are installed where.
 
 Core osquery's `file` and `hash` tables can hash any path a query names, and `signature` checks a path's code signature on macOS. This table finds the paths: it lists the fixed directories in every account's home, follows a link one hop inside the home, and reports the signature without running anything.
 
 ## What a row establishes
 
-A row records that a directory in a home contains a file or a symbolic link with that name, and what the file's bytes are. It does not record that the command is on anyone's `$PATH`, that it has run, or which of two same-named commands a shell would pick. Nothing is executed: the format comes from the file's first bytes, the version is not read, and the signature is parsed from the file rather than by running `codesign`.
+A row records that a directory in a home, or the Homebrew prefix's `bin` directory, contains a file or a symbolic link with that name, and what the file's bytes are. It does not record that the command is on anyone's `$PATH`, that it has run, or which of two same-named commands a shell would pick. Nothing is executed: the format comes from the file's first bytes, the version is not read, and the signature is parsed from the file rather than by running `codesign`.
 
 The signature columns are what the code signature states, not a verification. A file can state any identifier and any Team ID, and `signing_status = 'certificate'` means the signature has a CMS signature blob, not that its certificate chain is valid or that the code matches its hashes. Confirm a row with `codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"' <path>`. The CDHash is a digest of the code directory itself, so it identifies one build exactly, which is what a Santa CDHASH rule names, and it is the only stable identity an ad hoc or linker-signed binary has.
 
@@ -33,7 +33,13 @@ Each directory below is listed with one bounded directory read, relative to the 
 | `.pyenv/pyenv-win/shims` | pyenv-win | Windows |
 | `AppData/Local/Microsoft/WinGet/Links` | winget, for portable packages | Windows |
 
-The nvm versions are the one generated name: `.nvm/versions/node` is listed once, the 32 most recently modified directories whose names are a version such as `v22.11.0` are kept, and each one's `bin` directory is listed. A tool installed somewhere a setting chose, such as a `GOBIN`, a `CARGO_HOME`, an npm prefix or a `PNPM_HOME`, is not listed, and neither are system directories such as `/usr/local/bin` and `/opt/homebrew/bin`, which no account owns.
+The nvm versions are the one generated name: `.nvm/versions/node` is listed once, the 32 most recently modified directories whose names are a version such as `v22.11.0` are kept, and each one's `bin` directory is listed. A tool installed somewhere a setting chose, such as a `GOBIN`, a `CARGO_HOME`, an npm prefix or a `PNPM_HOME`, is not listed, and neither is a system directory such as `/usr/bin`, except for the Homebrew prefix's entries below.
+
+### The Homebrew prefix
+
+The `bin` directory of Homebrew's default prefix is listed once per query, outside every home: `/opt/homebrew/bin` on Apple silicon, `/usr/local/bin` on an Intel Mac, and `/home/linuxbrew/.linuxbrew/bin` on Linux. Homebrew's installer gives the prefix to the account that installs it, but the prefix's `bin` directory itself can have entries other installers wrote, so each entry is attributed on its own, by its owner as `lstat` reports it, to the rostered account with that uid, with that account's `user`, `uid` and `user_id`. Accounts that share the uid each get the row. An entry owned by root, or by an account not on the roster, is skipped without a row, so the root-owned files package installers write into `/usr/local/bin` are left out while Homebrew's own links stay. Root-owned system directories are left to core osquery's `hash` and `signature` tables (see "Other directories in each home").
+
+A row from the prefix has the absolute path of the directory, such as `/opt/homebrew/bin`, in `directory`, which a home's relative directory never is, so `WHERE directory LIKE '/%'` selects the prefix rows. A link is followed one hop with the rules a home's links follow, the prefix standing in for the home: Homebrew's links into `../Cellar` or `../Caskroom` are followed, and a link that leaves the prefix, such as a cask's link into `/Applications`, is `not_followed`. The file read must be owned by the entry's owner or by root. The row and byte caps, the time budget, the byte budget and the cache are the ones the homes use, and a cap the prefix meets is reported under the account whose row met it. A diagnostic row about the prefix's directory itself, such as `directory_truncated`, has no account. Windows has no prefix, and a prefix that does not exist gives no row. The prefix is not configurable: a Homebrew installed elsewhere, or an Intel Homebrew under `/usr/local` on Apple silicon, is not listed.
 
 ### Other directories in each home
 
@@ -113,7 +119,7 @@ WHERE b.name = 'claude' AND b.format = 'mach_o';
 | `signing_status` | TEXT | macOS only, for a Mach-O: see "Code signatures on macOS" |
 | `signing_id` | TEXT | macOS only: the code directory's identifier |
 | `team_id` | TEXT | macOS only, for `certificate`: the Team ID the code directory states |
-| `directory` | TEXT | The directory relative to the home, with forward slashes on every platform |
+| `directory` | TEXT | The directory relative to the home, with forward slashes on every platform, or the absolute path of the Homebrew prefix's `bin` directory for a row from there |
 | `user` | TEXT | The account, as osquery's `users` table reports it |
 | `uid` | BIGINT | The account's uid, the last component of the SID on Windows |
 | `user_id` | TEXT | The uid on macOS and Linux, the whole SID on Windows |

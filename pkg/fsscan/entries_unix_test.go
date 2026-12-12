@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// TestListEntriesUnder lists every entry with its type read without following a link, sorted,
-// reports a listing past the limit as truncated, is silent for an absent directory, and refuses a
-// directory reached through a symlink.
+// TestListEntriesUnder lists every entry with its type and owner read without following a link,
+// sorted, reports a listing past the limit as truncated, is silent for an absent directory, and
+// refuses a directory reached through a symlink.
 func TestListEntriesUnder(t *testing.T) {
 	base := t.TempDir()
 	bin := filepath.Join(base, ".local", "bin")
@@ -40,10 +40,11 @@ func TestListEntriesUnder(t *testing.T) {
 	if len(entries) != len(want) {
 		t.Fatalf("entries = %v, want %d", entries, len(want))
 	}
+	owner := strconv.Itoa(os.Getuid())
 	for index, entry := range entries {
-		if entry.Name != want[index].name || entry.Kind != want[index].kind {
-			t.Errorf("entry %d = %s %v, want %s %v", index, entry.Name, entry.Kind,
-				want[index].name, want[index].kind)
+		if entry.Name != want[index].name || entry.Kind != want[index].kind || entry.Owner != owner {
+			t.Errorf("entry %d = %s %v owner %q, want %s %v owner %s", index, entry.Name,
+				entry.Kind, entry.Owner, want[index].name, want[index].kind, owner)
 		}
 	}
 

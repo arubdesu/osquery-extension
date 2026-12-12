@@ -158,16 +158,16 @@ func readLinkAt(dir *os.File, name string) (string, error) {
 	return string(buf[:size]), nil
 }
 
-// entryStat reads the modification time and file type of entry inside the open directory dir,
-// with fstatat relative to the directory's descriptor and symlinks not followed. DirEntry.Info
-// would stat the entry by its joined path, which resolves every component again. The type is
-// the os.FileMode type bits os.Lstat would report. os.ModeIrregular is never one of them: on
+// entryStat reads the modification time, file type and owner uid of entry inside the open
+// directory dir, with fstatat relative to the directory's descriptor and symlinks not followed.
+// DirEntry.Info would stat the entry by its joined path, which resolves every component again.
+// The type is the os.FileMode type bits os.Lstat would report. os.ModeIrregular is never one of them: on
 // Windows it marks a junction, which redirectsElsewhere refuses, and a FIFO, socket or device
 // here is none of that.
-func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, bool) {
+func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, string, bool) {
 	var stat unix.Stat_t
 	if unix.Fstatat(int(dir.Fd()), entry.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW) != nil {
-		return time.Time{}, 0, false
+		return time.Time{}, 0, "", false
 	}
 	seconds, nanoseconds := stat.Mtim.Unix()
 	var kind os.FileMode
@@ -185,5 +185,5 @@ func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, bool) {
 	case unix.S_IFBLK:
 		kind = os.ModeDevice
 	}
-	return time.Unix(seconds, nanoseconds), kind, true
+	return time.Unix(seconds, nanoseconds), kind, strconv.FormatUint(uint64(stat.Uid), 10), true
 }

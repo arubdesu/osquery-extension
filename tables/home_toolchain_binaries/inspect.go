@@ -71,6 +71,8 @@ type queryState struct {
 	// maxHashSize and maxHashBytes are the constants of the same names, lowered by tests.
 	maxHashSize  int64
 	maxHashBytes int64
+	// prefix is the Homebrew prefix whose bin directory is listed, or "" for none.
+	prefix string
 }
 
 // newQueryState returns the state for one query on goos.

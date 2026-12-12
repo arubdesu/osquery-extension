@@ -121,7 +121,7 @@ func TestAFileOwnedByAnotherAccountIsNotRead(t *testing.T) {
 	}
 	uid, _ := testutil.Account()
 	other := "1" + uid
-	rows, err := generate(t.Context(), emptyQuery(), roster(home, other, ""), testSeams())
+	rows, err := generate(t.Context(), emptyQuery(), roster(home, other, ""), testSeams(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
