@@ -36,6 +36,10 @@ func openBeneathComponents(string, string, []string) (*os.File, error) {
 	return nil, errUnsupported
 }
 
+// inconclusiveRefusal reports whether err is classified as ClassRefusedPath without confirming a
+// link or a non-directory. ELOOP and ENOTDIR each confirm one, so nothing here is inconclusive.
+func inconclusiveRefusal(error) bool { return false }
+
 // isRefusedOrNotDirectory has nothing to classify here: every open returns errUnsupported
 // before the filesystem is consulted, so no ELOOP or ENOTDIR can arise. Reporting false keeps
 // IsExpectedAbsent's ENOENT case, which os.Lstat can still produce, working as documented.

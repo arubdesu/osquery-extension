@@ -146,15 +146,18 @@ func verifyProfileDirFor(goos, home, rel, owner string) error {
 	return checkDescriptor(dir, info, ReadOpts{OwnerUID: owner})
 }
 
-// RefusesProfileDir reports whether err from VerifyProfileDir refused the directory: a reparse
-// point or a file where a directory is expected (ClassRefusedPath), a reparse point a storage
+// RefusesProfileDir reports whether err from VerifyProfileDir refused the directory: a confirmed
+// reparse point or a file where a directory is expected (ClassRefusedPath, except an access
+// error Windows reports without confirming either), a reparse point a storage
 // provider placed (ClassCloudPlaceholder), or an owner confirmed to be another account's
 // (ClassOwnerMismatch). Any other error, such as a directory that does not exist yet, one that
 // could not be opened, or one whose owner could not be read, is a failure to look, not a
 // refusal of the directory.
 func RefusesProfileDir(err error) bool {
 	switch ClassifyError(err) {
-	case ClassRefusedPath, ClassCloudPlaceholder:
+	case ClassRefusedPath:
+		return !inconclusiveRefusal(err)
+	case ClassCloudPlaceholder:
 		return true
 	case ClassOwnerMismatch:
 		return !errors.Is(err, errOwnerUnavailable)

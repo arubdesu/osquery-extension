@@ -4,6 +4,7 @@ package fsscan
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -315,21 +316,31 @@ func TestVerifyProfileDirOnWindows(t *testing.T) {
 	}
 }
 
-// TestLstatNoFollowDescribesTheEntryItself: a junction is reported as a reparse point rather
-// than as its target, and an ordinary directory's identity matches a handle opened on it later,
-// because the identity is read from the handle lstatNoFollow opened.
-func TestLstatNoFollowDescribesTheEntryItself(t *testing.T) {
+// TestOpenNoFollowOpensTheEntryItself: a junction is opened as the reparse point it is rather
+// than as its target, an ordinary directory's identity matches a handle opened on it later, an
+// absent path is absent, and a handle held without FILE_SHARE_DELETE stops the directory being
+// renamed, which is what pins the base of every read.
+func TestOpenNoFollowOpensTheEntryItself(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target")
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	testutil.Junction(t, filepath.Join(root, "linked"), target)
-	linked, err := lstatNoFollow(filepath.Join(root, "linked"))
-	if err != nil || !redirectsElsewhere(linked.Mode()) {
-		t.Errorf("lstatNoFollow(junction) = %v, %v, want a reparse point", linked, err)
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
+	linked, err := openNoFollow(filepath.Join(root, "linked"), windows.FILE_READ_ATTRIBUTES, share)
+	if err != nil {
+		t.Fatal(err)
 	}
-	before, err := lstatNoFollow(target)
+	if info, statErr := linked.Stat(); statErr != nil || !redirectsElsewhere(info.Mode()) {
+		t.Errorf("openNoFollow(junction) = %v, %v, want a reparse point", info, statErr)
+	}
+	_ = linked.Close()
+	pin, err := openNoFollow(target, windows.FILE_READ_ATTRIBUTES, share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := pin.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,12 +348,55 @@ func TestLstatNoFollowDescribesTheEntryItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = dir.Close() }()
 	after, err := dir.Stat()
+	_ = dir.Close()
 	if err != nil || !os.SameFile(before, after) {
-		t.Errorf("lstatNoFollow(dir) and the opened directory differ: %v", err)
+		t.Errorf("openNoFollow(dir) and the opened directory differ: %v", err)
 	}
-	if _, err := lstatNoFollow(filepath.Join(root, "absent")); ClassifyError(err) != ClassAbsent {
-		t.Errorf("lstatNoFollow(absent) = %v, want absent", err)
+	if err := os.Rename(target, filepath.Join(root, "moved")); err == nil {
+		t.Error("a directory pinned without FILE_SHARE_DELETE was renamed")
+	}
+	_ = pin.Close()
+	if _, err := openNoFollow(filepath.Join(root, "absent"), windows.FILE_READ_ATTRIBUTES,
+		share); ClassifyError(err) != ClassAbsent {
+		t.Errorf("openNoFollow(absent) = %v, want absent", err)
+	}
+}
+
+// TestExtendedPathMatchesTheOSPackage: a long absolute path gets the extended-length prefix, a
+// share gets the UNC form, and a short, relative or already prefixed path is unchanged.
+func TestExtendedPathMatchesTheOSPackage(t *testing.T) {
+	long := strings.Repeat("a", 250)
+	for _, tc := range []struct{ in, want string }{
+		{`C:\Users\alice`, `C:\Users\alice`},
+		{`C:\Users\` + long, `\\?\C:\Users\` + long},
+		{`C:/Users/./` + long, `\\?\C:\Users\` + long},
+		{`\\server\share\` + long, `\\?\UNC\server\share\` + long},
+		{`\\?\C:\` + long, `\\?\C:\` + long},
+		{`Users\` + long, `Users\` + long},
+	} {
+		if got := extendedPath(tc.in); got != tc.want {
+			t.Errorf("extendedPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestRefusesProfileDirOnlyForAConfirmedReparsePoint: ERROR_CANT_ACCESS_FILE is classified as
+// refused_path for reads, but it does not confirm a reparse point, so a redirected AppData
+// directory that reports it is kept. A refused reparse point and a non-directory still refuse.
+func TestRefusesProfileDirOnlyForAConfirmedReparsePoint(t *testing.T) {
+	inconclusive := fmt.Errorf("open: %w", windows.ERROR_CANT_ACCESS_FILE)
+	if ClassifyError(inconclusive) != ClassRefusedPath || RefusesProfileDir(inconclusive) {
+		t.Errorf("ERROR_CANT_ACCESS_FILE: class %q, refuses %v, want refused_path and kept",
+			ClassifyError(inconclusive), RefusesProfileDir(inconclusive))
+	}
+	for _, err := range []error{
+		fmt.Errorf("open: %w", reparsePointRefused),
+		fmt.Errorf("open: %w", windows.ERROR_DIRECTORY),
+		fmt.Errorf("open: %w", windows.ERROR_INVALID_REPARSE_DATA),
+	} {
+		if !RefusesProfileDir(err) {
+			t.Errorf("RefusesProfileDir(%v) = false, want a refusal", err)
+		}
 	}
 }

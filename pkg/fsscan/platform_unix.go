@@ -82,6 +82,10 @@ func openBaseDir(baseDir string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), baseDir), nil
 }
 
+// inconclusiveRefusal reports whether err is classified as ClassRefusedPath without confirming a
+// link or a non-directory. ELOOP and ENOTDIR each confirm one, so nothing here is inconclusive.
+func inconclusiveRefusal(error) bool { return false }
+
 // isRefusedOrNotDirectory reports whether err is a symlink refusal or a traversal through a
 // non-directory, the two errno cases IsExpectedAbsent treats as benign absence alongside
 // ENOENT. Split out per-platform because ELOOP and ENOTDIR are not defined on every GOOS.
