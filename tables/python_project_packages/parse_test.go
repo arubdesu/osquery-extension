@@ -205,9 +205,9 @@ func TestUVLocations(t *testing.T) {
 	}
 }
 
-// TestTOMLShape: nesting and the value count are measured outside strings and comments, and a
+// TestTOMLLimits: nesting and the value count are measured outside strings and comments, and a
 // multi-line string that ends with extra quotes does not hide the brackets after it.
-func TestTOMLShape(t *testing.T) {
+func TestTOMLLimits(t *testing.T) {
 	deep := strings.Repeat("[", maxTOMLDepth+1)
 	for name, testCase := range map[string]struct {
 		document         string
@@ -225,7 +225,7 @@ func TestTOMLShape(t *testing.T) {
 		"an unclosed basic string": {"a = \"" + deep + "\nb = " + deep, true, false},
 		"many values":              {"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]", false, true},
 	} {
-		tooDeep, tooMany := tomlShape([]byte(testCase.document))
+		tooDeep, tooMany := tomlLimits([]byte(testCase.document))
 		if tooDeep != testCase.tooDeep || tooMany != testCase.tooMany {
 			t.Errorf("%s: deep %v many %v, want %v %v", name, tooDeep, tooMany, testCase.tooDeep,
 				testCase.tooMany)
@@ -428,5 +428,118 @@ func TestPoetryColumns(t *testing.T) {
 	}
 	if got := entries["requests@2.32.3"]; len(got.Hashes) != 2 || got.DependencyType != dependencyTypeProd {
 		t.Errorf("index package = %+v, want both shared hashes", got)
+	}
+}
+
+// pipfileLock is a Pipfile.lock with the given _meta members and categories.
+func pipfileLock(meta, categories string) string {
+	return `{"_meta": {"hash": {"sha256": "x"}, ` + meta + `"requires": {}, "sources": [` +
+		`{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}, ` +
+		`{"name": "corp", "url": "https://${USER}:${PASS}@pypi.corp.example.com/simple", "verify_ssl": true}]}` +
+		categories + "}"
+}
+
+// TestPipenvVersions: pipfile-spec 6 is read, another or none is unsupported, and a file pipenv
+// fails to read is malformed.
+func TestPipenvVersions(t *testing.T) {
+	body := `, "default": {"requests": {"version": "==2.32.3", "index": "pypi"}}, "develop": {}`
+	for name, testCase := range map[string]struct {
+		content, want string
+	}{
+		"6":                 {pipfileLock(`"pipfile-spec": 6, `, body), "read"},
+		"a byte order mark": {string(utf8BOM) + pipfileLock(`"pipfile-spec": 6, `, body), "read"},
+		"5":                 {pipfileLock(`"pipfile-spec": 5, `, body), "unsupported"},
+		"a string":          {pipfileLock(`"pipfile-spec": "6", `, body), "unsupported"},
+		"none":              {pipfileLock("", body), "unsupported"},
+		"no _meta":          {`{"default": {}}`, "unsupported"},
+		"an array":          {`[]`, "malformed"},
+		"not JSON":          {pipfileLock(`"pipfile-spec": 6, `, body) + ",", "malformed"},
+		"too deep":          {strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1), "malformed"},
+		"a category string": {pipfileLock(`"pipfile-spec": 6, `, `, "default": "x"`), "malformed"},
+		"sources not a list": {`{"_meta": {"pipfile-spec": 6, "sources": {"pypi": {}}}, "default": {}}`,
+			"malformed"},
+		"a source with no url": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi"}]}, "default": {}}`,
+			"malformed"},
+	} {
+		result := parsePipenv([]byte(testCase.content))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unsupported:
+			got = "unsupported"
+		}
+		if got != testCase.want {
+			t.Errorf("%s: %s, want %s", name, got, testCase.want)
+		}
+		if got == "read" && len(result.Entries) != 1 {
+			t.Errorf("%s: entries %+v, want requests", name, result.Entries)
+		}
+	}
+}
+
+// TestPipenvColumns: each kind of entry, categories, repeated keys and dropped values.
+func TestPipenvColumns(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+		`, "default": {"requests": {"version": "==2.31.0"}, "requests": {"version": "==2.32.3", "index": "pypi", "hashes": ["`+sdistHash+`"]},`+
+			` "internal": {"version": "==1.0", "index": "corp"},`+
+			` "viagit": {"git": "https://github.com/o/r.git", "ref": "`+commit+`", "version": "==1.0"},`+
+			` "nover": {"git": "https://github.com/o/s.git", "ref": "`+commit+`"},`+
+			` "app": {"editable": true, "path": "."},`+
+			` "wheel": {"file": "https://files.example.com/wheel-1.0.whl", "version": "==1.0"},`+
+			` "vendored": {"path": "./vendor/vendored", "version": "==0.1"},`+
+			` "ranged": {"version": ">=1.0"}, "broken": "x", "badtype": {"version": 1},`+
+			` "badhash": {"version": "==1.0", "hashes": ["sha256:nope"]}},`+
+			` "develop": {"requests": {"version": "==2.32.3", "index": "pypi", "hashes": ["`+sdistHash+`"]}, "pytest": {"version": "==8.3.3"}},`+
+			` "docs": {"sphinx": {"version": "==8.1.3"}},`+
+			` "docs": {"mkdocs": {"version": "==1.6.1"}}`)))
+	entries := byName(result)
+	if _, replaced := entries["requests@2.31.0"]; replaced || entries["sphinx@8.1.3"].Name != "" {
+		t.Errorf("a repeated package or category kept its earlier value: %+v", result.Entries)
+	}
+	for key, want := range map[string][4]string{
+		"requests@2.32.3": {dependencyTypeProd, "default,develop", kindRemote, "pypi.org"},
+		"internal@1.0":    {dependencyTypeProd, "default", kindRemote, "pypi.corp.example.com"},
+		"viagit@1.0":      {dependencyTypeProd, "default", kindGit, "github.com"},
+		"wheel@1.0":       {dependencyTypeProd, "default", kindRemote, "files.example.com"},
+		"vendored@0.1":    {dependencyTypeProd, "default", kindLocal, ""},
+		"pytest@8.3.3":    {dependencyTypeDev, "develop", kindRemote, ""},
+		"mkdocs@1.6.1":    {"", "docs", kindRemote, ""},
+		"badhash@1.0":     {dependencyTypeProd, "default", kindRemote, ""},
+	} {
+		entry := entries[key]
+		if got := [4]string{entry.DependencyType, strings.Join(entry.Groups, ","), entry.Kind,
+			entry.Host}; got != want {
+			t.Errorf("%s = %v, want %v", key, got, want)
+		}
+	}
+	// ranged, broken and badtype are dropped, nover and app are skipped without a count, and the
+	// corp source's userinfo and badhash's hash are dropped values.
+	if len(result.Entries) != 8 || result.Dropped != 3 || result.DroppedValues != 2 {
+		t.Errorf("%d entries, %d dropped, %d dropped values, want 8, 3 and 2", len(result.Entries),
+			result.Dropped, result.DroppedValues)
+	}
+}
+
+// TestPipenvRecordBudget: past maxRecordsPerFile packages the rest are read past and not kept, and
+// the file is truncated at the record cap.
+func TestPipenvRecordBudget(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"_meta": {"pipfile-spec": 6}, "default": {`)
+	for index := range maxRecordsPerFile + 1 {
+		if index > 0 {
+			built.WriteString(",")
+		}
+		built.WriteString(`"p` + strconv.Itoa(index) + `": {"version": "==1.0"}`)
+	}
+	built.WriteString(`}}`)
+	result, allocated := allocatedBy(parsePipenv, []byte(built.String()))
+	if !result.Truncated || !result.RecordCapReached || len(result.Entries) != maxEntriesPerFile {
+		t.Errorf("truncated %v at the record cap %v with %d entries, want the entry cap listed",
+			result.Truncated, result.RecordCapReached, len(result.Entries))
+	}
+	if !raceEnabled && allocated > 64<<20 {
+		t.Errorf("allocated %d bytes, want at most 64 MiB", allocated)
 	}
 }

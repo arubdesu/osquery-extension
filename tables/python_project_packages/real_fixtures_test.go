@@ -89,6 +89,21 @@ var realLockfiles = []realFixture{
 			{"mypy", "2.4.1", kindRemote, "", "", dependencyTypeDev, "typing", 52},
 			{"pytest", "9.2.0", kindRemote, "", "", dependencyTypeDev, "github-actions,test", 2},
 		}},
+	// 8 default and 83 develop packages. Five are in both with the same version and hashes and
+	// merge, so 86 are listed. A package with an `index` names pypi, whose URL gives the host,
+	// and one without has no host.
+	{dir: "pipfile-spec-6/pipenv", source: pipenvLockFile, entries: 86,
+		spots: []realSpot{
+			{"virtualenv", "21.15.1", kindRemote, "pypi.org", "", dependencyTypeProd, "default,develop", 2},
+			{"requests", "2.34.2", kindRemote, "pypi.org", "", dependencyTypeDev, "develop", 2},
+			{"certifi", "2026.10.23", kindRemote, "", "", dependencyTypeDev, "develop", 2},
+		}},
+	// 5 default and 5 develop packages, each from the pypi index.
+	{dir: "pipfile-spec-6/pipenv-examples", source: pipenvLockFile, entries: 10,
+		spots: []realSpot{
+			{"requests", "2.33.0", kindRemote, "pypi.org", "", dependencyTypeProd, "default", 2},
+			{"pytest", "9.0.3", kindRemote, "pypi.org", "", dependencyTypeDev, "develop", 2},
+		}},
 }
 
 // TestRealRefusedLockfiles: a real file whose format this table does not read is refused with

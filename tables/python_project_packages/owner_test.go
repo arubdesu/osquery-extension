@@ -31,7 +31,7 @@ func otherAccount() (uid, uuid string) {
 // TestAFileOwnedByAnotherAccountIsRefusedAndReported: the project list and the lock file under a
 // home whose roster identity is not the files' owner are refused. Without a constraint the list
 // is refused, so a project_list_unreadable row has reason=owner_mismatch and no package is
-// listed; with project_path named the lock file is read directly, and a project_read_refused row
+// listed, and with project_path named the lock file is read directly, and a project_read_refused row
 // has the same reason. The files belong to the test account and the roster names another,
 // which is the same refusal as another account's file under this one's home. Under the account
 // that owns them the package is listed, so the refusal is the owner check and not the fixture.

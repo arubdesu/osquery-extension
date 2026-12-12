@@ -506,17 +506,23 @@ func TestPublicationRules(t *testing.T) {
 // source_file, and a finding about one leaves the other's rows complete.
 func TestEachLockFileHasItsOwnRows(t *testing.T) {
 	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	pipenv := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]},` +
+		` "default": {"requests": {"version": "==2.32.3", "index": "pypi"}}, "develop": {}}`
 	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("requests", "2.32.3")),
-		poetryLockFile: poetry})
+		poetryLockFile: poetry, pipenvLockFile: pipenv})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := packages(rows); len(got) != 2 || got[0] != "requests@2.32.3 poetry.lock" ||
-		got[1] != "requests@2.32.3 uv.lock" {
+	if got := packages(rows); len(got) != 3 || got[0] != "requests@2.32.3 Pipfile.lock" ||
+		got[1] != "requests@2.32.3 poetry.lock" || got[2] != "requests@2.32.3 uv.lock" {
 		t.Errorf("packages = %v, want one row from each lock file", got)
 	}
 	for _, r := range rows {
 		if r["source_file"] == poetryLockFile && (r["lockfile_version"] != "2.1" ||
 			r["dependency_groups"] != "main" || r["relationship"] != "") {
 			t.Errorf("poetry row = %v", r)
+		}
+		if r["source_file"] == pipenvLockFile && (r["lockfile_version"] != "6" ||
+			r["dependency_groups"] != "default" || r["resolved_host"] != "pypi.org") {
+			t.Errorf("pipenv row = %v", r)
 		}
 	}
 

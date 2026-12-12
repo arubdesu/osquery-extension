@@ -272,7 +272,9 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 	}
 	parsed, err := url.Parse(target)
 	if err != nil {
-		return resolution{}, false
+		// A location Go's parser refuses, such as one with pipenv's `${USER}` placeholders in its
+		// userinfo, still names its host after the last `@` of its authority, and is not clean.
+		return locate(kind, authorityHost(target), false)
 	}
 	urlClean := !parsed.ForceQuery && secretFree(parsed.RawQuery)
 	if parsed.RawQuery != "" {
@@ -286,6 +288,22 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		}
 	}
 	return locate(kind, parsed.Host, clean && urlClean)
+}
+
+// authorityHost returns the host and port of a URL's authority, the part after `//` up to the
+// first `/`, `?` or `#`, without the userinfo before its last `@`, or "" when it has none.
+func authorityHost(location string) string {
+	_, rest, found := strings.Cut(location, "//")
+	if !found {
+		return ""
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+	return rest
 }
 
 // localLocation is a path on this disk, which reports a kind and no host, and is ok unless it is
@@ -514,7 +532,7 @@ func (budget *recordBudget) mark(result *parseResult) {
 	}
 }
 
-// tomlShape scans a TOML document once, outside strings and comments, and reports whether its
+// tomlLimits scans a TOML document once, outside strings and comments, and reports whether its
 // arrays and inline tables nest deeper than maxTOMLDepth and whether it has more than
 // maxTOMLValues keys, array separators, inline tables and table headers, counting `=`, `,`, `[`
 // and `{`. It runs before the document is decoded, so a crafted file is refused in one linear pass
@@ -522,7 +540,7 @@ func (budget *recordBudget) mark(result *parseResult) {
 // three to five, as TOML allows one or two quotes before it, so a bracket after it is counted.
 // A single-line string ends at its closing quote or at the end of the line, so a bracket the
 // scan wrongly takes as inside an unclosed string is one the decoder refuses anyway.
-func tomlShape(data []byte) (tooDeep, tooMany bool) {
+func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 	depth, values := 0, 0
 	for index := 0; index < len(data); index++ {
 		char := data[index]
@@ -591,11 +609,11 @@ func skipTOMLString(data []byte, index int) int {
 	return len(data)
 }
 
-// decodeTOML checks a TOML lock file's shape and decodes it into a generic document, or returns
+// decodeTOML checks a TOML lock file's nesting and value count and decodes it into a generic document, or returns
 // the result that refuses it: too deep or not TOML is malformed, with the line of the first syntax
 // error, and too many values is TooManyValues.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
-	tooDeep, tooMany := tomlShape(data)
+	tooDeep, tooMany := tomlLimits(data)
 	if tooDeep {
 		return nil, parseResult{Malformed: true}, false
 	}
