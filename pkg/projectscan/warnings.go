@@ -98,8 +98,8 @@ var sentenceTemplates = map[Code]string{
 		"could not be attributed or inspected and this account may be it",
 	WarnAccountNotInspected: "this account was not inspected; the reason gives the roster's " +
 		"explanation",
-	WarnHomeUnreadable: "this account's home directory could not be opened, so none of its " +
-		"projects are listed",
+	WarnHomeUnreadable: "this account's home directory could not be read or was refused, " +
+		"so none of its projects are listed",
 	WarnAccountsHomeUnusable: "accounts with no usable home directory were not inspected; " +
 		"query a specific user to see which",
 	WarnAccountNotInRoster: "no account of this name is in the roster osquery returned, " +

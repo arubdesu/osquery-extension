@@ -249,8 +249,8 @@ var warnSentences = map[warnCode]string{
 	warnAccountsHomeUnusable: "accounts with no usable home directory were not inspected; " +
 		"query a specific user to see which",
 
-	warnHomeUnreadable: "this account's home directory could not be opened, so none of " +
-		"its configuration is listed",
+	warnHomeUnreadable: "this account's home directory could not be read or was refused, " +
+		"so none of its configuration is listed",
 	warnBudgetExhaustedPreHome: "the query budget was exhausted before this account was " +
 		"scanned, so none of its configuration is listed",
 	warnCancelledPreHome: "the query was cancelled before this account was scanned, so " +

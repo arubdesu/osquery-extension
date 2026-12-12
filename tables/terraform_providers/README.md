@@ -160,7 +160,7 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `account_not_inspected` | this account was not inspected; the reason gives the roster's explanation | `reason=`, the roster's reason |
 | `accounts_home_unusable` | accounts with no usable home directory were not inspected; query a specific user to see which | `count=` |
 | `account_not_in_roster` | no account of this name is in the roster osquery returned, so nothing was scanned for it: the name may be misspelled, the account may have been removed, or it may be one the roster does not enumerate | none |
-| `home_unreadable` | this account's home directory could not be opened, so none of its projects are listed | `reason=`, the failure class |
+| `home_unreadable` | this account's home directory could not be read or was refused, so none of its projects are listed | `reason=`, the failure class |
 | `budget_exhausted_before_home` | the query budget was exhausted before this account was scanned, so none of its projects are listed | none |
 | `cancelled_before_home` | the query was cancelled before this account was scanned, so none of its projects are listed | none; when the query was cancelled before the roster was read, `user` is empty, or each user a `user` constraint names |
 | `row_limit_reached_before_home` | the query reached the number of provider rows this table returns before this account was scanned, so none of its providers are listed | `limit=` |
