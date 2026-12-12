@@ -1,0 +1,46 @@
+//go:build windows
+
+package projectscan
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// TestARedirectedRoamingRootIsCheckedAgainstItsDirectory: a Roaming AppData location the hive
+// redirects inside the profile is used when it is an ordinary directory the account owns, and
+// when it does not exist yet, so a list left at the conventional location is not read as the
+// account's. A junction is refused with appdata_undetermined and reason=refused_path, and the
+// conventional location is used.
+func TestARedirectedRoamingRootIsCheckedAgainstItsDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	redirected := filepath.Join(home, "Redirected")
+	if err := os.MkdirAll(redirected, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	junctioned := filepath.Join(home, "Linked")
+	testutil.Junction(t, junctioned, redirected)
+	uid, uuid := testutil.Account()
+	account := fsscan.UserHome{Name: "alice", ID: uuid, UID: uid, Path: home}
+	seamsFor := func(resolved string) Seams {
+		return Seams{RoamingAppDataFor: func(string, string) (string, bool, bool) {
+			return resolved, true, true
+		}}
+	}
+
+	absent := filepath.Join(home, "NotYetCreated")
+	for _, resolved := range []string{redirected, absent} {
+		if root, note := roamingRoot(seamsFor(resolved), account); root != resolved || !note.Empty() {
+			t.Errorf("redirect to %q = %q, %+v, want it used with no note", resolved, root, note)
+		}
+	}
+	root, note := roamingRoot(seamsFor(junctioned), account)
+	if root != "" || note.Code != WarnAppDataUndetermined || note.Class != fsscan.ClassRefusedPath {
+		t.Errorf("a junctioned redirected directory = %q, %+v, want appdata_undetermined with "+
+			"reason=refused_path", root, note)
+	}
+}

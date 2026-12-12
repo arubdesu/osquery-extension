@@ -26,7 +26,10 @@ go_library(
 
 go_test(
     name = "projectscan_test",
-    srcs = ["projectscan_test.go"],
+    srcs = [
+        "lists_windows_test.go",
+        "projectscan_test.go",
+    ],
     embed = [":projectscan"],
     deps = [
         "//pkg/devclients",

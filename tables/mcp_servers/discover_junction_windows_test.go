@@ -46,7 +46,9 @@ func TestProjectFileReadRefusesAJunctionedParentDirectory(t *testing.T) {
 // TestARedirectedAppDataIsCheckedAgainstItsDirectory: a Roaming AppData location the hive
 // redirects inside the profile is used when it is an ordinary directory the account owns. When
 // it is a junction it is refused, and the account gets appdata_undetermined with
-// reason=refused_path and the conventional location, rather than a root under the junction.
+// reason=refused_path and the conventional location, rather than a root under the junction. When
+// it does not exist yet it is still used, with no note, so a configuration left at the
+// conventional location is not listed as the account's.
 func TestARedirectedAppDataIsCheckedAgainstItsDirectory(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	redirected := filepath.Join(home, "Redirected")
@@ -69,6 +71,12 @@ func TestARedirectedAppDataIsCheckedAgainstItsDirectory(t *testing.T) {
 	if root != "" || note.Code != warnAppDataUndetermined || note.Class != fsscan.ClassRefusedPath {
 		t.Errorf("a junctioned redirected directory = %q, %+v, want appdata_undetermined with "+
 			"reason=refused_path", root, note)
+	}
+	absent := filepath.Join(home, "NotYetCreated")
+	roamingAppDataFor = func(string, string) (string, bool, bool) { return absent, true, true }
+	if root, note := roamingRootFor(account); root != absent || !note.empty() {
+		t.Errorf("a redirected directory that does not exist = %q, %+v, want it used with no "+
+			"note", root, note)
 	}
 }
 

@@ -674,14 +674,17 @@ func roamingRootFor(account fsscan.UserHome) (root string, note warning) {
 		// read anyway.
 		return resolved, warning{Code: warnAppDataRedirectedOut}
 	}
-	// The hive's answer is checked against the directory it names, as the profile is: a
-	// reparse point on the way, or a directory another account owns, is refused, and the
-	// conventional location is inspected as for an answer that could not be read.
+	// The hive's answer is checked against the directory it names, as the profile is: a reparse
+	// point on the way, or a directory another account owns, is refused, and the conventional
+	// location is inspected as for an answer that could not be read. A directory that does not
+	// exist yet is not a refusal: the redirect is still where the account's editors write, so it is
+	// kept, its files are absent as any missing file is, and nothing is read from the conventional
+	// location the account no longer uses.
 	rel, err := filepath.Rel(account.Path, resolved)
 	if err == nil {
 		err = fsscan.VerifyProfileDir(account.Path, rel, account.OwnerID())
 	}
-	if err != nil {
+	if err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent {
 		return "", warning{Code: warnAppDataUndetermined, Class: fsscan.ClassifyError(err)}
 	}
 	return resolved, warning{}
