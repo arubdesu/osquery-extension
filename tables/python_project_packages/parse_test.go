@@ -1000,7 +1000,10 @@ func TestUVArtifactFields(t *testing.T) {
 		`, upload-time = "2024-08-30T19:00:00.123Z"`:                                   "read",
 		`, upload-time = "2024-02-30T19:00:00Z"`:                                       "malformed",
 		`, upload-time = "2024-08-30 19:00:00+02:00"`:                                  "unchecked",
-		", upload-time = 2024-08-30T19:00:00Z":                                         "unchecked",
+		", upload-time = 2024-08-30T19:00:00Z":                                         "malformed",
+		", upload-time = 123":                                                          "malformed",
+		`, upload-time = "9999-12-30T22:00:00.999999999Z"`:                             "read",
+		`, upload-time = "9999-12-30T22:00:01Z"`:                                       "malformed",
 		`, upload_time = "2024-08-30T19:00:00Z"`:                                       "read",
 		`, upload_time = "2024-02-30T19:00:00Z"`:                                       "malformed",
 		`, upload_time = "2024-08-30 19:00:00+02:00"`:                                  "unchecked",
@@ -1199,6 +1202,17 @@ func TestUVFileGitURLs(t *testing.T) {
 			t.Errorf("%s: %+v, want malformed", spelling, result)
 		}
 	}
+	// Spellings this table does not serialize are compared as written and flagged.
+	for _, pair := range [][2]string{
+		{"https://user:a:b@example.com/repo.git", "https://user:a%3Ab@example.com/repo.git"},
+		{"ssh://a@b@example.com/repo.git", "ssh://a%40b@example.com/repo.git"},
+		{"file:////a/b", "file:///a/b"},
+	} {
+		result := parseUV([]byte(uvLock(uvGitPackage("demo", pair[0]), uvGitPackage("demo", pair[1]))))
+		if result.Malformed || result.Unchecked == 0 {
+			t.Errorf("%s and %s: %+v, want unchecked", pair[0], pair[1], result)
+		}
+	}
 	if result := parseUV([]byte(uvLock(uvGitPackage("demo", "file:/repo"),
 		uvGitPackage("demo", "file:///other")))); result.Malformed || len(result.Entries) != 2 {
 		t.Errorf("two repositories: %+v, want two rows", result)
@@ -1265,16 +1279,22 @@ func TestPoetryLegacyDependencyStructure(t *testing.T) {
 // more than 4,300 digits depends on the Python that runs Poetry.
 func TestPoetryPythonVersionsRound14(t *testing.T) {
 	for constraint, want := range map[string]string{
-		"<>3.8,==3.8":                     "read",
-		"<>3.8,=3.8":                      "read",
-		"<>3.8, !=3.8":                    "malformed",
-		"~2.7, ~3.8":                      "unchecked",
-		"==3.8.*, ==3.9.*":                "unchecked",
-		"~2.7 || ~3.8":                    "read",
-		"<>3.8,==3.9":                     "malformed",
-		"<>3.8.*,>=3.8,<3.9":              "unchecked",
-		">=1" + strings.Repeat("1", 4301): "unchecked",
-		">=3.9":                           "read",
+		"<>3.8,==3.8":                      "read",
+		"<>3.8,=3.8":                       "read",
+		"<>3.8, !=3.8":                     "malformed",
+		"~2.7, ~3.8":                       "unchecked",
+		"==3.8.*, ==3.9.*":                 "unchecked",
+		"~2.7 || ~3.8":                     "read",
+		"^3.8, ^4.0":                       "unchecked",
+		"~3.8, ~3.10":                      "unchecked",
+		">=3.8.*, <=3.7.*":                 "unchecked",
+		"<>3.8, <>3.9":                     "malformed",
+		"<>3.8, >=3.8, <=3.8":              "read",
+		">=3." + strings.Repeat("0", 4301): "unchecked",
+		"<>3.8,==3.9":                      "malformed",
+		"<>3.8.*,>=3.8,<3.9":               "unchecked",
+		">=1" + strings.Repeat("1", 4301):  "unchecked",
+		">=3.9":                            "read",
 	} {
 		table := strings.Replace(poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []"),
 			`python-versions = ">=3.9"`, `python-versions = "`+constraint+`"`, 1)
@@ -1304,6 +1324,8 @@ func TestPoetryEmptinessIsBounded(t *testing.T) {
 		{">=1,<=1.0.5000,!=1.*" + distinct(",!=1.0.%d", 4000), "malformed"},
 		{">=1,<1.6000" + distinct(",!=1.%d.*", 6000), "unchecked"},
 		{">=1,<1.3000" + distinct(",!=1.%d.*", 3000), "malformed"},
+		{">=1, <=2, !=1.*, !=2" + strings.Repeat(", !=1", 2000), "malformed"},
+		{">=0, <=9" + strings.Repeat(", !=1", 5000), "read"},
 	} {
 		var before, after runtime.MemStats
 		runtime.GC()
@@ -1396,15 +1418,19 @@ func TestVersionsAreASCII(t *testing.T) {
 }
 
 // TestPipenvNoVersionSourceKeys: pipenv selects a package's source by which keys are present, so
-// an entry with no version and an empty or null repository, file or path is skipped without a
-// count, and only one with none of those keys is dropped.
+// an entry with no version is skipped without a count only when the value of the key it selects
+// names a source, and is dropped when that value is empty or null, whatever a later key says.
 func TestPipenvNoVersionSourceKeys(t *testing.T) {
 	for entry, wantDropped := range map[string]bool{
-		`{"git": ""}`:   false,
-		`{"git": null}`: false,
-		`{"file": ""}`:  false,
-		`{"path": ""}`:  false,
-		`{"git": null, "hg": "https://example.com/r"}`: false,
+		`{"git": ""}`:   true,
+		`{"git": null}`: true,
+		`{"file": ""}`:  true,
+		`{"path": ""}`:  true,
+		`{"git": null, "hg": "https://example.com/r"}`: true,
+		`{"git": "", "path": "./local"}`:               true,
+		`{"file": "", "path": "./local"}`:              true,
+		`{"path": "./local"}`:                          false,
+		`{"git": "https://example.com/r.git"}`:         false,
 		`{"index": "pypi"}`:                            true,
 	} {
 		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, `, "default": {"demo": `+entry+`}`)))

@@ -541,9 +541,9 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 	return decoder.Decode(&skipped) == nil
 }
 
-// listPipenvEntry checks one package and lists it. A package with no version that names another
-// source by its key, whatever the value, a git, Mercurial, Subversion or Bazaar repository, a file
-// or a path, is skipped without a count. A package from an index with no version, a version that is not pipenv's `==` pin, or a
+// listPipenvEntry checks one package and lists it. A package with no version whose selected
+// source, a git, Mercurial, Subversion or Bazaar repository, a file or a path, has a value is
+// skipped without a count, and one whose selected value is empty or null is dropped. A package from an index with no version, a version that is not pipenv's `==` pin, or a
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
@@ -618,8 +618,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		return
 	}
 	if pin == "" {
-		// pipenv selects the source by which keys are present, whatever their values.
-		if vcs == "" && !filePresent && !pathPresent {
+		// pipenv selects the source by which keys are present, whatever their values, so an
+		// entry is skipped only when the value it selects names a source.
+		if (vcs != "" && repository == "") || (vcs == "" && local == "") {
 			gathered.drop()
 		}
 		return

@@ -551,14 +551,20 @@ func uvGitKey(location string) (string, bool) {
 	built.WriteString(scheme + ":")
 	if hasAuthority {
 		built.WriteString("//")
+		// rust-url takes the host after the last `@` and percent-encodes an `@` before it.
+		if strings.Count(authority, "@") > 1 {
+			return location, false
+		}
 		userinfo, host, hasUser := strings.Cut(authority, "@")
 		if !hasUser {
 			userinfo, host = "", authority
 		}
 		if hasUser {
 			user, password, hasPassword := strings.Cut(userinfo, ":")
-			if user == "" || (hasPassword && password == "") || strings.Trim(userinfo,
-				"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!$&'()*+,%:") != "" {
+			// rust-url percent-encodes a `:` in the password.
+			if user == "" || (hasPassword && (password == "" || strings.Contains(password, ":"))) ||
+				strings.Trim(userinfo,
+					"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!$&'()*+,%:") != "" {
 				return location, false
 			}
 			built.WriteString(userinfo + "@")
@@ -596,6 +602,10 @@ func uvGitKey(location string) (string, bool) {
 		}
 	}
 	if scheme == "file" && len(path) >= 3 && path[0] == '/' && (path[2] == ':' || path[2] == '|') {
+		return location, false
+	}
+	// A `file` path that starts with `//` is one this table does not follow rust-url through.
+	if scheme == "file" && strings.HasPrefix(path, "//") {
 		return location, false
 	}
 	if hasAuthority || strings.HasPrefix(path, "/") {
@@ -844,16 +854,21 @@ func uvArtifactMetadata(fields map[string]any) (ok, unchecked bool) {
 	if !present {
 		return true, false
 	}
+	// jiff reads a timestamp from a string only, so a TOML date and time or a number is refused.
 	text, isString := uploaded.(string)
-	if !isString || !uvTimestampRe.MatchString(text) {
+	if !isString {
+		return false, false
+	}
+	if !uvTimestampRe.MatchString(text) || text[17:19] == "60" {
 		return true, true
 	}
-	if text[17:19] == "60" {
-		return true, true
-	}
-	_, err := time.Parse(time.RFC3339Nano, text)
-	return err == nil, false
+	parsed, err := time.Parse(time.RFC3339Nano, text)
+	return err == nil && parsed.Unix() <= uvTimestampMax, false
 }
+
+// uvTimestampMax is the second of jiff's `Timestamp::MAX`, 9999-12-30T22:00:00.999999999Z, past
+// which jiff refuses a timestamp.
+const uvTimestampMax = 253402207200
 
 // uvTimestampRe is the timestamp form uv writes.
 var uvTimestampRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$`)

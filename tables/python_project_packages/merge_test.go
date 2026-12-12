@@ -316,9 +316,8 @@ func TestPipenvSourceNameRepeatedNull(t *testing.T) {
 
 // TestPipenvRepositories: a pinned Mercurial, Subversion or Bazaar entry reports its URL's host
 // when it is an `http` or `https` URL and counts its credentials whatever its scheme, a
-// repository field that is not a string drops the entry, an empty one with no version is skipped
-// without a count, as pipenv selects the source by the key, and a subdirectory is part of a
-// repository's identity.
+// repository field that is not a string drops the entry, an empty one with no version drops the
+// entry, and a subdirectory is part of a repository's identity.
 func TestPipenvRepositories(t *testing.T) {
 	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
@@ -335,8 +334,8 @@ func TestPipenvRepositories(t *testing.T) {
 	}
 	pkg := byName(result)["pkg@1.0"]
 	if pkg.Kind != kindRemote || pkg.Host != "hg.example.com" || result.DroppedValues != 2 ||
-		result.Dropped != 1 || subs != 2 {
-		t.Errorf("%+v, want pkg from hg.example.com, two values and one entry dropped, two sub", result)
+		result.Dropped != 2 || subs != 2 {
+		t.Errorf("%+v, want pkg from hg.example.com, two values and two entries dropped, two sub", result)
 	}
 }
 
