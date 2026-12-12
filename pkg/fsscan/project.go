@@ -728,38 +728,72 @@ type datedName struct {
 // down its path, returns nothing and no error.
 func listDirectories(base, rel string, readLimit int) (dirs []datedName, links int, truncated bool,
 	err error) {
+	entries, truncated, err := ListEntriesUnder(base, rel, readLimit)
+	if err != nil || entries == nil {
+		return nil, 0, truncated, err
+	}
+	dirs = make([]datedName, 0, len(entries))
+	for _, entry := range entries {
+		switch {
+		case redirectsElsewhere(entry.Kind):
+			links++
+		case entry.Kind.IsDir():
+			dirs = append(dirs, datedName{entry.Name, entry.Modified})
+		}
+	}
+	return dirs, links, truncated, nil
+}
+
+// ListedEntry is one entry ListEntriesUnder found: its name, its type as os.Lstat would report
+// it, and its modification time, both read without following a symlink.
+type ListedEntry struct {
+	Name     string
+	Kind     os.FileMode
+	Modified time.Time
+}
+
+// ListEntriesUnder reads at most readLimit entries directly inside rel, which is relative to base,
+// and returns every entry of every type, sorted by name. The directory is opened with symlinks
+// refused at every component, and each entry's type and time are read relative to the open
+// directory without following a symlink, so a substituted entry cannot redirect the lookup out of
+// base. On Windows a junction or symbolic link has os.ModeIrregular or os.ModeSymlink, and a
+// storage provider's file is the file it holds. An entry removed since the listing is left out.
+// truncated reports that the directory had more than readLimit entries, and the entries past it
+// are not returned. An absent directory, or one with a regular file partway down its path, returns
+// nothing and no error, and a refusal is an error, as in ListDirNamesCapped.
+//
+// It is one directory read and does not descend, so its cost is bounded by readLimit whatever
+// the directory contains.
+func ListEntriesUnder(base, rel string, readLimit int) (entries []ListedEntry, truncated bool,
+	err error) {
 	dir, err := OpenBeneath(base, rel)
 	if err != nil {
 		if ClassifyError(err) == ClassAbsent || IsNotDirectory(err) {
-			return nil, 0, false, nil
+			return nil, false, nil
 		}
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	defer func() { _ = dir.Close() }()
 	info, err := dir.Stat()
 	if err != nil {
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	if !info.IsDir() {
-		return nil, 0, false, fmt.Errorf("%w: not a directory", ErrNotRegular)
+		return nil, false, fmt.Errorf("%w: not a directory", ErrNotRegular)
 	}
-	entries, err := dir.ReadDir(readLimit + 1)
+	listed, err := dir.ReadDir(readLimit + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, 0, false, err
+		return nil, false, err
 	}
-	if len(entries) > readLimit {
-		entries, truncated = entries[:readLimit], true
+	if len(listed) > readLimit {
+		listed, truncated = listed[:readLimit], true
 	}
-	dirs = make([]datedName, 0, len(entries))
-	for _, entry := range entries {
-		modified, kind, present := entryStat(dir, entry)
-		switch {
-		case !present:
-		case redirectsElsewhere(kind):
-			links++
-		case kind.IsDir():
-			dirs = append(dirs, datedName{entry.Name(), modified})
+	entries = make([]ListedEntry, 0, len(listed))
+	for _, entry := range listed {
+		if modified, kind, present := entryStat(dir, entry); present {
+			entries = append(entries, ListedEntry{Name: entry.Name(), Kind: kind, Modified: modified})
 		}
 	}
-	return dirs, links, truncated, nil
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	return entries, truncated, nil
 }

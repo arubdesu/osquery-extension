@@ -301,6 +301,28 @@ func ReadBoundedUnder(baseDir, relPath string, opts ReadOpts) ([]byte, error) {
 // does not refuse; the read below produces the real diagnosis, and refusing would relabel some
 // other failure as the one refusal that tells an operator their provider is involved.
 func readGuarded(f *os.File, opts ReadOpts) ([]byte, error) {
+	info, err := guardDescriptor(f, opts)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > opts.MaxSize {
+		return nil, fmt.Errorf("%w: %d bytes exceeds the %d byte cap",
+			ErrTooLarge, info.Size(), opts.MaxSize)
+	}
+	// LimitReader+1 lets us detect post-Stat growth (e.g., a log being appended to).
+	buf, err := io.ReadAll(io.LimitReader(f, opts.MaxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(buf)) > opts.MaxSize {
+		return nil, fmt.Errorf("%w", ErrGrewDuringRead)
+	}
+	return buf, nil
+}
+
+// guardDescriptor applies every refusal ReadOpts asks for except the size cap to an open
+// descriptor, and returns what it reports about the file.
+func guardDescriptor(f *os.File, opts ReadOpts) (os.FileInfo, error) {
 	placeholder := opts.CloudPlaceholder
 	if placeholder == nil {
 		placeholder = IsCloudPlaceholder
@@ -322,19 +344,24 @@ func readGuarded(f *os.File, opts ReadOpts) ([]byte, error) {
 	if err := checkDescriptor(f, info, opts); err != nil {
 		return nil, err
 	}
-	if info.Size() > opts.MaxSize {
-		return nil, fmt.Errorf("%w: %d bytes exceeds the %d byte cap",
-			ErrTooLarge, info.Size(), opts.MaxSize)
-	}
-	// LimitReader+1 lets us detect post-Stat growth (e.g., a log being appended to).
-	buf, err := io.ReadAll(io.LimitReader(f, opts.MaxSize+1))
+	return info, nil
+}
+
+// OpenGuardedUnder opens relPath inside baseDir as ReadBoundedUnder does, applies every refusal
+// opts asks for to the descriptor, and returns the open file for the caller to read, with what
+// the descriptor reports about it. opts.MaxSize is not applied: a caller that reads only part of
+// the file, or streams it, applies its own bound. The caller closes the file.
+func OpenGuardedUnder(baseDir, relPath string, opts ReadOpts) (*os.File, os.FileInfo, error) {
+	f, err := OpenBeneath(baseDir, relPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if int64(len(buf)) > opts.MaxSize {
-		return nil, fmt.Errorf("%w", ErrGrewDuringRead)
+	info, err := guardDescriptor(f, opts)
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
 	}
-	return buf, nil
+	return f, info, nil
 }
 
 // splitSafeComponents decomposes relPath into path components, rejecting
@@ -472,6 +499,11 @@ func LinkTargetBeneath(base, relDir, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return linkTarget(base, relDir, target)
+}
+
+// linkTarget applies LinkTargetBeneath's rules to the text of a link already read.
+func linkTarget(base, relDir, target string) (string, error) {
 	rel, err := ResolveBeneath(base, relDir, target)
 	if err == nil && rel == "." {
 		return "", fmt.Errorf("%w: link target %q is the base", ErrNotContained, target)

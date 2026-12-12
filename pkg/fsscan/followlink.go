@@ -42,6 +42,18 @@ type LinkChecks struct {
 // opens the result. Windows has no link reader in this package, so there every link is declined.
 func FollowLink(base string, baseStorage ErrClass, relDir, name string, checks LinkChecks) (string,
 	LinkResult) {
+	text, err := ReadLinkBeneath(base, relDir, name)
+	if err != nil {
+		return "", LinkDeclined
+	}
+	return FollowLinkText(base, baseStorage, relDir, text, checks)
+}
+
+// FollowLinkText is FollowLink for a link whose text the caller has already read with
+// ReadLinkBeneath, so a caller that reports the text decides about the same text it reports
+// rather than a second read of a link that may have changed in between.
+func FollowLinkText(base string, baseStorage ErrClass, relDir, text string,
+	checks LinkChecks) (string, LinkResult) {
 	underCloud, probe := checks.UnderCloudStorage, checks.ProbeDir
 	if underCloud == nil {
 		underCloud = UnderCloudStorage
@@ -49,7 +61,7 @@ func FollowLink(base string, baseStorage ErrClass, relDir, name string, checks L
 	if probe == nil {
 		probe = ProbeProjectDir
 	}
-	target, err := LinkTargetBeneath(base, relDir, name)
+	target, err := linkTarget(base, relDir, text)
 	if err != nil || underCloud(target) {
 		return "", LinkDeclined
 	}

@@ -22,8 +22,8 @@
 //   - A file whose content is not local is refused rather than read, because reading one is
 //     a download of unbounded duration rather than a read. See ReadProjectFile.
 //   - One directory listing, one level deep and capped, for the per-profile directories
-//     whose names are generated and so cannot be written down in advance. See
-//     ListDirNamesUnder.
+//     whose names are generated and so cannot be written down in advance, and for a fixed
+//     directory whose entries are the inventory. See ListDirNamesUnder and ListEntriesUnder.
 //   - Failures are reported as a closed set of classes rather than as error text, so a
 //     caller can say which refusal happened in a table column without republishing the path
 //     or the content that caused it. See ErrClass, ClassifyError and IsExpectedAbsent.
