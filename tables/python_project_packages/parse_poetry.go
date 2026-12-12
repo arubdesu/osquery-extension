@@ -66,6 +66,19 @@ func parsePoetry(data []byte) parseResult {
 	if !ok || document["package"] == nil {
 		return malformed
 	}
+	// `Installer._do_install` reads each name in a top-level `extras` with `canonicalize_name`, so
+	// it is a table, a list of strings or a string.
+	switch extras := document["extras"].(type) {
+	case nil, map[string]any, string:
+	case []any:
+		for _, extra := range extras {
+			if _, isString := extra.(string); !isString {
+				return malformed
+			}
+		}
+	default:
+		return malformed
+	}
 	gathered := newCollector(version)
 	var budget recordBudget
 	cache := poetrySharedFiles{files: sharedFiles, byName: map[string]*poetryNameFiles{}}
@@ -123,6 +136,14 @@ func readPoetryPackage(table map[string]any, version string,
 		return found, false
 	}
 	found.unchecked = versionUnchecked || pythonUnchecked
+	// `Installer._do_install` calls `locked_repository` for every lock-version, which calls
+	// `.items()` on a package's `dependencies` and on an `extras` Python reads as true.
+	if _, isTable := table["dependencies"].(map[string]any); !isTable && table["dependencies"] != nil {
+		return found, false
+	}
+	if _, isTable := table["extras"].(map[string]any); !isTable && pythonTrue(table["extras"]) {
+		return found, false
+	}
 	optional, ok := table["optional"].(bool)
 	if !ok {
 		return found, false

@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"fmt"
 	"math/rand"
 	"runtime"
 	"slices"
@@ -670,6 +671,11 @@ func TestUVDeclarationBudget(t *testing.T) {
 		t.Errorf("result: truncated %v at the record cap %v with %d entries, want idna and the cap",
 			result.Truncated, result.RecordCapReached, len(result.Entries))
 	}
+	// A declaration past the budget may name idna, so its relationship is not reported.
+	if len(result.Entries) == 1 && (result.Entries[0].Relationship != "" ||
+		result.Entries[0].DependencyType != "") {
+		t.Errorf("idna: %+v, want no relationship or dependency type", result.Entries[0])
+	}
 }
 
 // poetryPackage is a [[package]] table of a poetry.lock with the given extra lines.
@@ -991,10 +997,14 @@ func TestUVArtifactFields(t *testing.T) {
 		", size = 1.5":                           "malformed",
 		`, size = "1"`:                           "malformed",
 		`, upload-time = "2024-08-30T19:00:00Z"`: "read",
-		`, upload-time = "2024-08-30T19:00:00.123Z"`:  "read",
-		`, upload-time = "2024-02-30T19:00:00Z"`:      "malformed",
-		`, upload-time = "2024-08-30 19:00:00+02:00"`: "unchecked",
-		", upload-time = 2024-08-30T19:00:00Z":        "unchecked",
+		`, upload-time = "2024-08-30T19:00:00.123Z"`:                                   "read",
+		`, upload-time = "2024-02-30T19:00:00Z"`:                                       "malformed",
+		`, upload-time = "2024-08-30 19:00:00+02:00"`:                                  "unchecked",
+		", upload-time = 2024-08-30T19:00:00Z":                                         "unchecked",
+		`, upload_time = "2024-08-30T19:00:00Z"`:                                       "read",
+		`, upload_time = "2024-02-30T19:00:00Z"`:                                       "malformed",
+		`, upload_time = "2024-08-30 19:00:00+02:00"`:                                  "unchecked",
+		`, upload-time = "2024-08-30T19:00:00Z", upload_time = "2024-08-30T19:00:00Z"`: "malformed",
 	} {
 		for _, kind := range []string{"wheel", "sdist"} {
 			table := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
@@ -1169,5 +1179,237 @@ func TestPipenvSelectedSource(t *testing.T) {
 	emptyFile := lock(`"a": {"version": "==1.0", "file": "", "path": "dist/b.whl"}`)
 	if len(emptyFile.Entries) != 1 || emptyFile.Entries[0].Kind != "" || emptyFile.DroppedValues != 1 {
 		t.Errorf("an empty file before path: %+v, want no kind and one dropped value", emptyFile)
+	}
+	// pipenv passes a path to pip as a file, so a URL in it is fetched from its host.
+	remotePath := lock(`"a": {"version": "==1.0", "path": "https://packages.example.com/a-1.0-py3-none-any.whl"}`)
+	if len(remotePath.Entries) != 1 || remotePath.Entries[0].Kind != kindRemote ||
+		remotePath.Entries[0].Host != "packages.example.com" {
+		t.Errorf("a URL in path: %+v, want remote at packages.example.com", remotePath.Entries)
+	}
+}
+
+// TestUVFileGitURLs: rust-url reads a `file` URL with no `//` as a path with an empty host, so
+// `file:/repo`, `file:repo` and `file:///repo` are one git source, and two packages with them are
+// a duplicate uv refuses.
+func TestUVFileGitURLs(t *testing.T) {
+	for _, spelling := range []string{"file:/repo", "file:repo", `file:\\repo`, "file:./repo"} {
+		result := parseUV([]byte(uvLock(uvGitPackage("demo", spelling),
+			uvGitPackage("demo", "file:///repo"))))
+		if !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", spelling, result)
+		}
+	}
+	if result := parseUV([]byte(uvLock(uvGitPackage("demo", "file:/repo"),
+		uvGitPackage("demo", "file:///other")))); result.Malformed || len(result.Entries) != 2 {
+		t.Errorf("two repositories: %+v, want two rows", result)
+	}
+	dependent := "[[package]]\nname = \"app\"\nversion = \"1.0\"\n" +
+		"source = { registry = \"https://pypi.org/simple\" }\ndependencies = [{ name = \"demo\", " +
+		"source = { git = \"file:/repo#" + uvCommit40 + "\" } }]\n\n"
+	if result := parseUV([]byte(uvLock(dependent, uvGitPackage("demo", "file:///repo")))); result.Malformed {
+		t.Errorf("a dependency spelling file:/repo: %+v, want read", result)
+	}
+}
+
+// TestUVUnrelatedGitURLKeepsRefusal: a dependency that names no package is refused whatever git
+// URL another package has, and is unchecked only when an unserialized git URL may be the one it
+// names.
+func TestUVUnrelatedGitURLKeepsRefusal(t *testing.T) {
+	missing := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+		"source = { registry = \"https://pypi.org/simple\" }\ndependencies = [{ name = \"missing\" }]\n\n"
+	unserialized := uvGitPackage("other", "https://bücher.example/repo")
+	if result := parseUV([]byte(uvLock(missing, unserialized))); !result.Malformed {
+		t.Errorf("unrelated git URL: %+v, want malformed", result)
+	}
+	named := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+		"source = { registry = \"https://pypi.org/simple\" }\ndependencies = [{ name = \"other\", " +
+		"source = { git = \"https://b\u00fccher.example/Repo#" + uvCommit40 + "\" } }]\n\n"
+	if result := parseUV([]byte(uvLock(named, unserialized, uvGitPackage("other",
+		"https://example.com/repo")))); result.Malformed || result.Unchecked == 0 {
+		t.Errorf("dependency on an unserialized git URL: %+v, want unchecked", result)
+	}
+}
+
+// TestPoetryLegacyDependencyStructure: Poetry's `locked_repository` calls `.items()` on each
+// package's `dependencies` and on a non-empty `extras`, for every lock-version, so another type
+// is malformed.
+func TestPoetryLegacyDependencyStructure(t *testing.T) {
+	for extra, wantMalformed := range map[string]bool{
+		"dependencies = 42":                    true,
+		"dependencies = []":                    true,
+		"dependencies = {idna = \">=3\"}":      false,
+		"extras = 42":                          true,
+		"extras = []":                          false,
+		"extras = {socks = [\"PySocks\"]}":     false,
+		"[package.dependencies]\nidna = \"*\"": false,
+	} {
+		for _, version := range []string{"2.0", "2.1"} {
+			result := parsePoetry([]byte(poetryLock(version,
+				poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []", extra))))
+			if result.Malformed != wantMalformed {
+				t.Errorf("%s %q: malformed %v, want %v", version, extra, result.Malformed, wantMalformed)
+			}
+		}
+	}
+	for top, wantMalformed := range map[string]bool{"extras = 1\n": true, "extras = [1]\n": true,
+		"extras = [\"a\"]\n": false, "[extras]\na = []\n": false} {
+		result := parsePoetry([]byte(top + poetryLock("2.1",
+			poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []"))))
+		if result.Malformed != wantMalformed {
+			t.Errorf("top-level %q: malformed %v, want %v", top, result.Malformed, wantMalformed)
+		}
+	}
+}
+
+// TestPoetryPythonVersionsRound14: `<>` is equality in `parse_single_constraint`, and a number of
+// more than 4,300 digits depends on the Python that runs Poetry.
+func TestPoetryPythonVersionsRound14(t *testing.T) {
+	for constraint, want := range map[string]string{
+		"<>3.8,==3.8":                     "read",
+		"<>3.8,=3.8":                      "read",
+		"<>3.8, !=3.8":                    "malformed",
+		"~2.7, ~3.8":                      "unchecked",
+		"==3.8.*, ==3.9.*":                "unchecked",
+		"~2.7 || ~3.8":                    "read",
+		"<>3.8,==3.9":                     "malformed",
+		"<>3.8.*,>=3.8,<3.9":              "unchecked",
+		">=1" + strings.Repeat("1", 4301): "unchecked",
+		">=3.9":                           "read",
+	} {
+		table := strings.Replace(poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []"),
+			`python-versions = ">=3.9"`, `python-versions = "`+constraint+`"`, 1)
+		result := parsePoetry([]byte(poetryLock("2.1", table)))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != want {
+			t.Errorf("%.40q: %s, want %s", constraint, got, want)
+		}
+	}
+}
+
+// TestPoetryEmptinessIsBounded: a python-versions constraint with thousands of exclusions is
+// decided with bounded allocation, or is unchecked past the check's budget.
+func TestPoetryEmptinessIsBounded(t *testing.T) {
+	for _, testCase := range []struct {
+		constraint, want string
+	}{
+		{">=1,<=2" + strings.Repeat(",!=1.1", 4000), "read"},
+		{">=1,<=1" + strings.Repeat(",!=1", 4000), "malformed"},
+		{">=1,<=1.0.0.1" + strings.Repeat(",!=1.0.0.1", 2000) + ",!=1", "read"},
+		{">=1,<=1.0.5000,!=1.*" + distinct(",!=1.0.%d", 4000), "malformed"},
+		{">=1,<1.6000" + distinct(",!=1.%d.*", 6000), "unchecked"},
+		{">=1,<1.3000" + distinct(",!=1.%d.*", 3000), "malformed"},
+	} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		ok, unchecked := poetryPythonConstraint(testCase.constraint)
+		runtime.ReadMemStats(&after)
+		got := "read"
+		switch {
+		case !ok:
+			got = "malformed"
+		case unchecked:
+			got = "unchecked"
+		}
+		if got != testCase.want {
+			t.Errorf("%.30s: %s, want %s", testCase.constraint, got, testCase.want)
+		}
+		allocated := after.TotalAlloc - before.TotalAlloc
+		if !raceEnabled && allocated > 8<<20 {
+			t.Errorf("%.30s: allocated %d MiB, want at most 8", testCase.constraint, allocated>>20)
+		}
+		t.Logf("%.30s: %d KiB", testCase.constraint, allocated>>10)
+	}
+}
+
+// TestPipenvHashesNull: pipenv joins an index package's `hashes` when the key is present, so null
+// or a null item fails the requirement, and the package is dropped, while a repository package
+// never reads them.
+func TestPipenvHashesNull(t *testing.T) {
+	for hashes, wantListed := range map[string]bool{
+		`, "hashes": null`:   false,
+		`, "hashes": [null]`: false,
+		`, "hashes": []`:     true,
+		``:                   true,
+	} {
+		body := pipfileLock(`"pipfile-spec": 6, `,
+			`, "default": {"demo": {"version": "==1.0", "index": "pypi"`+hashes+`}}`)
+		result := parsePipenv([]byte(body))
+		if _, listed := byName(result)["demo@1.0"]; listed != wantListed {
+			t.Errorf("%q: listed %v, want %v", hashes, listed, wantListed)
+		}
+	}
+	body := pipfileLock(`"pipfile-spec": 6, `, `, "default": {"demo": {"version": "==1.0", `+
+		`"git": "https://github.com/o/r.git", "ref": "abc", "hashes": null}}`)
+	if _, listed := byName(parsePipenv([]byte(body)))["demo@1.0"]; !listed {
+		t.Errorf("a git package with null hashes was not listed")
+	}
+}
+
+// TestPipenvSourceVariables: pipenv expands environment variables in a source URL, so one whose
+// scheme is not written out has no known kind, while a written scheme keeps its kind.
+func TestPipenvSourceVariables(t *testing.T) {
+	for location, wantKind := range map[string]string{
+		"${PACKAGE_INDEX}":                     "",
+		"$INDEX/simple":                        "",
+		"https://${HOST}/simple":               kindRemote,
+		"file:///srv/${NAME}":                  kindLocal,
+		"https://pypi.corp.example.com/simple": kindRemote,
+	} {
+		body := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "only", "url": "` + location +
+			`"}]}, "default": {"demo": {"version": "==1.0", "index": "only"}}}`
+		result := parsePipenv([]byte(body))
+		entry, listed := byName(result)["demo@1.0"]
+		if !listed || entry.Kind != wantKind {
+			t.Errorf("%s: listed %v, kind %q, want %q", location, listed, entry.Kind, wantKind)
+		}
+	}
+}
+
+// distinct is count copies of format, each with its own number.
+func distinct(format string, count int) string {
+	var built strings.Builder
+	for index := range count {
+		fmt.Fprintf(&built, format, index)
+	}
+	return built.String()
+}
+
+// TestVersionsAreASCII: Go's `(?i)` matches the Kelvin sign and the long s to ASCII letters, which
+// no reported version and no version uv reads has.
+func TestVersionsAreASCII(t *testing.T) {
+	for version, want := range map[string]bool{"2.32.3+K": true, "2.32.3+K": false,
+		"1.0.poſt1": false, "1.0.post1": true} {
+		if got := validVersion(version); got != want {
+			t.Errorf("validVersion(%q) = %v, want %v", version, got, want)
+		}
+		if got := uvPEP440(version); got != want {
+			t.Errorf("uvPEP440(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
+// TestPipenvNoVersionSourceKeys: pipenv selects a package's source by which keys are present, so
+// an entry with no version and an empty or null repository, file or path is skipped without a
+// count, and only one with none of those keys is dropped.
+func TestPipenvNoVersionSourceKeys(t *testing.T) {
+	for entry, wantDropped := range map[string]bool{
+		`{"git": ""}`:   false,
+		`{"git": null}`: false,
+		`{"file": ""}`:  false,
+		`{"path": ""}`:  false,
+		`{"git": null, "hg": "https://example.com/r"}`: false,
+		`{"index": "pypi"}`:                            true,
+	} {
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, `, "default": {"demo": `+entry+`}`)))
+		if dropped := result.Dropped > 0; dropped != wantDropped || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want dropped %v and no rows", entry, result, wantDropped)
+		}
 	}
 }

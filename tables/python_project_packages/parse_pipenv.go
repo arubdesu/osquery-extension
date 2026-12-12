@@ -394,11 +394,11 @@ type pipenvIndex struct {
 // newPipenvIndex reads a source URL as an index: remote, unless it is a `file:` location on this
 // disk. pipenv stops an install from a source with an empty or null URL
 // (`prepare_pip_source_args` in pipenv/utils/indexes.py), so such a source has no kind and is
-// counted.
+// counted, as is one whose kind depends on an environment variable (pipenvKind).
 func newPipenvIndex(location string) pipenvIndex {
 	index := pipenvIndex{}
 	index.location, index.ok = remoteLocation(location, nil)
-	if location == "" {
+	if location == "" || pipenvKind(location) == "" {
 		index.location, index.ok = resolution{}, false
 	} else if index.location.Kind != kindLocal {
 		index.location.Kind = kindRemote
@@ -409,8 +409,13 @@ func newPipenvIndex(location string) pipenvIndex {
 }
 
 // pipenvKind is the kind of an index at a source URL: local for a `file:` location on this disk,
-// and remote otherwise.
+// and remote otherwise. pipenv expands environment variables in a source URL that has a `$`
+// (`expand_url_credentials`), so one whose scheme is not written before any `$` has no kind.
 func pipenvKind(location string) string {
+	if dollar := strings.IndexByte(location, '$'); dollar >= 0 &&
+		!urlSchemeRe.MatchString(location[:dollar]) {
+		return ""
+	}
 	if read, _ := remoteLocation(location, nil); read.Kind == kindLocal {
 		return kindLocal
 	}
@@ -484,9 +489,12 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 		valid = valid && hasURL
 		// pip is never given a source with an empty or null URL (`prepare_pip_source_args` and
 		// `prefetch_wheels`), so it does not count toward the kind pip may take a package from.
-		switch {
+		switch kind := pipenvKind(location); {
 		case location == "":
-		case pipenvKind(location) == kindLocal:
+		case kind == "":
+			// Either kind, once the variables are expanded.
+			sources.local, sources.remote = true, true
+		case kind == kindLocal:
 			sources.local = true
 		default:
 			sources.remote = true
@@ -534,8 +542,8 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 }
 
 // listPipenvEntry checks one package and lists it. A package with no version that names another
-// source, a git, Mercurial, Subversion or Bazaar repository, a file or a path, is skipped without
-// a count. A package from an index with no version, a version that is not pipenv's `==` pin, or a
+// source by its key, whatever the value, a git, Mercurial, Subversion or Bazaar repository, a file
+// or a path, is skipped without a count. A package from an index with no version, a version that is not pipenv's `==` pin, or a
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
@@ -591,9 +599,18 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	indexValue, indexPresent := entry.fields["index"]
 	indexNull := indexPresent && jsonNull(indexValue)
 	var hashes []string
-	hashesOK := true
-	if value, present := entry.fields["hashes"]; present && !jsonNull(value) {
-		hashesOK = json.Unmarshal(value, &hashes) == nil
+	hashesOK, hashesNull := true, false
+	if value, present := entry.fields["hashes"]; present {
+		var items []json.RawMessage
+		hashesOK = jsonNull(value) || json.Unmarshal(value, &hashes) == nil
+		hashesNull = jsonNull(value) || (json.Unmarshal(value, &items) == nil &&
+			slices.ContainsFunc(items, func(item json.RawMessage) bool { return jsonNull(item) }))
+	}
+	// pipenv joins an index package's hashes whenever the key is present, so null, or a list with
+	// null in it, fails its requirement, while a repository, file or path package never reads them.
+	if hashesNull {
+		hashes = nil
+		hashesOK = hashesOK && (vcs != "" || filePresent || pathPresent)
 	}
 	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK ||
 		!subdirectoryOK || !vcsOK {
@@ -601,7 +618,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		return
 	}
 	if pin == "" {
-		if repository == "" && file == "" && localPath == "" {
+		// pipenv selects the source by which keys are present, whatever their values.
+		if vcs == "" && !filePresent && !pathPresent {
 			gathered.drop()
 		}
 		return
@@ -635,9 +653,10 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		}
 		found.locationOK = found.locationOK && credentialFree(reference)
 		found.identity = vcs + "+" + repository + "#" + reference + "\x00" + subdirectory
-	case filePresent && urlSchemeRe.MatchString(file):
-		found.location, found.locationOK = remoteLocation(file, nil)
-		found.identity = file
+	case (filePresent || pathPresent) && urlSchemeRe.MatchString(local):
+		// pipenv gives pip a `file` or `path` the same way, so a URL in either is fetched.
+		found.location, found.locationOK = remoteLocation(local, nil)
+		found.identity = local
 	case filePresent || pathPresent:
 		found.location, found.locationOK = localLocation(local)
 		found.identity = local

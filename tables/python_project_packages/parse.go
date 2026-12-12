@@ -208,8 +208,19 @@ func validName(name string) bool {
 
 // validVersion reports whether a package version can be reported.
 func validVersion(version string) bool {
-	return len(version) <= maxVersionLen && versionRe.MatchString(version) &&
+	return len(version) <= maxVersionLen && asciiOnly(version) && versionRe.MatchString(version) &&
 		credentialFree(version)
+}
+
+// asciiOnly reports whether text is ASCII, as Go's `(?i)` also matches the Kelvin sign to `k` and
+// the long s to `s`, which no reported version has.
+func asciiOnly(text string) bool {
+	for index := 0; index < len(text); index++ {
+		if text[index] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // validGroup reports whether a dependency group or category name can be reported. Poetry and

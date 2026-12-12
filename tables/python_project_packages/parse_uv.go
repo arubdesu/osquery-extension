@@ -147,50 +147,43 @@ func parseUV(data []byte) parseResult {
 	// file is not known when a dependency names no package or such a package has a twin.
 	if !budget.spent {
 		checked := resolver.check(packages)
-		switch unserialized := uvGitUnserialized(packages, resolver); {
-		case !checked && !unserialized.any:
+		switch {
+		case checked == uvCheckRefused:
 			return malformed
-		case !checked || unserialized.twin:
+		case checked == uvCheckUnsure || uvGitTwin(packages, resolver):
 			unchecked++
 		}
 	}
 	gathered := newCollector(strconv.FormatInt(version, 10))
-	listUVPackages(gathered, packages, manifestSections, members, resolver)
+	listUVPackages(gathered, packages, manifestSections, members, resolver, !budget.spent)
 	budget.mark(&gathered.result)
 	result := gathered.finish()
 	result.Unchecked = unchecked
 	return result
 }
 
-// uvGitUnserialized reports whether a package's or a dependency's git source is a URL uvGitKey
-// does not serialize, and whether such a package shares its name and version with another git
-// package.
-func uvGitUnserialized(packages []uvPackage, resolver uvResolver) (found struct{ any, twin bool }) {
-	unserialized := func(kind, location string) bool {
-		_, serialized := uvGitKey(location)
-		return kind == "git" && !serialized
-	}
+// uvGitTwin reports whether a package's git source is a URL uvGitKey does not serialize and
+// another git package has its name and version, which may be the same URL in another spelling.
+func uvGitTwin(packages []uvPackage, resolver uvResolver) bool {
 	// gitVersions counts the git packages of each name and version, and risky marks those with
 	// one this table does not serialize.
 	gitVersions, risky := map[[2]string]int{}, map[[2]string]bool{}
 	for index, read := range packages {
+		if read.sourceKind != "git" {
+			continue
+		}
 		key := [2]string{resolver.own[index].name, resolver.own[index].version}
-		if read.sourceKind == "git" {
-			gitVersions[key]++
-		}
-		if unserialized(read.sourceKind, read.sourceValue) {
-			found.any, risky[key] = true, true
-		}
-		for _, section := range read.sections {
-			for _, dependency := range section.dependencies {
-				found.any = found.any || unserialized(dependency.sourceKind, dependency.sourceValue)
-			}
+		gitVersions[key]++
+		if _, serialized := uvGitKey(read.sourceValue); !serialized {
+			risky[key] = true
 		}
 	}
 	for key := range risky {
-		found.twin = found.twin || gitVersions[key] > 1
+		if gitVersions[key] > 1 {
+			return true
+		}
 	}
-	return found
+	return false
 }
 
 // uvResolver finds the package a dependency names as uv's `PackageIdForDependency::unwire` does:
@@ -250,14 +243,23 @@ func (resolver uvResolver) resolve(dependency uvDependency) (uvDependency, bool)
 // when every record and declaration was read, as one past a limit can be the package a
 // declaration names. The manifest's requirements are specifiers, not package names, so they are
 // not checked.
-func (resolver uvResolver) check(packages []uvPackage) bool {
+func (resolver uvResolver) check(packages []uvPackage) int {
 	ids := make(map[uvDependency]struct{}, len(packages))
 	for _, own := range resolver.own {
 		if _, duplicate := ids[own]; duplicate {
-			return false
+			return uvCheckRefused
 		}
 		ids[own] = struct{}{}
 	}
+	// risky names the packages with a git URL uvGitKey does not serialize, which a dependency
+	// may name in another spelling.
+	risky := map[string]bool{}
+	for index, read := range packages {
+		if _, serialized := uvGitKey(read.sourceValue); read.sourceKind == "git" && !serialized {
+			risky[resolver.own[index].name] = true
+		}
+	}
+	result := uvCheckRead
 	type edge struct {
 		id   uvDependency
 		edge string
@@ -268,17 +270,32 @@ func (resolver uvResolver) check(packages []uvPackage) bool {
 			for _, dependency := range section.dependencies {
 				id, ok := resolver.resolve(dependency)
 				if _, found := ids[id]; !ok || !found {
-					return false
+					_, serialized := uvGitKey(dependency.sourceValue)
+					if !risky[pep503Name(dependency.name)] &&
+						(dependency.sourceKind != "git" || serialized) {
+						return uvCheckRefused
+					}
+					result = uvCheckUnsure
+					continue
 				}
 				if _, repeated := edges[edge{id, dependency.edge}]; repeated {
-					return false
+					return uvCheckRefused
 				}
 				edges[edge{id, dependency.edge}] = struct{}{}
 			}
 		}
 	}
-	return true
+	return result
 }
+
+// The answers check gives: every dependency names a package, one does not and uv refuses the
+// file, or one names no package only as this table compares a git URL uvGitKey does not
+// serialize, as written.
+const (
+	uvCheckRead = iota
+	uvCheckRefused
+	uvCheckUnsure
+)
 
 // uvWheelVersion returns the version in a wheel's file name, which uv takes from its url's last
 // path segment, its path's last component or its filename, in that order, and reports whether uv
@@ -413,7 +430,8 @@ const uvTagCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012
 // white space is trimmed from both ends, with no number past uvVersionNumbers' limit.
 func uvPEP440(version string) bool {
 	trimmed := uvTrimVersion(version)
-	return versionPartsRe.MatchString(trimmed) && uvVersionNumbers(trimmed)
+	// uv's parser compares bytes, so a letter outside ASCII is refused.
+	return asciiOnly(trimmed) && versionPartsRe.MatchString(trimmed) && uvVersionNumbers(trimmed)
 }
 
 // uvTrimVersion trims the white space uv's version parser skips, Rust's ASCII white space.
@@ -517,6 +535,10 @@ func uvGitKey(location string) (string, bool) {
 		authority, hasAuthority = strings.TrimLeft(body, "/"), true
 	default:
 		authority, hasAuthority = strings.CutPrefix(body, "//")
+		// rust-url reads a `file` URL with no `//` as a path below an empty host.
+		if scheme == "file" && !hasAuthority {
+			authority, hasAuthority = "/"+strings.TrimPrefix(body, "/"), true
+		}
 	}
 	path := body
 	if hasAuthority {
@@ -809,7 +831,16 @@ func uvArtifactMetadata(fields map[string]any) (ok, unchecked bool) {
 			return false, false
 		}
 	}
+	// serde reads `upload_time` as an alias of `upload-time`, and refuses both at once as a
+	// duplicate field.
 	uploaded, present := fields["upload-time"]
+	alias, aliasPresent := fields["upload_time"]
+	switch {
+	case present && aliasPresent:
+		return false, false
+	case aliasPresent:
+		uploaded, present = alias, true
+	}
 	if !present {
 		return true, false
 	}
@@ -1226,7 +1257,7 @@ func uvSpecifier(specifier string) bool {
 		return parts != nil && (operator == "==" || operator == "!=") && uvVersionNumbers(release)
 	}
 	parts := versionPartsRe.FindStringSubmatch(version)
-	if parts == nil || !uvVersionNumbers(version) {
+	if parts == nil || !asciiOnly(version) || !uvVersionNumbers(version) {
 		return false
 	}
 	local := strings.Contains(version, "+")
@@ -1891,9 +1922,11 @@ func readUVDependencies(value any, requirements bool,
 // its declarations too. A workspace member, named in `[manifest] members`, and the root are not
 // listed. A dependency names a package by its name, and by its version and source as well when the
 // name alone does not pick one, and each form is matched as written. A package with no version, a
-// source tree whose version is dynamic, is skipped without a count.
+// source tree whose version is dynamic, is skipped without a count. When complete is false, a
+// record or declaration was past a limit, so only a direct_root relationship and a prod type,
+// which nothing raises, are given, and no groups.
 func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSection,
-	members map[string]struct{}, resolver uvResolver) {
+	members map[string]struct{}, resolver uvResolver, complete bool) {
 	// declaration is what every declaration of one dependency key gives, gathered once, so
 	// attributing it to the packages it names costs the same however often it is declared.
 	type declaration struct {
@@ -1999,6 +2032,17 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 					found.declarationWithheld = true
 				}
 			}
+		}
+		// A record or declaration past a limit may declare this package too, which can raise its
+		// relationship or dependency type and add groups, so only the highest of each is kept.
+		if !complete {
+			if found.relationship != relationshipDirectRoot {
+				found.relationship = ""
+			}
+			if found.dependencyType != dependencyTypeProd {
+				found.dependencyType = ""
+			}
+			found.groups = checkGroups(nil)
 		}
 		gathered.add(found)
 	}

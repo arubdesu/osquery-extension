@@ -707,12 +707,15 @@ var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
 // poetryPythonConstraint reports whether `Package.python_versions` reads a package's
 // `python-versions`: `parse_marker_version_constraint` reads it (poetryVersionConstraint) and the
 // constraint is not empty, and whether that is unchecked. Emptiness is decided for releases of
-// numbers only: each `||` branch's bounds from `>`, `>=`, `<`, `<=` and `==` are compared, and a
-// branch is not empty when its bounds leave a range, or a version no `!=` excludes. A branch with
-// another kind of constraint, or with a bounded range and an exclusion, is decided only when the
-// rest of the constraint is not empty, and is otherwise unchecked.
+// numbers only: each `||` branch's bounds from `>`, `>=`, `<`, `<=`, `==` and `<>` are compared,
+// and a branch is not empty when its bounds leave a version no `!=` excludes. A branch with
+// another kind of constraint, with a range from `^`, `~`, `~=` or `.*` beside another bound or
+// exclusion, or with more exclusions than poetryEmptinessBudget lets it check, is undecided, and
+// unchecked when no other branch is known not to be empty.
 func poetryPythonConstraint(constraint string) (ok, unchecked bool) {
 	ok, unchecked = poetryVersionConstraint(constraint, true)
+	// A number of more than 4,300 digits is read on Python 3.10 and refused from 3.11 on.
+	unchecked = unchecked || poetryLongNumber(constraint)
 	if !ok || strings.TrimFunc(constraint, pyIsSpace) == "*" {
 		return ok, unchecked
 	}
@@ -746,11 +749,13 @@ func poetryBranchEmpty(parts []string) int {
 		set       bool
 	}
 	var lower, upper bound
-	var excluded [][]int
-	var excludedPrefixes [][]int
+	// excluded and excludedPrefixes are the distinct releases `!=` excludes, alone or with `.*`.
+	var excluded, excludedPrefixes [][]int
+	seen := map[string]bool{}
 	// other is a constraint this does not compare, and looseLower and looseUpper a lower or
 	// upper bound on a version that is not a release of numbers only.
-	other, ranged, looseLower, looseUpper := false, false, false, false
+	other, looseLower, looseUpper := false, false, false
+	ranged := 0
 	for _, part := range parts {
 		match := poetryPlainConstraintRe.FindStringSubmatch(part)
 		if match == nil {
@@ -765,17 +770,29 @@ func poetryBranchEmpty(parts []string) int {
 			}
 			continue
 		}
-		operator, release, wildcard := match[1], poetryRelease(match[2]), match[3] != ""
+		operator, wildcard := match[1], match[3] != ""
+		if operator == "!=" {
+			// A repeated exclusion excludes nothing more.
+			if key := match[2] + match[3]; seen[key] {
+				continue
+			} else {
+				seen[key] = true
+			}
+		}
+		release := poetryRelease(match[2])
 		switch {
 		case wildcard && operator == "!=":
 			excludedPrefixes = append(excludedPrefixes, release)
 		case wildcard || operator == "~=" || operator == "^" || operator == "~":
 			// A range of its own, which is never empty, decided here only when nothing else
-			// bounds or excludes.
-			ranged = true
-		case operator == "!=" || operator == "<>":
+			// bounds or excludes, as two ranges can be disjoint, such as `~2.7, ~3.8`.
+			ranged++
+		case operator == "!=":
 			excluded = append(excluded, release)
-		case operator == ">" || operator == ">=" || operator == "" || operator == "==" || operator == "=":
+		// `parse_single_constraint` reads `<>` as equality, as it is none of the operators it
+		// checks for.
+		case operator == ">" || operator == ">=" || operator == "" || operator == "==" ||
+			operator == "=" || operator == "<>":
 			inclusive := operator != ">"
 			if !lower.set || poetryCompare(release, lower.release) > 0 ||
 				(poetryCompare(release, lower.release) == 0 && !inclusive) {
@@ -798,26 +815,35 @@ func poetryBranchEmpty(parts []string) int {
 	switch {
 	case other:
 		return poetryUndecided
-	case !ranged && !bounded:
+	case ranged == 0 && !bounded:
 		// Bounded on at most one side, which no exclusion of a version or a prefix empties.
 		return poetryNotEmpty
 	case looseLower || looseUpper:
 		return poetryUndecided
-	case ranged && (lower.set || upper.set || exclusions):
+	case ranged > 1 || (ranged == 1 && (lower.set || upper.set || exclusions)):
 		return poetryUndecided
-	case ranged:
+	case ranged == 1:
 		return poetryNotEmpty
 	}
 	// Both sides are bounded. If any release is allowed, one of these is: the lower bound, the
 	// release just past it or past an excluded release, longer than every release here and so
-	// below any other bound, or the first release past an excluded prefix.
-	allowed := func(release []int) bool {
-		low, high := poetryCompare(release, lower.release), poetryCompare(release, upper.release)
+	// below any other bound, or the first release past an excluded prefix. A release just past
+	// another is compared without building it: it orders as that release does against any other
+	// release here, except that it is greater than one equal to it, no exact exclusion is equal
+	// to it, and it has the prefixes that release has.
+	allowed := func(release []int, past bool) bool {
+		compare := func(other []int) int {
+			if order := poetryCompare(release, other); order != 0 || !past {
+				return order
+			}
+			return 1
+		}
+		low, high := compare(lower.release), compare(upper.release)
 		if low < 0 || (low == 0 && !lower.inclusive) || high > 0 || (high == 0 && !upper.inclusive) {
 			return false
 		}
 		for _, version := range excluded {
-			if poetryCompare(version, release) == 0 {
+			if !past && poetryCompare(version, release) == 0 {
 				return false
 			}
 		}
@@ -828,30 +854,37 @@ func poetryBranchEmpty(parts []string) int {
 		}
 		return true
 	}
-	length := len(lower.release) + len(upper.release)
+	// Checking one candidate costs at most the numbers of every release here, so the lower bound
+	// is checked first, and the other candidates only within a budget of numbers compared, past
+	// which the answer is left undecided rather than spend quadratic time.
+	if allowed(lower.release, false) || allowed(lower.release, true) {
+		return poetryNotEmpty
+	}
+	numbers := len(lower.release) + len(upper.release)
 	for _, release := range slices.Concat(excluded, excludedPrefixes) {
-		length += len(release)
+		numbers += len(release)
 	}
-	past := func(release []int) []int {
-		next := make([]int, length+1)
-		copy(next, release)
-		next[length] = 1
-		return next
+	if (len(excluded)+len(excludedPrefixes))*numbers > poetryEmptinessBudget {
+		return poetryUndecided
 	}
-	candidates := [][]int{lower.release, past(lower.release)}
 	for _, version := range excluded {
-		candidates = append(candidates, past(version))
+		if allowed(version, true) {
+			return poetryNotEmpty
+		}
 	}
 	for _, prefix := range excludedPrefixes {
 		next := slices.Clone(prefix)
 		next[len(next)-1]++
-		candidates = append(candidates, next)
-	}
-	if slices.ContainsFunc(candidates, allowed) {
-		return poetryNotEmpty
+		if allowed(next, false) {
+			return poetryNotEmpty
+		}
 	}
 	return poetryEmpty
 }
+
+// poetryEmptinessBudget is the count of release numbers poetryBranchEmpty compares for the
+// candidates after the lower bound before it leaves a branch undecided.
+const poetryEmptinessBudget = 1 << 26
 
 // poetryPlainConstraintRe is one constraint on a release of numbers only.
 var poetryPlainConstraintRe = regexp.MustCompile(`^(<>|!=|>=?|<=?|==?|~=|\^|~)?[` + pySpace +

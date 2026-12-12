@@ -59,6 +59,6 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"tool reads and this table does not check, so the tool may refuse the file, and its " +
 		"packages are listed",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +
-		"reads, so packages past the limit are not listed, or are listed with relationships " +
-		"that can be incomplete",
+		"reads, so packages past the limit are not listed, or are listed without the " +
+		"relationships, dependency types and groups that the unread declarations may change",
 })
