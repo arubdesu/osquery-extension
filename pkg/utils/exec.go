@@ -90,18 +90,47 @@ func (r *ExecCmdCombinedRunner) run(name string, stdin *bytes.Buffer, arg ...str
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, name, arg...)
-	// Do not let a grandchild holding the output pipe keep Wait blocked
-	// after the process itself has been killed.
+	// At the deadline, the command's process group gets SIGTERM rather than the command alone
+	// getting SIGKILL, so a command that runs another as its child, as sudo does, can forward the
+	// signal, and the child gets it directly as well. Windows keeps the default kill.
+	startInOwnGroup(cmd)
+	// A command still running a second after SIGTERM is killed, and a grandchild holding the
+	// output pipe does not keep Wait blocked past that second.
 	cmd.WaitDelay = time.Second
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
 	output, err := cmd.CombinedOutput()
-	if ctx.Err() == context.DeadlineExceeded {
+	// A command that exited 0 before the deadline keeps its output, even when the deadline has
+	// passed by the time this runs.
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		// Whatever is left of the group, such as a child that ignored SIGTERM, is killed before
+		// returning, so a retry never runs beside it.
+		stopGroup(cmd)
 		return output, fmt.Errorf("%s: %w after %s", name, ErrCommandTimeout, r.Timeout)
 	}
 	if err != nil {
-		return output, errors.New(string(output))
+		return output, &CommandError{Output: string(output), Err: err}
 	}
 	return output, nil
 }
+
+// CommandError is the error ExecCmdCombinedRunner returns for a command that ran and failed or
+// could not start. Its text is the command's combined output, or the cause when there is none,
+// and errors.As reaches the underlying *exec.ExitError, whose ExitCode method gives the exit
+// status.
+type CommandError struct {
+	Output string
+	Err    error
+}
+
+// Error returns the output, or the cause when the command wrote nothing, such as when it could not
+// start.
+func (commandErr *CommandError) Error() string {
+	if commandErr.Output == "" && commandErr.Err != nil {
+		return commandErr.Err.Error()
+	}
+	return commandErr.Output
+}
+
+func (commandErr *CommandError) Unwrap() error { return commandErr.Err }
