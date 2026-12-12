@@ -428,6 +428,41 @@ func TestTOMLByteOrderMark(t *testing.T) {
 	}
 }
 
+// TestUVDependencyEmptyVersion: a dependency's present version is a PEP 440 version too, so an
+// empty one makes the file malformed.
+func TestUVDependencyEmptyVersion(t *testing.T) {
+	result := parseUV([]byte(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
+		"source = { virtual = \".\" }\ndependencies = [{ name = \"requests\", version = \"\" }]\n\n",
+		uvRegistry("requests", "2.32.3"))))
+	if !result.Malformed || len(result.Entries) != 0 {
+		t.Errorf("%+v, want malformed", result)
+	}
+}
+
+// TestPipenvVCSOrder: an entry with several repositories is read from the first in pipenv's
+// VCS_LIST, git, svn, hg, bzr.
+func TestPipenvVCSOrder(t *testing.T) {
+	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+		`, "default": {"pkg": {"hg": "https://hg.example.com/r", "svn": "https://svn.example.com/r",`+
+			` "version": "==1.0"}}`)))
+	if entry := byName(result)["pkg@1.0"]; entry.Host != "svn.example.com" {
+		t.Errorf("%+v, want pkg from svn.example.com", result)
+	}
+}
+
+// TestPipenvPaddedEmptyMeta: an empty `_meta` object or array is falsy however much whitespace
+// it has, so it is read as spec 6 with no sources.
+func TestPipenvPaddedEmptyMeta(t *testing.T) {
+	for _, meta := range []string{"{" + strings.Repeat(" ", 100) + "}", "[" + strings.Repeat(" ", 100) + "]"} {
+		result := parsePipenv([]byte(`{"_meta": ` + meta +
+			`, "default": {"requests": {"version": "==2.32.3"}}}`))
+		if result.Malformed || result.Unsupported || len(result.Entries) != 1 ||
+			result.Entries[0].LockfileVersion != pipenvSpecText {
+			t.Errorf("%q: %+v, want requests at spec 6", meta[:1], result)
+		}
+	}
+}
+
 // TestTOMLKeyBytes: a long table name above many keys is refused before it is decoded, and real
 // lock files are far under the budget.
 func TestTOMLKeyBytes(t *testing.T) {

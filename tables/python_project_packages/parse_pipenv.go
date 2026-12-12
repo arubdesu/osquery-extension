@@ -249,19 +249,17 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (map[string
 
 // jsonFalsy reports whether a raw JSON value is absent or one Python treats as false: null,
 // false, zero, an empty string, an empty object or an empty array.
+// A container is read by its first token only, so a large `_meta` is not decoded here.
 func jsonFalsy(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return true
 	}
-	if len(trimmed) > 64 {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil {
 		return false
 	}
-	var value any
-	if json.Unmarshal(trimmed, &value) != nil {
-		return false
-	}
-	switch typed := value.(type) {
+	switch typed := token.(type) {
 	case nil:
 		return true
 	case bool:
@@ -270,10 +268,8 @@ func jsonFalsy(raw []byte) bool {
 		return typed == 0
 	case string:
 		return typed == ""
-	case map[string]any:
-		return len(typed) == 0
-	case []any:
-		return len(typed) == 0
+	case json.Delim:
+		return !decoder.More()
 	}
 	return false
 }
@@ -391,7 +387,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 	// vcs is the first repository pipenv's VCS_LIST names (pipenv/utils/constants.py), and
 	// repository its URL.
 	vcs, repository, vcsOK := "git", git, true
-	for _, key := range []string{"hg", "svn", "bzr"} {
+	for _, key := range []string{"svn", "hg", "bzr"} {
 		other, otherOK := text(key)
 		vcsOK = vcsOK && otherOK
 		if repository == "" && other != "" {

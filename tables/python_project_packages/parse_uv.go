@@ -423,7 +423,9 @@ func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) 
 		if dependency.name, ok = table["name"].(string); !ok {
 			return nil, false
 		}
-		if dependency.version, ok = optionalString(table["version"]); !ok {
+		// As for a package, a present version is a PEP 440 version, which an empty string is not.
+		if dependency.version, ok = optionalString(table["version"]); !ok ||
+			(dependency.version == "" && table["version"] != nil) {
 			return nil, false
 		}
 		if source, present := table["source"]; present {
