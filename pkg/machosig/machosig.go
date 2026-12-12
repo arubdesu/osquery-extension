@@ -125,10 +125,6 @@ const (
 	flagAdhoc            = 0x2        // CS_ADHOC
 	flagLinkerSigned     = 0x20000    // CS_LINKER_SIGNED
 	cdHashLength         = 20         // CS_CDHASH_LEN
-	// codeDirectoryFixed is the code directory's fields up to spare2, and codeDirectoryTeam
-	// adds scatterOffset and teamOffset.
-	codeDirectoryFixed = 44
-	codeDirectoryTeam  = 52
 	// codeDirectoryFields is every field through version 0x20600's linkage, and
 	// codeDirectoryMinimum is sizeof(CS_CodeDirectory), those fields padded to the alignment of
 	// its 64-bit fields, which cs_validate_codedirectory requires of every code directory.
