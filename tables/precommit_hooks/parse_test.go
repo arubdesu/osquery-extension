@@ -37,9 +37,8 @@ func TestParseConfigLists(t *testing.T) {
 				{"identity", kindMeta, "", "", "unsupported", ""}}},
 		{"quoted rev and scp address", "repos:\n- repo: \"git@github.com:org/hooks.git\"\n  rev: \"1.0\"\n  hooks:\n  - id: \"x\"\n    language_version: python3.12\n",
 			[]hookSpot{{"x", kindGit, "github.com", "1.0", "", "python3.12"}}},
-		{"merge keys", "base: &base\n  id: ruff\n  language_version: \"3.12\"\nrepos:\n- repo: https://github.com/astral-sh/ruff-pre-commit\n  rev: v0.17.6\n  hooks:\n  - <<: *base\n  - <<: [{id: first}, {id: second}]\n  - <<: *base\n    id: own\n",
+		{"merge keys", "base: &base\n  id: ruff\n  language_version: \"3.12\"\nrepos:\n- repo: https://github.com/astral-sh/ruff-pre-commit\n  rev: v0.17.6\n  hooks:\n  - <<: *base\n  - <<: *base\n    id: own\n",
 			[]hookSpot{{"ruff", kindRemote, "github.com", "v0.17.6", "", "3.12"},
-				{"first", kindRemote, "github.com", "v0.17.6", "", ""},
 				{"own", kindRemote, "github.com", "v0.17.6", "", "3.12"}}},
 		{"repeated key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  rev: v2\n  hooks: [{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v2", "", ""}}},
@@ -88,12 +87,110 @@ func TestParseConfigLists(t *testing.T) {
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
 		result := parseConfig([]byte(testCase.data))
-		if result.Malformed || result.Truncated || result.Dropped != 0 || result.DroppedValues != 0 {
+		if result.Malformed || result.Truncated || result.Dropped != 0 || result.DroppedValues != 0 ||
+			result.Undecided || result.Ambiguous != 0 {
 			t.Errorf("%s: result = %+v, want a clean listing", testCase.name, result)
 			continue
 		}
 		if got := spotsOf(result); fmt.Sprint(got) != fmt.Sprint(testCase.want) {
 			t.Errorf("%s: hooks = %v, want %v", testCase.name, got, testCase.want)
+		}
+	}
+}
+
+// TestParseConfigMergeOrder: where a value depends on which of several merged mappings wins, and
+// PyYAML 6.0.3 (the first of a merged sequence wins) and 6.0.4 (the last wins, except for keys
+// that are the same Python string object) disagree, the hook is not listed when its id, revision
+// or hooks list depends on it, the value is left out when it is a language, language version or
+// repository kind or host, and the file lists nothing when one version refuses it. Where both
+// agree the hook is listed as before. Each case's values in both versions are those of
+// pre-commit 4.7.0's load_config under PyYAML 6.0.4 with libyaml, and with 6.0.3's
+// flatten_mapping substituted.
+func TestParseConfigMergeOrder(t *testing.T) {
+	repo := "- repo: https://example.com/a\n  rev: v1\n  hooks:\n"
+	hook := func(id, language, languageVersion string) hookSpot {
+		return hookSpot{id, kindRemote, "example.com", "v1", language, languageVersion}
+	}
+	for _, testCase := range []struct {
+		name, data string
+		// undecided is set when one version refuses the file, and refused when both do.
+		undecided, refused bool
+		ambiguous          int
+		want               []hookSpot
+	}{
+		{name: "id from a merged sequence", data: "repos:\n" + repo +
+			"  - <<: [{id: first}, {id: second}]\n", ambiguous: 1, want: []hookSpot{}},
+		{name: "language from a merged sequence", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{language: python}, {language: node}]\n", ambiguous: 1,
+			want: []hookSpot{hook("a", "", "")}},
+		{name: "language version from a merged sequence", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{language_version: '3.12'}, {language_version: '3.13'}]\n",
+			ambiguous: 1, want: []hookSpot{hook("a", "", "")}},
+		{name: "language version one version leaves out", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{language_version: /usr/bin/python3}, {language_version: '3.12'}]\n",
+			ambiguous: 1, want: []hookSpot{hook("a", "", "")}},
+		{name: "rev from a merged sequence", data: "repos:\n- repo: https://example.com/a\n" +
+			"  <<: [{rev: v1}, {rev: v2}]\n  hooks: [{id: a}, {id: b}]\n", ambiguous: 2,
+			want: []hookSpot{}},
+		{name: "repository host from a merged sequence", data: "repos:\n- <<: [{repo: " +
+			"https://one.example.com/a}, {repo: https://two.example.com/a}]\n  rev: v1\n" +
+			"  hooks: [{id: a, language: python}]\n", ambiguous: 1,
+			want: []hookSpot{{"a", kindRemote, "", "v1", "python", ""}}},
+		{name: "repository kind from a merged sequence", data: "repos:\n- <<: [{repo: " +
+			"https://example.com/a}, {repo: 'git@example.com:a'}]\n  rev: v1\n  hooks: [{id: a}]\n",
+			ambiguous: 1, want: []hookSpot{{"a", "", "example.com", "v1", "", ""}}},
+		{name: "hooks from a merged sequence", data: "repos:\n- repo: https://example.com/a\n" +
+			"  rev: v1\n  <<: [{hooks: [{id: a}]}, {hooks: [{id: b}, {id: c}]}]\n" +
+			"- repo: https://example.com/b\n  rev: v1\n  hooks: [{id: kept}]\n", ambiguous: 2,
+			want: []hookSpot{hook("kept", "", "")}},
+		{name: "repos from a merged sequence", data: "<<: [{repos: [{repo: https://example.com/a, " +
+			"rev: v1, hooks: [{id: a}]}]}, {repos: [{repo: https://example.com/b, rev: v1, " +
+			"hooks: [{id: b}]}]}]\n", ambiguous: 1, want: []hookSpot{}},
+		{name: "id through a nested merge", data: "a: &a {id: x}\nb: &b {<<: *a, language: python}\n" +
+			"c: &c {id: y}\nrepos:\n" + repo + "  - <<: [*b, *c]\n", ambiguous: 1, want: []hookSpot{}},
+		{name: "language one version refuses", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{language: python}, {language: cobol}]\n", undecided: true},
+		{name: "constructor only 6.0.3 runs", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{a: 1}, {a: !!int bad}]\n", undecided: true},
+		{name: "meta or a hook repository", data: "repos:\n- <<: [{repo: meta}, {repo: " +
+			"https://example.com/a}]\n  hooks: [{id: identity}]\n", undecided: true},
+		{name: "both refuse", data: "repos:\n" + repo + "  - <<: [{id: 1}, {id: 2}]\n", refused: true},
+		{name: "one mapping sets the key", data: "repos:\n" + repo +
+			"  - <<: [{id: a}, {language: python}]\n", want: []hookSpot{hook("a", "python", "")}},
+		{name: "every mapping sets the same value", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{language: python}, {language: python}]\n",
+			want: []hookSpot{hook("a", "python", "")}},
+		{name: "the hook sets the key", data: "repos:\n" + repo +
+			"  - <<: [{id: first}, {id: second}]\n    id: own\n", want: []hookSpot{hook("own", "", "")}},
+		{name: "two merge keys", data: "repos:\n" + repo + "  - {<<: {id: first}, <<: {id: second}}\n",
+			want: []hookSpot{hook("second", "", "")}},
+		{name: "one key node with two values", data: "x: &x {&k id: one}\ny: &y {*k : two}\n" +
+			"repos:\n" + repo + "  - <<: [*x, *y]\n", want: []hookSpot{hook("one", "", "")}},
+		{name: "one mapping twice", data: "d: &d {id: a, language: python}\nrepos:\n" + repo +
+			"  - <<: [*d, *d]\n", want: []hookSpot{hook("a", "python", "")}},
+		{name: "equal hooks lists", data: "repos:\n- repo: https://example.com/a\n  rev: v1\n" +
+			"  <<: [{hooks: [{id: a}]}, {hooks: [{id: a}]}]\n", want: []hookSpot{hook("a", "", "")}},
+		{name: "a key this table does not read", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{x: first}, {x: second}]\n", want: []hookSpot{hook("a", "", "")}},
+		{name: "one merged mapping", data: "d: &d {id: a, language_version: '3.12'}\nrepos:\n" +
+			repo + "  - <<: *d\n", want: []hookSpot{hook("a", "", "3.12")}},
+		{name: "a merged mapping's own key", data: "a: &a {id: x}\nb: &b {<<: *a, id: y}\nrepos:\n" +
+			repo + "  - <<: *b\n", want: []hookSpot{hook("y", "", "")}},
+	} {
+		result := parseConfig([]byte(testCase.data))
+		if result.Undecided != testCase.undecided || result.Malformed != testCase.refused ||
+			result.Ambiguous != testCase.ambiguous || result.Truncated || result.Dropped != 0 ||
+			result.DroppedValues != 0 {
+			t.Errorf("%s: result = %+v, want undecided %v, refused %v, %d ambiguous",
+				testCase.name, result, testCase.undecided, testCase.refused, testCase.ambiguous)
+			continue
+		}
+		if got := spotsOf(result); testCase.want != nil && fmt.Sprint(got) != fmt.Sprint(testCase.want) {
+			t.Errorf("%s: hooks = %v, want %v", testCase.name, got, testCase.want)
+		}
+		if (testCase.undecided || testCase.refused) && len(result.Entries) != 0 {
+			t.Errorf("%s: %d hooks listed from a file one version refuses", testCase.name,
+				len(result.Entries))
 		}
 	}
 }

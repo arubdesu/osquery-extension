@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// construction follows PyYAML 6.0.3's SafeConstructor over one document in the order
+// construction follows PyYAML's SafeConstructor over one document in the order
 // construct_document runs it, because yaml.load constructs every node before pre-commit reads any,
 // and a constructor that raises makes pre-commit refuse the file. The order matters for two
 // things: flatten_mapping removes a mapping's merge keys in place and replaces its pairs, so a
@@ -22,8 +22,18 @@ import (
 // containers are filled level by level. A node reached again through an alias is not constructed
 // again. A merge key's value is only flattened, never constructed, so its own tag is not checked,
 // and the one-pair mappings of a !!omap or !!pairs are read as pairs, never constructed.
+//
+// PyYAML 6.0.3 and 6.0.4 differ only in flatten_mapping, and a construction follows one of them,
+// as dedupe says. parseConfig constructs a document that merges with both and compares them.
 type construction struct {
 	data []byte
+	// dedupe follows PyYAML 6.0.4's flatten_mapping, which keeps a merged pair only when no
+	// earlier merged pair of the same mapping has a key whose Python string is the same object,
+	// and does not reverse a merged sequence. Without it, the construction follows 6.0.3.
+	dedupe bool
+	// merged is set once flatten_mapping removed a merge key, which is when 6.0.3 and 6.0.4 can
+	// construct the document differently.
+	merged bool
 	// lineStarts has the offset of each line in data, built the first time a scalar's source is
 	// read.
 	lineStarts []int
@@ -42,8 +52,9 @@ type construction struct {
 	// charStarts has the offset of each character in data when data is not all ASCII, and
 	// lineChars the index in it of each line's first character.
 	charStarts, lineChars []int
-	// work counts the pairs flattened and constructed, against maxKeysScanned.
-	work int
+	// work counts the pairs flattened and constructed, and scanned the mapping keys the reader's
+	// lookups compared, each against maxKeysScanned.
+	work, scanned int
 	// longTypings and longChecks count the long scalars typed and checked, which tests read to
 	// show each is typed and checked once.
 	longTypings, longChecks int
@@ -259,17 +270,22 @@ func (build *construction) list(node *yaml.Node) *pairList {
 	return list
 }
 
-// flatten is SafeConstructor.flatten_mapping at PyYAML 6.0.3, step for step: it walks the
-// mapping's current list by index, deletes each merge key in place before following it, flattens
-// the mappings it names and collects their pairs at that moment, the mappings of a sequence in
-// reverse, retags a `=` key as a string, and binds the mapping to the merged pairs followed by its
-// own list as it then is. Python follows a merge by recursion, so a chain past this scan's depth
-// is one it does not decide.
+// flatten is SafeConstructor.flatten_mapping at PyYAML 6.0.3, or 6.0.4 with dedupe, step for
+// step: it walks the mapping's current list by index, deletes each merge key in place before
+// following it, flattens the mappings it names and collects their pairs, retags a `=` key as a
+// string, and binds the mapping to the merged pairs followed by its own list as it then is. 6.0.3
+// collects a sequence's mappings in reverse, each as its list is once all are flattened, so the
+// first mapping's value wins. 6.0.4 collects each in order as soon as it is flattened, dropping a
+// pair whose key is the same Python string object as an earlier one's (keyIdentity), so the first
+// wins only for such keys and the last for the others. Python follows a merge by recursion, so a
+// chain past this scan's depth is one it does not decide.
 func (build *construction) flatten(node *yaml.Node, depth int) error {
 	if depth > maxMergeDepth {
 		return errLimit{limit: maxMergeDepth}
 	}
 	var merge []*yaml.Node
+	// seen has the key identities 6.0.4 has merged into this mapping.
+	var seen map[any]struct{}
 	// The list is fetched again at each step, because following a merge can flatten this mapping
 	// again and bind it to another list.
 	for index := 0; index*2+1 < build.current(node).length(); {
@@ -280,6 +296,7 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 		keyNode, valueNode := resolve(list.at(index*2)), list.at(index*2+1)
 		switch build.tagOf(keyNode) {
 		case mergeTag:
+			build.merged = true
 			build.list(node).remove(index * 2)
 			value, before := resolve(valueNode), len(merge)
 			switch {
@@ -289,7 +306,7 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 				if err := build.flatten(value, depth+1); err != nil {
 					return err
 				}
-				merge = append(merge, build.items(value)...)
+				merge, seen = build.collect(merge, seen, build.items(value))
 			case value.Kind == yaml.SequenceNode:
 				var lists []*pairList
 				if err := build.charge(len(value.Content)); err != nil {
@@ -303,7 +320,11 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 					if err := build.flatten(source, depth+1); err != nil {
 						return err
 					}
-					lists = append(lists, build.current(source))
+					if build.dedupe {
+						merge, seen = build.collect(merge, seen, build.items(source))
+					} else {
+						lists = append(lists, build.current(source))
+					}
 				}
 				for reverse := len(lists) - 1; reverse >= 0; reverse-- {
 					lists[reverse].compact()
@@ -330,6 +351,42 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 		build.current(node).compact()
 	}
 	return nil
+}
+
+// collect appends a merged mapping's pairs to merge. 6.0.3 appends them all. 6.0.4 skips a pair
+// whose key identity is in seen, and adds the others' to it.
+func (build *construction) collect(merge []*yaml.Node, seen map[any]struct{},
+	items []*yaml.Node) ([]*yaml.Node, map[any]struct{}) {
+	if !build.dedupe {
+		return append(merge, items...), seen
+	}
+	if seen == nil {
+		seen = map[any]struct{}{}
+	}
+	for index := 0; index+1 < len(items); index += 2 {
+		identity := keyIdentity(items[index])
+		if _, merged := seen[identity]; !merged {
+			seen[identity] = struct{}{}
+			merge = append(merge, items[index], items[index+1])
+		}
+	}
+	return merge, seen
+}
+
+// keyIdentity stands for id(key_node.value), the identity of the Python object 6.0.4 compares.
+// Each key node has its own object, which an alias shares because it is the same node, except
+// that CPython returns one shared object for the empty string and for each one-character string
+// below U+0100, which is what both PyYAML loaders give for such a key, plain, quoted, escaped or
+// block, so equal keys of that kind are the same object.
+func keyIdentity(key *yaml.Node) any {
+	key = resolve(key)
+	if key.Kind == yaml.ScalarNode {
+		first, size := utf8.DecodeRuneInString(key.Value)
+		if key.Value == "" || (size == len(key.Value) && first < 0x100) {
+			return key.Value
+		}
+	}
+	return key
 }
 
 // tagOf returns the tag PyYAML resolves for a node: a `=` key flatten_mapping retagged is a

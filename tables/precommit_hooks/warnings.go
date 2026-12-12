@@ -15,6 +15,7 @@ const (
 	warnEntriesTruncated warnCode = "entries_truncated"
 	warnEntriesDropped   warnCode = "entries_dropped"
 	warnValuesDropped    warnCode = "values_dropped"
+	warnMergeOrder       warnCode = "precommit_merge_order_ambiguous"
 
 	warnCacheUnreadable   warnCode = "precommit_cache_unreadable"
 	warnCacheLinks        warnCode = "precommit_cache_links"
@@ -49,6 +50,11 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"a revision or a language version, are outside their grammar, longer than this table " +
 		"reports, or contain something that could be a credential, so they are not reported and " +
 		"the rows are listed without them",
+	warnMergeOrder: "this configuration takes a value from more than one mapping a YAML merge " +
+		"key (<<) names, and PyYAML 6.0.3 and 6.0.4 choose different ones, so a hook whose id, " +
+		"revision or hooks list depends on that is not listed, a language, language version or " +
+		"repository kind or host that depends on it is left out of the hook's row, and when one " +
+		"version loads the file and the other refuses it, no hook is listed",
 	warnCacheUnreadable: "pre-commit's cache directory could not be listed, so the hook " +
 		"repositories it contains are not listed",
 	warnCacheLinks: "entries in pre-commit's cache directory are symbolic links, which this " +

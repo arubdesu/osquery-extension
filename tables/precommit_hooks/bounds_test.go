@@ -42,6 +42,13 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		"flow mapping": {dense("x: {", "a: b,", "a: b", "}\nrepos: []\n"), listed},
 		// Each merge key is deleted from the mapping's pairs without copying the rest.
 		"merge keys": {dense("m: &m {}\nx:\n", "  <<: *m\n", "", "repos: []\n"), listed},
+		// A file with a merge key is constructed for both PyYAML versions.
+		"merged sequences": {dense("x: {<<: [", "{a: b},", "{a: b}", "]}\nrepos: []\n"), listed},
+		"merged hooks": {dense("d: &d {language: python}\nrepos:\n- repo: https://example.com/a\n"+
+			"  rev: v1\n  hooks:\n", "  - {id: a, <<: [*d, *d]}\n", "", ""),
+			func(result configResult) bool {
+				return result.Truncated && len(result.Entries) == maxEntriesPerFile
+			}},
 		"aliases": {aliasBomb(), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == 0
 		}},

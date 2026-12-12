@@ -139,6 +139,35 @@ func TestAMalformedConfigurationListsNothing(t *testing.T) {
 	}
 }
 
+// TestMergeOrderIsReported: a hook whose language depends on PyYAML's merge order is listed
+// without it, incomplete, with a warning row that counts it, and a file one PyYAML version
+// refuses because of that order lists nothing and has one warning row.
+func TestMergeOrderIsReported(t *testing.T) {
+	home, _ := projectWithConfig(t, "repos:\n- repo: https://example.com/a\n  rev: v1\n"+
+		"  hooks:\n  - id: a\n    <<: [{language: python}, {language: node}]\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"config a remote example.com v1   "}
+	if got := hooks(rows); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("hooks = %q, want %q", got, want)
+	}
+	warning := configFile + ": " + warnSentences[warnMergeOrder] + " [count=1]"
+	if got := warnings(rows); len(got) != 1 || got[0] != warning {
+		t.Errorf("warnings = %q, want %q", got, warning)
+	}
+	for _, r := range rows {
+		if r["scan_complete"] != "0" {
+			t.Errorf("row = %v, want scan_complete 0", r)
+		}
+	}
+	home, _ = projectWithConfig(t, "repos:\n- repo: https://example.com/a\n  rev: v1\n"+
+		"  hooks:\n  - id: a\n    <<: [{language: python}, {language: cobol}]\n")
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	warning = configFile + ": " + warnSentences[warnMergeOrder]
+	if got := warnings(rows); len(hooks(rows)) != 0 || len(got) != 1 || got[0] != warning {
+		t.Errorf("hooks = %q, warnings = %q, want no hooks and %q", hooks(rows), got, warning)
+	}
+}
+
 // TestANamedProjectIsReadAlone: a project_path constraint reads that project and not the cache.
 func TestANamedProjectIsReadAlone(t *testing.T) {
 	home, project := projectWithConfig(t, basicConfig)
@@ -197,7 +226,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		}
 	}
 	for _, code := range []warnCode{warnConfigMalformed, warnEntriesTruncated, warnEntriesDropped,
-		warnValuesDropped, warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
+		warnValuesDropped, warnMergeOrder, warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
 		warnCloneUnreadable, warnCloneIncomplete, warnGitFileMissing, warnGitFileUnreadable,
 		warnGitFileMalformed,
 		projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge} {

@@ -89,6 +89,10 @@ func parseFile(_ string, data []byte) projectscan.Parsed[configResult] {
 		return projectscan.Parsed[configResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnConfigMalformed, Line: result.ErrorLine}}}
 	}
+	if result.Undecided {
+		return projectscan.Parsed[configResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnMergeOrder}}}
+	}
 	var findings []projectscan.Warning
 	if result.Truncated {
 		findings = append(findings,
@@ -100,6 +104,9 @@ func parseFile(_ string, data []byte) projectscan.Parsed[configResult] {
 	if result.DroppedValues > 0 {
 		findings = append(findings,
 			projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})
+	}
+	if result.Ambiguous > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnMergeOrder, Count: result.Ambiguous})
 	}
 	return projectscan.Parsed[configResult]{Value: result, Findings: findings}
 }

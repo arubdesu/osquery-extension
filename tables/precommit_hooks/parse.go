@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -121,6 +122,15 @@ type configResult struct {
 	// DroppedValues counts values not reported on a listed hook for the same reasons, and repo
 	// locations that contain something that could be a credential.
 	DroppedValues int
+	// Undecided is set when PyYAML 6.0.3 loads the file and 6.0.4 refuses it, or the reverse,
+	// because of the order merge keys are applied in, so the file lists nothing.
+	Undecided bool
+	// Ambiguous counts hooks whose id, revision, language, language version or repository kind or
+	// host depends on which of several merged mappings wins, where 6.0.3 and 6.0.4 disagree. Such
+	// a hook is not listed when its id, its revision or whether it is listed is undecided, and is
+	// otherwise listed with the undecided values left out. A repository whose hooks list is
+	// undecided counts each hook of the longer list.
+	Ambiguous int
 }
 
 // errMalformed has the line of the node that makes a configuration one pre-commit refuses.
@@ -150,12 +160,29 @@ func parseConfig(data []byte) configResult {
 	if err == nil {
 		err = checkAnchors(document, map[string]struct{}{}, 0)
 	}
-	build := newConstruction(data)
-	if err == nil {
-		err = build.run(document)
+	if err != nil {
+		return refused(err)
 	}
-	reader := configReader{build: build}
-	if err == nil {
+	// The document is constructed as PyYAML 6.0.3 does, and again as 6.0.4 does when it has a
+	// merge key, the only thing whose construction the two versions differ in.
+	builds := []*construction{newConstruction(data)}
+	reader := configReader{builds: builds}
+	errs := []error{builds[0].run(document)}
+	if builds[0].merged {
+		latest := newConstruction(data)
+		latest.dedupe = true
+		reader.builds = append(reader.builds, latest)
+		errs = append(errs, latest.run(document))
+	}
+	for version, runErr := range errs {
+		if limit := limitOf(runErr); limit > 0 {
+			return configResult{Truncated: true, TruncatedLimit: limit}
+		}
+		if runErr != nil {
+			err = reader.fail(1<<version, runErr)
+		}
+	}
+	if err == nil && reader.refused != reader.all() {
 		err = reader.read(document)
 	}
 	if limit := limitOf(err); limit > 0 {
@@ -163,6 +190,9 @@ func parseConfig(data []byte) configResult {
 	}
 	if err != nil {
 		return refused(err)
+	}
+	if reader.refused != 0 {
+		return configResult{Undecided: true}
 	}
 	if reader.capped {
 		reader.result.Truncated, reader.result.TruncatedLimit = true, maxEntriesPerFile
@@ -305,15 +335,118 @@ func plain(node *yaml.Node) bool {
 
 // configReader reads the constructed document, with the work budgets shared by every mapping it
 // visits.
+//
+// A document with a merge key is read once for each PyYAML version's construction, version 0 for
+// 6.0.3 and 1 for 6.0.4, a version's bit in a mask being 1 << version. Where both versions read
+// the same sequence of repositories or hooks, each item is read in both and the hook's values are
+// compared. Where they read different sequences, each version's is read on its own and the hooks
+// each lists are compared. A version that refuses the file stops being read, and the file is
+// refused when both do.
 type configReader struct {
 	result configResult
+	// builds has the construction of each version, and build the one being read.
+	builds []*construction
 	build  *construction
+	// refused has the bit of each version that refused the file, and errs the refusal of each.
+	refused int
+	errs    [2]error
 	// capped is set once the file has more hooks than maxEntriesPerFile. The rest are still
-	// checked, because one of them can make pre-commit refuse the file.
-	capped  bool
-	records int
-	// scanned counts the mapping keys lookups have compared.
-	scanned int
+	// checked, because one of them can make pre-commit refuse the file. listedBefore counts the
+	// hooks listed before the sequence each version is reading on its own.
+	capped       bool
+	listedBefore int
+	records      int
+}
+
+// all is the mask of every version read.
+func (reader *configReader) all() int { return 1<<len(reader.builds) - 1 }
+
+// fail records that a version refuses the file. It returns a work limit at once, and a refusal
+// once every version has refused, with version 0's line when it has one.
+func (reader *configReader) fail(bit int, err error) error {
+	if limitOf(err) > 0 {
+		return err
+	}
+	reader.refused |= bit
+	if reader.errs[bit>>1] == nil {
+		reader.errs[bit>>1] = err
+	}
+	if reader.refused != reader.all() {
+		return nil
+	}
+	if reader.errs[0] != nil {
+		return reader.errs[0]
+	}
+	return reader.errs[1]
+}
+
+// versions runs step for each version in mask that has not refused the file, with build set to
+// that version's construction, and returns the mask of those step succeeded in. A step that fails
+// is a refusal in that version.
+func (reader *configReader) versions(mask int, step func(version int) error) (int, error) {
+	succeeded := 0
+	for version, build := range reader.builds {
+		bit := 1 << version
+		if mask&bit == 0 || reader.refused&bit != 0 {
+			continue
+		}
+		reader.build = build
+		if err := step(version); err != nil {
+			if stop := reader.fail(bit, err); stop != nil {
+				return 0, stop
+			}
+			continue
+		}
+		succeeded |= bit
+	}
+	return succeeded, nil
+}
+
+// both reports whether mask has two versions.
+func both(mask int) bool { return mask == 3 }
+
+// sameNode reports whether the versions in mask read the same node.
+func sameNode(mask int, nodes [2]*yaml.Node) bool {
+	return !both(mask) || resolve(nodes[0]) == resolve(nodes[1])
+}
+
+// apart reads a sequence the two versions in mask disagree on, each version's on its own with
+// walk, and lists the hooks only when both list the same ones with the same counts. Otherwise
+// each hook of the longer listing is counted as ambiguous. With one version in mask, walk lists
+// as usual.
+func (reader *configReader) apart(mask int, walk func(version int) error) error {
+	if !both(mask) {
+		_, err := reader.versions(mask, walk)
+		return err
+	}
+	saved, savedCapped := reader.result, reader.capped
+	var listings [2]configResult
+	var capped [2]bool
+	succeeded, err := reader.versions(mask, func(version int) error {
+		reader.result, reader.capped, reader.listedBefore = configResult{}, false, len(saved.Entries)
+		walkErr := walk(version)
+		listings[version], capped[version] = reader.result, reader.capped
+		return walkErr
+	})
+	reader.result, reader.capped, reader.listedBefore = saved, savedCapped, 0
+	if err != nil || succeeded == 0 {
+		return err
+	}
+	// With one version left, the file is undecided whatever it lists, so its listing is kept.
+	kept := succeeded >> 1
+	first, second := listings[0], listings[1]
+	if both(succeeded) && (!slices.Equal(first.Entries, second.Entries) ||
+		first.Dropped != second.Dropped || first.DroppedValues != second.DroppedValues ||
+		capped[0] != capped[1]) {
+		reader.result.Ambiguous += max(len(first.Entries)+first.Dropped,
+			len(second.Entries)+second.Dropped)
+		return nil
+	}
+	reader.result.Entries = append(reader.result.Entries, listings[kept].Entries...)
+	reader.result.Dropped += listings[kept].Dropped
+	reader.result.DroppedValues += listings[kept].DroppedValues
+	reader.capped = reader.capped || capped[kept]
+	return nil
 }
 
 // visit counts one mapping against the record budget, and returns errLimit once it is spent.
@@ -346,8 +479,8 @@ func (reader *configReader) stringValue(node *yaml.Node) (string, bool) {
 // strings PyYAML constructs.
 func (reader *configReader) lookup(mapping *yaml.Node, key string) (*yaml.Node, error) {
 	items := reader.build.items(mapping)
-	reader.scanned += len(items) / 2
-	if reader.scanned > maxKeysScanned {
+	reader.build.scanned += len(items) / 2
+	if reader.build.scanned > maxKeysScanned {
 		return nil, errLimit{limit: maxKeysScanned}
 	}
 	var found *yaml.Node
@@ -392,9 +525,9 @@ func (reader *configReader) requiredString(mapping *yaml.Node, key string) (stri
 	return text, err
 }
 
-// sequence returns the items of a required sequence, which must construct as a Python list, or
+// sequence returns a required sequence, which must construct as a Python list, or
 // the refusal.
-func (reader *configReader) sequence(mapping *yaml.Node, key string) ([]*yaml.Node, error) {
+func (reader *configReader) sequence(mapping *yaml.Node, key string) (*yaml.Node, error) {
 	value, err := reader.lookup(mapping, key)
 	if err != nil {
 		return nil, err
@@ -411,7 +544,7 @@ func (reader *configReader) sequence(mapping *yaml.Node, key string) ([]*yaml.No
 	if value.Kind != yaml.SequenceNode || (tag != "!!seq" && !empty) {
 		return nil, malformedAt(value)
 	}
-	return value.Content, nil
+	return value, nil
 }
 
 // stringKeys refuses a mapping with a key PyYAML does not construct as a str, its merged keys
@@ -420,8 +553,8 @@ func (reader *configReader) sequence(mapping *yaml.Node, key string) ([]*yaml.No
 // key, so load_config fails. A hook's unknown keys are only logged, and are not checked.
 func (reader *configReader) stringKeys(mapping *yaml.Node) error {
 	items := reader.build.items(mapping)
-	reader.scanned += len(items) / 2
-	if reader.scanned > maxKeysScanned {
+	reader.build.scanned += len(items) / 2
+	if reader.build.scanned > maxKeysScanned {
 		return errLimit{limit: maxKeysScanned}
 	}
 	for index := 0; index+1 < len(items); index += 2 {
@@ -434,71 +567,126 @@ func (reader *configReader) stringKeys(mapping *yaml.Node) error {
 
 // read checks the top level and each repository, and lists each hook.
 func (reader *configReader) read(root *yaml.Node) error {
+	if reader.builds == nil {
+		reader.builds = []*construction{reader.build}
+	}
 	root = resolve(root)
-	if !reader.isMapping(root) {
-		return malformedAt(root)
-	}
-	if err := reader.stringKeys(root); err != nil {
+	var repos [2]*yaml.Node
+	succeeded, err := reader.versions(reader.all(), func(version int) error {
+		if !reader.isMapping(root) {
+			return malformedAt(root)
+		}
+		if err := reader.stringKeys(root); err != nil {
+			return err
+		}
+		var err error
+		repos[version], err = reader.sequence(root, "repos")
+		return err
+	})
+	if err != nil || succeeded == 0 {
 		return err
 	}
-	repos, err := reader.sequence(root, "repos")
-	if err != nil {
+	walk := func(mask int, items []*yaml.Node) error {
+		for _, item := range items {
+			if err := reader.visit(); err != nil {
+				return err
+			}
+			if err := reader.readRepo(resolve(item), mask); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if sameNode(succeeded, repos) {
+		return walk(succeeded, resolve(repos[succeeded>>1]).Content)
+	}
+	return reader.apart(succeeded, func(version int) error {
+		return walk(1<<version, resolve(repos[version]).Content)
+	})
+}
+
+// readRepo checks one entry of `repos` against CONFIG_REPO_DICT, in each version in mask, and
+// lists its hooks. `rev` is required for a hook repository and refused for local and meta, and
+// `hooks` is required for every kind.
+func (reader *configReader) readRepo(repo *yaml.Node, mask int) error {
+	var locations, revs [2]string
+	var hooks [2]*yaml.Node
+	succeeded, err := reader.versions(mask, func(version int) error {
+		var err error
+		locations[version], revs[version], hooks[version], err = reader.repoValues(repo)
+		return err
+	})
+	if err != nil || succeeded == 0 {
 		return err
 	}
-	for _, item := range repos {
+	if !sameNode(succeeded, hooks) {
+		return reader.apart(succeeded, func(version int) error {
+			for _, item := range resolve(hooks[version]).Content {
+				if err := reader.visit(); err != nil {
+					return err
+				}
+				hook, err := reader.readHook(resolve(item), locations[version])
+				if err != nil {
+					return err
+				}
+				hook.repo, hook.rev = locations[version], revs[version]
+				reader.add(reader.slotOf(hook))
+			}
+			return nil
+		})
+	}
+	for _, item := range resolve(hooks[succeeded>>1]).Content {
 		if err := reader.visit(); err != nil {
 			return err
 		}
-		if err := reader.readRepo(resolve(item)); err != nil {
+		var slots [2]hookSlot
+		listed, err := reader.versions(succeeded, func(version int) error {
+			hook, err := reader.readHook(resolve(item), locations[version])
+			hook.repo, hook.rev = locations[version], revs[version]
+			slots[version] = reader.slotOf(hook)
 			return err
+		})
+		if err != nil {
+			return err
+		}
+		switch listed {
+		case 0:
+		case 3:
+			reader.add(combine(slots[0], slots[1]))
+		default:
+			reader.add(slots[listed>>1])
 		}
 	}
 	return nil
 }
 
-// readRepo checks one entry of `repos` against CONFIG_REPO_DICT and lists its hooks. `rev` is
-// required for a hook repository and refused for local and meta, and `hooks` is required for
-// every kind.
-func (reader *configReader) readRepo(repo *yaml.Node) error {
+// repoValues returns a repository's location, its revision and its hooks sequence, or the
+// refusal.
+func (reader *configReader) repoValues(repo *yaml.Node) (string, string, *yaml.Node, error) {
 	if !reader.isMapping(repo) {
-		return malformedAt(repo)
+		return "", "", nil, malformedAt(repo)
 	}
 	if err := reader.stringKeys(repo); err != nil {
-		return err
+		return "", "", nil, err
 	}
 	location, err := reader.requiredString(repo, "repo")
 	if err != nil {
-		return err
+		return "", "", nil, err
 	}
-	special := location == repoLocal || location == repoMeta
 	var rev string
-	if special {
+	if location == repoLocal || location == repoMeta {
 		present, err := reader.has(repo, "rev")
 		if err != nil {
-			return err
+			return "", "", nil, err
 		}
 		if present {
-			return malformedAt(repo)
+			return "", "", nil, malformedAt(repo)
 		}
 	} else if rev, err = reader.requiredString(repo, "rev"); err != nil {
-		return err
+		return "", "", nil, err
 	}
 	hooks, err := reader.sequence(repo, "hooks")
-	if err != nil {
-		return err
-	}
-	for _, item := range hooks {
-		if err := reader.visit(); err != nil {
-			return err
-		}
-		hook, err := reader.readHook(resolve(item), location)
-		if err != nil {
-			return err
-		}
-		hook.repo, hook.rev = location, rev
-		reader.add(hook)
-	}
-	return nil
+	return location, rev, hooks, err
 }
 
 // readHook checks one hook against CONFIG_HOOK_DICT, LOCAL_HOOK_DICT or META_HOOK_DICT, for the
@@ -558,33 +746,86 @@ func firstError(err, fallback error) error {
 	return fallback
 }
 
-// add checks a hook's values and lists it. A hook whose id, or for a hook repository whose
-// revision, is outside its grammar is dropped and counted, an empty one included, and a language
-// version or repo location that cannot be reported is left out and counted. Past
-// maxEntriesPerFile hooks nothing more is listed or counted.
-func (reader *configReader) add(hook configHook) {
-	if len(reader.result.Entries) >= maxEntriesPerFile {
+// hookSlot is what one version makes of a hook: the entry, whether it is listed, and which of
+// its values are left out.
+type hookSlot struct {
+	entry                     hookEntry
+	listed                    bool
+	locationLeft, versionLeft bool
+	// ambiguous is set on a hook whose values the two versions disagree on.
+	ambiguous bool
+}
+
+// slotOf checks a hook's values. A hook whose id, or for a hook repository whose revision, is
+// outside its grammar is not listed, an empty one included, and a language version or repo
+// location that cannot be reported is left out.
+func (reader *configReader) slotOf(hook configHook) hookSlot {
+	special := hook.repo == repoLocal || hook.repo == repoMeta
+	if !validHookID(hook.hookID) || (!special && !validRev(hook.rev)) {
+		return hookSlot{}
+	}
+	slot := hookSlot{listed: true, entry: hookEntry{Source: sourceConfig, HookID: hook.hookID,
+		Rev: hook.rev, Language: hook.language}}
+	location, clean := repoLocation(hook.repo)
+	slot.entry.RepoKind, slot.entry.RepoHost, slot.locationLeft = location.Kind, location.Host, !clean
+	if hook.hasLanguageVersion {
+		if validLanguageVersion(hook.languageVersion) {
+			slot.entry.LanguageVersion = hook.languageVersion
+		} else {
+			slot.versionLeft = true
+		}
+	}
+	return slot
+}
+
+// combine is the slot of a hook both versions read. Where they agree it is either one's. A hook
+// one version lists and the other does not, or whose id or revision they disagree on, is not
+// listed. Otherwise each value they disagree on, a language version one leaves out included, is
+// left out, and a location either leaves out is counted.
+func combine(first, second hookSlot) hookSlot {
+	if first.listed != second.listed || first.entry.HookID != second.entry.HookID ||
+		first.entry.Rev != second.entry.Rev {
+		return hookSlot{ambiguous: true}
+	}
+	combined := first
+	combined.locationLeft = first.locationLeft || second.locationLeft
+	if first.entry.RepoKind != second.entry.RepoKind {
+		combined.entry.RepoKind, combined.ambiguous = "", true
+	}
+	if first.entry.RepoHost != second.entry.RepoHost {
+		combined.entry.RepoHost, combined.ambiguous = "", true
+	}
+	if first.entry.Language != second.entry.Language {
+		combined.entry.Language, combined.ambiguous = "", true
+	}
+	if first.entry.LanguageVersion != second.entry.LanguageVersion ||
+		first.versionLeft != second.versionLeft {
+		combined.entry.LanguageVersion, combined.versionLeft, combined.ambiguous = "", false, true
+	}
+	return combined
+}
+
+// add lists a hook, or counts it when it is not listed, and counts the values left out of it.
+// Past maxEntriesPerFile hooks nothing more is listed or counted.
+func (reader *configReader) add(slot hookSlot) {
+	if reader.listedBefore+len(reader.result.Entries) >= maxEntriesPerFile {
 		reader.capped = true
 		return
 	}
-	special := hook.repo == repoLocal || hook.repo == repoMeta
-	if !validHookID(hook.hookID) || (!special && !validRev(hook.rev)) {
-		reader.result.Dropped++
+	if slot.ambiguous {
+		reader.result.Ambiguous++
+	}
+	if !slot.listed {
+		if !slot.ambiguous {
+			reader.result.Dropped++
+		}
 		return
 	}
-	entry := hookEntry{Source: sourceConfig, HookID: hook.hookID, Rev: hook.rev,
-		Language: hook.language}
-	location, clean := repoLocation(hook.repo)
-	entry.RepoKind, entry.RepoHost = location.Kind, location.Host
-	if !clean {
+	if slot.locationLeft {
 		reader.result.DroppedValues++
 	}
-	if hook.hasLanguageVersion {
-		if validLanguageVersion(hook.languageVersion) {
-			entry.LanguageVersion = hook.languageVersion
-		} else {
-			reader.result.DroppedValues++
-		}
+	if slot.versionLeft {
+		reader.result.DroppedValues++
 	}
-	reader.result.Entries = append(reader.result.Entries, entry)
+	reader.result.Entries = append(reader.result.Entries, slot.entry)
 }
