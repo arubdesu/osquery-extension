@@ -314,6 +314,14 @@ func segmentRefused(command []byte, abi64 bool) bool {
 	return uint64(sections)*uint64(sectSize) > uint64(length-segmentSize)
 }
 
+// signatureRefused reports whether load_code_signature in xnu-12377.121.6
+// bsd/kern/mach_loader.c refuses the load command: an LC_CODE_SIGNATURE of any size but a
+// linkedit_data_command's, when it is the first, signed being whether one came before. For a
+// later one the kernel finds the signature the first added and returns before checking the size.
+func signatureRefused(command, commandSize uint32, signed bool) bool {
+	return command == loadCodeSig && !signed && commandSize != linkeditCmdSize
+}
+
 // abi64 reports whether a thin Mach-O header's CPU type has CPU_ARCH_ABI64, which is how
 // parse_machfile decides the width of the segment commands it accepts.
 func abi64(header []byte) bool {
@@ -365,7 +373,7 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 	if err := readFull(image, commands, int64(headerSize)); err != nil {
 		return false, err
 	}
-	offset, found := uint32(0), false
+	offset, found, signed := uint32(0), false, false
 	for index := uint32(0); index < commandCount; index++ {
 		if commandBytes-offset < 8 {
 			return false, nil
@@ -375,9 +383,11 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 		if commandSize < 8 || commandSize > commandBytes-offset {
 			return false, nil
 		}
-		if segmentRefused(commands[offset:offset+commandSize], abi64(header[:])) {
+		if segmentRefused(commands[offset:offset+commandSize], abi64(header[:])) ||
+			signatureRefused(command, commandSize, signed) {
 			return false, nil
 		}
+		signed = signed || command == loadCodeSig
 		if command == segmentCommand {
 			// segmentRefused has checked that the sections fit the command.
 			sections := binary.LittleEndian.Uint32(commands[offset+segmentSize-8:])
@@ -580,15 +590,11 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 		if segmentRefused(commands[offset:offset+commandSize], abi64(header[:])) {
 			return Signature{Status: StatusMalformed}, nil
 		}
-		if command == loadCodeSig {
-			// load_code_signature refuses any size but a linkedit_data_command's. The kernel
-			// reads the first LC_CODE_SIGNATURE, and so does this.
-			if commandSize != linkeditCmdSize {
-				return Signature{Status: StatusMalformed}, nil
-			}
-			if signature == nil {
-				signature = commands[offset : offset+commandSize]
-			}
+		if signatureRefused(command, commandSize, signature != nil) {
+			return Signature{Status: StatusMalformed}, nil
+		}
+		if command == loadCodeSig && signature == nil {
+			signature = commands[offset : offset+commandSize]
 		}
 		offset += commandSize
 	}
@@ -765,8 +771,9 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 	}
 	// ubc_cs_blob_add signs from the first scatter entry's page, or 0, to codeLimit rounded up
 	// to a page. The multilevel hashing below, when the kernel applies it, measures from the
-	// rebuilt directory's first scatter page to codeLimit, and it applies only when every scatter
-	// base and codeLimit are whole host pages, where both measures are the same range.
+	// rebuilt directory's first scatter page to codeLimit, and it applies only when codeLimit and
+	// every scatter entry before the terminator are whole host pages, where both measures are the
+	// same range unless the vector is only its terminator, which is compared below.
 	pageShift, hostShift := fields[39], host.pageShift()
 	// Within a host page, in this code directory's pages, and within a host page, in bytes.
 	slotMask, hostMask := uint32(0), uint32(1)<<hostShift-1
@@ -774,7 +781,9 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		slotMask = uint32(1)<<(hostShift-pageShift) - 1
 	}
 	codeLimit := binary.BigEndian.Uint32(fields[32:36])
-	start, aligned := uint64(0), true
+	// rebuiltStart is where the multilevel rebuild below would start the range: the first
+	// scatter base divided into host pages, or a terminator's base unchanged, in host pages.
+	start, rebuiltStart, aligned := uint64(0), uint64(0), true
 	scatterOffset := int64(binary.BigEndian.Uint32(fields[44:48]))
 	scattered := directory.version >= supportsScatter && scatterOffset != 0
 	if scattered {
@@ -784,11 +793,15 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		if err != nil || !valid {
 			return codeDirectory{}, false, err
 		}
-		var base [4]byte
-		if err := readFull(blob, base[:], offset+scatterOffset+4); err != nil {
+		var first [8]byte // the first SC_Scatter's count and base
+		if err := readFull(blob, first[:], offset+scatterOffset); err != nil {
 			return codeDirectory{}, false, err
 		}
-		start = uint64(binary.BigEndian.Uint32(base[:])) << pageShift
+		base := uint64(binary.BigEndian.Uint32(first[4:]))
+		start, rebuiltStart = base<<pageShift, base<<hostShift
+		if binary.BigEndian.Uint32(first[:4]) != 0 && pageShift < hostShift {
+			rebuiltStart = base >> (hostShift - pageShift) << hostShift
+		}
 	}
 	pageMask := uint64(1)<<pageShift - 1
 	end := (uint64(codeLimit) + pageMask) &^ pageMask
@@ -832,7 +845,11 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		if err != nil {
 			return codeDirectory{}, false, err
 		}
-		directory.undecided = !kept
+		// The conversion leaves a terminator's base as it is, so a scatter vector that is only
+		// a terminator can measure a different range once rebuilt, which ubc_cs_blob_add checks
+		// after the conversion.
+		rebuiltCovers := rebuiltStart < uint64(codeLimit)
+		directory.undecided = !kept || rebuiltCovers != directory.covers
 	}
 	return directory, true, nil
 }

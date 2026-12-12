@@ -1070,3 +1070,76 @@ func TestReadReadsOnlyTheHeadersAndTheSignature(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlyTheFirstSignatureCommandsSizeIsChecked: load_code_signature in xnu-12377.121.6
+// bsd/kern/mach_loader.c refuses a first LC_CODE_SIGNATURE that is not a linkedit_data_command's
+// size, so HasSection reports no section after an eight-byte one. For a later one it finds the
+// signature the first added and returns before the size check, so Read reads an image with a
+// short second one by its first.
+func TestOnlyTheFirstSignatureCommandsSizeIsChecked(t *testing.T) {
+	short := make([]byte, 8)
+	binary.LittleEndian.PutUint32(short[0:], loadCodeSig)
+	binary.LittleEndian.PutUint32(short[4:], 8)
+	image := append(segmentImage(1, "__go_buildinfo"), short...)
+	binary.LittleEndian.PutUint32(image[16:], 2)
+	binary.LittleEndian.PutUint32(image[20:], binary.LittleEndian.Uint32(image[20:])+8)
+	if got, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo"); err != nil || got {
+		t.Errorf("HasSection = %v %v, want no section", got, err)
+	}
+
+	const dataOffset = 128
+	signature := superblob(slotBlob{slotCodeDirectory, codeDirectoryBlob(0x20400, flagAdhoc, 2,
+		"tool", "")})
+	header := make([]byte, 32)
+	binary.LittleEndian.PutUint32(header[0:], magic64)
+	binary.LittleEndian.PutUint32(header[4:], cpuTypeARM64)
+	binary.LittleEndian.PutUint32(header[12:], 2) // MH_EXECUTE
+	binary.LittleEndian.PutUint32(header[16:], 2)
+	binary.LittleEndian.PutUint32(header[20:], uint32(linkeditCmdSize+len(short)))
+	command := make([]byte, linkeditCmdSize)
+	binary.LittleEndian.PutUint32(command[0:], loadCodeSig)
+	binary.LittleEndian.PutUint32(command[4:], linkeditCmdSize)
+	binary.LittleEndian.PutUint32(command[8:], dataOffset)
+	binary.LittleEndian.PutUint32(command[12:], uint32(len(signature)))
+	thin := append(append(header, command...), short...)
+	thin = append(thin, make([]byte, dataOffset-len(thin))...)
+	thin = append(thin, signature...)
+	if got, err := read(t, thin, HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
+		t.Errorf("a short second LC_CODE_SIGNATURE: Read = %+v %v, want adhoc", got, err)
+	}
+}
+
+// TestATerminatorOnlyScatterIsUndecidedWhenTheRebuildEmptiesIt: a scatter vector that is only
+// its terminator, base 1, makes the signed range 4 KiB to 16 KiB, and the multilevel rebuild in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c leaves the terminator's base unscaled and measures it in
+// 16 KiB pages, an empty range ubc_cs_blob_add refuses. Which the kernel does depends on whether
+// the binary is a platform binary, so Read reports ErrUndecided. Base 0 measures the same both
+// ways and reads adhoc.
+func TestATerminatorOnlyScatterIsUndecidedWhenTheRebuildEmptiesIt(t *testing.T) {
+	for base, undecided := range map[uint32]bool{1: true, 0: false} {
+		size := hashTypes[2].size
+		const scatterAt, identAt, hashOffset = codeDirectoryMinimum, codeDirectoryMinimum + 24,
+			codeDirectoryMinimum + 24 + 5
+		directory := make([]byte, hashOffset+4*size)
+		binary.BigEndian.PutUint32(directory[0:], csMagicCodeDirectory)
+		binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
+		binary.BigEndian.PutUint32(directory[8:], 0x20400)
+		binary.BigEndian.PutUint32(directory[12:], flagAdhoc)
+		binary.BigEndian.PutUint32(directory[16:], hashOffset)
+		binary.BigEndian.PutUint32(directory[20:], identAt)
+		binary.BigEndian.PutUint32(directory[28:], 4)
+		binary.BigEndian.PutUint32(directory[32:], 1<<14) // codeLimit
+		directory[36], directory[37], directory[39] = uint8(size), 2, 12
+		binary.BigEndian.PutUint32(directory[44:], scatterAt)
+		binary.BigEndian.PutUint32(directory[scatterAt+4:], base) // count 0, the terminator
+		copy(directory[identAt:], "tool")
+		image := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+		got, err := read(t, image, HostAppleSilicon)
+		if undecided && !errors.Is(err, ErrUndecided) {
+			t.Errorf("base %d: Read = %+v %v, want ErrUndecided", base, got, err)
+		}
+		if !undecided && (err != nil || got.Status != StatusAdhoc) {
+			t.Errorf("base %d: Read = %+v %v, want adhoc", base, got, err)
+		}
+	}
+}
