@@ -700,9 +700,10 @@ func pep440Key(version string) string {
 		local := strings.FieldsFunc(strings.ToLower(parts[10]), func(char rune) bool {
 			return char == '-' || char == '_' || char == '.'
 		})
-		// A local segment of digits compares as a number, and one with a letter as text.
+		// A local segment of digits that fits 64 bits compares as a number, and any other as
+		// text, leading zeros kept (`parse_local` in crates/uv-pep440/src/version.rs).
 		for index, segment := range local {
-			if strings.Trim(segment, "0123456789") == "" {
+			if _, err := strconv.ParseUint(segment, 10, 64); err == nil {
 				local[index] = number(segment)
 			}
 		}
@@ -790,7 +791,7 @@ const (
 	tomlSliceBytes       = 64
 	tomlEscapedByteCost  = 8
 	tomlFileByteCost     = 5
-	tomlBaseBytes        = 8 << 10
+	tomlBaseBytes        = 16 << 10
 	tomlLineBytes        = 32
 	tomlHeaderBytes      = 1000
 	tomlKeyBytes         = 900
@@ -982,7 +983,7 @@ func tomlValueBytes(token []byte) int {
 	switch {
 	case first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z' || first >= 0x80:
 		return tomlFloatBytes + tomlWordByteCost*length
-	case tomlDatetime(token) || bytes.IndexByte(token, ':') >= 0:
+	case tomlDatetime(token):
 		return tomlDatetimeBytes + tomlWordByteCost*length
 	case bytes.ContainsAny(token, ".eEinaf"):
 		return tomlFloatBytes + tomlFloatByteCost*length

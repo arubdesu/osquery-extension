@@ -383,6 +383,7 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 		"keys under a name of \\e escapes": repeated("[\""+strings.Repeat(`\e`, 1<<13)+"\"]\n", key, ""),
 		"empty tables under \\e-escaped keys": repeated("k = { "+escapedTables+"x = [", emptyTable,
 			"]"+strings.Repeat("}", 20)+" }\n"),
+		"a comment past 32 KiB": func() string { return header + "#" + strings.Repeat("a", 32768) },
 		"a date with a long fraction": func() string {
 			return header + "x = 2024-01-15 07:32:00." + strings.Repeat("9", 2_000_000) + "\n"
 		},
@@ -470,6 +471,7 @@ func TestTOMLDecodeBytesBoundsMalformed(t *testing.T) {
 		"digits after a dash":           "x = 1- " + repeat("1", 2_000_000),
 		"letters after a dash":          "x = 1-" + repeat("t", 2_000_000),
 		"spaces in a date":              "x = 2024-01-15" + repeat(" ", 2_000_000) + "07:32:00",
+		"an exponent run and a colon":   "x = 1" + repeat("e1", 1_000_000) + ":",
 	} {
 		data := []byte("version = 1\nrequires-python = \">=3.9\"\n" + body + "\n")
 		estimate := tomlDecodeBytes(data)

@@ -421,6 +421,12 @@ func TestUVGitSourceAuthority(t *testing.T) {
 		"https:/github.com/o/r#" + commit:         true,
 		"https://github.com\\o\\r#" + commit:      true,
 		"ssh:github.com/o/r#" + commit:            true,
+		"https://1.08/repo#" + commit:             false,
+		"https://foo.08/repo#" + commit:           false,
+		"https://foo.8/repo#" + commit:            false,
+		"file://[::1]@host/repo#" + commit:        false,
+		"ssh://user@/repo#" + commit:              false,
+		"ssh://@/repo#" + commit:                  false,
 	} {
 		if got := uvGitSource(location); got != want {
 			t.Errorf("uvGitSource(%q) = %v, want %v", location, got, want)
@@ -926,6 +932,7 @@ func TestUVWheelVersion(t *testing.T) {
 		"demo-2.0-py3-none-any.whl":         true,
 		"demo-1.0.whl":                      true,
 		"demo-1.0-py3-none-any.zip":         true,
+		"":                                  true,
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
 			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [{ url = " +
@@ -997,6 +1004,53 @@ func TestUVPathComponents(t *testing.T) {
 		result := parseUV([]byte(uvLock(root(path), locked)))
 		if result.Malformed != wantMalformed {
 			t.Errorf("%s: %+v, want malformed %v", path, result, wantMalformed)
+		}
+	}
+}
+
+// TestUVWheelFieldTypes: a wheel's url, path or filename that is present and not a string is
+// malformed, even beside a valid one, as uv reads each as a typed value.
+func TestUVWheelFieldTypes(t *testing.T) {
+	for wheel, wantMalformed := range map[string]bool{
+		`{ url = 123, filename = "demo-1.0-py3-none-any.whl" }`:   true,
+		`{ path = true, filename = "demo-1.0-py3-none-any.whl" }`: true,
+		`{ filename = "" }`:                          true,
+		`{ filename = "demo-1.0-py3-none-any.whl" }`: false,
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [" + wheel + "]\n\n")))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", wheel, result, wantMalformed)
+		}
+	}
+}
+
+// TestUVLocalSegmentsPastRange: a local label's number past 64 bits is text with its leading
+// zeros, so two versions that differ only there are two packages, as uv reads them.
+func TestUVLocalSegmentsPastRange(t *testing.T) {
+	result := parseUV([]byte(uvLock(uvRegistry("pkg", "1.0+018446744073709551616"),
+		uvRegistry("pkg", "1.0+18446744073709551616"))))
+	if result.Malformed || len(result.Entries) != 2 {
+		t.Errorf("%+v, want two rows", result)
+	}
+	if pep440Key("1.0+0018446744073709551615") != "0!1+18446744073709551615" {
+		t.Errorf("a local number in range keeps its leading zeros: %s",
+			pep440Key("1.0+0018446744073709551615"))
+	}
+}
+
+// TestPoetrySharedFileWithoutName: a lock-version 1.1 `file` package whose shared files have an
+// element with no `file` is malformed, as Poetry's filter for it fails.
+func TestPoetrySharedFileWithoutName(t *testing.T) {
+	body := poetryPackage("pkg", "1.0.0", "category = \"main\"",
+		"[package.source]\ntype = \"file\"\nurl = \"dist/pkg-1.0.0-py3-none-any.whl\"")
+	for files, wantMalformed := range map[string]bool{
+		`[{hash = "` + sdistHash + `"}]`:                                      true,
+		`[{file = "pkg-1.0.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: false,
+	} {
+		result := parsePoetry([]byte(poetryLock("1.1", body) + "\n[metadata.files]\npkg = " + files + "\n"))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", files, result, wantMalformed)
 		}
 	}
 }

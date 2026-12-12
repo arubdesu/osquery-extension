@@ -192,6 +192,12 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 // reads the name as a wheel's (`TryFrom<WheelWire> for Wheel`): a name ending `.whl` with five to
 // seven `-`-separated parts, the second a version. The tags in the other parts are not checked.
 func uvWheelVersion(wheel map[string]any) (string, bool) {
+	// Each of the three that is present is a string, as uv reads them as typed values.
+	for _, key := range []string{"url", "path", "filename"} {
+		if _, ok := optionalString(wheel[key]); !ok {
+			return "", false
+		}
+	}
 	var name string
 	if location, isURL := wheel["url"].(string); isURL {
 		location, _, _ = strings.Cut(location, "#")
@@ -509,7 +515,7 @@ func uvGitSource(location string) bool {
 // Windows drive letter there as a path. A special host is checked as `Host::parse_cow` does
 // (uvSpecialHost). `ssh` reads an authority only after `//`, whose host has none of the
 // characters an opaque host refuses (`parse_opaque_cow`). A bracketed host is an IPv6 address
-// with no zone, a port is at most 65535, and a port needs a host.
+// with no zone, a port is at most 65535, and a port or user information needs a host.
 func uvAuthority(scheme, rest string) bool {
 	special := scheme != "ssh"
 	if special {
@@ -531,10 +537,12 @@ func uvAuthority(scheme, rest string) bool {
 		if drive || authority == "" {
 			return true
 		}
-		if strings.ContainsAny(authority, "@:") && !strings.HasPrefix(authority, "[") {
+		if strings.Contains(authority, "@") ||
+			(strings.Contains(authority, ":") && !strings.HasPrefix(authority, "[")) {
 			return false
 		}
 	}
+	hasUser := strings.Contains(authority, "@")
 	host := authority[strings.LastIndex(authority, "@")+1:]
 	port, hasPort := "", false
 	if strings.HasPrefix(host, "[") {
@@ -563,7 +571,7 @@ func uvAuthority(scheme, rest string) bool {
 			return false
 		}
 	}
-	if hasPort && host == "" {
+	if (hasPort || hasUser) && host == "" {
 		return false
 	}
 	if port != "" {
@@ -593,7 +601,10 @@ func uvSpecialHost(host string) bool {
 	if len(labels) > 1 && labels[len(labels)-1] == "" {
 		labels = labels[:len(labels)-1]
 	}
-	if _, isNumber := uvIPv4Number(labels[len(labels)-1]); !isNumber {
+	// A last label of digits, even ones that are not a number, such as `08`, or one the IPv4
+	// number parser reads, makes the host an address (`ends_in_a_number`).
+	last := labels[len(labels)-1]
+	if _, isNumber := uvIPv4Number(last); !isNumber && (last == "" || strings.Trim(last, "0123456789") != "") {
 		return true
 	}
 	if len(labels) > 4 {

@@ -193,7 +193,10 @@ type poetrySharedFiles struct {
 // poetryNameFiles is one name's shared file list: whether Poetry reads it, its files, the files
 // grouped by their `file` name, and the checked hashes of all of them and of each file name.
 type poetryNameFiles struct {
-	ok      bool
+	ok bool
+	// unnamed is set when an element has no `file`, which Poetry's filter for a `file` source
+	// fails on (`item["file"] == filename` in `Locker._get_locked_package`).
+	unnamed bool
 	all     []map[string]any
 	byFile  map[string][]map[string]any
 	checked map[string]checkedList
@@ -215,9 +218,12 @@ func (shared *poetrySharedFiles) hashes(name string, named bool, file string) (c
 			if text, isText := each["file"].(string); isText {
 				files.byFile[text] = append(files.byFile[text], each)
 			}
+			if _, present := each["file"]; !present {
+				files.unnamed = true
+			}
 		}
 	}
-	if !files.ok {
+	if !files.ok || (named && files.unnamed) {
 		return checkedList{}, false
 	}
 	if !named {
