@@ -674,6 +674,16 @@ func roamingRootFor(account fsscan.UserHome) (root string, note warning) {
 		// read anyway.
 		return resolved, warning{Code: warnAppDataRedirectedOut}
 	}
+	// The hive's answer is checked against the directory it names, as the profile is: a
+	// reparse point on the way, or a directory another account owns, is refused, and the
+	// conventional location is inspected as for an answer that could not be read.
+	rel, err := filepath.Rel(account.Path, resolved)
+	if err == nil {
+		err = fsscan.VerifyProfileDir(account.Path, rel, account.OwnerID())
+	}
+	if err != nil {
+		return "", warning{Code: warnAppDataUndetermined, Class: fsscan.ClassifyError(err)}
+	}
 	return resolved, warning{}
 }
 
@@ -759,6 +769,14 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	case fsscan.ClassNone, fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
 	default:
 		row := diagnosticRow(user, home, "", warning{Code: warnHomeUnreadable, Class: homeStorage})
+		row.Home = home
+		return []Server{row}
+	}
+	// On Windows the home is the profile directory the ProfileList registry key names, so it is
+	// refused, with the same row, when another account owns it.
+	if err := fsscan.VerifyProfileDir(home, ".", owner); err != nil {
+		row := diagnosticRow(user, home, "",
+			warning{Code: warnHomeUnreadable, Class: fsscan.ClassifyError(err)})
 		row.Home = home
 		return []Server{row}
 	}

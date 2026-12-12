@@ -205,5 +205,15 @@ func roamingRoot(seams Seams, account fsscan.UserHome) (string, Warning) {
 	if !devclients.WithinHome(resolved, account.Path) {
 		return resolved, Warning{Code: WarnAppDataRedirectedOut}
 	}
+	// The hive's answer is checked against the directory it names, as the profile is: a reparse
+	// point on the way, or a directory another account owns, is refused, and the conventional
+	// location is inspected as for an answer that could not be read.
+	rel, err := filepath.Rel(account.Path, resolved)
+	if err == nil {
+		err = fsscan.VerifyProfileDir(account.Path, rel, account.OwnerID())
+	}
+	if err != nil {
+		return "", Warning{Code: WarnAppDataUndetermined, Class: fsscan.ClassifyError(err)}
+	}
 	return resolved, Warning{}
 }

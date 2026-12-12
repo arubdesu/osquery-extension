@@ -43,6 +43,35 @@ func TestProjectFileReadRefusesAJunctionedParentDirectory(t *testing.T) {
 	}
 }
 
+// TestARedirectedAppDataIsCheckedAgainstItsDirectory: a Roaming AppData location the hive
+// redirects inside the profile is used when it is an ordinary directory the account owns. When
+// it is a junction it is refused, and the account gets appdata_undetermined with
+// reason=refused_path and the conventional location, rather than a root under the junction.
+func TestARedirectedAppDataIsCheckedAgainstItsDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	redirected := filepath.Join(home, "Redirected")
+	if err := os.MkdirAll(redirected, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	junctioned := filepath.Join(home, "Linked")
+	testutil.Junction(t, junctioned, redirected)
+	uid, uuid := testutil.Account()
+	account := fsscan.UserHome{Name: "alice", ID: uuid, UID: uid, Path: home}
+	saved := roamingAppDataFor
+	t.Cleanup(func() { roamingAppDataFor = saved })
+
+	roamingAppDataFor = func(string, string) (string, bool, bool) { return redirected, true, true }
+	if root, note := roamingRootFor(account); root != redirected || !note.empty() {
+		t.Errorf("an ordinary redirected directory = %q, %+v, want it used with no note", root, note)
+	}
+	roamingAppDataFor = func(string, string) (string, bool, bool) { return junctioned, true, true }
+	root, note := roamingRootFor(account)
+	if root != "" || note.Code != warnAppDataUndetermined || note.Class != fsscan.ClassRefusedPath {
+		t.Errorf("a junctioned redirected directory = %q, %+v, want appdata_undetermined with "+
+			"reason=refused_path", root, note)
+	}
+}
+
 // init gives every test in this package the conventional roaming location on Windows. The
 // tests' homes are temporary directories with no registry hive, so the real lookup would add an
 // appdata_undetermined finding to each of them. fsscan's TestRoamingAppDataForTheCurrentAccount

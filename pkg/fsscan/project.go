@@ -101,6 +101,51 @@ func ProbeProjectDir(home, projRel string) error {
 	return fileOnUserspaceFilesystem(dir)
 }
 
+// VerifyProfileDir checks, on Windows, that a directory a registry value names belongs to the
+// account it is attributed to: the profile directory the ProfileList key records for the
+// account, which osquery's users table reports as its home, with rel ".", or the Roaming
+// AppData directory the account's hive records, relative to that home. The directory is opened
+// as OpenBeneath opens a path, refusing a reparse point at every component and the base, and it
+// is refused with ErrOwnerMismatch when its owner is neither owner nor a privileged owner, as
+// ReadOpts.OwnerUID decides for a file. owner is the account's whole SID, as UserHome.OwnerID
+// reports it.
+//
+// Elsewhere it returns nil without opening anything. A POSIX home comes from the account
+// database, not from a registry value an administrator's tool may have copied or a profile
+// migration left behind, and a home another account owns is common there: an SFTP chroot needs
+// a root-owned home, and two accounts may share one. Every file read under a home is still
+// checked against its owner on every platform.
+func VerifyProfileDir(home, rel, owner string) error {
+	return verifyProfileDirFor(runtime.GOOS, home, rel, owner)
+}
+
+// verifyProfileDirFor takes the OS as a parameter so the refusals run on every CI platform,
+// using that platform's owner check.
+func verifyProfileDirFor(goos, home, rel, owner string) error {
+	if goos != "windows" {
+		return nil
+	}
+	var dir *os.File
+	var err error
+	if components, splitErr := splitSafeComponents(rel); splitErr == nil && len(components) == 0 {
+		dir, err = openBaseDir(home)
+	} else {
+		dir, err = OpenBeneath(home, rel)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	info, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("fsscan: profile directory %q is not a directory: %w", rel, errNotDirectory)
+	}
+	return checkDescriptor(dir, info, ReadOpts{OwnerUID: owner})
+}
+
 // UnderCloudStorage reports whether a home-relative path is inside a cloud storage provider's
 // folder by the platform's prefix rule, which ReadProjectFile also applies. It is a string
 // comparison, so a caller can decide from the recorded path alone, before anything is opened.

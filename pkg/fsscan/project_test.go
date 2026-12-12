@@ -625,3 +625,46 @@ func TestListSubdirNames(t *testing.T) {
 		t.Errorf("absent directory: %v %v %v", names, truncated, err)
 	}
 }
+
+// TestVerifyProfileDir: the profile check passes a profile directory, and a directory inside it,
+// for the account that owns them, and refuses them for another account and a file in their
+// place. It runs with this platform's owner check, by uid on POSIX and by SID on Windows. Off
+// Windows the exported check opens nothing.
+func TestVerifyProfileDir(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	roaming := filepath.Join("AppData", "Roaming")
+	testutil.WriteFile(t, filepath.Join(home, roaming, "file"), "x")
+	if err := testutil.OwnAsTestAccount(home); err != nil {
+		t.Fatalf("giving the fixture to the test account: %v", err)
+	}
+	mine, mySID := testutil.Account()
+	_, beforeSID, afterUID, _ := testutil.IdentitiesAround(mine, mySID)
+	owner, other := mine, afterUID
+	if mySID != "" {
+		owner, other = mySID, beforeSID
+	}
+	for _, rel := range []string{".", roaming} {
+		if err := verifyProfileDirFor("windows", home, rel, owner); err != nil {
+			t.Errorf("%q for its owner = %v, want nil", rel, err)
+		}
+	}
+	if err := verifyProfileDirFor("windows", home, filepath.Join(roaming, "file"), owner); !IsNotDirectory(err) {
+		t.Errorf("a file in place of the directory = %v, want not a directory", err)
+	}
+	if err := verifyProfileDirFor("windows", filepath.Join(home, "absent"), ".", owner); ClassifyError(err) != ClassAbsent {
+		t.Errorf("an absent profile = %v, want absent", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := VerifyProfileDir(filepath.Join(home, "absent"), ".", other); err != nil {
+			t.Errorf("VerifyProfileDir off Windows = %v, want nil without opening anything", err)
+		}
+	}
+	if testutil.PrivilegedOwner(home) {
+		t.Skip("a privileged account owns the fixture, and a privileged owner passes the check")
+	}
+	for _, rel := range []string{".", roaming} {
+		if err := verifyProfileDirFor("windows", home, rel, other); ClassifyError(err) != ClassOwnerMismatch {
+			t.Errorf("%q for another account = %v, want owner_mismatch", rel, err)
+		}
+	}
+}

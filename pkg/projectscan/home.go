@@ -53,6 +53,12 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		note(Warning{Code: WarnHomeUnreadable, Class: homeStorage})
 		return out
 	}
+	// On Windows the home is the profile directory the ProfileList registry key names, so it is
+	// refused, with the same row, when another account owns it.
+	if err := fsscan.VerifyProfileDir(home, ".", owner); err != nil {
+		note(Warning{Code: WarnHomeUnreadable, Class: fsscan.ClassifyError(err)})
+		return out
+	}
 
 	collector := devclients.NewCollector(home, devclients.MaxProjects)
 	// Projects, and .code-workspace files, stored somewhere other than this machine's disk,

@@ -206,6 +206,8 @@ Every path recorded in a configuration file is a path a user controls, so contai
 
 Reads also refuse a file with more than one hard link. **This can drop rows on a benign host** — dotfile managers link configs into place, and pnpm and Homebrew link package contents — which is why the refusal is reported rather than silent: `project_read_refused` with a reason, never swallowed as absence. Reads also refuse a file owned by another account than the one whose home it is under, reported the same way with `reason=owner_mismatch`, and read a file owned by root on POSIX or by SYSTEM, Administrators or TrustedInstaller on Windows, because a file the account's own sudo or a root container wrote is still that account's inventory while a file another regular account owns is not attributable to it. The account is identified by its uid on POSIX and by its whole SID on Windows, and a Windows file whose owner cannot be read is refused.
 
+On Windows the home is checked against the account too, before anything in it is read, because it is the profile directory the `ProfileList` registry key records rather than a value from an account database. A home another account owns is a `home_unreadable` row with `reason=owner_mismatch`, and one owned by SYSTEM, Administrators or TrustedInstaller passes, as a file they own does. A Roaming AppData location the account's hive redirects inside the profile gets the same check: when it, or a directory on the way to it, is a reparse point, or another account owns it, the account gets an `appdata_undetermined` row with the refusal's `reason=`, and the conventional location is inspected instead.
+
 ### How refusals are reported
 
 | Outcome | Reported as |
@@ -329,7 +331,7 @@ A user whose scan fell short. Some of the user's configuration is not listed, an
 | --- | --- | --- |
 | `budget_exhausted_during_home` | the query budget was exhausted part way through this account, so some of its configuration may not be listed | none |
 | `cancelled_during_home` | the query was cancelled part way through this account, so some of its configuration may not be listed | none |
-| `appdata_undetermined` | the roaming application data location could not be determined for this account, so its editor and agent configuration may not be listed; the conventional location was inspected instead | none |
+| `appdata_undetermined` | the roaming application data location could not be determined for this account, so its editor and agent configuration may not be listed; the conventional location was inspected instead | `reason=`, when the location was read and the directory it names was refused |
 | `appdata_redirected_outside_profile` | roaming application data for this account is redirected outside the profile, which is not inspected, so its editor and agent configuration is not listed | none |
 | `profile_directory_unreadable` | a per-profile configuration directory could not be listed, so any profile-scoped servers in it are not listed | `reason=`, or `count=` and `limit=` when the directory holds more than this scan lists |
 | `project_list_unreadable` | the list of projects this client records could not be read, so no project-local configuration was found for it | `source=`, `claude_json` or `codex_toml`, one row per list; with `reason=` when the file could not be read, and nothing more when it could not be parsed or is `null` |

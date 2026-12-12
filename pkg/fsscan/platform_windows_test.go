@@ -274,3 +274,43 @@ func fileOwner(t *testing.T, path string) string {
 	}
 	return owner.String()
 }
+
+// TestVerifyProfileDirOnWindows: VerifyProfileDir refuses a junctioned profile and a junction on
+// the way to the AppData directory the hive names, as refused_path, and a profile another
+// account owns, by SID, as owner_mismatch. The same directories pass for the account that owns
+// them.
+func TestVerifyProfileDirOnWindows(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	testutil.WriteFile(t, filepath.Join(home, "AppData", "Local", "file"), "x")
+	testutil.WriteFile(t, filepath.Join(root, "elsewhere", "file"), "x")
+	testutil.Junction(t, filepath.Join(root, "linked"), home)
+	// Given to the test account before the junction inside it is made, so the walk that does it
+	// has no junction to meet.
+	if err := testutil.OwnAsTestAccount(home); err != nil {
+		t.Fatalf("giving the fixture to the test account: %v", err)
+	}
+	testutil.Junction(t, filepath.Join(home, "AppData", "Roaming"), filepath.Join(root, "elsewhere"))
+	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := tokenUser.User.Sid.String()
+	for _, rel := range []string{".", filepath.Join("AppData", "Local")} {
+		if err := VerifyProfileDir(home, rel, me); err != nil {
+			t.Errorf("%q for its owner = %v, want nil", rel, err)
+		}
+	}
+	if err := VerifyProfileDir(filepath.Join(root, "linked"), ".", me); ClassifyError(err) != ClassRefusedPath {
+		t.Errorf("a junctioned profile = %v, want refused_path", err)
+	}
+	if err := VerifyProfileDir(home, filepath.Join("AppData", "Roaming"), me); ClassifyError(err) != ClassRefusedPath {
+		t.Errorf("a junctioned AppData directory = %v, want refused_path", err)
+	}
+	if privilegedOwner(me) || testutil.PrivilegedOwner(home) {
+		t.Skip("a privileged account owns the fixture, and a privileged owner passes the check")
+	}
+	if err := VerifyProfileDir(home, ".", "S-1-5-21-1-2-3-1001"); ClassifyError(err) != ClassOwnerMismatch {
+		t.Errorf("a profile another account owns = %v, want owner_mismatch", err)
+	}
+}
