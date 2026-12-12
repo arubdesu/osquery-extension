@@ -1330,7 +1330,8 @@ func TestPoetryEmptinessIsBounded(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		ok, unchecked := poetryPythonConstraint(testCase.constraint)
+		budget := poetryEmptinessBudget
+		ok, unchecked := poetryPythonConstraint(testCase.constraint, &budget)
 		runtime.ReadMemStats(&after)
 		got := "read"
 		switch {
@@ -1437,5 +1438,102 @@ func TestPipenvNoVersionSourceKeys(t *testing.T) {
 		if dropped := result.Dropped > 0; dropped != wantDropped || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want dropped %v and no rows", entry, result, wantDropped)
 		}
+	}
+}
+
+// TestUVUnresolvedRootEdge: a root dependency that names no package only as this table compares a
+// git URL it does not serialize may name a package of its name, so that package's relationship
+// is withheld and counted rather than reported as indirect.
+func TestUVUnresolvedRootEdge(t *testing.T) {
+	root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+		"dependencies = [{ name = \"demo\", source = { git = \"https://exämple.com/repo#" +
+		uvCommit40 + "\" } }, { name = \"idna\" }]\n\n"
+	result := parseUV([]byte(uvLock(root, uvGitPackage("demo", "https://xn--exmple-cua.com/repo"),
+		uvRegistry("idna", "3.10"), uvRegistry("other", "1.0"))))
+	entries := byName(result)
+	if entries["demo@1.0"].Relationship != "" || result.DroppedValues == 0 {
+		t.Errorf("demo: %+v, %d dropped values, want no relationship and a dropped value",
+			entries["demo@1.0"], result.DroppedValues)
+	}
+	if entries["idna@3.10"].Relationship != relationshipDirectRoot ||
+		entries["other@1.0"].Relationship != relationshipIndirect {
+		t.Errorf("idna %q, other %q, want direct_root and indirect",
+			entries["idna@3.10"].Relationship, entries["other@1.0"].Relationship)
+	}
+}
+
+// TestUVAmbiguousCredentialsIsLinear: a git path with many colons and no `@` is checked in one
+// pass.
+func TestUVAmbiguousCredentialsIsLinear(t *testing.T) {
+	path := "/" + strings.Repeat("a:", maxLockfileSize/4)
+	start := time.Now()
+	if uvAmbiguousCredentials("https", "//example.com"+path) {
+		t.Errorf("a path with no @ was ambiguous")
+	}
+	if !uvAmbiguousCredentials("https", "//example.com"+path+"@x") {
+		t.Errorf("a path with a colon and a later @ was not ambiguous")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+}
+
+// TestHashKeyIsComplete: two hash lists that share the reported first maxHashesPerEntry hashes
+// and differ after them are different artifacts.
+func TestHashKeyIsComplete(t *testing.T) {
+	var shared []string
+	for index := range maxHashesPerEntry {
+		shared = append(shared, fmt.Sprintf("sha256:%064x", index))
+	}
+	first := checkHashes(append(slices.Clone(shared), fmt.Sprintf("sha256:%064x", 5000)))
+	second := checkHashes(append(slices.Clone(shared), fmt.Sprintf("sha256:%064x", 6000)))
+	if first.key == second.key || len(first.values) != maxHashesPerEntry || !first.dropped {
+		t.Errorf("keys equal %v, %d values, dropped %v, want different keys, the cap and dropped",
+			first.key == second.key, len(first.values), first.dropped)
+	}
+}
+
+// TestPoetryMainGroupCase: Poetry canonicalizes group names, so `Main` is the main group.
+func TestPoetryMainGroupCase(t *testing.T) {
+	for groups, want := range map[string]string{`groups = ["Main"]`: dependencyTypeProd,
+		`groups = ["MAIN", "dev"]`: dependencyTypeProd, `groups = ["dev"]`: dependencyTypeDev} {
+		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("demo", "1.0", groups, "files = []"))))
+		if len(result.Entries) != 1 || result.Entries[0].DependencyType != want {
+			t.Errorf("%s: %+v, want %s", groups, result.Entries, want)
+		}
+	}
+}
+
+// TestPoetryEmptinessBudgetIsShared: the emptiness budget is shared by every branch and package
+// of a file, so repeating an expensive branch costs no more than the budget.
+func TestPoetryEmptinessBudgetIsShared(t *testing.T) {
+	branch := ">=1,<1.5500" + distinct(",!=1.%d.*", 5500)
+	constraint := strings.Repeat(branch+" || ", 20) + branch
+	start := time.Now()
+	table := strings.Replace(poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []"),
+		`python-versions = ">=3.9"`, `python-versions = "`+constraint+`"`, 1)
+	result := parsePoetry([]byte(poetryLock("2.1", table, strings.Replace(table, "demo", "demo2", 1))))
+	if elapsed := time.Since(start); !raceEnabled && elapsed > 2*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+	if result.Malformed || result.Unchecked == 0 {
+		t.Errorf("%+v, want read and unchecked past the budget", result)
+	}
+}
+
+// TestUVSelectiveRequirementWithSource: a manifest requirement with a source among several
+// packages of its name is withheld for each of them, as its marker or source may select any.
+func TestUVSelectiveRequirementWithSource(t *testing.T) {
+	manifest := "[manifest]\nrequirements = [{ name = \"demo\", marker = \"sys_platform == 'linux'\", " +
+		"git = \"https://example.com/a\" }]\n\n"
+	result := parseUV([]byte(uvLock(manifest, uvGitPackage("demo", "https://example.com/a"),
+		strings.Replace(uvGitPackage("demo", "https://example.com/b"), "1.0", "2.0", 1))))
+	for _, entry := range result.Entries {
+		if entry.Relationship == relationshipDirectRoot {
+			t.Errorf("%s@%s: direct_root from a requirement that may not select it", entry.Name, entry.Version)
+		}
+	}
+	if result.Malformed || result.DroppedValues == 0 {
+		t.Errorf("%+v, want read with the declaration withheld", result)
 	}
 }

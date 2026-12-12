@@ -710,9 +710,11 @@ var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
 // numbers only: each `||` branch's bounds from `>`, `>=`, `<`, `<=`, `==` and `<>` are compared,
 // and a branch is not empty when its bounds leave a version no `!=` excludes. A branch with
 // another kind of constraint, with a range from `^`, `~`, `~=` or `.*` beside another bound or
-// exclusion, or with more exclusions than poetryEmptinessBudget lets it check, is undecided, and
-// unchecked when no other branch is known not to be empty.
-func poetryPythonConstraint(constraint string) (ok, unchecked bool) {
+// exclusion, or with more exclusions than the budget left lets it check, is undecided, and
+// unchecked when no other branch is known not to be empty. budget is shared by every branch and
+// package of a file, so the work for one file is bounded however often an expensive branch is
+// repeated.
+func poetryPythonConstraint(constraint string, budget *int) (ok, unchecked bool) {
 	ok, unchecked = poetryVersionConstraint(constraint, true)
 	// A number of more than 4,300 digits is read on Python 3.10 and refused from 3.11 on.
 	unchecked = unchecked || poetryLongNumber(constraint)
@@ -724,7 +726,7 @@ func poetryPythonConstraint(constraint string) (ok, unchecked bool) {
 		var or string
 		or, rest, more = poetryCutOr(rest)
 		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
-		switch poetryBranchEmpty(poetryAndSplit(or)) {
+		switch poetryBranchEmpty(poetryAndSplit(or), budget) {
 		case poetryNotEmpty:
 			return true, unchecked
 		case poetryUndecided:
@@ -742,7 +744,7 @@ const (
 )
 
 // poetryBranchEmpty reports whether the intersection of a branch's constraints is empty.
-func poetryBranchEmpty(parts []string) int {
+func poetryBranchEmpty(parts []string, budget *int) int {
 	type bound struct {
 		release   []int
 		inclusive bool
@@ -864,9 +866,11 @@ func poetryBranchEmpty(parts []string) int {
 	for _, release := range slices.Concat(excluded, excludedPrefixes) {
 		numbers += len(release)
 	}
-	if (len(excluded)+len(excludedPrefixes))*numbers > poetryEmptinessBudget {
+	cost := (len(excluded) + len(excludedPrefixes)) * numbers
+	if cost > *budget {
 		return poetryUndecided
 	}
+	*budget -= cost
 	for _, version := range excluded {
 		if allowed(version, true) {
 			return poetryNotEmpty
@@ -882,8 +886,8 @@ func poetryBranchEmpty(parts []string) int {
 	return poetryEmpty
 }
 
-// poetryEmptinessBudget is the count of release numbers poetryBranchEmpty compares for the
-// candidates after the lower bound before it leaves a branch undecided.
+// poetryEmptinessBudget is the count of release numbers poetryBranchEmpty compares, for one file,
+// for the candidates after each lower bound before it leaves a branch undecided.
 const poetryEmptinessBudget = 1 << 26
 
 // poetryPlainConstraintRe is one constraint on a release of numbers only.

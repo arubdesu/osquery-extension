@@ -84,11 +84,12 @@ func parsePoetry(data []byte) parseResult {
 	cache := poetrySharedFiles{files: sharedFiles, byName: map[string]*poetryNameFiles{}}
 	unchecked := 0
 	forms := map[string]uint8{}
+	emptiness := poetryEmptinessBudget
 	for _, table := range tables {
 		if !budget.record() {
 			break
 		}
-		found, ok := readPoetryPackage(table, version, &cache)
+		found, ok := readPoetryPackage(table, version, &cache, &emptiness)
 		if !ok {
 			return malformed
 		}
@@ -115,7 +116,7 @@ func parsePoetry(data []byte) parseResult {
 // name, version and python-versions, a boolean optional, groups in lock-version 2.1, and its file
 // hashes from its own `files` or, failing that, from [metadata.files].
 func readPoetryPackage(table map[string]any, version string,
-	cache *poetrySharedFiles) (candidate, bool) {
+	cache *poetrySharedFiles, emptiness *int) (candidate, bool) {
 	var found candidate
 	var ok bool
 	if found.name, ok = table["name"].(string); !ok {
@@ -131,7 +132,7 @@ func readPoetryPackage(table map[string]any, version string,
 	if !ok || !versionOK {
 		return found, false
 	}
-	pythonOK, pythonUnchecked := poetryPythonConstraint(pythonVersions)
+	pythonOK, pythonUnchecked := poetryPythonConstraint(pythonVersions, emptiness)
 	if !pythonOK {
 		return found, false
 	}
@@ -189,7 +190,15 @@ func readPoetryPackage(table map[string]any, version string,
 		groups = []string{text}
 	}
 	found.groups = checkGroups(groups)
-	if slices.Contains(groups, poetryMainGroup) {
+	// Poetry 2.1 reads groups with `canonicalize_name`, so `Main` is the main group. Python lowers
+	// the dotted capital I to two characters, where Go gives one.
+	main := slices.Contains(groups, poetryMainGroup)
+	if version == poetryGroupsVersion {
+		main = slices.ContainsFunc(groups, func(group string) bool {
+			return !strings.Contains(group, "\u0130") && pep503Name(group) == poetryMainGroup
+		})
+	}
+	if main {
 		found.dependencyType = dependencyTypeProd
 	}
 	if found.dependencyType == "" && len(groups) > 0 {

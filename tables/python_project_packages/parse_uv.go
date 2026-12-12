@@ -1612,16 +1612,14 @@ func uvAmbiguousCredentials(scheme, rest string) bool {
 		}
 	}
 	path = uvDotSegments(path, scheme != "ssh")
-	for {
-		colon := strings.IndexByte(path, ':')
-		if colon < 0 {
-			return false
-		}
-		path = path[colon+1:]
-		if !strings.HasPrefix(path, "//") && strings.Contains(path, "@") {
+	// A colon not followed by `//` that comes before the last `@`, found in one pass.
+	last := strings.LastIndexByte(path, '@')
+	for index := 0; index < last; index++ {
+		if path[index] == ':' && !strings.HasPrefix(path[index+1:], "//") {
 			return true
 		}
 	}
+	return false
 }
 
 // uvDotSegments is a path as the WHATWG path state leaves it: a path that does not start with `/`
@@ -1955,6 +1953,13 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	// packages its marker and specifier select, which this table does not evaluate, so it may
 	// declare some of them and not others.
 	uncertain := map[uvDependency]*declaration{}
+	// ids are the packages' IDs. A package's dependency that names none of them is one the file
+	// check let through only as a git URL uvGitKey does not serialize may be another spelling of a
+	// package's, so it may declare any package of its name.
+	ids := make(map[uvDependency]bool, len(resolver.own))
+	for _, own := range resolver.own {
+		ids[own] = true
+	}
 	// A package's dependency is declared for the one package it names, and a manifest
 	// requirement, a specifier, for every package of its name.
 	declare := func(sections []uvSection, relationship string, requirements bool) {
@@ -1965,8 +1970,12 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 					key = uvKey(dependency)
 				}
 				target := declared
-				if requirements && dependency.selective && resolver.count[key.name] > 1 {
-					target = uncertain
+				switch {
+				case requirements && dependency.selective && resolver.count[key.name] > 1:
+					// Kept by name, as each package of the name is looked up by its name.
+					target, key = uncertain, uvDependency{name: key.name}
+				case !requirements && !ids[key]:
+					target, key = uncertain, uvDependency{name: key.name}
 				}
 				each, seen := target[key]
 				if !seen {

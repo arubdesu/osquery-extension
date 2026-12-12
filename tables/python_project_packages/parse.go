@@ -449,8 +449,8 @@ type checkedList struct {
 
 // checkHashes returns the hashes that pass their check, in file order and without repeats, each
 // copied. A digest is compared by its bytes, so one written in either case is one hash, and the
-// first spelling is kept. Past maxHashesPerEntry the rest are not kept and the list counts as
-// dropped.
+// first spelling is kept. Past maxHashesPerEntry the rest are not reported and the list counts
+// as dropped, while the key that tells two artifacts apart covers every valid hash.
 func checkHashes(raw []string) checkedList {
 	checked := checkedList{recorded: len(raw) > 0}
 	seen := make(map[string]struct{}, len(raw))
@@ -464,12 +464,14 @@ func checkHashes(raw []string) checkedList {
 		if _, repeat := seen[key]; repeat {
 			continue
 		}
-		if len(checked.values) == maxHashesPerEntry {
-			checked.dropped = true
-			break
-		}
+		// The key covers every valid hash, so two lists that differ only past the reported
+		// ones are told apart.
 		seen[key] = struct{}{}
 		keys = append(keys, key)
+		if len(checked.values) == maxHashesPerEntry {
+			checked.dropped = true
+			continue
+		}
 		checked.values = append(checked.values, strings.Clone(hash))
 	}
 	if len(checked.values) > 0 {
