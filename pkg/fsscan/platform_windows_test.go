@@ -301,8 +301,8 @@ func TestProbeProjectDirRefusesAJunctionedProfileOnWindows(t *testing.T) {
 
 // TestOpenNoFollowOpensTheEntryItself: a junction is opened as the reparse point it is rather
 // than as its target, an ordinary directory's identity matches a handle opened on it later, an
-// absent path is absent, and a handle held without FILE_SHARE_DELETE stops the directory being
-// renamed, which is what pins the base of every read.
+// absent path is absent, and the handle pinBaseDir holds stops the directory being renamed until
+// it is closed, which is what pins the base of every read.
 func TestOpenNoFollowOpensTheEntryItself(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target")
@@ -319,7 +319,7 @@ func TestOpenNoFollowOpensTheEntryItself(t *testing.T) {
 		t.Errorf("openNoFollow(junction) = %v, %v, want a reparse point", info, statErr)
 	}
 	_ = linked.Close()
-	pin, err := openNoFollow(target, windows.FILE_READ_ATTRIBUTES, share)
+	pin, err := pinBaseDir(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,9 +337,12 @@ func TestOpenNoFollowOpensTheEntryItself(t *testing.T) {
 		t.Errorf("openNoFollow(dir) and the opened directory differ: %v", err)
 	}
 	if err := os.Rename(target, filepath.Join(root, "moved")); err == nil {
-		t.Error("a directory pinned without FILE_SHARE_DELETE was renamed")
+		t.Error("a directory pinned by pinBaseDir was renamed while the pin was open")
 	}
 	_ = pin.Close()
+	if err := os.Rename(target, filepath.Join(root, "moved")); err != nil {
+		t.Errorf("renaming the directory after the pin closed = %v, want nil", err)
+	}
 	if _, err := openNoFollow(filepath.Join(root, "absent"), windows.FILE_READ_ATTRIBUTES,
 		share); ClassifyError(err) != ClassAbsent {
 		t.Errorf("openNoFollow(absent) = %v, want absent", err)
@@ -364,14 +367,17 @@ func TestExtendedPathMatchesTheOSPackage(t *testing.T) {
 	}
 }
 
-// TestRefusesDirectoryOnlyForAConfirmedReparsePoint: ERROR_CANT_ACCESS_FILE is classified as
-// refused_path for reads, but it does not confirm a reparse point, so a redirected AppData
-// directory that reports it is kept. A refused reparse point and a non-directory still refuse.
-func TestRefusesDirectoryOnlyForAConfirmedReparsePoint(t *testing.T) {
+// TestCantAccessFileIsAFailureNotARefusal: ERROR_CANT_ACCESS_FILE does not confirm a reparse
+// point, so it is classified as other: a read that gets it is reported rather than treated as an
+// expected absence, and a redirected AppData directory that reports it is kept. A refused
+// reparse point and a non-directory still refuse.
+func TestCantAccessFileIsAFailureNotARefusal(t *testing.T) {
 	inconclusive := fmt.Errorf("open: %w", windows.ERROR_CANT_ACCESS_FILE)
-	if ClassifyError(inconclusive) != ClassRefusedPath || RefusesDirectory(inconclusive) {
-		t.Errorf("ERROR_CANT_ACCESS_FILE: class %q, refuses %v, want refused_path and kept",
-			ClassifyError(inconclusive), RefusesDirectory(inconclusive))
+	if ClassifyError(inconclusive) != ClassOther || IsExpectedAbsent(inconclusive) ||
+		RefusesDirectory(inconclusive) {
+		t.Errorf("ERROR_CANT_ACCESS_FILE: class %q, expected absent %v, refuses %v; want other, "+
+			"reported and kept", ClassifyError(inconclusive), IsExpectedAbsent(inconclusive),
+			RefusesDirectory(inconclusive))
 	}
 	for _, err := range []error{
 		fmt.Errorf("open: %w", reparsePointRefused),

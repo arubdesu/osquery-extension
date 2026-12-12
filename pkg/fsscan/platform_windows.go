@@ -81,6 +81,19 @@ func openNoFollow(path string, access, share uint32) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
+// pinBaseDir opens baseDir itself, without following a reparse point, so that the directory
+// cannot be renamed or deleted while the handle is open. A rename or delete opens the directory
+// with DELETE access, and [MS-FSA] "Algorithm to Check Sharing Access to an Existing Stream or
+// Directory" fails that open with STATUS_SHARING_VIOLATION when an existing open's SharingMode
+// lacks FILE_SHARE_DELETE, but only for an existing open whose GrantedAccess contains one of
+// FILE_READ_DATA, FILE_EXECUTE, FILE_WRITE_DATA, FILE_APPEND_DATA or DELETE. FILE_READ_ATTRIBUTES
+// alone is none of them, so the handle also asks for FILE_LIST_DIRECTORY, which is
+// FILE_READ_DATA for a directory.
+func pinBaseDir(baseDir string) (*os.File, error) {
+	return openNoFollow(baseDir, windows.FILE_READ_ATTRIBUTES|windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+}
+
 // extendedPath gives an absolute path of 248 bytes or more the \\?\ prefix, or \\?\UNC\ for a
 // share, as the os package does before its own CreateFile calls, so a profile path longer than
 // MAX_PATH opens on a Windows version without long path support enabled. The prefix turns off
@@ -148,8 +161,7 @@ func openBeneathComponents(baseDir, relPath string, components []string) (*os.Fi
 	// stops the directory from being renamed or deleted, and so from being replaced, until the
 	// handle is closed. os.OpenRoot then opens the directory the pin checked, and the identity
 	// re-check confirms it.
-	pin, err := openNoFollow(baseDir, windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	pin, err := pinBaseDir(baseDir)
 	if err != nil {
 		return nil, fmt.Errorf("openbeneath: open base %q: %w", baseDir, err)
 	}
@@ -268,20 +280,14 @@ func lstatNoReparse(root *os.Root, name string, index int, relPath string) (os.F
 	return info, nil
 }
 
-// inconclusiveRefusal reports whether err is classified as ClassRefusedPath without confirming a
-// reparse point or a non-directory: ERROR_CANT_ACCESS_FILE says only that the system could not
-// access the file.
-func inconclusiveRefusal(err error) bool {
-	return errors.Is(err, windows.ERROR_CANT_ACCESS_FILE) && !errors.Is(err, reparsePointRefused)
-}
-
 // isRefusedOrNotDirectory reports whether err is a refusal to follow a reparse point or a
 // traversal through a non-directory, the two cases IsExpectedAbsent treats as benign absence
 // alongside ENOENT. These are the Windows counterparts of ELOOP and ENOTDIR.
 //
 // ERROR_DIRECTORY is what Windows returns for "a component of the path is not a directory".
-// ERROR_CANT_ACCESS_FILE and ERROR_INVALID_REPARSE_DATA arise when a reparse point cannot be
-// traversed.
+// ERROR_INVALID_REPARSE_DATA and ERROR_REPARSE_TAG_INVALID arise when a reparse point cannot be
+// traversed. ERROR_CANT_ACCESS_FILE is not matched: it says only that the system could not
+// access the file, so a read that gets it is reported as a failure, not as an expected absence.
 //
 // os.Root's own escape error is deliberately not matched. It is unexported and reads "path
 // escapes from parent", so recognising it would mean comparing strings; os.ErrInvalid is not
@@ -299,7 +305,6 @@ func isRefusedOrNotDirectory(err error) bool {
 	}
 	for _, errno := range []windows.Errno{
 		windows.ERROR_DIRECTORY,
-		windows.ERROR_CANT_ACCESS_FILE,
 		windows.ERROR_INVALID_REPARSE_DATA,
 		windows.ERROR_REPARSE_TAG_INVALID,
 	} {

@@ -920,7 +920,8 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	projectRows, projectStopped := probeProjects(ctx, home, owner, homeStorage, user, deadline, seen,
 		projects, workspaceStored)
 	out = append(out, projectRows...)
-	if projectStopped {
+	// A stop the workspace pass already reported is one stop, so it gets one row.
+	if projectStopped && !workspaceStopped {
 		out = append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
 	}
 
@@ -1103,6 +1104,11 @@ func probeGeneratedProfiles(ctx context.Context, home, owner string, homeStorage
 	// fixed path already covers. isCodexTOMLPath stays as the narrowing, for the reason it
 	// was written: `config.toml` is one of the most common basenames on a developer machine,
 	// so the `.codex` parent is what makes the match mean anything.
+	// The caller reports the stop. Checked here too, because the last VS Code probe can complete
+	// after the budget ran out, and the listing below is another open.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return out, warnings
+	}
 	codexNames, codexTruncated, err := fsscan.ListDirNamesCapped(home, ".codex", maxProfileDirs)
 	if err != nil {
 		warnings = append(warnings, warning{

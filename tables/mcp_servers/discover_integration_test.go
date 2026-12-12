@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -728,6 +729,79 @@ func TestACancelledHomeOpenIsReportedAsCancelled(t *testing.T) {
 			fsscan.UserHome{Name: "alice", ID: ownerID(), Path: t.TempDir()}, time.Now().Add(budget)))
 		if len(rows) != 1 || rows[0].Warning.Code != warnCancelledInHome {
 			t.Errorf("budget %v: rows %+v; want one cancelled_during_home", budget, rows)
+		}
+	}
+}
+
+// errAfter is a context whose Err reports nothing for its first calls and Canceled after that,
+// so a test can stop a scan between two budget checks that no other hook separates.
+type errAfter struct {
+	context.Context
+	remaining int
+}
+
+func (ctx *errAfter) Err() error {
+	if ctx.remaining > 0 {
+		ctx.remaining--
+		return nil
+	}
+	return context.Canceled
+}
+
+// A query cancelled after the last VS Code profile check does not go on to list ~/.codex: the
+// listing is another open, and the caller reports the stop. A file at ~/.codex would otherwise
+// add a profile_directory_unreadable row after the cancellation.
+func TestTheCodexProfileListingIsNotStartedAfterCancellation(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".codex"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// One budget check per VS Code profile root, none of which exists, so no probe runs.
+	ctx := &errAfter{Context: context.Background(), remaining: len(vscodeProfileDirs())}
+	rows, warnings := probeGeneratedProfiles(ctx, home, ownerID(), fsscan.ClassNone, "alice", "",
+		time.Now().Add(time.Hour), map[string]struct{}{})
+	if len(rows) != 0 || len(warnings) != 0 {
+		t.Errorf("rows %+v, warnings %+v; want none after the cancellation", rows, warnings)
+	}
+}
+
+// errCounter counts the calls to Err of a context that is never cancelled.
+type errCounter struct {
+	context.Context
+	calls int
+}
+
+func (ctx *errCounter) Err() error {
+	ctx.calls++
+	return nil
+}
+
+// A cancellation reports one cancelled_during_home row for the account wherever it lands. Each
+// budget check of an uncancelled scan of a home with a recorded project is made the point of
+// cancellation in turn.
+func TestOneCancellationIsOneRow(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "svc")
+	testutil.WriteFile(t, filepath.Join(project, ".mcp.json"),
+		`{"mcpServers":{"x":{"command":"npx","args":["pkg@1.0.0"]}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	for point := range counter.calls {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		stops := 0
+		for _, row := range rows {
+			if row.Warning.Code == warnCancelledInHome {
+				stops++
+			}
+		}
+		if stops > 1 {
+			t.Errorf("cancelled at budget check %d of %d: %d cancelled_during_home rows, want one",
+				point, counter.calls, stops)
 		}
 	}
 }

@@ -102,20 +102,14 @@ func ProbeProjectDir(home, projRel string) error {
 }
 
 // RefusesDirectory reports whether err from ProbeProjectDir refused the directory itself, as a
-// traversal check does: a confirmed reparse point or a file where a directory is expected
-// (ClassRefusedPath, except an access error Windows reports without confirming either), or a
-// reparse point a storage provider placed (ClassCloudPlaceholder). Any other error, such as a
+// traversal check does: a reparse point or a file where a directory is expected
+// (ClassRefusedPath), or a reparse point a storage provider placed (ClassCloudPlaceholder). Any other error, such as a
 // directory that does not exist yet or one that could not be opened, is a failure to look, not a
 // refusal of the directory. A redirected Roaming AppData directory inside the profile is probed
 // this way, and its owner is not checked: each file read from it is.
 func RefusesDirectory(err error) bool {
-	switch ClassifyError(err) {
-	case ClassRefusedPath:
-		return !inconclusiveRefusal(err)
-	case ClassCloudPlaceholder:
-		return true
-	}
-	return false
+	class := ClassifyError(err)
+	return class == ClassRefusedPath || class == ClassCloudPlaceholder
 }
 
 // UnderCloudStorage reports whether a home-relative path is inside a cloud storage provider's
