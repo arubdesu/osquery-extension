@@ -57,7 +57,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnCloneUnreadable: "this hook repository in pre-commit's cache could not be listed, so " +
 		"nothing of it is listed",
 	warnCloneIncomplete: "this hook repository in pre-commit's cache has more entries than " +
-		"this scan reads, or symbolic links, so hook environments in it may not be listed",
+		"this scan reads, symbolic links, or a hook environment whose install state this scan " +
+		"cannot read, so hook environments in it, and what it was cloned from, may not be listed",
 	warnGitFileMissing: "this file, which pre-commit's clone of a hook repository writes, is " +
 		"missing, so nothing of this hook repository is listed",
 	warnGitFileUnreadable: "this file, in a hook repository in pre-commit's cache, could not be " +

@@ -5,6 +5,7 @@ import (
 	"context"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,9 +24,10 @@ import (
 // need a SQLite reader: it reads what git wrote in each clone instead. Store.clone runs
 // `git init`, `git remote add origin <repo>`, `git fetch origin <rev> --depth=1` and
 // `git checkout FETCH_HEAD`, so .git/FETCH_HEAD records the location and the revision fetched and
-// .git/HEAD the commit checked out. When the shallow fetch fails, pre-commit fetches every tag and
-// checks out the revision, and FETCH_HEAD then lists every ref fetched, so the revision is not
-// reported. Store.make_local creates the directory for `repo: local` hooks that need an
+// .git/HEAD the commit checked out. When the shallow fetch fails, pre-commit fetches every branch
+// and tag and checks out the revision, and FETCH_HEAD then lists every ref fetched, each
+// not-for-merge, so the revision is not reported. Both are git's view: an insteadOf rewrite
+// changes the location, and git names a ref such as refs/heads/main as main. Store.make_local creates the directory for `repo: local` hooks that need an
 // environment, with no .git.
 //
 // Each hook environment is a directory in the clone named <ENVIRONMENT_DIR>-<language_version>
@@ -75,22 +77,23 @@ var environmentDirs = map[string]string{
 }
 
 // cacheRows lists one row per installed hook environment in each clone in an account's
-// pre-commit store, and one row for a clone with none. It is the scanner's HomeRows.
+// pre-commit store, and one row for a clone with none, passing each clone's rows to emit as it
+// reads them and stopping when emit returns false. It is the scanner's HomeRows.
 func cacheRows(ctx context.Context, account fsscan.UserHome, _ fsscan.ErrClass,
-	deadline time.Time) []row {
+	deadline time.Time, emit func([]row) bool) {
 	home, owner := account.Path, account.OwnerID()
 	names, links, truncated, err := fsscan.ListSubdirNames(home, cacheRel, maxCacheEntries)
 	if err != nil {
-		return []row{{Warning: projectscan.Warning{Code: warnCacheUnreadable,
-			Class: fsscan.ClassifyError(err)}}}
+		emit([]row{{Warning: projectscan.Warning{Code: warnCacheUnreadable,
+			Class: fsscan.ClassifyError(err)}}})
+		return
 	}
-	var out []row
-	if links > 0 {
-		out = append(out, row{Warning: projectscan.Warning{Code: warnCacheLinks, Count: links}})
+	if links > 0 && !emit([]row{{Warning: projectscan.Warning{Code: warnCacheLinks, Count: links}}}) {
+		return
 	}
-	if truncated {
-		out = append(out, row{Warning: projectscan.Warning{Code: warnCacheTruncated,
-			Limit: maxCacheEntries}})
+	if truncated && !emit([]row{{Warning: projectscan.Warning{Code: warnCacheTruncated,
+		Limit: maxCacheEntries}}}) {
+		return
 	}
 	for _, name := range names {
 		if !cloneNameRe.MatchString(name) {
@@ -101,11 +104,13 @@ func cacheRows(ctx context.Context, account fsscan.UserHome, _ fsscan.ErrClass,
 			if ctx.Err() != nil {
 				code = projectscan.WarnCancelledInHome
 			}
-			return append(out, row{Warning: projectscan.Warning{Code: code}})
+			emit([]row{{Warning: projectscan.Warning{Code: code}}})
+			return
 		}
-		out = append(out, cloneRows(home, owner, filepath.Join(cacheRel, name))...)
+		if !emit(cloneRows(home, owner, filepath.Join(cacheRel, name))) {
+			return
+		}
 	}
-	return out
 }
 
 // cloneRows lists one clone. A finding about one of its files is a row with the clone's path, and
@@ -125,10 +130,12 @@ func cloneRows(home, owner, cloneRel string) []row {
 		findings = append(findings, note("", projectscan.Warning{Code: warnCloneIncomplete,
 			Count: links, Limit: maxCloneEntries})...)
 	}
-	entry := hookEntry{Source: sourceCache, CachePath: cachePath, RepoKind: kindLocal}
-	hasGit := false
-	for _, name := range names {
-		hasGit = hasGit || name == ".git"
+	hasGit := slices.Contains(names, ".git")
+	// A directory with no .git is one Store.make_local created, unless .git may be a link the
+	// listing left out or past its cap, which leaves the kind unknown.
+	entry := hookEntry{Source: sourceCache, CachePath: cachePath}
+	if !hasGit && links == 0 && !truncated {
+		entry.RepoKind = kindLocal
 	}
 	if hasGit {
 		entry.RepoKind = ""
@@ -148,10 +155,20 @@ func cloneRows(home, owner, cloneRel string) []row {
 		}
 	}
 	var rows []row
-	dropped := 0
+	dropped, unread := 0, false
 	for _, name := range names {
 		language, version, isEnvironment := environmentOf(name)
-		if !isEnvironment || !installed(home, filepath.Join(cloneRel, name)) {
+		if !isEnvironment {
+			// An environment directory with an empty version is the first directory of one whose
+			// language_version is a path, such as py_env-/usr/bin/python3, which pre-commit
+			// accepts for python. Its install state is further down, where this scan does not
+			// look.
+			unread = unread || isPathEnvironment(name)
+			continue
+		}
+		isInstalled, known := installed(home, filepath.Join(cloneRel, name))
+		unread = unread || !known
+		if !isInstalled {
 			continue
 		}
 		withEnvironment := entry
@@ -167,7 +184,11 @@ func cloneRows(home, owner, cloneRel string) []row {
 		findings = append(findings, note("", projectscan.Warning{Code: warnValuesDropped,
 			Count: dropped})...)
 	}
-	if len(rows) == 0 {
+	if unread && links == 0 && !truncated {
+		findings = append(findings, note("", projectscan.Warning{Code: warnCloneIncomplete})...)
+	}
+	// A clone with no environment listed is one row, unless nothing says what it is.
+	if len(rows) == 0 && entry.RepoKind != "" {
 		rows = []row{{Entry: entry}}
 	}
 	complete := len(findings) == 0
@@ -188,18 +209,37 @@ func environmentOf(name string) (language, version string, ok bool) {
 	return "", "", false
 }
 
+// isPathEnvironment reports whether a directory name is an ENVIRONMENT_DIR and a hyphen with
+// nothing after it.
+func isPathEnvironment(name string) bool {
+	dir, found := strings.CutSuffix(name, "-")
+	_, known := environmentDirs[dir]
+	return found && known
+}
+
 // installed reports whether an environment directory has the install state pre-commit writes
-// when an install finishes. Either file is enough, because pre-commit 2.x and earlier wrote only
-// .install_state_v1.
-func installed(home, envRel string) bool {
+// when an install finishes, and known is false when that could not be decided. _hook_installed in
+// pre_commit/repository.py takes any .install_state_v2 that os.path.exists finds, and reads
+// .install_state_v1 as a file, which pre-commit 2.x and earlier wrote alone. A marker this scan
+// refuses to open, such as a symbolic link, or cannot read, is one it cannot decide.
+func installed(home, envRel string) (isInstalled, known bool) {
+	known = true
 	for _, name := range []string{installStateV2File, installStateV1File} {
 		file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, name))
-		if err == nil {
-			_ = file.Close()
-			return true
+		if err != nil {
+			known = known && fsscan.ClassifyError(err) == fsscan.ClassAbsent
+			continue
+		}
+		info, statErr := file.Stat()
+		_ = file.Close()
+		switch {
+		case statErr != nil:
+			known = false
+		case name == installStateV2File || info.Mode().IsRegular():
+			return true, true
 		}
 	}
-	return false
+	return false, known
 }
 
 // fetchRecord is what one clone's FETCH_HEAD records.
@@ -226,11 +266,12 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 }
 
 // parseFetchHead reads FETCH_HEAD. Every line must be in git's form and name the same location.
-// The revision is reported only when there is one line, the shallow fetch of the one revision
-// pre-commit asked for, whose note git writes as `branch '<name>' of `, `tag '<name>' of ` or
-// `'<name>' of ` for a commit or another ref. A ref name cannot contain a space, so the note ends
-// at the first `' of `. git removes the user information from the location it writes
-// (transport_anonymize_url), and writes a line break in it as `\n`.
+// The revision is reported only when there is one line and it is for merge: the shallow fetch of
+// the one revision pre-commit asked for, which git marks for merge because the command line names
+// it (get_ref_map in builtin/fetch.c). The fetch of every ref after a failed shallow fetch marks
+// each not-for-merge. git writes the note as `branch '<name>' of `, `tag '<name>' of ` or
+// `'<name>' of ` for a commit or another ref. git removes the user information from the location
+// it writes (transport_anonymize_url), and writes a line break in it as `\n`.
 func parseFetchHead(data []byte) (fetchRecord, bool) {
 	text := strings.TrimSuffix(string(data), "\n")
 	if text == "" {
@@ -238,7 +279,7 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 	}
 	var record fetchRecord
 	var firstLocation string
-	lines := 0
+	lines, forMerge := 0, false
 	for len(text) > 0 {
 		var line string
 		line, text, _ = strings.Cut(text, "\n")
@@ -246,15 +287,18 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		if match == nil {
 			return fetchRecord{}, false
 		}
-		rev, location := splitNote(match[3])
+		rev, location, clear := splitNote(match[3])
+		if !clear {
+			record.dropped++
+		}
 		if lines == 0 {
-			firstLocation, record.rev = location, rev
+			firstLocation, record.rev, forMerge = location, rev, match[2] == ""
 		} else if location != firstLocation {
 			return fetchRecord{}, false
 		}
 		lines++
 	}
-	if lines > 1 {
+	if lines > 1 || !forMerge {
 		record.rev = ""
 	}
 	if record.rev != "" && !validRev(record.rev) {
@@ -262,7 +306,8 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		record.dropped++
 	}
 	found, clean := repoLocation(firstLocation)
-	if firstLocation == repoLocal || firstLocation == repoMeta || found.Kind == "" {
+	if firstLocation == "" || firstLocation == repoLocal || firstLocation == repoMeta ||
+		found.Kind == "" {
 		found, clean = location{}, false
 	}
 	record.kind, record.host = found.Kind, found.Host
@@ -272,18 +317,26 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 	return record, true
 }
 
-// splitNote separates a FETCH_HEAD note from the location after it.
-func splitNote(text string) (rev, location string) {
+// splitNote separates a FETCH_HEAD note from the location after it. git writes a ref name with a
+// `'` in it as it is, so the name ends at the `' of ` git writes after it, the only one in the text
+// unless the name or the location contains one too. Then the split is not clear, and neither is
+// returned.
+func splitNote(text string) (rev, location string, clear bool) {
 	for _, prefix := range []string{"branch '", "tag '", "remote-tracking branch '", "'"} {
 		rest, found := strings.CutPrefix(text, prefix)
 		if !found {
 			continue
 		}
-		if name, after, ended := strings.Cut(rest, "' of "); ended {
-			return name, after
+		switch strings.Count(rest, "' of ") {
+		case 0:
+			continue
+		case 1:
+			name, after, _ := strings.Cut(rest, "' of ")
+			return name, after, true
 		}
+		return "", "", false
 	}
-	return "", text
+	return "", text, true
 }
 
 // readHead reads the commit a clone has checked out. A HEAD that names a branch, as after a

@@ -122,6 +122,60 @@ func TestCacheFindings(t *testing.T) {
 	}
 }
 
+// TestCacheEntriesThisScanCannotDecide: a .git that is a symbolic link leaves the clone's kind
+// unknown rather than local, an install state that is a symbolic link or sits under an
+// environment directory named with a path makes the clone incomplete, a directory named
+// .install_state_v2 counts as pre-commit's os.path.exists counts it, and one named
+// .install_state_v1, which pre-commit reads as a file, does not.
+func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	outside := filepath.Join(t.TempDir(), "outside")
+	testutil.WriteFile(t, filepath.Join(outside, ".git", "HEAD"), commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(outside, installStateV2File), "")
+	linkedGit := writeClone(t, home, "repoaaaaaaaa", "", "")
+	if err := os.Symlink(filepath.Join(outside, ".git"), filepath.Join(linkedGit, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	linkedState := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
+	if err := os.MkdirAll(filepath.Join(linkedState, "py_env-python3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, installStateV2File),
+		filepath.Join(linkedState, "py_env-python3", installStateV2File)); err != nil {
+		t.Fatal(err)
+	}
+	pathVersion := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(pathVersion, "py_env-", "usr", "bin", "python3",
+		installStateV2File), "")
+	markerDirs := writeClone(t, home, "repodddddddd", shallowFetchHead, commitA+"\n")
+	for _, marker := range []string{filepath.Join("py_env-python3", installStateV2File),
+		filepath.Join("node_env-system", installStateV1File)} {
+		if err := os.MkdirAll(filepath.Join(markerDirs, marker), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	byPath := map[string][]string{}
+	for _, r := range rows {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["source"]+" "+r["repo_kind"]+" "+
+			r["language"]+" "+r["scan_complete"]+" "+r["warning"])
+	}
+	incomplete := "   0 " + warnSentences[warnCloneIncomplete]
+	for clone, want := range map[string][]string{
+		linkedGit:   {incomplete + " [count=1; limit=4096]"},
+		linkedState: {"cache remote  0 ", incomplete},
+		pathVersion: {"cache remote  0 ", incomplete},
+		markerDirs:  {"cache remote python 1 "},
+	} {
+		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
 // TestASymlinkedCacheIsReported: a cache directory that is a symbolic link is not followed and is
 // one warning row.
 func TestASymlinkedCacheIsReported(t *testing.T) {
@@ -161,6 +215,14 @@ func TestParseFetchHead(t *testing.T) {
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\t\ttag 'v2' of https://example.com/y\n",
 			"", "", "", 0, false},
 		{commitA + "\t\ttag 'v1' of local\n", "", "", "v1", 1, true},
+		// A fetch of every ref after a failed shallow fetch: the one branch is not-for-merge, and
+		// is not a revision pre-commit asked for.
+		{commitA + "\tnot-for-merge\tbranch 'main' of https://example.com/x\n", kindRemote, "example.com", "", 0, true},
+		// A ref name with a `'` in it ends at the `' of ` after it. This one is outside the
+		// revision grammar, and the location is still read.
+		{commitA + "\t\ttag 'v1'x' of https://github.com/org/hooks.git\n", kindRemote, "github.com", "", 1, true},
+		// Two `' of ` leave the split unclear, so neither the revision nor the location is read.
+		{commitA + "\t\ttag 'v1' of x' of https://github.com/org/hooks.git\n", "", "", "", 2, true},
 		{"", "", "", "", 0, false},
 		{commitA + " tag 'v1' of https://example.com/x\n", "", "", "", 0, false},
 		{strings.ToUpper(commitA) + "\t\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
