@@ -54,8 +54,10 @@ func parsePipenv(data []byte) parseResult {
 	var meta json.RawMessage
 	var budget recordBudget
 	// Python's json keeps the last value of a repeated key, so a repeated category replaces the
-	// entries read for it, and a repeated package name replaces the earlier entry.
+	// entries read for it, and a repeated package name replaces the earlier entry. A category's
+	// value that is not an object is malformed only when it is the last value for that key.
 	categories := map[string][]pipenvEntry{}
+	notObject := map[string]bool{}
 	var order []string
 	for decoder.More() {
 		token, err := decoder.Token()
@@ -64,22 +66,40 @@ func parsePipenv(data []byte) parseResult {
 		}
 		key, _ := token.(string)
 		if key == pipenvMeta {
-			meta = nil
-			if decoder.Decode(&meta) != nil {
+			// _meta is read past here and read from the input once the packages are known, so
+			// it is never copied.
+			start := decoder.InputOffset()
+			if !skipJSONValue(decoder) {
 				return malformed
 			}
+			meta = bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:")
 			continue
 		}
-		entries, ok := readPipenvCategory(decoder, key, &budget)
+		entries, isObject, ok := readPipenvCategory(decoder, key, &budget)
 		if !ok {
 			return malformed
 		}
 		if _, seen := categories[key]; !seen {
 			order = append(order, key)
 		}
-		categories[key] = entries
+		categories[key], notObject[key] = entries, !isObject
 	}
-	sources, supported, ok := readPipenvMeta(meta)
+	for _, category := range order {
+		if notObject[category] {
+			return malformed
+		}
+	}
+	// Only the sources a listed package names are kept, so a long source list costs one pass.
+	wanted := map[string]struct{}{}
+	for _, category := range order {
+		for _, entry := range categories[category] {
+			var index string
+			if json.Unmarshal(entry.fields["index"], &index) == nil {
+				wanted[index] = struct{}{}
+			}
+		}
+	}
+	sources, supported, ok := readPipenvMeta(meta, wanted)
 	switch {
 	case !ok:
 		return malformed
@@ -97,32 +117,36 @@ func parsePipenv(data []byte) parseResult {
 }
 
 // readPipenvCategory reads one category's packages, keyed by name, and reports whether pipenv
-// reads it: an object, or null, which pipenv reads as empty. Past the record budget the rest are
-// read past and not kept.
+// reads it as a category, an object or null, which pipenv reads as empty, and whether the value
+// was read at all. Another value is read past and not kept. Past the record budget the rest of
+// the packages are read past and not kept.
 func readPipenvCategory(decoder *json.Decoder, category string,
-	budget *recordBudget) ([]pipenvEntry, bool) {
+	budget *recordBudget) ([]pipenvEntry, bool, bool) {
 	token, err := decoder.Token()
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	if token == nil {
-		return nil, true
+		return nil, true, true
+	}
+	if token == json.Delim('[') {
+		return nil, false, skipJSONRest(decoder)
 	}
 	if token != json.Delim('{') {
-		return nil, false
+		return nil, false, true
 	}
 	var entries []pipenvEntry
 	byName := map[string]int{}
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, false
+			return nil, false, false
 		}
 		name, _ := token.(string)
 		if !budget.record() {
 			var discard json.RawMessage
 			if decoder.Decode(&discard) != nil {
-				return nil, false
+				return nil, false, false
 			}
 			continue
 		}
@@ -130,7 +154,7 @@ func readPipenvCategory(decoder *json.Decoder, category string,
 		// An entry that is not an object keeps nil fields and is counted when it is listed.
 		var raw json.RawMessage
 		if decoder.Decode(&raw) != nil {
-			return nil, false
+			return nil, false, false
 		}
 		if json.Unmarshal(raw, &entry.fields) != nil {
 			entry.fields = nil
@@ -143,43 +167,154 @@ func readPipenvCategory(decoder *json.Decoder, category string,
 		entries = append(entries, entry)
 	}
 	_, err = decoder.Token()
-	return entries, err == nil
+	return entries, true, err == nil
+}
+
+// skipJSONRest reads past the rest of an array or object whose opening delimiter was read, and
+// reports whether it was read in full.
+func skipJSONRest(decoder *json.Decoder) bool {
+	for depth := 1; depth > 0; {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		switch token {
+		case json.Delim('['), json.Delim('{'):
+			depth++
+		case json.Delim(']'), json.Delim('}'):
+			depth--
+		}
+	}
+	return true
 }
 
 // readPipenvMeta reads `_meta`: whether its pipfile-spec is the one this table reads, and the URL
-// of each named source. A `_meta` that is not an object, or sources that are not objects with a
-// string `url`, make pipenv fail as it expands each source's URL, so the file is malformed.
-func readPipenvMeta(raw json.RawMessage) (map[string]string, bool, bool) {
-	if raw == nil || jsonNull(raw) {
+// of each named source that wanted has. pipenv expands each source's URL as it reads the file, so
+// a `_meta` that is not an object, or a last `sources` value it fails to expand, makes the file
+// malformed. `_meta` is read as a stream, so nothing it has but those values is kept.
+func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (map[string]string, bool, bool) {
+	if jsonNull(raw) {
 		return nil, false, true
 	}
-	var meta map[string]json.RawMessage
-	if json.Unmarshal(raw, &meta) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return nil, false, false
 	}
-	sources := map[string]string{}
-	if listed, present := meta["sources"]; present && !jsonNull(listed) {
-		var items []map[string]json.RawMessage
-		if json.Unmarshal(listed, &items) != nil {
+	spec, sources, sourcesOK := "", map[string]string{}, true
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
 			return nil, false, false
 		}
-		for _, item := range items {
-			var location, name string
-			if json.Unmarshal(item["url"], &location) != nil {
+		switch token {
+		case "pipfile-spec":
+			var value json.RawMessage
+			if decoder.Decode(&value) != nil {
 				return nil, false, false
 			}
-			if json.Unmarshal(item["name"], &name) == nil {
-				if _, seen := sources[name]; !seen {
-					sources[name] = location
-				}
+			spec = string(bytes.TrimSpace(value))
+		case "sources":
+			// Python's json keeps the last of a repeated key.
+			clear(sources)
+			var read bool
+			if sourcesOK, read = readPipenvSources(decoder, wanted, sources); !read {
+				return nil, false, false
+			}
+		default:
+			if !skipJSONValue(decoder) {
+				return nil, false, false
 			}
 		}
 	}
-	return sources, string(bytes.TrimSpace(meta["pipfile-spec"])) == pipenvSpec, true
+	return sources, spec == pipenvSpec, sourcesOK
 }
 
-// listPipenvEntry checks one package and lists it. A package with no version, such as a git, file
-// or path dependency, is skipped without a count. A version that is not pipenv's `==` pin, or a
+// readPipenvSources reads `_meta.sources` into sources, keeping the first URL of each name wanted
+// has, and reports whether pipenv expands it and whether it was read at all. pipenv iterates the
+// value and reads each item's `url`, so null, a non-empty object, an item that is not an object,
+// or an item with no `url` or one that is not a string or null fails, while an empty object or
+// list is no sources.
+func readPipenvSources(decoder *json.Decoder, wanted map[string]struct{},
+	sources map[string]string) (bool, bool) {
+	token, err := decoder.Token()
+	if err != nil {
+		return false, false
+	}
+	switch token {
+	case json.Delim('{'):
+		if !decoder.More() {
+			_, err = decoder.Token()
+			return true, err == nil
+		}
+		return false, skipJSONRest(decoder)
+	case json.Delim('['):
+	default:
+		return false, true
+	}
+	valid := true
+	// name and location are declared once, as each item decoded into them would otherwise
+	// allocate them again.
+	var name, location string
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return false, false
+		}
+		if token != json.Delim('{') {
+			valid = false
+			if (token == json.Delim('[')) && !skipJSONRest(decoder) {
+				return false, false
+			}
+			continue
+		}
+		name, location = "", ""
+		named, hasURL := false, false
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return false, false
+			}
+			var value json.RawMessage
+			if decoder.Decode(&value) != nil {
+				return false, false
+			}
+			switch key {
+			case "url":
+				location = ""
+				hasURL = json.Unmarshal(value, &location) == nil
+			case "name":
+				named = json.Unmarshal(value, &name) == nil
+			}
+		}
+		if _, err := decoder.Token(); err != nil {
+			return false, false
+		}
+		valid = valid && hasURL
+		if _, keep := wanted[name]; keep && named && hasURL {
+			if _, seen := sources[name]; !seen {
+				sources[strings.Clone(name)] = strings.Clone(location)
+			}
+		}
+	}
+	_, err = decoder.Token()
+	return valid, err == nil
+}
+
+// skipJSONValue reads past one value, and reports whether it was read in full.
+func skipJSONValue(decoder *json.Decoder) bool {
+	token, err := decoder.Token()
+	if err != nil {
+		return false
+	}
+	if token == json.Delim('[') || token == json.Delim('{') {
+		return skipJSONRest(decoder)
+	}
+	return true
+}
+
+// listPipenvEntry checks one package and lists it. A package with no version that names another
+// source, a git, Mercurial, Subversion or Bazaar repository, a file or a path, is skipped without
+// a count. A package from an index with no version, a version that is not pipenv's `==` pin, or a
 // field of a type pipenv does not write, drops the entry.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]string) {
 	if entry.fields == nil {
@@ -210,6 +345,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 		return
 	}
 	if pin == "" {
+		if git == "" && file == "" && localPath == "" && !pipenvOtherVCS(entry.fields) {
+			gathered.drop()
+		}
 		return
 	}
 	version, pinned := strings.CutPrefix(pin, pipenvVersionPin)
@@ -217,8 +355,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 		gathered.drop()
 		return
 	}
-	found := candidate{name: entry.name, version: version, hashes: hashes,
-		groups: []string{entry.category}}
+	found := candidate{name: entry.name, version: version, hashes: checkHashes(hashes),
+		groups: checkGroups([]string{entry.category})}
 	switch entry.category {
 	case pipenvDefault:
 		found.dependencyType = dependencyTypeProd
@@ -240,11 +378,25 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 	default:
 		found.location, found.locationOK = resolution{Kind: kindRemote}, true
 		if location, named := sources[index]; named && index != "" {
+			// An index is remote, unless it is a `file:` location on this disk.
 			found.location, found.locationOK = remoteLocation(location, nil)
-			found.location.Kind = kindRemote
+			if found.location.Kind != kindLocal {
+				found.location.Kind = kindRemote
+			}
 		}
 	}
 	gathered.add(found)
+}
+
+// pipenvOtherVCS reports whether an entry names a Mercurial, Subversion or Bazaar repository,
+// the version control systems pipenv reads besides git (`VCS_LIST` in pipenv/utils/constants.py).
+func pipenvOtherVCS(fields map[string]json.RawMessage) bool {
+	for _, key := range []string{"hg", "svn", "bzr"} {
+		if !jsonNull(fields[key]) {
+			return true
+		}
+	}
+	return false
 }
 
 // malformedJSON returns a malformed result for a document nested deeper than maxJSONDepth or that

@@ -267,11 +267,17 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		kind = kindGit
 	case "http", "https":
 	case "file":
-		// A `git+file:` location is a repository on this disk, which is git with no host.
-		if kind == kindGit {
-			return resolution{Kind: kindGit}, clean && !strings.Contains(raw, "?")
+		// A `file:` location is on this disk, and a `git+file:` one is a repository on this disk,
+		// which is git. Neither reports a host. A query the format writes, such as uv's on a local
+		// git source, is not counted, and any other query or any userinfo is.
+		if kind != kindGit {
+			kind = kindLocal
 		}
-		return resolution{Kind: kindLocal}, clean && !strings.Contains(raw, "?")
+		parsed, err := url.Parse(target)
+		if err != nil {
+			return resolution{Kind: kind}, clean && !strings.Contains(raw, "?") && !hasUserinfo(target)
+		}
+		return resolution{Kind: kind}, clean && parsed.User == nil && queryClean(parsed, allowQuery)
 	default:
 		return resolution{}, clean
 	}
@@ -281,11 +287,7 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		// userinfo, still names its host after the last `@` of its authority, and is not clean.
 		return locate(kind, authorityHost(target), false)
 	}
-	urlClean := !parsed.ForceQuery && secretFree(parsed.RawQuery)
-	if parsed.RawQuery != "" {
-		query, err := url.ParseQuery(parsed.RawQuery)
-		urlClean = urlClean && err == nil && allowQuery != nil && allowQuery(query)
-	}
+	urlClean := queryClean(parsed, allowQuery)
 	if parsed.User != nil {
 		_, hasPassword := parsed.User.Password()
 		if hasPassword || parsed.User.Username() != "git" || !secretFree(parsed.User.String()) {
@@ -293,6 +295,19 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		}
 	}
 	return locate(kind, parsed.Host, clean && urlClean)
+}
+
+// queryClean reports whether a URL has no query, or only one that allowQuery accepts and the
+// broad credential check leaves unchanged.
+func queryClean(parsed *url.URL, allowQuery func(url.Values) bool) bool {
+	if parsed.ForceQuery || !secretFree(parsed.RawQuery) {
+		return false
+	}
+	if parsed.RawQuery == "" {
+		return true
+	}
+	query, err := url.ParseQuery(parsed.RawQuery)
+	return err == nil && allowQuery != nil && allowQuery(query)
 }
 
 // authorityHost returns the host and port of a URL's authority, the part after `//` up to the
@@ -309,6 +324,19 @@ func authorityHost(location string) string {
 		rest = rest[at+1:]
 	}
 	return rest
+}
+
+// hasUserinfo reports whether a URL's authority, the part after `//` up to the first `/`, `?` or
+// `#`, has userinfo before an `@`.
+func hasUserinfo(location string) bool {
+	_, rest, found := strings.Cut(location, "//")
+	if !found {
+		return false
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.Contains(rest, "@")
 }
 
 // localLocation is a path on this disk, which reports a kind and no host, and is ok unless it is
@@ -329,30 +357,125 @@ func locate(kind, host string, clean bool) (resolution, bool) {
 	return resolution{Kind: kind, Host: host}, clean
 }
 
-// candidate is what a format's parser read for one entry, before the per-value checks.
+// candidate is what a format's parser read for one entry, with its hashes and groups already
+// checked.
 type candidate struct {
 	name, version string
 	// location is how the package is fetched, already read by the format's rules, and
 	// locationOK is false when part of it was withheld. identity is the location as written,
 	// which tells apart two artifacts with the same name and version from different git commits,
 	// URLs or directories. It is never reported.
-	location   resolution
-	locationOK bool
-	identity   string
-	// hashes are the file hashes as written, and hashesRecorded is true when the file has any.
-	hashes         []string
-	hashesRecorded bool
+	location       resolution
+	locationOK     bool
+	identity       string
+	hashes         checkedList
 	relationship   string
 	dependencyType string
-	groups         []string
+	groups         checkedList
 }
 
+// checkedList is a list of hashes or group names after their checks: the values that pass, each
+// copied, whether any value was dropped, and whether the file had any value at all. For hashes,
+// key is a digest of the sorted values, so two records with the same hashes in another order are
+// one artifact. A parser checks a list once and can give it to many candidates, which only read
+// it.
+type checkedList struct {
+	values   []string
+	dropped  bool
+	recorded bool
+	key      string
+}
+
+// checkHashes returns the hashes that pass their check, in file order and without repeats, each
+// copied. Past maxHashesPerEntry the rest are not kept and the list counts as dropped.
+func checkHashes(raw []string) checkedList {
+	checked := checkedList{recorded: len(raw) > 0}
+	seen := make(map[string]struct{}, len(raw))
+	for _, hash := range raw {
+		if !validHash(hash) {
+			checked.dropped = true
+			continue
+		}
+		if _, repeat := seen[hash]; repeat {
+			continue
+		}
+		if len(checked.values) == maxHashesPerEntry {
+			checked.dropped = true
+			break
+		}
+		seen[hash] = struct{}{}
+		checked.values = append(checked.values, strings.Clone(hash))
+	}
+	if len(checked.values) > 0 {
+		sorted := slices.Sorted(slices.Values(checked.values))
+		sum := sha256.Sum256([]byte(strings.Join(sorted, ",")))
+		checked.key = string(sum[:])
+	}
+	return checked
+}
+
+// checkGroups returns the group names that pass their check, sorted, without repeats and each
+// copied. Past maxGroupsPerItem distinct names the rest are not kept and the list counts as
+// dropped, and the names kept are the first in sorted order, so the result does not depend on the
+// order of the records that give them.
+func checkGroups(raw []string) checkedList {
+	checked := checkedList{recorded: len(raw) > 0}
+	var valid []string
+	for _, group := range raw {
+		if !validGroup(group) {
+			checked.dropped = true
+			continue
+		}
+		valid = append(valid, group)
+	}
+	slices.Sort(valid)
+	valid = slices.Compact(valid)
+	if len(valid) > maxGroupsPerItem {
+		valid, checked.dropped = valid[:maxGroupsPerItem], true
+	}
+	for _, group := range valid {
+		checked.values = append(checked.values, strings.Clone(group))
+	}
+	return checked
+}
+
+// unionGroups returns two checked group lists as one: the sorted union of their names, at most
+// maxGroupsPerItem of them, dropped when either was or when the union is over the cap. A name in
+// both counts once against the cap.
+func unionGroups(first, second checkedList) checkedList {
+	union := checkedList{dropped: first.dropped || second.dropped,
+		recorded: first.recorded || second.recorded}
+	switch {
+	case len(second.values) == 0:
+		union.values = first.values
+	case len(first.values) == 0:
+		union.values = second.values
+	default:
+		union.values = slices.Compact(slices.Sorted(slices.Values(slices.Concat(first.values,
+			second.values))))
+	}
+	if len(union.values) > maxGroupsPerItem {
+		union.values, union.dropped = union.values[:maxGroupsPerItem], true
+	}
+	return union
+}
+
+// The value classes a listed entry counts once each when one of its values is dropped.
+const (
+	droppedLocation = iota
+	droppedHashes
+	droppedGroups
+	droppedClasses
+)
+
 // collector gathers a file's entries: it applies every grammar, the credential check and the
-// per-file cap, and merges two records of one artifact into one entry.
+// per-file cap, and merges two records of one artifact into one entry. counted has, for each
+// entry, the value classes already counted in DroppedValues.
 type collector struct {
 	result          parseResult
 	lockfileVersion string
 	byKey           map[string]int
+	counted         [][droppedClasses]bool
 }
 
 func newCollector(lockfileVersion string) *collector {
@@ -367,11 +490,24 @@ func (gathered *collector) drop() {
 	}
 }
 
+// countDropped counts each value class of an entry that had a value dropped, once for the entry
+// whichever of its records the value came from.
+func (gathered *collector) countDropped(index int, dropped [droppedClasses]bool) {
+	for class, isDropped := range dropped {
+		if isDropped && !gathered.counted[index][class] {
+			gathered.counted[index][class] = true
+			gathered.result.DroppedValues++
+		}
+	}
+}
+
 // add checks a candidate and lists it. An entry is one artifact: the name, version, kind, host,
-// the location as written and the hashes that pass their check. Two records of one artifact, as
-// Pipfile.lock writes a package in both `default` and `develop`, are one entry, which takes the
-// most direct relationship, the broadest dependency type and every group. A dropped value is
-// counted once for a listed entry: its location, its hash list and its group list, each once.
+// the location as written and the set of hashes that pass their check. Two records of one
+// artifact, as Pipfile.lock writes a package in both `default` and `develop`, are one entry, which
+// takes the most direct relationship, the broadest dependency type, every group up to the cap, the
+// first record's hash order, and hashes_recorded when any record has a hash. A dropped value is
+// counted once for a listed entry: its location, its hash list and its group list, each once,
+// whichever record it came from.
 func (gathered *collector) add(found candidate) {
 	if gathered.result.Truncated {
 		return
@@ -380,8 +516,6 @@ func (gathered *collector) add(found candidate) {
 		gathered.drop()
 		return
 	}
-	hashes, hashesOK := checkedHashes(found.hashes)
-	groups, groupsOK := checkedGroups(found.groups)
 	location := found.location
 	if location.Kind == kindLocal {
 		location.Host = ""
@@ -392,86 +526,35 @@ func (gathered *collector) add(found candidate) {
 		identity = string(sum[:])
 	}
 	key := strings.Join([]string{found.name, found.version, location.Kind, location.Host, identity,
-		strings.Join(hashes, ",")}, "\x00")
+		found.hashes.key}, "\x00")
 	index, seen := gathered.byKey[key]
 	if !seen && len(gathered.result.Entries) >= maxEntriesPerFile {
 		gathered.result.Truncated = true
 		return
 	}
-	if seen {
-		merged := &gathered.result.Entries[index]
-		if relationshipRank[found.relationship] > relationshipRank[merged.Relationship] {
-			merged.Relationship = found.relationship
-		}
-		if dependencyTypeRank[found.dependencyType] > dependencyTypeRank[merged.DependencyType] {
-			merged.DependencyType = found.dependencyType
-		}
-		merged.Groups = unionSorted(merged.Groups, groups)
-		return
+	if !seen {
+		// A value read from the file can be part of a longer string, which a listed entry would
+		// otherwise keep in memory until the query ends, so each is copied.
+		index = len(gathered.result.Entries)
+		gathered.byKey[key] = index
+		gathered.result.Entries = append(gathered.result.Entries, lockEntry{
+			Name: strings.Clone(found.name), Version: strings.Clone(found.version),
+			LockfileVersion: gathered.lockfileVersion, Kind: location.Kind,
+			Host: strings.Clone(location.Host), Hashes: found.hashes.values})
+		gathered.counted = append(gathered.counted, [droppedClasses]bool{})
 	}
-	for _, ok := range []bool{found.locationOK, hashesOK, groupsOK} {
-		if !ok {
-			gathered.result.DroppedValues++
-		}
+	merged := &gathered.result.Entries[index]
+	if relationshipRank[found.relationship] > relationshipRank[merged.Relationship] {
+		merged.Relationship = found.relationship
 	}
-	// A value read from the file can be part of a longer string, which a listed entry would
-	// otherwise keep in memory until the query ends, so each is copied.
-	entry := lockEntry{Name: strings.Clone(found.name), Version: strings.Clone(found.version),
-		LockfileVersion: gathered.lockfileVersion, Relationship: found.relationship,
-		DependencyType: found.dependencyType, Groups: unionSorted(nil, groups),
-		Kind: location.Kind, Host: strings.Clone(location.Host),
-		HashesRecorded: found.hashesRecorded || len(found.hashes) > 0, Hashes: hashes}
-	gathered.byKey[key] = len(gathered.result.Entries)
-	gathered.result.Entries = append(gathered.result.Entries, entry)
-}
-
-// checkedHashes returns the hashes that pass their check, in order and without repeats, each
-// copied, and whether every one passed. Past maxHashesPerEntry the rest are not kept and the
-// list counts as dropped.
-func checkedHashes(raw []string) ([]string, bool) {
-	ok := true
-	var kept []string
-	seen := make(map[string]struct{}, len(raw))
-	for _, hash := range raw {
-		if !validHash(hash) {
-			ok = false
-			continue
-		}
-		if _, repeat := seen[hash]; repeat {
-			continue
-		}
-		if len(kept) == maxHashesPerEntry {
-			ok = false
-			break
-		}
-		seen[hash] = struct{}{}
-		kept = append(kept, strings.Clone(hash))
+	if dependencyTypeRank[found.dependencyType] > dependencyTypeRank[merged.DependencyType] {
+		merged.DependencyType = found.dependencyType
 	}
-	return kept, ok
-}
-
-// checkedGroups returns the group names that pass their check, and whether every one passed.
-func checkedGroups(raw []string) ([]string, bool) {
-	ok := true
-	var kept []string
-	for _, group := range raw {
-		if !validGroup(group) || len(kept) == maxGroupsPerItem {
-			ok = false
-			continue
-		}
-		kept = append(kept, strings.Clone(group))
-	}
-	return kept, ok
-}
-
-// unionSorted returns the sorted union of two lists of names without repeats.
-func unionSorted(first, second []string) []string {
-	if len(second) == 0 {
-		return first
-	}
-	union := slices.Concat(first, second)
-	slices.Sort(union)
-	return slices.Compact(union)
+	groups := unionGroups(checkedList{values: merged.Groups}, found.groups)
+	merged.Groups = groups.values
+	merged.HashesRecorded = merged.HashesRecorded || found.hashes.recorded
+	gathered.countDropped(index, [droppedClasses]bool{droppedLocation: !found.locationOK,
+		droppedHashes: found.hashes.dropped, droppedGroups: groups.dropped})
 }
 
 // The order in which a merged entry's relationship and dependency type are chosen: a package any

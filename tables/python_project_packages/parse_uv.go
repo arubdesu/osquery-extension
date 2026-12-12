@@ -1,7 +1,10 @@
 package python_project_packages
 
 import (
+	"maps"
+	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,10 +31,11 @@ var uvHashHexLengths = map[string]int{
 }
 
 // uvGitQueryKeys are the query parameters uv writes on a git source, read by `GitSource::from_url`
-// for the requested reference, a subdirectory and Git LFS. Such a query is the format's, not a
-// credential, so it is not counted when its values pass the credential check.
+// for the requested reference, a subdirectory, an archive's path in the repository and Git LFS.
+// Such a query is the format's, not a credential, so it is not counted when its values pass the
+// credential check.
 var uvGitQueryKeys = map[string]struct{}{
-	"tag": {}, "branch": {}, "rev": {}, "subdirectory": {}, "lfs": {},
+	"tag": {}, "branch": {}, "rev": {}, "subdirectory": {}, "path": {}, "lfs": {},
 }
 
 // uvPackage is one `[[package]]` table, read before any value is checked.
@@ -52,10 +56,12 @@ type uvSection struct {
 	dependencies          []uvDependency
 }
 
-// uvDependency is one dependency a section names. version is set when the name alone does not
-// pick one package.
+// uvDependency is one dependency a section names. version and the source are set when the name
+// alone does not pick one package, as uv writes them when the file has two packages of that name
+// (`write_package_id` in crates/uv-lock/src/lock/serialize.rs).
 type uvDependency struct {
-	name, version string
+	name, version           string
+	sourceKind, sourceValue string
 }
 
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
@@ -66,17 +72,22 @@ func parseUV(data []byte) parseResult {
 		return refused
 	}
 	malformed := parseResult{Malformed: true}
+	// uv reads `version` and `revision` as unsigned 32-bit numbers and requires a string
+	// `requires-python` (`LockWire`).
 	version, ok := document["version"].(int64)
-	if !ok {
+	if !ok || version < 0 || version > math.MaxUint32 {
 		return malformed
 	}
 	if version != uvVersion {
 		return parseResult{Unsupported: true}
 	}
 	if revision, present := document["revision"]; present {
-		if number, ok := revision.(int64); !ok || number < 0 {
+		if number, ok := revision.(int64); !ok || number < 0 || number > math.MaxUint32 {
 			return malformed
 		}
+	}
+	if _, ok := document["requires-python"].(string); !ok {
+		return malformed
 	}
 	// uv reads `distribution` as an alias of `package`, the name uv 0.2 wrote, and refuses a file
 	// with both.
@@ -156,20 +167,11 @@ func readUVPackage(table map[string]any, budget *recordBudget) (uvPackage, bool)
 	if read.version, ok = optionalString(table["version"]); !ok {
 		return read, false
 	}
-	source, ok := table["source"].(map[string]any)
-	if !ok {
+	if read.sourceKind, read.sourceValue, ok = readUVSource(table["source"]); !ok {
 		return read, false
 	}
-	for _, key := range uvSourceKeys {
-		if value, present := source[key]; present {
-			if read.sourceValue, ok = value.(string); !ok {
-				return read, false
-			}
-			read.sourceKind = key
-			break
-		}
-	}
-	if read.sourceKind == "" || (read.sourceKind == "git" && !uvGitCommit(read.sourceValue)) {
+	// uv refuses a registry package with no version (`LockErrorKind::MissingPackageVersion`).
+	if read.sourceKind == "registry" && read.version == "" {
 		return read, false
 	}
 	if sdist, present := table["sdist"]; present {
@@ -217,6 +219,29 @@ func readUVPackage(table map[string]any, budget *recordBudget) (uvPackage, bool)
 	}
 	read.sections = append(read.sections, groups...)
 	return read, true
+}
+
+// readUVSource reads a package's or a dependency's `source` table as its kind and value, and
+// reports whether uv's schema accepts it: a table with one of uvSourceKeys, read in that order,
+// whose value is a string, and for git the commit uv locked.
+func readUVSource(value any) (kind, location string, ok bool) {
+	source, isTable := value.(map[string]any)
+	if !isTable {
+		return "", "", false
+	}
+	for _, key := range uvSourceKeys {
+		if found, present := source[key]; present {
+			if location, ok = found.(string); !ok {
+				return "", "", false
+			}
+			kind = key
+			break
+		}
+	}
+	if kind == "" || (kind == "git" && !uvGitCommit(location)) {
+		return "", "", false
+	}
+	return kind, location, true
 }
 
 // uvGitCommit reports whether a git source names the commit uv locked in its fragment, which uv
@@ -267,8 +292,10 @@ func readUVSections(value any, dependencyType string, named bool,
 		return nil, false
 	}
 	sections := make([]uvSection, 0, len(table))
-	for name, list := range table {
-		dependencies, ok := readUVDependencies(list, budget)
+	// The names are read in sorted order, so the declared-name budget runs out at the same place
+	// for the same file.
+	for _, name := range slices.Sorted(maps.Keys(table)) {
+		dependencies, ok := readUVDependencies(table[name], budget)
 		if !ok {
 			return nil, false
 		}
@@ -282,7 +309,8 @@ func readUVSections(value any, dependencyType string, named bool,
 }
 
 // readUVDependencies reads a list of dependency tables, each with a name and, when the name alone
-// does not pick a package, a version. Past the declared-name budget the rest are not kept.
+// does not pick a package, a version and a source. Past the declared-name budget the rest are not
+// kept.
 func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) {
 	tables, ok := tableList(value)
 	if !ok {
@@ -297,6 +325,11 @@ func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) 
 		if dependency.version, ok = optionalString(table["version"]); !ok {
 			return nil, false
 		}
+		if source, present := table["source"]; present {
+			if dependency.sourceKind, dependency.sourceValue, ok = readUVSource(source); !ok {
+				return nil, false
+			}
+		}
 		if budget.name() {
 			dependencies = append(dependencies, dependency)
 		}
@@ -309,20 +342,36 @@ func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) 
 // the package whose source is `editable = "."` or `virtual = "."`, or the member whose source is
 // `directory = "."`, as uv's `Lock::root` finds it, and the manifest's requirements and groups are
 // its declarations too. A workspace member, named in `[manifest] members`, and the root are not
-// listed. A dependency names a package by its name, and by its version as well when the name alone
-// does not pick one. A package with no version, a source tree whose version is dynamic, is skipped
-// without a count.
+// listed. A dependency names a package by its name, and by its version and source as well when the
+// name alone does not pick one, and each form is matched as written. A package with no version, a
+// source tree whose version is dynamic, is skipped without a count.
 func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSection,
 	members map[string]struct{}) {
+	// declaration is what every declaration of one dependency key gives, gathered once, so
+	// attributing it to the packages it names costs the same however often it is declared.
 	type declaration struct {
-		relationship, dependencyType, group string
+		relationship, dependencyType string
+		groups                       map[string]struct{}
+		checked                      *checkedList
 	}
-	declared := map[uvDependency][]declaration{}
+	declared := map[uvDependency]*declaration{}
 	declare := func(sections []uvSection, relationship string) {
 		for _, section := range sections {
 			for _, dependency := range section.dependencies {
-				declared[dependency] = append(declared[dependency], declaration{relationship,
-					section.dependencyType, section.group})
+				each, seen := declared[dependency]
+				if !seen {
+					each = &declaration{groups: map[string]struct{}{}}
+					declared[dependency] = each
+				}
+				if relationshipRank[relationship] > relationshipRank[each.relationship] {
+					each.relationship = relationship
+				}
+				if dependencyTypeRank[section.dependencyType] > dependencyTypeRank[each.dependencyType] {
+					each.dependencyType = section.dependencyType
+				}
+				if section.group != "" {
+					each.groups[section.group] = struct{}{}
+				}
 			}
 		}
 	}
@@ -347,26 +396,37 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		}
 	}
 	for index, read := range packages {
+		if gathered.result.Truncated {
+			return
+		}
 		if own[index] || read.version == "" {
 			continue
 		}
-		found := candidate{name: read.name, version: read.version, hashes: read.hashes}
+		found := candidate{name: read.name, version: read.version, hashes: checkHashes(read.hashes)}
 		found.location, found.locationOK, found.identity = uvLocation(read)
 		if known {
 			found.relationship = relationshipIndirect
 		}
-		for _, key := range []uvDependency{{name: read.name}, {name: read.name, version: read.version}} {
-			for _, each := range declared[key] {
-				if relationshipRank[each.relationship] > relationshipRank[found.relationship] {
-					found.relationship = each.relationship
-				}
-				if dependencyTypeRank[each.dependencyType] > dependencyTypeRank[found.dependencyType] {
-					found.dependencyType = each.dependencyType
-				}
-				if each.group != "" {
-					found.groups = append(found.groups, each.group)
-				}
+		for _, key := range []uvDependency{{name: read.name},
+			{name: read.name, version: read.version},
+			{name: read.name, sourceKind: read.sourceKind, sourceValue: read.sourceValue},
+			{name: read.name, version: read.version, sourceKind: read.sourceKind,
+				sourceValue: read.sourceValue}} {
+			each, seen := declared[key]
+			if !seen {
+				continue
 			}
+			if relationshipRank[each.relationship] > relationshipRank[found.relationship] {
+				found.relationship = each.relationship
+			}
+			if dependencyTypeRank[each.dependencyType] > dependencyTypeRank[found.dependencyType] {
+				found.dependencyType = each.dependencyType
+			}
+			if each.checked == nil {
+				checked := checkGroups(slices.Collect(maps.Keys(each.groups)))
+				each.checked = &checked
+			}
+			found.groups = unionGroups(found.groups, *each.checked)
 		}
 		gathered.add(found)
 	}

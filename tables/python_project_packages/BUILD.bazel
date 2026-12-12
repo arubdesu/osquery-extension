@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "python_project_packages_test",
     srcs = [
+        "merge_test.go",
         "norace_test.go",
         "owner_test.go",
         "parse_test.go",

@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -60,11 +61,12 @@ func parsePoetry(data []byte) parseResult {
 	}
 	gathered := newCollector(version)
 	var budget recordBudget
+	cache := poetrySharedFiles{files: sharedFiles, byName: map[string]*poetryNameFiles{}}
 	for _, table := range tables {
 		if !budget.record() {
 			break
 		}
-		found, ok := readPoetryPackage(table, version, sharedFiles)
+		found, ok := readPoetryPackage(table, version, &cache)
 		if !ok {
 			return malformed
 		}
@@ -78,7 +80,7 @@ func parsePoetry(data []byte) parseResult {
 // name, version and python-versions, a boolean optional, groups in lock-version 2.1, and its file
 // hashes from its own `files` or, failing that, from [metadata.files].
 func readPoetryPackage(table map[string]any, version string,
-	sharedFiles map[string]any) (candidate, bool) {
+	cache *poetrySharedFiles) (candidate, bool) {
 	var found candidate
 	var ok bool
 	if found.name, ok = table["name"].(string); !ok {
@@ -94,41 +96,34 @@ func readPoetryPackage(table map[string]any, version string,
 	if !ok {
 		return found, false
 	}
-	sourceType, sourceURL, reference, ok := poetrySource(table["source"])
+	source, ok := poetrySource(table["source"])
 	if !ok {
 		return found, false
 	}
-	found.location, found.locationOK, found.identity = poetryLocation(sourceType, sourceURL, reference)
+	found.location, found.locationOK, found.identity = poetryLocation(source)
 	files, ok := tableList(table["files"])
 	if !ok {
 		return found, false
 	}
-	if table["files"] == nil {
-		if _, none := poetryNoFiles[sourceType]; !none {
-			listed, present := sharedFiles[found.name]
-			if !present {
-				return found, false
-			}
-			if files, ok = tableList(listed); !ok {
-				return found, false
-			}
-			// Poetry keeps only the file a `file` source names, by the last part of its path.
-			if sourceType == "file" {
-				files = filesNamed(files, path.Base(strings.ReplaceAll(sourceURL, `\`, "/")))
-			}
-		}
-	}
-	for _, file := range files {
-		hash, ok := optionalString(file["hash"])
-		if !ok {
+	if table["files"] != nil {
+		var hashes []string
+		if hashes, ok = poetryHashes(files); !ok {
 			return found, false
 		}
-		if hash != "" {
-			found.hashes = append(found.hashes, hash)
+		found.hashes = checkHashes(hashes)
+	} else if _, none := poetryNoFiles[source.kind]; !none {
+		// Poetry keeps only the file a `file` source names, by the last part of its path.
+		named := ""
+		if source.kind == "file" {
+			named = path.Base(strings.ReplaceAll(source.url, `\`, "/"))
+		}
+		if found.hashes, ok = cache.hashes(found.name, source.kind == "file", named); !ok {
+			return found, false
 		}
 	}
+	var groups []string
 	if version == poetryGroupsVersion {
-		if found.groups, ok = stringList(table["groups"]); !ok || table["groups"] == nil {
+		if groups, ok = stringList(table["groups"]); !ok || table["groups"] == nil {
 			return found, false
 		}
 	} else if category, present := table["category"]; present {
@@ -136,14 +131,13 @@ func readPoetryPackage(table map[string]any, version string,
 		if !ok {
 			return found, false
 		}
-		found.groups = []string{text}
+		groups = []string{text}
 	}
-	for _, group := range found.groups {
-		if group == poetryMainGroup {
-			found.dependencyType = dependencyTypeProd
-		}
+	found.groups = checkGroups(groups)
+	if slices.Contains(groups, poetryMainGroup) {
+		found.dependencyType = dependencyTypeProd
 	}
-	if found.dependencyType == "" && len(found.groups) > 0 {
+	if found.dependencyType == "" && len(groups) > 0 {
 		found.dependencyType = dependencyTypeDev
 	}
 	if optional && found.dependencyType == dependencyTypeProd {
@@ -152,59 +146,136 @@ func readPoetryPackage(table map[string]any, version string,
 	return found, true
 }
 
-// poetrySource reads a package's [package.source] table: its type, url and resolved reference,
-// each a string when present.
-func poetrySource(value any) (sourceType, sourceURL, reference string, ok bool) {
-	if value == nil {
-		return "", "", "", true
+// poetryHashes returns the `hash` of each file that has one, and reports whether each is a
+// string. A hash that is present and empty is kept, so it is counted as a dropped value.
+func poetryHashes(files []map[string]any) ([]string, bool) {
+	var hashes []string
+	for _, file := range files {
+		value, present := file["hash"]
+		if !present {
+			continue
+		}
+		hash, ok := value.(string)
+		if !ok {
+			return nil, false
+		}
+		hashes = append(hashes, hash)
 	}
-	source, isTable := value.(map[string]any)
-	if !isTable {
-		return "", "", "", false
-	}
-	if sourceType, ok = optionalString(source["type"]); !ok {
-		return "", "", "", false
-	}
-	if sourceURL, ok = optionalString(source["url"]); !ok {
-		return "", "", "", false
-	}
-	if reference, ok = optionalString(source["resolved_reference"]); !ok {
-		return "", "", "", false
-	}
-	return sourceType, sourceURL, reference, true
+	return hashes, true
 }
 
-// poetryLocation reads a package's source as a kind and a host, with the source as written, and
-// for git the commit it resolved, as its identity. A package with no source comes from PyPI or the
-// source Poetry treats as primary, which the file does not name.
-func poetryLocation(sourceType, sourceURL, reference string) (resolution, bool, string) {
-	switch sourceType {
+// poetrySharedFiles is lock-version 1.1's [metadata.files], keyed by package name, with each
+// name's list read and checked at most once, however many package records have that name.
+type poetrySharedFiles struct {
+	files  map[string]any
+	byName map[string]*poetryNameFiles
+}
+
+// poetryNameFiles is one name's shared file list: whether Poetry reads it, its files, the files
+// grouped by their `file` name, and the checked hashes of all of them and of each file name.
+type poetryNameFiles struct {
+	ok      bool
+	all     []map[string]any
+	byFile  map[string][]map[string]any
+	checked map[string]checkedList
+	whole   *checkedList
+}
+
+// hashes returns the checked hashes of a name's shared files, all of them or, when named is set,
+// only those whose `file` is file, and reports whether Poetry reads them: the name has a list,
+// each element is a table, and each hash used is a string.
+func (shared *poetrySharedFiles) hashes(name string, named bool, file string) (checkedList, bool) {
+	files, seen := shared.byName[name]
+	if !seen {
+		files = &poetryNameFiles{byFile: map[string][]map[string]any{}, checked: map[string]checkedList{}}
+		shared.byName[name] = files
+		if listed, present := shared.files[name]; present {
+			files.all, files.ok = tableList(listed)
+		}
+		for _, each := range files.all {
+			if text, isText := each["file"].(string); isText {
+				files.byFile[text] = append(files.byFile[text], each)
+			}
+		}
+	}
+	if !files.ok {
+		return checkedList{}, false
+	}
+	if !named {
+		if files.whole == nil {
+			raw, ok := poetryHashes(files.all)
+			if !ok {
+				return checkedList{}, false
+			}
+			whole := checkHashes(raw)
+			files.whole = &whole
+		}
+		return *files.whole, true
+	}
+	if checked, done := files.checked[file]; done {
+		return checked, true
+	}
+	raw, ok := poetryHashes(files.byFile[file])
+	if !ok {
+		return checkedList{}, false
+	}
+	files.checked[file] = checkHashes(raw)
+	return files.checked[file], true
+}
+
+// poetryPackageSource is a package's [package.source] table.
+type poetryPackageSource struct {
+	kind, url, reference, subdirectory string
+}
+
+// poetrySource reads a package's [package.source] table: its type, url, resolved reference and
+// subdirectory, each a string when present.
+func poetrySource(value any) (poetryPackageSource, bool) {
+	var source poetryPackageSource
+	if value == nil {
+		return source, true
+	}
+	table, isTable := value.(map[string]any)
+	if !isTable {
+		return source, false
+	}
+	for key, field := range map[string]*string{"type": &source.kind, "url": &source.url,
+		"resolved_reference": &source.reference, "subdirectory": &source.subdirectory} {
+		text, ok := optionalString(table[key])
+		if !ok {
+			return source, false
+		}
+		*field = text
+	}
+	return source, true
+}
+
+// poetryLocation reads a package's source as a kind and a host, with the source as written as its
+// identity: for git with the commit it resolved, and with the subdirectory Poetry builds the
+// package from, which is never reported. A package with no source comes from PyPI or the source
+// Poetry treats as primary, which the file does not name.
+func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
+	identity := source.url
+	if source.subdirectory != "" {
+		identity += "\x00" + source.subdirectory
+	}
+	switch source.kind {
 	case "":
-		if sourceURL == "" {
+		if source.url == "" {
 			return resolution{Kind: kindRemote}, true, ""
 		}
 	case "git":
-		location, ok := remoteLocation(sourceURL, nil)
+		location, ok := remoteLocation(source.url, nil)
 		location.Kind = kindGit
-		return location, ok && credentialFree(reference), sourceURL + "#" + reference
+		return location, ok && credentialFree(source.reference),
+			identity + "#" + source.reference
 	case "legacy":
-		location, ok := remoteLocation(sourceURL, nil)
+		location, ok := remoteLocation(source.url, nil)
 		return location, ok, ""
 	case "file", "directory":
-		location, ok := localLocation(sourceURL)
-		return location, ok, sourceURL
+		location, ok := localLocation(source.url)
+		return location, ok, identity
 	}
-	location, ok := remoteLocation(sourceURL, nil)
-	return location, ok, sourceURL
-}
-
-// filesNamed returns the files whose `file` is name.
-func filesNamed(files []map[string]any, name string) []map[string]any {
-	var kept []map[string]any
-	for _, file := range files {
-		if file["file"] == name {
-			kept = append(kept, file)
-		}
-	}
-	return kept
+	location, ok := remoteLocation(source.url, nil)
+	return location, ok, identity
 }

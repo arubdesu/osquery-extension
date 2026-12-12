@@ -51,20 +51,27 @@ func TestGrammars(t *testing.T) {
 }
 
 // TestUVVersionAndRevision: version 1 is read at any revision, another version is unsupported,
-// and a version or revision of the wrong type is malformed, as uv's LockWire refuses it.
+// and a version or revision that is not an unsigned 32-bit number, or a missing requires-python,
+// is malformed, as uv's LockWire refuses it.
 func TestUVVersionAndRevision(t *testing.T) {
+	if result := parseUV([]byte("version = 1\n" + uvRoot + uvRegistry("requests", "2.32.3"))); !result.Malformed {
+		t.Errorf("no requires-python: %+v, want malformed", result)
+	}
 	body := uvRoot + uvRegistry("requests", "2.32.3")
 	for header, want := range map[string]string{
-		"version = 1\n":                   "read",
-		"version = 1\nrevision = 99\n":    "read",
-		"version = 2\n":                   "unsupported",
-		"version = 0\n":                   "unsupported",
-		"":                                "malformed",
-		"version = \"1\"\n":               "malformed",
-		"version = 1\nrevision = -1\n":    "malformed",
-		"version = 1\nrevision = \"3\"\n": "malformed",
+		"version = 1\n":                        "read",
+		"version = 1\nrevision = 99\n":         "read",
+		"version = 2\n":                        "unsupported",
+		"version = 0\n":                        "unsupported",
+		"":                                     "malformed",
+		"version = \"1\"\n":                    "malformed",
+		"version = -1\n":                       "malformed",
+		"version = 4294967296\n":               "malformed",
+		"version = 1\nrevision = -1\n":         "malformed",
+		"version = 1\nrevision = \"3\"\n":      "malformed",
+		"version = 1\nrevision = 4294967296\n": "malformed",
 	} {
-		result := parseUV([]byte(header + body))
+		result := parseUV([]byte(header + "requires-python = \">=3.9\"\n" + body))
 		got := "read"
 		switch {
 		case result.Malformed:
@@ -117,8 +124,12 @@ func TestUVStructureRefusals(t *testing.T) {
 		"a dependency without a name": strings.Replace(uvRoot, "{ name = \"requests\" }",
 			"{ version = \"1\" }", 1),
 		"members not strings": "[manifest]\nmembers = [1]\n",
+		"a registry package with no version": good + strings.Replace(uvRegistry("idna", "3.10"),
+			"version = \"3.10\"\n", "", 1),
+		"a dependency source not a table": strings.Replace(uvRoot, "{ name = \"requests\" }",
+			"{ name = \"requests\", source = \"pypi\" }", 1),
 	} {
-		if result := parseUV([]byte("version = 1\n" + content)); !result.Malformed || len(result.Entries) != 0 {
+		if result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + content)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want malformed with nothing listed", name, result)
 		}
 	}
@@ -181,6 +192,9 @@ func TestUVLocations(t *testing.T) {
 	}
 	result := parseUV([]byte(uvLock(
 		source("viagit", `{ git = "https://github.com/o/r.git?rev=main&subdirectory=pkg#`+commit+`" }`),
+		source("viaarchive", `{ git = "https://github.com/o/r.git?rev=main&path=dist%2Fa-1.0.whl#`+commit+`" }`),
+		source("localgit", `{ git = "file:///tmp/repo?subdirectory=sub&branch=main#`+commit+`" }`),
+		source("localsecret", `{ git = "file://alice:secret@localhost/tmp/repo#`+commit+`" }`),
 		source("badquery", `{ git = "https://github.com/o/r.git?token=abc#`+commit+`" }`),
 		source("viassh", `{ git = "ssh://git@github.com/o/r.git#`+commit+`" }`),
 		source("viaurl", `{ url = "https://files.example.com/viaurl-1.0.tar.gz" }`),
@@ -191,7 +205,9 @@ func TestUVLocations(t *testing.T) {
 	entries := byName(result)
 	for key, want := range map[string][2]string{
 		"viagit@1.0": {kindGit, "github.com"}, "badquery@1.0": {kindGit, "github.com"},
-		"viassh@1.0": {kindGit, "github.com"}, "viaurl@1.0": {kindRemote, "files.example.com"},
+		"viaarchive@1.0": {kindGit, "github.com"}, "localgit@1.0": {kindGit, ""},
+		"localsecret@1.0": {kindGit, ""},
+		"viassh@1.0":      {kindGit, "github.com"}, "viaurl@1.0": {kindRemote, "files.example.com"},
 		"viapath@1.0": {kindLocal, ""}, "localindex@1.0": {kindLocal, ""},
 		"private@1.0": {kindRemote, "pypi.corp.example.com"}, "upper@1.0": {kindRemote, ""},
 	} {
@@ -199,9 +215,9 @@ func TestUVLocations(t *testing.T) {
 			t.Errorf("%s = %v, want %v", key, got, want)
 		}
 	}
-	// The unknown query, the userinfo and the uppercase host.
-	if result.DroppedValues != 3 {
-		t.Errorf("dropped values = %d, want 3", result.DroppedValues)
+	// The unknown query, the two userinfos and the uppercase host.
+	if result.DroppedValues != 4 {
+		t.Errorf("dropped values = %d, want 4", result.DroppedValues)
 	}
 }
 
@@ -327,7 +343,7 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 // file is truncated at the record cap, with its packages still listed.
 func TestUVDeclarationBudget(t *testing.T) {
 	var built strings.Builder
-	built.WriteString("version = 1\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [\n")
+	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [\n")
 	for index := range maxRecordsPerFile + 1 {
 		built.WriteString("{ name = \"d" + strconv.Itoa(index) + "\" },\n")
 	}
@@ -461,7 +477,8 @@ func TestPoetryColumns(t *testing.T) {
 func pipfileLock(meta, categories string) string {
 	return `{"_meta": {"hash": {"sha256": "x"}, ` + meta + `"requires": {}, "sources": [` +
 		`{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}, ` +
-		`{"name": "corp", "url": "https://${USER}:${PASS}@pypi.corp.example.com/simple", "verify_ssl": true}]}` +
+		`{"name": "corp", "url": "https://${USER}:${PASS}@pypi.corp.example.com/simple", "verify_ssl": true}, ` +
+		`{"name": "localindex", "url": "file:///srv/simple", "verify_ssl": true}]}` +
 		categories + "}"
 }
 
@@ -482,10 +499,23 @@ func TestPipenvVersions(t *testing.T) {
 		"not JSON":          {pipfileLock(`"pipfile-spec": 6, `, body) + ",", "malformed"},
 		"too deep":          {strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1), "malformed"},
 		"a category string": {pipfileLock(`"pipfile-spec": 6, `, `, "default": "x"`), "malformed"},
+		"a string then a category": {pipfileLock(`"pipfile-spec": 6, `, `, "default": [1, [2], {"a": 3}]`+body),
+			"read"},
+		"a category then an array": {pipfileLock(`"pipfile-spec": 6, `, body+`, "default": []`), "malformed"},
 		"sources not a list": {`{"_meta": {"pipfile-spec": 6, "sources": {"pypi": {}}}, "default": {}}`,
 			"malformed"},
 		"a source with no url": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi"}]}, "default": {}}`,
 			"malformed"},
+		"sources null":            {`{"_meta": {"pipfile-spec": 6, "sources": null}` + body + `}`, "malformed"},
+		"sources an empty object": {`{"_meta": {"pipfile-spec": 6, "sources": {}}` + body + `}`, "read"},
+		"a url null": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": null}]}` + body + `}`,
+			"read"},
+		"a url a number": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": 1}]}` + body + `}`,
+			"malformed"},
+		"a source not an object": {`{"_meta": {"pipfile-spec": 6, "sources": [[1], {"url": "x"}]}` + body + `}`,
+			"malformed"},
+		"sources repeated": {`{"_meta": {"pipfile-spec": 6, "sources": null, "other": [1, {"a": 2}],` +
+			` "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}` + body + `}`, "read"},
 	} {
 		result := parsePipenv([]byte(testCase.content))
 		got := "read"
@@ -516,7 +546,10 @@ func TestPipenvColumns(t *testing.T) {
 			` "wheel": {"file": "https://files.example.com/wheel-1.0.whl", "version": "==1.0"},`+
 			` "vendored": {"path": "./vendor/vendored", "version": "==0.1"},`+
 			` "ranged": {"version": ">=1.0"}, "broken": "x", "badtype": {"version": 1},`+
-			` "badhash": {"version": "==1.0", "hashes": ["sha256:nope"]}},`+
+			` "badhash": {"version": "==1.0", "hashes": ["sha256:nope"]},`+
+			` "unpinned": {"index": "pypi"}, "bare": {}, "viahg": {"hg": "https://hg.example.com/r"},`+
+			` "localfile": {"file": "file://user:secret@localhost/tmp/localfile-1.0.whl", "version": "==1.0"},`+
+			` "fromlocal": {"version": "==1.0", "index": "localindex"}},`+
 			` "develop": {"requests": {"version": "==2.32.3", "index": "pypi", "hashes": ["`+sdistHash+`"]}, "pytest": {"version": "==8.3.3"}},`+
 			` "docs": {"sphinx": {"version": "==8.1.3"}},`+
 			` "docs": {"mkdocs": {"version": "==1.6.1"}}`)))
@@ -533,6 +566,8 @@ func TestPipenvColumns(t *testing.T) {
 		"pytest@8.3.3":    {dependencyTypeDev, "develop", kindRemote, ""},
 		"mkdocs@1.6.1":    {"", "docs", kindRemote, ""},
 		"badhash@1.0":     {dependencyTypeProd, "default", kindRemote, ""},
+		"localfile@1.0":   {dependencyTypeProd, "default", kindLocal, ""},
+		"fromlocal@1.0":   {dependencyTypeProd, "default", kindLocal, ""},
 	} {
 		entry := entries[key]
 		if got := [4]string{entry.DependencyType, strings.Join(entry.Groups, ","), entry.Kind,
@@ -540,10 +575,11 @@ func TestPipenvColumns(t *testing.T) {
 			t.Errorf("%s = %v, want %v", key, got, want)
 		}
 	}
-	// ranged, broken and badtype are dropped, nover and app are skipped without a count, and the
-	// corp source's userinfo and badhash's hash are dropped values.
-	if len(result.Entries) != 8 || result.Dropped != 3 || result.DroppedValues != 2 {
-		t.Errorf("%d entries, %d dropped, %d dropped values, want 8, 3 and 2", len(result.Entries),
+	// ranged, broken, badtype, and unpinned and bare from an index with no version, are dropped,
+	// nover, viahg and app are skipped without a count, and the corp source's userinfo, badhash's
+	// hash and localfile's userinfo are dropped values.
+	if len(result.Entries) != 10 || result.Dropped != 5 || result.DroppedValues != 3 {
+		t.Errorf("%d entries, %d dropped, %d dropped values, want 10, 5 and 3", len(result.Entries),
 			result.Dropped, result.DroppedValues)
 	}
 }
