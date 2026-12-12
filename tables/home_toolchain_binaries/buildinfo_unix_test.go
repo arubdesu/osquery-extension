@@ -203,14 +203,17 @@ func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
 	if published := publish(row{Entry: binaryEntry{Name: "tool", Version: token}}); published["version"] != "" {
 		t.Errorf("publish reported version %q, want it dropped", published["version"])
 	}
-	// A toolchain inside the grammar with an access key ID as its experiment.
-	toolchain := "go1.27.3-X:AKIA" + strings.Repeat("Q7", 8)
-	entry = binaryEntry{GoVersion: toolchain, VersionSource: versionSourceGo}
-	if dropped := checkValues(&entry); dropped != 1 || entry.GoVersion != "" {
-		t.Errorf("dropped %d, entry = %+v, want the toolchain dropped", dropped, entry)
-	}
-	if published := publish(row{Entry: binaryEntry{Name: "tool", GoVersion: toolchain}}); published["go_version"] != "" {
-		t.Errorf("publish reported go_version %q, want it dropped", published["go_version"])
+	// A toolchain inside the grammar with an access key ID as its experiment, after either
+	// separator.
+	for _, toolchain := range []string{"go1.27.3-X:AKIA" + strings.Repeat("Q7", 8),
+		"go1.27.3 X:AKIA" + strings.Repeat("Q7", 8)} {
+		entry = binaryEntry{GoVersion: toolchain, VersionSource: versionSourceGo}
+		if dropped := checkValues(&entry); dropped != 1 || entry.GoVersion != "" {
+			t.Errorf("dropped %d, entry = %+v, want the toolchain dropped", dropped, entry)
+		}
+		if published := publish(row{Entry: binaryEntry{Name: "tool", GoVersion: toolchain}}); published["go_version"] != "" {
+			t.Errorf("publish reported go_version %q, want it dropped", published["go_version"])
+		}
 	}
 	entry = binaryEntry{Version: "v0.0.0-20260101000000-abcdef123456+dirty",
 		ModulePath: "golang.org/x/tools/gopls", GoVersion: "go1.27.5-X:arenas,nogreenteagc"}
