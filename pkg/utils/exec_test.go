@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -71,6 +73,19 @@ func TestExecCmdCombinedRunner_RunCmd_FailingCommand(t *testing.T) {
 	assert.Equal(t, "boom\n", string(output))
 }
 
+func TestExecCmdCombinedRunner_RunCmd_FailingCommandKeepsExitStatus(t *testing.T) {
+	runner := &ExecCmdCombinedRunner{}
+	_, err := runner.RunCmd("sh", "-c", "echo boom 1>&2; exit 3")
+	var exitErr *exec.ExitError
+	if assert.ErrorAs(t, err, &exitErr) {
+		assert.Equal(t, 3, exitErr.ExitCode())
+	}
+	var commandErr *CommandError
+	if assert.ErrorAs(t, err, &commandErr) {
+		assert.Equal(t, "boom\n", commandErr.Output)
+	}
+}
+
 func TestExecCmdCombinedRunner_RunCmdWithStdin_CapturesStderr(t *testing.T) {
 	runner := &ExecCmdCombinedRunner{}
 	output, err := runner.RunCmdWithStdin("sh", "from-stdin", "-c", "cat 1>&2")
@@ -120,4 +135,11 @@ func TestNewCombinedRunner(t *testing.T) {
 	runner := NewCombinedRunner()
 	assert.NotNil(t, runner.Runner)
 	assert.IsType(t, &ExecCmdCombinedRunner{}, runner.Runner)
+}
+
+func TestExecCmdCombinedRunner_StartFailureNamesCause(t *testing.T) {
+	runner := &ExecCmdCombinedRunner{}
+	_, err := runner.RunCmd("/nonexistent/command")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Contains(t, err.Error(), "/nonexistent/command")
 }
