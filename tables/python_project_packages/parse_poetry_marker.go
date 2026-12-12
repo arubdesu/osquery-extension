@@ -714,7 +714,7 @@ var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
 // unchecked when no other branch is known not to be empty. budget is shared by every branch and
 // package of a file, so the work for one file is bounded however often an expensive branch is
 // repeated.
-func poetryPythonConstraint(constraint string, budget *int) (ok, unchecked bool) {
+func poetryPythonConstraint(constraint string, budget *int64) (ok, unchecked bool) {
 	ok, unchecked = poetryVersionConstraint(constraint, true)
 	// A number of more than 4,300 digits is read on Python 3.10 and refused from 3.11 on.
 	unchecked = unchecked || poetryLongNumber(constraint)
@@ -744,7 +744,7 @@ const (
 )
 
 // poetryBranchEmpty reports whether the intersection of a branch's constraints is empty.
-func poetryBranchEmpty(parts []string, budget *int) int {
+func poetryBranchEmpty(parts []string, budget *int64) int {
 	type bound struct {
 		release   []int
 		inclusive bool
@@ -863,10 +863,14 @@ func poetryBranchEmpty(parts []string, budget *int) int {
 		return poetryNotEmpty
 	}
 	numbers := len(lower.release) + len(upper.release)
-	for _, release := range slices.Concat(excluded, excludedPrefixes) {
+	for _, release := range excluded {
 		numbers += len(release)
 	}
-	cost := (len(excluded) + len(excludedPrefixes)) * numbers
+	for _, prefix := range excludedPrefixes {
+		numbers += len(prefix)
+	}
+	// The cost is an int64, as the product of two counts below the file cap can pass 2^31.
+	cost := int64(len(excluded)+len(excludedPrefixes)) * int64(numbers)
 	if cost > *budget {
 		return poetryUndecided
 	}

@@ -1237,7 +1237,8 @@ func TestUVUnrelatedGitURLKeepsRefusal(t *testing.T) {
 	}
 	named := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
 		"source = { registry = \"https://pypi.org/simple\" }\ndependencies = [{ name = \"other\", " +
-		"source = { git = \"https://b\u00fccher.example/Repo#" + uvCommit40 + "\" } }]\n\n"
+		"version = \"1.0\", source = { git = \"https://b\u00fccher.example/Repo#" + uvCommit40 +
+		"\" } }]\n\n"
 	if result := parseUV([]byte(uvLock(named, unserialized, uvGitPackage("other",
 		"https://example.com/repo")))); result.Malformed || result.Unchecked == 0 {
 		t.Errorf("dependency on an unserialized git URL: %+v, want unchecked", result)
@@ -1330,7 +1331,7 @@ func TestPoetryEmptinessIsBounded(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		budget := poetryEmptinessBudget
+		budget := int64(poetryEmptinessBudget)
 		ok, unchecked := poetryPythonConstraint(testCase.constraint, &budget)
 		runtime.ReadMemStats(&after)
 		got := "read"
@@ -1535,5 +1536,104 @@ func TestUVSelectiveRequirementWithSource(t *testing.T) {
 	}
 	if result.Malformed || result.DroppedValues == 0 {
 		t.Errorf("%+v, want read with the declaration withheld", result)
+	}
+}
+
+// TestUVGitPathStartsWithEmptySegment: rust-url writes `/.` before a path that starts with `//`
+// in a URL with no host, so `ssh:/a/..//b` and `ssh://b` are two URLs. A `file` path that starts
+// with `//`, or has a Windows drive letter, after its dot segments are removed is flagged.
+func TestUVGitPathStartsWithEmptySegment(t *testing.T) {
+	root := func(location string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+			"dependencies = [{ name = \"demo\", version = \"1.0\", source = { git = \"" + location +
+			"#" + uvCommit40 + "\" } }]\n\n"
+	}
+	for name, testCase := range map[string]struct {
+		lock, want string
+	}{
+		"ssh dependency":         {uvLock(root("ssh:/a/..//b"), uvGitPackage("demo", "ssh://b")), "malformed"},
+		"ssh dependency, /.":     {uvLock(root("ssh:/a/..//b"), uvGitPackage("demo", "ssh:/.//b")), "read"},
+		"ssh packages":           {uvLock(uvGitPackage("demo", "ssh://b"), uvGitPackage("demo", "ssh:/.//b")), "read"},
+		"file packages":          {uvLock(uvGitPackage("demo", "file:///b"), uvGitPackage("demo", "file:///a/..//b")), "unchecked"},
+		"file dependency":        {uvLock(root("file:///a/..//b"), uvGitPackage("demo", "file:///b")), "unchecked"},
+		"file dependency, /.":    {uvLock(root("file:/.//b"), uvGitPackage("demo", "file:///b")), "unchecked"},
+		"drive letter after ..":  {uvLock(root("file:///a/../C|/x"), uvGitPackage("demo", "file:///C:/x")), "unchecked"},
+		"drive letter before ..": {uvLock(root("file:///a/../C:/../x"), uvGitPackage("demo", "file:///x")), "unchecked"},
+	} {
+		result := parseUV([]byte(testCase.lock))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != testCase.want {
+			t.Errorf("%s: %s %+v, want %s", name, got, result, testCase.want)
+		}
+		if name == "ssh packages" && len(result.Entries) != 2 {
+			t.Errorf("%s: %d rows, want 2", name, len(result.Entries))
+		}
+	}
+}
+
+// TestUVInvalidDependencyBesideUnserializedGit: a dependency uv refuses whatever a git URL
+// serializes to is malformed even when its name has a git URL this table does not serialize.
+func TestUVInvalidDependencyBesideUnserializedGit(t *testing.T) {
+	root := func(dependency string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+			"dependencies = [" + dependency + "]\n\n"
+	}
+	unserialized := uvGitPackage("demo", "https://127.0.0.1/o/r")
+	registry := "[[package]]\nname = \"demo\"\nversion = \"2.0\"\n" +
+		"source = { registry = \"https://pypi.org/simple\" }\n\n"
+	for name, lock := range map[string]string{
+		"ambiguous": uvLock(root(`{ name = "demo" }`), unserialized, registry),
+		"registry source": uvLock(root(`{ name = "demo", version = "1.0", `+
+			`source = { registry = "https://pypi.org/simple" } }`), unserialized),
+		"inherited source": uvLock(root(`{ name = "demo", version = "2.0" }`), unserialized),
+	} {
+		if result := parseUV([]byte(lock)); !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+}
+
+// TestPipenvRepositoryHashesUnread: pipenv's `requirement_from_lockfile` returns for a
+// repository, file or path package before it reads `hashes`, so they are neither reported nor
+// checked.
+func TestPipenvRepositoryHashesUnread(t *testing.T) {
+	hash := "sha256:" + strings.Repeat("a", 64)
+	for _, fields := range []string{
+		`"git": "https://github.com/o/r.git", "ref": "` + uvCommit40 + `", "hashes": ["` + hash + `"]`,
+		`"file": "https://example.com/demo-1.0.whl", "hashes": ["bad"]`,
+		`"path": "./demo", "hashes": {"a": 1}`,
+		`"git": "https://github.com/o/r.git", "ref": "` + uvCommit40 + `", "hashes": 123`,
+	} {
+		body := pipfileLock(`"pipfile-spec": 6, `, `, "default": {"demo": {"version": "==1.0", `+
+			fields+`}}`)
+		result := parsePipenv([]byte(body))
+		entry, listed := byName(result)["demo@1.0"]
+		if !listed || entry.HashesRecorded || len(entry.Hashes) != 0 || result.DroppedValues != 0 ||
+			result.Dropped != 0 {
+			t.Errorf("%s: listed %v %+v, want listed without hashes or drops", fields, listed, result)
+		}
+	}
+}
+
+// TestPoetryEmptinessGeminiInput: 136 branches that each cost just under the budget are decided
+// in bounded time across the file.
+func TestPoetryEmptinessGeminiInput(t *testing.T) {
+	branch := ">=0,<4701" + distinct(",!=%d.*", 4701)[len(",!=0.*"):] + ",!=0.*" +
+		distinct(",!=0.%d", 2351)[len(",!=0.0"):]
+	constraint := strings.Repeat(branch+" || ", 135) + branch
+	start := time.Now()
+	budget := int64(poetryEmptinessBudget)
+	ok, unchecked := poetryPythonConstraint(constraint, &budget)
+	if elapsed := time.Since(start); !raceEnabled && elapsed > 2*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+	if !ok || !unchecked {
+		t.Errorf("ok %v unchecked %v, want read and unchecked", ok, unchecked)
 	}
 }

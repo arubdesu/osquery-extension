@@ -84,7 +84,7 @@ func parsePoetry(data []byte) parseResult {
 	cache := poetrySharedFiles{files: sharedFiles, byName: map[string]*poetryNameFiles{}}
 	unchecked := 0
 	forms := map[string]uint8{}
-	emptiness := poetryEmptinessBudget
+	emptiness := int64(poetryEmptinessBudget)
 	for _, table := range tables {
 		if !budget.record() {
 			break
@@ -116,7 +116,7 @@ func parsePoetry(data []byte) parseResult {
 // name, version and python-versions, a boolean optional, groups in lock-version 2.1, and its file
 // hashes from its own `files` or, failing that, from [metadata.files].
 func readPoetryPackage(table map[string]any, version string,
-	cache *poetrySharedFiles, emptiness *int) (candidate, bool) {
+	cache *poetrySharedFiles, emptiness *int64) (candidate, bool) {
 	var found candidate
 	var ok bool
 	if found.name, ok = table["name"].(string); !ok {

@@ -270,9 +270,11 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 			for _, dependency := range section.dependencies {
 				id, ok := resolver.resolve(dependency)
 				if _, found := ids[id]; !ok || !found {
+					// Only a git source the dependency names may be another spelling of one the
+					// file has. Any other dependency uv refuses whatever a git URL serializes to.
 					_, serialized := uvGitKey(dependency.sourceValue)
-					if !risky[pep503Name(dependency.name)] &&
-						(dependency.sourceKind != "git" || serialized) {
+					if !ok || dependency.sourceKind != "git" ||
+						(!risky[pep503Name(dependency.name)] && serialized) {
 						return uvCheckRefused
 					}
 					result = uvCheckUnsure
@@ -601,15 +603,25 @@ func uvGitKey(location string) (string, bool) {
 			}
 		}
 	}
-	if scheme == "file" && len(path) >= 3 && path[0] == '/' && (path[2] == ':' || path[2] == '|') {
-		return location, false
-	}
-	// A `file` path that starts with `//` is one this table does not follow rust-url through.
-	if scheme == "file" && strings.HasPrefix(path, "//") {
+	// rust-url keeps a Windows drive letter in a `file` path through dot-segment removal and trims
+	// the slashes before a `file` path that starts with `//`, which this table does not follow.
+	if scheme == "file" && (len(path) >= 3 && path[0] == '/' && (path[2] == ':' || path[2] == '|') ||
+		slices.ContainsFunc(strings.Split(path, "/"), func(segment string) bool {
+			return len(segment) == 2 && (segment[1] == ':' || segment[1] == '|') &&
+				('a' <= segment[0]|0x20 && segment[0]|0x20 <= 'z')
+		})) {
 		return location, false
 	}
 	if hasAuthority || strings.HasPrefix(path, "/") {
 		path = uvDotSegments(path, special)
+	}
+	if scheme == "file" && strings.HasPrefix(path, "//") {
+		return location, false
+	}
+	// rust-url writes `/.` before a path that starts with `//` in a URL with no host, so that the
+	// path is not read back as a host.
+	if !hasAuthority && strings.HasPrefix(path, "//") {
+		path = "/." + path
 	}
 	if special && path == "" {
 		path = "/"

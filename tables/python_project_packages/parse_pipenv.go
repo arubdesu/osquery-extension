@@ -598,19 +598,17 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	}
 	indexValue, indexPresent := entry.fields["index"]
 	indexNull := indexPresent && jsonNull(indexValue)
+	// `requirement_from_lockfile` returns for a repository, file or path package before it reads
+	// `hashes`, and joins an index package's hashes whenever the key is present, so a value that
+	// is not a list of strings, null or a list with null in it included, fails its requirement.
 	var hashes []string
-	hashesOK, hashesNull := true, false
-	if value, present := entry.fields["hashes"]; present {
+	hashesOK := true
+	if value, present := entry.fields["hashes"]; present && vcs == "" && !filePresent &&
+		!pathPresent {
 		var items []json.RawMessage
-		hashesOK = jsonNull(value) || json.Unmarshal(value, &hashes) == nil
-		hashesNull = jsonNull(value) || (json.Unmarshal(value, &items) == nil &&
-			slices.ContainsFunc(items, func(item json.RawMessage) bool { return jsonNull(item) }))
-	}
-	// pipenv joins an index package's hashes whenever the key is present, so null, or a list with
-	// null in it, fails its requirement, while a repository, file or path package never reads them.
-	if hashesNull {
-		hashes = nil
-		hashesOK = hashesOK && (vcs != "" || filePresent || pathPresent)
+		hashesOK = !jsonNull(value) && json.Unmarshal(value, &hashes) == nil &&
+			json.Unmarshal(value, &items) == nil &&
+			!slices.ContainsFunc(items, func(item json.RawMessage) bool { return jsonNull(item) })
 	}
 	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK ||
 		!subdirectoryOK || !vcsOK {
