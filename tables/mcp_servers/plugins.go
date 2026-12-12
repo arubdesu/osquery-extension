@@ -787,6 +787,19 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			declared bool
 		}
 		cache := map[readKey]cachedRead{}
+		// shadowEarlier marks every server row taken so far as possibly replaced by the current
+		// source, which is later and so higher precedence. Used when that source failed to parse,
+		// and when it exists and was not read, because either way it may redefine a name this
+		// scan already listed.
+		shadowEarlier := func() {
+			for i := range rows {
+				if rows[i].rawName == "" {
+					continue
+				}
+				rows[i].ScanComplete = false
+				rows[i].Warning = rows[i].Warning.note(warnPluginShadowedDecl)
+			}
+		}
 		for _, source := range sources {
 			if !fsscan.BudgetRemains(ctx, deadline) {
 				// Breaks to the single finalization below rather than returning here, so an
@@ -824,6 +837,8 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 								warning{Code: warnPluginManifestExhausted,
 									Limit: maxManifestSourcesPerPass}))
 						}
+						// Not read, so it may exist and redefine an earlier server.
+						shadowEarlier()
 						continue
 					}
 					declaredReads++
@@ -853,6 +868,14 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 					// A path the manifest named is the opposite case: it is documented to
 					// exist, so its absence or refusal is a broken reference, reported with
 					// its own code.
+					//
+					// Either way, a file that exists and was not read may redefine a server an earlier
+					// source declared, so those servers are marked as possibly replaced. An absent file,
+					// or one under a path component that is not a directory, is not, since the client
+					// cannot load it either.
+					if fsscan.ClassifyError(readErr) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(readErr) {
+						shadowEarlier()
+					}
 					switch {
 					case repeated:
 					case source.Declared:
@@ -891,13 +914,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// qualified row and carries nothing from it, while a name this source failed to
 			// redefine keeps the qualification.
 			if hasScope(produced, scopeSource) {
-				for i := range rows {
-					if rows[i].rawName == "" {
-						continue
-					}
-					rows[i].ScanComplete = false
-					rows[i].Warning = rows[i].Warning.note(warnPluginShadowedDecl)
-				}
+				shadowEarlier()
 			}
 			for _, row := range produced {
 				// The original name, which is the honest test for whether this row names a

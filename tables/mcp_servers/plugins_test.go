@@ -1491,3 +1491,110 @@ func TestAServerAfterAFailedSourceIsNotShadowed(t *testing.T) {
 		})
 	}
 }
+
+// TestAnUnreadLaterSourceShadowsEarlierServers: a declared source that exists and was not read
+// may redefine an earlier server, so that server's row names plugin_declaration_shadowed, in its
+// warning or in also=. An absent source cannot, since the client cannot load it either.
+func TestAnUnreadLaterSourceShadowsEarlierServers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		srv1     string
+		write    bool
+		shadowed bool
+	}{
+		{"over the read cap, clean earlier server", `{"command":"npx","args":["x"]}`, true, true},
+		{"over the read cap, earlier server with a dropped key",
+			`{"command":"npx","args":["x"],"env":{"bad-name":"v"}}`, true, true},
+		{"absent", `{"command":"npx","args":["x"]}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			if tc.write {
+				testutil.WriteFile(t, filepath.Join(version, "big.json"),
+					`{"mcpServers":{"srv1":{"command":"npx","args":["z"]}}}`+
+						strings.Repeat(" ", MaxFileSize))
+			}
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"srv1":`+tc.srv1+`},"./big.json"]}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			var srv1 *Server
+			missing := false
+			rows := discoverForTest("alice", home)
+			for i, row := range rows {
+				if row.ServerName == "srv1" {
+					srv1 = &rows[i]
+				}
+				if row.Warning.Code == warnPluginManifestMissing {
+					missing = true
+				}
+			}
+			if srv1 == nil || !missing {
+				t.Fatalf("srv1 found = %v, plugin_manifest_missing_source = %v; want both (fixture wrong)",
+					srv1 != nil, missing)
+			}
+			codes := append([]warnCode{srv1.Warning.Code}, srv1.Warning.Also...)
+			if got := slices.Contains(codes, warnPluginShadowedDecl); got != tc.shadowed {
+				t.Errorf("srv1 warning = %+v: %s present = %v, want %v", srv1.Warning,
+					warnPluginShadowedDecl, got, tc.shadowed)
+			}
+			if srv1.ScanComplete {
+				t.Errorf("srv1 scan_complete = 1, want 0 under a plugin-scope finding")
+			}
+		})
+	}
+}
+
+// TestASourceThePerPassBoundSkipsShadowsEarlierServers: a declared file left unread because the
+// account's plugins reached the per-pass bound may exist and redefine an earlier server, so that
+// server's row names plugin_declaration_shadowed.
+func TestASourceThePerPassBoundSkipsShadowsEarlierServers(t *testing.T) {
+	home := t.TempDir()
+	installs := map[string]string{}
+	var enabled []string
+	// Eight plugins of eight declared files each use the whole bound of 64 reads.
+	for plugin := range maxManifestSourcesPerPass / maxManifestSourcesPerVersion {
+		id := fmt.Sprintf("a%d@mp", plugin)
+		installs[id] = "1.0.0"
+		enabled = append(enabled, fmt.Sprintf("%q:true", id))
+		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", fmt.Sprintf("a%d", plugin), "1.0.0")
+		var declarations []string
+		for index := range maxManifestSourcesPerVersion {
+			rel := fmt.Sprintf("mcp/servers-%d.json", index)
+			declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
+			testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
+				fmt.Sprintf(`{"mcpServers":{"srv-%d-%d":{"command":"npx"}}}`, plugin, index))
+		}
+		testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+			`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`]}`)
+	}
+	// The last plugin declares an inline server and then a file the bound leaves unread.
+	installs["z@mp"] = "1.0.0"
+	enabled = append(enabled, `"z@mp":true`)
+	last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(last, "later.json"),
+		`{"mcpServers":{"inline":{"command":"npx","args":["other"]}}}`)
+	testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+		`{"name":"z","mcpServers":[{"inline":{"command":"npx","args":["x"]}},"./later.json"]}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+	writeInstalledPlugins(t, home, installs)
+
+	var inline *Server
+	rows := discoverForTest("alice", home)
+	for i := range rows {
+		if rows[i].ServerName == "inline" {
+			inline = &rows[i]
+		}
+	}
+	if inline == nil {
+		t.Fatal("the inline server was not listed (fixture wrong)")
+	}
+	codes := append([]warnCode{inline.Warning.Code}, inline.Warning.Also...)
+	if inline.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
+		t.Errorf("inline scan_complete = %v, warning = %+v; want 0 and %s", inline.ScanComplete,
+			inline.Warning, warnPluginShadowedDecl)
+	}
+}
