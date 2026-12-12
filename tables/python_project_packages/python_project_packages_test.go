@@ -501,3 +501,35 @@ func TestPublicationRules(t *testing.T) {
 		t.Errorf("project_path = %q, want the credential assignment redacted", got)
 	}
 }
+
+// TestEachLockFileHasItsOwnRows: a project's lock files are each listed, told apart by
+// source_file, and a finding about one leaves the other's rows complete.
+func TestEachLockFileHasItsOwnRows(t *testing.T) {
+	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("requests", "2.32.3")),
+		poetryLockFile: poetry})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 2 || got[0] != "requests@2.32.3 poetry.lock" ||
+		got[1] != "requests@2.32.3 uv.lock" {
+		t.Errorf("packages = %v, want one row from each lock file", got)
+	}
+	for _, r := range rows {
+		if r["source_file"] == poetryLockFile && (r["lockfile_version"] != "2.1" ||
+			r["dependency_groups"] != "main" || r["relationship"] != "") {
+			t.Errorf("poetry row = %v", r)
+		}
+	}
+
+	home, _ = projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10")),
+		poetryLockFile: "[[package]\n"})
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	if len(got) != 1 || !strings.HasPrefix(got[0], poetryLockFile+": "+warnSentences[warnLockfileMalformed]) {
+		t.Errorf("warnings = %v, want one python_lockfile_malformed about poetry.lock", got)
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && r["scan_complete"] != "1" {
+			t.Errorf("a malformed poetry.lock marked the uv.lock row incomplete: %v", r)
+		}
+	}
+}

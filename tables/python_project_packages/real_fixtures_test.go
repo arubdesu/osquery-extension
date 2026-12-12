@@ -63,6 +63,50 @@ var realLockfiles = []realFixture{
 			{"colorama", "0.4.6", kindRemote, "pypi.org", relationshipIndirect, "", "", 2},
 		},
 		absent: []string{"click"}},
+	// 84 packages from PyPI, each with a `category`, and their hashes under [metadata.files].
+	{dir: "poetry-1.1/poetry", source: poetryLockFile, entries: 84,
+		spots: []realSpot{
+			{"cachecontrol", "0.12.11", kindRemote, "", "", dependencyTypeProd, "main", 2},
+			{"pytest", "7.1.3", kindRemote, "", "", dependencyTypeDev, "dev", 2},
+		}},
+	// 82 packages from PyPI, each with a `category` and its own `files`, as Poetry 1.4 writes.
+	{dir: "poetry-2.0/poetry-category", source: poetryLockFile, entries: 82,
+		spots: []realSpot{
+			{"cachecontrol", "0.12.11", kindRemote, "", "", dependencyTypeProd, "main", 2},
+			{"pytest", "7.2.1", kindRemote, "", "", dependencyTypeDev, "dev", 2},
+		}},
+	// 71 packages with no `category`, as Poetry 1.5 to 1.8 write, one of them from git with no
+	// files.
+	{dir: "poetry-2.0/poetry", source: poetryLockFile, entries: 71,
+		spots: []realSpot{
+			{"cachecontrol", "0.14.0", kindRemote, "", "", "", "", 2},
+			{"poetry-core", "2.0.0.dev0", kindGit, "github.com", "", "", "", 0},
+		}},
+	// 77 packages, each with its `groups`. mypy has a wheel for every platform.
+	{dir: "poetry-2.1/poetry", source: poetryLockFile, entries: 77,
+		spots: []realSpot{
+			{"cachecontrol", "0.14.4", kindRemote, "", "", dependencyTypeProd, "main", 2},
+			{"mypy", "2.4.1", kindRemote, "", "", dependencyTypeDev, "typing", 52},
+			{"pytest", "9.2.0", kindRemote, "", "", dependencyTypeDev, "github-actions,test", 2},
+		}},
+}
+
+// TestRealRefusedLockfiles: a real file whose format this table does not read is refused with
+// the finding that says so, and lists nothing.
+func TestRealRefusedLockfiles(t *testing.T) {
+	for dir, want := range map[string]warnCode{
+		// Poetry 1.0 wrote no lock-version, and Poetry 2.5.3 refuses the file.
+		"poetry-no-lock-version/poetry": warnLockfileUnsupported,
+	} {
+		data, err := os.ReadFile(filepath.Join("testdata", "refused", filepath.FromSlash(dir), poetryLockFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed := parseFile(poetryLockFile, data)
+		if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != want {
+			t.Errorf("%s: %+v, want unusable with %s", dir, parsed, want)
+		}
+	}
 }
 
 func TestRealLockfiles(t *testing.T) {

@@ -27,7 +27,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Items:   "packages",
 	File:    "lock file",
 	Files:   "lock files",
-	Sources: "uv.lock",
+	Sources: "uv.lock or poetry.lock",
 	Unread:  "its lock files list no packages or were not read",
 }, map[warnCode]string{
 	warnLockfileMalformed: "this lock file could not be parsed as the format its name says, " +

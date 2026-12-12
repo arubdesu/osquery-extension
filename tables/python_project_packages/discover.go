@@ -6,20 +6,21 @@ import (
 )
 
 // Discovery reads the projects each client recorded for an account, then the known lock files at
-// each project root: uv.lock. It never walks a directory tree. See pkg/devclients for why the
+// each project root: uv.lock and poetry.lock. It never walks a directory tree. See pkg/devclients for why the
 // project lists replace a walk, and the table README for what that costs. The scan itself is
 // pkg/projectscan's, and this file supplies what is specific to Python lock files.
 //
 // Only the project root is read. A uv workspace's lock file at its root already lists the
-// packages of every member.
+// packages of every member, and Poetry writes one lock file per project.
 
 // Lock files read at each project root, in the order they are read.
 const (
-	uvLockFile = "uv.lock"
+	uvLockFile     = "uv.lock"
+	poetryLockFile = "poetry.lock"
 )
 
 // lockfiles are the files read in a project, in order.
-var lockfiles = []string{uvLockFile}
+var lockfiles = []string{uvLockFile, poetryLockFile}
 
 // maxLockfileSize bounds the read of one lock file. apache/airflow's uv.lock, among the largest
 // public ones, is 3.3 MB. The size cap bounds the bytes read, maxTOMLValues what a TOML decode
@@ -69,6 +70,8 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	switch file {
 	case uvLockFile:
 		result = parseUV(data)
+	case poetryLockFile:
+		result = parsePoetry(data)
 	}
 	switch {
 	case result.Malformed:

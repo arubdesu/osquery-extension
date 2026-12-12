@@ -312,3 +312,121 @@ func TestUVDeclarationBudget(t *testing.T) {
 			result.Truncated, result.RecordCapReached, len(result.Entries))
 	}
 }
+
+// poetryPackage is a [[package]] table of a poetry.lock with the given extra lines.
+func poetryPackage(name, version string, extra ...string) string {
+	return "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\ndescription = \"\"\n" +
+		"optional = false\npython-versions = \">=3.9\"\n" + strings.Join(extra, "\n") + "\n\n"
+}
+
+// poetryFiles is a package's files list with one hash.
+const poetryFiles = `files = [{file = "x-1.0.tar.gz", hash = "` + sdistHash + `"}]`
+
+// poetryLock is a poetry.lock of the given lock-version and packages.
+func poetryLock(version string, packages ...string) string {
+	return strings.Join(packages, "") + "[metadata]\nlock-version = \"" + version + "\"\n" +
+		"python-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+}
+
+// TestPoetryVersions: the lock-versions a Poetry release writes are read, a missing or other one
+// is unsupported, and a file Poetry fails to read is malformed.
+func TestPoetryVersions(t *testing.T) {
+	body := poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles)
+	for name, testCase := range map[string]struct {
+		content, want string
+	}{
+		"2.1":             {poetryLock("2.1", body), "read"},
+		"2.0":             {poetryLock("2.0", body), "read"},
+		"2.2":             {poetryLock("2.2", body), "unsupported"},
+		"1.0":             {poetryLock("1.0", body), "unsupported"},
+		"no lock-version": {body + "[metadata]\ncontent-hash = \"abc\"\n", "unsupported"},
+		"a number":        {body + "[metadata]\nlock-version = 2.1\n", "malformed"},
+		"no metadata":     {body, "malformed"},
+		"no packages":     {"[metadata]\nlock-version = \"2.1\"\n", "malformed"},
+		"no optional": {poetryLock("2.1", strings.Replace(body, "optional = false\n", "", 1)),
+			"malformed"},
+		"no python-versions": {poetryLock("2.1", strings.Replace(body, "python-versions = \">=3.9\"\n",
+			"", 1)), "malformed"},
+		"2.1 with no groups": {poetryLock("2.1", strings.Replace(body, `groups = ["main"]`, "", 1)),
+			"malformed"},
+		"1.1 with no shared files": {poetryLock("1.1", poetryPackage("requests", "2.32.3")), "malformed"},
+		"a hash not a string": {poetryLock("2.1", strings.Replace(body, `hash = "`+sdistHash+`"`,
+			"hash = 1", 1)), "malformed"},
+	} {
+		result := parsePoetry([]byte(testCase.content))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unsupported:
+			got = "unsupported"
+		}
+		if got != testCase.want {
+			t.Errorf("%s: %s, want %s", name, got, testCase.want)
+		}
+	}
+}
+
+// TestPoetryColumns: groups, category and optional give the dependency type, the source gives the
+// location, and lock-version 1.1's shared files give a package's hashes as Poetry reads them.
+func TestPoetryColumns(t *testing.T) {
+	commit := strings.Repeat("b", 40)
+	result := parsePoetry([]byte(poetryLock("2.1",
+		poetryPackage("requests", "2.32.3", `groups = ["main", "test"]`, poetryFiles),
+		poetryPackage("pytest", "8.3.3", `groups = ["test"]`, poetryFiles),
+		poetryPackage("pysocks", "1.7.1", `groups = ["main"]`, poetryFiles),
+		poetryPackage("internal", "1.0", `groups = ["main"]`, `files = []`,
+			"[package.source]\ntype = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"\nreference = \"corp\""),
+		poetryPackage("viagit", "1.0", `groups = ["main"]`, `files = []`,
+			"[package.source]\ntype = \"git\"\nurl = \"git@github.com:o/r.git\"\nreference = \"main\"\nresolved_reference = \""+commit+"\""),
+		poetryPackage("lib", "0.1.0", `groups = ["main"]`, `files = []`, "develop = true",
+			"[package.source]\ntype = \"directory\"\nurl = \"../lib\""),
+		poetryPackage("secret", "1.0", `groups = ["main"]`, `files = [{file = "a", hash = "md5:short"}]`,
+			"[package.source]\ntype = \"legacy\"\nurl = \"https://user:pass@pypi.corp.example.com/simple\""),
+	)))
+	entries := byName(result)
+	for key, want := range map[string][4]string{
+		"requests@2.32.3": {dependencyTypeProd, "main,test", kindRemote, ""},
+		"pytest@8.3.3":    {dependencyTypeDev, "test", kindRemote, ""},
+		"internal@1.0":    {dependencyTypeProd, "main", kindRemote, "pypi.corp.example.com"},
+		"viagit@1.0":      {dependencyTypeProd, "main", kindGit, "github.com"},
+		"lib@0.1.0":       {dependencyTypeProd, "main", kindLocal, ""},
+		"secret@1.0":      {dependencyTypeProd, "main", kindRemote, "pypi.corp.example.com"},
+	} {
+		entry := entries[key]
+		if got := [4]string{entry.DependencyType, strings.Join(entry.Groups, ","), entry.Kind,
+			entry.Host}; got != want {
+			t.Errorf("%s = %v, want %v", key, got, want)
+		}
+	}
+	// The userinfo and the hash that is not a digest.
+	if result.DroppedValues != 2 || entries["secret@1.0"].HashesRecorded != true ||
+		len(entries["secret@1.0"].Hashes) != 0 {
+		t.Errorf("dropped values %d, secret %+v, want 2 and a recorded hash not reported",
+			result.DroppedValues, entries["secret@1.0"])
+	}
+
+	optional := parsePoetry([]byte(poetryLock("2.1", strings.Replace(poetryPackage("pysocks", "1.7.1",
+		`groups = ["main"]`, poetryFiles), "optional = false", "optional = true", 1))))
+	if len(optional.Entries) != 1 || optional.Entries[0].DependencyType != dependencyTypeOptional {
+		t.Errorf("an optional main package = %+v, want optional", optional.Entries)
+	}
+
+	// lock-version 1.1: a `file` source keeps only the shared file its URL names, and a category
+	// gives the type.
+	shared := poetryLock("1.1",
+		poetryPackage("wheel", "1.0", `category = "dev"`,
+			"[package.source]\ntype = \"file\"\nurl = \"dist/wheel-1.0-py3-none-any.whl\""),
+		poetryPackage("requests", "2.32.3", `category = "main"`)) +
+		"\n[metadata.files]\nwheel = [\n {file = \"wheel-1.0-py3-none-any.whl\", hash = \"" + sdistHash + "\"},\n" +
+		" {file = \"wheel-1.0.tar.gz\", hash = \"" + wheelHash + "\"},\n]\n" +
+		"requests = [\n {file = \"requests.whl\", hash = \"" + sdistHash + "\"},\n {file = \"requests.tar.gz\", hash = \"" + wheelHash + "\"},\n]\n"
+	entries = byName(parsePoetry([]byte(shared)))
+	if got := entries["wheel@1.0"]; len(got.Hashes) != 1 || got.Hashes[0] != sdistHash ||
+		got.DependencyType != dependencyTypeDev || got.Kind != kindLocal {
+		t.Errorf("file source = %+v, want the one file its URL names", got)
+	}
+	if got := entries["requests@2.32.3"]; len(got.Hashes) != 2 || got.DependencyType != dependencyTypeProd {
+		t.Errorf("index package = %+v, want both shared hashes", got)
+	}
+}

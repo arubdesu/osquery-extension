@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "discover.go",
         "parse.go",
+        "parse_poetry.go",
         "parse_uv.go",
         "python_project_packages.go",
         "warnings.go",
