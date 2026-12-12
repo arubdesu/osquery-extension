@@ -887,17 +887,25 @@ func uvRequirementNames(table map[string]any) bool {
 // uvRequirementSpecifier reports whether uv reads a requirement's `specifier`. A requirement's
 // source is an untagged enum flattened into it (`RequirementSourceWire`), whose registry form,
 // with `specifier`, is tried after the git, url, path, directory, editable and virtual forms, so
-// the specifier is read only when none of their keys is a string. A url that rust-url refuses
-// fails its form and reaches the registry form, and this table does not parse URLs, so the
-// specifier beside any url is not checked.
+// the specifier is read only when none of them matches: a string for each key, and for url a
+// `subdirectory` that is absent or a string. The git form takes any string, and uv then refuses
+// the file when rust-url refuses it (`TryFrom<RequirementSourceWire>`). A url that rust-url
+// refuses fails its form and reaches the registry form. This table does not parse either URL,
+// so neither refusal is caught. The registry form's `index` is a URL, and its `conflict` is not
+// read.
 func uvRequirementSpecifier(table map[string]any) bool {
 	for _, key := range []string{"git", "url", "path", "directory", "editable", "virtual"} {
-		if _, isString := table[key].(string); isString {
+		_, isString := table[key].(string)
+		// The url form also has an optional `subdirectory` path, and fails without a string one.
+		if _, subdirectoryOK := optionalString(table["subdirectory"]); isString &&
+			(key != "url" || subdirectoryOK) {
 			return true
 		}
 	}
+	// The registry form also has an optional `index` URL, so one that is not a string fails it.
 	specifier, ok := optionalString(table["specifier"])
-	return ok && uvSpecifiers(specifier)
+	_, indexOK := optionalString(table["index"])
+	return ok && indexOK && uvSpecifiers(specifier)
 }
 
 // uvGroupRequiresPython reports whether a `group-requires-python` table has group names for keys
@@ -1715,12 +1723,17 @@ func uvLocation(read uvPackage) (resolution, bool, string) {
 	case "registry":
 		if uvRegistryURL(read.sourceValue) {
 			// A `git+`, `hg+`, `svn+` or `bzr+` scheme is still an index URL, at its transport.
-			value := uvURLInput(read.sourceValue)
+			// rust-url reads such a scheme as not special, so it has a host only after `//`, and
+			// a `\` or a run of slashes is not rewritten.
+			value := uvSpecialSlashes(uvURLInput(read.sourceValue))
 			if scheme, rest, _ := strings.Cut(value, ":"); strings.Contains(scheme, "+") {
 				_, transport, _ := strings.Cut(scheme, "+")
 				value = transport + ":" + rest
+				if transport != "file" && !strings.HasPrefix(rest, "//") {
+					return resolution{Kind: kindRemote}, false, ""
+				}
 			}
-			location, ok := remoteLocation(uvSpecialSlashes(value), nil)
+			location, ok := remoteLocation(value, nil)
 			if location.Kind != kindLocal {
 				location.Kind = kindRemote
 			}

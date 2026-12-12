@@ -117,7 +117,7 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 		findings = append(findings,
 			projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})
 	}
-	for _, listed := range []*parseResult{&result, result.SearchAll} {
+	for _, listed := range []*parseResult{&result, result.SearchAll, result.SearchUnknown} {
 		for index := 0; listed != nil && index < len(listed.Entries); index++ {
 			listed.Entries[index].SourceFile = file
 		}
@@ -128,8 +128,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // buildRows lists one row per package in each of a project's lock files, in the order of
 // projectFiles. A package two of a project's lock files pin is a row for each, because source_file
 // says where each came from. A Pipfile.lock with several sources is listed with every index host
-// withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, one
-// with one source lists each index package from it only when the Pipfile was read and sets it, and
+// withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, with
+// a kind only for a package both settings install when the setting is not known, one with one
+// source lists each index package from it only when the Pipfile was read and sets it, and
 // its dropped values are a diagnostic row that marks its rows incomplete, as a finding would. A
 // Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host. A
 // Pipfile the scan could not read has its finding from the scan, and a missing one has none.
@@ -149,9 +150,11 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			notes = append(notes, row{SourceFile: pipfileFile,
 				Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
 		}
-		if file.SearchAll != nil && (setting == pipfileOn ||
-			(setting != pipfileOff && !file.SearchAllWhenOn)) {
+		switch {
+		case setting == pipfileOn && file.SearchAll != nil:
 			file = *file.SearchAll
+		case setting != pipfileOff && setting != pipfileOn && file.SearchUnknown != nil:
+			file = *file.SearchUnknown
 		}
 		for _, entry := range file.Entries {
 			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,

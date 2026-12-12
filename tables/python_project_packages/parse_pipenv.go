@@ -166,7 +166,7 @@ func parsePipenv(data []byte) parseResult {
 	case sources.remote && !sources.local:
 		anyKind = kindRemote
 	}
-	list := func(searchAll bool) parseResult {
+	list := func(mode pipenvListing) parseResult {
 		gathered := newCollector(pipenvSpecText)
 		for _, category := range order {
 			if notObject[category] {
@@ -177,20 +177,33 @@ func parsePipenv(data []byte) parseResult {
 			for _, entry := range categories[category] {
 				if !entry.replaced {
 					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
-						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, searchAll)
+						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, mode)
 				}
 			}
 		}
 		budget.mark(&gathered.result)
 		return gathered.finish()
 	}
-	result := list(false)
+	result := list(pipenvListOff)
 	if sources.count > 0 {
-		searchAll := list(true)
-		result.SearchAll, result.SearchAllWhenOn = &searchAll, sources.count == 1
+		searchAll := list(pipenvListOn)
+		result.SearchAll = &searchAll
+	}
+	if sources.count > 1 {
+		unknown := list(pipenvListUnknown)
+		result.SearchUnknown = &unknown
 	}
 	return result
 }
+
+// pipenvListing is the `install_search_all_sources` setting a Pipfile.lock is listed for.
+type pipenvListing int
+
+const (
+	pipenvListOff pipenvListing = iota
+	pipenvListOn
+	pipenvListUnknown
+)
 
 // pipenvIndexes are what a package's index is read from: the named sources pipenv's lookup
 // reaches, the first source when pipenv can read its name, the source named null, the first
@@ -469,9 +482,13 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			return false, false
 		}
 		valid = valid && hasURL
-		if pipenvKind(location) == kindLocal {
+		// pip is never given a source with an empty or null URL (`prepare_pip_source_args` and
+		// `prefetch_wheels`), so it does not count toward the kind pip may take a package from.
+		switch {
+		case location == "":
+		case pipenvKind(location) == kindLocal:
 			sources.local = true
-		} else {
+		default:
 			sources.remote = true
 		}
 		if sources.count++; sources.count == 1 {
@@ -522,7 +539,7 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
-	searchAll bool) {
+	mode pipenvListing) {
 	if entry.fields == nil {
 		gathered.drop()
 		return
@@ -639,13 +656,27 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 			resolved = &source
 		}
 		// With `install_search_all_sources` pip searches every source for every package, so the
-		// index a package names does not tell two apart.
+		// index a package names does not tell two apart, and pipenv stops the install when the
+		// first source has no URL (`prepare_pip_source_args`). With the setting not known, a
+		// package has a kind only when both settings install it, and keeps its named index.
+		// pipenv also stops a package's install from a named source with no URL.
+		firstHasURL := indexes.sole.location.Kind != ""
+		reached := resolved != nil && resolved.location.Kind != ""
 		switch {
-		case searchAll && indexes.count == 1:
+		case mode == pipenvListOn && indexes.count == 1:
 			found.location, found.locationOK = indexes.sole.location, indexes.sole.ok
-		case searchAll:
-			found.location.Kind = indexes.anyKind
-		case prefetched && resolved != nil:
+		case mode == pipenvListOn:
+			if firstHasURL {
+				found.location.Kind = indexes.anyKind
+			}
+		case mode == pipenvListUnknown:
+			if reached && firstHasURL {
+				found.location.Kind = indexes.anyKind
+			}
+			if resolved != nil {
+				found.index = resolved.identity
+			}
+		case prefetched && reached:
 			found.location.Kind, found.index = indexes.anyKind, resolved.identity
 		case resolved != nil:
 			found.location, found.locationOK, found.index = resolved.location, resolved.ok,

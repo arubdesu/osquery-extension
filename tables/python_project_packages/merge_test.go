@@ -1305,9 +1305,9 @@ func TestPipenvSearchAllListing(t *testing.T) {
 	remote := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "b", "url": "https://b.example/simple"}`)
 	mixed := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "b", "url": "file:///srv/simple"}`)
 	single := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
-	if !single.SearchAllWhenOn || byName(single)["requests@2.32.3"].Host != "pypi.org" ||
+	if single.SearchUnknown != nil || single.SearchAll == nil || byName(single)["requests@2.32.3"].Host != "pypi.org" ||
 		byName(single)["six@1.16.0"].Host != "pypi.org" {
-		t.Errorf("one source: %+v, want both from pypi.org and a listing only for the setting on", single)
+		t.Errorf("one source: %+v, want both from pypi.org and a listing for the setting on only", single)
 	}
 	if byName(remote)["requests@2.32.3"].Host != "pypi.org" || remote.DroppedValues != 0 ||
 		byName(remote)["six@1.16.0"].Host != "pypi.org" || remote.SearchAll == nil {
@@ -1925,27 +1925,32 @@ func TestPoetryMarkerUnchecked(t *testing.T) {
 }
 
 // TestPipenvSearchAllMerges: with `install_search_all_sources` the index a package names does not
-// tell two apart, so one package in two categories, one naming an index and one not, is one row,
-// and an unusable Pipfile that changes no package's kind or host has no row of its own.
+// tell two apart, so one package in two categories, one naming an index and one not, is one row.
+// With the setting not known the named index still may, so they are two rows, and an unusable
+// Pipfile that changes no package's kind or host has no row of its own.
 func TestPipenvSearchAllMerges(t *testing.T) {
 	lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
 		`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "file:///wheels/b"}]}, ` +
 		`"default": {"demo": {"version": "==1.0.0"}}, ` +
 		`"develop": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
-	if lock.SearchAll == nil || len(lock.SearchAll.Entries) != 1 {
-		t.Fatalf("%+v, want one listing with one row for the setting on", lock.SearchAll)
-	}
-	files := make([]parseResult, len(projectFiles))
-	files[slices.Index(projectFiles, pipenvLockFile)] = lock
-	files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
-	rows := buildRows(devclients.Project{}, files)
-	var codes []string
-	for _, built := range rows {
-		codes = append(codes, string(built.Warning.Code))
-	}
-	if len(rows) != 2 || rows[0].Entry.Kind != kindLocal ||
-		!slices.Equal(codes, []string{"", string(warnValuesDropped)}) {
-		t.Errorf("rows %+v, warnings %v, want one local row and values_dropped", rows, codes)
+	for setting, want := range map[pipfileSetting][]string{
+		pipfileOn:       {kindLocal, string(warnValuesDropped)},
+		pipfileUnusable: {kindLocal, kindLocal, string(warnValuesDropped)},
+	} {
+		files := make([]parseResult, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = lock
+		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: setting}
+		var got []string
+		for _, built := range buildRows(devclients.Project{}, files) {
+			if built.Warning.Code != "" {
+				got = append(got, string(built.Warning.Code))
+			} else {
+				got = append(got, built.Entry.Kind)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("setting %d: rows %v, want %v", setting, got, want)
+		}
 	}
 }
 
@@ -1990,6 +1995,87 @@ func TestUVScopedVersion(t *testing.T) {
 			if result.Malformed != wantMalformed {
 				t.Errorf("%s: %+v, want malformed %v", manifest, result, wantMalformed)
 			}
+		}
+	}
+}
+
+// TestPipenvEmptySourceURLs: pip is never given a source with an empty or null URL, so it does not
+// count toward the kind every source has, the setting on with such a first source stops the
+// install, and a prefetched package naming such a source has no kind.
+func TestPipenvEmptySourceURLs(t *testing.T) {
+	hash := `"sha256:` + strings.Repeat("a", 64) + `"`
+	for name, testCase := range map[string]struct {
+		sources, entry string
+		on             bool
+		kind           string
+	}{
+		"two empty, setting on":    {`{"name": "a", "url": ""}, {"name": "b", "url": null}`, `{"version": "==2.32.3"}`, true, ""},
+		"local and empty, on":      {`{"name": "a", "url": "file:///srv/simple"}, {"name": "b", "url": ""}`, `{"version": "==2.32.3"}`, true, kindLocal},
+		"empty first, on":          {`{"name": "a", "url": ""}, {"name": "b", "url": "https://b.example/simple"}`, `{"version": "==2.32.3", "index": "b"}`, true, ""},
+		"prefetched, empty source": {`{"name": "a", "url": "https://a.example/simple"}, {"name": "b", "url": ""}`, `{"version": "==2.32.3", "index": "b", "hashes": [` + hash + `]}`, false, ""},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + testCase.sources +
+			`]}, "default": {"requests": ` + testCase.entry + `}, "develop": {}}`))
+		if testCase.on {
+			result = *result.SearchAll
+		}
+		if entry := byName(result)["requests@2.32.3"]; entry.Kind != testCase.kind || entry.Host != "" {
+			t.Errorf("%s: %+v, want kind %q and no host", name, entry, testCase.kind)
+		}
+	}
+}
+
+// TestPipenvUnknownSetting: with several sources and the setting not known, a package whose
+// source pipenv's lookup does not reach, which stops the install when the setting is off, has no
+// kind, while one it reaches has the kind every source has.
+func TestPipenvUnknownSetting(t *testing.T) {
+	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		`{"name": "a", "url": "https://a.example/simple"}, {"name": "b", "url": "https://b.example/simple"}]}, ` +
+		`"default": {"requests": {"version": "==2.32.3", "index": "missing"}, ` +
+		`"six": {"version": "==1.16.0", "index": "b"}}, "develop": {}}`))
+	if result.SearchUnknown == nil {
+		t.Fatalf("%+v, want a listing for an unknown setting", result)
+	}
+	unknown := byName(*result.SearchUnknown)
+	if unknown["requests@2.32.3"].Kind != "" || unknown["six@1.16.0"].Kind != kindRemote ||
+		unknown["six@1.16.0"].Host != "" || result.SearchUnknown.DroppedValues != 2 {
+		t.Errorf("%+v, want requests with no kind and six remote, both withheld", *result.SearchUnknown)
+	}
+	if byName(*result.SearchAll)["requests@2.32.3"].Kind != kindRemote {
+		t.Errorf("%+v, want requests remote with the setting on", *result.SearchAll)
+	}
+}
+
+// TestUVRegistryVCSOpaque: rust-url reads a `git+https:` registry with no `//` as a path with no
+// host, so no host is reported and the value is counted.
+func TestUVRegistryVCSOpaque(t *testing.T) {
+	for registry, want := range map[string]string{
+		"git+https:example.com/simple":   "",
+		"git+https://example.com/simple": "example.com",
+		"https:example.com/simple":       "example.com",
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +
+			"source = { registry = \"" + registry + "\" }\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
+		entry := byName(result)["idna@3.10"]
+		if entry.Kind != kindRemote || entry.Host != want || (want == "") != (result.DroppedValues == 1) {
+			t.Errorf("%s: %+v, want remote at %q", registry, result, want)
+		}
+	}
+}
+
+// TestUVRequirementSourceForms: a requirement's url form fails with a `subdirectory` that is not a
+// string, and the registry form with an `index` that is not a string, so the specifier is read
+// in the first case and the file refused in the second.
+func TestUVRequirementSourceForms(t *testing.T) {
+	for requirement, wantMalformed := range map[string]bool{
+		`{ name = "idna", url = "https://example.com/idna.whl", subdirectory = 123, specifier = "not-valid" }`:   true,
+		`{ name = "idna", url = "https://example.com/idna.whl", subdirectory = "sub", specifier = "not-valid" }`: false,
+		`{ name = "idna", specifier = ">=1", index = 1 }`:                                                        true,
+		`{ name = "idna", specifier = ">=1", index = "https://pypi.org/simple" }`:                                false,
+	} {
+		result := parseUV([]byte(uvLock("[manifest]\nrequirements = ["+requirement+"]\n\n", uvRegistry("idna", "3.10"))))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", requirement, result, wantMalformed)
 		}
 	}
 }

@@ -82,11 +82,12 @@ type parseResult struct {
 	ValueLimit int
 	// SearchAll is a Pipfile.lock listed as pipenv installs it when the Pipfile sets
 	// `install_search_all_sources`: with several sources, every index host withheld, and with one,
-	// every index package from it. SearchAllWhenOn is true for one source, where SearchAll is
-	// what pipenv installs only when the Pipfile sets it, as a package whose source pipenv's
-	// lookup does not reach otherwise stops the install.
-	SearchAll       *parseResult
-	SearchAllWhenOn bool
+	// every index package from it. SearchUnknown, for several sources, is the listing when the
+	// setting is not known: every index host withheld, and a kind only for a package both settings
+	// install, as a package whose source pipenv's lookup does not reach stops the install when the
+	// setting is off. With one source, the listing for an unknown setting is the one for off.
+	SearchAll     *parseResult
+	SearchUnknown *parseResult
 	// Pipfile is what a Pipfile says of `install_search_all_sources`.
 	Pipfile pipfileSetting
 	// Unchecked counts values the tool reads that this table does not check, a uv.lock
