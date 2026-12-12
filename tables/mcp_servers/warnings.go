@@ -265,8 +265,8 @@ var warnSentences = map[warnCode]string{
 	warnCancelledInHome: "the query was cancelled part way through this account, so some " +
 		"of its configuration may not be listed",
 	warnAppDataUndetermined: "the roaming application data location could not be " +
-		"determined for this account, so its editor and agent configuration may not be " +
-		"listed; the conventional location was inspected instead",
+		"determined or was refused for this account, so the conventional location is used " +
+		"in its place, and its editor and agent configuration may not be listed",
 	warnAppDataRedirectedOut: "roaming application data for this account is redirected " +
 		"outside the profile, which is not inspected, so its editor and agent " +
 		"configuration is not listed",

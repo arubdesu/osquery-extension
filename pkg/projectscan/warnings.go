@@ -134,8 +134,8 @@ var sentenceTemplates = map[Code]string{
 		"of its projects may not be listed",
 
 	WarnAppDataUndetermined: "the roaming application data location could not be " +
-		"determined for this account, so projects its editors record may not be listed; " +
-		"the conventional location was inspected instead",
+		"determined or was refused for this account, so the conventional location is used " +
+		"in its place, and projects its editors record may not be listed",
 	WarnAppDataRedirectedOut: "roaming application data for this account is redirected " +
 		"outside the profile, which is not inspected, so projects its editors record are " +
 		"not listed",
