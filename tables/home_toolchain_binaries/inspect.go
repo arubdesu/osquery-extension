@@ -361,7 +361,9 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 	budget := query.maxHashBytes - query.hashedBytes
 	counted := &countingReader{file: file, limit: min(query.maxVersionBytes, budget)}
 	defer func() { query.hashedBytes += counted.read }()
-	var image io.ReaderAt = counted
+	// The section reader ends every read at the file's end, so a header claiming more than the
+	// file has is not charged for bytes that are not there.
+	var image io.ReaderAt = io.NewSectionReader(counted, 0, size)
 	if found.format == formatMachO {
 		offset, length, err := machosig.Slice(counted, size, query.host)
 		if err == nil && length < 0 {

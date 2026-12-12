@@ -230,7 +230,7 @@ func checkValues(entry *binaryEntry) int {
 		entry.ModulePath = ""
 		dropped++
 	}
-	if entry.GoVersion != "" && !goToolchain.MatchString(entry.GoVersion) {
+	if entry.GoVersion != "" && !validGoVersion(entry.GoVersion) {
 		entry.GoVersion = ""
 		dropped++
 	}
@@ -246,9 +246,17 @@ func validVersion(value string) bool {
 	return moduleVersion.MatchString(value) && !redact.ContainsDistinctiveToken(value)
 }
 
+// validModulePath leaves out redact.Secret. A module path has no assignment for it to find, and
+// the formats it adds to ContainsDistinctiveToken, a bare sk- and gitlab-<word>-, are ones
+// repository names such as sk-payments-service-client share.
 func validModulePath(value string) bool {
-	return modulePath.MatchString(value) && !redact.ContainsDistinctiveToken(value) &&
-		redact.Secret(value) == value
+	return modulePath.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+}
+
+// validGoVersion checks the experiment list too, which a crafted binary can fill with anything
+// its grammar admits.
+func validGoVersion(value string) bool {
+	return goToolchain.MatchString(value) && !redact.ContainsDistinctiveToken(value)
 }
 
 // The closed sets of the type, link_status, format and signing_status columns.
@@ -287,7 +295,7 @@ func publish(r row) map[string]string {
 	published["team_id"] = checked(entry.TeamID, teamID.MatchString)
 	published["version"] = checked(entry.Version, validVersion)
 	published["module_path"] = checked(entry.ModulePath, validModulePath)
-	published["go_version"] = checked(entry.GoVersion, goToolchain.MatchString)
+	published["go_version"] = checked(entry.GoVersion, validGoVersion)
 	published["version_source"] = projectscan.ClosedValue(entry.VersionSource,
 		allowedVersionSources)
 	published["sha256"] = checked(entry.SHA256, sha256Hex.MatchString)

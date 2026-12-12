@@ -185,7 +185,8 @@ func TestTheVersionIsReadFromTheChosenSlice(t *testing.T) {
 }
 
 // TestGoValuesOutsideTheirGrammarAreDropped: a version, module path or toolchain outside its
-// grammar, or a module path with a credential format, is dropped and counted.
+// grammar, or with a credential format, is dropped and counted, and a module path that only
+// shares a prefix with one is reported.
 func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
 	entry := binaryEntry{Version: "1.2.3", ModulePath: "github.com/ghp_" + strings.Repeat("a1", 18),
 		GoVersion: "devel go1.28-abcdef Mon Jan 1"}
@@ -202,10 +203,29 @@ func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
 	if published := publish(row{Entry: binaryEntry{Name: "tool", Version: token}}); published["version"] != "" {
 		t.Errorf("publish reported version %q, want it dropped", published["version"])
 	}
+	// A toolchain inside the grammar with an access key ID as its experiment.
+	toolchain := "go1.27.3-X:AKIA" + strings.Repeat("Q7", 8)
+	entry = binaryEntry{GoVersion: toolchain, VersionSource: versionSourceGo}
+	if dropped := checkValues(&entry); dropped != 1 || entry.GoVersion != "" {
+		t.Errorf("dropped %d, entry = %+v, want the toolchain dropped", dropped, entry)
+	}
+	if published := publish(row{Entry: binaryEntry{Name: "tool", GoVersion: toolchain}}); published["go_version"] != "" {
+		t.Errorf("publish reported go_version %q, want it dropped", published["go_version"])
+	}
 	entry = binaryEntry{Version: "v0.0.0-20260101000000-abcdef123456+dirty",
 		ModulePath: "golang.org/x/tools/gopls", GoVersion: "go1.27.5-X:arenas,nogreenteagc"}
 	if dropped := checkValues(&entry); dropped != 0 {
 		t.Errorf("dropped %d of %+v, want none", dropped, entry)
+	}
+	// Repository names that share a prefix with a credential format redact.String knows but
+	// that ordinary identifiers also have.
+	for _, path := range []string{"github.com/example/sk-payments-service-client",
+		"gitlab.com/example/gitlab-ci-pipeline-exporter-tools"} {
+		entry = binaryEntry{ModulePath: path}
+		if dropped := checkValues(&entry); dropped != 0 || publish(row{Entry: binaryEntry{Name: "tool",
+			ModulePath: path}})["module_path"] != path {
+			t.Errorf("module path %s dropped, want it reported", path)
+		}
 	}
 }
 
@@ -308,5 +328,53 @@ func TestAToolchainWithAnExperimentIsReported(t *testing.T) {
 	if tool == nil || tool["go_version"] != build.GoVersion || tool["scan_complete"] != "1" ||
 		tool["warning"] != "" {
 		t.Errorf("tool = %v, want go_version %s, complete", tool, build.GoVersion)
+	}
+}
+
+// TestASmallELFDoesNotSpendTheBudget: an ELF file of a few hundred bytes whose program and section
+// headers claim a gigabyte of build information is read only as far as its end, so 4 KiB left in
+// the budget covers it. debug/buildinfo searches the claimed segment in chunks larger than the
+// file, which a reader not clamped to the file's size charges in full.
+func TestASmallELFDoesNotSpendTheBudget(t *testing.T) {
+	const headerSize, programSize, sectionSize = 64, 56, 64
+	names := "\x00.go.buildinfo\x00.shstrtab\x00"
+	sectionsAt := headerSize + programSize + len(names)
+	image := make([]byte, sectionsAt+3*sectionSize)
+	copy(image, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(image[16:], 2)    // ET_EXEC
+	binary.LittleEndian.PutUint16(image[18:], 0x3e) // EM_X86_64
+	binary.LittleEndian.PutUint32(image[20:], 1)
+	binary.LittleEndian.PutUint64(image[32:], headerSize)         // e_phoff
+	binary.LittleEndian.PutUint64(image[40:], uint64(sectionsAt)) // e_shoff
+	binary.LittleEndian.PutUint16(image[52:], headerSize)
+	binary.LittleEndian.PutUint16(image[54:], programSize)
+	binary.LittleEndian.PutUint16(image[56:], 1)
+	binary.LittleEndian.PutUint16(image[58:], sectionSize)
+	binary.LittleEndian.PutUint16(image[60:], 3)
+	binary.LittleEndian.PutUint16(image[62:], 2) // e_shstrndx
+	program := image[headerSize:]
+	binary.LittleEndian.PutUint32(program[0:], 1)       // PT_LOAD
+	binary.LittleEndian.PutUint64(program[16:], 0x1000) // p_vaddr
+	binary.LittleEndian.PutUint64(program[32:], 1<<30)  // p_filesz
+	binary.LittleEndian.PutUint64(program[40:], 1<<30)  // p_memsz
+	copy(image[headerSize+programSize:], names)
+	buildInfo := image[sectionsAt+sectionSize:]
+	binary.LittleEndian.PutUint32(buildInfo[0:], 1)       // sh_name
+	binary.LittleEndian.PutUint32(buildInfo[4:], 1)       // SHT_PROGBITS
+	binary.LittleEndian.PutUint64(buildInfo[16:], 0x1000) // sh_addr
+	binary.LittleEndian.PutUint64(buildInfo[32:], 1<<30)  // sh_size
+	shstrtab := image[sectionsAt+2*sectionSize:]
+	binary.LittleEndian.PutUint32(shstrtab[0:], 15) // sh_name
+	binary.LittleEndian.PutUint32(shstrtab[4:], 3)  // SHT_STRTAB
+	binary.LittleEndian.PutUint64(shstrtab[24:], headerSize+programSize)
+	binary.LittleEndian.PutUint64(shstrtab[32:], uint64(len(names)))
+	state := newQueryState(nil, testSeams(), "linux")
+	state.hashedBytes = state.maxHashBytes - 4096
+	found := inspection{format: formatELF, complete: true}
+	if !state.readVersion(bytes.NewReader(image), int64(len(image)), &found) {
+		t.Fatalf("readVersion stopped at the budget, warnings %+v", found.finding)
+	}
+	if found.version.source != "" || !found.finding.Empty() {
+		t.Errorf("found %+v, want no version and no finding", found)
 	}
 }

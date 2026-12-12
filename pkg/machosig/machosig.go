@@ -373,14 +373,16 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 	if count == 0 {
 		return 0, -1, nil
 	}
+	const entrySize = 20 // struct fat_arch
+	// fatfile_validate_fatarches refuses a table longer than the file before anything else, so a
+	// short file is malformed whatever count it claims.
+	if uint64(count) > uint64(size-8)/entrySize {
+		return 0, -1, nil
+	}
 	if count > maxSlices {
 		return 0, 0, ErrTooLarge
 	}
-	const entrySize = 20 // struct fat_arch
 	table := make([]byte, int(count)*entrySize)
-	if int64(8+len(table)) > size {
-		return 0, -1, nil
-	}
 	if err := readFull(file, table, 8); err != nil {
 		return 0, 0, err
 	}
@@ -402,10 +404,15 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 			current.offset > uint64(size) || current.length > uint64(size)-current.offset {
 			return 0, -1, nil
 		}
+		// The overlap test is fatfile_validate_fatarches' own, which is not symmetric: an earlier
+		// slice starting where a later one starts overlaps it unless the earlier one is empty,
+		// even when the later one is empty.
 		for _, earlier := range slices[:index] {
-			if earlier.cpuType == current.cpuType && earlier.subtype == current.subtype ||
-				earlier.offset < current.offset+current.length &&
-					current.offset < earlier.offset+earlier.length {
+			overlaps := current.offset < earlier.offset+earlier.length
+			if earlier.offset > current.offset {
+				overlaps = earlier.offset < current.offset+current.length
+			}
+			if earlier.cpuType == current.cpuType && earlier.subtype == current.subtype || overlaps {
 				return 0, -1, nil
 			}
 		}
