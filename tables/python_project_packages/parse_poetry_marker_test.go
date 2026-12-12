@@ -3,6 +3,7 @@ package python_project_packages
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -33,13 +34,26 @@ func TestPoetryCoreMarkerCases(t *testing.T) {
 			len(cases.Version), len(cases.Generic))
 	}
 	// Two platform_release versions that are not plain releases may be merged into one this table
-	// does not build, so this case is read and flagged.
+	// does not build, so this case is read and flagged, and so is each read case with an `in` or
+	// `not in` comparison on a version-like name, on either side.
 	merged := `platform_release < '5.10.123-tegra' and platform_release >= '4.9.254-tegra'`
+	versionIn := regexp.MustCompile(`(?:^|[\s(])(?:not )?in\s*(?:python_version|python_full_version|` +
+		`platform_release|implementation_version)|(?:python_version|python_full_version|` +
+		`platform_release|implementation_version)\s*(?:not )?in[\s'"]`)
+	flagged := 0
 	for _, testCase := range cases.Markers {
 		marker, want := testCase[0].(string), testCase[1].(bool)
-		if got, unchecked := poetryMarker(marker); got != want || unchecked != (marker == merged) {
+		wantUnchecked := want && (marker == merged || versionIn.MatchString(marker))
+		got, unchecked := poetryMarker(marker)
+		if got != want || (got && unchecked != wantUnchecked) {
 			t.Errorf("poetryMarker(%q) = %v, %v, want %v", marker, got, unchecked, want)
 		}
+		if got && unchecked {
+			flagged++
+		}
+	}
+	if flagged != 15 {
+		t.Errorf("%d read cases flagged, want 15", flagged)
 	}
 	for _, testCase := range cases.Version {
 		constraint, pep440, want := testCase[0].(string), testCase[1].(bool), testCase[2].(bool)
@@ -130,14 +144,14 @@ func TestPoetryMarkerUnchecked(t *testing.T) {
 		`python_version == "dev" or python_version >= "0"`:                              {true, true},
 		`platform_release >= "5.10.0-1-amd64" and platform_release < "6"`:               {true, true},
 		`python_version >= "3.8" and python_version < "4.0"`:                            {true, false},
-		`python_version in "3.8 3.9" or python_full_version == "3.10.1"`:                {true, false},
+		`python_version in "3.8 3.9" or python_full_version == "3.10.1"`:                {true, true},
 		`python_version >= "3.8a1" and os_name == "nt"`:                                 {true, false},
 		`python_version >= "3.8a1" or python_version >= "3.8a1"`:                        {true, false},
-		`"tegra" in platform_release and platform_release >= "5.10.0-1-x"`:              {true, false},
+		`"tegra" in platform_release and platform_release >= "5.10.0-1-x"`:              {true, true},
 		`python_version >= "3" and "3.8" in python_full_version`:                        {true, true},
 		`python_version == "3" or "3.8" not in python_full_version`:                     {true, true},
 		`"foo | bar" in platform_release and "foo" not in platform_release`:             {true, true},
-		`"a" in platform_release and "b" not in platform_release`:                       {true, false},
+		`"a" in platform_release and "b" not in platform_release`:                       {true, true},
 		`"a" in platform_release or "b" in platform_release or "c" in platform_release`: {true, true},
 		`os_name in 'a "x"IN' and os_name != "a"`:                                       {true, true},
 		`sys.platform in 'a "x"IN' and sys_platform != "a"`:                             {true, true},
@@ -150,6 +164,11 @@ func TestPoetryMarkerUnchecked(t *testing.T) {
 		`python_full_version in "3" and "3" in python_full_version`:                     {true, true},
 		`os_name in "a" and "a" in os.name`:                                             {true, true},
 		`os_name in "a" and "a" not in os_name`:                                         {true, false},
+		`python_version in "3.8"`:                                                       {true, true},
+		`python_full_version not in "3.8.1"`:                                            {true, true},
+		`"tegra" in platform_release`:                                                   {true, true},
+		`implementation_version in "3.8"`:                                               {true, true},
+		`os_name in "nt posix"`:                                                         {true, false},
 	} {
 		if ok, unchecked := poetryMarker(marker); ok != want[0] || unchecked != want[1] {
 			t.Errorf("poetryMarker(%q) = %v, %v, want %v, %v", marker, ok, unchecked, want[0], want[1])
@@ -190,12 +209,13 @@ func TestPoetryMarkerAllocation(t *testing.T) {
 
 // TestPoetryMarkerSharedForms: a comparison read with the string on the left in one package and
 // on the right in a later one, or the reverse, leaves the later package unchecked, as Poetry's
-// merge cache is shared, and other packages are not.
+// merge cache is shared, and other packages are not. An `in` or `not in` comparison on a
+// version-like name is unchecked in every package.
 func TestPoetryMarkerSharedForms(t *testing.T) {
-	swapped := `markers = "\"3\" in python_full_version"`
-	merged := `markers = "python_full_version == \"3.9.0\" or \"3\" in python_full_version"`
-	plain := `markers = "python_version == \"3.9.0\" or python_full_version in \"3\""`
-	other := `markers = "python_version == \"3.9.0\" or python_full_version in \"4\""`
+	swapped := `markers = "\"a\" in os_name"`
+	plain := `markers = "sys_platform == \"linux\" or os.name in \"a\""`
+	other := `markers = "sys_platform == \"linux\" or os_name in \"b\""`
+	version := `markers = "python_full_version in \"4\""`
 	for name, testCase := range map[string]struct {
 		first, second string
 		want          int
@@ -203,8 +223,7 @@ func TestPoetryMarkerSharedForms(t *testing.T) {
 		"swapped first": {swapped, plain, 1},
 		"plain first":   {plain, swapped, 1},
 		"no twin":       {swapped, other, 0},
-		// The merge of a swapped python_full_version with another one is unchecked on its own.
-		"merged first": {merged, plain, 2},
+		"version-like":  {swapped, version, 1},
 	} {
 		result := parsePoetry([]byte(poetryLock("2.1",
 			poetryPackage("aaa", "1.0", `groups = ["main"]`, "files = []", testCase.first),

@@ -53,8 +53,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"python-versions or marker that only an older packaging release or another Python " +
 		"version reads, a python-versions constraint whose emptiness is not decided, or a " +
 		"marker nested more than 100 deep, with a number of more than 4300 digits, with " +
-		"comparisons Poetry may merge into one it reads back differently, or with a comparison " +
-		"another marker in the file has with the string on the other side, are in a form the " +
+		"comparisons Poetry may merge into one it reads back differently, with an in or not in " +
+		"comparison on a version-like name, or with a comparison another marker in the file " +
+		"has with the string on the other side, are in a form the " +
 		"tool reads and this table does not check, so the tool may refuse the file, and its " +
 		"packages are listed",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +

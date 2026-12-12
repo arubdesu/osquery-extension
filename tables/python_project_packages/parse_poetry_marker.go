@@ -172,6 +172,9 @@ func (parser *poetryMarkerParser) item() bool {
 			parser.merges[class] = map[string]int{}
 		}
 		parser.merges[class][name+"\x00"+operator+"\x00"+value] = level
+		if (operator == "in" || operator == "not in") && poetryCachedVersionNames[name] {
+			parser.unchecked = true
+		}
 		if operator == "in" || operator == "not in" {
 			// The comparison as `SingleMarker` compares it, with white space trimmed so that
 			// two values read alike are never missed, and a bit for each side the string is on.
@@ -209,6 +212,14 @@ func poetryMergeClass(name string, swapped bool) string {
 	}
 	return name
 }
+
+// poetryCachedVersionNames are the version-like names whose `in` and `not in` comparisons are
+// unchecked wherever they are. A comparison with the string on the other side reads as another
+// constraint and compares equal in poetry-core's process-wide merge cache, and Poetry parses
+// markers before the lock file's, such as `pyproject.toml` dependency markers, which this table
+// does not read. No alias in `ALIASES` names one of them.
+var poetryCachedVersionNames = map[string]bool{"python_version": true, "python_full_version": true,
+	"platform_release": true, "implementation_version": true}
 
 // poetryMarkerAliases is `ALIASES` of markers.py.
 var poetryMarkerAliases = map[string]string{"os.name": "os_name", "sys.platform": "sys_platform",
