@@ -27,13 +27,15 @@ func (ctx *cancelAfterChecks) Err() error {
 }
 
 // TestApprovalSettingsAreNotReadAfterCancellation: a query cancelled after a project's .mcp.json
-// was read opens none of the approval settings files, and reports the scan as stopped rather
-// than returning the server as complete.
+// was read opens no further approval settings file and reports the scan as stopped. The servers
+// that file declared are still listed, complete, with the approval the files already read
+// establish: a rejection stands, and an approval is unknown because a file was not read.
 func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 	home := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(home, "proj", ".mcp.json"),
-		`{"mcpServers":{"srv":{"command":"srv"}}}`)
-	testutil.WriteFile(t, filepath.Join(home, claudeSettingsRel), `{"enabledMcpjsonServers":["srv"]}`)
+		`{"mcpServers":{"srv":{"command":"srv"},"off":{"command":"off"}}}`)
+	testutil.WriteFile(t, filepath.Join(home, claudeSettingsRel),
+		`{"enabledMcpjsonServers":["srv"],"disabledMcpjsonServers":["off"]}`)
 	claude := map[devclients.Origin]struct{}{devclients.OriginClaudeJSON: {}}
 	projects := []projectRef{{Rel: "proj", Abs: filepath.Join(home, "proj"), Origins: claude,
 		TrustDialogAccepted: true, Approval: claudeApproval{Known: true}}}
@@ -48,10 +50,20 @@ func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 		if !stopped {
 			t.Errorf("%d checks passing: stopped = false, want true", passing)
 		}
+		// The user settings file, which rejects off, was read once three checks pass.
+		wantOff := approvalUnknown
+		if passing >= 3 {
+			wantOff = approvalDisabled
+		}
+		got := map[string]Server{}
 		for _, row := range rows {
-			if row.ServerName == "srv" {
-				t.Errorf("%d checks passing: srv was reported after the cancellation: approval %q",
-					passing, row.Approval)
+			got[row.ServerName] = row
+		}
+		for name, want := range map[string]approvalState{"srv": approvalUnknown, "off": wantOff} {
+			row, listed := got[name]
+			if !listed || row.Approval != want || !row.ScanComplete {
+				t.Errorf("%d checks passing: %s listed = %v, approval %q, scan_complete %v; want listed, %q, complete",
+					passing, name, listed, row.Approval, row.ScanComplete, want)
 			}
 		}
 		if ctx.checks != 0 {

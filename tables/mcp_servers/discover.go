@@ -1251,6 +1251,7 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			if rows == nil {
 				continue
 			}
+			stopAfterThis := false
 			// The approval settings bear only on the servers a .mcp.json declares, so they are
 			// read once, and only after that file was read and declares one: the account-wide
 			// file once per home, and the project's own files once per project. A project with
@@ -1261,28 +1262,31 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			if src.client == "claude_code" && !approvalRead && declaresServers(rows) {
 				approvalRead = true
 				// Each settings file is a read like any probe, so the budget is checked before
-				// each. A stop here drops this file's servers, whose approval was never read,
-				// and reports the scan as stopped.
+				// each. A stop opens no further file and ends the scan after this .mcp.json's
+				// servers are listed: they were read in full, and their approval is what the files
+				// already read establish, so a rejection stands and an approval is unknown.
 				budgetRemains := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
-				if !userSettingsRead {
-					if !budgetRemains() {
-						return append(out, aggregatedRefusals(user, home, refusals)...), true
+				if !userSettingsRead && !budgetRemains() {
+					stopAfterThis = true
+					// userSettings is unread and so not Known: the project's recorded rejections
+					// stand and its approvals are unknown.
+					project.Approval = userSettings.merge(project.Approval)
+				} else {
+					if !userSettingsRead {
+						userSettingsRead = true
+						var userWarnings []warning
+						userSettings, userWarnings = userApprovalSettings(home, owner)
+						for _, w := range userWarnings {
+							out = append(out, diagnosticRow(user, home, "", w))
+						}
 					}
-					userSettingsRead = true
-					var userWarnings []warning
-					userSettings, userWarnings = userApprovalSettings(home, owner)
-					for _, w := range userWarnings {
-						out = append(out, diagnosticRow(user, home, "", w))
+					evidence, settingsWarnings, stopped := projectApprovalSettings(
+						home, owner, project.Rel, project.TrustDialogAccepted, budgetRemains)
+					stopAfterThis = stopped
+					project.Approval = userSettings.merge(project.Approval).overlay(evidence)
+					for _, w := range settingsWarnings {
+						out = append(out, diagnosticRow(user, project.Abs, "claude_code", w))
 					}
-				}
-				evidence, settingsWarnings, stopped := projectApprovalSettings(
-					home, owner, project.Rel, project.TrustDialogAccepted, budgetRemains)
-				if stopped {
-					return append(out, aggregatedRefusals(user, home, refusals)...), true
-				}
-				project.Approval = userSettings.merge(project.Approval).overlay(evidence)
-				for _, w := range settingsWarnings {
-					out = append(out, diagnosticRow(user, project.Abs, "claude_code", w))
 				}
 			}
 			// Approval is per server and comes from the project, which is why it is stamped
@@ -1304,6 +1308,9 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			}
 			seen[path] = struct{}{}
 			out = append(out, rows...)
+			if stopAfterThis {
+				return append(out, aggregatedRefusals(user, home, refusals)...), true
+			}
 		}
 	}
 	return append(out, aggregatedRefusals(user, home, refusals)...), false

@@ -405,8 +405,9 @@ func userApprovalSettings(home, owner string) (claudeApproval, []warning) {
 //
 // Applied lowest precedence first, so the local file's scalar overrides the committed one's.
 //
-// budgetRemains is asked before each file is opened. When it says no, the reads stop and stopped
-// is true, and the caller discards the evidence, since a half-read pair is not the answer.
+// budgetRemains is asked before each file is opened. When it says no, the reads stop, stopped is
+// true, and the evidence read so far is returned with Known false: a rejection already read
+// stands, and an approval is unknown because a file was not read.
 func projectApprovalSettings(home, owner, projRel string, trusted bool,
 	budgetRemains func() bool) (claudeApproval, []warning, bool) {
 	committed := cannotApprove
@@ -426,7 +427,8 @@ func projectApprovalSettings(home, owner, projRel string, trusted bool,
 		{relFile: filepath.Join(".claude", "settings.local.json"), eligibility: local},
 	} {
 		if !budgetRemains() {
-			return claudeApproval{}, nil, true
+			out.Known = false
+			return out, warnings, true
 		}
 		evidence, sourceWarnings := readApprovalSettings(home, owner, projRel, source)
 		out = out.overlay(evidence)
