@@ -107,7 +107,8 @@ func repoLocation(raw string) (location, bool) {
 	case repoMeta:
 		return location{Kind: kindMeta}, true
 	}
-	if len(raw) > maxRepoLen {
+	// An empty location, which pre-commit accepts as a string, names no kind git fetches.
+	if raw == "" || len(raw) > maxRepoLen {
 		return location{}, false
 	}
 	clean := credentialFree(raw)

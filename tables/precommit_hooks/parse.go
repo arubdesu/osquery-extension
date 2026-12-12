@@ -145,7 +145,7 @@ func parseConfig(data []byte) configResult {
 	if !utf8.Valid(data) {
 		return configResult{Malformed: true}
 	}
-	data = devclients.StripBOM(data)
+	data = asYAML11(devclients.StripBOM(data))
 	document, err := loadDocument(data)
 	if err == nil {
 		checker := treeChecker{anchors: map[string]struct{}{}, merges: map[*yaml.Node]bool{}}
@@ -171,6 +171,44 @@ func refused(err error) configResult {
 	var malformed errMalformed
 	errors.As(err, &malformed)
 	return configResult{Malformed: true, ErrorLine: malformed.line}
+}
+
+// asYAML11 rewrites a `%YAML 1.2` directive in the prologue as `%YAML 1.1`, the same length, so
+// line numbers are unchanged. libyaml, which PyYAML's CSafeLoader uses, accepts a 1.1 or 1.2
+// directive and PyYAML types the document by YAML 1.1 either way, while yaml.v3 refuses 1.2. The
+// prologue is the lines before the document: blank lines, comments and directives. The data is
+// copied once, only when it has such a directive.
+func asYAML11(data []byte) []byte {
+	var rewritten []byte
+	for offset := 0; offset < len(data); {
+		end := bytes.IndexByte(data[offset:], '\n')
+		if end < 0 {
+			end = len(data) - offset
+		}
+		line := data[offset : offset+end]
+		trimmed := bytes.TrimLeft(line, " \t\r")
+		switch {
+		case len(trimmed) == 0 || trimmed[0] == '#':
+		case len(line) > 5 && bytes.HasPrefix(line, []byte("%YAML")) && (line[5] == ' ' || line[5] == '\t'):
+			version := bytes.TrimLeft(line[5:], " \t")
+			if bytes.HasPrefix(version, []byte("1.2")) &&
+				(len(version) == 3 || bytes.IndexByte([]byte(" \t\r"), version[3]) >= 0) {
+				if rewritten == nil {
+					rewritten = bytes.Clone(data)
+				}
+				rewritten[offset+len(line)-len(version)+2] = '1'
+			}
+		case line[0] == '%':
+		default:
+			offset = len(data)
+			continue
+		}
+		offset += end + 1
+	}
+	if rewritten == nil {
+		return data
+	}
+	return rewritten
 }
 
 // loadDocument parses the one YAML document a file contains. yaml.load refuses a stream with a

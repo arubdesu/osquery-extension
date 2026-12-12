@@ -5,7 +5,6 @@ import (
 	"context"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -127,14 +126,23 @@ func cloneRows(home, owner, cloneRel string) []row {
 	}
 	var findings []row
 	if links > 0 || truncated {
-		findings = append(findings, note("", projectscan.Warning{Code: warnCloneIncomplete,
-			Count: links, Limit: maxCloneEntries})...)
+		incomplete := projectscan.Warning{Code: warnCloneIncomplete, Count: links}
+		if truncated {
+			incomplete.Limit = maxCloneEntries
+		}
+		findings = append(findings, note("", incomplete)...)
 	}
-	hasGit := slices.Contains(names, ".git")
-	// A directory with no .git is one Store.make_local created, unless .git may be a link the
-	// listing left out or past its cap, which leaves the kind unknown.
+	// .git is opened by name rather than looked for in the listing, which leaves out a symbolic
+	// link, a file and an entry past its cap. Only an absent .git is the directory
+	// Store.make_local created. Anything else is read as a clone, so a .git this scan refuses
+	// is a finding about its FETCH_HEAD.
+	gitDir, gitErr := fsscan.OpenBeneath(home, filepath.Join(cloneRel, ".git"))
+	if gitErr == nil {
+		_ = gitDir.Close()
+	}
+	hasGit := gitErr == nil || fsscan.ClassifyError(gitErr) != fsscan.ClassAbsent
 	entry := hookEntry{Source: sourceCache, CachePath: cachePath}
-	if !hasGit && links == 0 && !truncated {
+	if !hasGit {
 		entry.RepoKind = kindLocal
 	}
 	if hasGit {
@@ -187,8 +195,7 @@ func cloneRows(home, owner, cloneRel string) []row {
 	if unread && links == 0 && !truncated {
 		findings = append(findings, note("", projectscan.Warning{Code: warnCloneIncomplete})...)
 	}
-	// A clone with no environment listed is one row, unless nothing says what it is.
-	if len(rows) == 0 && entry.RepoKind != "" {
+	if len(rows) == 0 {
 		rows = []row{{Entry: entry}}
 	}
 	complete := len(findings) == 0
@@ -290,6 +297,9 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		rev, location, clear := splitNote(match[3])
 		if !clear {
 			record.dropped++
+		} else if location == "" {
+			// git always writes the location it fetched from.
+			return fetchRecord{}, false
 		}
 		if lines == 0 {
 			firstLocation, record.rev, forMerge = location, rev, match[2] == ""

@@ -122,8 +122,8 @@ func TestCacheFindings(t *testing.T) {
 	}
 }
 
-// TestCacheEntriesThisScanCannotDecide: a .git that is a symbolic link leaves the clone's kind
-// unknown rather than local, an install state that is a symbolic link or sits under an
+// TestCacheEntriesThisScanCannotDecide: a .git that is a symbolic link or a file is read as a
+// clone, so its FETCH_HEAD is a finding and the clone lists nothing rather than reading as local, an install state that is a symbolic link or sits under an
 // environment directory named with a path makes the clone incomplete, a directory named
 // .install_state_v2 counts as pre-commit's os.path.exists counts it, and one named
 // .install_state_v1, which pre-commit reads as a file, does not.
@@ -139,6 +139,8 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, ".git"), filepath.Join(linkedGit, ".git")); err != nil {
 		t.Fatal(err)
 	}
+	gitFile := writeClone(t, home, "repoeeeeeeee", "", "")
+	testutil.WriteFile(t, filepath.Join(gitFile, ".git"), "gitdir: elsewhere\n")
 	linkedState := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
 	if err := os.MkdirAll(filepath.Join(linkedState, "py_env-python3"), 0o700); err != nil {
 		t.Fatal(err)
@@ -165,7 +167,10 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	}
 	incomplete := "   0 " + warnSentences[warnCloneIncomplete]
 	for clone, want := range map[string][]string{
-		linkedGit:   {incomplete + " [count=1; limit=4096]"},
+		linkedGit: {incomplete + " [count=1]", "   0 " + fetchHeadFile + ": " +
+			warnSentences[warnGitFileUnreadable] + " [reason=refused_path]"},
+		gitFile: {"   0 " + fetchHeadFile + ": " + warnSentences[warnGitFileUnreadable] +
+			" [reason=refused_path]"},
 		linkedState: {"cache remote  0 ", incomplete},
 		pathVersion: {"cache remote  0 ", incomplete},
 		markerDirs:  {"cache remote python 1 "},
@@ -223,6 +228,9 @@ func TestParseFetchHead(t *testing.T) {
 		{commitA + "\t\ttag 'v1'x' of https://github.com/org/hooks.git\n", kindRemote, "github.com", "", 1, true},
 		// Two `' of ` leave the split unclear, so neither the revision nor the location is read.
 		{commitA + "\t\ttag 'v1' of x' of https://github.com/org/hooks.git\n", "", "", "", 2, true},
+		// git always writes a location.
+		{commitA + "\t\ttag 'v1' of \n", "", "", "", 0, false},
+		{commitA + "\t\t\n", "", "", "", 0, false},
 		{"", "", "", "", 0, false},
 		{commitA + " tag 'v1' of https://example.com/x\n", "", "", "", 0, false},
 		{strings.ToUpper(commitA) + "\t\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},

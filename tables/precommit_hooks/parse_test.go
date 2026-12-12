@@ -56,6 +56,8 @@ func TestParseConfigLists(t *testing.T) {
 				{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"byte order mark", "\ufeffrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"YAML 1.2 directive", "# comment\n%YAML 1.2 # libyaml accepts 1.1 and 1.2\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"tagged merge key", "d: &d {id: check}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!merge \"<<\": *d}\n  - {id: a, !!merge \"x\": {id: b}}\n",
 			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""},
 				{"a", kindRemote, "example.com", "v1", "", ""}}},
@@ -115,6 +117,8 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"unhashable", "? [a]\n: b\nrepos: []\n"},
 		{"unknown_tag", "repos:\n- repo: https://example.com/a\n  rev: !custom v1\n  hooks: [{id: a}]\n"},
 		{"unknown_tag_elsewhere", "files: !!python/name:os.system\nrepos: []\n"},
+		{"yaml_1_3_directive", "%YAML 1.3\n---\nrepos: []\n"},
+		{"yaml_directive_twice", "%YAML 1.2\n%YAML 1.2\n---\nrepos: []\n"},
 		{"alias_of_merge_key_as_value", "k: {&k <<: {id: z}}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: *k}]\n"},
 		{"bool_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!bool maybe}]\n"},
 		{"cap_then_refused", capThenRefused()},
@@ -296,6 +300,7 @@ func TestRepoLocation(t *testing.T) {
 		{`C:\hooks`, kindFile, "", true},
 		{"hooks", kindFile, "", true},
 		{"ftp://example.com/hooks", "", "", false},
+		{"", "", "", false},
 		{"https://example.com/" + strings.Repeat("a", maxRepoLen), "", "", false},
 	} {
 		got, clean := repoLocation(testCase.raw)
