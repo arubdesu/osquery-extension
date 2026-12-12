@@ -128,6 +128,7 @@ const (
 	// linkage, which cs_validate_codedirectory requires of every code directory.
 	codeDirectoryMinimum = 108
 	supportsScatter      = 0x20100 // CS_SUPPORTSSCATTER
+	supportsLinkage      = 0x20600 // CS_SUPPORTSLINKAGE
 	scatterEntryBytes    = 24      // sizeof(SC_Scatter)
 
 	// The CPU types and subtypes of osfmk/mach/machine.h. A subtype's top byte has feature
@@ -167,6 +168,18 @@ func (host Host) pageShift() uint8 {
 		return pageShiftARM64
 	}
 	return pageShift4K
+}
+
+// auxiliaryMagic is the magic number of each auxiliary slot cs_validate_csblob checks, each of
+// which a superblob may have once: the entitlements, the DER entitlements, and the self, parent,
+// responsible process and library launch constraints.
+var auxiliaryMagic = map[uint32]uint32{
+	5:  0xfade7171, // CSSLOT_ENTITLEMENTS, CSMAGIC_EMBEDDED_ENTITLEMENTS
+	7:  0xfade7172, // CSSLOT_DER_ENTITLEMENTS, CSMAGIC_EMBEDDED_DER_ENTITLEMENTS
+	8:  0xfade8181, // CSSLOT_LAUNCH_CONSTRAINT_SELF, CSMAGIC_EMBEDDED_LAUNCH_CONSTRAINT
+	9:  0xfade8181, // CSSLOT_LAUNCH_CONSTRAINT_PARENT
+	10: 0xfade8181, // CSSLOT_LAUNCH_CONSTRAINT_RESPONSIBLE
+	11: 0xfade8181, // CSSLOT_LIBRARY_CONSTRAINT
 }
 
 // hashTypes are the code directory hash types the kernel accepts (cs_find_md), with the size of
@@ -211,7 +224,7 @@ func IsMachO(prefix []byte) bool {
 func Read(file io.ReaderAt, size int64, host Host) (Signature, error) {
 	var head [8]byte
 	prefix := head[:min(max(size, 0), int64(len(head)))]
-	if _, err := file.ReadAt(prefix, 0); err != nil {
+	if err := readFull(file, prefix, 0); err != nil {
 		return Signature{}, err
 	}
 	if !IsMachO(prefix) {
@@ -254,7 +267,7 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 	if int64(8+len(table)) > size {
 		return 0, -1, nil
 	}
-	if _, err := file.ReadAt(table, 8); err != nil {
+	if err := readFull(file, table, 8); err != nil {
 		return 0, 0, err
 	}
 	type slice struct {
@@ -351,10 +364,10 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 	}
 	headerSize := 28 // struct mach_header
 	if size >= 32 {
-		if _, err := image.ReadAt(header[:], 0); err != nil {
+		if err := readFull(image, header[:], 0); err != nil {
 			return Signature{}, err
 		}
-	} else if _, err := image.ReadAt(header[:28], 0); err != nil {
+	} else if err := readFull(image, header[:28], 0); err != nil {
 		return Signature{}, err
 	}
 	switch binary.LittleEndian.Uint32(header[0:4]) {
@@ -375,7 +388,7 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 		return Signature{}, ErrTooLarge
 	}
 	commands := make([]byte, commandBytes)
-	if _, err := image.ReadAt(commands, int64(headerSize)); err != nil {
+	if err := readFull(image, commands, int64(headerSize)); err != nil {
 		return Signature{}, err
 	}
 	var signature []byte
@@ -426,21 +439,36 @@ type codeDirectory struct {
 	teamOffset     uint32
 }
 
-// readSuperblob reads the embedded signature superblob of size bytes, as cs_validate_csblob
-// does: the index must fit, every blob must fit what follows its offset, every code directory
-// must pass cs_validate_codedirectory's checks, a primary code directory must exist, and a code
-// directory with the hash type of the strongest one before it is refused.
+// readSuperblob reads the signature of size bytes as cs_validate_csblob does. A code directory
+// alone, with no superblob, is read as the one code directory. In a superblob the index must
+// fit, every blob must fit what follows its offset, every code directory must pass
+// cs_validate_codedirectory's checks, a primary code directory must exist, a code directory with
+// the hash type of the strongest one before it is refused, and each auxiliary slot the kernel
+// checks must have its blob's magic number and appear once.
 func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 	var header [12]byte
-	if size < int64(len(header)) {
+	if size < 8 {
 		return Signature{Status: StatusMalformed}, nil
 	}
-	if _, err := blob.ReadAt(header[:], 0); err != nil {
+	if err := readFull(blob, header[:8], 0); err != nil {
 		return Signature{}, err
 	}
 	length := int64(binary.BigEndian.Uint32(header[4:8]))
+	if binary.BigEndian.Uint32(header[0:4]) == csMagicCodeDirectory && length >= 8 && length <= size {
+		directory, valid, err := readCodeDirectory(blob, 0, length, host)
+		if err != nil {
+			return Signature{}, err
+		}
+		if !valid {
+			return Signature{Status: StatusMalformed}, nil
+		}
+		return describe(blob, directory, false)
+	}
 	if binary.BigEndian.Uint32(header[0:4]) != csMagicEmbedded || length < 12 || length > size {
 		return Signature{Status: StatusMalformed}, nil
+	}
+	if err := readFull(blob, header[8:], 8); err != nil {
+		return Signature{}, err
 	}
 	count := int64(binary.BigEndian.Uint32(header[8:12]))
 	if (length-12)/8 < count {
@@ -450,11 +478,12 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		return Signature{}, ErrTooLarge
 	}
 	index := make([]byte, count*8)
-	if _, err := blob.ReadAt(index, 12); err != nil {
+	if err := readFull(blob, index, 12); err != nil {
 		return Signature{}, err
 	}
 	var best *codeDirectory
 	primary, cms := false, false
+	seenAuxiliary := map[uint32]bool{}
 	for entry := int64(0); entry < count; entry++ {
 		slot := binary.BigEndian.Uint32(index[entry*8:])
 		offset := int64(binary.BigEndian.Uint32(index[entry*8+4:]))
@@ -462,7 +491,7 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 			return Signature{Status: StatusMalformed}, nil
 		}
 		var blobHeader [8]byte
-		if _, err := blob.ReadAt(blobHeader[:], offset); err != nil {
+		if err := readFull(blob, blobHeader[:], offset); err != nil {
 			return Signature{}, err
 		}
 		magic := binary.BigEndian.Uint32(blobHeader[0:4])
@@ -484,6 +513,11 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 			if best == nil || directory.rank > best.rank {
 				best = &directory
 			}
+		case auxiliaryMagic[slot] != 0:
+			if magic != auxiliaryMagic[slot] || seenAuxiliary[slot] {
+				return Signature{Status: StatusMalformed}, nil
+			}
+			seenAuxiliary[slot] = true
 		case slot == slotSignature:
 			// An ad hoc signature can have an empty wrapper, which is its header alone.
 			cms = magic == csMagicBlobWrapper && blobLength > 8
@@ -496,18 +530,18 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 }
 
 // readCodeDirectory reads and checks the code directory blob at offset, of length bytes, with
-// cs_validate_codedirectory's checks on its page size, which is 4 KiB or host's page size, its
-// hash type and size, its hash slots, and its identifier and Team ID, each of which must end
-// with a NUL inside the code directory. The kernel makes these checks on every code directory,
-// not only the one it chooses. The scatter vector is not checked. A code directory longer than
-// maxCodeDirectoryBytes is ErrTooLarge.
+// cs_validate_codedirectory's checks: its length, its page size, which is 4 KiB or host's page
+// size, its hash type and size, its hash slots, its scatter vector, its identifier and Team ID,
+// each of which must end with a NUL inside the code directory, and its linkage range. The
+// kernel makes these checks on every code directory, not only the one it chooses. A code
+// directory longer than maxCodeDirectoryBytes is ErrTooLarge.
 func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeDirectory, bool,
 	error) {
 	if length < codeDirectoryMinimum {
 		return codeDirectory{}, false, nil
 	}
-	fields := make([]byte, codeDirectoryTeam)
-	if _, err := blob.ReadAt(fields, offset); err != nil {
+	fields := make([]byte, codeDirectoryMinimum)
+	if err := readFull(blob, fields, offset); err != nil {
 		return codeDirectory{}, false, err
 	}
 	directory := codeDirectory{
@@ -546,6 +580,14 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 			return codeDirectory{}, false, err
 		}
 	}
+	// The linkage, from version 0x20600 with a linkage hash type, lies inside the code
+	// directory.
+	if directory.version >= supportsLinkage && fields[96] != 0 {
+		linkageOffset := int64(binary.BigEndian.Uint32(fields[100:104]))
+		if linkageOffset+int64(binary.BigEndian.Uint32(fields[104:108])) > length {
+			return codeDirectory{}, false, nil
+		}
+	}
 	if directory.identOffset == 0 || int64(directory.identOffset) >= length {
 		return codeDirectory{}, false, nil
 	}
@@ -579,7 +621,7 @@ func scatterWithin(blob io.ReaderAt, offset, length, scatterOffset int64) (bool,
 	for position := scatterOffset; length-position >= scatterEntryBytes; {
 		whole := (length - position) / scatterEntryBytes * scatterEntryBytes
 		window := chunk[:min(int64(len(chunk)), whole)]
-		if _, err := blob.ReadAt(window, offset+position); err != nil {
+		if err := readFull(blob, window, offset+position); err != nil {
 			return false, err
 		}
 		for entry := 0; entry < len(window); entry += scatterEntryBytes {
@@ -603,7 +645,7 @@ func terminatedWithin(blob io.ReaderAt, start, available int64) (bool, error) {
 	var chunk [scanChunkBytes]byte
 	for done := int64(0); done < available; {
 		window := chunk[:min(int64(len(chunk)), available-done)]
-		if _, err := blob.ReadAt(window, start+done); err != nil {
+		if err := readFull(blob, window, start+done); err != nil {
 			return false, err
 		}
 		if bytes.IndexByte(window, 0) >= 0 {
@@ -657,13 +699,27 @@ func describe(blob io.ReaderAt, directory codeDirectory, cms bool) (Signature, e
 // maxStringBytes is returned at that length, and clip reports it as too long.
 func readString(blob io.ReaderAt, directory codeDirectory, offset uint32) ([]byte, error) {
 	buffer := make([]byte, min(int64(maxStringBytes+1), directory.length-int64(offset)))
-	if _, err := blob.ReadAt(buffer, directory.offset+int64(offset)); err != nil {
+	if err := readFull(blob, buffer, directory.offset+int64(offset)); err != nil {
 		return nil, err
 	}
 	if end := bytes.IndexByte(buffer, 0); end >= 0 {
 		return buffer[:end], nil
 	}
 	return buffer, nil
+}
+
+// readFull reads len(buffer) bytes at offset. A read that fills the buffer, an empty one
+// included, succeeds, though an io.ReaderAt may report io.EOF with the last bytes, and a short
+// read is an error.
+func readFull(reader io.ReaderAt, buffer []byte, offset int64) error {
+	count, err := reader.ReadAt(buffer, offset)
+	if count == len(buffer) {
+		return nil
+	}
+	if err == nil {
+		err = io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // clip returns value as a string, or "" and true when it is longer than maxStringBytes.

@@ -408,6 +408,82 @@ func TestReadReportsMalformedSignatures(t *testing.T) {
 	}
 }
 
+// TestReadChecksWhatTheKernelChecksBesideTheCodeDirectory: a code directory alone in
+// LC_CODE_SIGNATURE is read as the kernel reads it, an auxiliary slot with the wrong magic number
+// or twice is malformed, a linkage range past the code directory is malformed, and an empty file
+// or a reader that reports io.EOF with its last bytes is not a read failure.
+func TestReadChecksWhatTheKernelChecksBesideTheCodeDirectory(t *testing.T) {
+	adhoc := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+	got, err := read(t, thinMachO(cpuTypeARM64, adhoc), HostAppleSilicon)
+	if err != nil || got.Status != StatusAdhoc || got.CDHash != cdHashOf(adhoc) {
+		t.Errorf("raw code directory: Read = %+v %v, want adhoc with its CDHash", got, err)
+	}
+	developer := codeDirectoryBlob(0x20500, 0, 2, "tool", "ABCDE12345")
+	if got, err := read(t, thinMachO(cpuTypeARM64, developer), HostAppleSilicon); err != nil ||
+		got != (Signature{Status: StatusMalformed}) {
+		t.Errorf("raw code directory, not ad hoc: Read = %+v %v, want malformed", got, err)
+	}
+
+	auxiliary := func(magic uint32) []byte {
+		blob := make([]byte, 16)
+		binary.BigEndian.PutUint32(blob[0:], magic)
+		binary.BigEndian.PutUint32(blob[4:], uint32(len(blob)))
+		return blob
+	}
+	if got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, adhoc},
+		slotBlob{5, auxiliary(0xfade7171)}, slotBlob{8, auxiliary(0xfade8181)})),
+		HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
+		t.Errorf("valid auxiliary slots: Read = %+v %v, want adhoc", got, err)
+	}
+	linkage := func(offset, size uint32) []byte {
+		directory := codeDirectoryBlob(0x20600, flagAdhoc, 2, "tool", "")
+		directory[96] = 2
+		binary.BigEndian.PutUint32(directory[100:], offset)
+		binary.BigEndian.PutUint32(directory[104:], size)
+		return thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, directory}))
+	}
+	if got, err := read(t, linkage(codeDirectoryMinimum, 4), HostAppleSilicon); err != nil ||
+		got.Status != StatusAdhoc {
+		t.Errorf("linkage inside: Read = %+v %v, want adhoc", got, err)
+	}
+	for name, image := range map[string][]byte{
+		"entitlements magic": thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, adhoc},
+			slotBlob{5, auxiliary(0xfade7172)})),
+		"two launch constraints": thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+			adhoc}, slotBlob{9, auxiliary(0xfade8181)}, slotBlob{9, auxiliary(0xfade8181)})),
+		"linkage past the end": linkage(0xfffffff0, 0x20),
+	} {
+		if got, err := read(t, image, HostAppleSilicon); err != nil ||
+			got != (Signature{Status: StatusMalformed}) {
+			t.Errorf("%s: Read = %+v %v, want malformed", name, got, err)
+		}
+	}
+
+	if _, err := Read(bytes.NewReader(nil), 0, HostAppleSilicon); !errors.Is(err, ErrNotMachO) {
+		t.Errorf("empty file: err = %v, want ErrNotMachO", err)
+	}
+	image := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, adhoc}))
+	if got, err := Read(eofReader{image}, int64(len(image)), HostAppleSilicon); err != nil ||
+		got.Status != StatusAdhoc {
+		t.Errorf("io.EOF with the last bytes: Read = %+v %v, want adhoc", got, err)
+	}
+}
+
+// eofReader reports io.EOF with every read that reaches the end of its data, as an io.ReaderAt
+// may.
+type eofReader struct{ data []byte }
+
+func (reader eofReader) ReadAt(buffer []byte, offset int64) (int, error) {
+	if offset >= int64(len(reader.data)) {
+		return 0, io.EOF
+	}
+	count := copy(buffer, reader.data[offset:])
+	if offset+int64(count) == int64(len(reader.data)) {
+		return count, io.EOF
+	}
+	return count, nil
+}
+
 // truncatedReader is a file whose stat reported more bytes than a read finds, as when the file
 // is truncated after it was opened.
 type truncatedReader struct {
