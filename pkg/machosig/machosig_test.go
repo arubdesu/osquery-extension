@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"runtime"
 	"testing"
 )
@@ -734,5 +735,88 @@ func TestHasSection(t *testing.T) {
 	if _, err := HasSection(bytes.NewReader(huge), int64(len(huge)), "x"); !errors.Is(err,
 		ErrTooLarge) {
 		t.Errorf("a large load command table: err = %v, want ErrTooLarge", err)
+	}
+}
+
+// sparseFile is a file of size bytes that is zero except for the regions it has, each at its
+// offset, so a test can describe a file longer than 4 GiB without writing one.
+type sparseFile struct {
+	regions map[int64][]byte
+	size    int64
+}
+
+func (file sparseFile) ReadAt(buffer []byte, offset int64) (int, error) {
+	if offset >= file.size {
+		return 0, io.EOF
+	}
+	count := len(buffer)
+	if remaining := file.size - offset; int64(count) > remaining {
+		count = int(remaining)
+	}
+	clear(buffer[:count])
+	for start, region := range file.regions {
+		for index := range region {
+			if position := start + int64(index); position >= offset && position < offset+int64(count) {
+				buffer[position-offset] = region[index]
+			}
+		}
+	}
+	if count < len(buffer) {
+		return count, io.EOF
+	}
+	return count, nil
+}
+
+// TestEndsPastFourGiBAreRefused: in a file longer than 4 GiB, a slice or a code signature whose
+// end is inside the file and past UINT32_MAX is refused, as fatfile_validate_fatarches and
+// load_code_signature compute the end in a uint32_t. The same layout ending at 4 GiB is read.
+func TestEndsPastFourGiBAreRefused(t *testing.T) {
+	const size = 5 << 30
+	directory := codeDirectoryBlob(0x20400, flagAdhoc, 2, "far", "")
+	signature := superblob(slotBlob{0, directory})
+	image := thinMachO(cpuTypeARM64, signature)
+	for name, test := range map[string]struct {
+		past int64
+		want bool
+	}{
+		"ending at 4 GiB":   {0, true},
+		"ending past 4 GiB": {16, false},
+	} {
+		sliceStart := math.MaxUint32 - int64(len(image)) + test.past
+		// A universal file whose one slice starts at test.start.
+		table := make([]byte, 8+20)
+		binary.BigEndian.PutUint32(table[0:], magicFat)
+		binary.BigEndian.PutUint32(table[4:], 1)
+		binary.BigEndian.PutUint32(table[8:], cpuTypeARM64)
+		binary.BigEndian.PutUint32(table[12:], cpuSubtypeARM64All)
+		binary.BigEndian.PutUint32(table[16:], uint32(sliceStart))
+		binary.BigEndian.PutUint32(table[20:], uint32(len(image)))
+		fat := sparseFile{regions: map[int64][]byte{0: table, sliceStart: image}, size: size}
+		_, length, err := Slice(fat, size, HostAppleSilicon)
+		if err != nil || (length >= 0) != test.want {
+			t.Errorf("slice %s: length %d %v, want read %v", name, length, err, test.want)
+		}
+
+		// A thin file whose LC_CODE_SIGNATURE names a signature that ends as the slice does.
+		signatureStart := math.MaxUint32 - int64(len(signature)) + test.past
+		header := thinMachO(cpuTypeARM64, signature)[:64]
+		binary.LittleEndian.PutUint32(header[32+8:], uint32(signatureStart))
+		thin := sparseFile{regions: map[int64][]byte{0: header, signatureStart: signature},
+			size: size}
+		got, err := Read(thin, size, HostAppleSilicon)
+		if err != nil || (got.Status == StatusAdhoc) != test.want {
+			t.Errorf("signature %s: Read = %+v %v, want read %v", name, got, err, test.want)
+		}
+	}
+}
+
+// TestHasSectionChecksEveryCommand: a match followed by a load command the kernel would refuse
+// is no section.
+func TestHasSectionChecksEveryCommand(t *testing.T) {
+	image := segmentImage(1, "__go_buildinfo")
+	// One more command than the table has room for.
+	binary.LittleEndian.PutUint32(image[16:], 2)
+	if got, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo"); err != nil || got {
+		t.Errorf("HasSection = %v %v, want no section", got, err)
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"math"
 )
 
 // Status is the kind of signature a file has, from a closed set.
@@ -329,7 +330,7 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 	if err := readFull(image, commands, int64(headerSize)); err != nil {
 		return false, err
 	}
-	offset := uint32(0)
+	offset, found := uint32(0), false
 	for index := uint32(0); index < commandCount; index++ {
 		if commandBytes-offset < 8 {
 			return false, nil
@@ -351,14 +352,16 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 				if end := bytes.IndexByte(sectname, 0); end >= 0 {
 					sectname = sectname[:end]
 				}
+				// The rest of the load commands are still checked, so an image the kernel
+				// would refuse has no section.
 				if string(sectname) == name {
-					return true, nil
+					found = true
 				}
 			}
 		}
 		offset += commandSize
 	}
-	return false, nil
+	return found, nil
 }
 
 // chooseSlice returns the offset and length of the slice host runs. A slice table
@@ -393,8 +396,10 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 			subtype: binary.BigEndian.Uint32(entry[4:8]),
 			offset:  uint64(binary.BigEndian.Uint32(entry[8:12])),
 			length:  uint64(binary.BigEndian.Uint32(entry[12:16]))}
-		if current.offset < headerEnd || current.offset > uint64(size) ||
-			current.length > uint64(size)-current.offset {
+		// fatfile_validate_fatarches computes the end in a uint32_t and refuses one that
+		// overflows it, even in a file longer than 4 GiB.
+		if current.offset < headerEnd || current.offset+current.length > math.MaxUint32 ||
+			current.offset > uint64(size) || current.length > uint64(size)-current.offset {
 			return 0, -1, nil
 		}
 		for _, earlier := range slices[:index] {
@@ -532,8 +537,9 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 	}
 	dataOffset := int64(binary.LittleEndian.Uint32(signature[8:12]))
 	dataSize := int64(binary.LittleEndian.Uint32(signature[12:16]))
-	// load_code_signature refuses a signature that ends past the image.
-	if dataOffset+dataSize > size {
+	// load_code_signature refuses a signature that ends past the image, or whose end overflows
+	// the uint32_t it is summed in, even in an image longer than 4 GiB.
+	if dataOffset+dataSize > math.MaxUint32 || dataOffset+dataSize > size {
 		return Signature{Status: StatusMalformed}, nil
 	}
 	return readSuperblob(io.NewSectionReader(image, dataOffset, dataSize), dataSize, host)

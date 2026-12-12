@@ -99,14 +99,15 @@ Core osquery's `signature` table gives a verified reading of a path: `signed = 1
 - It does not try `arm64e`.
 - It has no signature kind column: a malformed signature and no signature both read `signed = 0`,.
 
-To confirm a few rows, join on the path built from the account's home, with the resource and executable hashing turned off, which still checks the code directory and its CMS signature. A link is followed. It returns a row with an empty `arch` for the Security framework's default slice, and one for each named architecture it found. The default slice of a file with an arm64e.x1 slice is that slice, even on a Mac that runs arm64e, and the `arm64` row of an arm64e file is its arm64e slice, so compare the row for the slice this table read:
+To confirm a few rows, join on the path built from the account's home, or for a Homebrew prefix row from its absolute `directory`, with the resource and executable hashing turned off, which still checks the code directory and its CMS signature. A link is followed. It returns a row with an empty `arch` for the Security framework's default slice, and one for each named architecture it found. The default slice of a file with an arm64e.x1 slice is that slice, even on a Mac that runs arm64e, and the `arm64` row of an arm64e file is its arm64e slice, so compare the row for the slice this table read:
 
 ```sql
 SELECT b.user, b.directory, b.name, b.signing_status, b.cdhash, s.arch, s.signed,
        s.cdhash AS verified_cdhash, s.team_identifier, s.authority
 FROM home_toolchain_binaries b
 JOIN users u USING (uid)
-JOIN signature s ON s.path = u.directory || '/' || b.directory || '/' || b.name
+JOIN signature s ON s.path = CASE WHEN b.directory LIKE '/%' THEN b.directory
+    ELSE u.directory || '/' || b.directory END || '/' || b.name
   AND s.hash_resources = 0 AND s.hash_executable = 0
 WHERE b.name = 'claude' AND b.format = 'mach_o';
 ```
@@ -176,7 +177,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 - **`directory`** is one of the fixed paths above, or an nvm version directory whose version matches `v` and three numbers.
 - **`link_target`** is printable ASCII, a space included, at most 1,024 bytes, with no known credential format and no credential-named assignment. It is the one value written by hand with no narrower grammar, because a user names their directories, so a directory a user names after an opaque secret still reaches the column.
 - **`signing_id`** is an ASCII letter or digit first, then those, dots, dashes, underscores and plus signs, at most 255 bytes, and `team_id` is ten uppercase letters or digits.
-- **`version`** is `(devel)`, or `v` and three numbers, optionally followed by `-` or `+` and up to 120 ASCII letters, digits, dots, dashes and plus signs, as a pre-release, pseudo-version, `+incompatible` or `+dirty` suffix.
+- **`version`** is `(devel)`, or `v` and three numbers, optionally followed by `-` or `+` and up to 120 ASCII letters, digits, dots, dashes and plus signs, as a pre-release, pseudo-version, `+incompatible` or `+dirty` suffix, with no known credential format.
 - **`module_path`** is an ASCII letter or digit first, then those, dots, dashes, underscores, tildes, plus signs and slashes, at most 255 bytes, with no known credential format and no credential-named assignment.
 - **`go_version`** is `go` and two or three numbers, optionally `rc` or `beta` and a number, and optionally the experiments it was built with, such as `go1.27.5 X:nodwarf5`. A development toolchain's version, which has spaces and a date, is dropped.
 - **`version_source`** is `go_buildinfo` or empty.

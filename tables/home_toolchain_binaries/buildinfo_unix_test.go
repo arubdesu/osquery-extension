@@ -178,6 +178,15 @@ func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
 		entry.ModulePath != "" || entry.GoVersion != "" {
 		t.Errorf("dropped %d, entry = %+v, want all three dropped", dropped, entry)
 	}
+	// A version inside the grammar with an access key ID in its suffix.
+	token := "v1.2.3-AKIA" + strings.Repeat("Q7", 8)
+	entry = binaryEntry{Version: token, VersionSource: versionSourceGo}
+	if dropped := checkValues(&entry); dropped != 1 || entry.Version != "" {
+		t.Errorf("dropped %d, entry = %+v, want the version dropped", dropped, entry)
+	}
+	if published := publish(row{Entry: binaryEntry{Name: "tool", Version: token}}); published["version"] != "" {
+		t.Errorf("publish reported version %q, want it dropped", published["version"])
+	}
 	entry = binaryEntry{Version: "v0.0.0-20260101000000-abcdef123456+dirty",
 		ModulePath: "golang.org/x/tools/gopls", GoVersion: "go1.27.5 X:nodwarf5"}
 	if dropped := checkValues(&entry); dropped != 0 {

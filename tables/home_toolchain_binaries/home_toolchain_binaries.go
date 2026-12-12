@@ -220,7 +220,7 @@ func checkValues(entry *binaryEntry) int {
 		entry.TeamID = ""
 		dropped++
 	}
-	if entry.Version != "" && !moduleVersion.MatchString(entry.Version) {
+	if entry.Version != "" && !validVersion(entry.Version) {
 		entry.Version = ""
 		dropped++
 	}
@@ -238,6 +238,10 @@ func checkValues(entry *binaryEntry) int {
 
 func validSigningID(value string) bool {
 	return signingID.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+}
+
+func validVersion(value string) bool {
+	return moduleVersion.MatchString(value) && !redact.ContainsDistinctiveToken(value)
 }
 
 func validModulePath(value string) bool {
@@ -279,7 +283,7 @@ func publish(r row) map[string]string {
 		allowedSigningStatuses)
 	published["signing_id"] = checked(entry.SigningID, validSigningID)
 	published["team_id"] = checked(entry.TeamID, teamID.MatchString)
-	published["version"] = checked(entry.Version, moduleVersion.MatchString)
+	published["version"] = checked(entry.Version, validVersion)
 	published["module_path"] = checked(entry.ModulePath, validModulePath)
 	published["go_version"] = checked(entry.GoVersion, goToolchain.MatchString)
 	published["version_source"] = projectscan.ClosedValue(entry.VersionSource,

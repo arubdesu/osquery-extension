@@ -46,6 +46,9 @@ func TestThePrefixIsAttributedToTheOwnerOfEachEntry(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, ".local", "bin", "jq"), "#!/bin/sh\n")
 	makeExecutable(t, filepath.Join(home, ".local", "bin", "jq"))
 	prefix := homebrewFixture(t)
+	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "brew")) {
+		t.Skip("root owns the fixture, and root's entries are not attributed")
+	}
 	rows := prefixQuery(t, home, "", prefix)
 	named := byName(rows)
 	bin := filepath.ToSlash(filepath.Join(prefix, "bin"))
@@ -121,6 +124,9 @@ func TestRootsEntriesAreNotAttributed(t *testing.T) {
 // TestThePrefixFollowsTheNameConstraint: a name constraint reads only that entry of the prefix.
 func TestThePrefixFollowsTheNameConstraint(t *testing.T) {
 	prefix := homebrewFixture(t)
+	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "brew")) {
+		t.Skip("root owns the fixture, and root's entries are not attributed")
+	}
 	home := filepath.Join(t.TempDir(), "alice")
 	state := newQueryState(map[string]struct{}{"brew": {}}, testSeams(), "linux")
 	state.prefix = prefix
