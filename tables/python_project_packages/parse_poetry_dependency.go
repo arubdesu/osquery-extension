@@ -259,7 +259,9 @@ var poetryGitURLRes = func() []*regexp.Regexp {
 			`(?:\.git|/)?` + suffix,
 		`^(?:` + user + `@)?` + resource + `(?::[0-9]+)?[:/]` + path + `/` + name + `(?:\.git|/)?` +
 			suffix,
-		`^(?:` + user + `@)?` + resource + `[:/]{1,2}` + path + name + `(?:\.git|/)?` + suffix,
+		// `r"[:/]{{1,2}}"` is a raw string, not an f-string, so Python reads a `{` once or twice
+		// and then a `}`.
+		`^(?:` + user + `@)?` + resource + `[:/]\{{1,2}\}` + path + name + `(?:\.git|/)?` + suffix,
 	} {
 		patterns = append(patterns, regexp.MustCompile(pattern))
 	}
@@ -513,8 +515,14 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 	case !constraintOK:
 		return poetryRequirementInvalid, constraintUnchecked
 	}
-	if !markerOK {
-		return poetryRequirementError, constraintUnchecked || markerUnchecked
+	// `Requirement` refuses an empty constraint with InvalidRequirementError before it builds the
+	// marker, so a refused marker beside a constraint this table does not decide may not be
+	// reached.
+	switch {
+	case !markerOK && constraintUnchecked:
+		return poetryRequirementUnknown, true
+	case !markerOK:
+		return poetryRequirementError, markerUnchecked
 	}
 	lowered := strings.ToLower(project)
 	archive := slices.ContainsFunc(poetryArchiveExtensions, func(extension string) bool {

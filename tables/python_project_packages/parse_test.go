@@ -661,7 +661,9 @@ func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
 // file is truncated at the record cap, with its packages still listed.
 func TestUVDeclarationBudget(t *testing.T) {
 	var built strings.Builder
-	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [\n")
+	// The manifest's requirements are charged to the budget, and are specifiers the resolution
+	// check does not read, so the file is one uv reads.
+	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[manifest]\nrequirements = [\n")
 	for index := range maxRecordsPerFile + 1 {
 		built.WriteString("{ name = \"d" + strconv.Itoa(index) + "\" },\n")
 	}
@@ -675,6 +677,95 @@ func TestUVDeclarationBudget(t *testing.T) {
 	if len(result.Entries) == 1 && (result.Entries[0].Relationship != "" ||
 		result.Entries[0].DependencyType != "") {
 		t.Errorf("idna: %+v, want no relationship or dependency type", result.Entries[0])
+	}
+}
+
+// TestUVDeclarationBudgetChecksKeptEdges: with every package record read, the edges kept before
+// the declared-name budget runs out are still checked, so one naming no package is refused.
+func TestUVDeclarationBudgetChecksKeptEdges(t *testing.T) {
+	var built strings.Builder
+	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [\n")
+	for index := range maxRecordsPerFile + 1 {
+		built.WriteString("{ name = \"d" + strconv.Itoa(index) + "\" },\n")
+	}
+	built.WriteString("]\n\n" + uvRegistry("idna", "3.10"))
+	if result := parseUV([]byte(built.String())); !result.Malformed {
+		t.Errorf("result: %+v, want malformed", result.Malformed)
+	}
+}
+
+// TestUVManifestRequirementSources: uv reads a manifest requirement's url and path only with an
+// extension `DistExtension::from_path` reads, and a url rust-url may refuse, or a git or url host
+// whose IDNA checks decide, is unchecked.
+func TestUVManifestRequirementSources(t *testing.T) {
+	for source, want := range map[string]string{
+		`url = "https://example.com/README.txt"`:        "malformed",
+		`url = "https://example.com/demo-1.0.tar.gz"`:   "read",
+		`url = "https://example.com/demo-1.0.whl?x=1"`:  "read",
+		`url = "https://example.com/demo-1.0.whl/"`:     "read",
+		`url = "https://example.com/a/../demo-1.0.whl"`: "unchecked",
+		`url = "not a url"`:                             "unchecked",
+		`url = "ftp://example.com/demo-1.0.whl"`:        "unchecked",
+		`url = "https://xn--/demo-1.0.whl"`:             "unchecked",
+		`path = "dist/README.txt"`:                      "malformed",
+		`path = "dist/demo-1.0-py3-none-any.whl"`:       "read",
+		`git = "https://github.com/o/r"`:                "read",
+		`git = "https://xn--/o/r"`:                      "unchecked",
+		`git = "https://%FF/o/r"`:                       "unchecked",
+		`git = "https://\u200b/o/r"`:                    "unchecked",
+	} {
+		manifest := "[manifest]\nrequirements = [{ name = \"demo\", " + source + " }]\n\n"
+		result := parseUV([]byte(uvLock(manifest, uvRegistry("demo", "1.0"))))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", source, got, want)
+		}
+	}
+}
+
+// TestUVGitDependencyNeedsGitCandidate: a dependency on a git URL this table does not serialize is
+// unsure only when a git package of its name and version exists, as no spelling of a git URL
+// names a registry package.
+func TestUVGitDependencyNeedsGitCandidate(t *testing.T) {
+	root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+		"dependencies = [{ name = \"demo\", version = \"1.0\", source = { git = \"https://b\u00fccher.example/Repo#" +
+		uvCommit40 + "\" } }]\n\n"
+	if result := parseUV([]byte(uvLock(root, uvRegistry("demo", "1.0")))); !result.Malformed {
+		t.Errorf("registry only: %+v, want malformed", result)
+	}
+	if result := parseUV([]byte(uvLock(root, uvGitPackage("demo", "https://example.com/repo")))); result.Malformed || result.Unchecked == 0 {
+		t.Errorf("git package of the name: %+v, want unchecked", result)
+	}
+}
+
+// TestUVEdgeMarkersComparedByMeaning: uv compares two edges' markers by meaning, after
+// `requires-python`, so two edges to one package with one set of extras and different marker
+// text may be one edge, and are unchecked.
+func TestUVEdgeMarkersComparedByMeaning(t *testing.T) {
+	for dependencies, want := range map[string]string{
+		`{ name = "idna", marker = "os_name == 'nt'" }, { name = "idna", marker = 'os_name == "nt"' }`: "unchecked",
+		`{ name = "idna", marker = "os_name == 'nt'" }, { name = "idna", marker = "os_name == 'nt'" }`: "malformed",
+		`{ name = "idna", marker = "os_name == 'nt'" }, { name = "idna", extra = ["a"] }`:              "read",
+	} {
+		root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+			"dependencies = [" + dependencies + "]\n\n"
+		result := parseUV([]byte(uvLock(root, uvRegistry("idna", "3.10"))))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", dependencies, got, want)
+		}
 	}
 }
 
@@ -1294,7 +1385,7 @@ func TestPoetryPythonVersionsRound14(t *testing.T) {
 		"~2.7 || ~3.8":                     "read",
 		"^3.8, ^4.0":                       "unchecked",
 		"~3.8, ~3.10":                      "unchecked",
-		">=3.8.*, <=3.7.*":                 "unchecked",
+		">=3.8.*, <=3.7.*":                 "malformed",
 		"<>3.8, <>3.9":                     "malformed",
 		"<>3.8, >=3.8, <=3.8":              "read",
 		">=3." + strings.Repeat("0", 4301): "unchecked",
@@ -1674,6 +1765,24 @@ func TestPoetryEmptinessLongReleases(t *testing.T) {
 	}
 }
 
+// TestPoetryOrderedWildcard: `parse_single_constraint` reads `>=3.8.*` as `>=3.8`, as the ordered
+// operators come before the wildcard in BASIC_CONSTRAINT's branch, so `>=3.8.*,<3.8` is empty.
+func TestPoetryOrderedWildcard(t *testing.T) {
+	for constraint, want := range map[string]string{">=3.8.*,<3.8": "empty", ">=3.8.*,<3.9": "read",
+		"<3.8.*,>=3.8": "empty", ">3.8.*,<=3.8": "empty", "<=3.8.*,>=3.8": "read",
+		"==3.8.*,<3.8": "unchecked"} {
+		budget := int64(poetryEmptinessBudget)
+		ok, unchecked := poetryPythonConstraint(constraint, &budget)
+		got := map[bool]string{true: "read", false: "empty"}[ok]
+		if ok && unchecked {
+			got = "unchecked"
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", constraint, got, want)
+		}
+	}
+}
+
 // TestPoetryGitURL: the URLs poetry-core 2.5.0's test_parse_url reads are read, the one
 // test_parse_url_should_fail refuses is refused, and a URL refused only by the ASCII reading of
 // `\w` and `\d` is unchecked when it has a character outside ASCII.
@@ -1700,7 +1809,7 @@ func TestPoetryGitURL(t *testing.T) {
 		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#subdirectory=project-dir",
 		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit&subdirectory=project_dir",
 		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#egg=package&subdirectory=project_dir",
-		"https://github.com/python-poetry/poetry-core.git", "git@github.com:repo",
+		"https://github.com/python-poetry/poetry-core.git",
 		"https://github.com/o/r.git\n"} {
 		if ok, unchecked := poetryGitURL(location); !ok || unchecked {
 			t.Errorf("%q: ok %v unchecked %v, want read", location, ok, unchecked)
@@ -1708,6 +1817,8 @@ func TestPoetryGitURL(t *testing.T) {
 	}
 	for location, want := range map[string]bool{"https://" + strings.Repeat("@", 64) + "!": false,
 		"https://example.com/o/r x": false, "https://github.com/o/r.git\n\n": false,
+		// The fifth pattern's `{{1,2}}` is in a raw string, not an f-string, so it requires `{`.
+		"git@github.com:repo":           false,
 		"https://example.com/o/r\u00e9": true} {
 		if ok, unchecked := poetryGitURL(location); ok || unchecked != want {
 			t.Errorf("%q: ok %v unchecked %v, want refused with unchecked %v", location, ok,
@@ -1720,7 +1831,7 @@ func TestPoetryGitURL(t *testing.T) {
 // one it reads is reported.
 func TestPoetryGitSourceURL(t *testing.T) {
 	for location, want := range map[string]string{"https://github.com/o/r.git": "read",
-		"git@github.com:repo": "read", "https://example.com/o/r x": "malformed",
+		"git@github.com:repo": "malformed", "https://example.com/o/r x": "malformed",
 		"https://example.com/o/r\u00e9": "unchecked"} {
 		source := poetryPackage("demo", "1.0", "files = []", "[package.source]\ntype = \"git\"\n"+
 			"url = \""+location+"\"\nreference = \"main\"\nresolved_reference = \""+

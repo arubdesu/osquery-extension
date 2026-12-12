@@ -843,6 +843,11 @@ func poetryBranchEmpty(parts []string, budget *int64) int {
 			continue
 		}
 		operator, wildcard := match[1], match[3] != ""
+		// BASIC_CONSTRAINT's branch returns an ordered bound before it reads the wildcard, so
+		// `>=3.8.*` is `>=3.8`.
+		if strings.ContainsAny(operator, "<>") && operator != "<>" {
+			wildcard = false
+		}
 		if operator == "!=" {
 			// A repeated exclusion excludes nothing more.
 			if key := match[2] + match[3]; seen[key] {

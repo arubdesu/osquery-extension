@@ -55,7 +55,8 @@ type uvPackage struct {
 	// sections are the package's declarations: `dependencies`, each extra of
 	// `optional-dependencies` and each group of `dev-dependencies`.
 	sections []uvSection
-	// unchecked counts the package's wheel file names this table cannot tell uv reads.
+	// unchecked counts the package's wheel file names and metadata requirements this table cannot
+	// tell uv reads.
 	unchecked int
 }
 
@@ -126,7 +127,7 @@ func parseUV(data []byte) parseResult {
 		return malformed
 	}
 	var budget recordBudget
-	manifestSections, members, ok := readUVManifest(document["manifest"], &budget)
+	manifestSections, members, ok := readUVManifest(document["manifest"], &budget, &unchecked)
 	if !ok {
 		return malformed
 	}
@@ -145,8 +146,10 @@ func parseUV(data []byte) parseResult {
 	resolver := newUVResolver(packages)
 	// A git URL this table does not serialize as uv does may name a package in another spelling,
 	// or be another spelling of a package of the same name and version, so whether uv reads the
-	// file is not known when a dependency names no package or such a package has a twin.
-	if !budget.spent {
+	// file is not known when a dependency names no package or such a package has a twin. With
+	// every package record read, the declarations kept before the name budget ran out are
+	// checked, as a dependency resolves against the packages alone.
+	if !budget.recordsSpent {
 		checked := resolver.check(packages)
 		switch {
 		case checked == uvCheckRefused:
@@ -240,10 +243,11 @@ func (resolver uvResolver) resolve(dependency uvDependency) (uvDependency, bool)
 // (`DuplicatePackage`), and whether no section lists one edge twice, the same package with the
 // same extras and marker (`DuplicateDependency`, `DuplicateOptionalDependency` and
 // `DuplicateDevDependency`). uv compares markers by meaning, and two marker strings are compared
-// here as written, so only an edge repeated with the same marker text is refused. It runs only
-// when every record and declaration was read, as one past a limit can be the package a
-// declaration names. The manifest's requirements are specifiers, not package names, so they are
-// not checked.
+// here as written, so an edge repeated with the same marker text is refused, and one repeated
+// with other marker text is unsure, as uv compares the markers after `requires-python`, where
+// two can be equal. It runs only when every package record was read, as one past the limit can
+// be the package a declaration names. The manifest's requirements are specifiers, not package
+// names, so they are not checked.
 func (resolver uvResolver) check(packages []uvPackage) int {
 	ids := make(map[uvDependency]struct{}, len(packages))
 	for _, own := range resolver.own {
@@ -253,11 +257,16 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 		ids[own] = struct{}{}
 	}
 	// risky names the packages with a git URL uvGitKey does not serialize, which a dependency
-	// may name in another spelling.
-	risky := map[string]bool{}
+	// may name in another spelling, and gitTargets the name and version of each git package.
+	risky, gitTargets := map[string]bool{}, map[string]bool{}
 	for index, read := range packages {
-		if _, serialized := uvGitKey(read.sourceValue); read.sourceKind == "git" && !serialized {
-			risky[resolver.own[index].name] = true
+		if read.sourceKind != "git" {
+			continue
+		}
+		own := resolver.own[index]
+		gitTargets[own.name+"\x00"+own.version] = true
+		if _, serialized := uvGitKey(read.sourceValue); !serialized {
+			risky[own.name] = true
 		}
 	}
 	result := uvCheckRead
@@ -268,13 +277,16 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 	for _, read := range packages {
 		for _, section := range read.sections {
 			edges := make(map[edge]struct{}, len(section.dependencies))
+			// markers is the marker text of each package and set of extras the section names.
+			markers := make(map[edge]string, len(section.dependencies))
 			for _, dependency := range section.dependencies {
 				id, ok := resolver.resolve(dependency)
 				if _, found := ids[id]; !ok || !found {
 					// Only a git source the dependency names may be another spelling of one the
-					// file has. Any other dependency uv refuses whatever a git URL serializes to.
+					// file has, of a git package of its name and version. Any other dependency
+					// uv refuses whatever a git URL serializes to.
 					_, serialized := uvGitKey(dependency.sourceValue)
-					if !ok || dependency.sourceKind != "git" ||
+					if !ok || dependency.sourceKind != "git" || !gitTargets[id.name+"\x00"+id.version] ||
 						(!risky[pep503Name(dependency.name)] && serialized) {
 						return uvCheckRefused
 					}
@@ -285,6 +297,11 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 					return uvCheckRefused
 				}
 				edges[edge{id, dependency.edge}] = struct{}{}
+				extras, marker, _ := strings.Cut(dependency.edge, "\x00")
+				if seen, found := markers[edge{id, extras}]; found && seen != marker {
+					result = uvCheckUnsure
+				}
+				markers[edge{id, extras}] = marker
 			}
 		}
 	}
@@ -684,7 +701,8 @@ func uvSourceTree(kind string) bool {
 // readUVManifest reads the `[manifest]` table: the workspace members, and the requirements and
 // dependency groups of a workspace root that has no `[project]` table, which are the root's
 // declarations.
-func readUVManifest(value any, budget *recordBudget) ([]uvSection, map[string]struct{}, bool) {
+func readUVManifest(value any, budget *recordBudget,
+	unchecked *int) ([]uvSection, map[string]struct{}, bool) {
 	members := map[string]struct{}{}
 	if value == nil {
 		return nil, members, true
@@ -704,14 +722,14 @@ func readUVManifest(value any, budget *recordBudget) ([]uvSection, map[string]st
 		members[pep503Name(name)] = struct{}{}
 	}
 	var sections []uvSection
-	requirements, ok := readUVDependencies(manifest["requirements"], true, budget)
+	requirements, ok := readUVDependencies(manifest["requirements"], true, budget, unchecked)
 	if !ok {
 		return nil, nil, false
 	}
 	sections = append(sections, uvSection{dependencyType: dependencyTypeProd,
 		dependencies: requirements})
 	groups, ok := readUVSections(manifest["dependency-groups"], dependencyTypeDev, true, true,
-		budget)
+		budget, unchecked)
 	if !ok {
 		return nil, nil, false
 	}
@@ -730,7 +748,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	// is not a name its grammar accepts (`PackageName`, `ExtraName` and `GroupName` in
 	// crates/uv-normalize), which nameRe matches.
 	if read.name, ok = table["name"].(string); !ok || !nameRe.MatchString(read.name) ||
-		!uvPackageNames(table) {
+		!uvPackageNames(table, &read.unchecked) {
 		return read, false
 	}
 	// uv parses a present `version` as a PEP 440 version, which an empty string is not, and
@@ -813,14 +831,14 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 			return read, false
 		}
 	}
-	dependencies, ok := readUVDependencies(table["dependencies"], false, budget)
+	dependencies, ok := readUVDependencies(table["dependencies"], false, budget, &read.unchecked)
 	if !ok {
 		return read, false
 	}
 	read.sections = append(read.sections, uvSection{dependencyType: dependencyTypeProd,
 		dependencies: dependencies})
 	extras, ok := readUVSections(table["optional-dependencies"], dependencyTypeOptional, false, false,
-		budget)
+		budget, &read.unchecked)
 	if !ok {
 		return read, false
 	}
@@ -834,7 +852,8 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		}
 		groupsValue = alias
 	}
-	groups, ok := readUVSections(groupsValue, dependencyTypeDev, true, false, budget)
+	groups, ok := readUVSections(groupsValue, dependencyTypeDev, true, false, budget,
+		&read.unchecked)
 	if !ok {
 		return read, false
 	}
@@ -904,9 +923,12 @@ func uvGitArchivePath(location string) bool {
 			path, present = formValue(value), true
 		}
 	}
-	if !present {
-		return true
-	}
+	return !present || uvDistExtension(path, backslashSeparates)
+}
+
+// uvDistExtension reports whether a path's last component, as Rust's `Path::file_name` reads it,
+// has an extension `DistExtension::from_path` reads.
+func uvDistExtension(path string, backslashSeparates bool) bool {
 	name, named := rustFileName(path, backslashSeparates)
 	extension := func(name string) (stem, extension string, found bool) {
 		dot := strings.LastIndexByte(name, '.')
@@ -958,7 +980,7 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 		return false
 	}
 	for _, key := range []string{"constraints", "build-constraints"} {
-		if !uvRequirementList(manifest[key]) {
+		if !uvRequirementList(manifest[key], unchecked) {
 			return false
 		}
 	}
@@ -973,7 +995,8 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 		// (`Override` in crates/uv-configuration/src/overrides.rs), so it is refused here only
 		// when it fails as both.
 		table, ok := entry.(map[string]any)
-		if !ok || (!uvRequirementNames(table) && !uvScoped(table, uvRequirementList)) {
+		listed := func(value any) bool { return uvRequirementList(value, unchecked) }
+		if !ok || (!uvRequirementNames(table, unchecked) && !uvScoped(table, listed)) {
 			return false
 		}
 	}
@@ -1057,7 +1080,7 @@ func uvList(value any) ([]any, bool) {
 // uvPackageNames reports whether a package's names that the table does not otherwise read are
 // ones uv's name grammar accepts: its `[package.metadata]` requirements, extras and groups, its
 // default groups and its group settings (`PackageWire` and `PackageMetadataWire`).
-func uvPackageNames(table map[string]any) bool {
+func uvPackageNames(table map[string]any, unchecked *int) bool {
 	if !uvDefaultGroups(table["default-groups"]) || !uvGroupRequiresPython(table["group-requires-python"]) ||
 		!uvMarkerList(table["resolution-markers"]) {
 		return false
@@ -1067,7 +1090,8 @@ func uvPackageNames(table map[string]any) bool {
 		return true
 	}
 	metadata, ok := value.(map[string]any)
-	if !ok || !uvRequirementList(metadata["requires-dist"]) || !uvNames(metadata["provides-extras"]) {
+	if !ok || !uvRequirementList(metadata["requires-dist"], unchecked) ||
+		!uvNames(metadata["provides-extras"]) {
 		return false
 	}
 	// `dependency-groups` is an alias of `requires-dev`, and serde refuses a table with both.
@@ -1078,7 +1102,7 @@ func uvPackageNames(table map[string]any) bool {
 		}
 		groups = alias
 	}
-	return uvRequirementTable(groups)
+	return uvRequirementTable(groups, unchecked)
 }
 
 // uvConflicts reports whether uv reads a `conflicts` value (`Conflicts`, `ConflictSet` and
@@ -1161,7 +1185,7 @@ func uvScoped(table map[string]any, dependencies func(any) bool) bool {
 
 // uvRequirementTable reports whether a table keyed by group names, with lists of requirements as
 // values, has names uv's grammar accepts throughout.
-func uvRequirementTable(value any) bool {
+func uvRequirementTable(value any, unchecked *int) bool {
 	if value == nil {
 		return true
 	}
@@ -1170,7 +1194,7 @@ func uvRequirementTable(value any) bool {
 		return false
 	}
 	for _, requirements := range table {
-		if !uvRequirementList(requirements) {
+		if !uvRequirementList(requirements, unchecked) {
 			return false
 		}
 	}
@@ -1179,13 +1203,13 @@ func uvRequirementTable(value any) bool {
 
 // uvRequirementList reports whether a value is a list of requirement tables whose names uv's
 // grammar accepts (uvRequirementNames).
-func uvRequirementList(value any) bool {
+func uvRequirementList(value any, unchecked *int) bool {
 	tables, ok := tableList(value)
 	if !ok {
 		return false
 	}
 	for _, table := range tables {
-		if !uvRequirementNames(table) {
+		if !uvRequirementNames(table, unchecked) {
 			return false
 		}
 	}
@@ -1195,11 +1219,19 @@ func uvRequirementList(value any) bool {
 // uvRequirementNames reports whether a requirement table has a `name`, and `extras` and `groups`
 // when present, that uv's grammar accepts, and a `marker`, when present, that uv's marker parser
 // reads as a dependency's (`Requirement` in crates/uv-distribution-types/src/requirement.rs,
-// `MarkerTree::deserialize_dependency`).
-func uvRequirementNames(table map[string]any) bool {
+// `MarkerTree::deserialize_dependency`), and a source uv reads (uvRequirementSpecifier), counting
+// one this table does not decide in unchecked.
+func uvRequirementNames(table map[string]any, unchecked *int) bool {
 	name, ok := table["name"].(string)
-	return ok && nameRe.MatchString(name) && uvNames(table["extras"]) && uvNames(table["groups"]) &&
-		uvMarker(table["marker"], false) && uvRequirementSpecifier(table)
+	if !ok || !nameRe.MatchString(name) || !uvNames(table["extras"]) || !uvNames(table["groups"]) ||
+		!uvMarker(table["marker"], false) {
+		return false
+	}
+	ok, unsure := uvRequirementSpecifier(table)
+	if ok && unsure {
+		*unchecked++
+	}
+	return ok
 }
 
 // uvRequirementSpecifier reports whether uv reads a requirement's `specifier`. A requirement's
@@ -1208,26 +1240,89 @@ func uvRequirementNames(table map[string]any) bool {
 // the specifier is read only when none of them matches: a string for each key, and for url a
 // `subdirectory` that is absent or a string. The git form takes any string, and uv then refuses
 // the file when it is not a git URL (`TryFrom<RequirementSourceWire>`), checked as a package's
-// git source is but with the commit fragment optional (uvGitURL). A url that rust-url refuses
-// fails its form and reaches the registry form, which this table does not catch. The registry
-// form's `index` is a URL, and its `conflict` is not read.
-func uvRequirementSpecifier(table map[string]any) bool {
+// git source is but with the commit fragment optional (uvGitURL), and unchecked when rust-url's
+// domain checks decide (uvHostUnsure). A url's path and a path must end in an extension
+// `DistExtension::from_path` reads (uvDirectURL, uvDistExtension). The registry form's `index` is
+// a URL, and its `conflict` is not read. The second result reports a source this table does not
+// decide.
+func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 	for _, key := range []string{"git", "url", "path", "directory", "editable", "virtual"} {
 		location, isString := table[key].(string)
 		// The url form also has an optional `subdirectory` path, and fails without a string one.
 		if _, subdirectoryOK := optionalString(table["subdirectory"]); isString &&
 			(key != "url" || subdirectoryOK) {
-			if key == "git" {
+			switch key {
+			case "git":
 				location = uvURLInput(location)
-				return uvGitURL(location, false) && uvGitArchivePath(location)
+				if !uvGitURL(location, false) || !uvGitArchivePath(location) {
+					return false, false
+				}
+				return true, uvHostUnsure(location)
+			case "url":
+				// A url rust-url refuses fails the form, and the later forms are tried.
+				decided, archive := uvDirectURL(location)
+				return archive || !decided, !decided
+			case "path":
+				return uvDistExtension(location, backslashSeparates), false
 			}
-			return true
+			return true, false
 		}
 	}
 	// The registry form also has an optional `index` URL, so one that is not a string fails it.
 	specifier, ok := optionalString(table["specifier"])
 	_, indexOK := optionalString(table["index"])
-	return ok && indexOK && uvSpecifiers(specifier)
+	return ok && indexOK && uvSpecifiers(specifier), false
+}
+
+// uvDirectURL reports whether this table decides how uv reads a requirement's url, an http or
+// https URL whose authority uv's URL parser accepts (uvAuthority) with no host rust-url's domain
+// checks decide and no dot segment in its path, and if so whether the path's last part has an
+// extension `DistExtension::from_path` reads. rust-url reads `\` as `/` in these URLs, and its
+// percent-encoding changes no extension.
+func uvDirectURL(location string) (decided, archive bool) {
+	location = uvURLInput(location)
+	scheme, rest, found := strings.Cut(location, ":")
+	scheme = strings.ToLower(scheme)
+	if !found || (scheme != "http" && scheme != "https") || !uvAuthority(scheme, rest) ||
+		uvHostUnsure(location) {
+		return false, false
+	}
+	rest = strings.TrimLeft(rest, `/\`)
+	path := rest[strings.IndexAny(rest+"/", `/\?#`):]
+	path, _, _ = strings.Cut(path, "?")
+	path, _, _ = strings.Cut(path, "#")
+	path = strings.ReplaceAll(path, `\`, "/")
+	for part := range strings.SplitSeq(path, "/") {
+		switch strings.ToLower(part) {
+		case ".", "..", "%2e", ".%2e", "%2e.", "%2e%2e":
+			return false, false
+		}
+	}
+	return true, uvDistExtension(path, false)
+}
+
+// uvHostUnsure reports whether an http, https or file URL's host is one rust-url's domain checks
+// decide: with a `%`, a character outside ASCII or an `xn--` label, which it decodes and passes
+// through IDNA, which this table does not port.
+func uvHostUnsure(location string) bool {
+	scheme, rest, _ := strings.Cut(location, ":")
+	switch strings.ToLower(scheme) {
+	case "http", "https", "file":
+	default:
+		return false
+	}
+	rest = strings.TrimLeft(rest, `/\`)
+	authority := rest[:strings.IndexAny(rest+"/", `/\?#`)]
+	host := authority[strings.LastIndexByte(authority, '@')+1:]
+	if strings.ContainsFunc(host, func(char rune) bool { return char == '%' || char > 0x7f }) {
+		return true
+	}
+	for label := range strings.SplitSeq(strings.ToLower(host), ".") {
+		if strings.HasPrefix(label, "xn--") {
+			return true
+		}
+	}
+	return false
 }
 
 // uvGroupRequiresPython reports whether a `group-requires-python` table has group names for keys
@@ -1870,7 +1965,7 @@ func appendUVHash(hashes []string, value any) ([]string, bool) {
 // lists, or the manifest's requirement lists. A group's name is kept as the section's group, and
 // an extra's is not.
 func readUVSections(value any, dependencyType string, named, requirements bool,
-	budget *recordBudget) ([]uvSection, bool) {
+	budget *recordBudget, unchecked *int) ([]uvSection, bool) {
 	if value == nil {
 		return nil, true
 	}
@@ -1882,7 +1977,7 @@ func readUVSections(value any, dependencyType string, named, requirements bool,
 	// The names are read in sorted order, so the declared-name budget runs out at the same place
 	// for the same file.
 	for _, name := range slices.Sorted(maps.Keys(table)) {
-		dependencies, ok := readUVDependencies(table[name], requirements, budget)
+		dependencies, ok := readUVDependencies(table[name], requirements, budget, unchecked)
 		if !ok || !nameRe.MatchString(name) {
 			return nil, false
 		}
@@ -1900,7 +1995,7 @@ func readUVSections(value any, dependencyType string, named, requirements bool,
 // `Requirement`, which has its source's keys beside its name and ignores keys it does not know,
 // so only their name is read. Past the declared-name budget the rest are not kept.
 func readUVDependencies(value any, requirements bool,
-	budget *recordBudget) ([]uvDependency, bool) {
+	budget *recordBudget, unchecked *int) ([]uvDependency, bool) {
 	tables, ok := tableList(value)
 	if !ok {
 		return nil, false
@@ -1913,7 +2008,7 @@ func readUVDependencies(value any, requirements bool,
 		}
 		// A requirement's `extras` and `groups`, and a dependency's `extra`, are names.
 		// A dependency's `marker` is a `SimplifiedMarkerTree`, an environment selector.
-		if (requirements && !uvRequirementNames(table)) ||
+		if (requirements && !uvRequirementNames(table, unchecked)) ||
 			(!requirements && (!uvNames(table["extra"]) || !uvMarker(table["marker"], true))) {
 			return nil, false
 		}

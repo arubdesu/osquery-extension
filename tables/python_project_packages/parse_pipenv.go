@@ -174,10 +174,12 @@ func parsePipenv(data []byte) parseResult {
 			}
 		}
 		for _, category := range order {
+			noBinary := pipenvNoBinary(categories[category], budget.recordsSpent)
 			for _, entry := range categories[category] {
 				if !entry.replaced {
 					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
-						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, mode)
+						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, mode,
+						noBinary[entry.name])
 				}
 			}
 		}
@@ -194,6 +196,27 @@ func parsePipenv(data []byte) parseResult {
 		result.SearchUnknown = &unknown
 	}
 	return result
+}
+
+// pipenvNoBinary returns the names of a category pip installs from no wheel: `batch_install`
+// passes `--no-binary` with the names of the entries whose `no_binary` Python reads as true,
+// joined with commas, and pip reads `:all:` and `:none:` in that list as values that change the
+// names before them, so none is returned when one of them is not a name pip reads as one, or a
+// record past the budget is not known.
+func pipenvNoBinary(entries []pipenvEntry, recordsSpent bool) map[string]bool {
+	names := map[string]bool{}
+	for _, entry := range entries {
+		var value any
+		if entry.replaced || json.Unmarshal(entry.fields["no_binary"], &value) != nil ||
+			!pythonTrue(value) {
+			continue
+		}
+		if recordsSpent || !nameRe.MatchString(entry.name) {
+			return nil
+		}
+		names[entry.name] = true
+	}
+	return names
 }
 
 // pipenvListing is the `install_search_all_sources` setting a Pipfile.lock is listed for.
@@ -258,6 +281,14 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 		}
 		if json.Unmarshal(raw, &entry.fields) != nil {
 			entry.fields = nil
+			// `requirement_from_lockfile` reads a string as `name==value`, so a version is the
+			// pin of a package with no other key.
+			var value string
+			if json.Unmarshal(raw, &value) == nil &&
+				poetryCompleteVersionRe.MatchString(strings.ToLower(value)) {
+				pin, _ := json.Marshal(pipenvVersionPin + value)
+				entry.fields = map[string]json.RawMessage{"version": pin}
+			}
 		}
 		if index, seen := byName[name]; seen {
 			entries[index] = entry
@@ -547,7 +578,7 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
-	mode pipenvListing) {
+	mode pipenvListing, noBinary bool) {
 	if entry.fields == nil {
 		gathered.drop()
 		return
@@ -671,8 +702,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		// source the package names, and keeps the wheel when its lowercase SHA-256 digest is the
 		// hash as written (`prefetch_wheels` and `_download_and_verify` in
 		// pipenv/utils/prefetch.py), so with several sources such a package may come from any of
-		// them.
-		prefetched := indexes.count > 1 && slices.ContainsFunc(hashes, pipenvPrefetchHash)
+		// them. pip takes no prefetched wheel for a package it installs from no wheel.
+		prefetched := indexes.count > 1 && !noBinary && slices.ContainsFunc(hashes, pipenvPrefetchHash)
 		found.location, found.locationOK = resolution{}, false
 		source, named := indexes.named[index]
 		resolved := (*pipenvIndex)(nil)

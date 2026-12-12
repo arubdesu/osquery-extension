@@ -663,16 +663,17 @@ func (gathered *collector) finish() parseResult {
 	return gathered.result
 }
 
-// recordBudget counts the raw records and declared names a parser has read from one file.
+// recordBudget counts the raw records and declared names a parser has read from one file, with
+// spent set when either ran out and recordsSpent when records did.
 type recordBudget struct {
-	records, names int
-	spent          bool
+	records, names      int
+	spent, recordsSpent bool
 }
 
 // record reports whether one more package record may be read.
 func (budget *recordBudget) record() bool {
 	if budget.records >= maxRecordsPerFile {
-		budget.spent = true
+		budget.spent, budget.recordsSpent = true, true
 		return false
 	}
 	budget.records++

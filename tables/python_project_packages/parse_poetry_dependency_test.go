@@ -99,7 +99,8 @@ func TestPoetryDependencyStrings(t *testing.T) {
 		{`dependencies = {idna = {url = "https://[::1/idna-1.0.whl"}}`, "unchecked"},
 		{`dependencies = {idna = {url = 1}}`, "malformed"},
 		{`dependencies = {idna = {git = "https://github.com/o/r.git"}}`, "read"},
-		{`dependencies = {idna = {git = "git@github.com:repo"}}`, "read"},
+		{`dependencies = {idna = {git = "git@github.com:repo"}}`, "malformed"},
+		{`dependencies = {idna = {git = "git@github.com:org/repo"}}`, "read"},
 		{`dependencies = {idna = {git = "https://example.com/o/r x"}}`, "malformed"},
 		{`dependencies = {idna = {git = "https://example.com/o/r\u00e9 x"}}`, "unchecked"},
 		{`dependencies = {idna = {git = "https://example.com/o/r\u00e9"}}`, "unchecked"},
@@ -133,6 +134,8 @@ func TestPoetryDependencyStrings(t *testing.T) {
 		{`extras = {socks = ["foo (==\u0661.*) ; os_name == 'nt'"]}`, "malformed"},
 		{`extras = {socks = ["foo >=bar,==\u0661.*"]}`, "read"},
 		{`extras = {socks = ["foo ==\u0661"]}`, "read"},
+		{`extras = {socks = ["demo (~=3.8,<3.8) ; python_version >= \"x\""]}`, "unchecked"},
+		{`extras = {socks = ["demo (>=3.8) ; python_version >= \"x\""]}`, "malformed"},
 		{`extras = {socks = ["demo ; python_version in \"3.8\""]}`, "unchecked"},
 		{`extras = {socks = ["demo ; python_version in \"3.8\" and python_version >= \"x\""]}`, "malformed"},
 		{`extras = {socks = ["foo ; python_version >= \"x\""]}`, "malformed"},
@@ -155,6 +158,11 @@ func TestPoetryDependencyStrings(t *testing.T) {
 		}
 		if got != testCase.want {
 			t.Errorf("%s: %s, want %s", testCase.extra, got, testCase.want)
+		}
+		// A file that is read lists its package.
+		if got != "malformed" && (len(result.Entries) != 1 || result.Entries[0].Name != "demo" ||
+			result.Entries[0].Version != "1.0") {
+			t.Errorf("%s: entries %+v, want demo 1.0", testCase.extra, result.Entries)
 		}
 	}
 }

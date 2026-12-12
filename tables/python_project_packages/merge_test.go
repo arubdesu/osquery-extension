@@ -176,8 +176,10 @@ func TestUVDependencyResolution(t *testing.T) {
 // in sorted order, so the same file always keeps the same declarations.
 func TestUVGroupOrderIsDeterministic(t *testing.T) {
 	var built strings.Builder
-	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\n" +
-		"[package.dev-dependencies]\na = [{ name = \"target\" }]\nb = [\n")
+	// The manifest's groups are specifiers the resolution check does not read, so the file is one
+	// uv reads.
+	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[manifest.dependency-groups]\n" +
+		"a = [{ name = \"target\" }]\nb = [\n")
 	for index := range maxRecordsPerFile {
 		built.WriteString("{ name = \"d" + strconv.Itoa(index) + "\" },\n")
 	}
@@ -1734,6 +1736,47 @@ func TestPipenvPrefetch(t *testing.T) {
 		entry := byName(result)["demo@1.0"]
 		if entry.Host != testCase.host || (testCase.host == "" && entry.Kind != kindRemote) {
 			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+		}
+	}
+}
+
+// TestPipenvNoBinaryPrefetch: pipenv passes `--no-binary` with the names of a category's
+// `no_binary` packages, so pip takes no prefetched wheel for one and it keeps its named index,
+// unless a name in that list is one pip may read as another value, such as `:none:`.
+func TestPipenvNoBinaryPrefetch(t *testing.T) {
+	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	for name, testCase := range map[string]struct {
+		fields, others, host string
+	}{
+		"no_binary":         {`, "no_binary": true`, ``, "pypi.corp.example.com"},
+		"no_binary string":  {`, "no_binary": "yes"`, ``, "pypi.corp.example.com"},
+		"no_binary false":   {`, "no_binary": false`, ``, ""},
+		"no_binary, :none:": {`, "no_binary": true`, `, ":none:": {"version": "==1.0", "no_binary": true}`, ""},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
+			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": ["` +
+			sdistHash + `"]` + testCase.fields + `}` + testCase.others + `}}`))
+		entry := byName(result)["demo@1.0"]
+		if entry.Host != testCase.host || entry.Kind != kindRemote {
+			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+		}
+	}
+}
+
+// TestPipenvStringEntry: `requirement_from_lockfile` reads a string entry as `name==value`, so a
+// version is a pin from the first source, and another string is dropped.
+func TestPipenvStringEntry(t *testing.T) {
+	for value, want := range map[string]string{`"1.2.3"`: "demo@1.2.3", `"*"`: "", `""`: "",
+		`"==1.2.3"`: "", `"1.0.*"`: "", `"1.2.3 ; os_name == 'nt'"`: ""} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}]}, "default": {"demo": ` + value + `}}`))
+		listed := byName(result)
+		switch {
+		case want != "" && (listed[want].Host != "pypi.org" || result.Dropped != 0):
+			t.Errorf("%s: %+v, want %s from pypi.org", value, result, want)
+		case want == "" && (len(result.Entries) != 0 || result.Dropped != 1):
+			t.Errorf("%s: %+v, want dropped", value, result)
 		}
 	}
 }
