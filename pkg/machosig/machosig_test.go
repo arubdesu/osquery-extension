@@ -283,8 +283,21 @@ func TestReadRefusesWhatIsNotMachO(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrNotMachO", name, err)
 		}
 	}
-	if !IsMachO(thinMachO(cpuTypeARM64, nil)) || IsMachO([]byte("#!/b")) || IsMachO(javaClass[:8]) {
-		t.Error("IsMachO misclassified a Mach-O header, a script or a Java class file")
+	// A one-slice FAT_MAGIC_64 file whose slice is an unsigned arm64 Mach-O, which the kernel does
+	// not run, so it is not read as one.
+	fat64 := make([]byte, 8+32)
+	binary.BigEndian.PutUint32(fat64[0:], 0xcafebabf)
+	binary.BigEndian.PutUint32(fat64[4:], 1)
+	binary.BigEndian.PutUint32(fat64[8:], cpuTypeARM64)
+	binary.BigEndian.PutUint64(fat64[16:], uint64(len(fat64)))
+	binary.BigEndian.PutUint64(fat64[24:], uint64(len(thinMachO(cpuTypeARM64, nil))))
+	fat64 = append(fat64, thinMachO(cpuTypeARM64, nil)...)
+	if got, err := read(t, fat64, HostAppleSilicon); !errors.Is(err, ErrNotMachO) {
+		t.Errorf("FAT_MAGIC_64: Read = %+v %v, want ErrNotMachO", got, err)
+	}
+	if !IsMachO(thinMachO(cpuTypeARM64, nil)) || IsMachO([]byte("#!/b")) || IsMachO(javaClass[:8]) ||
+		IsMachO(fat64[:8]) {
+		t.Error("IsMachO misclassified a Mach-O header, a script, a Java class file or FAT_MAGIC_64")
 	}
 }
 

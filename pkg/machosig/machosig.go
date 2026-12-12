@@ -108,7 +108,6 @@ const (
 // EXTERNAL_HEADERS/mach-o/loader.h.
 const (
 	magicFat        = 0xcafebabe // FAT_MAGIC, big-endian on disk
-	magicFat64      = 0xcafebabf // FAT_MAGIC_64
 	magic32         = 0xfeedface // MH_MAGIC, read little-endian
 	magic64         = 0xfeedfacf // MH_MAGIC_64
 	loadCodeSig     = 0x1d       // LC_CODE_SIGNATURE
@@ -208,7 +207,10 @@ var hashTypes = map[uint8]struct {
 
 // IsMachO reports whether prefix, the first eight bytes of a file or as many as it has, starts
 // as a file Read reads: a thin 32- or 64-bit little-endian Mach-O, or a universal file with a
-// slice count below javaClassVersion, which tells it from a Java class file.
+// slice count below javaClassVersion, which tells it from a Java class file. A universal file
+// with 64-bit offsets, FAT_MAGIC_64, is not one: exec_fat_imgact in bsd/kern/kern_exec.c,
+// get_macho_vnode in bsd/kern/mach_loader.c and fatfile_validate_fatarches accept only
+// FAT_MAGIC, so the kernel does not run it as a command.
 func IsMachO(prefix []byte) bool {
 	if len(prefix) < 4 {
 		return false
@@ -217,8 +219,7 @@ func IsMachO(prefix []byte) bool {
 	case magic32, magic64:
 		return true
 	}
-	switch binary.BigEndian.Uint32(prefix) {
-	case magicFat, magicFat64:
+	if binary.BigEndian.Uint32(prefix) == magicFat {
 		return len(prefix) < 8 || binary.BigEndian.Uint32(prefix[4:8]) < javaClassVersion
 	}
 	return false
@@ -240,8 +241,7 @@ func Read(file io.ReaderAt, size int64, host Host) (Signature, error) {
 	if !IsMachO(prefix) {
 		return Signature{}, ErrNotMachO
 	}
-	switch binary.BigEndian.Uint32(head[:4]) {
-	case magicFat, magicFat64:
+	if binary.BigEndian.Uint32(head[:4]) == magicFat {
 		if len(prefix) < 8 {
 			return Signature{Status: StatusMalformed}, nil
 		}
@@ -269,10 +269,7 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 	if count > maxSlices {
 		return 0, 0, ErrTooLarge
 	}
-	entrySize := 20 // struct fat_arch
-	if binary.BigEndian.Uint32(head[:4]) == magicFat64 {
-		entrySize = 32 // struct fat_arch_64
-	}
+	const entrySize = 20 // struct fat_arch
 	table := make([]byte, int(count)*entrySize)
 	if int64(8+len(table)) > size {
 		return 0, -1, nil
@@ -289,14 +286,9 @@ func chooseSlice(file io.ReaderAt, size int64, head []byte, host Host) (int64, i
 	for index := range slices {
 		entry := table[index*entrySize:]
 		current := slice{cpuType: binary.BigEndian.Uint32(entry[0:4]),
-			subtype: binary.BigEndian.Uint32(entry[4:8])}
-		if entrySize == 20 {
-			current.offset = uint64(binary.BigEndian.Uint32(entry[8:12]))
-			current.length = uint64(binary.BigEndian.Uint32(entry[12:16]))
-		} else {
-			current.offset = binary.BigEndian.Uint64(entry[8:16])
-			current.length = binary.BigEndian.Uint64(entry[16:24])
-		}
+			subtype: binary.BigEndian.Uint32(entry[4:8]),
+			offset:  uint64(binary.BigEndian.Uint32(entry[8:12])),
+			length:  uint64(binary.BigEndian.Uint32(entry[12:16]))}
 		if current.offset < headerEnd || current.offset > uint64(size) ||
 			current.length > uint64(size)-current.offset {
 			return 0, -1, nil

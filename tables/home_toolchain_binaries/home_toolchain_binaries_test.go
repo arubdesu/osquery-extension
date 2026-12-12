@@ -328,6 +328,7 @@ func TestFormatsAreDecidedFromTheFirstBytes(t *testing.T) {
 		"tiny":  "\xcf\xfa\xed\xfe",
 		"thin":  "\xcf\xfa\xed\xfe" + strings.Repeat("\x00", 60),
 		"elf64": "\x7fELF\x02\x01\x01\x00",
+		"fat64": "\xca\xfe\xba\xbf\x00\x00\x00\x01" + strings.Repeat("\x00", 64),
 	}
 	for name, content := range files {
 		testutil.WriteFile(t, filepath.Join(home, "go", "bin", name), content)
@@ -358,6 +359,10 @@ func TestFormatsAreDecidedFromTheFirstBytes(t *testing.T) {
 		if r.Entry.Name == "Main" && r.Entry.Format != formatOther {
 			t.Errorf("Main with Linux rules = %+v, want format other", r)
 		}
+	}
+	if fat64 := got["fat64"]; fat64.Entry.Format != formatOther || fat64.Entry.SigningStatus != "" ||
+		!fat64.ScanComplete {
+		t.Errorf("fat64 = %+v, want a complete row of format other, which the kernel does not run", fat64)
 	}
 	if got["elf64"].Entry.Format != formatELF {
 		t.Errorf("elf64 = %+v, want format elf", got["elf64"])

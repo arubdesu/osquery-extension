@@ -70,7 +70,7 @@ On macOS a Mach-O file's embedded signature is parsed from the same open file th
 | `type` | TEXT | `file` or `symlink` |
 | `link_target` | TEXT | A link's text as written, empty for a file |
 | `link_status` | TEXT | `followed`, `not_followed` or `dangling` for a link, empty for a file |
-| `format` | TEXT | `mach_o`, `elf`, `pe`, `script` (a `#!` line) or `other`, from the file's first bytes |
+| `format` | TEXT | `mach_o`, `elf`, `pe`, `script` (a `#!` line) or `other`, from the file's first bytes. A Java class file, and a universal file with 64-bit offsets, which the kernel does not run, are `other` |
 | `signing_status` | TEXT | macOS only, for a Mach-O: see "Code signatures on macOS" |
 | `signing_id` | TEXT | macOS only: the code directory's identifier |
 | `team_id` | TEXT | macOS only, for `certificate`: the Team ID the code directory states |
