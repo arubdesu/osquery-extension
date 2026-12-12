@@ -131,13 +131,28 @@ func parseUV(data []byte) parseResult {
 // uvDependenciesResolve reports whether every dependency a package declares names a package as
 // uv's `PackageIdForDependency::unwire` requires: by name alone when one package has that name,
 // and with a source, and a version unless the source is a source tree, when several do or none
-// does. It runs only when every record and declaration was read, as one past a limit can be the
-// package a declaration names. The manifest's requirements are specifiers, not package names, so
-// they are not checked.
+// does. The package it names, with the version and source of the one package of that name filled
+// in where the dependency leaves them out, must be in the file, as `Lock::new` refuses an
+// unrecognized dependency. It runs only when every record and declaration was read, as one past a
+// limit can be the package a declaration names. The manifest's requirements are specifiers, not
+// package names, so they are not checked.
 func uvDependenciesResolve(packages []uvPackage) bool {
+	type packageID struct{ name, version, kind, value, subdirectory string }
+	// id is a package's identity, with a source tree at "." and at "" the same.
+	id := func(name, version, kind, value, subdirectory string) packageID {
+		if value == "." {
+			value = ""
+		}
+		return packageID{name, version, kind, value, subdirectory}
+	}
 	count := make(map[string]int, len(packages))
+	only := make(map[string]uvPackage, len(packages))
+	ids := make(map[packageID]struct{}, len(packages))
 	for _, read := range packages {
 		count[read.name]++
+		only[read.name] = read
+		ids[id(read.name, read.version, read.sourceKind, read.sourceValue,
+			read.sourceSubdirectory)] = struct{}{}
 	}
 	for _, read := range packages {
 		for _, section := range read.sections {
@@ -145,6 +160,21 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 				explicit := dependency.sourceKind != "" &&
 					(dependency.version != "" || uvSourceTree(dependency.sourceKind))
 				if count[dependency.name] != 1 && !explicit {
+					return false
+				}
+				version, kind := dependency.version, dependency.sourceKind
+				value, subdirectory := dependency.sourceValue, dependency.sourceSubdirectory
+				if count[dependency.name] == 1 {
+					named := only[dependency.name]
+					if version == "" {
+						version = named.version
+					}
+					if kind == "" {
+						kind, value, subdirectory = named.sourceKind, named.sourceValue,
+							named.sourceSubdirectory
+					}
+				}
+				if _, found := ids[id(dependency.name, version, kind, value, subdirectory)]; !found {
 					return false
 				}
 			}
@@ -190,13 +220,14 @@ func readUVManifest(value any, budget *recordBudget) ([]uvSection, map[string]st
 		members[name] = struct{}{}
 	}
 	var sections []uvSection
-	requirements, ok := readUVDependencies(manifest["requirements"], budget)
+	requirements, ok := readUVDependencies(manifest["requirements"], true, budget)
 	if !ok {
 		return nil, nil, false
 	}
 	sections = append(sections, uvSection{dependencyType: dependencyTypeProd,
 		dependencies: requirements})
-	groups, ok := readUVSections(manifest["dependency-groups"], dependencyTypeDev, true, budget)
+	groups, ok := readUVSections(manifest["dependency-groups"], dependencyTypeDev, true, true,
+		budget)
 	if !ok {
 		return nil, nil, false
 	}
@@ -248,13 +279,13 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 			return read, false
 		}
 	}
-	dependencies, ok := readUVDependencies(table["dependencies"], budget)
+	dependencies, ok := readUVDependencies(table["dependencies"], false, budget)
 	if !ok {
 		return read, false
 	}
 	read.sections = append(read.sections, uvSection{dependencyType: dependencyTypeProd,
 		dependencies: dependencies})
-	extras, ok := readUVSections(table["optional-dependencies"], dependencyTypeOptional, false,
+	extras, ok := readUVSections(table["optional-dependencies"], dependencyTypeOptional, false, false,
 		budget)
 	if !ok {
 		return read, false
@@ -269,7 +300,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		}
 		groupsValue = alias
 	}
-	groups, ok := readUVSections(groupsValue, dependencyTypeDev, true, budget)
+	groups, ok := readUVSections(groupsValue, dependencyTypeDev, true, false, budget)
 	if !ok {
 		return read, false
 	}
@@ -310,7 +341,8 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 // `GitSource::from_url` and `GitUrl::from_fields` in crates/uv-git-types/src/lib.rs): an http,
 // https, ssh or file URL, the commit uv locked as its fragment, and a requested `rev` that, when
 // it is itself a full commit, is that commit (`RevisionMismatch`). As uv reads the query, the last
-// of `tag`, `branch` and `rev` is the requested reference.
+// of `tag`, `branch` and `rev` is the requested reference. The URL's authority must be one uv's
+// URL parser accepts (`InvalidGitSourceUrl`).
 func uvGitSource(location string) bool {
 	rest, fragment, found := strings.Cut(location, "#")
 	if !found || !uvCommit(fragment) {
@@ -320,6 +352,9 @@ func uvGitSource(location string) bool {
 	switch strings.ToLower(scheme) {
 	case "http", "https", "ssh", "file":
 	default:
+		return false
+	}
+	if !uvAuthority(strings.ToLower(scheme), rest[len(scheme)+1:]) {
 		return false
 	}
 	_, query, _ := strings.Cut(rest, "?")
@@ -334,6 +369,41 @@ func uvGitSource(location string) bool {
 		}
 	}
 	return !isRevision || !uvCommit(revision) || strings.EqualFold(revision, fragment)
+}
+
+// uvAuthority reports whether the part of a URL after its scheme has an authority the WHATWG URL
+// parser uv uses accepts: a bracketed IPv6 host closed by its bracket, a port of at most 65535,
+// and, for `http` and `https`, a host.
+func uvAuthority(scheme, rest string) bool {
+	authority, found := strings.CutPrefix(rest, "//")
+	if !found {
+		return scheme != "http" && scheme != "https"
+	}
+	if end := strings.IndexAny(authority, "/?"); end >= 0 {
+		authority = authority[:end]
+	}
+	host := authority[strings.LastIndex(authority, "@")+1:]
+	port := ""
+	if strings.HasPrefix(host, "[") {
+		closing := strings.Index(host, "]")
+		if closing < 0 {
+			return false
+		}
+		host, port = host[:closing+1], host[closing+1:]
+		if port != "" && !strings.HasPrefix(port, ":") {
+			return false
+		}
+		port = strings.TrimPrefix(port, ":")
+	} else if colon := strings.LastIndex(host, ":"); colon >= 0 {
+		host, port = host[:colon], host[colon+1:]
+	}
+	if port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 0 || number > 65535 || strings.TrimLeft(port, "0123456789") != "" {
+			return false
+		}
+	}
+	return host != "" || (scheme != "http" && scheme != "https")
 }
 
 // uvCommit reports whether a value is a commit as uv's `GitOid` reads it: 40 hexadecimal digits,
@@ -382,8 +452,9 @@ func appendUVHash(hashes []string, value any) ([]string, bool) {
 }
 
 // readUVSections reads a table whose keys are extras or groups and whose values are dependency
-// lists. A group's name is kept as the section's group, and an extra's is not.
-func readUVSections(value any, dependencyType string, named bool,
+// lists, or the manifest's requirement lists. A group's name is kept as the section's group, and
+// an extra's is not.
+func readUVSections(value any, dependencyType string, named, requirements bool,
 	budget *recordBudget) ([]uvSection, bool) {
 	if value == nil {
 		return nil, true
@@ -396,7 +467,7 @@ func readUVSections(value any, dependencyType string, named bool,
 	// The names are read in sorted order, so the declared-name budget runs out at the same place
 	// for the same file.
 	for _, name := range slices.Sorted(maps.Keys(table)) {
-		dependencies, ok := readUVDependencies(table[name], budget)
+		dependencies, ok := readUVDependencies(table[name], requirements, budget)
 		if !ok {
 			return nil, false
 		}
@@ -410,9 +481,11 @@ func readUVSections(value any, dependencyType string, named bool,
 }
 
 // readUVDependencies reads a list of dependency tables, each with a name and, when the name alone
-// does not pick a package, a version and a source. Past the declared-name budget the rest are not
-// kept.
-func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) {
+// does not pick a package, a version and a source. The manifest's requirements are uv's
+// `Requirement`, which has its source's keys beside its name and ignores keys it does not know,
+// so only their name is read. Past the declared-name budget the rest are not kept.
+func readUVDependencies(value any, requirements bool,
+	budget *recordBudget) ([]uvDependency, bool) {
 	tables, ok := tableList(value)
 	if !ok {
 		return nil, false
@@ -422,6 +495,12 @@ func readUVDependencies(value any, budget *recordBudget) ([]uvDependency, bool) 
 		var dependency uvDependency
 		if dependency.name, ok = table["name"].(string); !ok {
 			return nil, false
+		}
+		if requirements {
+			if budget == nil || budget.name() {
+				dependencies = append(dependencies, dependency)
+			}
+			continue
 		}
 		// As for a package, a present version is a PEP 440 version, which an empty string is not.
 		if dependency.version, ok = optionalString(table["version"]); !ok ||

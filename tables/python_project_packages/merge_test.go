@@ -130,14 +130,16 @@ func TestUVRepeatedDeclarationsAreBounded(t *testing.T) {
 	}
 }
 
-// TestUVDependencyResolution: a declaration that does not pick one package as uv reads it makes
-// the file malformed, and one that names its version and source is read.
+// TestUVDependencyResolution: a declaration that does not pick one package as uv reads it, or
+// picks one the file does not have, makes the file malformed, and one that names its version and
+// source is read.
 func TestUVDependencyResolution(t *testing.T) {
 	root := func(dependency string) string {
 		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
 			"dependencies = [" + dependency + "]\n\n"
 	}
 	two := uvRegistry("sphinx", "8.0.0") + uvRegistry("sphinx", "9.0.4")
+	tree := "[[package]]\nname = \"tree\"\nsource = { directory = \"tree\" }\n\n"
 	for name, testCase := range map[string]struct {
 		content   string
 		malformed bool
@@ -147,8 +149,12 @@ func TestUVDependencyResolution(t *testing.T) {
 		"a source without version": {root(`{ name = "sphinx", source = { registry = "https://pypi.org/simple" } }`) + two, true},
 		"a name no package has":    {root(`{ name = "missing" }`), true},
 		"a version and source":     {root(`{ name = "sphinx", version = "9.0.4", source = { registry = "https://pypi.org/simple" } }`) + two, false},
-		"an explicit missing tree": {root(`{ name = "tree", source = { directory = "tree" } }`), false},
+		"an explicit missing tree": {root(`{ name = "tree", source = { directory = "tree" } }`), true},
+		"an explicit tree":         {root(`{ name = "tree", source = { directory = "tree" } }`) + tree, false},
 		"a name one package has":   {root(`{ name = "sphinx" }`) + uvRegistry("sphinx", "9.0.4"), false},
+		"a version no package has": {root(`{ name = "sphinx", version = "2.0.0" }`) + uvRegistry("sphinx", "9.0.4"), true},
+		"an explicit missing name": {root(`{ name = "ghost", version = "1.0.0", source = { registry = "https://pypi.org/simple" } }`) + uvRegistry("sphinx", "9.0.4"), true},
+		"another source":           {root(`{ name = "sphinx", source = { registry = "https://other.example/simple" } }`) + uvRegistry("sphinx", "9.0.4"), true},
 	} {
 		result := parseUV([]byte(uvLock(testCase.content)))
 		if result.Malformed != testCase.malformed {
@@ -334,6 +340,39 @@ func TestSCPAddressUsers(t *testing.T) {
 			t.Errorf("remoteLocation(%q) = %+v, %v, want git from github.com, clean %v", raw,
 				location, clean, wantClean)
 		}
+	}
+}
+
+// TestUVGitSourceAuthority: a git source whose URL uv's parser refuses, with no host for https,
+// an unclosed bracket or a port past 65535, makes the file malformed.
+func TestUVGitSourceAuthority(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for location, want := range map[string]bool{
+		"https://github.com/o/r#" + commit:      true,
+		"https://[::1]:8080/r#" + commit:        true,
+		"ssh://git@github.com:22/o/r#" + commit: true,
+		"file:///srv/r#" + commit:               true,
+		"https://#" + commit:                    false,
+		"https://user@/r#" + commit:             false,
+		"https://[bad/r#" + commit:              false,
+		"http://host:99999/r#" + commit:         false,
+		"http://host:8a/r#" + commit:            false,
+	} {
+		if got := uvGitSource(location); got != want {
+			t.Errorf("uvGitSource(%q) = %v, want %v", location, got, want)
+		}
+	}
+}
+
+// TestUVManifestRequirements: the manifest's requirements are uv's Requirement, which ignores a
+// key it does not know, so an empty `version` there is read and the name is declared.
+func TestUVManifestRequirements(t *testing.T) {
+	result := parseUV([]byte(uvLock("[manifest]\nmembers = [\"app\"]\nrequirements = "+
+		"[{ name = \"requests\", specifier = \">=2\", version = \"\" }]\n\n",
+		uvRegistry("requests", "2.32.3"))))
+	if entry := byName(result)["requests@2.32.3"]; result.Malformed ||
+		entry.Relationship != relationshipDirectRoot {
+		t.Errorf("%+v, want requests direct_root", result)
 	}
 }
 
