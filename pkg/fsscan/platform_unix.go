@@ -163,11 +163,12 @@ func readLinkAt(dir *os.File, name string) (string, error) {
 // DirEntry.Info would stat the entry by its joined path, which resolves every component again.
 // The type is the os.FileMode type bits os.Lstat would report. os.ModeIrregular is never one of them: on
 // Windows it marks a junction, which redirectsElsewhere refuses, and a FIFO, socket or device
-// here is none of that.
-func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, string, bool) {
+// here is none of that. An entry removed since the listing is an error ClassifyError reports as
+// ClassAbsent.
+func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, string, error) {
 	var stat unix.Stat_t
-	if unix.Fstatat(int(dir.Fd()), entry.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW) != nil {
-		return time.Time{}, 0, "", false
+	if err := unix.Fstatat(int(dir.Fd()), entry.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return time.Time{}, 0, "", &os.PathError{Op: "fstatat", Path: entry.Name(), Err: err}
 	}
 	seconds, nanoseconds := stat.Mtim.Unix()
 	var kind os.FileMode
@@ -185,5 +186,5 @@ func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, string,
 	case unix.S_IFBLK:
 		kind = os.ModeDevice
 	}
-	return time.Unix(seconds, nanoseconds), kind, strconv.FormatUint(uint64(stat.Uid), 10), true
+	return time.Unix(seconds, nanoseconds), kind, strconv.FormatUint(uint64(stat.Uid), 10), nil
 }

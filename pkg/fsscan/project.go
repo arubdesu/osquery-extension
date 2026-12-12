@@ -759,7 +759,8 @@ type ListedEntry struct {
 // refused at every component, and each entry's type and time are read relative to the open
 // directory without following a symlink, so a substituted entry cannot redirect the lookup out of
 // base. On Windows a junction or symbolic link has os.ModeIrregular or os.ModeSymlink, and a
-// storage provider's file is the file it holds. An entry removed since the listing is left out.
+// storage provider's file is the file it holds. An entry removed since the listing is left out, and
+// any other failure to read an entry's metadata is an error.
 // truncated reports that the directory had more than readLimit entries, and the entries past it
 // are not returned. An absent directory, or one with a regular file partway down its path, returns
 // nothing and no error, and a refusal is an error, as in ListDirNamesCapped.
@@ -792,9 +793,15 @@ func ListEntriesUnder(base, rel string, readLimit int) (entries []ListedEntry, t
 	}
 	entries = make([]ListedEntry, 0, len(listed))
 	for _, entry := range listed {
-		if modified, kind, owner, present := entryStat(dir, entry); present {
+		modified, kind, owner, statErr := entryStat(dir, entry)
+		switch {
+		case statErr == nil:
 			entries = append(entries, ListedEntry{Name: entry.Name(), Kind: kind, Modified: modified,
 				Owner: owner})
+		case ClassifyError(statErr) != ClassAbsent:
+			// A refusal, such as EACCES once the directory loses search permission, would
+			// otherwise read as an empty directory.
+			return nil, false, statErr
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })

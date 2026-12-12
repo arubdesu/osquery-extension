@@ -365,14 +365,14 @@ func readLinkAt(*os.File, string) (string, error) {
 // answers from the handle os.Root opened rather than by a second lookup by path. Go reports a
 // junction as os.ModeIrregular without os.ModeDir, and a symlink as os.ModeSymlink; listedKind
 // reports a provider's reparse point that is not a directory as a file.
-func entryStat(_ *os.File, entry os.DirEntry) (time.Time, os.FileMode, string, bool) {
+func entryStat(_ *os.File, entry os.DirEntry) (time.Time, os.FileMode, string, error) {
 	info, err := entry.Info()
 	if err != nil {
-		return time.Time{}, 0, "", false
+		return time.Time{}, 0, "", err
 	}
 	var attributes uint32
 	if data, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
 		attributes = data.FileAttributes
 	}
-	return info.ModTime(), listedKind(info.Mode(), attributes), "", true
+	return info.ModTime(), listedKind(info.Mode(), attributes), "", nil
 }

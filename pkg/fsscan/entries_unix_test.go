@@ -149,3 +149,27 @@ func TestFollowLinkText(t *testing.T) {
 		}
 	}
 }
+
+// TestListEntriesUnderReportsADeniedStat: a directory that can be read but not searched lists
+// its names and refuses fstatat on each with EACCES, which is an error, not an empty listing.
+func TestListEntriesUnderReportsADeniedStat(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root's fstatat is not refused")
+	}
+	base := t.TempDir()
+	dir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	entries, _, err := ListEntriesUnder(base, "bin", 16)
+	if !errors.Is(err, syscall.EACCES) || len(entries) != 0 {
+		t.Errorf("ListEntriesUnder = %v, %v, want EACCES", entries, err)
+	}
+}
