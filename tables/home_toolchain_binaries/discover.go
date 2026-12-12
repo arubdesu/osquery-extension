@@ -86,6 +86,10 @@ const maxDirectoryEntries = 1024
 // the roster, the home probe and the output caps are the scan's.
 func (query *queryState) homeRows(ctx context.Context, account fsscan.UserHome,
 	homeStorage fsscan.ErrClass, deadline time.Time) []row {
+	// The nvm versions are listed before the first directory, so the budget is checked first.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return []row{budgetRow(ctx)}
+	}
 	var out []row
 	dirs := homeBinDirs(runtime.GOOS)
 	if runtime.GOOS != "windows" {

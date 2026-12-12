@@ -279,3 +279,17 @@ func TestThePrefixBudgetStopNamesEveryUnreadOwner(t *testing.T) {
 		t.Errorf("told %v in rows %+v, want alice and bob once each", told, rows)
 	}
 }
+
+// TestASpentBudgetListsNothingInTheHome: with the time budget spent before a home is listed, its
+// nvm versions are not listed either, so a home whose nvm directory has a name that is not a
+// version gives only the budget row, not node_versions_not_listed.
+func TestASpentBudgetListsNothingInTheHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".nvm", "versions", "node", "not-a-version", "x"), "")
+	state := newQueryState(nil, testSeams(), "linux")
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	rows := state.homeRows(t.Context(), account, fsscan.ClassNone, time.Now().Add(-time.Second))
+	if len(rows) != 1 || rows[0].Warning.Code != projectscan.WarnBudgetExhaustedInHome {
+		t.Errorf("rows = %+v, want only the budget row", rows)
+	}
+}
