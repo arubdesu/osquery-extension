@@ -57,7 +57,7 @@ func TestUVVersionAndRevision(t *testing.T) {
 	if result := parseUV([]byte("version = 1\n" + uvRoot + uvRegistry("requests", "2.32.3"))); !result.Malformed {
 		t.Errorf("no requires-python: %+v, want malformed", result)
 	}
-	body := uvRoot + uvRegistry("requests", "2.32.3")
+	body := uvRoot + uvRegistry("requests", "2.32.3") + uvRegistry("pytest", "8.3.3")
 	for header, want := range map[string]string{
 		"version = 1\n":                        "read",
 		"version = 1\nrevision = 99\n":         "read",
@@ -82,8 +82,9 @@ func TestUVVersionAndRevision(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: %s, want %s", header, got, want)
 		}
-		if want == "read" && (len(result.Entries) != 1 || result.Entries[0].LockfileVersion != "1") {
-			t.Errorf("%q: entries %+v, want requests at lockfile version 1", header, result.Entries)
+		if want == "read" && (len(result.Entries) != 2 || result.Entries[0].LockfileVersion != "1") {
+			t.Errorf("%q: entries %+v, want pytest and requests at lockfile version 1", header,
+				result.Entries)
 		}
 	}
 }
@@ -91,10 +92,11 @@ func TestUVVersionAndRevision(t *testing.T) {
 // TestUVDistributionAlias: uv reads `[[distribution]]`, uv 0.2's name for `[[package]]`, and
 // refuses a file with both.
 func TestUVDistributionAlias(t *testing.T) {
-	legacy := strings.ReplaceAll(uvLock(uvRoot, uvRegistry("requests", "2.32.3")), "[[package]]", "[[distribution]]")
+	legacy := strings.ReplaceAll(uvLock(uvRoot, uvRegistry("requests", "2.32.3"), uvRegistry("pytest", "8.3.3")),
+		"[[package]]", "[[distribution]]")
 	legacy = strings.ReplaceAll(legacy, "[package.dev-dependencies]", "[distribution.dev-dependencies]")
-	if result := parseUV([]byte(legacy)); result.Malformed || len(result.Entries) != 1 {
-		t.Errorf("distribution tables: %+v, want requests listed", result)
+	if result := parseUV([]byte(legacy)); result.Malformed || len(result.Entries) != 2 {
+		t.Errorf("distribution tables: %+v, want pytest and requests listed", result)
 	}
 	both := uvLock(uvRegistry("requests", "2.32.3")) + strings.Replace(uvRegistry("idna", "3.10"),
 		"[[package]]", "[[distribution]]", 1)
@@ -124,6 +126,14 @@ func TestUVStructureRefusals(t *testing.T) {
 		"a dependency without a name": strings.Replace(uvRoot, "{ name = \"requests\" }",
 			"{ version = \"1\" }", 1),
 		"members not strings": "[manifest]\nmembers = [1]\n",
+		"a git+https source": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
+			"{ git = \"git+https://github.com/o/r.git#"+strings.Repeat("a", 40)+"\" }", 1),
+		"an scp-style git source": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
+			"{ git = \"git@github.com:o/r.git#"+strings.Repeat("a", 40)+"\" }", 1),
+		"a SHA-256 git commit": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
+			"{ git = \"https://github.com/o/r.git#"+strings.Repeat("a", 64)+"\" }", 1),
+		"a rev commit not the fragment": strings.Replace(good, "{ registry = \"https://pypi.org/simple\" }",
+			"{ git = \"https://github.com/o/r.git?rev="+strings.Repeat("b", 40)+"#"+strings.Repeat("a", 40)+"\" }", 1),
 		"a registry package with no version": good + strings.Replace(uvRegistry("idna", "3.10"),
 			"version = \"3.10\"\n", "", 1),
 		"a dependency source not a table": strings.Replace(uvRoot, "{ name = \"requests\" }",
@@ -197,6 +207,8 @@ func TestUVLocations(t *testing.T) {
 		source("localsecret", `{ git = "file://alice:secret@localhost/tmp/repo#`+commit+`" }`),
 		source("badquery", `{ git = "https://github.com/o/r.git?token=abc#`+commit+`" }`),
 		source("viassh", `{ git = "ssh://git@github.com/o/r.git#`+commit+`" }`),
+		source("revcommit", `{ git = "https://github.com/o/r.git?rev=`+strings.ToUpper(commit)+`#`+commit+`" }`),
+		source("revreplaced", `{ git = "https://github.com/o/r.git?rev=`+strings.Repeat("b", 40)+`&branch=main#`+commit+`" }`),
 		source("viaurl", `{ url = "https://files.example.com/viaurl-1.0.tar.gz" }`),
 		source("viapath", `{ path = "../wheels/viapath-1.0-py3-none-any.whl" }`),
 		source("localindex", `{ registry = "../index" }`),
@@ -206,6 +218,7 @@ func TestUVLocations(t *testing.T) {
 	for key, want := range map[string][2]string{
 		"viagit@1.0": {kindGit, "github.com"}, "badquery@1.0": {kindGit, "github.com"},
 		"viaarchive@1.0": {kindGit, "github.com"}, "localgit@1.0": {kindGit, ""},
+		"revcommit@1.0": {kindGit, "github.com"}, "revreplaced@1.0": {kindGit, "github.com"},
 		"localsecret@1.0": {kindGit, ""},
 		"viassh@1.0":      {kindGit, "github.com"}, "viaurl@1.0": {kindRemote, "files.example.com"},
 		"viapath@1.0": {kindLocal, ""}, "localindex@1.0": {kindLocal, ""},

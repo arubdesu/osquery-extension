@@ -118,10 +118,43 @@ func parseUV(data []byte) parseResult {
 		}
 		packages = append(packages, read)
 	}
+	if !budget.spent && !uvDependenciesResolve(packages) {
+		return malformed
+	}
 	gathered := newCollector(strconv.FormatInt(version, 10))
 	listUVPackages(gathered, packages, manifestSections, members)
 	budget.mark(&gathered.result)
 	return gathered.finish()
+}
+
+// uvDependenciesResolve reports whether every dependency a package declares names a package as
+// uv's `PackageIdForDependency::unwire` requires: by name alone when one package has that name,
+// and with a source, and a version unless the source is a source tree, when several do or none
+// does. It runs only when every record and declaration was read, as one past a limit can be the
+// package a declaration names. The manifest's requirements are specifiers, not package names, so
+// they are not checked.
+func uvDependenciesResolve(packages []uvPackage) bool {
+	count := make(map[string]int, len(packages))
+	for _, read := range packages {
+		count[read.name]++
+	}
+	for _, read := range packages {
+		for _, section := range read.sections {
+			for _, dependency := range section.dependencies {
+				explicit := dependency.sourceKind != "" &&
+					(dependency.version != "" || uvSourceTree(dependency.sourceKind))
+				if count[dependency.name] != 1 && !explicit {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// uvSourceTree reports whether a source kind is a source tree, whose version can be dynamic.
+func uvSourceTree(kind string) bool {
+	return kind == "directory" || kind == "editable" || kind == "virtual"
 }
 
 // readUVManifest reads the `[manifest]` table: the workspace members, and the requirements and
@@ -238,25 +271,63 @@ func readUVSource(value any) (kind, location string, ok bool) {
 			break
 		}
 	}
-	if kind == "" || (kind == "git" && !uvGitCommit(location)) {
+	if kind == "" || (kind == "git" && !uvGitSource(location)) {
 		return "", "", false
 	}
 	return kind, location, true
 }
 
-// uvGitCommit reports whether a git source names the commit uv locked in its fragment, which uv
-// requires (`GitSourceError::MissingSha` and `InvalidSha`): a SHA-1 or SHA-256 object name.
-func uvGitCommit(location string) bool {
-	_, fragment, found := strings.Cut(location, "#")
-	if !found || (len(fragment) != 40 && len(fragment) != 64) {
+// uvGitSource reports whether uv reads a git source (the git arm of `SourceWire`, with
+// `GitSource::from_url` and `GitUrl::from_fields` in crates/uv-git-types/src/lib.rs): an http,
+// https, ssh or file URL, the commit uv locked as its fragment, and a requested `rev` that, when
+// it is itself a full commit, is that commit (`RevisionMismatch`). As uv reads the query, the last
+// of `tag`, `branch` and `rev` is the requested reference.
+func uvGitSource(location string) bool {
+	rest, fragment, found := strings.Cut(location, "#")
+	if !found || !uvCommit(fragment) {
 		return false
 	}
-	for _, char := range []byte(fragment) {
+	scheme, _, _ := strings.Cut(rest, ":")
+	switch strings.ToLower(scheme) {
+	case "http", "https", "ssh", "file":
+	default:
+		return false
+	}
+	_, query, _ := strings.Cut(rest, "?")
+	revision, isRevision := "", false
+	for pair := range strings.SplitSeq(query, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		switch formValue(key) {
+		case "tag", "branch":
+			isRevision = false
+		case "rev":
+			revision, isRevision = formValue(value), true
+		}
+	}
+	return !isRevision || !uvCommit(revision) || strings.EqualFold(revision, fragment)
+}
+
+// uvCommit reports whether a value is a commit as uv's `GitOid` reads it: 40 hexadecimal digits,
+// a SHA-1 object name.
+func uvCommit(value string) bool {
+	if len(value) != 40 {
+		return false
+	}
+	for _, char := range []byte(value) {
 		if !strings.ContainsRune("0123456789abcdefABCDEF", rune(char)) {
 			return false
 		}
 	}
 	return true
+}
+
+// formValue decodes one part of a query as uv's URL parser does, or returns it as written when it
+// has an invalid escape, which that parser keeps.
+func formValue(part string) string {
+	if decoded, err := url.QueryUnescape(part); err == nil {
+		return decoded
+	}
+	return part
 }
 
 // appendUVHash appends a distribution's hash, when it has one, and reports whether uv reads it.
@@ -380,8 +451,7 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	known := len(members) > 0 || len(declared) > 0
 	for index, read := range packages {
 		_, member := members[read.name]
-		sourceTree := read.sourceKind == "editable" || read.sourceKind == "virtual" ||
-			read.sourceKind == "directory"
+		sourceTree := uvSourceTree(read.sourceKind)
 		atRoot := read.sourceValue == "." || read.sourceValue == ""
 		root := (atRoot && (read.sourceKind == "editable" || read.sourceKind == "virtual")) ||
 			(member && read.sourceKind == "directory" && atRoot)

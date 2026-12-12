@@ -284,7 +284,8 @@ func TestANamedProjectIsReadAlone(t *testing.T) {
 	noPackages := filepath.Join(home, "no-packages")
 	testutil.WriteFile(t, filepath.Join(named, uvLockFile), uvLock(uvRegistry("idna", "3.10")))
 	testutil.WriteFile(t, filepath.Join(empty, "README"), "x")
-	testutil.WriteFile(t, filepath.Join(noPackages, uvLockFile), uvLock(uvRoot))
+	testutil.WriteFile(t, filepath.Join(noPackages, uvLockFile), uvLock(
+		"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n"))
 
 	rows := run(t, roster(map[string]string{"alice": home}), onPath(named, empty, noPackages))
 	if got := packages(rows); len(got) != 1 || got[0] != "idna@3.10 uv.lock" {

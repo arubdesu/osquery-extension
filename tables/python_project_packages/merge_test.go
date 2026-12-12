@@ -93,29 +93,66 @@ func TestUVDependencySource(t *testing.T) {
 	}
 }
 
-// TestUVRepeatedDeclarationsAreBounded: a name declared many times, pinned by many records, costs
-// one aggregation, not a pass over every declaration for every record.
+// TestUVRepeatedDeclarationsAreBounded: a name declared many times costs one aggregation, and a
+// name declared alone while many records have it is malformed, as uv refuses it, with what either
+// allocates bounded.
 func TestUVRepeatedDeclarationsAreBounded(t *testing.T) {
 	const count = 10000
-	var built strings.Builder
-	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\n" +
-		"[package.dev-dependencies]\ndev = [\n")
-	for range count {
-		built.WriteString("{ name = \"demo\" },\n")
+	build := func(records int) []byte {
+		var built strings.Builder
+		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[[package]]\nname = \"app\"\n" +
+			"source = { virtual = \".\" }\n[package.dev-dependencies]\ndev = [\n")
+		for range count {
+			built.WriteString("{ name = \"demo\" },\n")
+		}
+		built.WriteString("]\n\n")
+		for index := range records {
+			built.WriteString("[[package]]\nname = \"demo\"\nversion = \"1." + strconv.Itoa(index) +
+				"\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n")
+		}
+		return []byte(built.String())
 	}
-	built.WriteString("]\n\n")
-	for index := range count {
-		built.WriteString("[[package]]\nname = \"demo\"\nversion = \"1." + strconv.Itoa(index) +
-			"\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n")
-	}
-	result, allocated := allocatedBy(parseUV, []byte(built.String()))
-	if len(result.Entries) != count || result.Entries[0].Relationship != relationshipDirectRoot ||
+	result, allocated := allocatedBy(parseUV, build(1))
+	if len(result.Entries) != 1 || result.Entries[0].Relationship != relationshipDirectRoot ||
 		strings.Join(result.Entries[0].Groups, ",") != "dev" {
-		t.Errorf("%d entries, first %+v, want every demo direct_root in dev", len(result.Entries),
-			result.Entries[0])
+		t.Errorf("one record: %+v, want demo direct_root in dev", result.Entries)
 	}
 	if !raceEnabled && allocated > maxDecodeAllocation {
-		t.Errorf("allocated %d bytes, want at most %d", allocated, maxDecodeAllocation)
+		t.Errorf("one record: allocated %d bytes, want at most %d", allocated, maxDecodeAllocation)
+	}
+	result, allocated = allocatedBy(parseUV, build(count))
+	if !result.Malformed || len(result.Entries) != 0 {
+		t.Errorf("many records: %+v, want malformed", result)
+	}
+	if !raceEnabled && allocated > maxDecodeAllocation {
+		t.Errorf("many records: allocated %d bytes, want at most %d", allocated, maxDecodeAllocation)
+	}
+}
+
+// TestUVDependencyResolution: a declaration that does not pick one package as uv reads it makes
+// the file malformed, and one that names its version and source is read.
+func TestUVDependencyResolution(t *testing.T) {
+	root := func(dependency string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [" + dependency + "]\n\n"
+	}
+	two := uvRegistry("sphinx", "8.0.0") + uvRegistry("sphinx", "9.0.4")
+	for name, testCase := range map[string]struct {
+		content   string
+		malformed bool
+	}{
+		"a name two packages have": {root(`{ name = "sphinx" }`) + two, true},
+		"a version without source": {root(`{ name = "sphinx", version = "9.0.4" }`) + two, true},
+		"a source without version": {root(`{ name = "sphinx", source = { registry = "https://pypi.org/simple" } }`) + two, true},
+		"a name no package has":    {root(`{ name = "missing" }`), true},
+		"a version and source":     {root(`{ name = "sphinx", version = "9.0.4", source = { registry = "https://pypi.org/simple" } }`) + two, false},
+		"an explicit missing tree": {root(`{ name = "tree", source = { directory = "tree" } }`), false},
+		"a name one package has":   {root(`{ name = "sphinx" }`) + uvRegistry("sphinx", "9.0.4"), false},
+	} {
+		result := parseUV([]byte(uvLock(testCase.content)))
+		if result.Malformed != testCase.malformed {
+			t.Errorf("%s: %+v, want malformed %v", name, result, testCase.malformed)
+		}
 	}
 }
 
