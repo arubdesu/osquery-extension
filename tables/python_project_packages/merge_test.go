@@ -334,11 +334,32 @@ func TestSCPAddressUsers(t *testing.T) {
 		"git@github.com:o/r.git":          true,
 		"alice:secret@github.com:o/r.git": false,
 		"deploy@github.com:o/r.git":       false,
+		"git@github.com:/srv/r.git":       true,
+		"alice:secret@github.com:/srv/r":  false,
 	} {
 		location, clean := remoteLocation(raw, nil)
 		if location.Kind != kindGit || location.Host != "github.com" || clean != wantClean {
 			t.Errorf("remoteLocation(%q) = %+v, %v, want git from github.com, clean %v", raw,
 				location, clean, wantClean)
+		}
+	}
+}
+
+// TestLocationSchemes: a `file:` value with an `@` and a later `:` is a local URL, not an
+// scp-like address, and a query on a URL of a scheme this reader does not know is counted.
+func TestLocationSchemes(t *testing.T) {
+	for raw, want := range map[string]struct {
+		kind  string
+		clean bool
+	}{
+		"file:alice@example.com:pkg-1.0.0.whl":    {kindLocal, true},
+		"svn://svn.example.com/repo?token=secret": {"", false},
+		"svn://svn.example.com/repo#frag?x":       {"", true},
+	} {
+		location, clean := remoteLocation(raw, nil)
+		if location.Kind != want.kind || location.Host != "" || clean != want.clean {
+			t.Errorf("remoteLocation(%q) = %+v, %v, want kind %q, clean %v", raw, location, clean,
+				want.kind, want.clean)
 		}
 	}
 }

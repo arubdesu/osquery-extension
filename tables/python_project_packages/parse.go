@@ -151,8 +151,9 @@ var (
 	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// The format version a lock file declares: one or two numbers.
 	lockfileVersionRe = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3})?$`)
-	// scp-like git addresses: user@host:owner/repo, where the user part may include a password.
-	scpRe = regexp.MustCompile(`^([^/@]+)@([A-Za-z0-9.-]+):[^/]`)
+	// scp-like git addresses: user@host:owner/repo or user@host:/path, where the user part may
+	// include a password.
+	scpRe = regexp.MustCompile(`^([^/@]+)@([A-Za-z0-9.-]+):([^/]|/[^/])`)
 	// A file hash: an algorithm and its digest in hexadecimal, either case.
 	hashRe = regexp.MustCompile(`^([a-z0-9]+):([0-9A-Fa-f]+)$`)
 )
@@ -255,12 +256,14 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		return resolution{}, false
 	}
 	clean := credentialFree(raw)
-	if match := scpRe.FindStringSubmatch(raw); match != nil {
+	scheme, _, hasScheme := strings.Cut(raw, ":")
+	scheme = strings.ToLower(scheme)
+	// A URL with `//` never matches, as the user part has no `/`. A `file:` value is a URL even
+	// with an `@` and a later `:`, such as `file:user@host:pkg.whl`.
+	if match := scpRe.FindStringSubmatch(raw); match != nil && scheme != "file" {
 		// Only the `git` user is the address's form, and any other user or a password is counted.
 		return locate(kindGit, match[2], clean && match[1] == "git" && !strings.Contains(raw, "?"))
 	}
-	scheme, _, hasScheme := strings.Cut(raw, ":")
-	scheme = strings.ToLower(scheme)
 	if !hasScheme {
 		return resolution{}, clean
 	}
@@ -285,9 +288,10 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		}
 		return resolution{Kind: kind}, clean && parsed.User == nil && queryClean(parsed, allowQuery)
 	default:
-		// Another scheme, such as Subversion's `svn://`, reports no host, and its userinfo is
-		// counted.
-		return resolution{}, clean && !hasUserinfo(target)
+		// Another scheme, such as Subversion's `svn://`, reports no host, and its userinfo and any
+		// query are counted.
+		beforeFragment, _, _ := strings.Cut(target, "#")
+		return resolution{}, clean && !hasUserinfo(target) && !strings.Contains(beforeFragment, "?")
 	}
 	parsed, err := url.Parse(target)
 	if err != nil {
