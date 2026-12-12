@@ -199,15 +199,24 @@ func TestARealTOMLParseErrorReportsLineAndKey(t *testing.T) {
 
 // A bare TOML key passes the identifier grammar, so a key that is a credential is dropped by
 // the credential check, and the line is still reported.
+// Every format the output redaction replaces is dropped, including the bare sk- and
+// gitlab-<word>- forms, so the column never shows key=[REDACTED].
 func TestATOMLParseErrorDropsACredentialKey(t *testing.T) {
-	doc := []byte("[mcp_servers.docs]\nghp_" + strings.Repeat("A1", 18) + " = [\n")
-	_, err := extractCodexTOML(doc)
-	if err == nil {
-		t.Fatal("the fixture is wrong: this TOML must fail to parse")
-	}
-	got := parseWarning(err)
-	if got.Key != "" || got.Line != 2 {
-		t.Errorf("parseWarning(%v) = line %d key %q; want line 2 and no key", err, got.Line, got.Key)
+	for _, key := range []string{
+		"ghp_" + strings.Repeat("A1", 18),
+		"sk-" + strings.Repeat("b2", 12),
+		"gitlab-runner-" + strings.Repeat("c3", 12),
+	} {
+		doc := []byte("[mcp_servers.docs]\n" + key + " = [\n")
+		_, err := extractCodexTOML(doc)
+		if err == nil {
+			t.Fatalf("the fixture is wrong: TOML with key %q must fail to parse", key)
+		}
+		got := parseWarning(err)
+		if got.Key != "" || got.Line != 2 || strings.Contains(got.render(), "key=") {
+			t.Errorf("parseWarning(%v) = line %d key %q, rendered %q; want line 2 and no key",
+				err, got.Line, got.Key, got.render())
+		}
 	}
 }
 

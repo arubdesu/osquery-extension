@@ -197,8 +197,9 @@ type warning struct {
 // what a healthy server row carries.
 func (w warning) empty() bool { return w.Code == "" }
 
-// withKey sets Key only if the candidate passes the grammar and contains no distinctive
-// credential format, and reports nothing otherwise.
+// withKey sets Key only if the candidate passes the grammar and the redaction the warning column
+// gets on output leaves it unchanged, and reports nothing otherwise. A key the redaction would
+// rewrite is dropped, so the column never has a key= value outside the grammar.
 //
 // A method rather than a check at the call site, because there are several call sites and the
 // one that forgot would be the one that leaked. Over-length keys are dropped whole rather
@@ -206,7 +207,7 @@ func (w warning) empty() bool { return w.Code == "" }
 // is exactly the shape that looks safe and is not.
 func (w warning) withKey(candidate string) warning {
 	if len(candidate) <= maxReportedKeyLength && identifierRe.MatchString(candidate) &&
-		!redact.ContainsDistinctiveToken(candidate) {
+		redact.Secret(candidate) == candidate {
 		w.Key = candidate
 	}
 	return w
@@ -514,7 +515,7 @@ func (w warning) render() string {
 	// than trusted: withKey is the only intended setter, but the struct is assignable
 	// within the package and this is the last point before the bytes become a column.
 	if w.Key != "" && len(w.Key) <= maxReportedKeyLength && identifierRe.MatchString(w.Key) &&
-		!redact.ContainsDistinctiveToken(w.Key) {
+		redact.Secret(w.Key) == w.Key {
 		details = append(details, "key="+w.Key)
 	}
 	if len(details) == 0 {

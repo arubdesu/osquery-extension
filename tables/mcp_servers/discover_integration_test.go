@@ -735,3 +735,26 @@ func TestTheProfileCheckIsNotStartedAfterTheBudget(t *testing.T) {
 			checked, rows)
 	}
 }
+
+// A query cancelled while the home was opened stops the account before the profile check, with
+// cancelled_during_home whether or not the deadline has also passed, so a cancellation is never
+// reported as an exhausted budget or followed by another open.
+func TestTheProfileCheckIsNotStartedAfterCancellation(t *testing.T) {
+	saved := verifyProfileDir
+	t.Cleanup(func() { verifyProfileDir = saved })
+	checked := 0
+	verifyProfileDir = func(string, string, string) error {
+		checked++
+		return fsscan.ErrOwnerMismatch
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, budget := range []time.Duration{time.Hour, -time.Second} {
+		rows := withoutStandingNotes(discoverForHome(cancelled,
+			fsscan.UserHome{Name: "alice", ID: ownerID(), Path: t.TempDir()}, time.Now().Add(budget)))
+		if checked != 0 || len(rows) != 1 || rows[0].Warning.Code != warnCancelledInHome {
+			t.Errorf("budget %v: profile checks %d, rows %+v; want none and one "+
+				"cancelled_during_home", budget, checked, rows)
+		}
+	}
+}

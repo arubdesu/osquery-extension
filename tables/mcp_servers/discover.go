@@ -783,9 +783,8 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// On Windows the home is the profile directory the ProfileList registry key names, so it is
 	// refused, with the same row, when another account owns it. The check opens the home again,
 	// so it is not started once the budget has run out during the first open.
-	if time.Until(deadline) <= 0 {
-		return []Server{diagnosticRow(user, home, "",
-			warning{Code: warnBudgetExhaustedOpening})}
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return []Server{diagnosticRow(user, home, "", warning{Code: openingStopCodeFor(ctx)})}
 	}
 	if err := verifyProfileDir(home, ".", owner); err != nil {
 		row := diagnosticRow(user, home, "",
@@ -797,9 +796,8 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// Charged against the same deadline the opens just ran under. Opening a home on a dead
 	// automount can consume most of a budget, and continuing afterwards, into the AppData lookup
 	// and the passes, spends time the query no longer has.
-	if time.Until(deadline) <= 0 {
-		return []Server{diagnosticRow(user, home, "",
-			warning{Code: warnBudgetExhaustedOpening})}
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return []Server{diagnosticRow(user, home, "", warning{Code: openingStopCodeFor(ctx)})}
 	}
 
 	// Where this account actually keeps roaming application data. On Windows that is a
@@ -930,6 +928,15 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	}
 
 	return out
+}
+
+// openingStopCodeFor is budgetCodeFor for a stop while the home is opened and checked, before any
+// configuration is read: a cancelled query is reported as cancelled, never as an exhausted budget.
+func openingStopCodeFor(ctx context.Context) warnCode {
+	if ctx.Err() != nil {
+		return warnCancelledInHome
+	}
+	return warnBudgetExhaustedOpening
 }
 
 // budgetCodeFor distinguishes the two ways a pass stops short, which mean different things
