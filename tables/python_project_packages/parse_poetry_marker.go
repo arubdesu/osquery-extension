@@ -29,11 +29,26 @@ func poetryMarker(marker string) (ok, unchecked bool) {
 // python_full_version` is reused for `python_full_version in "3"`, which has another constraint.
 // A string that has a comparison whose other form the file has already read is unchecked.
 func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bool) {
+	_, ok, unchecked = poetryMarkerRead(marker, forms, false)
+	return ok, unchecked
+}
+
+// poetryMarkerRead is poetryMarkerShared that also reports whether lark parses the text, as a
+// comparison `SingleMarker` refuses fails only after the whole text is parsed. With dependency
+// set, the marker is one a `Dependency` keeps, whose `marker` setter rewrites each python_version
+// and python_full_version comparison as a version constraint (`normalize_python_version_markers`
+// in packages/utils/utils.py) and parses it, so a comparison this table does not follow through
+// that, one with the string on the left, another operator than `<`, `<=`, `>`, `>=`, `==` and
+// `!=`, or a value that is not a release of numbers (with `.*` after `==` and `!=`), is unchecked.
+func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool) (syntax, ok,
+	unchecked bool) {
 	if marker == "<empty>" || marker == "" || marker == "*" {
-		return true, false
+		return true, true, false
 	}
-	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]int{}, forms: forms}
-	ok = parser.marker()
+	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]int{}, forms: forms,
+		dependency: dependency}
+	syntax = parser.marker()
+	ok = syntax && !parser.invalid
 	for class, items := range parser.merges {
 		if len(items) < 2 {
 			continue
@@ -48,7 +63,7 @@ func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bo
 			parser.unchecked = parser.unchecked || most > poetryMergeCompound
 		}
 	}
-	return ok, parser.unchecked || poetryLongNumber(marker)
+	return syntax, ok, parser.unchecked || poetryLongNumber(marker)
 }
 
 // poetryMarkerDepth is the parenthesis depth past which Python's recursion limit, reached in
@@ -76,11 +91,13 @@ func poetryLongNumber(text string) bool {
 // distinct comparison by the class of comparisons `parse_marker` merges it with, and its merge
 // level.
 type poetryMarkerParser struct {
-	text      string
-	pos       int
-	unchecked bool
-	merges    map[string]map[string]int
-	forms     map[string]uint8
+	text       string
+	pos        int
+	unchecked  bool
+	invalid    bool
+	dependency bool
+	merges     map[string]map[string]int
+	forms      map[string]uint8
 }
 
 func (parser *poetryMarkerParser) skip() {
@@ -166,6 +183,12 @@ func (parser *poetryMarkerParser) item() bool {
 	}
 	ok, unchecked, level := poetrySingleMarker(name, operator, value, !nameFirst)
 	parser.unchecked = parser.unchecked || unchecked
+	// lark parses the whole text before `_compact_markers` builds a comparison.
+	parser.invalid = parser.invalid || !ok
+	if ok && parser.dependency && (name == "python_version" || name == "python_full_version") &&
+		!(nameFirst && poetryNormalizedPython(operator, value)) {
+		parser.unchecked = true
+	}
 	if ok {
 		class := poetryMergeClass(name, !nameFirst)
 		if parser.merges[class] == nil {
@@ -193,8 +216,33 @@ func (parser *poetryMarkerParser) item() bool {
 			parser.forms[key] |= form
 		}
 	}
-	return ok
+	return true
 }
+
+// poetryNormalizedPython reports whether `normalize_python_version_markers` is followed here for a
+// comparison, whose result `parse_marker_version_constraint` reads. It keeps `<` and `>=` and the
+// value, and `<=` and `>` with a value of three or more release numbers, and writes `<` or `>=`
+// and the next minor release for a shorter one, so a value of ASCII letters, digits and `.` that
+// `SingleMarker` has read with the operator is followed. It writes `~` and the value for `==`
+// and `.*` after it for `!=` when the value has no `*` and fewer than two dots, so for these a
+// release of numbers, with or without `.*`, is followed, or a value with two dots or more.
+func poetryNormalizedPython(operator, value string) bool {
+	switch operator {
+	case "<", "<=", ">", ">=":
+		return poetryMarkerVersionRe.MatchString(value)
+	case "==", "!=":
+		release, _ := strings.CutSuffix(value, ".*")
+		return poetryReleaseNumbersRe.MatchString(release) ||
+			(poetryMarkerVersionRe.MatchString(value) && strings.Count(value, ".") >= 2)
+	}
+	return false
+}
+
+// poetryMarkerVersionRe is a value of ASCII letters, digits and `.` that starts with a digit.
+var poetryMarkerVersionRe = regexp.MustCompile(`^[0-9][0-9a-zA-Z.]*$`)
+
+// poetryReleaseNumbersRe is a release of numbers only, each of at most 9 digits.
+var poetryReleaseNumbersRe = regexp.MustCompile(`^[0-9]{1,9}(?:\.[0-9]{1,9})*$`)
 
 // poetryMergeClass returns the class of comparisons `parse_marker` merges a comparison with when
 // it simplifies the marker (`_merge_single_markers`): python_version with python_full_version,

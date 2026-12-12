@@ -89,7 +89,7 @@ func parsePoetry(data []byte) parseResult {
 		if !budget.record() {
 			break
 		}
-		found, ok := readPoetryPackage(table, version, &cache, &emptiness)
+		found, ok := readPoetryPackage(table, version, &cache, &emptiness, forms)
 		if !ok {
 			return malformed
 		}
@@ -116,7 +116,7 @@ func parsePoetry(data []byte) parseResult {
 // name, version and python-versions, a boolean optional, groups in lock-version 2.1, and its file
 // hashes from its own `files` or, failing that, from [metadata.files].
 func readPoetryPackage(table map[string]any, version string,
-	cache *poetrySharedFiles, emptiness *int64) (candidate, bool) {
+	cache *poetrySharedFiles, emptiness *int64, forms map[string]uint8) (candidate, bool) {
 	var found candidate
 	var ok bool
 	if found.name, ok = table["name"].(string); !ok {
@@ -145,6 +145,11 @@ func readPoetryPackage(table map[string]any, version string,
 	if _, isTable := table["extras"].(map[string]any); !isTable && pythonTrue(table["extras"]) {
 		return found, false
 	}
+	dependenciesOK, dependenciesUnchecked := poetryDependencies(table, forms, emptiness)
+	if !dependenciesOK {
+		return found, false
+	}
+	found.unchecked = found.unchecked || dependenciesUnchecked
 	optional, ok := table["optional"].(bool)
 	if !ok {
 		return found, false

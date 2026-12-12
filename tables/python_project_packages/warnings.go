@@ -55,7 +55,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"marker nested more than 100 deep, with a number of more than 4300 digits, with " +
 		"comparisons Poetry may merge into one it reads back differently, with an in or not in " +
 		"comparison on a version-like name, or with a comparison another marker in the file " +
-		"has with the string on the other side, are in a form the " +
+		"has with the string on the other side, or a poetry.lock dependency or extra " +
+		"requirement read from a git URL, from the disk or in a form this table does not " +
+		"follow, are in a form the " +
 		"tool reads and this table does not check, so the tool may refuse the file, and its " +
 		"packages are listed",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +

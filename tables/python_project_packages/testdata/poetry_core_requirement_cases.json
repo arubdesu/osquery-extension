@@ -1,0 +1,271 @@
+{
+"source": "poetry-core 2.5.0 tests/version/test_requirements.py, tests/packages/test_dependency.py and tests/packages/test_main.py",
+"requirement": [
+[
+"A",
+"ok"
+],
+[
+"aa",
+"ok"
+],
+[
+"name",
+"ok"
+],
+[
+"foo-bar.quux_baz",
+"ok"
+],
+[
+"name>=3",
+"ok"
+],
+[
+"name>=3.*",
+"ok"
+],
+[
+"name<3.*",
+"ok"
+],
+[
+"name>3.5.*",
+"ok"
+],
+[
+"name==1.0.post1",
+"ok"
+],
+[
+"name==1.2.0b1.dev0",
+"ok"
+],
+[
+"name>=1.2.3;python_version=='2.6'",
+"ok"
+],
+[
+"name (==4)",
+"ok"
+],
+[
+"name>=2,<3",
+"ok"
+],
+[
+"name >=2, <3",
+"ok"
+],
+[
+"name (~=3.2)",
+"ok"
+],
+[
+"name (~=3.2.1)",
+"ok"
+],
+[
+"foobar [quux,bar]",
+"ok"
+],
+[
+"foo[]",
+"ok"
+],
+[
+"foo @ http://example.com",
+"ok"
+],
+[
+"foo @ http://example.com ; os_name==\"a\"",
+"ok"
+],
+[
+"name @ file:///absolute/path",
+"ok"
+],
+[
+"name @ file://.",
+"ok"
+],
+[
+"name [fred,bar] @ http://foo.com ; python_version=='2.7'",
+"ok"
+],
+[
+"foo @ https://example.com/name;v=1.1/?query=foo&bar=baz#blah ; python_version=='3.4'",
+"ok"
+],
+[
+"foo (>=1.2.3) ; python_version >= \"2.7\" and python_version < \"2.8\" or python_version >= \"3.4\" and python_version < \"3.5\"",
+"ok"
+],
+[
+"foo (>=1.2.3) ; \"tegra\" not in platform_release and python_version >= \"3.10\"",
+"ok"
+],
+[
+"foo!",
+"InvalidRequirementError"
+],
+[
+"foo (>=bar)",
+"InvalidRequirementError"
+],
+[
+"foo (>=0.2,<0.1)",
+"InvalidRequirementError"
+],
+[
+"name @ file:/.",
+"InvalidRequirementError"
+]
+],
+"pep508": [
+[
+"foo[baz,bar] (>=1.23,<2.0) ; extra == \"baz\"",
+"ok"
+],
+[
+"enum34; extra == ':python_version < \"3.4\"'",
+"InvalidMarkerError"
+],
+[
+"enum34; extra == \":python_version < '3.4'\"",
+"InvalidMarkerError"
+],
+[
+"enum34; extra == \":python_version < \"3.4\"\"",
+"InvalidRequirementError"
+],
+[
+"foo ; extra==\"bar\"",
+"ok"
+],
+[
+"name [fred,bar] @ http://foo.com",
+"ok"
+],
+[
+"2captcha-python",
+"ok"
+],
+[
+"requests",
+"ok"
+],
+[
+"requests==2.18.0",
+"ok"
+],
+[
+"requests (==2.18.0)",
+"ok"
+],
+[
+"requests>=2.12.0,!=2.17.*,<3.0",
+"ok"
+],
+[
+"requests==2.18.0; extra == \"foo\" or extra == \"bar\"",
+"ok"
+],
+[
+"requests==2.18.0; extra != \"foo\" and extra == \"bar\"",
+"ok"
+],
+[
+"requests (==2.18.0); python_version == \"2.7\" or python_version == \"2.6\"",
+"ok"
+],
+[
+"requests (==2.18.0); python_version == \"2.7\"",
+"ok"
+],
+[
+"requests (==2.18.0); sys_platform == \"win32\" or sys_platform == \"darwin\"",
+"ok"
+],
+[
+"requests (==2.18.0); python_version >= \"2.7\" and python_version != \"3.2\" and (sys_platform == \"win32\" or sys_platform == \"darwin\") and extra == \"foo\"",
+"ok"
+],
+[
+"requests (==2.18.0); python_version in '3.3 3.4 3.5'",
+"ok"
+],
+[
+"requests (==2.18.0); python_version in '3.3, 3.4, 3.5'",
+"ok"
+],
+[
+"requests (==2.18.0); python_version in '3.3|3.4|3.5'",
+"ok"
+],
+[
+"requests (==2.18.0); sys_platform in 'win32 darwin'",
+"ok"
+],
+[
+"requests (==2.18.0); sys_platform in 'win32, darwin'",
+"ok"
+],
+[
+"requests (==2.18.0); sys_platform in 'win32|darwin'",
+"ok"
+],
+[
+"requests[security] (==2.18.0)",
+"ok"
+],
+[
+"requests (==2.18.0); (python_version >= \"2.7\" and python_version < \"2.8\") or (python_version >= \"3.4\" and python_version < \"3.5\")",
+"ok"
+],
+[
+"jinja2 (>=2.7,<2.8); python_version not in \"3.0,3.1,3.2\" and extra == \"export\"",
+"ok"
+],
+[
+"django-utils @ git+ssh://git@corp-gitlab.com/corp-utils.git@1.2",
+"ok"
+],
+[
+"django-utils @ git+ssh://git@corp-gitlab.com/corp-utils.git@1.2#subdirectory=package-dir",
+"ok"
+],
+[
+"poetry @ git+https://github.com/python-poetry/poetry.git@b;ar;#egg=poetry ; extra == \"foo;\"",
+"ok"
+],
+[
+"django-utils @ https://example.com/django-utils-1.0.0.tar.gz",
+"ok"
+],
+[
+"django-utils @ https://example.com/django-utils-1.0.0.tar.gz#subdirectory=django",
+"ok"
+],
+[
+"example_wheel @ https://example.com/example_wheel-14.0.2-py2.py3-none-any.whl",
+"ok"
+],
+[
+"requests (==2.18.0); (python_version >= \"2.7\" and python_version < \"2.8\") or (python_full_version >= \"3.4\" and python_full_version < \"3.5.4\")",
+"ok"
+],
+[
+"pathlib2 ; python_version == \"3.4.*\" or python_version < \"3\"",
+"ok"
+],
+[
+"pathlib2 ; python_version ~= \"3.4\" or python_version < \"3\"",
+"ok"
+],
+[
+"pytest-mypy; python_implementation != \"PyPy\" and python_version <= \"3.10\" and python_version >= \"3\"",
+"ok"
+]
+]
+}
