@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/apache/thrift v0.24.0
-	github.com/hashicorp/go-version v1.7.0
+	github.com/hashicorp/go-version v1.9.0
 	github.com/hashicorp/hcl/v2 v2.24.0
 	github.com/micromdm/plist v0.3.0
 	github.com/osquery/osquery-go v0.0.0-20260630173615-eb39ad3443df

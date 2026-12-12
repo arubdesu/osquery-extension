@@ -263,3 +263,11 @@ func TestSOFATablesFilterByConfiguredURL(t *testing.T) {
 		assert.Equal(t, server.URL, rows[0]["url"])
 	}
 }
+
+// The parse error text comes from hashicorp/go-version and reaches osquery as the query's error.
+func TestAnUnparseableOSVersionReportsGoVersionsError(t *testing.T) {
+	_, err := getSecurityReleaseInfoForOSVersion(Root{}, "bogus")
+	assert.EqualError(t, err, "malformed version: bogus")
+	_, err = getUnpatchedCVEs(Root{}, "bogus")
+	assert.EqualError(t, err, "malformed version: bogus")
+}
