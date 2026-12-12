@@ -118,8 +118,11 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 // incomplete with a count of them.
 func withValuesChecked(result row) row {
 	if dropped := checkValues(&result.Entry); dropped > 0 {
+		// A row with another warning reports the count beside it.
 		if result.Warning.Empty() {
 			result.Warning = projectscan.Warning{Code: warnValuesDropped, Count: dropped}
+		} else {
+			result.Warning.Dropped = dropped
 		}
 		result.ScanComplete = false
 	}
@@ -272,8 +275,9 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	}
 	found.format = formatOf(prefix[:count])
 	if query.goos == "darwin" && found.format == formatMachO {
-		// The signature's reads count toward the query's byte budget, as the hash's do.
-		counted := &countingReader{file: file}
+		// The signature's reads count toward the query's byte budget, as the hash's do, and stop
+		// at what the budget has left.
+		counted := &countingReader{file: file, limit: query.maxHashBytes - query.hashedBytes}
 		signature, err := machosig.Read(counted, info.Size(), query.host)
 		query.hashedBytes += counted.read
 		switch {
@@ -287,6 +291,10 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 			found.format = formatOther
 		case errors.Is(err, machosig.ErrTooLarge):
 			found.note(projectscan.Warning{Code: warnSignatureNotRead})
+		case errors.Is(err, errBudgetReached):
+			found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
+			found.cacheable = false
+			return found
 		default:
 			return inspection{format: found.format, finding: projectscan.Warning{
 				Code: warnFileUnreadable, Class: fsscan.ClassifyError(err)}}
@@ -312,13 +320,19 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	return found
 }
 
-// countingReader counts the bytes read through it.
+// errBudgetReached is a read the query's byte budget does not cover.
+var errBudgetReached = errors.New("the query's byte budget is spent")
+
+// countingReader counts the bytes read through it, and refuses a read past limit of them.
 type countingReader struct {
-	file io.ReaderAt
-	read int64
+	file        io.ReaderAt
+	read, limit int64
 }
 
 func (reader *countingReader) ReadAt(buffer []byte, offset int64) (int, error) {
+	if int64(len(buffer)) > reader.limit-reader.read {
+		return 0, errBudgetReached
+	}
 	count, err := reader.file.ReadAt(buffer, offset)
 	reader.read += int64(count)
 	return count, err

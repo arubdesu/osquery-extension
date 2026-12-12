@@ -28,6 +28,7 @@ go_test(
     name = "home_toolchain_binaries_test",
     srcs = [
         "fifo_unix_test.go",
+        "fileid_unix_test.go",
         "helpers_test.go",
         "home_toolchain_binaries_test.go",
         "links_unix_test.go",

@@ -187,10 +187,12 @@ func TestTheHashLimitsLeaveARowIncomplete(t *testing.T) {
 	}
 }
 
-// TestACachedFileIsReadAgainWhenItChanges: a file whose times are not yet settled is never
-// cached, so a same-size rewrite within one timestamp tick is hashed again, a settled file comes
-// from the cache, a file rewritten after it was cached is hashed again, and nothing in a home on
-// a network filesystem is cached.
+// TestACachedFileIsReadAgainWhenItChanges: with the real clock, a file whose status change time
+// is recent is never cached, so a same-size rewrite at once, within one timestamp tick, is
+// hashed again. With a clock a minute ahead the file counts as settled and comes from the
+// cache, and a rewrite that changes its size is hashed again. Nothing in a home on a network
+// filesystem is cached. That a write after a settled read moves the status change time out of
+// the cached key is settledBefore's arithmetic, tested on its own.
 func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("nothing is cached on Windows")
@@ -199,27 +201,35 @@ func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
 	path := filepath.Join(home, ".bun", "bin", "bun")
 	testutil.WriteFile(t, path, "#!/bin/sh\necho one\n")
 	makeExecutable(t, path)
+	// An old modification time, so only the status change time, which no call can set, keeps
+	// the file from settling.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
 	account := fsscan.UserHome{Name: "alice", Path: home}
 	account.UID, account.ID = testutil.Account()
 	account.ID = account.UID
 	clearCache()
 	listDir(newQueryState(nil, testSeams(), runtime.GOOS), account, fsscan.ClassNone, ".bun/bin")
+	testutil.WriteFile(t, path, "#!/bin/sh\necho two\n")
 	state := newQueryState(nil, testSeams(), runtime.GOOS)
-	if listDir(state, account, fsscan.ClassNone, ".bun/bin"); state.hashedBytes == 0 {
-		t.Error("a file written within the settle window came from the cache")
+	rows := listDir(state, account, fsscan.ClassNone, ".bun/bin")
+	if state.hashedBytes == 0 || len(rows) != 1 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho two\n") {
+		t.Errorf("same-size rewrite: hashed %d bytes, rows %+v, want the new hash", state.hashedBytes, rows)
 	}
 
 	listDir(settledState(runtime.GOOS), account, fsscan.ClassNone, ".bun/bin")
 	state = settledState(runtime.GOOS)
-	rows := listDir(state, account, fsscan.ClassNone, ".bun/bin")
-	if state.hashedBytes != 0 || len(rows) != 1 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho one\n") {
-		t.Errorf("unchanged: hashed %d bytes, rows %+v, want the cached hash", state.hashedBytes, rows)
-	}
-	testutil.WriteFile(t, path, "#!/bin/sh\necho two\n")
-	state = newQueryState(nil, testSeams(), runtime.GOOS)
 	rows = listDir(state, account, fsscan.ClassNone, ".bun/bin")
-	if state.hashedBytes == 0 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho two\n") {
-		t.Errorf("rewritten: hashed %d bytes, rows %+v, want the new hash", state.hashedBytes, rows)
+	if state.hashedBytes != 0 || len(rows) != 1 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho two\n") {
+		t.Errorf("settled: hashed %d bytes, rows %+v, want the cached hash", state.hashedBytes, rows)
+	}
+	testutil.WriteFile(t, path, "#!/bin/sh\necho three\n")
+	state = settledState(runtime.GOOS)
+	rows = listDir(state, account, fsscan.ClassNone, ".bun/bin")
+	if state.hashedBytes == 0 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho three\n") {
+		t.Errorf("resized: hashed %d bytes, rows %+v, want the new hash", state.hashedBytes, rows)
 	}
 
 	clearCache()
@@ -227,6 +237,41 @@ func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
 	state = settledState(runtime.GOOS)
 	if listDir(state, account, fsscan.ClassNetworkFilesystem, ".bun/bin"); state.hashedBytes == 0 {
 		t.Error("a file in a home on a network filesystem came from the cache")
+	}
+}
+
+// TestSignatureReadsStopAtTheBudget: on macOS rules, a Mach-O reached with no budget left gets
+// no signature, hash_budget_reached, and is not cached, and a value dropped on a row with
+// another warning is still counted.
+func TestSignatureReadsStopAtTheBudget(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	path := filepath.Join(home, "go", "bin", "thin")
+	testutil.WriteFile(t, path, "\xcf\xfa\xed\xfe"+strings.Repeat("\x00", 60))
+	makeExecutable(t, path)
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	if account.ID == "" {
+		account.ID = account.UID
+	}
+	clearCache()
+	state := settledState("darwin")
+	state.maxHashBytes = 16
+	rows := listDir(state, account, fsscan.ClassNone, "go/bin")
+	if len(rows) != 1 || rows[0].Entry.SigningStatus != "" || rows[0].ScanComplete ||
+		rows[0].Warning.Code != warnHashBudgetReached || state.hashedBytes > 16 {
+		t.Errorf("rows = %+v, hashed %d, want no signature, %s, at most 16 bytes", rows,
+			state.hashedBytes, warnHashBudgetReached)
+	}
+	state = settledState("darwin")
+	if rows = listDir(state, account, fsscan.ClassNone, "go/bin"); rows[0].Entry.SigningStatus == "" {
+		t.Errorf("a later query: rows = %+v, want the signature read, not a cached refusal", rows)
+	}
+
+	checked := withValuesChecked(row{Entry: binaryEntry{Name: "tool", TeamID: "not-a-team!"},
+		Warning: projectscan.Warning{Code: warnHashBudgetReached, Limit: 16}})
+	if checked.Warning.Code != warnHashBudgetReached || checked.Warning.Dropped != 1 ||
+		!strings.Contains(checked.Warning.Render(warnSentences), "dropped=1") {
+		t.Errorf("warning = %+v, want %s with dropped=1", checked.Warning, warnHashBudgetReached)
 	}
 }
 
