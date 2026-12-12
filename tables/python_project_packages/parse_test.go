@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"math/rand"
 	"runtime"
 	"strconv"
 	"strings"
@@ -284,25 +285,15 @@ func allocatedBy(parse func([]byte) parseResult, data []byte) (parseResult, uint
 	return result, after.TotalAlloc - before.TotalAlloc
 }
 
-// maxDecodeAllocation bounds the bytes one parse of a TOML lock file may allocate. The decoder
-// builds the whole document, so its allocation follows the number of keys, values and tables,
-// which maxTOMLValues bounds, at up to about 960 bytes each when every key is distinct and dotted.
-const maxDecodeAllocation = 160 << 20
+// maxDecodeAllocation bounds the bytes one parse of a TOML lock file may allocate: what the
+// decode estimate allows, as the estimate is an upper bound.
+const maxDecodeAllocation = maxTOMLDecodeBytes
 
-// TestTOMLDecodeIsBoundedByTheValueCap: a lock file just under the value cap, made of the values
-// that cost the decoder most, allocates a bounded amount, and the entry cap bounds what is listed
-// from it. An inline table counts its brace and its comma, a dotted key its dots and its `=`, a
-// table header its bracket and its dots, and a package record seven values.
-func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
+// TestTOMLDecodeIsBounded: a lock file just under the value cap and the decode estimate, made of
+// the values and paths that cost the decoder most, allocates at most what the estimate allows,
+// and the entry cap bounds what is listed from it.
+func TestTOMLDecodeIsBounded(t *testing.T) {
 	number := strconv.Itoa
-	keys := func() string {
-		var built strings.Builder
-		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
-		for index := range maxTOMLValues - 2 {
-			built.WriteString("k" + number(index) + " = 1\n")
-		}
-		return built.String()
-	}
 	packagesAtTheCap := func() string {
 		var built strings.Builder
 		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
@@ -313,12 +304,12 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 		return built.String()
 	}
 	// fit returns the largest count of repeated parts, each adding perValues to the value count,
-	// that both the value cap and the key-path budget allow.
+	// that both the value cap and the decode estimate allow.
 	fit := func(document func(int) string, perValues int) string {
 		low, high := 1, maxTOMLValues/perValues-4
 		for low < high {
 			middle := (low + high + 1) / 2
-			if tomlKeyBytes([]byte(document(middle))) <= maxTOMLKeyBytes {
+			if tomlDecodeBytes([]byte(document(middle))) <= maxTOMLDecodeBytes {
 				low = middle
 			} else {
 				high = middle - 1
@@ -344,21 +335,29 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 	}
 	dottedKey := func(index int) string { return "k" + number(index) + path + " = 1\n" }
 	dottedHeader := func(index int) string { return "[k" + number(index) + path + "]\n" }
-	// Keys under one table header, as long as the key-path budget allows for their count.
-	underHeader := func(length int) func() string {
+	// Repeated lines or elements under one table header, as many as the estimate allows.
+	repeated := func(above string, item func(int) string, after string) func() string {
 		return func() string {
 			return fit(func(count int) string {
 				var built strings.Builder
-				built.WriteString(header + "[" + strings.Repeat("a", length) + "]\n")
+				built.WriteString(header + above)
 				for index := range count {
-					built.WriteString("k" + number(index) + " = 1\n")
+					built.WriteString(item(index))
 				}
-				return built.String()
-			}, 1)
+				return built.String() + after
+			}, 2)
 		}
 	}
+	key := func(index int) string { return "k" + number(index) + " = 1\n" }
+	emptyTable := func(int) string { return "{}, " }
+	emptyArray := func(int) string { return "[], " }
+	long := func(length int) string { return "[" + strings.Repeat("a", length) + "]\n" }
+	dottedTables := ""
+	for index := range 25 {
+		dottedTables += "a" + number(index) + path + " = {"
+	}
 	// Keys in inline tables nested 25 deep under a header, each table's key with 8 dots, as many
-	// as the key-path budget allows.
+	// as the estimate allows.
 	nested := func() string {
 		inner := "a" + path
 		return fit(func(count int) string {
@@ -375,12 +374,19 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 		}, 2)
 	}
 	for name, build := range map[string]func() string{
-		"distinct keys":        keys,
-		"nested inline tables": nested,
-		"a long table name":    underHeader(1 << 18),
-		"keys under a header":  underHeader(maxTOMLKeyBytes/maxTOMLValues - 3*tomlPartBytes),
-		"dotted keys":          dotted(dottedKey, ""),
-		"dotted headers":       dotted(dottedHeader, ""),
+		"distinct keys":                  repeated("", key, ""),
+		"nested inline tables":           nested,
+		"a long table name":              repeated(long(1<<18), key, ""),
+		"keys under a header":            repeated(long(200), key, ""),
+		"empty tables under a long name": repeated(long(1<<16)+"x = [", emptyTable, "]\n"),
+		"empty arrays under a long key":  repeated(strings.Repeat("k", 1<<16)+" = [", emptyArray, "]\n"),
+		"keys under a quoted name":       repeated("['"+strings.Repeat("\t", 1<<14)+"']\n", key, ""),
+		"keys under an escaped name": repeated("[\""+strings.Repeat(`\"`, 1<<13)+"\"]\n", key,
+			""),
+		"empty tables under dotted keys": repeated("k = { "+dottedTables+"x = [", emptyTable,
+			"]"+strings.Repeat("}", 25)+" }\n"),
+		"dotted keys":    dotted(dottedKey, ""),
+		"dotted headers": dotted(dottedHeader, ""),
 		"dotted keys under a long table name": dotted(dottedKey,
 			"["+strings.Repeat("h", 1700)+"]\n"),
 		"inline tables": func() string {
@@ -404,6 +410,137 @@ func TestTOMLDecodeIsBoundedByTheValueCap(t *testing.T) {
 				result.Truncated)
 		}
 	}
+}
+
+// tomlDocument writes random TOML documents that mix what costs the decoder most: table headers
+// and arrays of tables, keys with up to 8 dots, parts from 1 byte to a long length, nested inline
+// tables, and wide arrays of values, empty inline tables, empty arrays and inline tables.
+type tomlDocument struct {
+	random             *rand.Rand
+	built              strings.Builder
+	parts, long, width int
+	limit              int
+}
+
+// part is a key part, unique in the document so no key is defined twice.
+func (document *tomlDocument) part() string {
+	document.parts++
+	lengths := []int{1, 3, 8, 30, 200, document.long}
+	return strings.Repeat("a", lengths[document.random.Intn(len(lengths))]) + strconv.Itoa(document.parts)
+}
+
+func (document *tomlDocument) key() string {
+	parts := make([]string, 1+document.random.Intn(maxTOMLKeyDots+1))
+	for index := range parts {
+		parts[index] = document.part()
+	}
+	return strings.Join(parts, ".")
+}
+
+func (document *tomlDocument) full() bool { return document.built.Len() > document.limit }
+
+func (document *tomlDocument) value(depth int) {
+	choice := document.random.Intn(7)
+	if depth > 6 || document.full() {
+		choice = 0
+	}
+	switch choice {
+	case 0:
+		document.built.WriteString("1")
+	case 1:
+		document.built.WriteString(`"s\\t"`)
+	case 2, 3, 4:
+		document.built.WriteString("[")
+		element := document.random.Intn(4)
+		for index := range document.random.Intn(document.width) {
+			if document.full() {
+				break
+			}
+			if index > 0 {
+				document.built.WriteString(",")
+			}
+			switch element {
+			case 0:
+				document.built.WriteString("{}")
+			case 1:
+				document.built.WriteString("[]")
+			case 2:
+				document.inline(depth + 1)
+			default:
+				document.value(depth + 1)
+			}
+		}
+		document.built.WriteString("]")
+	default:
+		document.inline(depth + 1)
+	}
+}
+
+func (document *tomlDocument) inline(depth int) {
+	document.built.WriteString("{")
+	for index := range document.random.Intn(4) {
+		if document.full() {
+			break
+		}
+		if index > 0 {
+			document.built.WriteString(", ")
+		}
+		document.built.WriteString(document.key() + " = ")
+		document.value(depth + 1)
+	}
+	document.built.WriteString("}")
+}
+
+func (document *tomlDocument) write(sections, keys int) []byte {
+	for range sections {
+		switch document.random.Intn(3) {
+		case 0:
+			document.built.WriteString("[" + document.key() + "]\n")
+		case 1:
+			document.built.WriteString("[[t" + strconv.Itoa(document.random.Intn(3)) + "]]\n")
+		}
+		for range 1 + document.random.Intn(keys) {
+			if document.full() {
+				break
+			}
+			document.built.WriteString(document.key() + " = ")
+			document.value(0)
+			document.built.WriteString("\n")
+		}
+	}
+	return []byte(document.built.String())
+}
+
+// TestTOMLDecodeBytesBoundsTheDecoder: for random documents the decoder reads, what decoding
+// allocates is at most what tomlDecodeBytes estimates.
+func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector allocates for itself")
+	}
+	worst, decoded := 0.0, 0
+	for seed := range 400 {
+		random := rand.New(rand.NewSource(int64(seed)))
+		document := &tomlDocument{random: random, long: []int{50, 2000, 1 << 16}[seed%3],
+			width: []int{4, 64, 2048}[seed/3%3], limit: 128 << 10}
+		data := document.write(1+random.Intn(20), 1+random.Intn(30))
+		estimate := tomlDecodeBytes(data)
+		if estimate > maxTOMLDecodeBytes {
+			continue
+		}
+		result, allocated := allocatedBy(func(data []byte) parseResult {
+			_, result, _ := decodeTOML(data)
+			return result
+		}, data)
+		if result.Malformed {
+			t.Fatalf("seed %d: the document is not TOML: %+v", seed, result)
+		}
+		decoded++
+		worst = max(worst, float64(allocated)/float64(estimate))
+		if allocated > uint64(estimate) {
+			t.Errorf("seed %d: %d bytes allocated, estimated %d", seed, allocated, estimate)
+		}
+	}
+	t.Logf("%d documents decoded, at most %.2f of the estimate allocated", decoded, worst)
 }
 
 // TestUVDeclarationBudget: past maxRecordsPerFile declared names the rest are not kept and the

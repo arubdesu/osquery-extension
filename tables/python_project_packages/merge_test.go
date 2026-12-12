@@ -410,7 +410,7 @@ func TestUVEmptyVersion(t *testing.T) {
 }
 
 // TestTOMLByteOrderMark: a byte order mark the decoder reads past does not hide the table header
-// after it from the key-path budget, and the other pre-scan limits apply after it too.
+// after it from the decode estimate, and the other pre-scan limits apply after it too.
 func TestTOMLByteOrderMark(t *testing.T) {
 	var body strings.Builder
 	body.WriteString("[" + strings.Repeat("a", 1<<16) + "]\n")
@@ -419,7 +419,7 @@ func TestTOMLByteOrderMark(t *testing.T) {
 	}
 	for _, mark := range []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"} {
 		result := parseUV([]byte(mark + body.String()))
-		if !result.TooManyValues || result.ValueLimit != maxTOMLKeyBytes {
+		if !result.TooManyValues || result.ValueLimit != maxTOMLDecodeBytes {
 			t.Errorf("%q and a long table name: %+v, want too many values", mark, result)
 		}
 		if result := parseUV([]byte(mark + "a.b.c.d.e.f.g.h.i.j = 1\n")); !result.Malformed {
@@ -463,31 +463,32 @@ func TestPipenvPaddedEmptyMeta(t *testing.T) {
 	}
 }
 
-// TestTOMLKeyBytes: a long table name above many keys is refused before it is decoded, and real
-// lock files are far under the budget.
-func TestTOMLKeyBytes(t *testing.T) {
-	var built strings.Builder
-	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n[" + strings.Repeat("a", 1<<16) + "]\n")
-	for index := range maxTOMLKeyBytes>>16 + 1 {
-		built.WriteString("k" + strconv.Itoa(index) + " = 1\n")
+// TestTOMLDecodeBytes: the reported repeats of a long path above many keys, empty inline tables
+// or empty arrays are refused before they are decoded.
+func TestTOMLDecodeBytes(t *testing.T) {
+	repeat, number := strings.Repeat, strconv.Itoa
+	keys := func(count int) string {
+		var built strings.Builder
+		for index := range count {
+			built.WriteString("k" + number(index) + " = 1\n")
+		}
+		return built.String()
 	}
-	if result := parseUV([]byte(built.String())); !result.TooManyValues || result.ValueLimit != maxTOMLKeyBytes {
-		t.Errorf("a long table name: %+v, want too many values", result)
+	dotted := ""
+	for index := range 25 {
+		dotted += "a" + number(index) + ".b.c.d.e.f.g.h.i = {"
 	}
-	// A key's charge is its context's, plus its bytes from its start to its `=`, the space before
-	// the `=` included, plus tomlPartBytes for each part, all once for each part. A header is
-	// charged its own bytes and parts the same way.
-	part := tomlPartBytes
-	for document, want := range map[string]int{
-		"[a]\nb = 1\n":           (1 + part) + (1 + part + 2 + part),
-		"[[ab]]\nc = 1\nd = 2\n": (2 + part) + 2*(2+part+2+part),
-		"a = { bc = 1, d = [{ e = 1 }] }\n": (2 + part) + (2 + part + 4 + part) + (2 + part + 3 + part) +
-			(2 + part + 3 + part + 3 + part),
-		"a = \"=\" # x = 1\nb = 1\n": 2 * (2 + part),
-		"a.b = 1\n":                  2 * (4 + 2*part),
+	for name, document := range map[string]string{
+		"keys under a long table name":   "[" + repeat("a", 1<<16) + "]\n" + keys(2000),
+		"empty tables in an array":       "[" + repeat("a", 256<<10) + "]\nx = [" + repeat("{},", 2000) + "]\n",
+		"empty tables under dotted keys": "k = { " + dotted + "x = [" + repeat("{},", 20000) + "]" + repeat("}", 25) + " }\n",
+		"empty tables, 16 KB name":       "[" + repeat("a", 16384) + "]\nk = [" + repeat("{}, ", 20000) + "]\n",
+		"empty tables, 64 KB name":       "[" + repeat("a", 65536) + "]\nk = [" + repeat("{}, ", 10000) + "]\n",
+		"empty arrays under a long key":  repeat("k", 1<<16) + " = [" + repeat("[], ", 20000) + "]\n",
 	} {
-		if got := tomlKeyBytes([]byte(document)); got != want {
-			t.Errorf("tomlKeyBytes(%q) = %d, want %d", document, got, want)
+		result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + document))
+		if !result.TooManyValues || result.ValueLimit != maxTOMLDecodeBytes {
+			t.Errorf("%s: %+v, want too many values", name, result)
 		}
 	}
 }

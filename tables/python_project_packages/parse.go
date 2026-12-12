@@ -70,12 +70,13 @@ type parseResult struct {
 	// Malformed is true when the file is not a lock file the tool that wrote it reads. Nothing is
 	// listed from it. Unsupported is true when the file declares a format version this parser does
 	// not read, and TooManyValues when a TOML file has more keys, values and tables than
-	// maxTOMLValues or key-path bytes than maxTOMLKeyBytes, and nothing is listed from either.
+	// maxTOMLValues or would allocate more than maxTOMLDecodeBytes to decode, and nothing is listed
+	// from either.
 	Malformed     bool
 	Unsupported   bool
 	TooManyValues bool
-	// ValueLimit is the limit TooManyValues reached: maxTOMLValues, or maxTOMLKeyBytes for the
-	// bytes of the key paths.
+	// ValueLimit is the limit TooManyValues reached: maxTOMLValues, or maxTOMLDecodeBytes for what
+	// the decode would allocate.
 	ValueLimit int
 }
 
@@ -90,8 +91,8 @@ const maxRecordsPerFile = 4 * maxEntriesPerFile
 
 // maxTOMLValues bounds the keys, key parts, array elements, inline tables and table headers a TOML
 // lock file may have before it is decoded. The decoder builds the whole document in memory, at up
-// to about 960 bytes of allocation for each of them, so the count, not the file size, bounds what
-// a decode allocates. apache/airflow's uv.lock, 3.3 MB with 1,006 packages, has about 122,800.
+// to about 960 bytes of allocation for each of them, and maxTOMLDecodeBytes bounds the rest.
+// apache/airflow's uv.lock, 3.3 MB with 1,006 packages, has about 122,800.
 const maxTOMLValues = 150000
 
 // maxTOMLDepth bounds the arrays and inline tables a TOML lock file nests, checked before it is
@@ -685,50 +686,90 @@ func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 	return false, false
 }
 
-// tomlPartBytes is what the decoder allocates for each part of a key's full path beyond its bytes:
-// it sizes the path's string at 25 bytes a part before writing it (`Key.String`).
-const tomlPartBytes = 25
+// maxTOMLDecodeBytes bounds what decoding a TOML lock file may allocate, as tomlDecodeBytes
+// estimates it before the file is decoded. The estimate is an upper bound on what BurntSushi/toml
+// v1.6.0 allocates, so no file that passes allocates more. apache/airflow's uv.lock, 3.3 MB, is
+// estimated at about 112 MiB and allocates about 52 MiB.
+const maxTOMLDecodeBytes = 160 << 20
 
-// maxTOMLKeyBytes bounds what the decoder allocates for the full paths of a TOML lock file's
-// keys, as tomlKeyBytes charges them, checked before the file is decoded. The decoder builds a
-// key's full path, the table header or inline table it is in followed by the key itself, as a new
-// string, and again for each table a dotted key implies, so a long table name or a deep path above
-// many keys costs its length once for each key and each part, which the value count does not
-// bound. apache/airflow's uv.lock is charged about 5.6 MB.
-const maxTOMLKeyBytes = 32 << 20
+// What the decoder allocates, as tomlDecodeBytes charges it. Every key, table header, inline table
+// and value array makes the decoder build its full path, the parts above it and its own, as a new
+// string, sized at 25 bytes a part and grown as it is written (`Key.String`), up to about five
+// times the path's bytes when long parts outgrow that size, and twelve times for the bytes of a
+// quoted part, which is escaped again and copied. Each also copies the path into slices of 16
+// bytes a part, and makes map entries, maps and slices of a fixed size.
+const (
+	tomlPartBytes        = 28
+	tomlPathByteCost     = 6
+	tomlQuotedByteCost   = 14
+	tomlSliceBytes       = 64
+	tomlEscapedByteCost  = 8
+	tomlFileByteCost     = 5
+	tomlHeaderBytes      = 1000
+	tomlKeyBytes         = 900
+	tomlInlineTableBytes = 700
+	tomlArrayBytes       = 200
+	tomlElementBytes     = 64
+)
 
-// tomlKeyBytes scans a TOML document once, outside strings and comments, and returns what the
-// decoder allocates for its keys' full paths: for each `=`, the bytes from the start of its key to
-// the `=` plus tomlPartBytes for each of its parts, added to the charge of the table header above
-// it or of the key whose inline table or array it is in, all once for each part of the key. A
-// table header is charged its own bytes and parts the same way. It runs after tomlLimits, which
-// bounds the nesting it follows. A table header is a `[` or `[[` at the start of a line outside
-// any value.
-func tomlKeyBytes(data []byte) int {
-	var contexts []int
-	header, keyStart, lastKey, total, dots := 0, 0, 0, 0, 0
+// tomlPath is a key path as the decoder's string building costs it: the bytes it allocates to
+// build the path once, and its parts.
+type tomlPath struct{ cost, parts int }
+
+// tomlDecodeBytes scans a TOML document once, outside strings and comments, and returns an upper
+// bound on what BurntSushi/toml v1.6.0 allocates to decode it, or a number above
+// maxTOMLDecodeBytes as soon as the bound passes it. It follows the decoder's parser
+// (`parser.topLevel`, `valueArray`, `valueInlineTable`, `addContext`, `setValue` and `setType`),
+// which builds a path's string each time it records or looks up a key:
+//   - a table header with k parts: once for its type and up to four times for each part above
+//     it, which it marks as an implied table, looks up and unmarks, so 4k-3 times.
+//   - a key with m parts, under the header, inline table or array it is in: the same 4m-3 times.
+//   - an inline table or value array directly after its key: four times, once to mark it and
+//     three times when the key's value replaces the mark, and once as an element of an array.
+//
+// Each adds tomlSliceBytes a part for the path's slices and a fixed size for its maps and entries.
+// The file is copied about five times as it is read, and a basic string with a backslash is
+// rebuilt as its escapes are replaced. It runs after tomlLimits, which bounds the nesting it
+// follows. A table header is a `[` or `[[` at the start of a line outside any value.
+func tomlDecodeBytes(data []byte) int {
+	var contexts []tomlPath
+	var header, lastKey tomlPath
+	keyStart, dots, quoted := 0, 0, 0
+	total := tomlFileByteCost * len(data)
 	lineStart, afterEquals, inHeader, headerStart := true, false, false, 0
-	context := func() int {
+	context := func() tomlPath {
 		if len(contexts) == 0 {
 			return header
 		}
 		return contexts[len(contexts)-1]
 	}
-	open := func() {
+	// path is the cost of the key or header from start to end, with its dots and quoted bytes.
+	path := func(start, end int) tomlPath {
+		return tomlPath{tomlPathByteCost*max(end-start-quoted, 0) + tomlQuotedByteCost*quoted +
+			tomlPartBytes*(dots+1), dots + 1}
+	}
+	charge := func(at tomlPath, times int) {
+		total += times*at.cost + tomlSliceBytes*at.parts
+	}
+	// open charges a value array or inline table, built four times directly after its key and
+	// once as an element of an array, and makes its path the context of the values inside it.
+	open := func(fixed int) {
+		at, times := context(), 1
 		if afterEquals {
-			contexts = append(contexts, lastKey)
-		} else {
-			contexts = append(contexts, context())
+			at, times = lastKey, 4
 		}
+		total += fixed
+		charge(at, times)
+		contexts = append(contexts, at)
 		afterEquals = false
 	}
-	for index := 0; index < len(data); index++ {
+	for index := 0; index < len(data) && total <= maxTOMLDecodeBytes; index++ {
 		switch char := data[index]; char {
 		case ' ', '\t', '\r':
 			continue
 		case '\n':
 			if len(contexts) == 0 {
-				keyStart, dots = index+1, 0
+				keyStart, dots, quoted = index+1, 0, 0
 			}
 			lineStart, afterEquals = true, false
 			continue
@@ -738,22 +779,28 @@ func tomlKeyBytes(data []byte) int {
 			}
 			continue
 		case '"', '\'':
-			index = skipTOMLString(data, index)
-			afterEquals = false
+			end := skipTOMLString(data, index)
+			length := min(end+1, len(data)) - index
+			quoted += length
+			if char == '"' && bytes.IndexByte(data[index:index+length], '\\') >= 0 {
+				total += tomlEscapedByteCost * length
+			}
+			index, afterEquals = end, false
 		case '[':
 			if len(contexts) == 0 && lineStart {
 				inHeader = true
 				if index+1 < len(data) && data[index+1] == '[' {
 					index++
 				}
-				headerStart, dots = index+1, 0
+				headerStart, dots, quoted = index+1, 0, 0
 			} else {
-				open()
+				open(tomlArrayBytes)
 			}
 		case ']':
 			if inHeader {
-				header, inHeader = index-headerStart+tomlPartBytes*(dots+1), false
-				total += header * (dots + 1)
+				header, inHeader = path(headerStart, index), false
+				total += tomlHeaderBytes
+				charge(header, 4*dots+1)
 				if index+1 < len(data) && data[index+1] == ']' {
 					index++
 				}
@@ -761,21 +808,24 @@ func tomlKeyBytes(data []byte) int {
 				contexts = contexts[:len(contexts)-1]
 			}
 		case '{':
-			open()
-			keyStart, dots = index+1, 0
+			open(tomlInlineTableBytes)
+			keyStart, dots, quoted = index+1, 0, 0
 		case '}':
 			if len(contexts) > 0 {
 				contexts = contexts[:len(contexts)-1]
 			}
 		case ',':
-			keyStart, dots = index+1, 0
+			total += tomlElementBytes
+			keyStart, dots, quoted = index+1, 0, 0
 			afterEquals = false
 		case '.':
 			dots++
 			afterEquals = false
 		case '=':
-			lastKey = context() + index - keyStart + tomlPartBytes*(dots+1)
-			total += lastKey * (dots + 1)
+			own, above := path(keyStart, index+1), context()
+			lastKey = tomlPath{above.cost + own.cost, above.parts + own.parts}
+			total += tomlKeyBytes
+			charge(lastKey, 4*dots+1)
 			afterEquals = true
 		default:
 			afterEquals = false
@@ -823,9 +873,10 @@ func skipTOMLString(data []byte, index int) int {
 	return len(data)
 }
 
-// decodeTOML checks a TOML lock file's nesting and value count and decodes it into a generic document, or returns
-// the result that refuses it: too deep or not TOML is malformed, with the line of the first syntax
-// error, and too many values is TooManyValues.
+// decodeTOML checks a TOML lock file's nesting, value count and estimated decode allocation and
+// decodes it into a generic document, or returns the result that refuses it: too deep or not TOML
+// is malformed, with the line of the first syntax error, and too many values or too large an
+// estimate is TooManyValues.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	// The decoder reads past a leading UTF-8 or UTF-16 byte order mark (`parser.parse`), so the
 	// scans start where it does, and a table header after the mark is at the start of a line.
@@ -843,8 +894,8 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	if tooMany {
 		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLValues}, false
 	}
-	if tomlKeyBytes(scanned) > maxTOMLKeyBytes {
-		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLKeyBytes}, false
+	if tomlDecodeBytes(scanned) > maxTOMLDecodeBytes {
+		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
 	}
 	var document map[string]any
 	if _, err := toml.Decode(string(data), &document); err != nil {
