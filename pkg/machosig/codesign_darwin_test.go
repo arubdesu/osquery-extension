@@ -124,7 +124,12 @@ func TestReadMatchesCodesign(t *testing.T) {
 				got.Identifier != want["Identifier"] {
 				t.Errorf("%s: Read = %+v, codesign --arch %s shows %v", path, got, arch, want)
 			}
-			if team := want["TeamIdentifier"]; team != "not set" && team != got.TeamID {
+			// codesign shows a signature with no Team ID as "not set", which Read reports as empty.
+			team := want["TeamIdentifier"]
+			if team == "not set" {
+				team = ""
+			}
+			if team != got.TeamID {
 				t.Errorf("%s: TeamID = %q, codesign shows %q", path, got.TeamID, team)
 			}
 			if path == self && got.Status != StatusLinkerSigned && got.Status != StatusAdhoc {
