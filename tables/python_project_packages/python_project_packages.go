@@ -117,7 +117,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 // relationship, dependency_type and resolved_kind columns. Every value comes from a constant in
 // this package, and the check makes that a fact rather than a claim.
 var (
-	allowedSourceFiles   = setOf(lockfiles...)
+	allowedSourceFiles   = setOf(projectFiles...)
 	allowedRelationships = setOf(relationshipDirectRoot, relationshipDirectWorkspace,
 		relationshipIndirect)
 	allowedDependencyTypes = setOf(dependencyTypeProd, dependencyTypeDev, dependencyTypeOptional)

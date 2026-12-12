@@ -1197,3 +1197,70 @@ func TestPoetrySharedFileWithoutName(t *testing.T) {
 		}
 	}
 }
+
+// TestParsePipfile: `install_search_all_sources` is read as Python's truth test of what the TOML
+// parser returns, and a Pipfile pipenv fails on is unusable.
+func TestParsePipfile(t *testing.T) {
+	setting := func(value string) string { return "[pipenv]\ninstall_search_all_sources = " + value + "\n" }
+	for content, want := range map[string]pipfileSetting{
+		"":                                     pipfileOff,
+		"[packages]\nsix = \"*\"\n":            pipfileOff,
+		"[pipenv]\nallow_prereleases = true\n": pipfileOff,
+		setting("true"):                        pipfileOn,
+		setting("false"):                       pipfileOff,
+		setting(`"false"`):                     pipfileOn,
+		setting(`""`):                          pipfileOff,
+		setting("0"):                           pipfileOff,
+		setting("2"):                           pipfileOn,
+		setting("-0.0"):                        pipfileOff,
+		setting("nan"):                         pipfileOn,
+		setting("[]"):                          pipfileOff,
+		setting("[0]"):                         pipfileOn,
+		setting("{}"):                          pipfileOff,
+		setting("{ a = 1 }"):                   pipfileOn,
+		setting("00:00:00"):                    pipfileOn,
+		setting("1979-05-27"):                  pipfileOn,
+		"pipenv.install_search_all_sources = true\n":      pipfileOn,
+		"\xef\xbb\xbf" + setting("true"):                  pipfileOn,
+		"pipenv = 1\n":                                    pipfileUnusable,
+		"[[pipenv]]\ninstall_search_all_sources = true\n": pipfileUnusable,
+		"[pipenv\n":                  pipfileUnusable,
+		setting("true") + "# \xff\n": pipfileUnusable,
+		"\xff\xfe" + setting("true"): pipfileUnusable,
+		"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n": pipfileUnusable,
+	} {
+		if got := parsePipfile([]byte(content)); got != want {
+			t.Errorf("parsePipfile(%.60q) = %d, want %d", content, got, want)
+		}
+	}
+}
+
+// TestPipenvSearchAllListing: with several sources, the listing for a Pipfile that sets
+// `install_search_all_sources` withholds every index host and counts each, keeps a named
+// index's identity, and gives the kind every source has, or none when they differ.
+func TestPipenvSearchAllListing(t *testing.T) {
+	lock := func(sources string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
+			`"default": {"requests": {"version": "==2.32.3", "index": "pypi"}, ` +
+			`"six": {"version": "==1.16.0"}}, "develop": {}}`))
+	}
+	remote := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "b", "url": "https://b.example/simple"}`)
+	mixed := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "b", "url": "file:///srv/simple"}`)
+	single := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
+	if single.SearchAll != nil || byName(single)["requests@2.32.3"].Host != "pypi.org" ||
+		byName(single)["six@1.16.0"].Host != "pypi.org" {
+		t.Errorf("one source: %+v, want both from pypi.org and no second listing", single)
+	}
+	if byName(remote)["requests@2.32.3"].Host != "pypi.org" || remote.DroppedValues != 1 ||
+		remote.SearchAll == nil {
+		t.Fatalf("several sources, setting off: %+v, want requests from pypi.org and six withheld", remote)
+	}
+	all := *remote.SearchAll
+	if entry := byName(all)["requests@2.32.3"]; entry.Host != "" || entry.Kind != kindRemote ||
+		all.DroppedValues != 2 {
+		t.Errorf("several remote sources, setting on: %+v, want both withheld and remote", all)
+	}
+	if entry := byName(*mixed.SearchAll)["requests@2.32.3"]; entry.Host != "" || entry.Kind != "" {
+		t.Errorf("remote and local sources, setting on: %+v, want no kind or host", entry)
+	}
+}

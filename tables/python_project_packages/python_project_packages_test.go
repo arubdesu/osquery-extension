@@ -540,3 +540,70 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 		}
 	}
 }
+
+// TestPipfileSearchAllSources: a named index's host in a Pipfile.lock with several sources is
+// reported only when the Pipfile beside it was read and leaves `install_search_all_sources` off,
+// and is otherwise withheld and counted, with a row about a Pipfile that could not be parsed. A
+// lock file with one source reports its host whatever the Pipfile says.
+func TestPipfileSearchAllSources(t *testing.T) {
+	lock := func(sources string) string {
+		return `{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, "default": ` +
+			`{"requests": {"version": "==2.32.3", "index": "pypi"}}, "develop": {}}`
+	}
+	two := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`)
+	one := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
+	off := "[pipenv]\ninstall_search_all_sources = false\n"
+	for name, testCase := range map[string]struct {
+		lock, pipfile string
+		host          string
+		warnings      []string
+	}{
+		"setting off":      {two, off, "pypi.org", nil},
+		"no pipenv table":  {two, "[packages]\nrequests = \"*\"\n", "pypi.org", nil},
+		"setting on":       {two, "[pipenv]\ninstall_search_all_sources = true\n", "", []string{"values"}},
+		"setting a string": {two, "[pipenv]\ninstall_search_all_sources = \"false\"\n", "", []string{"values"}},
+		"no Pipfile":       {two, "", "", []string{"values"}},
+		"malformed":        {two, "[pipenv\n", "", []string{"unusable", "values"}},
+		"one source":       {one, "", "pypi.org", nil},
+		"too large":        {two, strings.Repeat("#", maxLockfileSize+1), "", []string{"values", "large"}},
+		"one source, on":   {one, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
+	} {
+		files := map[string]string{pipenvLockFile: testCase.lock}
+		if testCase.pipfile != "" {
+			files[pipfileFile] = testCase.pipfile
+		}
+		home, _ := projectWith(t, files)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		var want []string
+		for _, code := range testCase.warnings {
+			switch code {
+			case "values":
+				want = append(want, pipenvLockFile+": "+warnSentences[warnValuesDropped])
+			case "large":
+				want = append(want, pipfileFile+": "+warnSentences[projectscan.WarnSourceTooLarge])
+			case "unusable":
+				want = append(want, pipfileFile+": "+warnSentences[projectscan.WarnSourceUnusable])
+			}
+		}
+		got := warnings(rows)
+		if len(got) != len(want) {
+			t.Errorf("%s: warnings = %v, want %d", name, got, len(want))
+		}
+		for index := range min(len(got), len(want)) {
+			if !strings.HasPrefix(got[index], want[index]) {
+				t.Errorf("%s: warning %q, want %q", name, got[index], want[index])
+			}
+		}
+		for _, r := range rows {
+			complete := "1"
+			if testCase.host == "" {
+				complete = "0"
+			}
+			if r["package_name"] == "requests" && (r["resolved_host"] != testCase.host ||
+				r["resolved_kind"] != kindRemote || r["scan_complete"] != complete) {
+				t.Errorf("%s: row = %v, want host %q", name, r, testCase.host)
+			}
+		}
+	}
+}

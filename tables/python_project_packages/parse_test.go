@@ -871,15 +871,16 @@ func TestPipenvColumns(t *testing.T) {
 	if _, replaced := entries["requests@2.31.0"]; replaced || entries["sphinx@8.1.3"].Name != "" {
 		t.Errorf("a repeated package or category kept its earlier value: %+v", result.Entries)
 	}
+	// A package that names no index, of sources both remote and local, has neither kind nor host.
 	for key, want := range map[string][4]string{
 		"requests@2.32.3": {dependencyTypeProd, "default,develop", kindRemote, "pypi.org"},
 		"internal@1.0":    {dependencyTypeProd, "default", kindRemote, "pypi.corp.example.com"},
 		"viagit@1.0":      {dependencyTypeProd, "default", kindGit, "github.com"},
 		"wheel@1.0":       {dependencyTypeProd, "default", kindRemote, "files.example.com"},
 		"vendored@0.1":    {dependencyTypeProd, "default", kindLocal, ""},
-		"pytest@8.3.3":    {dependencyTypeDev, "develop", kindRemote, ""},
-		"mkdocs@1.6.1":    {"", "docs", kindRemote, ""},
-		"badhash@1.0":     {dependencyTypeProd, "default", kindRemote, ""},
+		"pytest@8.3.3":    {dependencyTypeDev, "develop", "", ""},
+		"mkdocs@1.6.1":    {"", "docs", "", ""},
+		"badhash@1.0":     {dependencyTypeProd, "default", "", ""},
 		"localfile@1.0":   {dependencyTypeProd, "default", kindLocal, ""},
 		"fromlocal@1.0":   {dependencyTypeProd, "default", kindLocal, ""},
 	} {

@@ -1,29 +1,33 @@
 package python_project_packages
 
 import (
+	"slices"
+
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
 // Discovery reads the projects each client recorded for an account, then the known lock files at
-// each project root: uv.lock, poetry.lock and Pipfile.lock. It never walks a directory tree. See pkg/devclients for why the
+// each project root, uv.lock, poetry.lock and Pipfile.lock, and the Pipfile, whose `[pipenv]`
+// table says which sources pipenv installs from. It never walks a directory tree. See pkg/devclients for why the
 // project lists replace a walk, and the table README for what that costs. The scan itself is
 // pkg/projectscan's, and this file supplies what is specific to Python lock files.
 //
 // Only the project root is read. A uv workspace's lock file at its root already lists the
 // packages of every member, and Poetry and pipenv write one lock file per project.
 
-// Lock files read at each project root, in the order they are read.
+// Files read at each project root, in the order they are read.
 const (
 	uvLockFile     = "uv.lock"
 	poetryLockFile = "poetry.lock"
 	pipenvLockFile = "Pipfile.lock"
+	pipfileFile    = "Pipfile"
 )
 
-// lockfiles are the files read in a project, in order.
-var lockfiles = []string{uvLockFile, poetryLockFile, pipenvLockFile}
+// projectFiles are the files read in a project, in order.
+var projectFiles = []string{uvLockFile, poetryLockFile, pipenvLockFile, pipfileFile}
 
-// maxLockfileSize bounds the read of one lock file. apache/airflow's uv.lock, among the largest
+// maxLockfileSize bounds the read of one lock file, and of a Pipfile. apache/airflow's uv.lock, among the largest
 // public ones, is 3.3 MB. The size cap bounds the bytes read, maxTOMLValues what a TOML decode
 // builds from them, maxRecordsPerFile the records a parse reads, and maxEntriesPerFile the rows a
 // file can produce.
@@ -49,7 +53,7 @@ type row = projectscan.Row[lockEntry, struct{}]
 
 // scanner is the scan of the lock files at each recorded project's root.
 var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
-	Files:          lockfiles,
+	Files:          projectFiles,
 	MaxFileSize:    maxLockfileSize,
 	MaxRows:        maxRows,
 	MaxOutputBytes: maxOutputBytes,
@@ -65,8 +69,14 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 }
 
 // parseFile parses one lock file read in full, by its name. Each reason the file's listing is
-// short is one finding, which becomes one diagnostic row.
+// short is one finding, which becomes one diagnostic row. A Pipfile lists nothing, and what it
+// says, a problem reading it included, matters only to the Pipfile.lock beside it, so buildRows
+// reports it there. A Pipfile.lock's dropped values depend on the Pipfile, so buildRows counts
+// them too.
 func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
+	if file == pipfileFile {
+		return projectscan.Parsed[parseResult]{Value: parseResult{Pipfile: parsePipfile(data)}}
+	}
 	var result parseResult
 	switch file {
 	case uvLockFile:
@@ -99,25 +109,50 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if result.Dropped > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesDropped, Count: result.Dropped})
 	}
-	if result.DroppedValues > 0 {
+	if result.DroppedValues > 0 && file != pipenvLockFile {
 		findings = append(findings,
 			projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})
 	}
-	for index := range result.Entries {
-		result.Entries[index].SourceFile = file
+	for _, listed := range []*parseResult{&result, result.SearchAll} {
+		for index := 0; listed != nil && index < len(listed.Entries); index++ {
+			listed.Entries[index].SourceFile = file
+		}
 	}
 	return projectscan.Parsed[parseResult]{Value: result, Findings: findings}
 }
 
 // buildRows lists one row per package in each of a project's lock files, in the order of
-// lockfiles. A package two of a project's lock files pin is a row for each, because source_file
-// says where each came from.
+// projectFiles. A package two of a project's lock files pin is a row for each, because source_file
+// says where each came from. A Pipfile.lock with several sources is listed with every index host
+// withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, and
+// its dropped values are a diagnostic row that marks its rows incomplete, as a finding would. A
+// Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host. A
+// Pipfile the scan could not read has its finding from the scan, and a missing one has none.
 func buildRows(_ devclients.Project, files []parseResult) []row {
-	var rows []row
-	for _, file := range files {
+	var rows, notes []row
+	setting := files[slices.Index(projectFiles, pipfileFile)].Pipfile
+	for index, file := range files {
+		if projectFiles[index] != pipenvLockFile {
+			for _, entry := range file.Entries {
+				rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile})
+			}
+			continue
+		}
+		if file.SearchAll != nil && setting != pipfileOff {
+			if setting == pipfileUnusable && file.SearchAll.DroppedValues > file.DroppedValues {
+				notes = append(notes, row{SourceFile: pipfileFile,
+					Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
+			}
+			file = *file.SearchAll
+		}
 		for _, entry := range file.Entries {
-			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile})
+			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,
+				Incomplete: file.DroppedValues > 0})
+		}
+		if file.DroppedValues > 0 {
+			notes = append(notes, row{SourceFile: pipenvLockFile,
+				Warning: projectscan.Warning{Code: warnValuesDropped, Count: file.DroppedValues}})
 		}
 	}
-	return rows
+	return append(rows, notes...)
 }

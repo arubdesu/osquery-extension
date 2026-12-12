@@ -128,9 +128,11 @@ func parsePipenv(data []byte) parseResult {
 	}
 	sources, supported, ok := readPipenvMeta(meta, wanted)
 	// Each source is read once, however many packages name it. A package that names no index
-	// installs from the first source, unless the Pipfile, which this table does not read, sets
-	// `install_search_all_sources`, which lets pip take it from any source, so its index is known
-	// only when the lock file has one source (`do_install_dependencies` in routines/install.py).
+	// installs from the first source, unless the Pipfile sets `install_search_all_sources`, which
+	// passes every source to pip for every package (`do_install_dependencies` in
+	// routines/install.py), so with several sources its index is not known, and a named index is
+	// known only when the Pipfile leaves the setting off, which buildRows decides from the
+	// Pipfile.
 	indexes := make(map[string]pipenvIndex, len(sources.byName)+1)
 	for name, location := range sources.byName {
 		indexes[name] = newPipenvIndex(location)
@@ -146,21 +148,48 @@ func parsePipenv(data []byte) parseResult {
 	case !supported:
 		return parseResult{Unsupported: true}
 	}
-	gathered := newCollector(pipenvSpecText)
-	for _, category := range order {
-		if notObject[category] {
-			gathered.drop()
-		}
+	// pip may take a package whose index is withheld from any source, so its kind is known only
+	// when every source has one kind.
+	anyKind := ""
+	switch {
+	case sources.local && !sources.remote:
+		anyKind = kindLocal
+	case sources.remote && !sources.local:
+		anyKind = kindRemote
 	}
-	for _, category := range order {
-		for _, entry := range categories[category] {
-			if !entry.replaced {
-				listPipenvEntry(gathered, entry, indexes, unnamed, sources.count)
+	list := func(searchAll bool) parseResult {
+		gathered := newCollector(pipenvSpecText)
+		for _, category := range order {
+			if notObject[category] {
+				gathered.drop()
 			}
 		}
+		for _, category := range order {
+			for _, entry := range categories[category] {
+				if !entry.replaced {
+					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, unnamed: unnamed,
+						count: sources.count, anyKind: anyKind}, searchAll)
+				}
+			}
+		}
+		budget.mark(&gathered.result)
+		return gathered.finish()
 	}
-	budget.mark(&gathered.result)
-	return gathered.finish()
+	result := list(false)
+	if sources.count > 1 {
+		searchAll := list(true)
+		result.SearchAll = &searchAll
+	}
+	return result
+}
+
+// pipenvIndexes are what a package's index is read from: the named sources, the only source when
+// there is one, the number of sources and the kind every source has, or empty when they differ.
+type pipenvIndexes struct {
+	named   map[string]pipenvIndex
+	unnamed *pipenvIndex
+	count   int
+	anyKind string
 }
 
 // readPipenvCategory reads one category's packages, keyed by name, and reports whether pipenv
@@ -318,6 +347,8 @@ type pipenvSources struct {
 	byName map[string]string
 	first  string
 	count  int
+	// local and remote report whether any source is a `file:` index on this disk, and any other.
+	local, remote bool
 }
 
 // pipenvIndex is a source's location, read once for every package from it, and its identity, a
@@ -339,6 +370,15 @@ func newPipenvIndex(location string) pipenvIndex {
 	sum := sha256.Sum256([]byte(location))
 	index.identity = string(sum[:])
 	return index
+}
+
+// pipenvKind is the kind of an index at a source URL: local for a `file:` location on this disk,
+// and remote otherwise.
+func pipenvKind(location string) string {
+	if read, _ := remoteLocation(location, nil); read.Kind == kindLocal {
+		return kindLocal
+	}
+	return kindRemote
 }
 
 // readPipenvSources reads `_meta.sources` into sources, keeping the first URL of each name wanted
@@ -405,6 +445,11 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			return false, false
 		}
 		valid = valid && hasURL
+		if pipenvKind(location) == kindLocal {
+			sources.local = true
+		} else {
+			sources.remote = true
+		}
 		if sources.count++; sources.count == 1 {
 			sources.first = strings.Clone(location)
 		}
@@ -448,8 +493,8 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 // a count. A package from an index with no version, a version that is not pipenv's `==` pin, or a
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
-func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes map[string]pipenvIndex,
-	unnamed *pipenvIndex, sourceCount int) {
+func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
+	searchAll bool) {
 	if entry.fields == nil {
 		gathered.drop()
 		return
@@ -528,14 +573,19 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes map[string]
 		found.identity = file + localPath
 	default:
 		found.location, found.locationOK = resolution{Kind: kindRemote}, true
-		source, named := indexes[index]
+		source, named := indexes.named[index]
 		switch {
+		case indexes.count > 1 && (index == "" || searchAll):
+			// One of several sources, which this table cannot tell, is withheld and counted, and
+			// a named index still tells apart two packages with no hash that passes.
+			found.location, found.locationOK = resolution{Kind: indexes.anyKind}, false
+			if named {
+				found.index = source.identity
+			}
+			named = false
 		case index != "" && named:
-		case index == "" && unnamed != nil:
-			source, named = *unnamed, true
-		case index == "" && sourceCount > 1:
-			// One of several sources, which this table cannot tell, is withheld and counted.
-			found.locationOK = false
+		case index == "" && indexes.unnamed != nil:
+			source, named = *indexes.unnamed, true
 		}
 		if named {
 			found.location, found.locationOK, found.index = source.location, source.ok,
@@ -600,4 +650,69 @@ func jsonTooDeep(data []byte) bool {
 // jsonNull reports whether a raw JSON value is absent or null.
 func jsonNull(value []byte) bool {
 	return value == nil || bytes.Equal(bytes.TrimSpace(value), []byte("null"))
+}
+
+// pipfileSetting is what a Pipfile beside a Pipfile.lock says of `install_search_all_sources`.
+// The zero value is a Pipfile that is absent or that the scan did not read.
+type pipfileSetting int
+
+const (
+	pipfileUnknown pipfileSetting = iota
+	pipfileOff
+	pipfileOn
+	pipfileUnusable
+)
+
+// parsePipfile reads `install_search_all_sources` from a Pipfile's `[pipenv]` table as pipenv
+// v2026.12.6 does: it decodes the file as strict `utf-8-sig` (`Pipfile.read` in
+// pipenv/utils/pipfile.py) and parses it as TOML, takes `parsed.get("pipenv", {})`, and tests
+// `get("install_search_all_sources", False)` for Python truth (`Settings.get` in
+// pipenv/utils/settings.py, and routines/install.py), with no environment variable for it. A
+// file that is not UTF-8 or TOML, or whose `pipenv` is not a table, which pipenv fails on, is
+// unusable.
+func parsePipfile(data []byte) pipfileSetting {
+	data = bytes.TrimPrefix(data, utf8BOM)
+	if !utf8.Valid(data) {
+		return pipfileUnusable
+	}
+	document, _, ok := decodeTOML(data)
+	if !ok {
+		return pipfileUnusable
+	}
+	value, present := document["pipenv"]
+	if !present {
+		return pipfileOff
+	}
+	table, ok := value.(map[string]any)
+	if !ok {
+		return pipfileUnusable
+	}
+	if pythonTrue(table["install_search_all_sources"]) {
+		return pipfileOn
+	}
+	return pipfileOff
+}
+
+// pythonTrue reports whether Python reads a decoded TOML value as true: a true boolean, a number
+// other than zero, NaN included, a non-empty string, array or table, and any date or time.
+func pythonTrue(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case int64:
+		return typed != 0
+	case float64:
+		return typed != 0
+	case string:
+		return typed != ""
+	case []any:
+		return len(typed) > 0
+	case []map[string]any:
+		return len(typed) > 0
+	case map[string]any:
+		return len(typed) > 0
+	case nil:
+		return false
+	}
+	return true
 }

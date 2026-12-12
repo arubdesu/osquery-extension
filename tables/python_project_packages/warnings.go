@@ -25,7 +25,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Row:     "package row",
 	Rows:    "package rows",
 	Items:   "packages",
-	File:    "lock file",
+	File:    "lock file or Pipfile",
 	Files:   "lock files",
 	Sources: "uv.lock, poetry.lock or Pipfile.lock",
 	Unread:  "its lock files list no packages or were not read",
@@ -41,9 +41,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"format, or are not structured as the format writes an entry, and are not listed",
 	warnValuesDropped: "values in this lock file, a package's location, file hashes or group " +
 		"names, are outside their grammar, longer than this table reports, or contain a known " +
-		"credential format, a query, a password or a user name other than git, so they are not " +
-		"reported, and the packages are listed without them, and a location's kind and host " +
-		"are still reported when they pass their checks",
+		"credential format, a query, a password or a user name other than git, or are a host the " +
+		"tool may not fetch the package from, so they are not reported, and the packages are " +
+		"listed without them, and a location's kind and host are still reported when they pass " +
+		"their checks",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +
 		"reads, so packages past the limit are not listed, or are listed with relationships " +
 		"that can be incomplete",
