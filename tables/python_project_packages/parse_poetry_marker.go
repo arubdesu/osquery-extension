@@ -716,7 +716,8 @@ func poetryVersionConstraint(constraint string, pep440 bool) (ok, unchecked bool
 }
 
 // poetryRefusedPart is poetryVersionConstraint that also returns the first part refused, in the
-// order `parse_constraint` reads them.
+// order `parse_constraint` reads them, with unchecked then reporting a part before it that is
+// unchecked.
 func poetryRefusedPart(constraint string, pep440 bool) (refused bool, part string,
 	unchecked bool) {
 	if constraint == "*" {
@@ -733,7 +734,7 @@ func poetryRefusedPart(constraint string, pep440 bool) (refused bool, part strin
 		for _, part := range parts {
 			ok, flagged := poetrySingleVersion(part, pep440)
 			if !ok {
-				return true, part, false
+				return true, part, unchecked
 			}
 			unchecked = unchecked || flagged
 		}
@@ -743,10 +744,11 @@ func poetryRefusedPart(constraint string, pep440 bool) (refused bool, part strin
 
 // poetryXValueError reports whether `parse_single_constraint` refuses a constraint with
 // ValueError, not ParseConstraintError: the first part it refuses matches X_CONSTRAINT, whose `\d`
-// also takes digits outside ASCII, which `Version.parse` then refuses.
-func poetryXValueError(constraint string) bool {
-	refused, part, _ := poetryRefusedPart(constraint, true)
-	return refused && pyFullMatch(poetryXUnicodeRe, part)
+// also takes digits outside ASCII, which `Version.parse` then refuses, and whether a part before
+// it is unchecked.
+func poetryXValueError(constraint string) (refused, unsure bool) {
+	refused, part, unsure := poetryRefusedPart(constraint, true)
+	return refused && pyFullMatch(poetryXUnicodeRe, part), unsure
 }
 
 // poetryXUnicodeRe is X_CONSTRAINT with Python's Unicode `\d`.
@@ -783,8 +785,10 @@ var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
 // exclusion, or with more exclusions than the budget left lets it check, is undecided, and
 // unchecked when no other branch is known not to be empty. budget is shared by every branch and
 // package of a file, so the work for one file is bounded however often an expensive branch is
-// repeated.
-func poetryPythonConstraint(constraint string, budget *int64) (ok, unchecked bool) {
+// repeated. With marker unset the constraint is one `parse_constraint` reads, as a dependency's
+// `python` and an extra's requirement are, which also allows pre-releases, such as `2.dev0` for
+// `>=1,<=2,!=1.*,!=2`, so a branch an exclusion empties is undecided there.
+func poetryPythonConstraint(constraint string, budget *int64, marker bool) (ok, unchecked bool) {
 	ok, unchecked = poetryVersionConstraint(constraint, true)
 	// A number of more than 4,300 digits is read on Python 3.10 and refused from 3.11 on.
 	unchecked = unchecked || poetryLongNumber(constraint)
@@ -796,7 +800,7 @@ func poetryPythonConstraint(constraint string, budget *int64) (ok, unchecked boo
 		var or string
 		or, rest, more = poetryCutOr(rest)
 		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
-		switch poetryBranchEmpty(poetryAndSplit(or), budget) {
+		switch poetryBranchEmpty(poetryAndSplit(or), budget, marker) {
 		case poetryNotEmpty:
 			return true, unchecked
 		case poetryUndecided:
@@ -814,7 +818,7 @@ const (
 )
 
 // poetryBranchEmpty reports whether the intersection of a branch's constraints is empty.
-func poetryBranchEmpty(parts []string, budget *int64) int {
+func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 	type bound struct {
 		release   []int
 		inclusive bool
@@ -908,7 +912,8 @@ func poetryBranchEmpty(parts []string, budget *int64) int {
 	// another is compared without building it: it orders as that release does against any other
 	// release here, except that it is greater than one equal to it, no exact exclusion is equal
 	// to it, and it has the prefixes that release has.
-	allowed := func(release []int, past bool) bool {
+	// within reports whether a release is within the bounds.
+	within := func(release []int, past bool) bool {
 		compare := func(other []int) int {
 			if order := poetryCompare(release, other); order != 0 || !past {
 				return order
@@ -916,7 +921,10 @@ func poetryBranchEmpty(parts []string, budget *int64) int {
 			return 1
 		}
 		low, high := compare(lower.release), compare(upper.release)
-		if low < 0 || (low == 0 && !lower.inclusive) || high > 0 || (high == 0 && !upper.inclusive) {
+		return !(low < 0 || (low == 0 && !lower.inclusive) || high > 0 || (high == 0 && !upper.inclusive))
+	}
+	allowed := func(release []int, past bool) bool {
+		if !within(release, past) {
 			return false
 		}
 		for _, version := range excluded {
@@ -961,6 +969,11 @@ func poetryBranchEmpty(parts []string, budget *int64) int {
 		if allowed(next, false) {
 			return poetryNotEmpty
 		}
+	}
+	// Bounds that leave a release leave the same versions in both readings, and only `!=`
+	// excludes it, which `parse_constraint` reads with pre-releases this does not follow.
+	if !marker && (within(lower.release, false) || within(lower.release, true)) {
+		return poetryUndecided
 	}
 	return poetryEmpty
 }

@@ -130,7 +130,7 @@ func readPoetryPackage(table map[string]any, version string,
 	if !ok || !versionOK {
 		return found, false
 	}
-	pythonOK, pythonUnchecked := poetryPythonConstraint(pythonVersions, emptiness)
+	pythonOK, pythonUnchecked := poetryPythonConstraint(pythonVersions, emptiness, true)
 	if !pythonOK {
 		return found, false
 	}

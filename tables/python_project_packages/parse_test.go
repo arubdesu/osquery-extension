@@ -1429,7 +1429,7 @@ func TestPoetryEmptinessIsBounded(t *testing.T) {
 		runtime.GC()
 		runtime.ReadMemStats(&before)
 		budget := int64(poetryEmptinessBudget)
-		ok, unchecked := poetryPythonConstraint(testCase.constraint, &budget)
+		ok, unchecked := poetryPythonConstraint(testCase.constraint, &budget, true)
 		runtime.ReadMemStats(&after)
 		got := "read"
 		switch {
@@ -1726,7 +1726,7 @@ func TestPoetryEmptinessGeminiInput(t *testing.T) {
 	constraint := strings.Repeat(branch+" || ", 135) + branch
 	start := time.Now()
 	budget := int64(poetryEmptinessBudget)
-	ok, unchecked := poetryPythonConstraint(constraint, &budget)
+	ok, unchecked := poetryPythonConstraint(constraint, &budget, true)
 	if elapsed := time.Since(start); !raceEnabled && elapsed > 2*time.Second {
 		t.Errorf("took %v", elapsed)
 	}
@@ -1755,7 +1755,7 @@ func TestPoetryEmptinessLongReleases(t *testing.T) {
 	} {
 		start := time.Now()
 		budget := int64(poetryEmptinessBudget)
-		ok, unchecked := poetryPythonConstraint(constraint, &budget)
+		ok, unchecked := poetryPythonConstraint(constraint, &budget, true)
 		if elapsed := time.Since(start); !raceEnabled && elapsed > time.Second {
 			t.Errorf("%s: took %v", name, elapsed)
 		}
@@ -1772,13 +1772,42 @@ func TestPoetryOrderedWildcard(t *testing.T) {
 		"<3.8.*,>=3.8": "empty", ">3.8.*,<=3.8": "empty", "<=3.8.*,>=3.8": "read",
 		"==3.8.*,<3.8": "unchecked"} {
 		budget := int64(poetryEmptinessBudget)
-		ok, unchecked := poetryPythonConstraint(constraint, &budget)
+		ok, unchecked := poetryPythonConstraint(constraint, &budget, true)
 		got := map[bool]string{true: "read", false: "empty"}[ok]
 		if ok && unchecked {
 			got = "unchecked"
 		}
 		if got != want {
 			t.Errorf("%s: %s, want %s", constraint, got, want)
+		}
+	}
+}
+
+// TestPoetryConstraintModes: `parse_constraint`, which a dependency's `python` and an extra's
+// requirement are read with, lets pre-releases through where `parse_marker_version_constraint`,
+// for `python-versions`, does not, so `!=1.*` and `!=2` beside `<=2` leave `2.dev0`, and an
+// emptiness an exclusion decides is undecided there. One the bounds alone decide is empty in both.
+func TestPoetryConstraintModes(t *testing.T) {
+	for _, testCase := range []struct {
+		constraint string
+		marker     bool
+		want       string
+	}{
+		{">=1, <=2, !=1.*, !=2", true, "empty"},
+		{">=1, <=2, !=1.*, !=2", false, "unchecked"},
+		{">=3.8,<3.8", false, "empty"},
+		{">3.8,<=3.8", false, "empty"},
+		{">=3.8,<3.9,!=3.8.1", false, "read"},
+	} {
+		budget := int64(poetryEmptinessBudget)
+		ok, unchecked := poetryPythonConstraint(testCase.constraint, &budget, testCase.marker)
+		got := map[bool]string{true: "read", false: "empty"}[ok]
+		if ok && unchecked {
+			got = "unchecked"
+		}
+		if got != testCase.want {
+			t.Errorf("%s (marker %v): %s, want %s", testCase.constraint, testCase.marker, got,
+				testCase.want)
 		}
 	}
 }
@@ -1809,7 +1838,7 @@ func TestPoetryGitURL(t *testing.T) {
 		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#subdirectory=project-dir",
 		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit&subdirectory=project_dir",
 		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#egg=package&subdirectory=project_dir",
-		"https://github.com/python-poetry/poetry-core.git",
+		"https://github.com/python-poetry/poetry-core.git", "github.com:{}ab",
 		"https://github.com/o/r.git\n"} {
 		if ok, unchecked := poetryGitURL(location); !ok || unchecked {
 			t.Errorf("%q: ok %v unchecked %v, want read", location, ok, unchecked)
@@ -1818,7 +1847,8 @@ func TestPoetryGitURL(t *testing.T) {
 	for location, want := range map[string]bool{"https://" + strings.Repeat("@", 64) + "!": false,
 		"https://example.com/o/r x": false, "https://github.com/o/r.git\n\n": false,
 		// The fifth pattern's `{{1,2}}` is in a raw string, not an f-string, so it requires `{`.
-		"git@github.com:repo":           false,
+		"git@github.com:repo": false, "git@github.com:repo.git": false, "github.com::ab": false,
+		"github.com//ab":                false,
 		"https://example.com/o/r\u00e9": true} {
 		if ok, unchecked := poetryGitURL(location); ok || unchecked != want {
 			t.Errorf("%q: ok %v unchecked %v, want refused with unchecked %v", location, ok,

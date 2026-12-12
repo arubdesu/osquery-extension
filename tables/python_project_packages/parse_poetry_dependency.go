@@ -205,7 +205,7 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 		if !isString {
 			return false, false
 		}
-		pythonOK, flagged := poetryPythonConstraint(python, budget)
+		pythonOK, flagged := poetryPythonConstraint(python, budget, false)
 		if !pythonOK {
 			return false, false
 		}
@@ -508,9 +508,14 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 	if len(specifiers) > 0 {
 		constraint = strings.Join(specifiers, ",")
 	}
-	constraintOK, constraintUnchecked := poetryPythonConstraint(constraint, budget)
+	constraintOK, constraintUnchecked := poetryPythonConstraint(constraint, budget, false)
+	xError, xUnsure := poetryXValueError(constraint)
 	switch {
-	case !constraintOK && poetryXValueError(constraint):
+	case !constraintOK && xError && xUnsure:
+		// A part before it that only some Python or packaging releases read may raise
+		// ParseConstraintError first.
+		return poetryRequirementUnknown, true
+	case !constraintOK && xError:
 		return poetryRequirementError, constraintUnchecked
 	case !constraintOK:
 		return poetryRequirementInvalid, constraintUnchecked
