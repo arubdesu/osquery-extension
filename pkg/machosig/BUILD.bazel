@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "machosig",
+    srcs = ["machosig.go"],
+    importpath = "github.com/macadmins/osquery-extension/pkg/machosig",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "machosig_test",
+    srcs = [
+        "codesign_darwin_test.go",
+        "machosig_test.go",
+        "norace_test.go",
+        "race_test.go",
+    ],
+    embed = [":machosig"],
+)
