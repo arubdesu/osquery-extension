@@ -78,8 +78,15 @@ func parsePoetry(data []byte) parseResult {
 		if !ok {
 			return malformed
 		}
-		if version == poetryGroupsVersion && poetryMarkerUnchecked(table["markers"]) {
-			unchecked++
+		if version == poetryGroupsVersion {
+			groups, _ := stringList(table["groups"])
+			parsed, flagged := poetryMarkerStrings(table["markers"], groups)
+			if !parsed {
+				return malformed
+			}
+			if flagged {
+				unchecked++
+			}
 		}
 		gathered.add(found)
 	}
@@ -166,8 +173,8 @@ func readPoetryPackage(table map[string]any, version string,
 // (`Locker.locked_packages`): a string, or a table whose value for each group is a string or a
 // scalar Python reads as false, which Poetry takes as any marker. `parse_marker` is cached by its
 // argument (`functools.cache`), so a list or table, empty or not, fails as unhashable. Poetry
-// reads nothing when the package has no groups. A marker string is parsed by poetry-core's
-// grammar, which this table does not check (poetryMarkerUnchecked).
+// reads nothing when the package has no groups. Each marker string it reads is checked by
+// poetryMarkerStrings.
 func poetryMarkers(value any, groups []string) bool {
 	if _, isString := value.(string); isString || value == nil || len(groups) == 0 {
 		return true
@@ -191,24 +198,31 @@ func poetryMarkers(value any, groups []string) bool {
 	return true
 }
 
-// poetryMarkerUnchecked reports whether a package's `markers` has a marker string Poetry parses
-// with poetry-core's marker grammar, which this table does not port, so it cannot tell whether
-// Poetry reads it. An empty string and `*`, which Poetry reads as any marker, and `<empty>`, which
-// it reads as no environment, are not parsed, and neither is a value of another type.
-func poetryMarkerUnchecked(value any) bool {
-	parsed := func(marker any) bool {
-		text, isString := marker.(string)
-		return isString && text != "" && text != "*" && text != "<empty>"
+// poetryMarkerStrings reports whether `Locker.locked_packages` parses each marker string it
+// reads with poetry-core's `parse_marker` (poetryMarker): a string `markers` once for each of the
+// package's groups, and a table's value for each of them, so nothing when it has no groups, and
+// whether that depends on what this table cannot see.
+func poetryMarkerStrings(value any, groups []string) (parsed, unchecked bool) {
+	if len(groups) == 0 {
+		return true, false
 	}
+	markers := []any{value}
 	if table, isTable := value.(map[string]any); isTable {
-		for _, marker := range table {
-			if parsed(marker) {
-				return true
-			}
+		markers = markers[:0]
+		for _, group := range groups {
+			markers = append(markers, table[group])
 		}
-		return false
 	}
-	return parsed(value)
+	for _, marker := range markers {
+		if text, isString := marker.(string); isString {
+			ok, flagged := poetryMarker(text)
+			if !ok {
+				return false, false
+			}
+			unchecked = unchecked || flagged
+		}
+	}
+	return true, unchecked
 }
 
 // poetryBackslashSeparates is true where Python's `Path` reads `\` as a path separator, which is

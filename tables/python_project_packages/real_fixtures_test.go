@@ -89,7 +89,7 @@ var realLockfiles = []realFixture{
 		}},
 	// 77 packages, each with its `groups`. mypy has a wheel for every platform.
 	// 19 packages have a marker string, which this table does not check against Poetry's grammar.
-	{dir: "poetry-2.1/poetry", source: poetryLockFile, entries: 77, unchecked: 19,
+	{dir: "poetry-2.1/poetry", source: poetryLockFile, entries: 77, unchecked: 0,
 		spots: []realSpot{
 			{"cachecontrol", "0.14.4", kindRemote, "", "", dependencyTypeProd, "main", 2},
 			{"mypy", "2.4.1", kindRemote, "", "", dependencyTypeDev, "typing", 52},

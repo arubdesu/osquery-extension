@@ -1899,27 +1899,36 @@ func TestUVSpecifierFields(t *testing.T) {
 	}
 }
 
-// TestPoetryMarkerUnchecked: a Poetry 2.1 package with a marker string other than an empty one,
-// `*` or `<empty>` is counted as unchecked, and a 2.0 file's markers, which Poetry does not read,
-// are not.
-func TestPoetryMarkerUnchecked(t *testing.T) {
+// TestPoetryMarkerStrings: a Poetry 2.1 marker string poetry-core refuses makes the file
+// malformed, for the package's groups only, as `Locker.locked_packages` parses nothing else, and
+// one it reads is listed as complete. Markers nested past 100 levels or with a number past 4,300
+// digits are counted as unchecked.
+func TestPoetryMarkerStrings(t *testing.T) {
+	deep := strings.Repeat("(", 101) + `os_name == "nt"` + strings.Repeat(")", 101)
 	for _, testCase := range []struct {
-		version, markers string
-		unchecked        int
+		version, groups, markers string
+		malformed                bool
+		unchecked                int
 	}{
-		{"2.1", ``, 0},
-		{"2.1", `markers = "*"`, 0},
-		{"2.1", `markers = ""`, 0},
-		{"2.1", `markers = "<empty>"`, 0},
-		{"2.1", `markers = { main = "*", dev = false }`, 0},
-		{"2.1", `markers = "python_version >= '3.9'"`, 1},
-		{"2.1", `markers = { main = "*", dev = "os_name == 'nt'" }`, 1},
-		{"2.0", `markers = "python_version >= '3.9'"`, 0},
+		{"2.1", `["main", "dev"]`, ``, false, 0},
+		{"2.1", `["main", "dev"]`, `markers = "*"`, false, 0},
+		{"2.1", `["main", "dev"]`, `markers = "<empty>"`, false, 0},
+		{"2.1", `["main", "dev"]`, `markers = "python_version >= '3.9'"`, false, 0},
+		{"2.1", `["main", "dev"]`, `markers = { main = "*", dev = "os_name == 'nt'" }`, false, 0},
+		{"2.1", `["main", "dev"]`, `markers = "python_version >= 'nonsense'"`, true, 0},
+		{"2.1", `["main", "dev"]`, `markers = { main = "*", dev = "'a' == 'b'" }`, true, 0},
+		{"2.1", `["main", "dev"]`, `markers = { main = "*", other = "'a' == 'b'" }`, false, 0},
+		{"2.1", `[]`, `markers = "'a' == 'b'"`, false, 0},
+		{"2.1", `["main"]`, `markers = { other = "python_version >= '3.9'" }`, false, 0},
+		{"2.1", `["main"]`, `markers = '` + deep + `'`, false, 1},
+		{"2.1", `["main"]`, `markers = "python_version >= '3.` + strings.Repeat("1", 4301) + `'"`, false, 1},
+		{"2.0", `["main", "dev"]`, `markers = "'a' == 'b'"`, false, 0},
 	} {
 		result := parsePoetry([]byte(poetryLock(testCase.version, poetryPackage("requests", "2.32.3",
-			`groups = ["main", "dev"]`, testCase.markers, poetryFiles))))
-		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != testCase.unchecked {
-			t.Errorf("%s %s: %+v, want %d unchecked", testCase.version, testCase.markers, result, testCase.unchecked)
+			"groups = "+testCase.groups, testCase.markers, poetryFiles))))
+		if result.Malformed != testCase.malformed || result.Unchecked != testCase.unchecked {
+			t.Errorf("%s %s %.80s: %+v, want malformed %v, %d unchecked", testCase.version,
+				testCase.groups, testCase.markers, result, testCase.malformed, testCase.unchecked)
 		}
 	}
 }
