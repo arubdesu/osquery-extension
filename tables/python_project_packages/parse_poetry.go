@@ -201,7 +201,8 @@ func poetryMarkers(value any, groups []string) bool {
 // poetryMarkerStrings reports whether `Locker.locked_packages` parses each marker string it
 // reads with poetry-core's `parse_marker` (poetryMarker): a string `markers` once for each of the
 // package's groups, and a table's value for each of them, so nothing when it has no groups, and
-// whether that depends on what this table cannot see.
+// whether that depends on what this table cannot see. Poetry reads the groups as a set and
+// caches `parse_marker`, so each distinct string is read once.
 func poetryMarkerStrings(value any, groups []string) (parsed, unchecked bool) {
 	if len(groups) == 0 {
 		return true, false
@@ -209,12 +210,18 @@ func poetryMarkerStrings(value any, groups []string) (parsed, unchecked bool) {
 	markers := []any{value}
 	if table, isTable := value.(map[string]any); isTable {
 		markers = markers[:0]
+		seen := map[string]bool{}
 		for _, group := range groups {
-			markers = append(markers, table[group])
+			if !seen[group] {
+				seen[group] = true
+				markers = append(markers, table[group])
+			}
 		}
 	}
+	read := map[string]bool{}
 	for _, marker := range markers {
-		if text, isString := marker.(string); isString {
+		if text, isString := marker.(string); isString && !read[text] {
+			read[text] = true
 			ok, flagged := poetryMarker(text)
 			if !ok {
 				return false, false

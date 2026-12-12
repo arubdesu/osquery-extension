@@ -1937,6 +1937,33 @@ func TestPoetryMarkerStrings(t *testing.T) {
 	}
 }
 
+// TestPoetryMarkerStringsOnce: Poetry reads a package's groups as a set and caches
+// `parse_marker`, so a group named many times, or many groups with one marker string, read the
+// marker once.
+func TestPoetryMarkerStringsOnce(t *testing.T) {
+	marker := strings.TrimSuffix(strings.Repeat(`os_name == "nt" and `, 5000), " and ")
+	repeated := strings.TrimSuffix(strings.Repeat(`"main", `, 20000), ", ")
+	var names []string
+	for index := range 20000 {
+		names = append(names, strconv.Quote("g"+strconv.Itoa(index)))
+	}
+	for _, lock := range []string{
+		poetryPackage("requests", "2.32.3", "groups = ["+repeated+"]",
+			`markers = { main = '`+marker+`' }`, poetryFiles),
+		poetryPackage("requests", "2.32.3", "groups = ["+strings.Join(names, ", ")+"]",
+			`markers = '`+marker+`'`, poetryFiles),
+	} {
+		start := time.Now()
+		result := parsePoetry([]byte(poetryLock("2.1", lock)))
+		if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 {
+			t.Errorf("%+v, want one package", result)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("took %v", elapsed)
+		}
+	}
+}
+
 // TestPipenvSearchAllMerges: with `install_search_all_sources` the index a package names does not
 // tell two apart, so one package in two categories, one naming an index and one not, is one row.
 // With the setting not known the named index still may, so they are two rows, and an unusable

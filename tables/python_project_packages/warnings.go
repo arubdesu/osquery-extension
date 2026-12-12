@@ -48,9 +48,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"their checks",
 	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement " +
 		"with a URL or wheel file name with a + in a tag, or a poetry.lock marker nested more " +
-		"than 100 deep or with a number of more than 4300 digits, are in a form the tool reads " +
-		"and this table does not check, so the tool may refuse the file, and its packages are " +
-		"listed",
+		"than 100 deep, with a number of more than 4300 digits, with a .* after a pre, post or " +
+		"dev label that has no number, or with two version comparisons Poetry may merge, one " +
+		"not a plain release, are in a form the tool reads and this table does not check, so " +
+		"the tool may refuse the file, and its packages are listed",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +
 		"reads, so packages past the limit are not listed, or are listed with relationships " +
 		"that can be incomplete",
