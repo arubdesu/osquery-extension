@@ -35,6 +35,23 @@ Each directory below is listed with one bounded directory read, relative to the 
 
 The nvm versions are the one generated name: `.nvm/versions/node` is listed once, the 32 most recently modified directories whose names are a version such as `v22.11.0` are kept, and each one's `bin` directory is listed. A tool installed somewhere a setting chose, such as a `GOBIN`, a `CARGO_HOME`, an npm prefix or a `PNPM_HOME`, is not listed, and neither are system directories such as `/usr/local/bin` and `/opt/homebrew/bin`, which no account owns.
 
+### Other directories in each home
+
+The list has no vendor directories, such as `.orbstack/bin`, `.rd/bin`, `.docker/bin`, `.krew/bin` or `.amp/bin`. Core osquery's `hash` table, and on macOS its `signature` table, read any of them in every home with a `LIKE` pattern, in which `%` matches within one path component:
+
+```sql
+-- macOS
+SELECT path, sha256 FROM hash WHERE path LIKE '/Users/%/.orbstack/bin/%';
+SELECT path, arch, signed, identifier, team_identifier, cdhash FROM signature
+WHERE path LIKE '/Users/%/.orbstack/bin/%' AND hash_resources = 0 AND hash_executable = 0;
+-- Linux
+SELECT path, sha256 FROM hash WHERE path LIKE '/home/%/.krew/bin/%';
+-- Windows
+SELECT path, sha256 FROM hash WHERE path LIKE 'C:\Users\%\.krew\bin\%';
+```
+
+Those tables report no account (core osquery's `file` table has the `uid`). On osquery 5.24.1, `hash` returns empty hashes for a symbolic link, such as `~/.local/bin/claude`, and `signature` reads through a link wherever it leads and validates each file once per architecture it tries, with network access, inside the osqueryd worker (see "Confirming rows with core osquery's `signature` table"). Keep such a pattern to one directory, and on macOS turn off the resource and executable hashing as above.
+
 ### What is listed in a directory
 
 - A regular file with an execute bit on macOS and Linux, and every regular file on Windows, which has no execute bit. A regular file with no execute bit, such as the `env` script uv writes into `~/.local/bin`, is not a command and is not listed.
