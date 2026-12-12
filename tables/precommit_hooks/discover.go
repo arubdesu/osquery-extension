@@ -6,7 +6,8 @@ import (
 )
 
 // Discovery reads the projects each client recorded for an account, then one known file in
-// each: .pre-commit-config.yaml at the project root. It never walks a directory tree. See pkg/devclients for why the
+// each: .pre-commit-config.yaml at the project root. It then reads pre-commit's per-user cache at
+// its default location, as cache.go describes. It never walks a directory tree. See pkg/devclients for why the
 // project lists replace a walk, and the table README for what that costs. The scan itself is
 // pkg/projectscan's, and this file supplies what is specific to pre-commit.
 //
@@ -32,21 +33,28 @@ const maxRows = 50000
 // maxRows bounds their number. A row takes about 500 bytes with a project path.
 const maxOutputBytes = 32 << 20
 
-// sourceConfig marks an entry read from a configuration.
-const sourceConfig = "config"
+// The source column: a configuration's hook, or a hook repository in pre-commit's cache.
+const (
+	sourceConfig = "config"
+	sourceCache  = "cache"
+)
 
-// hookEntry is one hook a configuration lists. The zero value is a diagnostic row.
+// hookEntry is one hook a configuration lists, or one hook environment, or hook repository with
+// none, in pre-commit's cache. The zero value, apart from CachePath, is a diagnostic row.
 type hookEntry struct {
 	Source          string
 	HookID          string
 	RepoKind        string
 	RepoHost        string
 	Rev             string
+	Commit          string
 	Language        string
 	LanguageVersion string
+	// CachePath is the clone's directory, on a cache row and on a warning row about the clone.
+	CachePath string
 }
 
-// Listed reports whether the entry describes a hook.
+// Listed reports whether the entry describes a hook or a cached hook repository.
 func (entry hookEntry) Listed() bool { return entry.Source != "" }
 
 // seams are the storage checks the scan makes, a variable so tests can substitute them: a network
@@ -57,7 +65,8 @@ var seams = projectscan.DefaultSeams()
 // sets it as SourceFile.
 type row = projectscan.Row[hookEntry, struct{}]
 
-// scanner is the scan of .pre-commit-config.yaml at each recorded project's root.
+// scanner is the scan of .pre-commit-config.yaml at each recorded project's root, and of
+// pre-commit's cache in each home.
 var scanner = projectscan.Scanner[hookEntry, struct{}, configResult]{
 	Files:          []string{configFile},
 	MaxFileSize:    maxConfigFileSize,
@@ -69,6 +78,7 @@ var scanner = projectscan.Scanner[hookEntry, struct{}, configResult]{
 	Parse:             parseFile,
 	Build:             buildRows,
 	Publish:           publish,
+	HomeRows:          cacheRows,
 }
 
 // parseFile parses one configuration read in full. Each reason the file's listing is short is

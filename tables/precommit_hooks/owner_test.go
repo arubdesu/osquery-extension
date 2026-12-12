@@ -28,12 +28,13 @@ func otherAccount() (uid, uuid string) {
 	return strconv.Itoa(number + 1), ""
 }
 
-// TestAFileOwnedByAnotherAccountIsRefusedAndReported: a configuration under a home whose roster
-// identity is not the file's owner is refused and reported with reason=owner_mismatch, and
-// nothing is listed from it. Under the account that owns it the hooks are listed, so the refusal
-// is the owner check and not the fixture.
+// TestAFileOwnedByAnotherAccountIsRefusedAndReported: a configuration and a clone's git files
+// under a home whose roster identity is not the files' owner are refused and reported with
+// reason=owner_mismatch, and nothing is listed from them. Under the account that owns them they
+// are listed, so the refusal is the owner check and not the fixture.
 func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 	home, project := projectWithConfig(t, basicConfig)
+	writeClone(t, home, "repoabcdefgh", shallowFetchHead, commitA+"\n", "py_env-python3")
 	if err := testutil.OwnAsTestAccount(home); err != nil {
 		t.Logf("the fixture keeps the owner Windows gave it: %v", err)
 	}
@@ -51,8 +52,8 @@ func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 	}{
 		"the configuration": {onPath(project),
 			configFile + ": " + warnSentences[projectscan.WarnProjectRefused]},
-		"the project list": {table.QueryContext{},
-			warnSentences[projectscan.WarnProjectListUnreadable]},
+		"the clone": {table.QueryContext{},
+			fetchHeadFile + ": " + warnSentences[warnGitFileUnreadable]},
 	} {
 		rows := run(t, notOwner, testCase.query)
 		if got := hooks(rows); len(got) != 0 {
@@ -67,7 +68,7 @@ func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 			t.Errorf("%s: warnings = %q, want one with %s", name, warnings(rows), reason)
 		}
 	}
-	if rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{}); len(hooks(rows)) != 2 {
+	if rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{}); len(hooks(rows)) != 3 {
 		t.Errorf("the same files under the account that owns them listed %v", hooks(rows))
 	}
 }

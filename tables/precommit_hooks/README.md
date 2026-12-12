@@ -1,24 +1,25 @@
 # `precommit_hooks`
 
-One row per hook that a project on this host lists in its `.pre-commit-config.yaml`. It is an inventory of what [pre-commit](https://pre-commit.com)'s configuration pins: which hook, from which repository host, at which revision, with which language. It does not run pre-commit or git, contact a repository, or read or run the executables in a hook environment. Security uses it to hunt for hook repositories pinned at a vulnerable or compromised revision, platform teams use the range of revisions in use, and IT and operations use it to find hooks fetched from somewhere other than the expected hosts.
+One row per hook that a project on this host lists in its `.pre-commit-config.yaml`, and one per hook environment that [pre-commit](https://pre-commit.com) installed in an account's cache, or per cached hook repository with none. It is an inventory of what pre-commit's configuration pins and what pre-commit has cloned and installed: which hook, from which repository host, at which revision, with which language. It does not run pre-commit or git, contact a repository, or read or run the executables in a hook environment. Security uses it to hunt for hook repositories pinned at a vulnerable or compromised revision, platform teams use the range of revisions in use, and IT and operations use it to find hooks fetched from somewhere other than the expected hosts.
 
 Core osquery has no pre-commit reader.
 
 ## What a row establishes
 
-A row records what a configuration states, not what ran. Treat a row as a candidate to confirm, and confirm it by reading the configuration, or running `pre-commit run --all-files`, in that project.
+A configuration row, `source = 'config'`, records what a configuration states, not what ran. A cache row, `source = 'cache'`, records what pre-commit cloned and installed for the account, not that a configuration still uses it. Treat a row as a candidate to confirm, and confirm it by reading the configuration, or running `pre-commit run --all-files`, in that project.
 
 - pre-commit runs only where a user ran `pre-commit install` in the repository, or runs it by hand, and the configuration can change before the next run. A configuration row does not say pre-commit has ever run there.
-- `rev` is the revision as written. A tag or branch can move, and pre-commit never updates a clone once it exists (pre-commit warns about a mutable revision, `WarnMutableRev` in `pre_commit/clientlib.py`).
+- `rev` on a configuration row is the revision as written. A tag or branch can move, and pre-commit never updates a clone once it exists (pre-commit warns about a mutable revision, `WarnMutableRev` in `pre_commit/clientlib.py`). `commit_id` on a cache row is the commit pre-commit checked out for that revision.
+- A cache row stays until `pre-commit gc` or `pre-commit clean` removes the clone, so it can describe a revision no configuration on the host pins any more. pre-commit's `gc` removes the clones no configuration it has recorded uses.
 - Only the project root is read, where pre-commit reads its configuration by default. A configuration another file names with `pre-commit run --config` is not read.
-- A row lists the values the configuration writes for the hook. A hook's language, and its entry, come from the hook repository's `.pre-commit-hooks.yaml` unless the configuration overrides them, so `language` on a hook from a repository is usually empty.
+- A configuration row lists the values the configuration writes for the hook. A hook's language, and its entry, come from the hook repository's `.pre-commit-hooks.yaml` unless the configuration overrides them, so `language` on a hook from a repository is usually empty.
 - `additional_dependencies` are not reported. They are package specifications for the hook environment's own package manager, such as `types-requests==2.31.0`, and pre-commit installs them into the environment.
 
-A query for an advisory can therefore give a false positive for a revision a configuration pins and no one runs, and a false negative for a configuration that is not at a project's root. `scan_complete` says the project's configuration was read in full, not that the row describes what runs.
+A query for an advisory can therefore give a false positive for a revision a configuration pins and no one runs, and a false negative for a configuration that is not at a project's root or a cache that is not at its default location. `scan_complete` says the row's own files were read in full, not that the row describes what runs.
 
 ## Sources
 
-The table reads the projects that clients record, then one file in each project. It never walks a directory tree.
+The table reads the projects that clients record, then one file in each project, then pre-commit's cache in each home. It never walks a directory tree.
 
 | Client | Where it records projects |
 | --- | --- |
@@ -31,10 +32,44 @@ The lists are read in that order, and the order decides which projects are dropp
 
 In each recorded project the table reads `.pre-commit-config.yaml` at the project root. A project without one is silent: most recorded projects do not use pre-commit, and a project list keeps directories that have since been deleted.
 
+### pre-commit's cache
+
+After the projects, the table reads the account's pre-commit cache at `~/.cache/pre-commit`, the default location in pre-commit 4.7.0 (`_get_default_directory` in [`pre_commit/store.py`](https://github.com/pre-commit/pre-commit/blob/65bb884a567e8be6adc51e8bfbcf26f708eb35a2/pre_commit/store.py#L25-L36)), which is `.cache\pre-commit` in the profile on Windows. pre-commit uses `PRE_COMMIT_HOME`, or `$XDG_CACHE_HOME/pre-commit`, instead when either variable is set. Both exist only in the environment of the process that ran pre-commit, which this table cannot read for an account, so a cache they move is not read. A query with a `project_path` constraint does not read the cache, because its rows belong to no project.
+
+pre-commit records each hook repository it clones in the SQLite database `db.db` in the cache: the repository, the revision and the clone's directory (the `repos` table that `Store.__init__` creates). This table does not read `db.db`, because that needs a SQLite reader. It reads what git wrote in each clone instead, which records the same repository and revision:
+
+- One listing of the cache directory. Each directory named `repo` followed by eight characters from `a` to `z`, `0` to `9` and `_` is a clone: `Store._new_repo` creates it with Python's `tempfile.mkdtemp(prefix='repo')`. The `db.db` file, the lock file and the log are not read.
+- In each clone, one listing of its top directory, `.git/FETCH_HEAD` and `.git/HEAD`. `Store.clone` runs `git init`, `git remote add origin <repo>`, `git fetch origin <rev> --depth=1` and `git checkout FETCH_HEAD`, so FETCH_HEAD has one line naming the location and the revision fetched, and HEAD the commit checked out. git writes a FETCH_HEAD line as the object, a tab, `not-for-merge` or nothing, a tab, a note such as `tag 'v6.0.0' of` and a space, and the location with its user information removed (`append_fetch_head` and `transport_anonymize_url` in [git 2.52.0's `builtin/fetch.c`](https://github.com/git/git/blob/8273149fa7c8cbc30474b3d0028b62e2a474e152/builtin/fetch.c#L1033-L1075)). When the shallow fetch fails, pre-commit fetches every tag and checks out the revision (`_complete_clone`), so FETCH_HEAD has a line per ref, and `rev` is empty. When that checkout leaves HEAD on a branch, `commit_id` is empty.
+- A directory without `.git` is the one `Store.make_local` creates for `repo: local` hooks that need an environment, and is reported with `repo_kind = 'local'`.
+- Each directory in a clone named after a language's environment directory, a hyphen and a language version, such as `py_env-python3.12` (`environment_dir` in `pre_commit/lang_base.py`), that contains `.install_state_v2` or `.install_state_v1`, is an installed hook environment, one row each. pre-commit writes both files when an install finishes (`_hook_install` in `pre_commit/repository.py`), and pre-commit 2.x and earlier wrote only `.install_state_v1`. A clone with no installed environment, because its hooks need none or were never installed, is one row with an empty `language`.
+
+| Environment directory | `language` |
+| --- | --- |
+| `conda` | `conda` |
+| `coursier` | `coursier` |
+| `dartenv` | `dart` |
+| `docker` | `docker` |
+| `dotnetenv` | `dotnet` |
+| `golangenv` | `golang` |
+| `hs_env` | `haskell` |
+| `juliaenv` | `julia` |
+| `lua_env` | `lua` |
+| `node_env` | `node` |
+| `perl_env` | `perl` |
+| `py_env` | `python` |
+| `renv` | `r` |
+| `rbenv` | `ruby` |
+| `rustenv` | `rust` |
+| `swift_env` | `swift` |
+
+These are the `ENVIRONMENT_DIR` values in `pre_commit/languages/*.py` at 4.7.0. `docker_image`, `fail`, `pygrep`, `unsupported` (`system`) and `unsupported_script` (`script`) create no environment.
+
 ### What is not covered
 
 - A project that the user never opened in one of the clients above. A project worked on only from a terminal is not listed, unless a query names it with `project_path`. See [Narrowing by project](#narrowing-by-project).
 - A configuration that is not at the project root, or that `--config` names.
+- A pre-commit cache that `PRE_COMMIT_HOME` or `XDG_CACHE_HOME` moved, and a `~/.cache` or cache directory that is a symbolic link, which is a `precommit_cache_unreadable` row.
+- The repository and revision of a cached clone that git's files do not record, as after the complete clone above. `db.db` records them.
 - A recorded project outside the account's home, on another host, or recorded as an unusable path. Each is counted in a `warning` row and not read.
 - A recorded project stored somewhere other than this computer's disk: in a cloud storage provider's folder, on a network filesystem or, on Linux, a userspace filesystem such as sshfs or rclone, or with a configuration whose content is stored by a cloud provider. Such a project is counted in a `warning` row and not read. A project stored the same way as the home is read.
 
@@ -42,32 +77,36 @@ In each recorded project the table reads `.pre-commit-config.yaml` at the projec
 
 | Column | Content |
 | --- | --- |
-| `hook_id` | the hook's `id`, such as `check-yaml` |
+| `hook_id` | the hook's `id` on a configuration row, such as `check-yaml`. Empty on a cache row, because the cache records repositories, not hooks |
 | `repo_kind` | how pre-commit fetches the hook repository: `remote` (http or https), `git` (ssh, `git://`, or an scp-like `user@host:path` address), `file` (a `file:` URL or a path on this computer), or `local` or `meta` for the hooks a configuration defines itself or pre-commit's own checks |
 | `repo_host` | the host the repository is fetched from, with a port when it has one. Empty for `file`, `local` and `meta`. The rest of the location is never reported |
-| `rev` | the revision the configuration pins, as written. Empty for `local` and `meta` |
-| `language` | the `language` the configuration writes for the hook, as written (`system` and `script` included), empty when it takes the hook repository's |
-| `language_version` | the `language_version` the configuration writes, such as `python3.12`, `default` or `system` |
-| `project_path` | the absolute path of the project directory. Empty on a warning row about the user rather than one project |
-| `user` | the account name, as osquery's `users` table reports it: the account whose recorded projects led to the row, and the column a `user` constraint narrows the scan by |
+| `rev` | the revision a configuration pins, as written, or the revision pre-commit fetched into the cache, as git names it. Empty for `local` and `meta`, and on a cache row whose FETCH_HEAD does not record one |
+| `commit_id` | on a cache row, the commit the clone checked out, 40 or 64 lowercase hex digits. Empty on a configuration row |
+| `language` | on a configuration row, the `language` the configuration writes for the hook, as written (`system` and `script` included), empty when it takes the hook repository's. On a cache row, the language of the hook environment |
+| `language_version` | the `language_version` a configuration writes, or the version in a hook environment's directory name, such as `python3.12`, `default` or `system` |
+| `source` | `config` for a configuration's hook, `cache` for a hook repository in pre-commit's cache |
+| `cache_path` | on a cache row, and on a warning row about one clone, the clone's directory |
+| `project_path` | the absolute path of the project directory. Empty on a cache row and on a warning row about the user rather than one project |
+| `user` | the account name, as osquery's `users` table reports it: the account whose recorded projects or cache led to the row, and the column a `user` constraint narrows the scan by |
 | `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)` (see "Joining with `users`"). On Windows it is only the last part of the SID, which two accounts can share |
 | `user_id` | the whole SID on Windows, where `uid` is only its last part, and the uid on macOS and Linux. Empty when it is in neither form |
-| `scan_complete` | `1` (yes) when the project's configuration was read in full with nothing left out, and `0` (no) otherwise, and on every diagnostic row |
-| `warning` | empty on a hook row. On a diagnostic row, a fixed sentence for the kind of problem, followed in brackets by whichever details apply (`count=`, `limit=`, `line=`, `reason=` or `source=`), and prefixed with `.pre-commit-config.yaml:` and a space when the problem is in the configuration, so `warning LIKE '.pre-commit-config.yaml:%'` selects them |
+| `scan_complete` | `1` (yes) when the row's own files were read in full with nothing left out, and `0` (no) otherwise, and on every diagnostic row |
+| `warning` | empty on a hook row. On a diagnostic row, a fixed sentence for the kind of problem, followed in brackets by whichever details apply (`count=`, `limit=`, `line=`, `reason=` or `source=`), and prefixed with `.pre-commit-config.yaml:`, `.git/FETCH_HEAD:` or `.git/HEAD:` and a space when the problem is in that file |
 
 ### Column order
 
-The columns run in the order the other project tables use: the hook and the repository and revision a hunt filters on, what it runs with, the project and the user it was found for, and whether the project's configuration was read in full. `SELECT *` and fleet consoles show columns in declared order, so the values a query filters on come first and `warning` comes last.
+The columns run in the order the other project tables use: the hook and the repository and revision a hunt filters on, what it runs with, where it was found, the user it was found for, and whether the row's files were read in full. `SELECT *` and fleet consoles show columns in declared order, so the values a query filters on come first and `warning` comes last.
 
 ### What `scan_complete` means
 
 `scan_complete`, like every yes-or-no column in this table and in core osquery, is an INTEGER: `1` means yes and `0` means no. Every diagnostic row reads `0`.
 
-On a hook row, `scan_complete = 1` means the table read that project's `.pre-commit-config.yaml` to the end and left nothing in it out. A hook or value dropped, a file past the hook cap, or the query's row cap, byte cap, time budget or cancellation stopping partway through the project makes it `0`.
+- On a configuration row, `scan_complete = 1` means the table read that project's `.pre-commit-config.yaml` to the end and left nothing in it out. A hook or value dropped, a file past the hook cap, or the query's row cap, byte cap, time budget or cancellation stopping partway through the project makes it `0`.
+- On a cache row, `scan_complete = 1` means the clone's directory was listed in full, its FETCH_HEAD and HEAD were read in full, and no value was dropped. A clone whose git files are missing, unreadable or not in git's form lists nothing, and has only a warning row with its `cache_path`.
 
-A file that is not a configuration pre-commit loads is `precommit_config_malformed`: it lists no hook, so the project has only that warning row. A project with no configuration has no rows at all.
+A file that is not a configuration pre-commit loads is `precommit_config_malformed`: it lists no hook, so the project has only that warning row. A project with no configuration, and an account with no cache, have no rows at all.
 
-`scan_complete` does not describe the user's other projects. A problem finding a user's projects is reported as a warning row for that user, with `project_path` empty, and does not change the rows that were read. So a user's inventory is complete when that user has no warning rows other than the descriptive ones (`project_outside_home`, `project_remote_origin`, `project_path_malformed`, `project_in_cloud_storage`, `project_on_network_filesystem`, `project_on_userspace_filesystem` and `workspace_records_older`), which describe what the table reads rather than something it failed to read.
+`scan_complete` does not describe the user's other projects or the cache as a whole. A problem finding a user's projects, or listing the cache, is reported as a warning row for that user, with `project_path` empty, and does not change the rows that were read. So a user's inventory is complete when that user has no warning rows other than the descriptive ones (`project_outside_home`, `project_remote_origin`, `project_path_malformed`, `project_in_cloud_storage`, `project_on_network_filesystem`, `project_on_userspace_filesystem` and `workspace_records_older`), which describe what the table reads rather than something it failed to read.
 
 Every descriptive sentence starts with "recorded project", and no other sentence does, so one predicate separates them. The users with an incomplete inventory, in a query with no `project_path` constraint, are:
 
@@ -86,9 +125,10 @@ A configuration is parsed as YAML with `gopkg.in/yaml.v3`, then read as pre-comm
 | each `repos` item | a mapping with a string `repo`, for a hook repository a string `rev` and for `local` and `meta` no `rev`, and a `hooks` sequence | the file |
 | each hook | a mapping with a string `id`. For `local`, string `name` and `entry` and a `language`. For `meta`, an `id` of `check-hooks-apply`, `check-useless-excludes` or `identity`, no `entry`, and a `language` of `unsupported` if any. A `language`, when written, one pre-commit knows, and a `language_version`, when written, a string | the file |
 | `hook_id` | a letter or digit, then letters, digits, `.`, `_`, `+` and `-`, at most 128 bytes | an entry |
-| `rev` | a letter or digit, then letters, digits, `.`, `_`, `/`, `+` and `-`, with no `..`, `//` or trailing `/`, at most 128 bytes | an entry |
+| `rev` | a letter or digit, then letters, digits, `.`, `_`, `/`, `+` and `-`, with no `..`, `//` or trailing `/`, at most 128 bytes | an entry on a configuration row, and a value on a cache row |
 | the repository location | read as a kind and a host. The host is a lowercase DNS name or IPv4 address with an optional port from 1 to 65535, each label at most 63 bytes. A location longer than 2,048 bytes, with a password, a user name other than `git`, a query, a host in another case or an IPv6 literal, or in a scheme other than http, https, ssh, git or file, has its host or kind left out | a value |
 | `language_version` | a letter or digit, then letters, digits, `.`, `_`, `+` and `-`, at most 64 bytes, so a path, which pre-commit accepts for Python, is left out | a value |
+| `commit_id` | 40 or 64 lowercase hex digits | the clone: `precommit_git_file_malformed` |
 | any of the above | contains a known credential format, such as `ghp_` followed by thirty-six characters or an AWS access key id | the same as for the value |
 | hooks in one file | at most 2,000, and at most 20,000 repository and hook mappings visited and 1,048,576 mapping keys compared, counted through aliases | `entries_truncated` |
 
@@ -98,7 +138,7 @@ The table checks the parts of the schema it reads and the keys each kind of entr
 
 ### Warning codes
 
-Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use. The column reports the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words, or on the `.pre-commit-config.yaml:` prefix. Every warning row reads `scan_complete = 0`.
+Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use. The column reports the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words, or on a file prefix. Every warning row reads `scan_complete = 0`.
 
 **About the project's configuration.** `project_path` names the project, and the sentence starts with `.pre-commit-config.yaml:` and a space. That project's hook rows read `scan_complete = 0`.
 
@@ -111,8 +151,22 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `source_userspace_filesystem` | a pre-commit configuration in a recorded project is on a filesystem implemented in userspace, where a read may fetch its contents on demand, and was not read | `count=1` |
 | `precommit_config_malformed` | this .pre-commit-config.yaml is not a configuration pre-commit loads, so none of its hooks are listed | `line=`, the line of the node that decided it, when there is one |
 | `entries_dropped` | hooks in this configuration have an id or a revision outside the grammar this table reports, longer than it reports, or containing a known credential format, and are not listed | `count=` |
-| `values_dropped` | values in this configuration, a repository location or a language version, are outside their grammar, longer than this table reports, or contain something that could be a credential, so they are not reported and the hooks are listed without them | `count=` |
+| `values_dropped` | values in this file or cached hook repository, a repository location, a revision or a language version, are outside their grammar, longer than this table reports, or contain something that could be a credential, so they are not reported and the rows are listed without them | `count=` |
 | `entries_truncated` | this configuration lists more hooks than this scan reads, so hooks past the limit are not listed | `limit=` |
+
+**About pre-commit's cache.** `project_path` is empty. A row about one clone has its `cache_path`, and the rows about a git file start with `.git/FETCH_HEAD:` or `.git/HEAD:` and a space. Nothing is listed from a clone with a finding about a git file, and a clone with another finding reads `scan_complete = 0`.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `precommit_cache_unreadable` | pre-commit's cache directory could not be listed, so the hook repositories it contains are not listed | `reason=`, the failure class |
+| `precommit_cache_links` | entries in pre-commit's cache directory are symbolic links, which this scan does not follow, so what they contain is not listed | `count=` |
+| `precommit_cache_truncated` | pre-commit's cache directory has more entries than this scan reads, so hook repositories past the limit are not listed | `limit=` |
+| `precommit_clone_unreadable` | this hook repository in pre-commit's cache could not be listed, so nothing of it is listed | `reason=`, the failure class |
+| `precommit_clone_incomplete` | this hook repository in pre-commit's cache has more entries than this scan reads, or symbolic links, so hook environments in it may not be listed | `count=`, the symbolic links, and `limit=` |
+| `precommit_git_file_missing` | this file, which pre-commit's clone of a hook repository writes, is missing, so nothing of this hook repository is listed | none |
+| `precommit_git_file_unreadable` | this file, in a hook repository in pre-commit's cache, could not be read, was refused by a safety check or is larger than this scan reads, so nothing of this hook repository is listed | `reason=`, the failure class, and `limit=` for a file over the cap |
+| `precommit_git_file_malformed` | this file is not in the form git writes it, so nothing of this hook repository is listed | none |
+| `values_dropped` | values in this file or cached hook repository, a repository location, a revision or a language version, are outside their grammar, longer than this table reports, or contain something that could be a credential, so they are not reported and the rows are listed without them | `count=`: about `.git/FETCH_HEAD`, a revision or location, and with no prefix, a language version in an environment directory name |
 
 **About finding the user's projects.** `project_path` is empty. Hook rows are unchanged, except that the project a `_during_home` code stopped partway through reads `scan_complete = 0`.
 
@@ -170,20 +224,21 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 
 ## What reaches a column
 
-Every column has a value from a closed set, an integer, a value checked against the hook id, revision, language version or host grammar above, the account's name and identifiers as osquery's `users` table reports them, or the project path. Each grammar is checked when the file is parsed and again when the row is reported.
+Every column has a value from a closed set, an integer, a value checked against the hook id, revision, language version, host or commit grammar above, the account's name and identifiers as osquery's `users` table reports them, or a path. Each grammar is checked when the file is parsed and again when the row is reported.
 
 - **The repository location** is reported as `repo_kind` and `repo_host` only. Its user information, path, query and fragment never reach a column, so a token in a location's URL is never reported, and neither is the repository's name.
-- **The project path** is the one value with no grammar, because a user names their directories. It is redacted for issuer token formats and for assignments whose option name announces a credential, and it is emptied unless it is absolute, clean and inside the home it was found in. A recorded project whose absolute path is longer than 1,024 bytes is counted in `project_path_malformed` and not read. A directory that a user names after an opaque secret still reaches `project_path`. The one exception is the three warning rows about a path a `project_path` constraint names, which contain that path as the query wrote it: it is the query writer's own text, not a byte any scanned account chose.
+- **The project path and the clone path** are the values with no grammar, because a user names their directories. Each is redacted for issuer token formats and for assignments whose option name announces a credential, and it is emptied unless it is absolute, clean and inside the home it was found in. `cache_path` is also emptied unless its last component is a name pre-commit gives a clone. A recorded project whose absolute path is longer than 1,024 bytes is counted in `project_path_malformed` and not read. A directory that a user names after an opaque secret still reaches `project_path`. The one exception is the three warning rows about a path a `project_path` constraint names, which contain that path as the query wrote it: it is the query writer's own text, not a byte any scanned account chose.
 - **The grammars are not a guarantee against free text.** A hook id or a revision can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
-- **The warning column** contains a fixed sentence the table defines for each kind of problem, integers, values from closed sets, and the file-name prefix, which is `.pre-commit-config.yaml`. No parser or filesystem error text reaches it, because that text can quote the file or the path.
+- **The warning column** contains a fixed sentence the table defines for each kind of problem, integers, values from closed sets, and a file-name prefix, which is `.pre-commit-config.yaml`, `.git/FETCH_HEAD` or `.git/HEAD`. No parser or filesystem error text reaches it, because that text can quote the file or the path.
 
 ## Containment and reads
 
-The configuration is read the way every file in this family of tables is: from the account's home down, one component at a time with symbolic links refused, with hard links and another account's files refused, with its size bounded, and without opening a file a cloud provider stores. [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads) describes each rule, and they apply here unchanged:
+Every file is read the way every file in this family of tables is: from the account's home down, one component at a time with symbolic links refused, with hard links and another account's files refused, with its size bounded, and without opening a file a cloud provider stores. [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads) describes each rule, and they apply here unchanged:
 
 - A recorded project outside the home is not read, and containment folds case on macOS and Windows.
 - A `.pre-commit-config.yaml` that is a symbolic link is followed one hop on macOS and Linux when its target is a regular file in the same home. A link that is not followed, such as one to another account's file, a link to a link, or any link on Windows, is a `source_link_refused` row.
-- A configuration another account owns is refused and reported as `project_read_refused` with `reason=owner_mismatch`. A file owned by the home's account, or by root on POSIX or SYSTEM, Administrators or TrustedInstaller on Windows, is read. The account is identified by its uid on POSIX and by its whole SID on Windows.
+- A configuration another account owns is refused and reported as `project_read_refused` with `reason=owner_mismatch`, and a clone's git file another account owns as `precommit_git_file_unreadable`. A file owned by the home's account, or by root on POSIX or SYSTEM, Administrators or TrustedInstaller on Windows, is read. The account is identified by its uid on POSIX and by its whole SID on Windows.
+- In the cache, nothing is followed through a symbolic link: not `~/.cache`, the cache directory, a clone, `.git` or an environment directory. A link in the cache directory is counted in `precommit_cache_links`, and one in a clone in `precommit_clone_incomplete`. An environment's install state is checked by opening it, without reading it.
 - A project in a cloud storage provider's folder, on a network or userspace filesystem the home is not on, or whose configuration's content a provider stores, is counted and not read, so reading never downloads or fetches over the network.
 
 ## Size caps
@@ -194,7 +249,11 @@ The configuration is read the way every file in this family of tables is: from t
 | hooks from one configuration | 2,000 | the rest of the file is not listed, with an `entries_truncated` row, and the file's rows are incomplete |
 | repository and hook mappings visited in one configuration, through aliases | 20,000 | as for the hook cap |
 | mapping keys compared in one configuration, through aliases and merge keys | 1,048,576 | as for the hook cap |
-| hook rows in one query | 50,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
+| entries in pre-commit's cache directory | 4,096 | entries past the cap are not read, with a `precommit_cache_truncated` row |
+| entries in one clone's top directory | 4,096 | environments past the cap are not listed, with a `precommit_clone_incomplete` row, and the clone's rows are incomplete |
+| `.git/FETCH_HEAD` | 1 MiB | the clone lists nothing, with a `precommit_git_file_unreadable` row |
+| `.git/HEAD` | 1 KiB | as for FETCH_HEAD |
+| hook rows in one query | 50,000 | the user being read stops: the project or the cache it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
 | bytes of hook rows in one query, each row measured as the table reports it, at the most it takes as a JSON object | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 | recorded projects per account, and the client lists | as in [go_modules](../go_modules/README.md#size-caps) | as in go_modules |
 
@@ -202,11 +261,11 @@ The YAML parser builds a tree of the whole document, which takes up to about 130
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read,, and it does not interrupt an operation already under way.
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read, and before each clone in the cache, and it does not interrupt an operation already under way. The cache is read after the projects, so a budget the projects use up leaves the cache unread, with a `budget_exhausted_during_home` row.
 
 ## Accounts that share a home
 
-Two accounts in osquery's `users` table can have the same home directory, such as `root` and `daemon` on macOS. The table scans a home once for each identity that has it, and reports that scan's rows under every account with the same identity and home. [Accounts that share a home in the go_modules README](../go_modules/README.md#accounts-that-share-a-home) gives the details, which are the same.
+Two accounts in osquery's `users` table can have the same home directory, such as `root` and `daemon` on macOS. The table scans a home once for each identity that has it, the projects and the cache together, and reports that scan's rows under every account with the same identity and home. [Accounts that share a home in the go_modules README](../go_modules/README.md#accounts-that-share-a-home) gives the details, which are the same.
 
 ## Narrowing by user
 
@@ -214,10 +273,10 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 
 ## Narrowing by project
 
-`WHERE project_path = '/Users/alice/code/svc'` reaches the table as an equality constraint, and only the named directory is read. No client's list is read, so a project opened only from a terminal, which no list records, is listed when it is named. A home that contains none of the named paths is not opened. A named path goes through the checks a recorded project does: containment in the home, the 1,024-byte path cap, the storage checks, and the caps on rows and bytes.
+`WHERE project_path = '/Users/alice/code/svc'` reaches the table as an equality constraint, and only the named directory is read. No client's list is read and the cache is not read, so a project opened only from a terminal, which no list records, is listed when it is named. A home that contains none of the named paths is not opened. A named path goes through the checks a recorded project does: containment in the home, the 1,024-byte path cap, the storage checks, and the caps on rows and bytes.
 
 - Only the reported form matches. SQLite still compares each row's `project_path` with the literal, so the literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case, on Windows without a `\\?\` or `\\.\` prefix, and unchanged by redaction.
-- Rows about the user, such as an unreadable list, have an empty `project_path`, so a `project_path` constraint drops them. `project_path = ''` selects exactly those rows, so it reads every list.
+- Cache rows and rows about the user have an empty `project_path`, so a `project_path` constraint drops them. `project_path = ''` selects exactly those rows, so it reads every list and the cache.
 - A finding about the named project's configuration keeps its `project_path`, so it is returned with the project's rows.
 - A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it, so the filter keeps it: `project_path_without_rows` under each account whose home contains the path and has no row at it, and `project_path_outside_scanned_homes` for any other path. A path not written in the reported form gets `project_path_not_published_form`. A path that redaction would change, or one longer than 1,024 bytes, gets no row and is not read for.
 - Equality only, and all of it or none, as for `user`.
@@ -240,27 +299,35 @@ FROM precommit_hooks p LEFT JOIN users u ON u.uuid = p.user_id;
 
 ## Example queries
 
-Every project that pins a hook at a revision an advisory names:
+Every project that pins a hook repository host at a revision an advisory names, and every cached clone of it:
 
 ```sql
-SELECT user, project_path, hook_id, repo_host, rev, scan_complete
+SELECT user, source, project_path, cache_path, hook_id, rev, commit_id, scan_complete
 FROM precommit_hooks
-WHERE hook_id = 'ruff-check' AND rev IN ('v0.4.9', 'v0.4.10');
+WHERE repo_host = 'github.com' AND rev IN ('v0.4.9', 'v0.4.10') AND source != '';
 ```
 
 The revisions of one hook in use, by number of projects:
 
 ```sql
 SELECT rev, COUNT(DISTINCT project_path) AS projects FROM precommit_hooks
-WHERE hook_id = 'ruff-check'
+WHERE source = 'config' AND hook_id = 'ruff-check'
 GROUP BY rev ORDER BY projects DESC;
 ```
 
 Hooks fetched from a host other than the expected ones, or from a path on the computer:
 
 ```sql
-SELECT DISTINCT user, project_path, repo_kind, repo_host, rev FROM precommit_hooks
+SELECT DISTINCT user, source, repo_kind, repo_host, rev FROM precommit_hooks
 WHERE repo_kind IN ('remote', 'git', 'file') AND repo_host NOT IN ('github.com', 'gitlab.com');
+```
+
+Hook environments pre-commit installed, by language and version, which says which interpreters and toolchains hooks run with:
+
+```sql
+SELECT language, language_version, COUNT(*) AS environments FROM precommit_hooks
+WHERE source = 'cache' AND language != ''
+GROUP BY language, language_version ORDER BY environments DESC;
 ```
 
 One project, including one no client recorded:

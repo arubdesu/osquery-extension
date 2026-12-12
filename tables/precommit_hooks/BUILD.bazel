@@ -3,6 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "precommit_hooks",
     srcs = [
+        "cache.go",
         "discover.go",
         "parse.go",
         "precommit_hooks.go",
@@ -13,6 +14,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//pkg/devclients",
+        "//pkg/fsscan",
         "//pkg/projectscan",
         "//pkg/redact",
         "//pkg/utils",
@@ -25,6 +27,7 @@ go_test(
     name = "precommit_hooks_test",
     srcs = [
         "bounds_test.go",
+        "cache_test.go",
         "norace_test.go",
         "owner_test.go",
         "parse_test.go",

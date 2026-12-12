@@ -1,0 +1,175 @@
+package precommit_hooks
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+const (
+	commitA = "f185830bd74d90dab3d6d82dad5acb86b9e5329f"
+	commitB = "3e8a8703264a2f4a69428a0aa4dcb12790b2c221"
+	// shallowFetchHead is what `git fetch origin v1.25.1 --depth=1` writes.
+	shallowFetchHead = commitA + "\t\ttag 'v1.25.1' of https://github.com/homebysix/pre-commit-macadmin\n"
+)
+
+// writeClone writes a clone in alice's pre-commit cache: its FETCH_HEAD and HEAD when given, and
+// each named hook environment with the install state pre-commit writes.
+func writeClone(t *testing.T, home, name, fetchHead, head string, environments ...string) string {
+	t.Helper()
+	clone := filepath.Join(home, ".cache", "pre-commit", name)
+	testutil.WriteFile(t, filepath.Join(clone, ".pre-commit-hooks.yaml"), "[]\n")
+	if fetchHead != "" || head != "" {
+		if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fetchHead != "" {
+		testutil.WriteFile(t, filepath.Join(clone, ".git", "FETCH_HEAD"), fetchHead)
+	}
+	if head != "" {
+		testutil.WriteFile(t, filepath.Join(clone, ".git", "HEAD"), head)
+	}
+	for _, environment := range environments {
+		testutil.WriteFile(t, filepath.Join(clone, environment, installStateV2File), "")
+	}
+	return clone
+}
+
+// TestCacheRows: each installed environment in each clone is a row with what git recorded, a
+// clone with none is one row, a directory for local hooks has no .git, an environment with no
+// install state and a directory that is not a clone are not listed.
+func TestCacheRows(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	shallow := writeClone(t, home, "repo1tmbqn9_", shallowFetchHead, commitA+"\n",
+		"py_env-python3", "py_env-python3.15")
+	complete := writeClone(t, home, "repoz12ukvpu",
+		commitB+"\t\tbranch 'main' of https://github.com/pre-commit/pre-commit-hooks\n"+
+			commitA+"\tnot-for-merge\ttag 'v6.0.0' of https://github.com/pre-commit/pre-commit-hooks\n",
+		"ref: refs/heads/main\n")
+	local := writeClone(t, home, "repog10k5vz_", "", "", "node_env-system")
+	if err := os.MkdirAll(filepath.Join(local, "rustenv-default"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".cache", "pre-commit", "db.db"), "")
+	writeClone(t, home, "notaclone", shallowFetchHead, commitA+"\n", "py_env-python3")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{
+		"cache  local    node system",
+		// A complete clone checked out a branch, so HEAD names no commit and FETCH_HEAD no
+		// single revision.
+		"cache  remote github.com    ",
+		"cache  remote github.com v1.25.1 " + commitA + " python python3",
+		"cache  remote github.com v1.25.1 " + commitA + " python python3.15",
+	}
+	if got := hooks(rows); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("hooks = %q\nwant %q", got, want)
+	}
+	paths := map[string]bool{}
+	for _, r := range rows {
+		if r["scan_complete"] != "1" || r["project_path"] != "" || r["warning"] != "" {
+			t.Errorf("row = %v, want a complete cache row with no project_path", r)
+		}
+		paths[r["cache_path"]] = true
+	}
+	for _, clone := range []string{shallow, complete, local} {
+		if !paths[clone] {
+			t.Errorf("no row has cache_path %s: %v", clone, paths)
+		}
+	}
+}
+
+// TestCacheFindings: a clone whose git files are missing or not in git's form lists nothing and
+// has a warning row with its path, a revision or location that cannot be reported is counted
+// with the clone still listed, incomplete, and the other clones are unaffected.
+func TestCacheFindings(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	missing := writeClone(t, home, "repoaaaaaaaa", "", commitA+"\n")
+	malformed := writeClone(t, home, "repobbbbbbbb", "not a fetch head\n", commitA+"\n")
+	badHead := writeClone(t, home, "repocccccccc", shallowFetchHead, "garbage\n")
+	userinfo := writeClone(t, home, "repodddddddd",
+		commitA+"\t\t'v1 2' of ssh://alice@git.corp.example.com/hooks\n", commitA+"\n")
+	writeClone(t, home, "repoeeeeeeee", shallowFetchHead, commitA+"\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	byPath := map[string][]map[string]string{}
+	for _, r := range rows {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r)
+	}
+	for clone, want := range map[string]string{
+		missing:   fetchHeadFile + ": " + warnSentences[warnGitFileMissing],
+		malformed: fetchHeadFile + ": " + warnSentences[warnGitFileMalformed],
+		badHead:   headFile + ": " + warnSentences[warnGitFileMalformed],
+	} {
+		got := byPath[clone]
+		if len(got) != 1 || got[0]["source"] != "" || got[0]["warning"] != want {
+			t.Errorf("%s: rows = %v, want one warning %q", filepath.Base(clone), got, want)
+		}
+	}
+	got := byPath[userinfo]
+	if len(got) != 2 || got[0]["repo_kind"] != kindGit || got[0]["repo_host"] != "git.corp.example.com" ||
+		got[0]["rev"] != "" || got[0]["scan_complete"] != "0" ||
+		got[1]["warning"] != fetchHeadFile+": "+warnSentences[warnValuesDropped]+" [count=2]" {
+		t.Errorf("clone with a withheld user and a bad revision: rows = %v", got)
+	}
+	if len(hooks(rows)) != 2 {
+		t.Errorf("hooks = %v, want the clone with withheld values and the good clone", hooks(rows))
+	}
+}
+
+// TestASymlinkedCacheIsReported: a cache directory that is a symbolic link is not followed and is
+// one warning row.
+func TestASymlinkedCacheIsReported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	target := filepath.Join(home, "elsewhere")
+	writeClone(t, target, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
+	if err := os.MkdirAll(filepath.Join(home, ".cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(target, ".cache", "pre-commit"),
+		filepath.Join(home, ".cache", "pre-commit")); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(hooks(rows)) != 0 || len(got) != 1 ||
+		!strings.HasPrefix(got[0], warnSentences[warnCacheUnreadable]) {
+		t.Errorf("rows = %v, want one %s row", rows, warnCacheUnreadable)
+	}
+}
+
+// TestParseFetchHead: the forms git writes, and what is refused.
+func TestParseFetchHead(t *testing.T) {
+	for _, testCase := range []struct {
+		data, kind, host, rev string
+		dropped               int
+		ok                    bool
+	}{
+		{shallowFetchHead, kindRemote, "github.com", "v1.25.1", 0, true},
+		{commitA + "\t\tbranch 'main' of https://example.com/x\n", kindRemote, "example.com", "main", 0, true},
+		{commitA + "\t\t'" + commitA + "' of git@github.com:org/x\n", kindGit, "github.com", commitA, 0, true},
+		{commitA + "\t\thttps://example.com/x\n", kindRemote, "example.com", "", 0, true},
+		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\tnot-for-merge\ttag 'v2' of https://example.com/x\n",
+			kindRemote, "example.com", "", 0, true},
+		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\t\ttag 'v2' of https://example.com/y\n",
+			"", "", "", 0, false},
+		{commitA + "\t\ttag 'v1' of local\n", "", "", "v1", 1, true},
+		{"", "", "", "", 0, false},
+		{commitA + " tag 'v1' of https://example.com/x\n", "", "", "", 0, false},
+		{strings.ToUpper(commitA) + "\t\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
+	} {
+		record, ok := parseFetchHead([]byte(testCase.data))
+		if ok != testCase.ok || record.kind != testCase.kind || record.host != testCase.host ||
+			record.rev != testCase.rev || record.dropped != testCase.dropped {
+			t.Errorf("parseFetchHead(%q) = %+v, %v; want %s %q %q %d %v", testCase.data, record, ok,
+				testCase.kind, testCase.host, testCase.rev, testCase.dropped, testCase.ok)
+		}
+	}
+}

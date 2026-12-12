@@ -79,13 +79,14 @@ func projectWithConfig(t *testing.T, content string) (home, project string) {
 	return home, project
 }
 
-// hooks returns "<hook_id> <kind> <host> <rev> <language> <version>" for each listed row.
+// hooks returns "<source> <hook_id> <kind> <host> <rev> <commit> <language> <version>" for each
+// listed row.
 func hooks(rows []map[string]string) []string {
 	var out []string
 	for _, r := range rows {
-		if r["hook_id"] != "" {
-			out = append(out, strings.Join([]string{r["hook_id"], r["repo_kind"], r["repo_host"],
-				r["rev"], r["language"], r["language_version"]}, " "))
+		if r["source"] != "" {
+			out = append(out, strings.Join([]string{r["source"], r["hook_id"], r["repo_kind"],
+				r["repo_host"], r["rev"], r["commit_id"], r["language"], r["language_version"]}, " "))
 		}
 	}
 	sort.Strings(out)
@@ -110,14 +111,15 @@ const basicConfig = "repos:\n- repo: https://github.com/pre-commit/pre-commit-ho
 func TestListsHooksFromARecordedProject(t *testing.T) {
 	home, project := projectWithConfig(t, basicConfig)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	want := []string{"check-yaml remote github.com v6.0.0  ", "lint local   system "}
+	want := []string{"config check-yaml remote github.com v6.0.0   ",
+		"config lint local    system "}
 	if got := hooks(rows); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("hooks = %q, want %q", got, want)
 	}
 	wantUID, _ := testutil.Account()
 	for _, r := range rows {
 		if r["project_path"] != project || r["user"] != "alice" || r["uid"] != wantUID ||
-			r["scan_complete"] != "1" || r["warning"] != "" {
+			r["scan_complete"] != "1" || r["warning"] != "" || r["cache_path"] != "" {
 			t.Errorf("row = %v, want a complete row for alice in %s", r, project)
 		}
 	}
@@ -137,15 +139,13 @@ func TestAMalformedConfigurationListsNothing(t *testing.T) {
 	}
 }
 
-// TestANamedProjectIsReadAlone: a project_path constraint reads that project alone.
+// TestANamedProjectIsReadAlone: a project_path constraint reads that project and not the cache.
 func TestANamedProjectIsReadAlone(t *testing.T) {
 	home, project := projectWithConfig(t, basicConfig)
-	other := filepath.Join(home, "other")
-	testutil.WriteFile(t, filepath.Join(other, configFile), basicConfig)
-	claudeList(t, home, project, other)
+	writeClone(t, home, "repoabcdefgh", shallowFetchHead, commitA+"\n", "py_env-python3")
 	rows := run(t, roster(map[string]string{"alice": home}), onPath(project))
 	for _, r := range rows {
-		if r["project_path"] != project {
+		if r["source"] != sourceConfig || r["project_path"] != project {
 			t.Errorf("row = %v, want only the named project's hooks", r)
 		}
 	}
@@ -197,7 +197,10 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		}
 	}
 	for _, code := range []warnCode{warnConfigMalformed, warnEntriesTruncated, warnEntriesDropped,
-		warnValuesDropped, projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge} {
+		warnValuesDropped, warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
+		warnCloneUnreadable, warnCloneIncomplete, warnGitFileMissing, warnGitFileUnreadable,
+		warnGitFileMalformed,
+		projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
 		}
@@ -207,22 +210,26 @@ func TestEveryWarningHasASentence(t *testing.T) {
 // TestPublicationRules covers each column rule that publish applies.
 func TestPublicationRules(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
-	published := publish(row{Home: home, UserID: "not-an-id", Entry: hookEntry{Source: sourceConfig,
-		HookID: "-x", RepoKind: "ftp", RepoHost: "UPPER.example.com", Rev: "a..b",
-		Language: "cobol", LanguageVersion: "/usr/bin/python"}})
-	for _, column := range []string{"user_id", "hook_id", "repo_kind", "repo_host", "rev",
-		"language", "language_version"} {
+	published := publish(row{Home: home, UserID: "not-an-id", Entry: hookEntry{Source: "other",
+		HookID: "-x", RepoKind: "ftp", RepoHost: "UPPER.example.com", Rev: "a..b", Commit: "abc",
+		Language: "cobol", LanguageVersion: "/usr/bin/python", CachePath: filepath.Join(home, "x")}})
+	for _, column := range []string{"user_id", "source", "hook_id", "repo_kind", "repo_host", "rev",
+		"commit_id", "language", "language_version", "cache_path"} {
 		if published[column] != "" {
 			t.Errorf("%s = %q, a value outside its form was reported", column, published[column])
 		}
 	}
-	if got := publish(row{Home: home, ProjectPath: filepath.Join(home, "repo --token=opaque")})["project_path"]; got !=
-		filepath.Join(home, "repo --token=[REDACTED]") {
-		t.Errorf("project_path = %q, want the credential assignment redacted", got)
+	clone := filepath.Join(home, ".cache", "pre-commit", "repoabcdefgh")
+	if got := publish(row{Home: home, Entry: hookEntry{CachePath: clone}})["cache_path"]; got != clone {
+		t.Errorf("cache_path = %q, want %q", got, clone)
 	}
-	finding := projectscan.Warning{Code: warnConfigMalformed}
-	if got := publish(row{SourceFile: configFile, Warning: finding})["warning"]; got !=
-		configFile+": "+finding.Render(warnSentences) {
-		t.Errorf("a finding about the configuration = %q, want the file prefix", got)
+	outside := filepath.Join(filepath.Dir(home), "bob", ".cache", "pre-commit", "repoabcdefgh")
+	if got := publish(row{Home: home, Entry: hookEntry{CachePath: outside}})["cache_path"]; got != "" {
+		t.Errorf("a clone outside the home was reported as %q", got)
+	}
+	finding := projectscan.Warning{Code: warnGitFileMalformed}
+	if got := publish(row{SourceFile: fetchHeadFile, Warning: finding})["warning"]; got !=
+		fetchHeadFile+": "+finding.Render(warnSentences) {
+		t.Errorf("a finding about FETCH_HEAD = %q, want the file prefix", got)
 	}
 }

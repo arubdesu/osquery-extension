@@ -8,13 +8,22 @@ type warnCode = projectscan.Code
 // The warning column contains a sentence chosen from a closed catalog plus integers and values
 // from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
 // project lists, storage and the output caps, and this file adds the ones for what the
-// configuration parser finds. The codes for conditions other tables report too,
+// configuration parser and the cache read find. The codes for conditions other tables report too,
 // such as a truncated file or a dropped value, keep those tables' names.
 const (
 	warnConfigMalformed  warnCode = "precommit_config_malformed"
 	warnEntriesTruncated warnCode = "entries_truncated"
 	warnEntriesDropped   warnCode = "entries_dropped"
 	warnValuesDropped    warnCode = "values_dropped"
+
+	warnCacheUnreadable   warnCode = "precommit_cache_unreadable"
+	warnCacheLinks        warnCode = "precommit_cache_links"
+	warnCacheTruncated    warnCode = "precommit_cache_truncated"
+	warnCloneUnreadable   warnCode = "precommit_clone_unreadable"
+	warnCloneIncomplete   warnCode = "precommit_clone_incomplete"
+	warnGitFileMissing    warnCode = "precommit_git_file_missing"
+	warnGitFileUnreadable warnCode = "precommit_git_file_unreadable"
+	warnGitFileMalformed  warnCode = "precommit_git_file_malformed"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for hooks, and
@@ -35,7 +44,25 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnEntriesDropped: "hooks in this configuration have an id or a revision outside the " +
 		"grammar this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",
-	warnValuesDropped: "values in this configuration, a repository location or a language " +
-		"version, are outside their grammar, longer than this table reports, or contain something " +
-		"that could be a credential, so they are not reported and the hooks are listed without them",
+	warnValuesDropped: "values in this file or cached hook repository, a repository location, " +
+		"a revision or a language version, are outside their grammar, longer than this table " +
+		"reports, or contain something that could be a credential, so they are not reported and " +
+		"the rows are listed without them",
+	warnCacheUnreadable: "pre-commit's cache directory could not be listed, so the hook " +
+		"repositories it contains are not listed",
+	warnCacheLinks: "entries in pre-commit's cache directory are symbolic links, which this " +
+		"scan does not follow, so what they contain is not listed",
+	warnCacheTruncated: "pre-commit's cache directory has more entries than this scan reads, " +
+		"so hook repositories past the limit are not listed",
+	warnCloneUnreadable: "this hook repository in pre-commit's cache could not be listed, so " +
+		"nothing of it is listed",
+	warnCloneIncomplete: "this hook repository in pre-commit's cache has more entries than " +
+		"this scan reads, or symbolic links, so hook environments in it may not be listed",
+	warnGitFileMissing: "this file, which pre-commit's clone of a hook repository writes, is " +
+		"missing, so nothing of this hook repository is listed",
+	warnGitFileUnreadable: "this file, in a hook repository in pre-commit's cache, could not be " +
+		"read, was refused by a safety check or is larger than this scan reads, so nothing of " +
+		"this hook repository is listed",
+	warnGitFileMalformed: "this file is not in the form git writes it, so nothing of this hook " +
+		"repository is listed",
 })
