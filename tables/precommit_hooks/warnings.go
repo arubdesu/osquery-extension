@@ -1,0 +1,41 @@
+package precommit_hooks
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
+// project lists, storage and the output caps, and this file adds the ones for what the
+// configuration parser finds. The codes for conditions other tables report too,
+// such as a truncated file or a dropped value, keep those tables' names.
+const (
+	warnConfigMalformed  warnCode = "precommit_config_malformed"
+	warnEntriesTruncated warnCode = "entries_truncated"
+	warnEntriesDropped   warnCode = "entries_dropped"
+	warnValuesDropped    warnCode = "values_dropped"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for hooks, and
+// this table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "hook row",
+	Rows:    "hook rows",
+	Items:   "hooks",
+	File:    "pre-commit configuration",
+	Files:   "pre-commit configurations",
+	Sources: ".pre-commit-config.yaml",
+	Unread:  "its configuration lists no hooks or was not read",
+}, map[warnCode]string{
+	warnConfigMalformed: "this .pre-commit-config.yaml is not a configuration pre-commit " +
+		"loads, so none of its hooks are listed",
+	warnEntriesTruncated: "this configuration lists more hooks than this scan reads, so " +
+		"hooks past the limit are not listed",
+	warnEntriesDropped: "hooks in this configuration have an id or a revision outside the " +
+		"grammar this table reports, longer than it reports, or containing a known credential " +
+		"format, and are not listed",
+	warnValuesDropped: "values in this configuration, a repository location or a language " +
+		"version, are outside their grammar, longer than this table reports, or contain something " +
+		"that could be a credential, so they are not reported and the hooks are listed without them",
+})

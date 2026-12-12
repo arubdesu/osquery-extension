@@ -1,0 +1,158 @@
+package precommit_hooks
+
+import (
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// The kinds of hook repository location, a closed set. pre-commit clones any location git
+// accepts (git.init_repo and Store.clone in pre-commit 4.7.0), and `local` and `meta` name hooks
+// that need no clone.
+const (
+	kindRemote = "remote" // http or https
+	kindGit    = "git"    // ssh, git, or an scp-like user@host:path address
+	kindFile   = "file"   // a file: URL or a path on this computer
+	kindLocal  = "local"  // repo: local, hooks defined in the configuration
+	kindMeta   = "meta"   // repo: meta, pre-commit's own checks
+)
+
+var (
+	// A DNS name in lowercase or an IPv4 address, with an optional port. An IPv6 literal is not a
+	// host this table reports, and a host in another case is dropped rather than lowercased.
+	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
+	// An scp-like address, which git reads as ssh: an optional user, a host and a colon, with no
+	// slash before the colon (git's url.c, is_url and parse_connect_url).
+	scpRe = regexp.MustCompile(`^(?:([^@/:]+)@)?([^@/:]+):`)
+	// A Windows drive path, which git does not read as scp-like.
+	drivePathRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+)
+
+// credentialFree reports whether no value contains a known credential format. The grammars admit
+// letters, digits and a few punctuation marks, which a token is made of, so the grammar alone does
+// not keep a token out. The check uses only the formats ordinary names do not share
+// (redact.ContainsDistinctiveToken). A value that matches is dropped and counted, never reported
+// rewritten.
+func credentialFree(values ...string) bool {
+	for _, value := range values {
+		if redact.ContainsDistinctiveToken(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// validHookID reports whether a hook id can be reported. The length check runs first, so the
+// grammar and credential checks never scan an oversized value.
+func validHookID(id string) bool {
+	return len(id) <= maxHookIDLen && hookIDRe.MatchString(id) && credentialFree(id)
+}
+
+// validRev reports whether a revision can be reported. A `..` or `//` is refused as git refuses
+// it in a ref name.
+func validRev(rev string) bool {
+	return len(rev) <= maxRevLen && revRe.MatchString(rev) && !strings.Contains(rev, "..") &&
+		!strings.Contains(rev, "//") && !strings.HasSuffix(rev, "/") && credentialFree(rev)
+}
+
+// validLanguageVersion reports whether a language version can be reported.
+func validLanguageVersion(version string) bool {
+	return len(version) <= maxLanguageVersionLen && languageVersionRe.MatchString(version) &&
+		credentialFree(version)
+}
+
+// validHost reports whether a repository host can be reported: hostRe's characters, each
+// dot-separated label 1 to 63 characters with a letter or digit at both ends, as a DNS name has,
+// and a port, when there is one, from 1 to 65535.
+func validHost(host string) bool {
+	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
+		return false
+	}
+	name, port, hasPort := strings.Cut(host, ":")
+	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
+		return false
+	}
+	for rest := name; ; {
+		var label string
+		label, rest, _ = strings.Cut(rest, ".")
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		if rest == "" {
+			return true
+		}
+	}
+}
+
+// location is what a repository location says: how pre-commit fetches it and the host it is
+// fetched from.
+type location struct {
+	Kind, Host string
+}
+
+// repoLocation reads a configuration's or a clone's repository location as a kind and a host.
+// Nothing else of it is reported: its path names a repository, and its user information, query or
+// fragment can contain a credential. clean is false when the location has something that could be
+// a credential, which is withheld either way: a password, a user name other than git, a query, or
+// a known credential format, or when the location is too long to read or has a host or scheme
+// this table does not report. The host is still returned when it is valid, because it never
+// contains the secret.
+func repoLocation(raw string) (location, bool) {
+	switch raw {
+	case repoLocal:
+		return location{Kind: kindLocal}, true
+	case repoMeta:
+		return location{Kind: kindMeta}, true
+	}
+	if len(raw) > maxRepoLen {
+		return location{}, false
+	}
+	clean := credentialFree(raw)
+	if drivePathRe.MatchString(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, ".") ||
+		strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, "~") {
+		return location{Kind: kindFile}, clean
+	}
+	scheme, rest, hasScheme := strings.Cut(raw, "://")
+	if !hasScheme {
+		match := scpRe.FindStringSubmatch(raw)
+		if match == nil {
+			// A relative path, which git.init_repo makes absolute when it is a directory.
+			return location{Kind: kindFile}, clean
+		}
+		user := match[1]
+		return locate(kindGit, match[2], clean && (user == "" || user == "git"))
+	}
+	var kind string
+	switch strings.ToLower(scheme) {
+	case "http", "https":
+		kind = kindRemote
+	case "ssh", "git", "git+ssh", "ssh+git":
+		kind = kindGit
+	case "file":
+		return location{Kind: kindFile}, clean && !strings.Contains(rest, "?")
+	default:
+		return location{}, false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return location{Kind: kind}, false
+	}
+	clean = clean && parsed.RawQuery == "" && !parsed.ForceQuery
+	if parsed.User != nil {
+		_, hasPassword := parsed.User.Password()
+		clean = clean && !hasPassword && parsed.User.Username() == "git"
+	}
+	return locate(kind, parsed.Host, clean)
+}
+
+// locate builds the location for a host. A host that fails its check, an uppercase one or an
+// IPv6 literal included, is left out and counted, and the kind is still reported.
+func locate(kind, host string, clean bool) (location, bool) {
+	if !validHost(host) {
+		return location{Kind: kind}, false
+	}
+	return location{Kind: kind, Host: host}, clean
+}

@@ -1,0 +1,44 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "precommit_hooks",
+    srcs = [
+        "discover.go",
+        "parse.go",
+        "precommit_hooks.go",
+        "values.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/precommit_hooks",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "precommit_hooks_test",
+    srcs = [
+        "bounds_test.go",
+        "norace_test.go",
+        "owner_test.go",
+        "parse_test.go",
+        "precommit_hooks_test.go",
+        "race_test.go",
+        "real_fixtures_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":precommit_hooks"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

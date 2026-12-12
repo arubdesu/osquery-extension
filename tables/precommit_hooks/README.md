@@ -1,0 +1,271 @@
+# `precommit_hooks`
+
+One row per hook that a project on this host lists in its `.pre-commit-config.yaml`. It is an inventory of what [pre-commit](https://pre-commit.com)'s configuration pins: which hook, from which repository host, at which revision, with which language. It does not run pre-commit or git, contact a repository, or read or run the executables in a hook environment. Security uses it to hunt for hook repositories pinned at a vulnerable or compromised revision, platform teams use the range of revisions in use, and IT and operations use it to find hooks fetched from somewhere other than the expected hosts.
+
+Core osquery has no pre-commit reader.
+
+## What a row establishes
+
+A row records what a configuration states, not what ran. Treat a row as a candidate to confirm, and confirm it by reading the configuration, or running `pre-commit run --all-files`, in that project.
+
+- pre-commit runs only where a user ran `pre-commit install` in the repository, or runs it by hand, and the configuration can change before the next run. A configuration row does not say pre-commit has ever run there.
+- `rev` is the revision as written. A tag or branch can move, and pre-commit never updates a clone once it exists (pre-commit warns about a mutable revision, `WarnMutableRev` in `pre_commit/clientlib.py`).
+- Only the project root is read, where pre-commit reads its configuration by default. A configuration another file names with `pre-commit run --config` is not read.
+- A row lists the values the configuration writes for the hook. A hook's language, and its entry, come from the hook repository's `.pre-commit-hooks.yaml` unless the configuration overrides them, so `language` on a hook from a repository is usually empty.
+- `additional_dependencies` are not reported. They are package specifications for the hook environment's own package manager, such as `types-requests==2.31.0`, and pre-commit installs them into the environment.
+
+A query for an advisory can therefore give a false positive for a revision a configuration pins and no one runs, and a false negative for a configuration that is not at a project's root. `scan_complete` says the project's configuration was read in full, not that the row describes what runs.
+
+## Sources
+
+The table reads the projects that clients record, then one file in each project. It never walks a directory tree.
+
+| Client | Where it records projects |
+| --- | --- |
+| VS Code, Code - Insiders, Cursor, Windsurf, VSCodium | the `folder` of each `workspaceStorage/*/workspace.json` under the editor's application-support directory, for the 500 most recently used records, or for a multi-root workspace the `folders` of the `.code-workspace` file the record names |
+| IntelliJ IDEA and every other JetBrains IDE | the keys of `RecentProjectsManager` in `JetBrains/<product><version>/options/recentProjects.xml` under the application-support directory |
+| Claude Code | the keys of `projects` in `~/.claude.json` |
+| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml` |
+
+The lists are read in that order, and the order decides which projects are dropped when the project cap is reached. The application-support directory is `~/Library/Application Support` on macOS, the account's roaming application data on Windows, and `~/.config` on Linux, plus the snap and flatpak locations for the forks that ship in those formats. The lists, their caps, the editor's workspace records and the JetBrains format are read by the same code as the [go_modules](../go_modules/README.md) table, which documents them in full: the same list that is unreadable or truncated there is a warning row here, with the same sentence.
+
+In each recorded project the table reads `.pre-commit-config.yaml` at the project root. A project without one is silent: most recorded projects do not use pre-commit, and a project list keeps directories that have since been deleted.
+
+### What is not covered
+
+- A project that the user never opened in one of the clients above. A project worked on only from a terminal is not listed, unless a query names it with `project_path`. See [Narrowing by project](#narrowing-by-project).
+- A configuration that is not at the project root, or that `--config` names.
+- A recorded project outside the account's home, on another host, or recorded as an unusable path. Each is counted in a `warning` row and not read.
+- A recorded project stored somewhere other than this computer's disk: in a cloud storage provider's folder, on a network filesystem or, on Linux, a userspace filesystem such as sshfs or rclone, or with a configuration whose content is stored by a cloud provider. Such a project is counted in a `warning` row and not read. A project stored the same way as the home is read.
+
+## Columns
+
+| Column | Content |
+| --- | --- |
+| `hook_id` | the hook's `id`, such as `check-yaml` |
+| `repo_kind` | how pre-commit fetches the hook repository: `remote` (http or https), `git` (ssh, `git://`, or an scp-like `user@host:path` address), `file` (a `file:` URL or a path on this computer), or `local` or `meta` for the hooks a configuration defines itself or pre-commit's own checks |
+| `repo_host` | the host the repository is fetched from, with a port when it has one. Empty for `file`, `local` and `meta`. The rest of the location is never reported |
+| `rev` | the revision the configuration pins, as written. Empty for `local` and `meta` |
+| `language` | the `language` the configuration writes for the hook, as written (`system` and `script` included), empty when it takes the hook repository's |
+| `language_version` | the `language_version` the configuration writes, such as `python3.12`, `default` or `system` |
+| `project_path` | the absolute path of the project directory. Empty on a warning row about the user rather than one project |
+| `user` | the account name, as osquery's `users` table reports it: the account whose recorded projects led to the row, and the column a `user` constraint narrows the scan by |
+| `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)` (see "Joining with `users`"). On Windows it is only the last part of the SID, which two accounts can share |
+| `user_id` | the whole SID on Windows, where `uid` is only its last part, and the uid on macOS and Linux. Empty when it is in neither form |
+| `scan_complete` | `1` (yes) when the project's configuration was read in full with nothing left out, and `0` (no) otherwise, and on every diagnostic row |
+| `warning` | empty on a hook row. On a diagnostic row, a fixed sentence for the kind of problem, followed in brackets by whichever details apply (`count=`, `limit=`, `line=`, `reason=` or `source=`), and prefixed with `.pre-commit-config.yaml:` and a space when the problem is in the configuration, so `warning LIKE '.pre-commit-config.yaml:%'` selects them |
+
+### Column order
+
+The columns run in the order the other project tables use: the hook and the repository and revision a hunt filters on, what it runs with, the project and the user it was found for, and whether the project's configuration was read in full. `SELECT *` and fleet consoles show columns in declared order, so the values a query filters on come first and `warning` comes last.
+
+### What `scan_complete` means
+
+`scan_complete`, like every yes-or-no column in this table and in core osquery, is an INTEGER: `1` means yes and `0` means no. Every diagnostic row reads `0`.
+
+On a hook row, `scan_complete = 1` means the table read that project's `.pre-commit-config.yaml` to the end and left nothing in it out. A hook or value dropped, a file past the hook cap, or the query's row cap, byte cap, time budget or cancellation stopping partway through the project makes it `0`.
+
+A file that is not a configuration pre-commit loads is `precommit_config_malformed`: it lists no hook, so the project has only that warning row. A project with no configuration has no rows at all.
+
+`scan_complete` does not describe the user's other projects. A problem finding a user's projects is reported as a warning row for that user, with `project_path` empty, and does not change the rows that were read. So a user's inventory is complete when that user has no warning rows other than the descriptive ones (`project_outside_home`, `project_remote_origin`, `project_path_malformed`, `project_in_cloud_storage`, `project_on_network_filesystem`, `project_on_userspace_filesystem` and `workspace_records_older`), which describe what the table reads rather than something it failed to read.
+
+Every descriptive sentence starts with "recorded project", and no other sentence does, so one predicate separates them. The users with an incomplete inventory, in a query with no `project_path` constraint, are:
+
+```sql
+SELECT DISTINCT user FROM precommit_hooks
+WHERE warning != '' AND warning NOT LIKE 'recorded project%';
+```
+
+### How a value is checked
+
+A configuration is parsed as YAML with `gopkg.in/yaml.v3`, then read as pre-commit 4.7.0 reads it: one document loaded with PyYAML's safe loader (`pre_commit/yaml.py`) and checked against `CONFIG_SCHEMA` in [`pre_commit/clientlib.py`](https://github.com/pre-commit/pre-commit/blob/65bb884a567e8be6adc51e8bfbcf26f708eb35a2/pre_commit/clientlib.py#L465-L551). A value pre-commit requires to be a string must be one PyYAML constructs as a Python `str`: quoted, tagged `!!str`, or a plain scalar that none of PyYAML's implicit resolvers claims as a boolean, number, null or timestamp ([`resolver.py` at PyYAML 6.0.3](https://github.com/yaml/pyyaml/blob/6.0.3/lib/yaml/resolver.py)). So an unquoted `rev: 1.0` or `rev: yes` is refused, as pre-commit refuses it. Aliases and merge keys (`<<`) are followed as PyYAML follows them, and a repeated key takes its last value.
+
+| Checked | Rule | Failing is |
+| --- | --- | --- |
+| the file | at most 128 KiB, one YAML document, no tag other than PyYAML's safe ones, no plain `=`, no mapping or sequence as a mapping key, and a merge key's value a mapping or a sequence of mappings, anywhere in the document, and a top-level mapping with a `repos` sequence | the file: `precommit_config_malformed` or `source_too_large`, and nothing is listed from it |
+| each `repos` item | a mapping with a string `repo`, for a hook repository a string `rev` and for `local` and `meta` no `rev`, and a `hooks` sequence | the file |
+| each hook | a mapping with a string `id`. For `local`, string `name` and `entry` and a `language`. For `meta`, an `id` of `check-hooks-apply`, `check-useless-excludes` or `identity`, no `entry`, and a `language` of `unsupported` if any. A `language`, when written, one pre-commit knows, and a `language_version`, when written, a string | the file |
+| `hook_id` | a letter or digit, then letters, digits, `.`, `_`, `+` and `-`, at most 128 bytes | an entry |
+| `rev` | a letter or digit, then letters, digits, `.`, `_`, `/`, `+` and `-`, with no `..`, `//` or trailing `/`, at most 128 bytes | an entry |
+| the repository location | read as a kind and a host. The host is a lowercase DNS name or IPv4 address with an optional port from 1 to 65535, each label at most 63 bytes. A location longer than 2,048 bytes, with a password, a user name other than `git`, a query, a host in another case or an IPv6 literal, or in a scheme other than http, https, ssh, git or file, has its host or kind left out | a value |
+| `language_version` | a letter or digit, then letters, digits, `.`, `_`, `+` and `-`, at most 64 bytes, so a path, which pre-commit accepts for Python, is left out | a value |
+| any of the above | contains a known credential format, such as `ghp_` followed by thirty-six characters or an AWS access key id | the same as for the value |
+| hooks in one file | at most 2,000, and at most 20,000 repository and hook mappings visited and 1,048,576 mapping keys compared, counted through aliases | `entries_truncated` |
+
+An entry that fails is a hook left out and counted in `entries_dropped`. A value that fails is left out of a row that is still listed and counted in `values_dropped`. Any of these marks the row `scan_complete = 0`.
+
+The table checks the parts of the schema it reads and the keys each kind of entry requires. A configuration that pre-commit refuses for another key, such as `fail_fast: maybe`, an `args` that is not a list, or a `minimum_pre_commit_version` above the installed pre-commit, is still listed. yaml.v3 and libyaml, which pre-commit's loader uses, can disagree on a document that is not valid YAML, and on the YAML 1.1 forms PyYAML resolves that the patterns above do not, such as a timestamp whose date does not exist.
+
+### Warning codes
+
+Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use. The column reports the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words, or on the `.pre-commit-config.yaml:` prefix. Every warning row reads `scan_complete = 0`.
+
+**About the project's configuration.** `project_path` names the project, and the sentence starts with `.pre-commit-config.yaml:` and a space. That project's hook rows read `scan_complete = 0`.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `source_unreadable` | this pre-commit configuration could not be read, so what it records is missing from this project's rows | `reason=`, the failure class |
+| `source_too_large` | this pre-commit configuration is larger than the limit this scan reads, so what it records is missing from this project's rows | `limit=`, in bytes |
+| `source_link_refused` | this pre-commit configuration is a symbolic link this scan did not follow, so what it records is missing from this project's rows | none |
+| `project_read_refused` | a pre-commit configuration in a recorded project was refused by a safety check rather than being absent, so it exists and was deliberately not read | `reason=hard_link` or `reason=owner_mismatch` |
+| `source_userspace_filesystem` | a pre-commit configuration in a recorded project is on a filesystem implemented in userspace, where a read may fetch its contents on demand, and was not read | `count=1` |
+| `precommit_config_malformed` | this .pre-commit-config.yaml is not a configuration pre-commit loads, so none of its hooks are listed | `line=`, the line of the node that decided it, when there is one |
+| `entries_dropped` | hooks in this configuration have an id or a revision outside the grammar this table reports, longer than it reports, or containing a known credential format, and are not listed | `count=` |
+| `values_dropped` | values in this configuration, a repository location or a language version, are outside their grammar, longer than this table reports, or contain something that could be a credential, so they are not reported and the hooks are listed without them | `count=` |
+| `entries_truncated` | this configuration lists more hooks than this scan reads, so hooks past the limit are not listed | `limit=` |
+
+**About finding the user's projects.** `project_path` is empty. Hook rows are unchanged, except that the project a `_during_home` code stopped partway through reads `scan_complete = 0`.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `project_list_unreadable` | the list of projects this client records could not be read, so those projects are not listed | `source=`, the client's list (`claude_json`, `codex_toml` or `jetbrains_recent`), with `reason=`, the failure class, when the file could not be read, `count=` for unreadable or unfamiliar JetBrains lists, and nothing more when `~/.claude.json` or `~/.codex/config.toml` could not be parsed |
+| `project_list_truncated` | the list of projects this client records was longer than this scan will follow, so projects past the limit were not inspected | `count=`, `limit=`, and `source=jetbrains_recent` when the JetBrains product directories were capped, and no source when the 1,000-project cap across every client was reached |
+| `project_directory_unreadable` | project directories this account recorded could not be opened, so their pre-commit configurations were not read | `count=`, `reason=`: one row per reason, such as `denied` for a directory macOS protects when `osqueryd` lacks Full Disk Access |
+| `workspace_list_unreadable` | an editor's workspace list could not be read, so the projects it records are not listed | `reason=`, `source=`: `vscode_workspace`, `cursor_workspace` or `windsurf_workspace` |
+| `workspace_list_truncated` | an editor's workspace list held more entries than this scan reads, so projects past the limit are not inspected | `count=`, `limit=`, `source=`: `limit=5000` for a `workspaceStorage` directory, `limit=100` for one `.code-workspace` file's folders, `limit=1000` for every workspace file's folders together |
+| `workspace_record_unreadable` | workspace records exist and could not be read, so the projects they name are not listed | `count=` |
+| `workspace_record_malformed` | workspace records could not be parsed, so the projects they name are not listed | `count=` |
+| `appdata_undetermined` | the roaming application data location could not be determined for this account, so projects its editors record may not be listed; the conventional location was inspected instead | none |
+| `appdata_redirected_outside_profile` | roaming application data for this account is redirected outside the profile, which is not inspected, so projects its editors record are not listed | none |
+| `budget_exhausted_during_home` | the query budget was exhausted part way through this account, so some of its projects may not be listed | none |
+| `cancelled_during_home` | the query was cancelled part way through this account, so some of its projects may not be listed | none |
+| `row_limit_reached_during_home` | the query reached the number of hook rows this table returns part way through this account, so some of its hooks are not listed | `limit=` |
+| `output_size_reached_during_home` | the query reached the number of bytes this table returns part way through this account, so some of its hooks are not listed | `limit=`, in bytes |
+
+**About a `project_path` the query names.** Only a query with a `project_path` equality constraint gets these, one for each named path no row matches in the form the table reports. `project_path` contains the named path exactly as the query wrote it. A user's inventory is not described by them, so the incomplete-inventory query above is for a query with no `project_path` constraint. If the scan stops before it reads any account, because osquery cannot be reached, its `users` table cannot be read, or the query is cancelled first, that warning is reported once for each named path, with the path as the query wrote it as `project_path`, so the constraint does not filter it out. It does not say whether the path is inside any home.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `project_path_not_published_form` | the project_path this query names is not written as project_path publishes it, an absolute path with no trailing separator and no . or .. component, so no row can match it and nothing was read for it | none. `user` is empty, or each user a `user` constraint names |
+| `project_path_without_rows` | no hook row matches the project_path this query names, which is inside this account's home: the directory has no .pre-commit-config.yaml, or its configuration lists no hooks or was not read; if a client records the directory as a project, the same query without the project_path constraint shows any warning about it | none |
+| `project_path_outside_scanned_homes` | the project_path this query names is not inside the home of any account this query scanned, so nothing was read for it | none. `user` is empty, or each user a `user` constraint names |
+
+**About a user that was not scanned.** `project_path` is empty, and the user has no hook rows. The exception is `roster_account_unnamed`, which a constrained query receives under each user it asked about, whether or not that user was scanned, because the account the roster could not name may be any of them.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `roster_unreachable` | osquery could not be reached to list user accounts, so no account's projects were inspected | none |
+| `roster_query_failed` | the osquery users table could not be read, so no account could be confirmed or ruled out | none |
+| `roster_account_unnamed` | the roster returned an account with no username, so it could not be attributed or inspected and this account may be it | none |
+| `account_not_inspected` | this account was not inspected; the reason gives the roster's explanation | `reason=`, the roster's reason |
+| `accounts_home_unusable` | accounts with no usable home directory were not inspected; query a specific user to see which | `count=` |
+| `account_not_in_roster` | no account of this name is in the roster osquery returned, so nothing was scanned for it: the name may be misspelled, the account may have been removed, or it may be one the roster does not enumerate | none |
+| `home_unreadable` | this account's home directory could not be opened, so none of its projects are listed | `reason=`, the failure class |
+| `budget_exhausted_before_home` | the query budget was exhausted before this account was scanned, so none of its projects are listed | none |
+| `cancelled_before_home` | the query was cancelled before this account was scanned, so none of its projects are listed | none. when the query was cancelled before the roster was read, `user` is empty, or each user a `user` constraint names |
+| `row_limit_reached_before_home` | the query reached the number of hook rows this table returns before this account was scanned, so none of its hooks are listed | `limit=` |
+| `output_size_reached_before_home` | the query reached the number of bytes this table returns before this account was scanned, so none of its hooks are listed | `limit=`, in bytes |
+
+**Descriptive: what the table reads.** `project_path` is empty. These describe the scope of the table, not a failure, so a user whose only warnings are these has a complete inventory.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `project_outside_home` | recorded projects lie outside this account's home and were not inspected | `count=` |
+| `project_remote_origin` | recorded projects are on another host rather than this filesystem and were not inspected | `count=` |
+| `project_path_malformed` | recorded project locations were not usable absolute paths and were not inspected | `count=` |
+| `project_in_cloud_storage` | recorded projects are stored with a cloud storage provider rather than on this machine's disk and were not read, so nothing was downloaded | `count=` |
+| `project_on_network_filesystem` | recorded projects are on a network filesystem, unlike this account's home, and were not read, so nothing was read over the network | `count=` |
+| `project_on_userspace_filesystem` | recorded projects are on a filesystem implemented in userspace, unlike this account's home, where a read may fetch their contents on demand, and were not read | `count=` |
+| `workspace_records_older` | recorded project records older than the most recently used ones this scan reads were not inspected | `count=`, the records not read, summed across the directories one editor has, `limit=500` and `source=` |
+
+## What reaches a column
+
+Every column has a value from a closed set, an integer, a value checked against the hook id, revision, language version or host grammar above, the account's name and identifiers as osquery's `users` table reports them, or the project path. Each grammar is checked when the file is parsed and again when the row is reported.
+
+- **The repository location** is reported as `repo_kind` and `repo_host` only. Its user information, path, query and fragment never reach a column, so a token in a location's URL is never reported, and neither is the repository's name.
+- **The project path** is the one value with no grammar, because a user names their directories. It is redacted for issuer token formats and for assignments whose option name announces a credential, and it is emptied unless it is absolute, clean and inside the home it was found in. A recorded project whose absolute path is longer than 1,024 bytes is counted in `project_path_malformed` and not read. A directory that a user names after an opaque secret still reaches `project_path`. The one exception is the three warning rows about a path a `project_path` constraint names, which contain that path as the query wrote it: it is the query writer's own text, not a byte any scanned account chose.
+- **The grammars are not a guarantee against free text.** A hook id or a revision can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
+- **The warning column** contains a fixed sentence the table defines for each kind of problem, integers, values from closed sets, and the file-name prefix, which is `.pre-commit-config.yaml`. No parser or filesystem error text reaches it, because that text can quote the file or the path.
+
+## Containment and reads
+
+The configuration is read the way every file in this family of tables is: from the account's home down, one component at a time with symbolic links refused, with hard links and another account's files refused, with its size bounded, and without opening a file a cloud provider stores. [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads) describes each rule, and they apply here unchanged:
+
+- A recorded project outside the home is not read, and containment folds case on macOS and Windows.
+- A `.pre-commit-config.yaml` that is a symbolic link is followed one hop on macOS and Linux when its target is a regular file in the same home. A link that is not followed, such as one to another account's file, a link to a link, or any link on Windows, is a `source_link_refused` row.
+- A configuration another account owns is refused and reported as `project_read_refused` with `reason=owner_mismatch`. A file owned by the home's account, or by root on POSIX or SYSTEM, Administrators or TrustedInstaller on Windows, is read. The account is identified by its uid on POSIX and by its whole SID on Windows.
+- A project in a cloud storage provider's folder, on a network or userspace filesystem the home is not on, or whose configuration's content a provider stores, is counted and not read, so reading never downloads or fetches over the network.
+
+## Size caps
+
+| What | Cap | When it is reached |
+| --- | --- | --- |
+| `.pre-commit-config.yaml` | 128 KiB | the file is not read, with a `source_too_large` row |
+| hooks from one configuration | 2,000 | the rest of the file is not listed, with an `entries_truncated` row, and the file's rows are incomplete |
+| repository and hook mappings visited in one configuration, through aliases | 20,000 | as for the hook cap |
+| mapping keys compared in one configuration, through aliases and merge keys | 1,048,576 | as for the hook cap |
+| hook rows in one query | 50,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
+| bytes of hook rows in one query, each row measured as the table reports it, at the most it takes as a JSON object | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
+| recorded projects per account, and the client lists | as in [go_modules](../go_modules/README.md#size-caps) | as in go_modules |
+
+The YAML parser builds a tree of the whole document, which takes up to about 130 bytes of memory for each byte of the densest file a user could craft, so the configuration cap is lower than the lock file tables use. Diagnostic rows are kept whatever the row and byte caps, so that a stopped scan still says what it missed.
+
+## Query budget
+
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read,, and it does not interrupt an operation already under way.
+
+## Accounts that share a home
+
+Two accounts in osquery's `users` table can have the same home directory, such as `root` and `daemon` on macOS. The table scans a home once for each identity that has it, and reports that scan's rows under every account with the same identity and home. [Accounts that share a home in the go_modules README](../go_modules/README.md#accounts-that-share-a-home) gives the details, which are the same.
+
+## Narrowing by user
+
+`WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row. `user = ''` selects the rows that belong to no account, such as `accounts_home_unusable`, so it reads every account.
+
+## Narrowing by project
+
+`WHERE project_path = '/Users/alice/code/svc'` reaches the table as an equality constraint, and only the named directory is read. No client's list is read, so a project opened only from a terminal, which no list records, is listed when it is named. A home that contains none of the named paths is not opened. A named path goes through the checks a recorded project does: containment in the home, the 1,024-byte path cap, the storage checks, and the caps on rows and bytes.
+
+- Only the reported form matches. SQLite still compares each row's `project_path` with the literal, so the literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case, on Windows without a `\\?\` or `\\.\` prefix, and unchanged by redaction.
+- Rows about the user, such as an unreadable list, have an empty `project_path`, so a `project_path` constraint drops them. `project_path = ''` selects exactly those rows, so it reads every list.
+- A finding about the named project's configuration keeps its `project_path`, so it is returned with the project's rows.
+- A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it, so the filter keeps it: `project_path_without_rows` under each account whose home contains the path and has no row at it, and `project_path_outside_scanned_homes` for any other path. A path not written in the reported form gets `project_path_not_published_form`. A path that redaction would change, or one longer than 1,024 bytes, gets no row and is not read for.
+- Equality only, and all of it or none, as for `user`.
+
+## Joining with `users`
+
+Put this table first and join with `LEFT JOIN`, so the table is scanned once and every row is kept, including the diagnostic rows about no single account, which have no `uid`:
+
+```sql
+SELECT u.username, u.description, p.*
+FROM precommit_hooks p LEFT JOIN users u USING (uid);
+```
+
+On Windows, join on the whole SID, which `user_id` has and osquery's `users` table reports as `uuid`:
+
+```sql
+SELECT u.username, u.description, p.*
+FROM precommit_hooks p LEFT JOIN users u ON u.uuid = p.user_id;
+```
+
+## Example queries
+
+Every project that pins a hook at a revision an advisory names:
+
+```sql
+SELECT user, project_path, hook_id, repo_host, rev, scan_complete
+FROM precommit_hooks
+WHERE hook_id = 'ruff-check' AND rev IN ('v0.4.9', 'v0.4.10');
+```
+
+The revisions of one hook in use, by number of projects:
+
+```sql
+SELECT rev, COUNT(DISTINCT project_path) AS projects FROM precommit_hooks
+WHERE hook_id = 'ruff-check'
+GROUP BY rev ORDER BY projects DESC;
+```
+
+Hooks fetched from a host other than the expected ones, or from a path on the computer:
+
+```sql
+SELECT DISTINCT user, project_path, repo_kind, repo_host, rev FROM precommit_hooks
+WHERE repo_kind IN ('remote', 'git', 'file') AND repo_host NOT IN ('github.com', 'gitlab.com');
+```
+
+One project, including one no client recorded:
+
+```sql
+SELECT hook_id, repo_kind, repo_host, rev, language, scan_complete, warning FROM precommit_hooks
+WHERE project_path = '/Users/alice/code/svc';
+```
