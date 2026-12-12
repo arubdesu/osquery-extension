@@ -54,8 +54,13 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		return out
 	}
 	// On Windows the home is the profile directory the ProfileList registry key names, so it is
-	// refused, with the same row, when another account owns it.
-	if err := fsscan.VerifyProfileDir(home, ".", owner); err != nil {
+	// refused, with the same row, when another account owns it. The check opens the home again,
+	// so it is not started once the budget has run out during the first open.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		note(Warning{Code: budgetCode(ctx)})
+		return out
+	}
+	if err := seams.verifyProfileDir(home, ".", owner); err != nil {
 		note(Warning{Code: WarnHomeUnreadable, Class: fsscan.ClassifyError(err)})
 		return out
 	}

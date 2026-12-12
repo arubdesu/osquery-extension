@@ -146,6 +146,15 @@ func verifyProfileDirFor(goos, home, rel, owner string) error {
 	return checkDescriptor(dir, info, ReadOpts{OwnerUID: owner})
 }
 
+// RefusesProfileDir reports whether err from VerifyProfileDir refused the directory: a reparse
+// point or a file where a directory is expected (ClassRefusedPath), or an owner that is not the
+// account's (ClassOwnerMismatch). Any other error, such as a directory that does not exist yet
+// or one that could not be opened, is a failure to look, not a refusal of the directory.
+func RefusesProfileDir(err error) bool {
+	class := ClassifyError(err)
+	return class == ClassRefusedPath || class == ClassOwnerMismatch
+}
+
 // UnderCloudStorage reports whether a home-relative path is inside a cloud storage provider's
 // folder by the platform's prefix rule, which ReadProjectFile also applies. It is a string
 // comparison, so a caller can decide from the recorded path alone, before anything is opened.

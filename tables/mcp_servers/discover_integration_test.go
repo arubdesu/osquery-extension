@@ -716,3 +716,22 @@ func TestHomeOpenIsChargedAgainstTheDeadline(t *testing.T) {
 		}
 	}
 }
+
+// The Windows profile check opens the home a second time, so a budget that ran out during the
+// first open stops the account with budget_exhausted_opening_home before that open, rather than
+// risking a home_unreadable row from an open the query had no time for.
+func TestTheProfileCheckIsNotStartedAfterTheBudget(t *testing.T) {
+	saved := verifyProfileDir
+	t.Cleanup(func() { verifyProfileDir = saved })
+	checked := 0
+	verifyProfileDir = func(string, string, string) error {
+		checked++
+		return fsscan.ErrOwnerMismatch
+	}
+	rows := withoutStandingNotes(discoverForHome(context.Background(),
+		fsscan.UserHome{Name: "alice", ID: ownerID(), Path: t.TempDir()}, time.Now().Add(-time.Second)))
+	if checked != 0 || len(rows) != 1 || rows[0].Warning.Code != warnBudgetExhaustedOpening {
+		t.Errorf("profile checks %d, rows %+v; want none and one budget_exhausted_opening_home",
+			checked, rows)
+	}
+}

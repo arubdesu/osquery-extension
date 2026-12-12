@@ -18,6 +18,12 @@ func (scan Scanner[E, P, F]) AddRecordedProjects(ctx context.Context, account fs
 	storedElsewhere map[fsscan.ErrClass]int, note func(Warning)) bool {
 	home, owner := account.Path, account.OwnerID()
 	seams := scan.seams()
+	// The AppData lookup reads the account's hive and opens a redirected directory, so it is not
+	// started once the budget has run out during the home's checks.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		note(Warning{Code: budgetCode(ctx)})
+		return false
+	}
 	appData, appDataNote := roamingRoot(seams, account)
 	if !appDataNote.Empty() {
 		note(appDataNote)
@@ -207,15 +213,16 @@ func roamingRoot(seams Seams, account fsscan.UserHome) (string, Warning) {
 	}
 	// The hive's answer is checked against the directory it names, as the profile is: a reparse
 	// point on the way, or a directory another account owns, is refused, and the conventional
-	// location is inspected as for an answer that could not be read. A directory that does not
-	// exist yet is not a refusal: the redirect is still where the account's editors write, so it is
-	// kept, its files are absent as any missing file is, and nothing is read from the conventional
-	// location the account no longer uses.
+	// location is inspected as for an answer that could not be read. Any other failure, such as a
+	// directory that does not exist yet or one that could not be opened, is not a refusal: the
+	// redirect is still where the account's editors write, so it is kept, each read under it
+	// reports its own failure, and nothing is read from the conventional location the account no
+	// longer uses.
 	rel, err := filepath.Rel(account.Path, resolved)
 	if err == nil {
-		err = fsscan.VerifyProfileDir(account.Path, rel, account.OwnerID())
+		err = seams.verifyProfileDir(account.Path, rel, account.OwnerID())
 	}
-	if err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent {
+	if fsscan.RefusesProfileDir(err) {
 		return "", Warning{Code: WarnAppDataUndetermined, Class: fsscan.ClassifyError(err)}
 	}
 	return resolved, Warning{}
