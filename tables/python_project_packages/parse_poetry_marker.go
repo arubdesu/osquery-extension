@@ -40,8 +40,10 @@ func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bo
 // in packages/utils/utils.py) and parses it, so a comparison this table does not follow through
 // that, one with the string on the left, another operator than `<`, `<=`, `>`, `>=`, `==` and
 // `!=`, or a value that is not a release of numbers (with `.*` after `==` and `!=`), is unchecked.
-func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool) (syntax, ok,
-	unchecked bool) {
+// nested are the classes of simple comparisons `create_dependency` intersects the marker with,
+// which merge with the marker's comparisons of the class as two of its own do.
+func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
+	nested ...string) (syntax, ok, unchecked bool) {
 	if marker == "<empty>" || marker == "" || marker == "*" {
 		return true, true, false
 	}
@@ -50,7 +52,7 @@ func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool) (s
 	syntax = parser.marker()
 	ok = syntax && !parser.invalid
 	for class, items := range parser.merges {
-		if len(items) < 2 {
+		if len(items) < 2 && !slices.Contains(nested, class) {
 			continue
 		}
 		most := slices.Max(slices.Collect(maps.Values(items)))
@@ -709,8 +711,16 @@ var (
 // BASIC_RELEASE_CONSTRAINT as well when the name is `platform_release`, and whether that depends
 // on the Python that runs Poetry.
 func poetryVersionConstraint(constraint string, pep440 bool) (ok, unchecked bool) {
+	refused, _, unchecked := poetryRefusedPart(constraint, pep440)
+	return !refused, unchecked && !refused
+}
+
+// poetryRefusedPart is poetryVersionConstraint that also returns the first part refused, in the
+// order `parse_constraint` reads them.
+func poetryRefusedPart(constraint string, pep440 bool) (refused bool, part string,
+	unchecked bool) {
 	if constraint == "*" {
-		return true, false
+		return false, "", false
 	}
 	for rest, more := strings.TrimFunc(constraint, pyIsSpace), true; more; {
 		var or string
@@ -723,13 +733,25 @@ func poetryVersionConstraint(constraint string, pep440 bool) (ok, unchecked bool
 		for _, part := range parts {
 			ok, flagged := poetrySingleVersion(part, pep440)
 			if !ok {
-				return false, false
+				return true, part, false
 			}
 			unchecked = unchecked || flagged
 		}
 	}
-	return true, unchecked
+	return false, "", unchecked
 }
+
+// poetryXValueError reports whether `parse_single_constraint` refuses a constraint with
+// ValueError, not ParseConstraintError: the first part it refuses matches X_CONSTRAINT, whose `\d`
+// also takes digits outside ASCII, which `Version.parse` then refuses.
+func poetryXValueError(constraint string) bool {
+	refused, part, _ := poetryRefusedPart(constraint, true)
+	return refused && pyFullMatch(poetryXUnicodeRe, part)
+}
+
+// poetryXUnicodeRe is X_CONSTRAINT with Python's Unicode `\d`.
+var poetryXUnicodeRe = regexp.MustCompile(`^(?:!=|==)?[` + pySpace +
+	`]*v?\p{Nd}+(?:\.\p{Nd}+)?(?:\.\p{Nd}+)?(?:\.\*)+$`)
 
 // poetryPackageVersion reports whether poetry-core's `Version.parse` reads a package's version
 // (`Package._set_version`), `^\s*VERSION_PATTERN\s*$` with IGNORECASE, and whether that depends
@@ -832,7 +854,7 @@ func poetryBranchEmpty(parts []string, budget *int64) int {
 		release := poetryRelease(match[2])
 		switch {
 		case wildcard && operator == "!=":
-			excludedPrefixes = append(excludedPrefixes, release)
+			excludedPrefixes = append(excludedPrefixes, poetryNumbers(match[2]))
 		case wildcard || operator == "~=" || operator == "^" || operator == "~":
 			// A range of its own, which is never empty, decided here only when nothing else
 			// bounds or excludes, as two ranges can be disjoint, such as `~2.7, ~3.8`.
@@ -844,8 +866,8 @@ func poetryBranchEmpty(parts []string, budget *int64) int {
 		case operator == ">" || operator == ">=" || operator == "" || operator == "==" ||
 			operator == "=" || operator == "<>":
 			inclusive := operator != ">"
-			if !lower.set || poetryCompare(release, lower.release) > 0 ||
-				(poetryCompare(release, lower.release) == 0 && !inclusive) {
+			if order := poetryCompare(release, lower.release); !lower.set || order > 0 ||
+				(order == 0 && !inclusive) {
 				lower = bound{release, inclusive, true}
 			}
 			if operator == ">" || operator == ">=" {
@@ -854,8 +876,8 @@ func poetryBranchEmpty(parts []string, budget *int64) int {
 			fallthrough
 		default:
 			inclusive := operator != "<"
-			if !upper.set || poetryCompare(release, upper.release) < 0 ||
-				(poetryCompare(release, upper.release) == 0 && !inclusive) {
+			if order := poetryCompare(release, upper.release); !upper.set || order < 0 ||
+				(order == 0 && !inclusive) {
 				upper = bound{release, inclusive, true}
 			}
 		}
@@ -946,8 +968,8 @@ const poetryEmptinessBudget = 1 << 26
 var poetryPlainConstraintRe = regexp.MustCompile(`^(<>|!=|>=?|<=?|==?|~=|\^|~)?[` + pySpace +
 	`]*([0-9]{1,9}(?:\.[0-9]{1,9})*)(\.\*)?$`)
 
-// poetryRelease returns a release's numbers without trailing zeros, as Poetry compares two.
-func poetryRelease(text string) []int {
+// poetryNumbers returns a release's numbers as written, as `!=1.0.*` excludes less than `!=1.*`.
+func poetryNumbers(text string) []int {
 	var release []int
 	for part := range strings.SplitSeq(text, ".") {
 		number, _ := strconv.Atoi(part)
@@ -956,21 +978,24 @@ func poetryRelease(text string) []int {
 	return release
 }
 
-// poetryCompare compares two releases with missing numbers read as zero.
+// poetryRelease returns a release's numbers without trailing zeros, as Poetry compares two.
+func poetryRelease(text string) []int {
+	release := poetryNumbers(text)
+	for len(release) > 0 && release[len(release)-1] == 0 {
+		release = release[:len(release)-1]
+	}
+	return release
+}
+
+// poetryCompare compares two releases without trailing zeros, where of two that start the same
+// the longer is greater, so a comparison costs at most the numbers of the shorter.
 func poetryCompare(left, right []int) int {
-	for index := range max(len(left), len(right)) {
-		var first, second int
-		if index < len(left) {
-			first = left[index]
-		}
-		if index < len(right) {
-			second = right[index]
-		}
-		if first != second {
-			return cmp.Compare(first, second)
+	for index := range min(len(left), len(right)) {
+		if left[index] != right[index] {
+			return cmp.Compare(left[index], right[index])
 		}
 	}
-	return 0
+	return cmp.Compare(len(left), len(right))
 }
 
 // poetryHasPrefix reports whether `!=prefix.*` excludes a release: its numbers start with the

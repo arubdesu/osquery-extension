@@ -156,6 +156,14 @@ func readPoetryPackage(table map[string]any, version string,
 	if !ok {
 		return found, false
 	}
+	// `PackageSpecification` parses a git source's URL with `ParsedUrl.parse`.
+	if source.kind == "git" && source.url != "" {
+		var gitUnchecked bool
+		if ok, gitUnchecked = poetryGitURL(source.url); !ok && !gitUnchecked {
+			return found, false
+		}
+		found.unchecked = found.unchecked || gitUnchecked
+	}
 	found.location, found.locationOK, found.identity = poetryLocation(source)
 	if source.kind == "legacy" {
 		found.index = source.url

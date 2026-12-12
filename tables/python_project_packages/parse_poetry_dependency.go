@@ -143,9 +143,11 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 	}
 	switch {
 	case present("git"):
-		if location, isString := constraint["git"].(string); isString {
-			unchecked = location != ""
-		} else if pythonTrue(constraint["git"]) {
+		if location, isString := constraint["git"].(string); isString && location != "" {
+			if ok, unchecked = poetryGitURL(location); !ok && !unchecked {
+				return false, false
+			}
+		} else if !isString && pythonTrue(constraint["git"]) {
 			return false, false
 		}
 	case present("file"), present("path"):
@@ -184,7 +186,15 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 		if !isString {
 			return false, false
 		}
-		_, markerOK, flagged := poetryMarkerRead(marker, forms, true)
+		// `python` and `platform` other than `*` add a python_version and a sys_platform marker.
+		var nested []string
+		for key, class := range map[string]string{"python": "python", "platform": "sys_platform"} {
+			if text, isString := constraint[key].(string); isString &&
+				strings.TrimFunc(text, pyIsSpace) != "*" && text != "" {
+				nested = append(nested, class)
+			}
+		}
+		_, markerOK, flagged := poetryMarkerRead(marker, forms, true, nested...)
 		if !markerOK {
 			return false, false
 		}
@@ -213,6 +223,48 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 	}
 	return true, unchecked
 }
+
+// poetryGitURL reports whether poetry-core 2.5.0's `ParsedUrl.parse` (vcs/git.py) reads a git URL,
+// which `PackageSpecification` parses for a git source or dependency, and whether that is
+// unchecked. Its patterns are matched with `\w` and `\d` of ASCII only, which Python's Unicode ones
+// also match, so a URL read here is read by Poetry, and one refused with a character outside
+// ASCII is unchecked.
+func poetryGitURL(location string) (ok, unchecked bool) {
+	for _, pattern := range poetryGitURLRes {
+		if pyFullMatch(pattern, location) {
+			return true, false
+		}
+	}
+	return false, strings.ContainsFunc(location, func(char rune) bool { return char > 0x7f })
+}
+
+// poetryGitURLRes are PATTERNS of vcs/git.py, anchored at both ends as `re.match` and `$` are.
+var poetryGitURLRes = func() []*regexp.Regexp {
+	const (
+		restricted = `[^/?#:@<>\[\]|]`
+		user       = restricted + `+`
+		resource   = `[a-zA-Z0-9_.-]+`
+		path       = `[%A-Za-z0-9_~.\-+/\\$]+`
+		name       = `[%A-Za-z0-9_~.\-]+`
+		subdir     = `[A-Za-z0-9_\-/\\]+`
+		suffix     = `(?:#(?:egg=.+?&subdirectory=|subdirectory=)` + subdir + `|#egg=?.+|[@#][^@#]+?` +
+			`(?:[&#](?:(?:egg=.+?&subdirectory=|subdirectory=)` + subdir + `|egg=.+?))?)?$`
+		tail = `(?::[0-9]+)?[:/\\](?:` + path + `[/\\])?(?:` + name + `?(?:\.git|[/\\])?)?` + suffix
+	)
+	var patterns []*regexp.Regexp
+	for _, pattern := range []string{
+		`^(?:git\+)?(?:git|ssh|rsync|file)://(?:` + user + `@)?(?:` + resource + `)?` + tail,
+		`^(?:git\+)?https?://(?:` + user + `(?::` + restricted + `*)?@)?(?:` + resource + `)?` + tail,
+		`^(?:git\+)?[A-Za-z0-9_]+://(?:` + user + `@)?` + resource + `:?(?::[0-9]+)?` + path + name +
+			`(?:\.git|/)?` + suffix,
+		`^(?:` + user + `@)?` + resource + `(?::[0-9]+)?[:/]` + path + `/` + name + `(?:\.git|/)?` +
+			suffix,
+		`^(?:` + user + `@)?` + resource + `[:/]{1,2}` + path + name + `(?:\.git|/)?` + suffix,
+	} {
+		patterns = append(patterns, regexp.MustCompile(pattern))
+	}
+	return patterns
+}()
 
 // poetryPlainParts reports whether each constraint of a version constraint is `*` or one on a
 // release of numbers only (poetryPlainConstraintRe), whose marker `create_nested_marker` writes
@@ -455,7 +507,10 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 		constraint = strings.Join(specifiers, ",")
 	}
 	constraintOK, constraintUnchecked := poetryPythonConstraint(constraint, budget)
-	if !constraintOK {
+	switch {
+	case !constraintOK && poetryXValueError(constraint):
+		return poetryRequirementError, constraintUnchecked
+	case !constraintOK:
 		return poetryRequirementInvalid, constraintUnchecked
 	}
 	if !markerOK {

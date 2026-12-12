@@ -1644,6 +1644,101 @@ func TestPoetryEmptinessGeminiInput(t *testing.T) {
 	}
 }
 
+// TestPoetryEmptinessLongReleases: a long release of zeros before a 1 bounds below many short
+// releases, and many short spellings of an excluded 0, cost time linear in the
+// constraint, both before and outside the budget, as releases are compared without trailing zeros.
+func TestPoetryEmptinessLongReleases(t *testing.T) {
+	long := ">=" + strings.Repeat("0.", 100000) + "1"
+	// 40,000 distinct spellings of 0, each of 17 numbers 0 or 00.
+	var spellings strings.Builder
+	for count := range 40000 {
+		spellings.WriteString(",!=")
+		for bit := range 16 {
+			spellings.WriteString(map[bool]string{false: "0.", true: "00."}[count>>bit&1 == 1])
+		}
+		spellings.WriteString("0")
+	}
+	for name, constraint := range map[string]string{
+		"bounds":     long + strings.Repeat(",>=0", 40000),
+		"exclusions": long + ",<2" + spellings.String(),
+	} {
+		start := time.Now()
+		budget := int64(poetryEmptinessBudget)
+		ok, unchecked := poetryPythonConstraint(constraint, &budget)
+		if elapsed := time.Since(start); !raceEnabled && elapsed > time.Second {
+			t.Errorf("%s: took %v", name, elapsed)
+		}
+		if !ok || unchecked {
+			t.Errorf("%s: ok %v unchecked %v, want read", name, ok, unchecked)
+		}
+	}
+}
+
+// TestPoetryGitURL: the URLs poetry-core 2.5.0's test_parse_url reads are read, the one
+// test_parse_url_should_fail refuses is refused, and a URL refused only by the ASCII reading of
+// `\w` and `\d` is unchecked when it has a character outside ASCII.
+func TestPoetryGitURL(t *testing.T) {
+	for _, location := range []string{"git+ssh://user@hostname:project.git#commit",
+		"git+http://user@hostname/project/blah.git@commit", "git+https://user@hostname/project/blah.git",
+		"git+https://user@hostname/project%20~_-.foo/blah%20~_-.bar.git",
+		"git+https://user@hostname:project/blah.git", "git+ssh://git@github.com:sdispater/poetry.git#v1.0.27",
+		"git+ssh://git@github.com:sdispater/poetry.git#egg=name",
+		"git+ssh://git@github.com:/sdispater/poetry.git", "git+ssh://git@github.com:org/repo",
+		"git+ssh://git@github.com/org/repo", "git+ssh://foo:22/some/path", "git@github.com:org/repo",
+		"git+https://github.com/sdispater/pendulum", "git+https://username:@github.com/sdispater/pendulum",
+		"git+https://username:password@github.com/sdispater/pendulum",
+		"git+https://username+suffix:password@github.com/sdispater/pendulum",
+		"git+https://github.com/sdispater/pendulum#7a018f2d075b03a73409e8356f9b29c9ad4ea2c5",
+		"git+ssh://git@git.example.com:b/b.git#v1.0.0",
+		"git+ssh://git@github.com:sdispater/pendulum.git#foo/bar", "git+file:///foo/bar.git",
+		"git+file://C:\\Users\\hello\\testing.git#zkat/windows-files",
+		"git+https://git.example.com/sdispater/project/my_repo.git",
+		"git+ssh://git@git.example.com:sdispater/project/my_repo.git",
+		"git+ssh://git@git.example.com:sdispater/project/+git/my_repo.git",
+		"git+ssh://git@git.example.com:sdispater/project/my_repo.git#subdirectory=project-dir",
+		"git+ssh://git@git.example.com:sdispater/project/my_repo.git#commit&subdirectory=project-dir",
+		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#subdirectory=project-dir",
+		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit&subdirectory=project_dir",
+		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#egg=package&subdirectory=project_dir",
+		"https://github.com/python-poetry/poetry-core.git", "git@github.com:repo",
+		"https://github.com/o/r.git\n"} {
+		if ok, unchecked := poetryGitURL(location); !ok || unchecked {
+			t.Errorf("%q: ok %v unchecked %v, want read", location, ok, unchecked)
+		}
+	}
+	for location, want := range map[string]bool{"https://" + strings.Repeat("@", 64) + "!": false,
+		"https://example.com/o/r x": false, "https://github.com/o/r.git\n\n": false,
+		"https://example.com/o/r\u00e9": true} {
+		if ok, unchecked := poetryGitURL(location); ok || unchecked != want {
+			t.Errorf("%q: ok %v unchecked %v, want refused with unchecked %v", location, ok,
+				unchecked, want)
+		}
+	}
+}
+
+// TestPoetryGitSourceURL: a git source's URL `PackageSpecification` refuses fails the file, and
+// one it reads is reported.
+func TestPoetryGitSourceURL(t *testing.T) {
+	for location, want := range map[string]string{"https://github.com/o/r.git": "read",
+		"git@github.com:repo": "read", "https://example.com/o/r x": "malformed",
+		"https://example.com/o/r\u00e9": "unchecked"} {
+		source := poetryPackage("demo", "1.0", "files = []", "[package.source]\ntype = \"git\"\n"+
+			"url = \""+location+"\"\nreference = \"main\"\nresolved_reference = \""+
+			strings.Repeat("a", 40)+"\"")
+		result := parsePoetry([]byte(poetryLock("2.0", source)))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != want {
+			t.Errorf("%s: %s %+v, want %s", location, got, result, want)
+		}
+	}
+}
+
 // TestPoetrySharedFileHashesWithheld: a lock-version 1.1 `file` source with no hash among its
 // shared files has none whatever its name, one whose shared file lacks `file` fails Poetry's
 // match, and one with a hash that is not a string may fail it, so it is unchecked.
