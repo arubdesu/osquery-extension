@@ -43,7 +43,8 @@ var uvGitQueryKeys = map[string]struct{}{
 type uvPackage struct {
 	name, version string
 	// sourceKind and sourceValue are the source's key and value, and sourceSubdirectory the
-	// `subdirectory` of a `url` source, the directory of the archive uv builds the package from.
+	// `subdirectory` of a `url` source, the directory of the archive uv builds the package from,
+	// after a NUL when present, as uv tells an absent subdirectory from an empty one.
 	sourceKind, sourceValue, sourceSubdirectory string
 	hashes                                      []string
 	// sections are the package's declarations: `dependencies`, each extra of
@@ -145,8 +146,9 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 	only := make(map[string]uvPackage, len(packages))
 	ids := make(map[uvDependency]struct{}, len(packages))
 	for _, read := range packages {
-		count[read.name]++
-		only[read.name] = read
+		name := pep503Name(read.name)
+		count[name]++
+		only[name] = read
 		// Two packages with one name, version and source are one ID twice, which uv refuses
 		// (`DuplicatePackage`).
 		own := id(read.name, read.version, read.sourceKind, read.sourceValue, read.sourceSubdirectory)
@@ -160,13 +162,14 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 			for _, dependency := range section.dependencies {
 				explicit := dependency.sourceKind != "" &&
 					(dependency.version != "" || uvSourceTree(dependency.sourceKind))
-				if count[dependency.name] != 1 && !explicit {
+				name := pep503Name(dependency.name)
+				if count[name] != 1 && !explicit {
 					return false
 				}
 				version, kind := dependency.version, dependency.sourceKind
 				value, subdirectory := dependency.sourceValue, dependency.sourceSubdirectory
-				if count[dependency.name] == 1 {
-					named := only[dependency.name]
+				if count[name] == 1 {
+					named := only[name]
 					if version == "" {
 						version = named.version
 					}
@@ -184,14 +187,64 @@ func uvDependenciesResolve(packages []uvPackage) bool {
 	return true
 }
 
-// uvKey is a package or dependency as uv compares them: its version as PEP 440 defines equal
-// versions, so `1.0` and `1.0.0` are one version, and a source tree at "." the same as at "".
+// uvVersionNumbers reports whether each number of a version's epoch, release, pre-release,
+// post-release and development parts is below 2^64-1, as uv's parser refuses a larger one and
+// 2^64-1 itself (`parse_number` in crates/uv-pep440/src/version.rs). A number in the local label
+// past that range is read as text, and a version this table does not read as PEP 440 is not
+// checked here.
+func uvVersionNumbers(version string) bool {
+	parts := versionPartsRe.FindStringSubmatch(version)
+	if parts == nil {
+		return true
+	}
+	numbers := append(strings.Split(parts[2], "."), parts[1], parts[4], parts[5], parts[7], parts[9])
+	for _, digits := range numbers {
+		if digits == "" {
+			continue
+		}
+		if number, err := strconv.ParseUint(digits, 10, 64); err != nil || number == math.MaxUint64 {
+			return false
+		}
+	}
+	return true
+}
+
+// uvKey is a package or dependency as uv compares them: its name normalized as PEP 503 defines
+// it (`PackageName`), its version as PEP 440 defines equal versions, so `1.0` and `1.0.0` are one
+// version, and a source tree or subdirectory at "." the same as at "" (`PortablePathBuf`).
 func uvKey(dependency uvDependency) uvDependency {
+	dependency.name = pep503Name(dependency.name)
 	dependency.version = pep440Key(dependency.version)
 	if dependency.sourceValue == "." {
 		dependency.sourceValue = ""
 	}
+	if dependency.sourceSubdirectory == "\x00." {
+		dependency.sourceSubdirectory = "\x00"
+	}
 	return dependency
+}
+
+// pep503Name is a name as PEP 503 normalizes it: in lowercase, with each run of `-`, `_` and `.`
+// replaced by one `-`.
+func pep503Name(name string) string {
+	var normalized strings.Builder
+	normalized.Grow(len(name))
+	separator := false
+	for _, char := range []byte(strings.ToLower(name)) {
+		if char == '-' || char == '_' || char == '.' {
+			separator = true
+			continue
+		}
+		if separator {
+			normalized.WriteByte('-')
+			separator = false
+		}
+		normalized.WriteByte(char)
+	}
+	if separator {
+		normalized.WriteByte('-')
+	}
+	return normalized.String()
 }
 
 // uvOwnership reports whether a package is the project's root, the package whose source is
@@ -199,7 +252,7 @@ func uvKey(dependency uvDependency) uvDependency {
 // `Lock::root` finds it, and whether it is the project's own code: the root or a workspace member
 // whose source is a source tree.
 func uvOwnership(read uvPackage, members map[string]struct{}) (root, own bool) {
-	_, member := members[read.name]
+	_, member := members[pep503Name(read.name)]
 	atRoot := read.sourceValue == "." || read.sourceValue == ""
 	root = (atRoot && (read.sourceKind == "editable" || read.sourceKind == "virtual")) ||
 		(member && read.sourceKind == "directory" && atRoot)
@@ -228,7 +281,7 @@ func readUVManifest(value any, budget *recordBudget) ([]uvSection, map[string]st
 		return nil, nil, false
 	}
 	for _, name := range names {
-		members[name] = struct{}{}
+		members[pep503Name(name)] = struct{}{}
 	}
 	var sections []uvSection
 	requirements, ok := readUVDependencies(manifest["requirements"], true, budget)
@@ -256,9 +309,10 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	if read.name, ok = table["name"].(string); !ok {
 		return read, false
 	}
-	// uv parses a present `version` as a PEP 440 version, which an empty string is not.
+	// uv parses a present `version` as a PEP 440 version, which an empty string is not, and
+	// refuses a number in it past uvVersionNumbers' limit.
 	if read.version, ok = optionalString(table["version"]); !ok ||
-		(read.version == "" && table["version"] != nil) {
+		(read.version == "" && table["version"] != nil) || !uvVersionNumbers(read.version) {
 		return read, false
 	}
 	if read.sourceKind, read.sourceValue, read.sourceSubdirectory, ok = readUVSource(
@@ -352,6 +406,9 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 		if subdirectory, ok = optionalString(source["subdirectory"]); !ok {
 			return "", "", "", false
 		}
+		if _, present := source["subdirectory"]; present {
+			subdirectory = "\x00" + subdirectory
+		}
 	}
 	return kind, location, subdirectory, true
 }
@@ -367,13 +424,14 @@ func uvGitSource(location string) bool {
 	if !found || !uvCommit(fragment) {
 		return false
 	}
-	scheme, _, _ := strings.Cut(rest, ":")
-	switch strings.ToLower(scheme) {
+	scheme, after, hasScheme := strings.Cut(rest, ":")
+	scheme = strings.ToLower(scheme)
+	switch scheme {
 	case "http", "https", "ssh", "file":
 	default:
 		return false
 	}
-	if !uvAuthority(strings.ToLower(scheme), rest[len(scheme)+1:]) {
+	if !hasScheme || !uvAuthority(scheme, after) {
 		return false
 	}
 	_, query, _ := strings.Cut(rest, "?")
@@ -391,16 +449,37 @@ func uvGitSource(location string) bool {
 }
 
 // uvAuthority reports whether the part of a URL after its scheme has an authority the WHATWG URL
-// parser uv uses accepts (rust-url's `Host::parse_cow` and `parse_opaque_cow`): a bracketed IPv6
-// address with no zone, a host with none of the characters a host refuses, a port of at most 65535
-// that follows a host, and, for `http` and `https`, a host.
+// parser uv uses (rust-url) accepts. `http`, `https` and `file` are special schemes: `\` is a
+// `/`, `http` and `https` read the authority after any run of slashes, even none, and need a
+// host, and `file` reads a host only after `//`, with no user information or port, and reads a
+// Windows drive letter there as a path. A special host is checked as `Host::parse_cow` does
+// (uvSpecialHost). `ssh` reads an authority only after `//`, whose host has none of the
+// characters an opaque host refuses (`parse_opaque_cow`). A bracketed host is an IPv6 address
+// with no zone, a port is at most 65535, and a port needs a host.
 func uvAuthority(scheme, rest string) bool {
+	special := scheme != "ssh"
+	if special {
+		rest = strings.ReplaceAll(rest, `\`, "/")
+	}
 	authority, found := strings.CutPrefix(rest, "//")
+	if scheme == "http" || scheme == "https" {
+		authority, found = strings.TrimLeft(rest, "/"), true
+	}
 	if !found {
-		return scheme != "http" && scheme != "https"
+		return true
 	}
 	if end := strings.IndexAny(authority, "/?"); end >= 0 {
 		authority = authority[:end]
+	}
+	if scheme == "file" {
+		drive := len(authority) == 2 && (authority[0]|0x20 >= 'a' && authority[0]|0x20 <= 'z') &&
+			(authority[1] == ':' || authority[1] == '|')
+		if drive || authority == "" {
+			return true
+		}
+		if strings.ContainsAny(authority, "@:") && !strings.HasPrefix(authority, "[") {
+			return false
+		}
 	}
 	host := authority[strings.LastIndex(authority, "@")+1:]
 	port, hasPort := "", false
@@ -418,9 +497,15 @@ func uvAuthority(scheme, rest string) bool {
 			return false
 		}
 		port, hasPort = strings.CutPrefix(port, ":")
+		if scheme == "file" && hasPort {
+			return false
+		}
 	} else {
 		host, port, hasPort = strings.Cut(host, ":")
-		if strings.ContainsAny(host, "\x00 #<>@[\\]^|") {
+		if special && host != "" && !uvSpecialHost(host) {
+			return false
+		}
+		if !special && strings.ContainsAny(host, "\x00 #<>@[\\]^|") {
 			return false
 		}
 	}
@@ -434,6 +519,68 @@ func uvAuthority(scheme, rest string) bool {
 		}
 	}
 	return host != "" || (scheme != "http" && scheme != "https")
+}
+
+// uvSpecialHost reports whether rust-url's `Host::parse_cow` accepts a host of a special scheme
+// that is not bracketed: percent-decoded, it has no control character, space, `#`, `%`, `/`,
+// `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^` or `|`, and when its last label is a number it is
+// an IPv4 address the WHATWG IPv4 parser accepts. A host with a byte past ASCII is accepted
+// without the IDNA mapping uv applies to it.
+func uvSpecialHost(host string) bool {
+	if decoded, err := url.PathUnescape(host); err == nil {
+		host = decoded
+	}
+	for _, char := range []byte(host) {
+		if char <= 0x20 || char == 0x7f || strings.IndexByte("#%/:<>?@[\\]^|", char) >= 0 {
+			return false
+		}
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) > 1 && labels[len(labels)-1] == "" {
+		labels = labels[:len(labels)-1]
+	}
+	if _, isNumber := uvIPv4Number(labels[len(labels)-1]); !isNumber {
+		return true
+	}
+	if len(labels) > 4 {
+		return false
+	}
+	for index, label := range labels {
+		number, isNumber := uvIPv4Number(label)
+		limit := uint64(255)
+		if index == len(labels)-1 {
+			limit = 1<<(8*(5-len(labels))) - 1
+		}
+		if !isNumber || number > limit {
+			return false
+		}
+	}
+	return true
+}
+
+// uvIPv4Number reads one part of an IPv4 address as the WHATWG IPv4 number parser does: hexadecimal
+// after `0x`, octal after a leading `0`, and decimal otherwise.
+func uvIPv4Number(part string) (uint64, bool) {
+	base := 10
+	switch {
+	case len(part) >= 2 && (part[:2] == "0x" || part[:2] == "0X"):
+		part, base = part[2:], 16
+		if part == "" {
+			return 0, true
+		}
+	case len(part) >= 2 && part[0] == '0':
+		part, base = part[1:], 8
+	}
+	digits := map[int]string{8: "01234567", 10: "0123456789", 16: "0123456789abcdefABCDEF"}[base]
+	if part == "" || strings.Trim(part, digits) != "" {
+		return 0, false
+	}
+	number, err := strconv.ParseUint(part, base, 64)
+	if err != nil {
+		// Only a number past 64 bits fails here, which is past every limit.
+		return math.MaxUint64, true
+	}
+	return number, true
 }
 
 // uvCommit reports whether a value is a commit as uv's `GitOid` reads it: 40 hexadecimal digits,
@@ -534,7 +681,8 @@ func readUVDependencies(value any, requirements bool,
 		}
 		// As for a package, a present version is a PEP 440 version, which an empty string is not.
 		if dependency.version, ok = optionalString(table["version"]); !ok ||
-			(dependency.version == "" && table["version"] != nil) {
+			(dependency.version == "" && table["version"] != nil) ||
+			!uvVersionNumbers(dependency.version) {
 			return nil, false
 		}
 		if source, present := table["source"]; present {
@@ -660,19 +808,28 @@ func uvLocation(read uvPackage) (resolution, bool, string) {
 		location, ok := localLocation(read.sourceValue)
 		return location, ok, ""
 	case "git":
-		location, ok := remoteLocation(read.sourceValue, uvGitQuery)
+		location, ok := remoteLocation(uvSpecialSlashes(read.sourceValue), uvGitQuery)
 		location.Kind = kindGit
 		return location, ok, read.sourceValue
 	case "url":
 		location, ok := remoteLocation(read.sourceValue, nil)
-		identity := read.sourceValue
-		if read.sourceSubdirectory != "" {
-			identity += "\x00" + read.sourceSubdirectory
-		}
-		return location, ok, identity
+		// The subdirectory, after a NUL when present, tells apart packages built from one archive.
+		return location, ok, read.sourceValue + read.sourceSubdirectory
 	}
 	location, ok := localLocation(read.sourceValue)
 	return location, ok, read.sourceValue
+}
+
+// uvSpecialSlashes writes an `http` or `https` URL with `//` after its scheme and `/` for `\`, as
+// uv's URL parser reads one with any run of slashes or backslashes there, and returns any other
+// value as written.
+func uvSpecialSlashes(location string) string {
+	scheme, rest, _ := strings.Cut(location, ":")
+	if lower := strings.ToLower(scheme); lower != "http" && lower != "https" {
+		return location
+	}
+	rest = strings.ReplaceAll(rest, `\`, "/")
+	return scheme + "://" + strings.TrimLeft(rest, "/")
 }
 
 // uvGitQuery reports whether a git source's query has only the parameters uv writes.

@@ -208,7 +208,7 @@ func TestUVLocations(t *testing.T) {
 		source("viagit", `{ git = "https://github.com/o/r.git?rev=main&subdirectory=pkg#`+commit+`" }`),
 		source("viaarchive", `{ git = "https://github.com/o/r.git?rev=main&path=dist%2Fa-1.0.whl#`+commit+`" }`),
 		source("localgit", `{ git = "file:///tmp/repo?subdirectory=sub&branch=main#`+commit+`" }`),
-		source("localsecret", `{ git = "file://alice:secret@localhost/tmp/repo#`+commit+`" }`),
+		source("gitsecret", `{ git = "https://alice:secret@github.com/o/r.git#`+commit+`" }`),
 		source("badquery", `{ git = "https://github.com/o/r.git?token=abc#`+commit+`" }`),
 		source("viassh", `{ git = "ssh://git@github.com/o/r.git#`+commit+`" }`),
 		source("revcommit", `{ git = "https://github.com/o/r.git?rev=`+strings.ToUpper(commit)+`#`+commit+`" }`),
@@ -223,8 +223,8 @@ func TestUVLocations(t *testing.T) {
 		"viagit@1.0": {kindGit, "github.com"}, "badquery@1.0": {kindGit, "github.com"},
 		"viaarchive@1.0": {kindGit, "github.com"}, "localgit@1.0": {kindGit, ""},
 		"revcommit@1.0": {kindGit, "github.com"}, "revreplaced@1.0": {kindGit, "github.com"},
-		"localsecret@1.0": {kindGit, ""},
-		"viassh@1.0":      {kindGit, "github.com"}, "viaurl@1.0": {kindRemote, "files.example.com"},
+		"gitsecret@1.0": {kindGit, "github.com"},
+		"viassh@1.0":    {kindGit, "github.com"}, "viaurl@1.0": {kindRemote, "files.example.com"},
 		"viapath@1.0": {kindLocal, ""}, "localindex@1.0": {kindLocal, ""},
 		"private@1.0": {kindRemote, "pypi.corp.example.com"}, "upper@1.0": {kindRemote, ""},
 	} {
@@ -383,6 +383,22 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 		"keys under a name of \\e escapes": repeated("[\""+strings.Repeat(`\e`, 1<<13)+"\"]\n", key, ""),
 		"empty tables under \\e-escaped keys": repeated("k = { "+escapedTables+"x = [", emptyTable,
 			"]"+strings.Repeat("}", 20)+" }\n"),
+		"a date with a long fraction": func() string {
+			return header + "x = 2024-01-15 07:32:00." + strings.Repeat("9", 2_000_000) + "\n"
+		},
+		"dotted keys in nested dotted tables": func() string {
+			return fit(func(count int) string {
+				var built strings.Builder
+				built.WriteString(header + "[a" + path + "]\n" + strings.Repeat("a"+path+"={", 30))
+				for index := range count {
+					if index > 0 {
+						built.WriteString(",")
+					}
+					built.WriteString("a.a.a.a.a.a.a.a.k" + number(index) + "=1")
+				}
+				return built.String() + strings.Repeat("}", 30) + "\n"
+			}, maxTOMLKeyDots+1)
+		},
 		"a multi-line string": func() string {
 			return header + "x = \"\"\"" + strings.Repeat("a", 7<<20) + "\"\"\"\n"
 		},
@@ -450,6 +466,10 @@ func TestTOMLDecodeBytesBoundsMalformed(t *testing.T) {
 		"lines after an error":          "x = nope" + repeat("\n", 2_000_000),
 		"lines before an error":         repeat("\n", 2_000_000) + "?",
 		"an unclosed multi-line string": "x = \"\"\"" + repeat("a\n", 1_000_000),
+		"a date and letters":            "x = 2026-01-02 " + repeat("t", 2_000_000),
+		"digits after a dash":           "x = 1- " + repeat("1", 2_000_000),
+		"letters after a dash":          "x = 1-" + repeat("t", 2_000_000),
+		"spaces in a date":              "x = 2024-01-15" + repeat(" ", 2_000_000) + "07:32:00",
 	} {
 		data := []byte("version = 1\nrequires-python = \">=3.9\"\n" + body + "\n")
 		estimate := tomlDecodeBytes(data)
@@ -471,6 +491,8 @@ type tomlDocument struct {
 	built              strings.Builder
 	parts, long, width int
 	limit              int
+	// depth is how deep values nest, 6 or, for nested dotted inline tables, 30.
+	depth int
 	// flat writes keys of one part of at most 3 bytes and arrays of one value, so values cost
 	// more than paths.
 	flat bool
@@ -497,7 +519,7 @@ func (document *tomlDocument) part() string {
 var tomlScalars = []string{"1", "-9223372036854775808", "0x1f", "1_000", "1.5", "-1.5e-300",
 	"1_000.000_1", "inf", "nan", "true", "false", "00:00", "07:32:00.123456789", "2006-01-02",
 	"2006-01-02t15:04+00:01", "2006-01-02T15:04:05.999999999-07:00", "2006-01-02 15:04:05",
-	"1979-05-27T07:32:00Z", `"s\t"`, `"\e\e"`, "'s'", "\"\"\"\nline\nline\n\"\"\"", "'''\nline\n'''"}
+	"1979-05-27T07:32:00Z", "1979-05-27 07:32:00.999999", `"s\t"`, `"\e\e"`, "'s'", "\"\"\"\nline\nline\n\"\"\"", "'''\nline\n'''"}
 
 func (document *tomlDocument) key() string {
 	parts := make([]string, 1+document.random.Intn(maxTOMLKeyDots+1))
@@ -514,7 +536,7 @@ func (document *tomlDocument) full() bool { return document.built.Len() > docume
 
 func (document *tomlDocument) value(depth int) {
 	choice := document.random.Intn(7)
-	if depth > 6 || document.full() {
+	if depth > document.depth || document.full() {
 		choice = 0
 	} else if document.flat {
 		choice = document.random.Intn(5)
@@ -599,7 +621,7 @@ func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
 	for seed := range 400 {
 		random := rand.New(rand.NewSource(int64(seed)))
 		document := &tomlDocument{random: random, long: []int{50, 2000, 1 << 16}[seed%3],
-			width: []int{4, 64, 2048}[seed/3%3], limit: 128 << 10, flat: seed%4 == 3}
+			width: []int{4, 64, 2048}[seed/3%3], limit: 128 << 10, flat: seed%4 == 3, depth: []int{6, 30}[seed/2%2]}
 		data := document.write(1+random.Intn(20), 1+random.Intn(30))
 		estimate := tomlDecodeBytes(data)
 		if estimate > maxTOMLDecodeBytes {

@@ -371,7 +371,10 @@ func TestLocationSchemes(t *testing.T) {
 	}
 }
 
-// TestUVGitSourceAuthority: a git source whose URL uv's parser refuses, with no host for https,
+// TestUVGitSourceAuthority: a git source whose URL uv's parser refuses, with no `:` after its
+// scheme, a `file` host with a port, user information or an IPv4 address past range, an `https`
+// host that is not a valid IPv4 address but ends in a number or has a forbidden character once
+// percent-decoded, no host for https,
 // an unclosed bracket, a bracketed value that is not an IPv6 address, a second port, a port with
 // no host, a space in the host or a port past 65535, makes the file malformed.
 func TestUVGitSourceAuthority(t *testing.T) {
@@ -395,6 +398,29 @@ func TestUVGitSourceAuthority(t *testing.T) {
 		"ssh://git@:/o/r#" + commit:               false,
 		"https://git hub.com/o/r#" + commit:       false,
 		"ssh://git@host:/o/r#" + commit:           true,
+		"http#" + commit:                          false,
+		"HTTPS#" + commit:                         false,
+		"ssh#" + commit:                           false,
+		"file#" + commit:                          false,
+		"file://localhost:8080/srv/r#" + commit:   false,
+		"file://user@localhost/srv/r#" + commit:   false,
+		"file://256.256.256.256/srv/r#" + commit:  false,
+		"file://localhost/srv/r#" + commit:        true,
+		"file://C:/srv/r#" + commit:               true,
+		"https://256.1.1.1/o/r#" + commit:         false,
+		"https://1.2.3.4.5/o/r#" + commit:         false,
+		"https://git%20hub.com/o/r#" + commit:     false,
+		"https://a%2fb/o/r#" + commit:             false,
+		"https://%zz.example/o/r#" + commit:       false,
+		"https://git\x01hub.com/o/r#" + commit:    false,
+		"https://127.1/o/r#" + commit:             true,
+		"https://0x7f.1/o/r#" + commit:            true,
+		"https://1.2.3.04/o/r#" + commit:          true,
+		"https://1.2.3.4./o/r#" + commit:          true,
+		"https:github.com/o/r#" + commit:          true,
+		"https:/github.com/o/r#" + commit:         true,
+		"https://github.com\\o\\r#" + commit:      true,
+		"ssh:github.com/o/r#" + commit:            true,
 	} {
 		if got := uvGitSource(location); got != want {
 			t.Errorf("uvGitSource(%q) = %v, want %v", location, got, want)
@@ -566,10 +592,18 @@ func TestPipenvPaddedEmptyMeta(t *testing.T) {
 }
 
 // TestTOMLDecodeBytes: the reported repeats of a long path above many keys, empty inline tables
-// or empty arrays, of dates in an array, of long numbers, words and dates, and of lines after an
-// error, are refused before they are decoded.
+// or empty arrays, of dates in an array, of long numbers, words and dates, of lines after an
+// error, of digits after a dash, read as a date, and of dotted keys in nested dotted inline
+// tables, are refused before they are decoded.
 func TestTOMLDecodeBytes(t *testing.T) {
 	repeat, number := strings.Repeat, strconv.Itoa
+	nestedKeys := func(count int) string {
+		keys := make([]string, count)
+		for index := range keys {
+			keys[index] = "a.a.a.a.a.a.a.a.k" + number(index) + "=1"
+		}
+		return strings.Join(keys, ",")
+	}
 	keys := func(count int) string {
 		var built strings.Builder
 		for index := range count {
@@ -594,6 +628,9 @@ func TestTOMLDecodeBytes(t *testing.T) {
 		"dates":                          "x = " + repeat("2026-01-01T07:32:00Z", 350_000),
 		"lines after an error":           "x = nope\n" + repeat("\n", 8_388_500),
 		"lines before an error":          repeat("\n", 8<<20) + "?",
+		"digits after a dash":            "x = 1- " + repeat("1", 8_200_000),
+		"keys in nested dotted tables": "[a.a.a.a.a.a.a.a.a]\n" + repeat("a.a.a.a.a.a.a.a.a={", 30) +
+			nestedKeys(645) + repeat("}", 30) + "\n",
 	} {
 		result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + document))
 		if !result.TooManyValues || result.ValueLimit != maxTOMLDecodeBytes {
@@ -713,5 +750,102 @@ func TestPipenvReplacedPastTheCap(t *testing.T) {
 	if _, listed := byName(result)["demo@1.0"]; listed || !result.Truncated {
 		t.Errorf("demo@1.0 listed %v, truncated %v, want it withheld from a truncated result",
 			listed, result.Truncated)
+	}
+}
+
+// TestUVGitSourceSchemeOnly: a git source that is a scheme name with no `:` is malformed, not a
+// panic, and an `https` source with no slashes after its scheme is listed with its host, as uv
+// reads it.
+func TestUVGitSourceSchemeOnly(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for _, scheme := range []string{"http", "https", "ssh", "file"} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n" +
+			"source = { git = \"" + scheme + "#" + commit + "\" }\n\n")))
+		if !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", scheme, result)
+		}
+	}
+	result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n" +
+		"source = { git = \"https:github.com/o/r#" + commit + "\" }\n\n")))
+	if entry := byName(result)["demo@1.0.0"]; result.Malformed || entry.Host != "github.com" ||
+		result.DroppedValues != 0 {
+		t.Errorf("%+v, want demo from github.com", result)
+	}
+}
+
+// TestUVNameNormalization: uv compares names as PEP 503 normalizes them, so a dependency on
+// `my-dep` names `My_Dep`, two packages `My_Dep` and `my-dep` at one version and source are one
+// package twice, and a member `my-pkg` is the package `My_Pkg`.
+func TestUVNameNormalization(t *testing.T) {
+	registry := func(name string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"1.0.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\n\n"
+	}
+	root := "[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+		"dependencies = [{ name = \"my-dep\" }]\n\n"
+	resolved := parseUV([]byte(uvLock(root, registry("My_Dep"))))
+	if entry := byName(resolved)["My_Dep@1.0.0"]; resolved.Malformed ||
+		entry.Relationship != relationshipDirectRoot {
+		t.Errorf("resolved: %+v, want My_Dep direct_root", resolved)
+	}
+	if twice := parseUV([]byte(uvLock(registry("My_Dep"), registry("my-dep")))); !twice.Malformed {
+		t.Errorf("twice: %+v, want malformed", twice)
+	}
+	member := parseUV([]byte(uvLock("[manifest]\nmembers = [\"my-pkg\"]\n\n"+
+		"[[package]]\nname = \"My_Pkg\"\nversion = \"0.1.0\"\nsource = { editable = \"packages/my-pkg\" }\n"+
+		"dependencies = [{ name = \"dep\" }]\n\n", registry("dep"))))
+	entries := byName(member)
+	if _, listed := entries["My_Pkg@0.1.0"]; listed || member.Malformed ||
+		entries["dep@1.0.0"].Relationship != relationshipDirectWorkspace {
+		t.Errorf("member: %+v, want My_Pkg not listed and dep direct_workspace", member)
+	}
+}
+
+// TestUVURLSubdirectoryForms: a url source's subdirectory "." is the one at "", as uv reads paths, and
+// an absent subdirectory differs from an empty one.
+func TestUVURLSubdirectoryForms(t *testing.T) {
+	archive := "https://example.com/a.tar.gz"
+	dependency := func(subdirectory string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [{ name = \"dep\", version = \"1.0.0\", source = { url = \"" + archive + "\"" +
+			subdirectory + " } }]\n\n"
+	}
+	locked := func(subdirectory string) string {
+		return "[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\nsource = { url = \"" + archive + "\"" +
+			subdirectory + " }\n\n"
+	}
+	dot := parseUV([]byte(uvLock(dependency(`, subdirectory = "."`), locked(`, subdirectory = ""`))))
+	if entry := byName(dot)["dep@1.0.0"]; dot.Malformed || entry.Relationship != relationshipDirectRoot {
+		t.Errorf("dot: %+v, want dep direct_root", dot)
+	}
+	if empty := parseUV([]byte(uvLock(dependency(`, subdirectory = ""`), locked("")))); !empty.Malformed {
+		t.Errorf("empty against absent: %+v, want malformed", empty)
+	}
+	if both := parseUV([]byte(uvLock(locked(""), locked(`, subdirectory = ""`)))); both.Malformed ||
+		len(both.Entries) != 2 {
+		t.Errorf("absent and empty: %+v, want two rows", both)
+	}
+}
+
+// TestUVVersionNumbers: a version number of 2^64-1 or more is malformed, as uv's parser refuses
+// it, in a package or a dependency, and a local label's number is not checked.
+func TestUVVersionNumbers(t *testing.T) {
+	for version, wantMalformed := range map[string]bool{
+		"18446744073709551614.0":       false,
+		"18446744073709551615.0":       true,
+		"18446744073709551616.0":       true,
+		"1.0.post18446744073709551615": true,
+		"1.0+18446744073709551616":     false,
+	} {
+		result := parseUV([]byte(uvLock(uvRegistry("demo", version))))
+		if result.Malformed != wantMalformed {
+			t.Errorf("%s: %+v, want malformed %v", version, result, wantMalformed)
+		}
+	}
+	dependency := parseUV([]byte(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
+		"source = { virtual = \".\" }\ndependencies = [{ name = \"demo\", version = "+
+		"\"18446744073709551616\" }]\n\n", uvRegistry("demo", "1.0"))))
+	if !dependency.Malformed {
+		t.Errorf("dependency: %+v, want malformed", dependency)
 	}
 }

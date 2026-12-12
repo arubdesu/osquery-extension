@@ -769,7 +769,8 @@ const maxTOMLDecodeBytes = 256 << 20
 
 // What the decoder allocates, as tomlDecodeBytes charges it. Every key, table header, inline table
 // and value array makes the decoder build its full path, the parts above it and its own, as a new
-// string, sized at 25 bytes a part and grown as it is written (`Key.String`), up to about six
+// string, sized at 25 bytes a part, up to 32 with the allocator's size classes, and grown as it is
+// written (`Key.String`), up to about six
 // times the path's bytes when long parts outgrow that size, and up to 24 times for the bytes of a
 // quoted part, which is escaped again, up to three times as long for a TOML 1.1 `\e`, and copied.
 // Each also copies the path into slices of 16 bytes a part, and makes map entries, maps and slices
@@ -777,7 +778,7 @@ const maxTOMLDecodeBytes = 256 << 20
 // each failure an error, a float is split and rewritten, and a bare word other than a number is
 // collected rune by rune, four bytes each, and named in an error.
 const (
-	tomlPartBytes        = 28
+	tomlPartBytes        = 32
 	tomlPathByteCost     = 6
 	tomlQuotedByteCost   = 24
 	tomlSliceBytes       = 64
@@ -840,8 +841,11 @@ func tomlDecodeBytes(data []byte) int {
 		return tomlPath{tomlPathByteCost*max(end-start-quoted, 0) + tomlQuotedByteCost*quoted +
 			tomlPartBytes*(dots+1), dots + 1}
 	}
+	// charge adds a path built times times, and its slices: a key or header of k parts, built
+	// 4k-3 times, copies its context into up to three new slices for each implied table
+	// (`addImplicitContext`) and three more for itself.
 	charge := func(at tomlPath, times int) {
-		total += times*at.cost + tomlSliceBytes*at.parts
+		total += times*at.cost + tomlSliceBytes*(1+times/4)*at.parts
 	}
 	// open charges a value array or inline table, built four times directly after its key and
 	// once as an element of an array, and makes its path the context of the values inside it.
@@ -930,8 +934,15 @@ func tomlDecodeBytes(data []byte) int {
 			afterEquals, valueStart = true, true
 		default:
 			if valueStart {
-				// A bare value: a number, date, time, boolean or a word the decoder refuses.
+				// A bare value: a number, date, time, boolean or a word the decoder refuses. A
+				// date or time runs on through spaces, as the lexer reads one (`lexDatetime`).
 				end := index
+				if tomlDatetime(data[index:]) {
+					for end < len(data) && (data[end] >= '0' && data[end] <= '9' ||
+						bytes.IndexByte([]byte("-:Tt .Zz+"), data[end]) >= 0) {
+						end++
+					}
+				}
 				for end < len(data) && bytes.IndexByte([]byte(" \t\r\n,]}#"), data[end]) < 0 {
 					end++
 				}
@@ -945,16 +956,27 @@ func tomlDecodeBytes(data []byte) int {
 	return total
 }
 
+// tomlDatetime reports whether a bare value is read as a date or time: digits followed by a `-`
+// or `:` (`lexNumberOrDate`).
+func tomlDatetime(value []byte) bool {
+	digits := 0
+	for digits < len(value) && value[digits] >= '0' && value[digits] <= '9' {
+		digits++
+	}
+	return digits > 0 && digits < len(value) && (value[digits] == '-' || value[digits] == ':')
+}
+
 // tomlValueBytes returns what the decoder allocates for one bare value, by its kind as the lexer
 // reads it: a word starting with a letter, which is `true`, `false`, `inf` or `nan` or an error
-// that collects it rune by rune, a date or time, which has a `:` or a `-` after a four-digit year,
-// a float, which has a `.`, an exponent or a letter, and an integer.
+// that collects it rune by rune, a date or time, a float, which has a `.`, an exponent or a
+// letter, and an integer. The bytes it is charged for are an upper bound on the token the lexer
+// reads, as a scan to the next space or delimiter, or through spaces for a date or time.
 func tomlValueBytes(token []byte) int {
 	first, length := token[0], len(token)
 	switch {
 	case first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z' || first >= 0x80:
 		return tomlFloatBytes + tomlWordByteCost*length
-	case bytes.IndexByte(token, ':') >= 0 || length >= 10 && token[4] == '-':
+	case tomlDatetime(token) || bytes.IndexByte(token, ':') >= 0:
 		return tomlDatetimeBytes + tomlWordByteCost*length
 	case bytes.ContainsAny(token, ".eEinaf"):
 		return tomlFloatBytes + tomlFloatByteCost*length
