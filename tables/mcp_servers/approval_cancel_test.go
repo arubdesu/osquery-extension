@@ -89,4 +89,46 @@ func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 	}
 }
 
+// TestDiagnosticsFromFilesReadSurviveCancellation: a query cancelled before a project's
+// settings.local.json still reports what the files already read found wrong, the .mcp.json entry
+// that could not be decoded and the project's settings.json that could not be parsed, as well as
+// the server that file declared.
+func TestDiagnosticsFromFilesReadSurviveCancellation(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, "proj", ".mcp.json"),
+		`{"mcpServers":{"ok":{"command":"ok"},"bad":{"command":123}}}`)
+	testutil.WriteFile(t, filepath.Join(home, "proj", ".claude", "settings.json"), `{"enabled`)
+	claude := map[devclients.Origin]struct{}{devclients.OriginClaudeJSON: {}}
+	projects := []projectRef{{Rel: "proj", Abs: filepath.Join(home, "proj"), Origins: claude,
+		TrustDialogAccepted: true, Approval: claudeApproval{Known: true}}}
+
+	// Four checks pass: the project, its .mcp.json, the user settings and the project's
+	// settings.json, so the cancellation lands before settings.local.json.
+	ctx := &cancelAfterChecks{Context: context.Background(), checks: 4}
+	rows, stopped := probeProjects(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+		time.Now().Add(time.Minute), map[string]struct{}{}, projects, nil)
+	if !stopped {
+		t.Error("stopped = false, want true")
+	}
+	found := map[warnCode]bool{}
+	listed := false
+	for _, row := range rows {
+		if row.ServerName == "" && !row.Warning.empty() {
+			found[row.Warning.Code] = true
+		}
+		listed = listed || row.rawName == "ok"
+	}
+	for _, code := range []warnCode{warnEntriesSkipped, warnApprovalSettingsUnreadable} {
+		if !found[code] {
+			t.Errorf("no %s row; diagnostics found: %v", code, found)
+		}
+	}
+	if !listed {
+		t.Error("server ok is not listed")
+	}
+	if ctx.checks != 0 {
+		t.Errorf("%d checks were not used", ctx.checks)
+	}
+}
+
 func alwaysRemains() bool { return true }
