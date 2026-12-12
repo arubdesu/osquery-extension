@@ -3,6 +3,7 @@ package python_project_packages
 import (
 	"math/rand"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -927,5 +928,246 @@ func TestPipenvRecordBudget(t *testing.T) {
 	}
 	if !raceEnabled && allocated > 64<<20 {
 		t.Errorf("allocated %d bytes, want at most 64 MiB", allocated)
+	}
+}
+
+// uvCommit40 is a commit uv reads as a git source's fragment.
+const uvCommit40 = "0123456789abcdef0123456789abcdef01234567"
+
+// uvGitPackage is a git package of a uv.lock at the given source URL, without its fragment.
+func uvGitPackage(name, location string) string {
+	return "[[package]]\nname = \"" + name + "\"\nversion = \"1.0\"\nsource = { git = \"" +
+		location + "#" + uvCommit40 + "\" }\n\n"
+}
+
+// TestUVGitSourcesCompareParsed: uv parses a git source's URL and compares the URL it serializes,
+// so a dependency naming the repository in another spelling of the same URL names the package,
+// two packages whose URLs serialize alike are one ID, and a URL this table does not serialize
+// is flagged rather than refused.
+func TestUVGitSourcesCompareParsed(t *testing.T) {
+	root := func(location string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+			"dependencies = [{ name = \"demo\", source = { git = \"" + location + "#" + uvCommit40 +
+			"\" } }]\n\n"
+	}
+	for name, testCase := range map[string]struct {
+		lock                 string
+		malformed, unchecked bool
+	}{
+		"default port": {uvLock(root("https://example.com:443/repo?rev=v1"),
+			uvGitPackage("demo", "https://example.com/repo?rev=v1")), false, false},
+		"host case and slashes": {uvLock(root("HTTPS:/Example.COM/a/./b/../repo"),
+			uvGitPackage("demo", "https://example.com/a/repo")), false, false},
+		"ssh port zeros": {uvLock(root("ssh://git@example.com:022/repo"),
+			uvGitPackage("demo", "ssh://git@example.com:22/repo")), false, false},
+		"other path": {uvLock(root("https://example.com/other"),
+			uvGitPackage("demo", "https://example.com/repo")), true, false},
+		"other query spelling": {uvLock(root("https://example.com/repo?rev=%76"),
+			uvGitPackage("demo", "https://example.com/repo?rev=v")), true, false},
+		"duplicate": {uvLock(uvGitPackage("demo", "https://Example.com/repo"),
+			uvGitPackage("demo", "https://example.com/repo")), true, false},
+		"not serialized here": {uvLock(root("https://exämple.com/repo"),
+			uvGitPackage("demo", "https://xn--exmple-cua.com/repo")), false, true},
+	} {
+		result := parseUV([]byte(testCase.lock))
+		if result.Malformed != testCase.malformed || (result.Unchecked > 0) != testCase.unchecked {
+			t.Errorf("%s: malformed %v, %d unchecked, want %v, %v", name, result.Malformed,
+				result.Unchecked, testCase.malformed, testCase.unchecked)
+		}
+	}
+}
+
+// TestUVArtifactFields: uv reads an sdist's and a wheel's `size` as an unsigned integer, its
+// `url` and `path` as strings and its `upload-time` as a timestamp.
+func TestUVArtifactFields(t *testing.T) {
+	wheel := "{ url = \"https://files.example.com/demo-1.0-py3-none-any.whl\", hash = \"" +
+		wheelHash + "\"%s }"
+	sdist := "{ url = \"https://files.example.com/demo-1.0.tar.gz\", hash = \"" + sdistHash + "\"%s }"
+	for extra, want := range map[string]string{
+		"":                                       "read",
+		", size = 0":                             "read",
+		", size = 12345":                         "read",
+		", size = -1":                            "malformed",
+		", size = 1.5":                           "malformed",
+		`, size = "1"`:                           "malformed",
+		`, upload-time = "2024-08-30T19:00:00Z"`: "read",
+		`, upload-time = "2024-08-30T19:00:00.123Z"`:  "read",
+		`, upload-time = "2024-02-30T19:00:00Z"`:      "malformed",
+		`, upload-time = "2024-08-30 19:00:00+02:00"`: "unchecked",
+		", upload-time = 2024-08-30T19:00:00Z":        "unchecked",
+	} {
+		for _, kind := range []string{"wheel", "sdist"} {
+			table := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+				"source = { registry = \"https://pypi.org/simple\" }\n"
+			if kind == "wheel" {
+				table += "wheels = [" + strings.Replace(wheel, "%s", extra, 1) + "]\n"
+			} else {
+				table += "sdist = " + strings.Replace(sdist, "%s", extra, 1) + "\n"
+			}
+			result := parseUV([]byte(uvLock(table)))
+			got := "read"
+			switch {
+			case result.Malformed:
+				got = "malformed"
+			case result.Unchecked > 0:
+				got = "unchecked"
+			}
+			if got != want {
+				t.Errorf("%s%s: %s, want %s", kind, extra, got, want)
+			}
+		}
+	}
+	if result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+		"source = { registry = \"https://pypi.org/simple\" }\nsdist = { url = 1 }\n"))); !result.Malformed {
+		t.Errorf("an sdist url that is not a string was read")
+	}
+}
+
+// TestUVSourceVariants: uv reads a source as the first of its untagged forms whose fields have
+// the types it reads, so a registry that is not a string falls through to a later form, and a git
+// form whose URL uv refuses is not passed over.
+func TestUVSourceVariants(t *testing.T) {
+	for source, want := range map[string]bool{
+		`{ registry = 1, directory = "../lib" }`: true,
+		`{ registry = 1 }`:                       false,
+		`{ git = 1, path = "../lib" }`:           true,
+		`{ url = "https://example.com/a.tar.gz", subdirectory = 1, directory = "../lib" }`: true,
+		`{ git = "https://example.com/repo", directory = "../lib" }`:                       false,
+	} {
+		lock := uvLock(uvRoot+uvRegistry("requests", "2.32.3")+uvRegistry("pytest", "8.3.3"),
+			"[[package]]\nname = \"lib\"\nversion = \"1.0\"\nsource = "+source+"\n\n")
+		if result := parseUV([]byte(lock)); result.Malformed == want {
+			t.Errorf("%s: malformed %v, want read %v", source, result.Malformed, want)
+		}
+	}
+}
+
+// TestUVGitArchivePath: a git package's `path` names a wheel or source archive in the
+// repository, and uv refuses one with another extension.
+func TestUVGitArchivePath(t *testing.T) {
+	for query, want := range map[string]bool{
+		"":                           true,
+		"?path=dist/demo-1.0.tar.gz": true,
+		"?path=dist/demo-1.0.zip":    true,
+		"?path=dist/demo-1.0.TAR.gz": true,
+		"?path=README.md":            false,
+		"?path=dist/.tar.gz":         false,
+		"?path=dist/demo-1.0.WHL":    false,
+		"?path=README.md&path=a.tgz": true,
+	} {
+		if result := parseUV([]byte(uvLock(uvGitPackage("demo", "https://example.com/repo"+query)))); result.Malformed == want {
+			t.Errorf("%q: malformed %v, want read %v", query, result.Malformed, want)
+		}
+	}
+}
+
+// TestUVManifestDeclarationForks: a virtual workspace's requirement that selects by a marker, a
+// specifier or a source, of a name two packages have, may declare only one of them, so neither
+// takes the declaration's relationship, type or group, and each counts a dropped value. One that
+// selects nothing declares both.
+func TestUVManifestDeclarationForks(t *testing.T) {
+	member := "[[package]]\nname = \"member\"\nversion = \"0.1.0\"\nsource = { editable = \"member\" }\n" +
+		"dependencies = [{ name = \"demo\", version = \"2.0\", source = { registry = \"https://pypi.org/simple\" } }]\n\n"
+	for requirement, want := range map[string]string{
+		`{ name = "demo", marker = "sys_platform == 'linux'" }`: "withheld",
+		`{ name = "demo", specifier = ">=1,<2" }`:               "withheld",
+		`{ name = "demo" }`: "declared",
+	} {
+		lock := "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[manifest]\n" +
+			"members = [\"member\"]\n\n[manifest.dependency-groups]\nlint = [" + requirement + "]\n\n" +
+			member + uvRegistry("demo", "1.0") + uvRegistry("demo", "2.0")
+		result := parseUV([]byte(lock))
+		if result.Malformed {
+			t.Fatalf("%s: malformed", requirement)
+		}
+		for _, entry := range result.Entries {
+			got := "declared"
+			if entry.Relationship == "" && len(entry.Groups) == 0 {
+				got = "withheld"
+			} else if entry.Relationship != relationshipDirectRoot ||
+				!slices.Equal(entry.Groups, []string{"lint"}) {
+				got = entry.Relationship + " " + strings.Join(entry.Groups, ",")
+			}
+			if entry.Version == "1.0" && got != want {
+				t.Errorf("%s: demo 1.0 %s, want %s", requirement, got, want)
+			}
+		}
+		if want == "withheld" && result.DroppedValues != 2 {
+			t.Errorf("%s: %d dropped values, want 2", requirement, result.DroppedValues)
+		}
+	}
+}
+
+// TestPoetryPackageVersions: Poetry parses each package's `version` (`Package`) and
+// `python-versions`, which must not be empty (`Package.python_versions`), and fails the file on
+// either.
+func TestPoetryPackageVersions(t *testing.T) {
+	for _, testCase := range []struct{ version, python, want string }{
+		{"2.32.3", ">=3.8,<4", "read"},
+		{"2.32.3", "*", "read"},
+		{"2.32.3", ">=2.7, !=3.0.*, !=3.1.*", "read"},
+		{"2.32.3", "^3.8", "read"},
+		{"2.32.3", "^3.8,!=3.9", "unchecked"},
+		{"2.32.3", ">=3.12+K", "read"},
+		{"2.32.3", ">=3.8 || <2", "read"},
+		{"2.32.3", "not-a-constraint", "malformed"},
+		{"2.32.3", ">=3.9,<3.8", "malformed"},
+		{"2.32.3", ">=3.8,<3.8", "malformed"},
+		{"2.32.3", "==3.8,!=3.8.*", "malformed"},
+		{"2.32.3", ">=3.8,<3.9,!=3.8.*", "malformed"},
+		{"2.32.3", ">=3.8,<3.10,!=3.8.*", "read"},
+		{"2.32.3", ">=2.7, !=3.0.*, !=3.1.*, <4", "read"},
+		{"2.32.3", ">3.8,<=3.8.0", "malformed"},
+		{"2.32.3", ">3.8,<3.8.1,!=3.8.0.1", "read"},
+		{"2.32.3", ">=3.8a1,<3.8", "unchecked"},
+		{"2.32.3", "==3.8", "read"},
+		{" 2.32.3\n", ">=3.8", "read"},
+		{"2.32.3+\u212a", ">=3.8", "unchecked"},
+		{"2.32.3+k", ">=3.8", "read"},
+		{"not-a-version", ">=3.8", "malformed"},
+		{"2.32.3", ">=3.12+\u212a", "unchecked"},
+	} {
+		table := "[[package]]\nname = \"requests\"\nversion = \"" + strings.ReplaceAll(testCase.version, "\n", `\n`) +
+			"\"\ndescription = \"\"\noptional = false\npython-versions = \"" + testCase.python +
+			"\"\ngroups = [\"main\"]\n" + poetryFiles + "\n\n"
+		result := parsePoetry([]byte(poetryLock("2.1", table)))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != testCase.want {
+			t.Errorf("version %q, python-versions %q: %s, want %s", testCase.version,
+				testCase.python, got, testCase.want)
+		}
+	}
+}
+
+// TestPipenvSelectedSource: pipenv takes the first repository key of `VCS_LIST` that is present,
+// and `file` before `path`, whatever their values, and uses only that one.
+func TestPipenvSelectedSource(t *testing.T) {
+	lock := func(entries string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}]}, "default": {` + entries + `}}`))
+	}
+	both := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": []}, ` +
+		`"default": {"a": {"version": "==1.0", "file": "dist/a.whl", "path": "dist/b.whl"}}, ` +
+		`"develop": {"a": {"version": "==1.0", "file": "dist/a.whl"}}}`))
+	if len(both.Entries) != 1 || both.Entries[0].Kind != kindLocal {
+		t.Errorf("file and path, and the same file: %+v, want one local entry", both.Entries)
+	}
+	empty := lock(`"a": {"version": "==1.0", "git": "", "svn": "https://svn.example.com/a"}`)
+	if len(empty.Entries) != 1 || empty.Entries[0].Kind != "" || empty.DroppedValues != 1 {
+		t.Errorf("an empty git key before svn: %+v, want no kind and one dropped value", empty)
+	}
+	svn := lock(`"a": {"version": "==1.0", "svn": "https://svn.example.com/a"}`)
+	if len(svn.Entries) != 1 || svn.Entries[0].Host != "svn.example.com" {
+		t.Errorf("svn alone: %+v, want its host", svn)
+	}
+	emptyFile := lock(`"a": {"version": "==1.0", "file": "", "path": "dist/b.whl"}`)
+	if len(emptyFile.Entries) != 1 || emptyFile.Entries[0].Kind != "" || emptyFile.DroppedValues != 1 {
+		t.Errorf("an empty file before path: %+v, want no kind and one dropped value", emptyFile)
 	}
 }

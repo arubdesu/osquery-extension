@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -73,6 +74,10 @@ type uvDependency struct {
 	// edge is a package dependency's extras and marker, which with the package it names tell
 	// apart two edges, and which uvKey leaves out.
 	edge string
+	// selective is true for a manifest requirement with a key other than its name, extras and
+	// groups, such as a marker, a specifier or a source, which may select some of the packages of
+	// its name and not others. uvKey leaves it out.
+	selective bool
 }
 
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
@@ -137,8 +142,17 @@ func parseUV(data []byte) parseResult {
 		unchecked += read.unchecked
 	}
 	resolver := newUVResolver(packages)
-	if !budget.spent && !resolver.check(packages) {
-		return malformed
+	// A git URL this table does not serialize as uv does may name a package in another spelling,
+	// or be another spelling of a package of the same name and version, so whether uv reads the
+	// file is not known when a dependency names no package or such a package has a twin.
+	if !budget.spent {
+		checked := resolver.check(packages)
+		switch unserialized := uvGitUnserialized(packages, resolver); {
+		case !checked && !unserialized.any:
+			return malformed
+		case !checked || unserialized.twin:
+			unchecked++
+		}
 	}
 	gathered := newCollector(strconv.FormatInt(version, 10))
 	listUVPackages(gathered, packages, manifestSections, members, resolver)
@@ -146,6 +160,37 @@ func parseUV(data []byte) parseResult {
 	result := gathered.finish()
 	result.Unchecked = unchecked
 	return result
+}
+
+// uvGitUnserialized reports whether a package's or a dependency's git source is a URL uvGitKey
+// does not serialize, and whether such a package shares its name and version with another git
+// package.
+func uvGitUnserialized(packages []uvPackage, resolver uvResolver) (found struct{ any, twin bool }) {
+	unserialized := func(kind, location string) bool {
+		_, serialized := uvGitKey(location)
+		return kind == "git" && !serialized
+	}
+	// gitVersions counts the git packages of each name and version, and risky marks those with
+	// one this table does not serialize.
+	gitVersions, risky := map[[2]string]int{}, map[[2]string]bool{}
+	for index, read := range packages {
+		key := [2]string{resolver.own[index].name, resolver.own[index].version}
+		if read.sourceKind == "git" {
+			gitVersions[key]++
+		}
+		if unserialized(read.sourceKind, read.sourceValue) {
+			found.any, risky[key] = true, true
+		}
+		for _, section := range read.sections {
+			for _, dependency := range section.dependencies {
+				found.any = found.any || unserialized(dependency.sourceKind, dependency.sourceValue)
+			}
+		}
+	}
+	for key := range risky {
+		found.twin = found.twin || gitVersions[key] > 1
+	}
+	return found
 }
 
 // uvResolver finds the package a dependency names as uv's `PackageIdForDependency::unwire` does:
@@ -398,12 +443,16 @@ func uvVersionNumbers(version string) bool {
 
 // uvKey is a package or dependency as uv compares them: its name normalized as PEP 503 defines
 // it (`PackageName`), its version as PEP 440 defines equal versions, so `1.0` and `1.0.0` are one
-// version, and a path, a source tree's, a local registry's or a subdirectory, by its components.
+// version, a git source by the URL rust-url serializes (uvGitKey), and a path, a source tree's, a
+// local registry's or a subdirectory, by its components.
 func uvKey(dependency uvDependency) uvDependency {
-	dependency.edge = ""
+	dependency.edge, dependency.selective = "", false
 	dependency.name = pep503Name(dependency.name)
 	dependency.version = pep440Key(uvTrimVersion(dependency.version))
 	isURL := dependency.sourceKind == "registry" && uvRegistryURL(dependency.sourceValue)
+	if dependency.sourceKind == "git" {
+		dependency.sourceValue, _ = uvGitKey(dependency.sourceValue)
+	}
 	if dependency.sourceKind != "git" && dependency.sourceKind != "url" && !isURL {
 		dependency.sourceValue = uvPathKey(dependency.sourceValue)
 	}
@@ -433,6 +482,119 @@ func uvPathKey(path string) string {
 	}
 	return key
 }
+
+// uvGitKey returns a git source's URL as rust-url serializes it, which uv keeps and compares
+// (`Source::Git(UrlString::from(url), ...)` after `SafeUrl::parse`), and reports whether this
+// table serializes it as rust-url does. The scheme and a special scheme's host are lowercased,
+// `http` and `https` read any run of slashes or backslashes before the host, a special scheme's
+// `\` is `/`, an empty or default port is dropped and a port's leading zeros are removed, dot
+// segments are removed, and an empty special path is `/`. The query and fragment are kept as
+// written. A URL with a byte past ASCII, a space or control character, a character rust-url
+// percent-encodes, a `%` or a number in the host, an IDNA label, an IPv6 address, user
+// information with an empty part or another character, or a `file` URL with a host or a drive
+// letter is not one this table serializes.
+func uvGitKey(location string) (string, bool) {
+	scheme, rest, _ := strings.Cut(location, ":")
+	scheme = strings.ToLower(scheme)
+	for _, char := range []byte(rest) {
+		if char <= ' ' || char >= 0x7f || strings.IndexByte("\"<>^`{}", char) >= 0 {
+			return location, false
+		}
+	}
+	special := scheme != "ssh"
+	beforeFragment, fragment, hasFragment := strings.Cut(rest, "#")
+	body, query, hasQuery := strings.Cut(beforeFragment, "?")
+	if special {
+		body = strings.ReplaceAll(body, `\`, "/")
+		if hasQuery && strings.Contains(query, "'") {
+			return location, false
+		}
+	}
+	var authority string
+	hasAuthority := false
+	switch {
+	case scheme == "http" || scheme == "https":
+		authority, hasAuthority = strings.TrimLeft(body, "/"), true
+	default:
+		authority, hasAuthority = strings.CutPrefix(body, "//")
+	}
+	path := body
+	if hasAuthority {
+		path = ""
+		if end := strings.IndexByte(authority, '/'); end >= 0 {
+			authority, path = authority[:end], authority[end:]
+		}
+	}
+	var built strings.Builder
+	built.WriteString(scheme + ":")
+	if hasAuthority {
+		built.WriteString("//")
+		userinfo, host, hasUser := strings.Cut(authority, "@")
+		if !hasUser {
+			userinfo, host = "", authority
+		}
+		if hasUser {
+			user, password, hasPassword := strings.Cut(userinfo, ":")
+			if user == "" || (hasPassword && password == "") || strings.Trim(userinfo,
+				"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!$&'()*+,%:") != "" {
+				return location, false
+			}
+			built.WriteString(userinfo + "@")
+		}
+		host, port, hasPort := strings.Cut(host, ":")
+		switch {
+		case scheme == "file":
+			if host != "" || hasPort || hasUser {
+				return location, false
+			}
+		case special:
+			host = strings.ToLower(host)
+			if !uvPlainHostRe.MatchString(host) || strings.Contains(host, "xn--") {
+				return location, false
+			}
+			labels := strings.Split(strings.TrimSuffix(host, "."), ".")
+			if strings.Trim(labels[len(labels)-1], "0123456789") == "" ||
+				strings.HasPrefix(labels[len(labels)-1], "0x") {
+				return location, false
+			}
+		default:
+			if host == "" || strings.ContainsAny(host, "%[]") {
+				return location, false
+			}
+		}
+		built.WriteString(host)
+		if hasPort && port != "" {
+			number, err := strconv.Atoi(port)
+			if err != nil {
+				return location, false
+			}
+			if !(scheme == "http" && number == 80) && !(scheme == "https" && number == 443) {
+				built.WriteString(":" + strconv.Itoa(number))
+			}
+		}
+	}
+	if scheme == "file" && len(path) >= 3 && path[0] == '/' && (path[2] == ':' || path[2] == '|') {
+		return location, false
+	}
+	if hasAuthority || strings.HasPrefix(path, "/") {
+		path = uvDotSegments(path, special)
+	}
+	if special && path == "" {
+		path = "/"
+	}
+	built.WriteString(path)
+	if hasQuery {
+		built.WriteString("?" + query)
+	}
+	if hasFragment {
+		built.WriteString("#" + fragment)
+	}
+	return built.String(), true
+}
+
+// uvPlainHostRe is a host of ASCII letters, digits and `-` in labels separated by single dots,
+// with an optional final dot, which rust-url and its IDNA mapping keep as written in lowercase.
+var uvPlainHostRe = regexp.MustCompile(`^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?$`)
 
 // pep503Name is a name as PEP 503 normalizes it: in lowercase, with each run of `-`, `_` and `.`
 // replaced by one `-`.
@@ -544,6 +706,11 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	if read.sourceKind == "registry" && read.version == "" {
 		return read, false
 	}
+	// uv refuses a git package whose `path` names neither a wheel nor a source archive
+	// (`InvalidGitPath` in `PackageWire::unwire`).
+	if read.sourceKind == "git" && !uvGitArchivePath(read.sourceValue) {
+		return read, false
+	}
 	if sdist, present := table["sdist"]; present {
 		fields, ok := sdist.(map[string]any)
 		if !ok {
@@ -551,6 +718,18 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		}
 		if read.hashes, ok = appendUVHash(read.hashes, fields["hash"]); !ok {
 			return read, false
+		}
+		for _, key := range []string{"url", "path"} {
+			if _, ok := optionalString(fields[key]); !ok {
+				return read, false
+			}
+		}
+		ok, unchecked := uvArtifactMetadata(fields)
+		if !ok {
+			return read, false
+		}
+		if unchecked {
+			read.unchecked++
 		}
 	}
 	wheels, ok := tableList(table["wheels"])
@@ -577,6 +756,13 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		}
 		if read.hashes, ok = appendUVHash(read.hashes, wheel["hash"]); !ok {
 			return read, false
+		}
+		metadataOK, metadataUnchecked := uvArtifactMetadata(wheel)
+		if !metadataOK {
+			return read, false
+		}
+		if metadataUnchecked {
+			read.unchecked++
 		}
 		if _, hashed := wheel["hash"]; hashRule && hashed != needsHash {
 			return read, false
@@ -609,6 +795,76 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	}
 	read.sections = append(read.sections, groups...)
 	return read, true
+}
+
+// uvArtifactMetadata reports whether uv reads an sdist's or wheel's `size`, an unsigned 64-bit
+// integer, and `upload-time`, a jiff `Timestamp`, and whether that is unchecked. A size is a
+// TOML integer of at least 0. A timestamp in the form uv writes, `YYYY-MM-DDTHH:MM:SS` with an
+// optional fraction of up to nine digits and `Z`, is read when its date and time exist. jiff reads
+// other forms too, and a TOML date and time is passed to it as a value this table does not
+// follow, so either is unchecked.
+func uvArtifactMetadata(fields map[string]any) (ok, unchecked bool) {
+	if size, present := fields["size"]; present {
+		if number, isInteger := size.(int64); !isInteger || number < 0 {
+			return false, false
+		}
+	}
+	uploaded, present := fields["upload-time"]
+	if !present {
+		return true, false
+	}
+	text, isString := uploaded.(string)
+	if !isString || !uvTimestampRe.MatchString(text) {
+		return true, true
+	}
+	if text[17:19] == "60" {
+		return true, true
+	}
+	_, err := time.Parse(time.RFC3339Nano, text)
+	return err == nil, false
+}
+
+// uvTimestampRe is the timestamp form uv writes.
+var uvTimestampRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$`)
+
+// uvGitArchivePath reports whether a git source's last `path` query pair, when it has one, names
+// a file with an extension `DistExtension::from_path` reads (crates/uv-distribution-filename/src/
+// extension.rs): `whl`, `zip`, `tar`, `tgz`, `tbz`, `txz` or `tlz` as written, or `gz`, `bz2`,
+// `xz`, `lz`, `lzma` or `zst` after a stem whose own extension is `tar` in any case, each as
+// Rust's `Path::extension` reads the last component's name.
+func uvGitArchivePath(location string) bool {
+	rest, _, _ := strings.Cut(location, "#")
+	_, query, _ := strings.Cut(rest, "?")
+	path, present := "", false
+	for pair := range strings.SplitSeq(query, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		if formValue(key) == "path" {
+			path, present = formValue(value), true
+		}
+	}
+	if !present {
+		return true
+	}
+	name, named := rustFileName(path, poetryBackslashSeparates)
+	extension := func(name string) (stem, extension string, found bool) {
+		dot := strings.LastIndexByte(name, '.')
+		if dot <= 0 {
+			return name, "", false
+		}
+		return name[:dot], name[dot+1:], true
+	}
+	stem, last, found := extension(name)
+	if !named || !found {
+		return false
+	}
+	switch last {
+	case "whl", "zip", "tar", "tgz", "tbz", "txz", "tlz":
+		return true
+	case "gz", "bz2", "xz", "lz", "lzma", "zst":
+		_, inner, innerFound := extension(stem)
+		return innerFound && strings.EqualFold(inner, "tar")
+	}
+	return false
 }
 
 // uvLockNames reports whether every name uv reads outside the packages, in fields the table does
@@ -1177,14 +1433,25 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 	if !isTable {
 		return "", "", "", false
 	}
+	// serde tries each form in turn and takes the first whose fields have the types it reads,
+	// ignoring the keys it does not know, and only then checks a git URL, so a git form uv
+	// refuses is not passed over.
 	for _, key := range uvSourceKeys {
-		if found, present := source[key]; present {
-			if location, ok = found.(string); !ok {
-				return "", "", "", false
-			}
-			kind = key
-			break
+		found, isString := source[key].(string)
+		if !isString {
+			continue
 		}
+		if key == "url" {
+			var subdirectoryOK bool
+			if subdirectory, subdirectoryOK = optionalString(source["subdirectory"]); !subdirectoryOK {
+				continue
+			}
+			if _, present := source["subdirectory"]; present {
+				subdirectory = "\x00" + subdirectory
+			}
+		}
+		kind, location = key, found
+		break
 	}
 	// uv parses a git source with rust-url, which first removes each tab and newline and trims
 	// control characters and spaces from both ends, so the cleaned string is the source.
@@ -1193,14 +1460,6 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 	}
 	if kind == "" || (kind == "git" && !uvGitSource(location)) {
 		return "", "", "", false
-	}
-	if kind == "url" {
-		if subdirectory, ok = optionalString(source["subdirectory"]); !ok {
-			return "", "", "", false
-		}
-		if _, present := source["subdirectory"]; present {
-			subdirectory = "\x00" + subdirectory
-		}
 	}
 	return kind, location, subdirectory, true
 }
@@ -1588,6 +1847,11 @@ func readUVDependencies(value any, requirements bool,
 			return nil, false
 		}
 		if requirements {
+			for key := range table {
+				if key != "name" && key != "extras" && key != "groups" {
+					dependency.selective = true
+				}
+			}
 			if budget == nil || budget.name() {
 				dependencies = append(dependencies, dependency)
 			}
@@ -1638,6 +1902,11 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		checked                      *checkedList
 	}
 	declared := map[uvDependency]*declaration{}
+	// uncertain contains, by name, the manifest requirements that select by a marker, a specifier or
+	// a source among several packages of their name. uv matches such a requirement to the
+	// packages its marker and specifier select, which this table does not evaluate, so it may
+	// declare some of them and not others.
+	uncertain := map[uvDependency]*declaration{}
 	// A package's dependency is declared for the one package it names, and a manifest
 	// requirement, a specifier, for every package of its name.
 	declare := func(sections []uvSection, relationship string, requirements bool) {
@@ -1647,10 +1916,14 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 				if requirements || !resolved {
 					key = uvKey(dependency)
 				}
-				each, seen := declared[key]
+				target := declared
+				if requirements && dependency.selective && resolver.count[key.name] > 1 {
+					target = uncertain
+				}
+				each, seen := target[key]
 				if !seen {
 					each = &declaration{groups: map[string]struct{}{}}
-					declared[key] = each
+					target[key] = each
 				}
 				if relationshipRank[relationship] > relationshipRank[each.relationship] {
 					each.relationship = relationship
@@ -1666,7 +1939,7 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	}
 	declare(manifest, relationshipDirectRoot, true)
 	own := make([]bool, len(packages))
-	known := len(members) > 0 || len(declared) > 0
+	known := len(members) > 0 || len(declared) > 0 || len(uncertain) > 0
 	for index, read := range packages {
 		var root bool
 		root, own[index] = uvOwnership(read, members)
@@ -1710,6 +1983,22 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 				each.checked = &checked
 			}
 			found.groups = unionGroups(found.groups, *each.checked)
+		}
+		// A declaration that may not name this package is reported only where it changes nothing:
+		// a relationship or dependency type it would raise, and a group it would add, are left
+		// out and counted.
+		if each, seen := uncertain[uvDependency{name: resolver.own[index].name}]; seen {
+			if relationshipRank[each.relationship] > relationshipRank[found.relationship] {
+				found.relationship, found.declarationWithheld = "", true
+			}
+			if dependencyTypeRank[each.dependencyType] > dependencyTypeRank[found.dependencyType] {
+				found.dependencyType, found.declarationWithheld = "", true
+			}
+			for group := range each.groups {
+				if !slices.Contains(found.groups.values, group) {
+					found.declarationWithheld = true
+				}
+			}
 		}
 		gathered.add(found)
 	}

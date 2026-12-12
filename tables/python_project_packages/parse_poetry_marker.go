@@ -1,9 +1,11 @@
 package python_project_packages
 
 import (
+	"cmp"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -11,20 +13,39 @@ import (
 // error (src/poetry/core/version/markers.py), and whether the answer depends on what this table
 // cannot see: a nesting deeper than poetryMarkerDepth, where Python's recursion limit decides, or
 // a number of more than 4,300 digits, which `int` refuses on Python 3.11 and later only, a version
-// packaging 26.3 matches differently from Python 3.11.5 on (poetrySingleVersion), or two version
-// comparisons that `parse_marker` may merge, one of them not a plain release (poetryMergeClass).
+// packaging 26.3 matches differently from Python 3.11.5 on (poetrySingleVersion), or comparisons
+// that `parse_marker` may merge into one it reads back from text that can differ (poetryMergeClass).
 // `<empty>`, an empty string and `*` are read without parsing. Anything else is lexed and parsed
 // with the grammar in grammars/markers.lark, and each comparison is built as `SingleMarker` builds
 // it.
 func poetryMarker(marker string) (ok, unchecked bool) {
+	return poetryMarkerShared(marker, map[string]uint8{})
+}
+
+// poetryMarkerShared is poetryMarker for one of the marker strings of a lock file, with forms the
+// `in` and `not in` comparisons of the file's strings read before it. `_merge_single_markers`, `cnf`
+// and `dnf` are cached for the whole Poetry process, and `SingleMarker` compares by name, operator
+// and value, not whether the string is on the left, so a merge cached for `"3" in
+// python_full_version` is reused for `python_full_version in "3"`, which has another constraint.
+// A string that has a comparison whose other form the file has already read is unchecked.
+func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bool) {
 	if marker == "<empty>" || marker == "" || marker == "*" {
 		return true, false
 	}
-	parser := poetryMarkerParser{text: marker, versions: map[string]map[string]bool{}}
+	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]int{}, forms: forms}
 	ok = parser.marker()
-	for _, items := range parser.versions {
-		if len(items) > 1 && slices.Contains(slices.Collect(maps.Values(items)), false) {
-			parser.unchecked = true
+	for class, items := range parser.merges {
+		if len(items) < 2 {
+			continue
+		}
+		most := slices.Max(slices.Collect(maps.Values(items)))
+		switch class {
+		case "python", "platform_release":
+			parser.unchecked = parser.unchecked || most > poetryMergeSimple
+		case "platform_release:str":
+			parser.unchecked = parser.unchecked || len(items) > 2 || most > poetryMergeSimple
+		default:
+			parser.unchecked = parser.unchecked || most > poetryMergeCompound
 		}
 	}
 	return ok, parser.unchecked || poetryLongNumber(marker)
@@ -51,14 +72,15 @@ func poetryLongNumber(text string) bool {
 // poetryMarkerParser reads the grammar of markers.lark: `marker: _atom (BOOL_OP _atom)*`,
 // `_atom: item | "(" marker ")"`, and `item` a marker name, an operator and a quoted string, in
 // either order. lark's lexer skips spaces and tabs (WS_INLINE) between tokens, and no token needs
-// a space after it, as no terminal is a prefix of one that can follow it. versions keeps each
-// distinct version comparison by the names `parse_marker` merges it with, and whether its value is
-// a plain release.
+// a space after it, as no terminal is a prefix of one that can follow it. merges keeps each
+// distinct comparison by the class of comparisons `parse_marker` merges it with, and its merge
+// level.
 type poetryMarkerParser struct {
 	text      string
 	pos       int
 	unchecked bool
-	versions  map[string]map[string]bool
+	merges    map[string]map[string]int
+	forms     map[string]uint8
 }
 
 func (parser *poetryMarkerParser) skip() {
@@ -142,50 +164,91 @@ func (parser *poetryMarkerParser) item() bool {
 	if !ok {
 		return false
 	}
-	ok, unchecked := poetrySingleMarker(name, operator, value, !nameFirst)
+	ok, unchecked, level := poetrySingleMarker(name, operator, value, !nameFirst)
 	parser.unchecked = parser.unchecked || unchecked
-	if class := poetryMergeClass(name, !nameFirst); ok && class != "" {
-		if parser.versions[class] == nil {
-			parser.versions[class] = map[string]bool{}
+	if ok {
+		class := poetryMergeClass(name, !nameFirst)
+		if parser.merges[class] == nil {
+			parser.merges[class] = map[string]int{}
 		}
-		parser.versions[class][name+"\x00"+operator+"\x00"+value] = poetryPlainRelease(operator, value)
+		parser.merges[class][name+"\x00"+operator+"\x00"+value] = level
+		if operator == "in" || operator == "not in" {
+			// The comparison as `SingleMarker` compares it, with white space trimmed so that
+			// two values read alike are never missed, and a bit for each side the string is on.
+			canonical := name
+			if alias, found := poetryMarkerAliases[name]; found {
+				canonical = alias
+			}
+			key := canonical + "\x00" + operator + "\x00" + strings.TrimFunc(value, pyIsSpace)
+			form := uint8(1)
+			if !nameFirst {
+				form = 2
+			}
+			if parser.forms[key]|form == 3 {
+				parser.unchecked = true
+			}
+			parser.forms[key] |= form
+		}
 	}
 	return ok
 }
 
-// poetryMergeClass returns the names a version comparison is merged with when `parse_marker`
-// simplifies the marker (`_merge_single_markers`): python_version with python_full_version, and
-// platform_release with itself when it is read as a version, or "" for a comparison it reads as a
-// string.
+// poetryMergeClass returns the class of comparisons `parse_marker` merges a comparison with when
+// it simplifies the marker (`_merge_single_markers`): python_version with python_full_version,
+// platform_release read as a version, platform_release read as a string, and any other name with
+// the names `ALIASES` gives it.
 func poetryMergeClass(name string, swapped bool) string {
 	switch {
 	case poetryPythonVersions[name]:
 		return "python"
-	case name == "platform_release" && !swapped:
-		return name
+	case name == "platform_release" && swapped:
+		return "platform_release:str"
 	}
-	return ""
+	if alias, found := poetryMarkerAliases[name]; found {
+		return alias
+	}
+	return name
 }
 
+// poetryMarkerAliases is `ALIASES` of markers.py.
+var poetryMarkerAliases = map[string]string{"os.name": "os_name", "sys.platform": "sys_platform",
+	"platform.version": "platform_version", "platform.machine": "platform_machine",
+	"platform.python_implementation": "platform_python_implementation",
+	"python_implementation":          "platform_python_implementation"}
+
+// The merge levels of a comparison. A merge of two comparisons of one class builds a constraint,
+// and `SingleMarker` reads it back from its text. For versions, that text is the same kind of
+// version only when every comparison is a plain release (poetryPlainRelease). The merge of
+// `python_version >= "3.8a1"` and `python_full_version >= "3.8.0"` reads `>=3.8a1.0`, which
+// `parse_marker` refuses, and a swapped python_full_version comparison breaks the text edit of
+// `_merge_python_version_single_markers`. For strings, `Constraint.__str__` writes a value as
+// written, so the text is the same only when each value is simple (poetrySimpleLeaf). The text of
+// `os_name in 'a "x"IN'` merged with `os_name != "a"` reads `IN` as an operator and fails. A
+// platform_release string comparison is read back with the version parser's split on `|`, `,`
+// and spaces, so only two simple ones, `in` or `not in`, are known to merge back the same.
+const (
+	poetryMergeSimple = iota
+	poetryMergeCompound
+	poetryMergeOther
+)
+
 // poetryPlainRelease reports whether a comparison's value is a release of numbers only, or a list
-// of them for `in` and `not in`, with an operator other than `===` and `~=`. Merging two such
-// comparisons builds and reads back only versions of the same kind. Merging others may build a
-// marker `parse_marker` refuses, such as `>=3.8a1.0` from `python_version >= "3.8a1"` and
-// `python_full_version >= "3.8.0"`, which this table does not repeat.
+// of them for `in` and `not in`, with an operator other than `===` and `~=`.
 func poetryPlainRelease(operator, value string) bool {
-	values := []string{value}
 	switch operator {
 	case "===", "~=":
 		return false
 	case "in", "not in":
-		values = poetryValueSeparatorRe.Split(value, -1)
-	}
-	for _, item := range values {
-		if !poetryReleaseOnlyRe.MatchString(item) {
-			return false
+		for rest, more := value, true; more; {
+			var item string
+			item, rest, more = poetryCutValues(rest)
+			if !poetryReleaseOnlyRe.MatchString(item) {
+				return false
+			}
 		}
+		return true
 	}
-	return true
+	return poetryReleaseOnlyRe.MatchString(value)
 }
 
 var poetryReleaseOnlyRe = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*$`)
@@ -245,65 +308,131 @@ var (
 
 // poetrySingleMarker reports whether `SingleMarker(name, constraint, swapped_name_value)` builds a
 // comparison without an error, for the constraint `_compact_markers` gives it: `"value" op` when
-// the string is on the left and `op value` otherwise, and whether that depends on the Python that
-// runs Poetry.
-func poetrySingleMarker(name, operator, value string, swapped bool) (ok, unchecked bool) {
-	constraint := operator + " " + value
+// the string is on the left and `op value` otherwise, whether that depends on the Python that runs
+// Poetry, and its merge level.
+func poetrySingleMarker(name, operator, value string, swapped bool) (ok, unchecked bool, level int) {
+	// A comparison other than `in` and `not in` parses the constraint as `_compact_markers` gives
+	// it, not as _CONSTRAINT_RE_PATTERN_1 reads it.
+	constraint, written := operator+" "+value, value
 	if swapped {
 		// _CONSTRAINT_RE_PATTERN_2, STR_CMP_CONSTRAINT: `in` or `not in` only, and `.+?` needs one
 		// character and no line feed, and the only place its tail reaches the end is the closing
 		// quote.
-		constraint = `"` + value + `" ` + operator
 		if (operator != "in" && operator != "not in") || value == "" ||
 			strings.Contains(value, "\n") {
-			return false, false
+			return false, false, 0
+		}
+		if !poetryPythonVersions[name] {
+			ok, level = poetryGenericConstraint(`"`+value+`" `+operator, name == "extra")
+			return ok, false, level
 		}
 	} else if operator, value, ok = poetryPattern1(operator, value); !ok {
-		return false, false
+		return false, false, 0
 	}
 	inOperator := operator == "in" || operator == "not in"
 	switch {
-	case swapped && !poetryPythonVersions[name]:
-		return poetryGenericConstraint(constraint, name == "extra"), false
 	case poetryVersionLike[name]:
+		level = poetryMergeOther
+		if !swapped && poetryPlainRelease(operator, written) {
+			level = poetryMergeSimple
+		}
+		pep440 := name != "platform_release"
 		if inOperator {
-			var versions []string
-			for _, item := range poetryValueSeparatorRe.Split(value, -1) {
-				parts := strings.Split(item, ".")
-				prefix := "=="
-				if len(parts) <= 2 {
-					parts = append(parts, "*")
-					prefix = ""
-				}
-				if operator == "not in" {
-					prefix = "!="
-				}
-				versions = append(versions, prefix+strings.Join(parts, "."))
-			}
-			glue := ", "
-			if operator == "in" {
-				glue = " || "
-			}
-			constraint = strings.Join(versions, glue)
-		} else if name == "python_full_version" && !swapped {
+			ok, unchecked = poetryVersionIn(operator, value, pep440)
+			return ok, unchecked, level
+		}
+		if name == "python_full_version" {
 			if precision := strings.Count(value, ".") + 1; precision < 3 {
 				constraint += strings.Repeat(".0", 3-precision)
 			}
 		}
-		return poetryVersionConstraint(constraint, name != "platform_release")
+		ok, unchecked = poetryVersionConstraint(constraint, pep440)
+		return ok, unchecked, level
+	case inOperator:
+		ok, level = poetryGenericIn(operator, value, name == "extra")
+		return ok, false, level
 	}
-	if inOperator {
-		prefix, glue := "== ", " || "
+	ok, level = poetryGenericConstraint(constraint, name == "extra")
+	return ok, false, level
+}
+
+// poetryVersionIn is poetryVersionConstraint for the constraint `SingleMarker` builds for `in` and
+// `not in` from each item of the value: `==item`, or `item.*` for an item of one or two parts,
+// with `!=` in front of either for `not in`, joined with ` || ` for `in` and `, ` for `not in`.
+// Items have no space, comma or `|`, so each version is checked on its own. The split on `|`
+// removes white space next to it, and the split of `not in` keeps two versions together, and so
+// refuses them, when the first ends in a character the split does not follow.
+func poetryVersionIn(operator, value string, pep440 bool) (ok, unchecked bool) {
+	for rest, more := value, true; more; {
+		var item string
+		item, rest, more = poetryCutValues(rest)
+		prefix, suffix := "==", ""
+		if strings.Count(item, ".") < 2 {
+			prefix, suffix = "", ".*"
+		}
 		if operator == "not in" {
-			prefix, glue = "!= ", ", "
+			prefix = "!="
 		}
-		values := poetryValueSeparatorRe.Split(value, -1)
-		for index := range values {
-			values[index] = prefix + values[index]
+		version := prefix + item + suffix
+		if operator == "not in" {
+			if more && strings.IndexByte("^~=><-", version[len(version)-1]) >= 0 {
+				return false, false
+			}
+			if !more {
+				version = strings.TrimRightFunc(version, pyIsSpace)
+			}
+		} else {
+			version = strings.TrimFunc(version, pyIsSpace)
 		}
-		constraint = strings.Join(values, glue)
+		ok, flagged := poetrySingleVersion(version, pep440)
+		if !ok {
+			return false, false
+		}
+		unchecked = unchecked || flagged
 	}
-	return poetryGenericConstraint(constraint, name == "extra"), false
+	return true, unchecked
+}
+
+// poetryGenericIn is poetryGenericConstraint for the constraint `SingleMarker` builds for `in` and
+// `not in` from each item of the value, `== item` joined with ` || ` or `!= item` joined with
+// `, `, checked one item at a time, as items have no space, comma or `|`. The splits remove white
+// space before each separator and the end, so each part is the operator and the item without white
+// space after it.
+func poetryGenericIn(operator, value string, extra bool) (ok bool, level int) {
+	count, simple := 0, true
+	for rest, more := value, true; more; {
+		var item string
+		item, rest, more = poetryCutValues(rest)
+		item = strings.TrimRightFunc(item, pyIsSpace)
+		// BASIC_CONSTRAINT reads `== ` and the item, or `==` alone, unless a line feed follows
+		// the white space after the operator. EXTRA_CONSTRAINT also refuses any white space.
+		leaf := strings.TrimLeftFunc(item, pyIsSpace)
+		if strings.Contains(leaf, "\n") || (extra && strings.IndexFunc(leaf, pyIsSpace) >= 0) {
+			return false, 0
+		}
+		count++
+		simple = simple && poetrySimpleLeaf(leaf)
+	}
+	return true, poetryLeafLevel(count, simple)
+}
+
+// poetryLeafLevel is the merge level of a string constraint of count parts.
+func poetryLeafLevel(count int, simple bool) int {
+	switch {
+	case !simple:
+		return poetryMergeOther
+	case count > 1:
+		return poetryMergeCompound
+	}
+	return poetryMergeSimple
+}
+
+// poetrySimpleLeaf reports whether `Constraint.__str__` writes a value as text the generic parser
+// reads back as the same value: not empty, no white space, `|`, `,` or quote, and no operator
+// character first.
+func poetrySimpleLeaf(leaf string) bool {
+	return leaf != "" && strings.IndexByte("=!<>~", leaf[0]) < 0 &&
+		!strings.ContainsAny(leaf, "|,'\"") && strings.IndexFunc(leaf, pyIsSpace) < 0
 }
 
 // poetryPattern1 returns the operator and value `_CONSTRAINT_RE_PATTERN_1`,
@@ -349,8 +478,44 @@ func pyRuneBoundary(text string, index int) bool {
 	return index == len(text) || text[index] < 0x80 || text[index] >= 0xC0
 }
 
-// poetryValueSeparatorRe is `SingleMarker.VALUE_SEPARATOR_RE`, which splits an `in` value.
-var poetryValueSeparatorRe = regexp.MustCompile(`[ ,|]+`)
+// poetryCutValues returns the text before the first match of `SingleMarker.VALUE_SEPARATOR_RE`,
+// `[ ,|]+`, the text after it, and whether there was a match, which `re.split` splits on.
+func poetryCutValues(text string) (before, after string, found bool) {
+	start := strings.IndexAny(text, " ,|")
+	if start < 0 {
+		return text, "", false
+	}
+	end := start
+	for end < len(text) && strings.IndexByte(" ,|", text[end]) >= 0 {
+		end++
+	}
+	return text[:start], text[end:], true
+}
+
+// poetryCutOr returns the text before the first match of the generic `_parse_constraint`'s split
+// on `|`, `\s*\|\|?\s*`, the text after it, and whether there was a match.
+func poetryCutOr(text string) (before, after string, found bool) {
+	return poetryCut(text, "|")
+}
+
+// poetryCutAnd is poetryCutOr for the split on a comma, `\s*,\s*`.
+func poetryCutAnd(text string) (before, after string, found bool) {
+	return poetryCut(text, ",")
+}
+
+// poetryCut cuts text around the first separator, `|` with an optional second `|` or a comma,
+// with the white space before and after it.
+func poetryCut(text, separator string) (before, after string, found bool) {
+	start := strings.Index(text, separator)
+	if start < 0 {
+		return text, "", false
+	}
+	end := start + 1
+	if separator == "|" && strings.HasPrefix(text[end:], "|") {
+		end++
+	}
+	return strings.TrimRightFunc(text[:start], pyIsSpace), strings.TrimLeftFunc(text[end:], pyIsSpace), true
+}
 
 // pySpace is Python's `\s` and `str.isspace` for a str: ASCII white space, the four information
 // separators, and Unicode's other white space.
@@ -377,9 +542,6 @@ func pyFullMatch(pattern *regexp.Regexp, text string) bool {
 }
 
 var (
-	// poetryOrSplitRe and poetryAndSplitRe are the splits of the generic `_parse_constraint`.
-	poetryOrSplitRe  = regexp.MustCompile(`[` + pySpace + `]*\|\|?[` + pySpace + `]*`)
-	poetryAndSplitRe = regexp.MustCompile(`[` + pySpace + `]*,[` + pySpace + `]*`)
 	// poetryBasicRe and poetryExtraRe are BASIC_CONSTRAINT and EXTRA_CONSTRAINT of
 	// constraints/generic/parser.py.
 	poetryBasicRe = regexp.MustCompile(`^(?:!=|==?=?)?[` + pySpace + `]*[^\n]+?[` + pySpace + `]*$`)
@@ -389,19 +551,26 @@ var (
 // poetryGenericConstraint reports whether the generic `parse_constraint` or
 // `parse_extra_constraint` reads a constraint: split on `|` or `||` and then on `,`, each part a
 // quoted string compared with `in` or `not in` (STR_CMP_CONSTRAINT), or an optional `==`, `=`,
-// `===` or `!=` and a value, with no white space in it for an extra.
-func poetryGenericConstraint(constraint string, extra bool) bool {
+// `===` or `!=` and a value, with no white space in it for an extra, and its merge level.
+func poetryGenericConstraint(constraint string, extra bool) (ok bool, level int) {
 	if constraint == "*" {
-		return true
+		return true, poetryMergeOther
 	}
-	for _, or := range poetryOrSplitRe.Split(strings.TrimFunc(constraint, pyIsSpace), -1) {
-		for _, part := range poetryAndSplitRe.Split(or, -1) {
-			if operator, matched := poetryStringComparison(part); matched {
+	count, simple := 0, true
+	for rest, more := strings.TrimFunc(constraint, pyIsSpace), true; more; {
+		var or string
+		or, rest, more = poetryCutOr(rest)
+		for parts, again := or, true; again; {
+			var part string
+			part, parts, again = poetryCutAnd(parts)
+			count++
+			if operator, value, matched := poetryStringComparison(part); matched {
 				// `Constraint` looks the operator up, so another spelling `(?i)` matched fails,
 				// and `ExtraConstraint` allows `==` and `!=` only.
 				if extra || (operator != "in" && operator != "not in") {
-					return false
+					return false, 0
 				}
+				simple = simple && poetrySimpleLeaf(value)
 				continue
 			}
 			pattern := poetryBasicRe
@@ -409,22 +578,31 @@ func poetryGenericConstraint(constraint string, extra bool) bool {
 				pattern = poetryExtraRe
 			}
 			if !pyFullMatch(pattern, part) {
-				return false
+				return false, 0
 			}
+			// The value after the operator the pattern's greedy `(?:!=|==?=?)?` takes, where an
+			// `===` operator is not one this table compares.
+			leaf := strings.TrimPrefix(part, "!=")
+			if leaf == part {
+				leaf = strings.TrimPrefix(strings.TrimPrefix(part, "=="), "=")
+			}
+			simple = simple && !strings.HasPrefix(part, "===") &&
+				poetrySimpleLeaf(strings.TrimFunc(leaf, pyIsSpace))
 		}
 	}
-	return true
+	return true, poetryLeafLevel(count, simple)
 }
 
 // poetryStringComparison matches STR_CMP_CONSTRAINT,
-// `(?ix)^(['"])(.+?)\1\s*(not\sin|in)$`, and returns the operator its lazy value leaves.
-func poetryStringComparison(part string) (string, bool) {
+// `(?ix)^(['"])(.+?)\1\s*(not\sin|in)$`, and returns the operator its lazy value leaves and the
+// value.
+func poetryStringComparison(part string) (operator, value string, matched bool) {
 	if part == "" || (part[0] != '"' && part[0] != '\'') {
-		return "", false
+		return "", "", false
 	}
 	for end := 2; end < len(part); end++ {
 		if part[end-1] == '\n' {
-			return "", false
+			return "", "", false
 		}
 		if part[end] != part[0] {
 			continue
@@ -434,10 +612,10 @@ func poetryStringComparison(part string) (string, bool) {
 			tail = trimmed
 		}
 		if poetryInRe.MatchString(tail) {
-			return tail, true
+			return tail, part[1:end], true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // poetryInRe is `not\sin|in` with Python's case folding, where `i` also matches `ı` and `İ`.
@@ -475,9 +653,15 @@ func poetryVersionConstraint(constraint string, pep440 bool) (ok, unchecked bool
 	if constraint == "*" {
 		return true, false
 	}
-	for _, or := range poetryOrSplitRe.Split(strings.TrimFunc(constraint, pyIsSpace), -1) {
+	for rest, more := strings.TrimFunc(constraint, pyIsSpace), true; more; {
+		var or string
+		or, rest, more = poetryCutOr(rest)
 		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
-		for _, part := range poetryAndSplit(or) {
+		parts := []string{or}
+		if strings.ContainsAny(or, " ,") {
+			parts = poetryAndSplit(or)
+		}
+		for _, part := range parts {
 			ok, flagged := poetrySingleVersion(part, pep440)
 			if !ok {
 				return false, false
@@ -486,6 +670,222 @@ func poetryVersionConstraint(constraint string, pep440 bool) (ok, unchecked bool
 		}
 	}
 	return true, unchecked
+}
+
+// poetryPackageVersion reports whether poetry-core's `Version.parse` reads a package's version
+// (`Package._set_version`), `^\s*VERSION_PATTERN\s*$` with IGNORECASE, and whether that depends
+// on the packaging release or the Python version, as poetrySingleVersion and poetryLongNumber
+// describe.
+func poetryPackageVersion(version string) (ok, unchecked bool) {
+	trimmed := strings.TrimFunc(version, pyIsSpace)
+	lowered := strings.Map(func(char rune) rune {
+		if char >= 'A' && char <= 'Z' {
+			return char + 'a' - 'A'
+		}
+		return char
+	}, trimmed)
+	if poetryCompleteVersionRe.MatchString(lowered) {
+		return true, poetryLongNumber(trimmed)
+	}
+	folded := poetryFoldLetters.Replace(lowered)
+	return folded != lowered && poetryCompleteVersionRe.MatchString(strings.ToLower(folded)), true
+}
+
+var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
+
+// poetryPythonConstraint reports whether `Package.python_versions` reads a package's
+// `python-versions`: `parse_marker_version_constraint` reads it (poetryVersionConstraint) and the
+// constraint is not empty, and whether that is unchecked. Emptiness is decided for releases of
+// numbers only: each `||` branch's bounds from `>`, `>=`, `<`, `<=` and `==` are compared, and a
+// branch is not empty when its bounds leave a range, or a version no `!=` excludes. A branch with
+// another kind of constraint, or with a bounded range and an exclusion, is decided only when the
+// rest of the constraint is not empty, and is otherwise unchecked.
+func poetryPythonConstraint(constraint string) (ok, unchecked bool) {
+	ok, unchecked = poetryVersionConstraint(constraint, true)
+	if !ok || strings.TrimFunc(constraint, pyIsSpace) == "*" {
+		return ok, unchecked
+	}
+	undecided := false
+	for rest, more := strings.TrimFunc(constraint, pyIsSpace), true; more; {
+		var or string
+		or, rest, more = poetryCutOr(rest)
+		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
+		switch poetryBranchEmpty(poetryAndSplit(or)) {
+		case poetryNotEmpty:
+			return true, unchecked
+		case poetryUndecided:
+			undecided = true
+		}
+	}
+	return undecided, undecided
+}
+
+// The answers poetryBranchEmpty gives.
+const (
+	poetryNotEmpty = iota
+	poetryEmpty
+	poetryUndecided
+)
+
+// poetryBranchEmpty reports whether the intersection of a branch's constraints is empty.
+func poetryBranchEmpty(parts []string) int {
+	type bound struct {
+		release   []int
+		inclusive bool
+		set       bool
+	}
+	var lower, upper bound
+	var excluded [][]int
+	var excludedPrefixes [][]int
+	// other is a constraint this does not compare, and looseLower and looseUpper a lower or
+	// upper bound on a version that is not a release of numbers only.
+	other, ranged, looseLower, looseUpper := false, false, false, false
+	for _, part := range parts {
+		match := poetryPlainConstraintRe.FindStringSubmatch(part)
+		if match == nil {
+			switch {
+			case strings.Trim(part, "*xX. ") == "":
+			case strings.HasPrefix(part, ">"):
+				looseLower = true
+			case strings.HasPrefix(part, "<") && !strings.HasPrefix(part, "<>"):
+				looseUpper = true
+			default:
+				other = true
+			}
+			continue
+		}
+		operator, release, wildcard := match[1], poetryRelease(match[2]), match[3] != ""
+		switch {
+		case wildcard && operator == "!=":
+			excludedPrefixes = append(excludedPrefixes, release)
+		case wildcard || operator == "~=" || operator == "^" || operator == "~":
+			// A range of its own, which is never empty, decided here only when nothing else
+			// bounds or excludes.
+			ranged = true
+		case operator == "!=" || operator == "<>":
+			excluded = append(excluded, release)
+		case operator == ">" || operator == ">=" || operator == "" || operator == "==" || operator == "=":
+			inclusive := operator != ">"
+			if !lower.set || poetryCompare(release, lower.release) > 0 ||
+				(poetryCompare(release, lower.release) == 0 && !inclusive) {
+				lower = bound{release, inclusive, true}
+			}
+			if operator == ">" || operator == ">=" {
+				continue
+			}
+			fallthrough
+		default:
+			inclusive := operator != "<"
+			if !upper.set || poetryCompare(release, upper.release) < 0 ||
+				(poetryCompare(release, upper.release) == 0 && !inclusive) {
+				upper = bound{release, inclusive, true}
+			}
+		}
+	}
+	exclusions := len(excluded) > 0 || len(excludedPrefixes) > 0
+	bounded := (lower.set || looseLower) && (upper.set || looseUpper)
+	switch {
+	case other:
+		return poetryUndecided
+	case !ranged && !bounded:
+		// Bounded on at most one side, which no exclusion of a version or a prefix empties.
+		return poetryNotEmpty
+	case looseLower || looseUpper:
+		return poetryUndecided
+	case ranged && (lower.set || upper.set || exclusions):
+		return poetryUndecided
+	case ranged:
+		return poetryNotEmpty
+	}
+	// Both sides are bounded. If any release is allowed, one of these is: the lower bound, the
+	// release just past it or past an excluded release, longer than every release here and so
+	// below any other bound, or the first release past an excluded prefix.
+	allowed := func(release []int) bool {
+		low, high := poetryCompare(release, lower.release), poetryCompare(release, upper.release)
+		if low < 0 || (low == 0 && !lower.inclusive) || high > 0 || (high == 0 && !upper.inclusive) {
+			return false
+		}
+		for _, version := range excluded {
+			if poetryCompare(version, release) == 0 {
+				return false
+			}
+		}
+		for _, prefix := range excludedPrefixes {
+			if poetryHasPrefix(release, prefix) {
+				return false
+			}
+		}
+		return true
+	}
+	length := len(lower.release) + len(upper.release)
+	for _, release := range slices.Concat(excluded, excludedPrefixes) {
+		length += len(release)
+	}
+	past := func(release []int) []int {
+		next := make([]int, length+1)
+		copy(next, release)
+		next[length] = 1
+		return next
+	}
+	candidates := [][]int{lower.release, past(lower.release)}
+	for _, version := range excluded {
+		candidates = append(candidates, past(version))
+	}
+	for _, prefix := range excludedPrefixes {
+		next := slices.Clone(prefix)
+		next[len(next)-1]++
+		candidates = append(candidates, next)
+	}
+	if slices.ContainsFunc(candidates, allowed) {
+		return poetryNotEmpty
+	}
+	return poetryEmpty
+}
+
+// poetryPlainConstraintRe is one constraint on a release of numbers only.
+var poetryPlainConstraintRe = regexp.MustCompile(`^(<>|!=|>=?|<=?|==?|~=|\^|~)?[` + pySpace +
+	`]*([0-9]{1,9}(?:\.[0-9]{1,9})*)(\.\*)?$`)
+
+// poetryRelease returns a release's numbers without trailing zeros, as Poetry compares two.
+func poetryRelease(text string) []int {
+	var release []int
+	for part := range strings.SplitSeq(text, ".") {
+		number, _ := strconv.Atoi(part)
+		release = append(release, number)
+	}
+	return release
+}
+
+// poetryCompare compares two releases with missing numbers read as zero.
+func poetryCompare(left, right []int) int {
+	for index := range max(len(left), len(right)) {
+		var first, second int
+		if index < len(left) {
+			first = left[index]
+		}
+		if index < len(right) {
+			second = right[index]
+		}
+		if first != second {
+			return cmp.Compare(first, second)
+		}
+	}
+	return 0
+}
+
+// poetryHasPrefix reports whether `!=prefix.*` excludes a release: its numbers start with the
+// prefix's, with missing numbers read as zero.
+func poetryHasPrefix(release, prefix []int) bool {
+	for index, number := range prefix {
+		value := 0
+		if index < len(release) {
+			value = release[index]
+		}
+		if value != number {
+			return false
+		}
+	}
+	return true
 }
 
 // poetryAndSplit is `re.split(r"(?<!^)(?<![\^~=>< ,]) *(?<!-)[, ](?!-) *(?!,|$)", text)`.
@@ -528,6 +928,30 @@ func poetryAndSplit(text string) []string {
 // Python 3.11.5 on, so a pre, post or dev label with no number takes the `.` of a `.*` after it,
 // and BASIC_CONSTRAINT then refuses `1.0a.*`, which it reads on Python 3.10.
 func poetrySingleVersion(part string, pep440 bool) (ok, unchecked bool) {
+	// Poetry 2.5.3 allows packaging 24.2 and later, and poetry-core's vendored 26.3 is used only
+	// when nothing imported packaging first. Before 26.0 VERSION_PATTERN is matched with Unicode
+	// IGNORECASE, where `[a-z]` and the letters of the labels also match the Kelvin sign, the long
+	// s, the dotless i and the dotted capital I, which 26.3's `(?a:` does not, so a version read
+	// only with them is unchecked.
+	if !strings.ContainsAny(part, "\u212a\u017f\u0131\u0130") {
+		return poetrySingleVersionASCII(part, pep440)
+	}
+	if folded := poetryFoldLetters.Replace(part); folded != part {
+		if ok, unchecked = poetrySingleVersion(folded, pep440); ok {
+			if direct, _ := poetrySingleVersionASCII(part, pep440); !direct {
+				return true, true
+			}
+		}
+	}
+	return poetrySingleVersionASCII(part, pep440)
+}
+
+// poetryFoldLetters replaces the letters outside ASCII that Python's Unicode IGNORECASE matches
+// to an ASCII letter with that letter.
+var poetryFoldLetters = strings.NewReplacer("\u212a", "k", "\u017f", "s", "\u0131", "i", "\u0130", "i")
+
+// poetrySingleVersionASCII is poetrySingleVersion for packaging 26.3's ASCII matching.
+func poetrySingleVersionASCII(part string, pep440 bool) (ok, unchecked bool) {
 	lowered := strings.Map(func(char rune) rune {
 		if char >= 'A' && char <= 'Z' {
 			return char + 'a' - 'A'

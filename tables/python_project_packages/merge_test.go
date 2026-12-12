@@ -1430,7 +1430,7 @@ func TestUVWheelHashRule(t *testing.T) {
 		`{ url = "https://files.example.com/demo.tar.gz" }`: "yes",
 		`{ path = "dist/demo-1.0.tar.gz" }`:                 "yes",
 		git("?path=sub/demo.tar.gz"):                        "yes",
-		git("?p%61th=sub"):                                  "yes",
+		git("?p%61th=sub.tar.gz"):                           "yes",
 		git("?rev=" + commit):                               "no",
 		git(""):                                             "no",
 		`{ directory = "demo" }`:                            "no",

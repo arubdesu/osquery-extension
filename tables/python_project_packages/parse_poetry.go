@@ -70,6 +70,7 @@ func parsePoetry(data []byte) parseResult {
 	var budget recordBudget
 	cache := poetrySharedFiles{files: sharedFiles, byName: map[string]*poetryNameFiles{}}
 	unchecked := 0
+	forms := map[string]uint8{}
 	for _, table := range tables {
 		if !budget.record() {
 			break
@@ -80,13 +81,14 @@ func parsePoetry(data []byte) parseResult {
 		}
 		if version == poetryGroupsVersion {
 			groups, _ := stringList(table["groups"])
-			parsed, flagged := poetryMarkerStrings(table["markers"], groups)
+			parsed, flagged := poetryMarkerStrings(table["markers"], groups, forms)
 			if !parsed {
 				return malformed
 			}
-			if flagged {
-				unchecked++
-			}
+			found.unchecked = found.unchecked || flagged
+		}
+		if found.unchecked {
+			unchecked++
 		}
 		gathered.add(found)
 	}
@@ -109,9 +111,18 @@ func readPoetryPackage(table map[string]any, version string,
 	if found.version, ok = table["version"].(string); !ok {
 		return found, false
 	}
-	if _, ok = table["python-versions"].(string); !ok {
+	// Poetry parses the version (`Package._set_version`) and `python-versions`
+	// (`Package.python_versions`, which also refuses an empty constraint) of every package.
+	versionOK, versionUnchecked := poetryPackageVersion(found.version)
+	pythonVersions, ok := table["python-versions"].(string)
+	if !ok || !versionOK {
 		return found, false
 	}
+	pythonOK, pythonUnchecked := poetryPythonConstraint(pythonVersions)
+	if !pythonOK {
+		return found, false
+	}
+	found.unchecked = versionUnchecked || pythonUnchecked
 	optional, ok := table["optional"].(bool)
 	if !ok {
 		return found, false
@@ -202,8 +213,9 @@ func poetryMarkers(value any, groups []string) bool {
 // reads with poetry-core's `parse_marker` (poetryMarker): a string `markers` once for each of the
 // package's groups, and a table's value for each of them, so nothing when it has no groups, and
 // whether that depends on what this table cannot see. Poetry reads the groups as a set and
-// caches `parse_marker`, so each distinct string is read once.
-func poetryMarkerStrings(value any, groups []string) (parsed, unchecked bool) {
+// caches `parse_marker`, so each distinct string is read once. forms is poetryMarkerShared's, for
+// the strings of the packages before this one.
+func poetryMarkerStrings(value any, groups []string, forms map[string]uint8) (parsed, unchecked bool) {
 	if len(groups) == 0 {
 		return true, false
 	}
@@ -222,7 +234,7 @@ func poetryMarkerStrings(value any, groups []string) (parsed, unchecked bool) {
 	for _, marker := range markers {
 		if text, isString := marker.(string); isString && !read[text] {
 			read[text] = true
-			ok, flagged := poetryMarker(text)
+			ok, flagged := poetryMarkerShared(text, forms)
 			if !ok {
 				return false, false
 			}

@@ -553,21 +553,28 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		return decoded, json.Unmarshal(value, &decoded) == nil
 	}
 	pin, versionOK := text("version")
-	git, gitOK := text("git")
+	_, gitOK := text("git")
 	reference, referenceOK := text("ref")
 	file, fileOK := text("file")
 	localPath, pathOK := text("path")
 	index, indexOK := text("index")
 	subdirectory, subdirectoryOK := text("subdirectory")
-	// vcs is the first repository pipenv's VCS_LIST names (pipenv/utils/constants.py), and
-	// repository its URL.
-	vcs, repository, vcsOK := "git", git, true
-	for _, key := range []string{"svn", "hg", "bzr"} {
-		other, otherOK := text(key)
-		vcsOK = vcsOK && otherOK
-		if repository == "" && other != "" {
-			vcs, repository = key, other
+	// vcs is the first key of pipenv's VCS_LIST (pipenv/utils/constants.py) the entry has, which
+	// `requirement_from_lockfile` (pipenv/utils/dependencies.py) takes whatever its value, and
+	// repository its URL. After the repositories it takes `file` before `path` the same way.
+	vcs, repository, vcsOK := "", "", true
+	for _, key := range []string{"git", "svn", "hg", "bzr"} {
+		value, valueOK := text(key)
+		vcsOK = vcsOK && valueOK
+		if _, present := entry.fields[key]; present && vcs == "" {
+			vcs, repository = key, value
 		}
+	}
+	_, filePresent := entry.fields["file"]
+	_, pathPresent := entry.fields["path"]
+	local := file
+	if !filePresent {
+		local = localPath
 	}
 	pipArgs := false
 	if value, present := entry.fields["pip_args"]; present && !jsonNull(value) {
@@ -613,7 +620,11 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		found.dependencyType = dependencyTypeDev
 	}
 	switch {
-	case repository != "":
+	case vcs != "" && repository == "", vcs == "" && (filePresent || pathPresent) && local == "":
+		// pipenv builds the requirement from an empty or null value, so where pip takes the
+		// package from is not known.
+		found.location, found.locationOK = resolution{}, false
+	case vcs != "":
 		found.location, found.locationOK = remoteLocation(repository, nil)
 		// A git repository is kind git, and another is remote unless it is a `file:` location.
 		switch {
@@ -624,12 +635,12 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		}
 		found.locationOK = found.locationOK && credentialFree(reference)
 		found.identity = vcs + "+" + repository + "#" + reference + "\x00" + subdirectory
-	case file != "" && urlSchemeRe.MatchString(file):
+	case filePresent && urlSchemeRe.MatchString(file):
 		found.location, found.locationOK = remoteLocation(file, nil)
 		found.identity = file
-	case file != "" || localPath != "":
-		found.location, found.locationOK = localLocation(file + localPath)
-		found.identity = file + localPath
+	case filePresent || pathPresent:
+		found.location, found.locationOK = localLocation(local)
+		found.identity = local
 	default:
 		// A package is withheld and counted unless its source is known: with the setting off, the
 		// source it names, or the first for one that names none (`do_install_dependencies`).

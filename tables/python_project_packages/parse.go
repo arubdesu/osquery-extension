@@ -416,6 +416,12 @@ type candidate struct {
 	relationship   string
 	dependencyType string
 	groups         checkedList
+	// declarationWithheld is true when a declaration that may or may not name this package would
+	// change its relationship, dependency type or groups, which are then not reported.
+	declarationWithheld bool
+	// unchecked is true when the tool may refuse the file over one of the package's values that
+	// this table does not check.
+	unchecked bool
 }
 
 // checkedList is a list of hashes or group names after their checks: the values that pass, each
@@ -514,6 +520,7 @@ const (
 	droppedLocation = iota
 	droppedHashes
 	droppedGroups
+	droppedDeclaration
 	droppedClasses
 )
 
@@ -609,7 +616,8 @@ func (gathered *collector) add(found candidate) {
 	merged.Groups = groups.values
 	merged.HashesRecorded = merged.HashesRecorded || found.hashes.recorded
 	gathered.countDropped(index, [droppedClasses]bool{droppedLocation: !found.locationOK,
-		droppedHashes: found.hashes.dropped, droppedGroups: groups.dropped})
+		droppedHashes: found.hashes.dropped, droppedGroups: groups.dropped,
+		droppedDeclaration: found.declarationWithheld})
 }
 
 // The order in which a merged entry's relationship and dependency type are chosen: a package any

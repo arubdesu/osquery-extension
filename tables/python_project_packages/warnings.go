@@ -41,17 +41,22 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"package grammar, longer than this table reports, or containing a known credential " +
 		"format, or are not structured as the format writes an entry, and are not listed",
 	warnValuesDropped: "values in this lock file, a package's location, file hashes or group " +
-		"names, are outside their grammar, longer than this table reports, or contain a known " +
+		"names, or a uv.lock package's relationship, dependency type or groups from a manifest " +
+		"requirement that may name another package of that name, are outside their grammar, longer than this table reports, or contain a known " +
 		"credential format, a query, a password or a user name other than git, or are a host the " +
 		"tool may not fetch the package from, so they are not reported, and the packages are " +
 		"listed without them, and a location's kind and host are still reported when they pass " +
 		"their checks",
 	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement " +
-		"with a URL or wheel file name with a + in a tag, or a poetry.lock marker nested more " +
-		"than 100 deep, with a number of more than 4300 digits, with a .* after a pre, post or " +
-		"dev label that has no number, or with two version comparisons Poetry may merge, one " +
-		"not a plain release, are in a form the tool reads and this table does not check, so " +
-		"the tool may refuse the file, and its packages are listed",
+		"with a URL, a wheel file name with a + in a tag, a git URL this table compares as " +
+		"written, or an upload time in a form uv may read, or a poetry.lock version, " +
+		"python-versions or marker that only an older packaging release or another Python " +
+		"version reads, a python-versions constraint whose emptiness is not decided, or a " +
+		"marker nested more than 100 deep, with a number of more than 4300 digits, with " +
+		"comparisons Poetry may merge into one it reads back differently, or with a comparison " +
+		"another marker in the file has with the string on the other side, are in a form the " +
+		"tool reads and this table does not check, so the tool may refuse the file, and its " +
+		"packages are listed",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +
 		"reads, so packages past the limit are not listed, or are listed with relationships " +
 		"that can be incomplete",
