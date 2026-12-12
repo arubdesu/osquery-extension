@@ -579,3 +579,92 @@ func TestAnELFRewrittenAfterItsCheckIsParsedAsChecked(t *testing.T) {
 		t.Errorf("allocated %d bytes, want at most 16 MiB", allocated)
 	}
 }
+
+// stagedReader serves stages[n] to the nth read and the last stage to every read after, so
+// two reads of the same bytes can see a file before and after a rewrite.
+type stagedReader struct {
+	stages [][]byte
+	reads  int
+}
+
+func (reader *stagedReader) ReadAt(buffer []byte, offset int64) (int, error) {
+	source := reader.stages[min(reader.reads, len(reader.stages)-1)]
+	reader.reads++
+	if offset >= int64(len(source)) {
+		return 0, io.EOF
+	}
+	count := copy(buffer, source[offset:])
+	if count < len(buffer) {
+		return count, io.EOF
+	}
+	return count, nil
+}
+
+// TestOverlappingELFHeadersAreNotParsed: program headers laid over the section headers are read
+// before them, so a file whose name table is compressed, claiming 64 MiB, when the program
+// headers are read, and uncompressed when the section headers are, would pass the check with the
+// later bytes while debug/elf was served the earlier ones. The overlap is refused, so it
+// allocates nothing like 64 MiB.
+func TestOverlappingELFHeadersAreNotParsed(t *testing.T) {
+	var payload bytes.Buffer
+	chdr := make([]byte, 24)
+	binary.LittleEndian.PutUint32(chdr[0:], 1)      // ELFCOMPRESS_ZLIB
+	binary.LittleEndian.PutUint64(chdr[8:], 64<<20) // ch_size
+	payload.Write(chdr)
+	writer := zlib.NewWriter(&payload)
+	if _, err := writer.Write(make([]byte, 64<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clean := append(smallELF(), payload.Bytes()...)
+	sectionsAt := len(clean) - payload.Len() - 3*64
+	binary.LittleEndian.PutUint64(clean[32:], uint64(sectionsAt)) // e_phoff, over the sections
+	binary.LittleEndian.PutUint16(clean[56:], 4)                  // e_phnum, 224 bytes
+	compressed := append([]byte(nil), clean...)
+	shstrtab := compressed[sectionsAt+2*64:]
+	binary.LittleEndian.PutUint64(shstrtab[8:], 0x800) // SHF_COMPRESSED
+	binary.LittleEndian.PutUint64(shstrtab[24:], uint64(len(clean)-payload.Len()))
+	binary.LittleEndian.PutUint64(shstrtab[32:], uint64(payload.Len()))
+	// The header's two reads see the clean file, the program headers' read the compressed one,
+	// and every read after the clean one.
+	reader := &stagedReader{stages: [][]byte{clean, clean, compressed, clean}}
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(reader, int64(len(clean)), &found)
+	})
+	if allocated > 16<<20 {
+		t.Errorf("allocated %d bytes, want at most 16 MiB", allocated)
+	}
+}
+
+// TestManySymbolsNamingOneLongNameAllocateLittle: a Mach-O with the Go build information section
+// and 2,048 symbols that each name the same 64 KiB string, which debug/macho would copy into
+// every symbol's name, 128 MiB from 100 KB of file, allocates nothing like that, since its
+// symbol table is not parsed.
+func TestManySymbolsNamingOneLongNameAllocateLittle(t *testing.T) {
+	const symbols, nameLength = 2048, 64 << 10
+	image := craftedGoMachO()
+	symbolsAt := len(image)
+	namesAt := symbolsAt + symbols*16
+	image = append(image, make([]byte, symbols*16+nameLength+2)...)
+	for index := range symbols {
+		binary.LittleEndian.PutUint32(image[symbolsAt+index*16:], 1) // n_strx, the long string
+	}
+	copy(image[namesAt+1:], bytes.Repeat([]byte("A"), nameLength))
+	symtab := image[32+72+80:]
+	binary.LittleEndian.PutUint32(symtab[8:], uint32(symbolsAt)) // symoff
+	binary.LittleEndian.PutUint32(symtab[12:], symbols)          // nsyms
+	binary.LittleEndian.PutUint32(symtab[16:], uint32(namesAt))  // stroff
+	binary.LittleEndian.PutUint32(symtab[20:], nameLength+2)     // strsize
+	state := newQueryState(nil, testSeams(), "darwin")
+	found := inspection{format: formatMachO, complete: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	})
+	if allocated > 16<<20 {
+		t.Errorf("allocated %d bytes, want at most 16 MiB", allocated)
+	}
+}

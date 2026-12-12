@@ -56,7 +56,8 @@ func (reader pinnedReader) ReadAt(buffer []byte, offset int64) (int, error) {
 // and reports whether debug/elf may parse it: a header debug/elf reads as this does, with no
 // extended section, program header or name table counts, at most maxELFSections sections and
 // maxELFPrograms program headers, and an uncompressed name table of at most maxELFNameTable
-// bytes whose names, as debug/elf copies them, total at most maxELFNameBytes. The reader it
+// bytes whose names, as debug/elf copies them, total at most maxELFNameBytes, with no two of the
+// header, the program headers, the section headers and the name table overlapping. The reader it
 // returns serves those bytes as read here. A read error, such as the byte budget's refusal, is
 // returned.
 func pinELF(image io.ReaderAt) (io.ReaderAt, bool, error) {
@@ -115,7 +116,7 @@ func pinELF(image io.ReaderAt) (io.ReaderAt, bool, error) {
 	pinned.ranges = append(pinned.ranges, pinnedRange{int64(programsAt), programs},
 		pinnedRange{int64(sectionsAt), sections})
 	if sectionCount == 0 || namesIndex == 0 {
-		return pinned, true, nil
+		return pinned, !overlapping(pinned.ranges), nil
 	}
 	// sh_name, sh_type, sh_flags, sh_offset and sh_size.
 	field := func(index uint64) (name, kind, flags, offset, length uint64) {
@@ -149,7 +150,24 @@ func pinELF(image io.ReaderAt) (io.ReaderAt, bool, error) {
 		return nil, false, nil
 	}
 	pinned.ranges = append(pinned.ranges, pinnedRange{int64(offset), names})
-	return pinned, true, nil
+	return pinned, !overlapping(pinned.ranges), nil
+}
+
+// overlapping reports whether two of ranges share a byte. Each range is read separately, so
+// where two overlap a file rewritten between the reads gives them different bytes there, and the
+// reader would serve debug/elf the first range's, not the ones checked. Go's linker lays the
+// headers and the name table out apart.
+func overlapping(ranges []pinnedRange) bool {
+	for index, first := range ranges {
+		for _, second := range ranges[index+1:] {
+			if len(first.data) > 0 && len(second.data) > 0 &&
+				first.offset < second.offset+int64(len(second.data)) &&
+				second.offset < first.offset+int64(len(first.data)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readAll reads exactly len(buffer) bytes at offset.
