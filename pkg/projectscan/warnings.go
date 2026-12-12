@@ -1,6 +1,7 @@
 package projectscan
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 
@@ -194,9 +195,7 @@ func Catalogue(vocabulary Vocabulary, own map[Code]string) map[Code]string {
 	for code, template := range sentenceTemplates {
 		sentences[code] = replacer.Replace(template)
 	}
-	for code, sentence := range own {
-		sentences[code] = sentence
-	}
+	maps.Copy(sentences, own)
 	return sentences
 }
 

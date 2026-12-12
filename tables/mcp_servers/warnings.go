@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -529,7 +529,7 @@ func warnCodes() []warnCode {
 	for code := range warnSentences {
 		out = append(out, code)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 
@@ -558,14 +558,12 @@ func parseWarning(err error) warning {
 
 	// TOML. Position.Line rather than the deprecated Line field, which the library keeps
 	// only for compatibility.
-	var tomlErr *toml.ParseError
-	if errors.As(err, &tomlErr) {
+	if tomlErr, ok := errors.AsType[*toml.ParseError](err); ok {
 		return base.withKey(tomlErr.LastKey).withLine(tomlErr.Position.Line)
 	}
 
 	// JSON, malformed at the byte level.
-	var syntaxErr *json.SyntaxError
-	if errors.As(err, &syntaxErr) {
+	if syntaxErr, ok := errors.AsType[*json.SyntaxError](err); ok {
 		out := base
 		out.Offset = syntaxErr.Offset
 		return out
@@ -575,8 +573,7 @@ func parseWarning(err error) warning {
 	// struct's field name, so it is a string this package chose; Value is encoding/json's
 	// description of what it found, validated against the closed set of JSON value kinds
 	// rather than trusted.
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &typeErr) {
+	if typeErr, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		out := base
 		out.Offset = typeErr.Offset
 		out.Shape = shapeWrongType

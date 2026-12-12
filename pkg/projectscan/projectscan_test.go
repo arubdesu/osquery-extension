@@ -35,7 +35,7 @@ func fixtureScanner() Scanner[testEntry, struct{}, []string] {
 		MaxOutputBytes: 1 << 20,
 		Parse: func(_ string, data []byte) Parsed[[]string] {
 			var parsed Parsed[[]string]
-			for _, line := range strings.Fields(string(data)) {
+			for line := range strings.FieldsSeq(string(data)) {
 				if line == "bad" {
 					parsed.Findings = append(parsed.Findings, Warning{Code: "fixture_bad_line"})
 					continue

@@ -3,6 +3,7 @@ package mcp_servers
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -183,9 +184,7 @@ func enabledPlugins(home, owner string) (enablement map[string]bool, known bool,
 	if devclients.NullDocument(data) || json.Unmarshal(data, &doc) != nil {
 		return out, false, []warning{{Code: warnPluginSettingsUnreadable}}
 	}
-	for name, enabled := range doc.EnabledPlugins {
-		out[name] = enabled
-	}
+	maps.Copy(out, doc.EnabledPlugins)
 	return out, true, nil
 }
 

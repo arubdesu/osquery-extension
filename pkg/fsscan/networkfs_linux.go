@@ -4,6 +4,7 @@ package fsscan
 
 import (
 	"os"
+	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,10 +31,5 @@ func onNetworkFilesystem(file *os.File) bool {
 	}
 	// Statfs_t.Type is int64 on amd64 and narrower on some architectures; see
 	// fileOnUserspaceFilesystem.
-	for _, magic := range networkFilesystemMagic {
-		if int64(stat.Type) == magic {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(networkFilesystemMagic, int64(stat.Type))
 }

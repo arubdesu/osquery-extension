@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"regexp"
+	"slices"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -173,12 +174,7 @@ func validToolchain(name string) bool {
 // named sk-payments-service-client is listed. A value that matches is dropped and counted, never
 // published rewritten, so nothing published differs from what the file states.
 func credentialFree(values ...string) bool {
-	for _, value := range values {
-		if redact.ContainsDistinctiveToken(value) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(values, redact.ContainsDistinctiveToken)
 }
 
 // validDownloadedModule applies the stricter rule for a module the go command fetches from a

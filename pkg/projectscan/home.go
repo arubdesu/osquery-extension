@@ -2,6 +2,7 @@ package projectscan
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -230,7 +231,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	for class := range dirUnreadable {
 		classes = append(classes, class)
 	}
-	sort.Slice(classes, func(i, j int) bool { return classes[i] < classes[j] })
+	slices.Sort(classes)
 	for _, class := range classes {
 		note(Warning{Code: WarnProjectDirUnreadable, Count: dirUnreadable[class], Class: class})
 	}

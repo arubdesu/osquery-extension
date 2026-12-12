@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -412,12 +413,7 @@ func homesFromUsers(rows []map[string]string, filter map[string]struct{},
 
 // hasDotDot reports whether a path has a ".." component, with either separator on Windows.
 func hasDotDot(path string) bool {
-	for _, part := range strings.FieldsFunc(path, isPathSeparator) {
-		if part == ".." {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.FieldsFunc(path, isPathSeparator), "..")
 }
 
 // redirectsElsewhere reports whether a directory entry is a link to somewhere else rather

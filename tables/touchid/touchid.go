@@ -72,12 +72,12 @@ func parseBioutil(out []byte) (map[string]string, bool) {
 	s := newLineScanner(out)
 	for s.Scan() {
 		line := strings.TrimSpace(s.Text())
-		idx := strings.Index(line, ":")
-		if idx < 0 {
+		before, after, ok := strings.Cut(line, ":")
+		if !ok {
 			continue
 		}
-		key := strings.TrimSpace(line[:idx])
-		val := strings.TrimSpace(line[idx+1:])
+		key := strings.TrimSpace(before)
+		val := strings.TrimSpace(after)
 		if key == "" || val == "" {
 			continue
 		}

@@ -33,13 +33,13 @@ func TestClaudeApprovalResolver(t *testing.T) {
 	}{
 		{"approved by name", claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalEnabled},
-		{"approved by enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true)}, Known: true},
+		{"approved by enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: new(true)}, Known: true},
 			"srv", approvalEnabled},
 		// An explicit false is not an omission, which is the distinction a plain bool lost.
 		{"explicit false approves nothing",
-			claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false)}, Known: true}, "srv", approvalNotApproved},
+			claudeApproval{Certain: approvalEvidence{EnableAll: new(false)}, Known: true}, "srv", approvalNotApproved},
 		// And it does not revoke a name someone approved individually.
-		{"explicit false with an individual approval", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false), Enabled: nameSetOf("srv")}, Known: true},
+		{"explicit false with an individual approval", claudeApproval{Certain: approvalEvidence{EnableAll: new(false), Enabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalEnabled},
 		{"rejected by name", claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalDisabled},
@@ -48,7 +48,7 @@ func TestClaudeApprovalResolver(t *testing.T) {
 		// rule and the one that stops a rejected server reading as enabled.
 		{"disabled beats enabled", claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("srv"), Disabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalDisabled},
-		{"disabled beats enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true), Disabled: nameSetOf("srv")}, Known: true},
+		{"disabled beats enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: new(true), Disabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalDisabled},
 		// A rejection that was read is decisive even when another source was not, because
 		// no unread source could license running a server this one rejects.
@@ -58,7 +58,7 @@ func TestClaudeApprovalResolver(t *testing.T) {
 		// evidence of non-approval either way.
 		{"unknown when a source failed", claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("other")}},
 			"srv", approvalUnknown},
-		{"enable-all does not survive unknown", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true)}},
+		{"enable-all does not survive unknown", claudeApproval{Certain: approvalEvidence{EnableAll: new(true)}},
 			"srv", approvalUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +72,7 @@ func TestClaudeApprovalResolver(t *testing.T) {
 // merge is a union with conjunctive certainty, so no source's rejection is lost.
 func TestClaudeApprovalMerge(t *testing.T) {
 	a := claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("one")}, Known: true}
-	b := claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("two"), EnableAll: boolPtr(true)}, Known: true}
+	b := claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("two"), EnableAll: new(true)}, Known: true}
 	merged := a.merge(b)
 	if merged.Certain.EnableAll == nil || !*merged.Certain.EnableAll || !merged.Known {
 		t.Errorf("merged = %+v, want EnableAll set true and Known", merged)
@@ -297,10 +297,6 @@ func TestPluginAndWorkspacePassesObserveCancellation(t *testing.T) {
 	}
 }
 
-// boolPtr is the settings shape: these keys are tri-state, so the tests have to express
-// "omitted" as distinct from "false".
-func boolPtr(v bool) *bool { return &v }
-
 // Settings precedence for the one scalar key.
 //
 // enableAllProjectMcpServers is a scalar, and Claude resolves scalars by settings precedence:
@@ -308,7 +304,7 @@ func boolPtr(v bool) *bool { return &v }
 // unrepresentable -- a project-local `false` against a user-level `true` still produced
 // enabled, because an omitted key and a `false` had already collapsed to the same value.
 func TestEnableAllFollowsSettingsPrecedence(t *testing.T) {
-	user := claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true)}, Known: true}
+	user := claudeApproval{Certain: approvalEvidence{EnableAll: new(true)}, Known: true}
 	for _, tc := range []struct {
 		name    string
 		project claudeApproval
@@ -317,10 +313,10 @@ func TestEnableAllFollowsSettingsPrecedence(t *testing.T) {
 		// The project says nothing, so the account-wide value stands.
 		{"project omits the key", claudeApproval{Known: true}, approvalEnabled},
 		// The project opts out, which must win.
-		{"project sets false", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false)}, Known: true},
+		{"project sets false", claudeApproval{Certain: approvalEvidence{EnableAll: new(false)}, Known: true},
 			approvalNotApproved},
 		// The project opts out but approves this server by name.
-		{"project sets false and names the server", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false), Enabled: nameSetOf("srv")}, Known: true},
+		{"project sets false and names the server", claudeApproval{Certain: approvalEvidence{EnableAll: new(false), Enabled: nameSetOf("srv")}, Known: true},
 			approvalEnabled},
 		// A rejection beats everything, from any source.
 		{"project rejects the server", claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("srv")}, Known: true}, approvalDisabled},

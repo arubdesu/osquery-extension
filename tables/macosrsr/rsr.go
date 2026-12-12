@@ -148,7 +148,7 @@ func unmarshalSystemVersionBytesToStruct(byteValue []byte) (SystemVersionPlist, 
 
 // Checks whether we are running on a macOS version that supports RSRs
 func rsrCompatible(systemVersion SystemVersionPlist) (bool, error) {
-	majorVersion := strings.Split(systemVersion.ProductVersion, ".")[0]
+	majorVersion, _, _ := strings.Cut(systemVersion.ProductVersion, ".")
 
 	majorVersionInt, err := strconv.Atoi(majorVersion)
 	if err != nil {

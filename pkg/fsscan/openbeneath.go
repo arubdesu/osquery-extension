@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -404,10 +405,8 @@ func splitSafeComponents(relPath string) ([]string, error) {
 	// nothing, and Clean then collapsed the "..", so the guard passed and the interior ".."
 	// the contract rejects was accepted. os.IsPathSeparator is the platform's own answer to
 	// what separates a component, and on Unix it still admits only "/".
-	for _, part := range strings.FieldsFunc(relPath, isPathSeparator) {
-		if part == ".." {
-			return nil, errors.New("openbeneath: '..' not permitted")
-		}
+	if slices.Contains(strings.FieldsFunc(relPath, isPathSeparator), "..") {
+		return nil, errors.New("openbeneath: '..' not permitted")
 	}
 	cleaned := filepath.Clean(relPath)
 	parts := strings.FieldsFunc(cleaned, isPathSeparator)

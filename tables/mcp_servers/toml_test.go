@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -311,10 +312,8 @@ func splitTOMLSectionPath(header string) ([]string, error) {
 		return nil, errors.New("unterminated quoted key in section header")
 	}
 	parts = append(parts, strings.TrimSpace(current.String()))
-	for _, part := range parts {
-		if part == "" {
-			return nil, errors.New("empty component in section header")
-		}
+	if slices.Contains(parts, "") {
+		return nil, errors.New("empty component in section header")
 	}
 	return parts, nil
 }

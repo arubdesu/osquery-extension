@@ -254,7 +254,7 @@ func guessRemoteTransport(u string, args []string) string {
 	default:
 		return "unknown"
 	}
-	for _, segment := range strings.Split(parsed.Path, "/") {
+	for segment := range strings.SplitSeq(parsed.Path, "/") {
 		switch strings.ToLower(segment) {
 		case "sse", "events":
 			return "sse"
@@ -339,7 +339,7 @@ func newGrammar(settings launcherGrammar, lists map[optionKind]string) launcherG
 	grammar := settings
 	grammar.options = map[string]optionKind{}
 	for kind, list := range lists {
-		for _, name := range strings.Fields(list) {
+		for name := range strings.FieldsSeq(list) {
 			grammar.options[name] = kind
 		}
 	}
@@ -1067,7 +1067,7 @@ func pinsOneVersion(ver string) bool {
 	}
 	// A component that is `x` or `X` is npm's other wildcard spelling: 1.x and 1.2.X each
 	// select a range while looking like an ordinary version.
-	for _, component := range strings.Split(digits, ".") {
+	for component := range strings.SplitSeq(digits, ".") {
 		if component == "x" || component == "X" {
 			return false
 		}
@@ -1128,8 +1128,8 @@ func splitNPMSpec(spec string) (name, ver string) {
 		}
 		return spec[:slash+at], npmPinnedOrEmpty(spec[slash+at+1:])
 	}
-	if at := strings.IndexByte(spec, '@'); at >= 0 {
-		return spec[:at], npmPinnedOrEmpty(spec[at+1:])
+	if before, after, ok := strings.Cut(spec, "@"); ok {
+		return before, npmPinnedOrEmpty(after)
 	}
 	return spec, ""
 }

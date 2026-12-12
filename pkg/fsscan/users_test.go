@@ -357,10 +357,10 @@ func (client *contextBlindClient) QueryRowsContext(_ context.Context,
 func TestListUserHomesObservesCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	client := &contextBlindClient{MockOsqueryClient: utils.MockOsqueryClient{
+	client := &contextBlindClient{
 		Data: map[string][]map[string]string{
 			UsersQuery: {{"username": "alice", "uid": "501", "directory": "/Users/alice"}},
-		}}}
+		}}
 	if _, err := ListUserHomes(ctx, client, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ListUserHomes with a cancelled context = %v, want context.Canceled", err)
 	}
