@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -112,10 +113,9 @@ func readPoetryPackage(table map[string]any, version string,
 		}
 		found.hashes = checkHashes(hashes)
 	} else if _, none := poetryNoFiles[source.kind]; !none {
-		// Poetry keeps only the file a `file` source names, by the last part of its path.
 		named := ""
 		if source.kind == "file" {
-			named = path.Base(strings.ReplaceAll(source.url, `\`, "/"))
+			named = poetryFileName(source.url, poetryBackslashSeparates)
 		}
 		if found.hashes, ok = cache.hashes(found.name, source.kind == "file", named); !ok {
 			return found, false
@@ -144,6 +144,21 @@ func readPoetryPackage(table map[string]any, version string,
 		found.dependencyType = dependencyTypeOptional
 	}
 	return found, true
+}
+
+// poetryBackslashSeparates is true where Python's `Path` reads `\` as a path separator, which is
+// Windows only.
+var poetryBackslashSeparates = runtime.GOOS == "windows"
+
+// poetryFileName returns the name Poetry matches a `file` source's shared files by, the last part
+// of its path, as `Path(url).name` gives it after Poetry resolves the path
+// (`Locker._get_locked_package`). On Windows `\` separates parts too, and elsewhere it is part of
+// a name.
+func poetryFileName(location string, backslashSeparates bool) string {
+	if backslashSeparates {
+		location = strings.ReplaceAll(location, `\`, "/")
+	}
+	return path.Base(location)
 }
 
 // poetryHashes returns the `hash` of each file that has one, and reports whether each is a

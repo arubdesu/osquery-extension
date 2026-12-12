@@ -260,3 +260,46 @@ func TestPipenvMetaIsStreamed(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvCustomCategoryNotAnObject: a custom category that is not an object is one dropped
+// entry, and the other categories are listed.
+func TestPipenvCustomCategoryNotAnObject(t *testing.T) {
+	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+		`, "default": {"requests": {"version": "==2.32.3"}}, "docs": "x", "lint": [1]`)))
+	if result.Malformed || len(result.Entries) != 1 || result.Dropped != 2 {
+		t.Errorf("%+v, want requests listed and two dropped categories", result)
+	}
+}
+
+// TestPipenvFileURLWithoutSlashes: a `file:` value with no `//` is still read as a URL, so it is
+// local and its query is counted.
+func TestPipenvFileURLWithoutSlashes(t *testing.T) {
+	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+		`, "default": {"pkg": {"version": "==1.0", "file": "file:vendor/pkg-1.0.whl?token=abc"},`+
+			` "drive": {"version": "==1.0", "file": "C:/vendor/drive-1.0.whl"}}`)))
+	entries := byName(result)
+	if entries["pkg@1.0"].Kind != kindLocal || entries["drive@1.0"].Kind != kindLocal ||
+		result.DroppedValues != 1 {
+		t.Errorf("%+v, want both local and the query counted", result)
+	}
+}
+
+// TestPoetryFileName: a `file` source's name is the last part of its path, with `\` a separator
+// only where Python's Path reads it as one.
+func TestPoetryFileName(t *testing.T) {
+	for _, testCase := range []struct {
+		location  string
+		backslash bool
+		want      string
+	}{
+		{"dist/wheel-1.0.tar.gz", false, "wheel-1.0.tar.gz"},
+		{`dist\wheel-1.0.tar.gz`, false, `dist\wheel-1.0.tar.gz`},
+		{`dist\wheel-1.0.tar.gz`, true, "wheel-1.0.tar.gz"},
+		{"dist/wheel-1.0.tar.gz", true, "wheel-1.0.tar.gz"},
+	} {
+		if got := poetryFileName(testCase.location, testCase.backslash); got != testCase.want {
+			t.Errorf("poetryFileName(%q, %v) = %q, want %q", testCase.location, testCase.backslash,
+				got, testCase.want)
+		}
+	}
+}

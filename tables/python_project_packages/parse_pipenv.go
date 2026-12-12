@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 )
 
@@ -13,8 +14,15 @@ import (
 // does not check the value when it reads the file. This table reads 6 only, because 2 to 5, which
 // pipenv 6 and early 7 releases wrote, are formats it has not seen.
 
-// pipenvSpec is the one pipfile-spec this table reads.
-const pipenvSpec = "6"
+// pipenvSpec is the one pipfile-spec this table reads, and pipenvSpecText how it is reported.
+const (
+	pipenvSpec     = 6
+	pipenvSpecText = "6"
+)
+
+// urlSchemeRe matches a value that starts with a URL scheme of two or more characters, so a
+// Windows drive letter such as `C:` is a path.
+var urlSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+:`)
 
 // The categories pipenv names for the Pipfile's packages and dev-packages. Any other top-level key
 // but pipenvMeta is a custom category.
@@ -84,10 +92,11 @@ func parsePipenv(data []byte) parseResult {
 		}
 		categories[key], notObject[key] = entries, !isObject
 	}
-	for _, category := range order {
-		if notObject[category] {
-			return malformed
-		}
+	// pipenv reads `default` and `develop` for every project and fails on one that is not an
+	// object, while it reads a custom category only when the Pipfile names it, so such a custom
+	// category is counted as one dropped entry and the rest of the file is read.
+	if notObject[pipenvDefault] || notObject[pipenvDevelop] {
+		return malformed
 	}
 	// Only the sources a listed package names are kept, so a long source list costs one pass.
 	wanted := map[string]struct{}{}
@@ -106,7 +115,12 @@ func parsePipenv(data []byte) parseResult {
 	case !supported:
 		return parseResult{Unsupported: true}
 	}
-	gathered := newCollector(pipenvSpec)
+	gathered := newCollector(pipenvSpecText)
+	for _, category := range order {
+		if notObject[category] {
+			gathered.drop()
+		}
+	}
 	for _, category := range order {
 		for _, entry := range categories[category] {
 			listPipenvEntry(gathered, entry, sources)
@@ -188,19 +202,22 @@ func skipJSONRest(decoder *json.Decoder) bool {
 	return true
 }
 
-// readPipenvMeta reads `_meta`: whether its pipfile-spec is the one this table reads, and the URL
+// readPipenvMeta reads `_meta`: whether its pipfile-spec is the one this table reads, a number
+// equal to 6 as Python compares it, and the URL
 // of each named source that wanted has. pipenv expands each source's URL as it reads the file, so
 // a `_meta` that is not an object, or a last `sources` value it fails to expand, makes the file
 // malformed. `_meta` is read as a stream, so nothing it has but those values is kept.
 func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (map[string]string, bool, bool) {
-	if jsonNull(raw) {
-		return nil, false, true
+	// pipenv replaces a missing or empty `_meta` with one of pipfile-spec 6, from the Pipfile, which
+	// this table does not read, so the file has no sources it can name.
+	if jsonFalsy(raw) {
+		return map[string]string{}, true, true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return nil, false, false
 	}
-	spec, sources, sourcesOK := "", map[string]string{}, true
+	supported, sources, sourcesOK := false, map[string]string{}, true
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -212,7 +229,8 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (map[string
 			if decoder.Decode(&value) != nil {
 				return nil, false, false
 			}
-			spec = string(bytes.TrimSpace(value))
+			var number float64
+			supported = json.Unmarshal(value, &number) == nil && number == pipenvSpec
 		case "sources":
 			// Python's json keeps the last of a repeated key.
 			clear(sources)
@@ -226,7 +244,38 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (map[string
 			}
 		}
 	}
-	return sources, spec == pipenvSpec, sourcesOK
+	return sources, supported, sourcesOK
+}
+
+// jsonFalsy reports whether a raw JSON value is absent or one Python treats as false: null,
+// false, zero, an empty string, an empty object or an empty array.
+func jsonFalsy(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return true
+	}
+	if len(trimmed) > 64 {
+		return false
+	}
+	var value any
+	if json.Unmarshal(trimmed, &value) != nil {
+		return false
+	}
+	switch typed := value.(type) {
+	case nil:
+		return true
+	case bool:
+		return !typed
+	case float64:
+		return typed == 0
+	case string:
+		return typed == ""
+	case map[string]any:
+		return len(typed) == 0
+	case []any:
+		return len(typed) == 0
+	}
+	return false
 }
 
 // readPipenvSources reads `_meta.sources` into sources, keeping the first URL of each name wanted
@@ -369,7 +418,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, sources map[string]
 		found.location.Kind = kindGit
 		found.locationOK = found.locationOK && credentialFree(reference)
 		found.identity = git + "#" + reference
-	case file != "" && strings.Contains(file, "://"):
+	case file != "" && urlSchemeRe.MatchString(file):
 		found.location, found.locationOK = remoteLocation(file, nil)
 		found.identity = file
 	case file != "" || localPath != "":
