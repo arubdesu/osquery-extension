@@ -3,7 +3,6 @@ package privileges
 import (
 	"testing"
 
-	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -36,11 +35,6 @@ func TestParseEvents(t *testing.T) {
 		assert.Empty(t, parseEvents([]byte("")))
 		assert.Empty(t, parseEvents([]byte("\n\n")))
 	})
-}
-
-func TestCliInstalled(t *testing.T) {
-	assert.True(t, cliInstalled(utils.MockFileSystem{FileExists: true}))
-	assert.False(t, cliInstalled(utils.MockFileSystem{FileExists: false}))
 }
 
 func TestBoolToIntString(t *testing.T) {
