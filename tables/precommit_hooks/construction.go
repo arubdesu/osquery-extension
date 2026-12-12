@@ -34,18 +34,67 @@ type construction struct {
 	retagged map[*yaml.Node]bool
 	// constructed has the mappings and sequences already reached.
 	constructed map[*yaml.Node]bool
-	// tags has the resolved tag of each long scalar typed so far, so a scalar that aliases or
-	// merge keys reach many times is typed once. A short one costs no more to type again.
-	tags map[*yaml.Node]string
+	// tags has the resolved tag of each long scalar typed so far, and constructs the tag each long
+	// scalar constructed as, so a scalar that aliases or merge keys reach many times is typed and
+	// checked once, as PyYAML constructs an anchored node once. A short one costs no more to check
+	// again.
+	tags, constructs map[*yaml.Node]string
+	// charStarts has the offset of each character in data when data is not all ASCII, and
+	// lineChars the index in it of each line's first character.
+	charStarts, lineChars []int
 	// work counts the pairs flattened and constructed, against maxKeysScanned.
 	work int
-	// longTypings counts the long scalars typed, which tests read to show each is typed once.
-	longTypings int
+	// longTypings and longChecks count the long scalars typed and checked, which tests read to
+	// show each is typed and checked once.
+	longTypings, longChecks int
 }
 
 // pairList is one Python list of (key, value) pairs, written as key and value nodes in turn.
 // flatten_mapping deletes from it in place, and binds the mapping to a new list when it merges.
-type pairList struct{ items []*yaml.Node }
+// A walk deletes only at its cursor, so the deleted nodes are kept as one gap that moves with the
+// cursor, and each deletion and each step costs the same however long the list is: items has
+// the list's first gap nodes, then hole deleted ones, then the rest.
+type pairList struct {
+	items     []*yaml.Node
+	gap, hole int
+}
+
+// length is the number of nodes in the list.
+func (list *pairList) length() int { return len(list.items) - list.hole }
+
+// at returns the node at an index of the list.
+func (list *pairList) at(index int) *yaml.Node {
+	if index >= list.gap {
+		index += list.hole
+	}
+	return list.items[index]
+}
+
+// remove deletes the pair at an index of the list.
+func (list *pairList) remove(index int) {
+	if list.hole > 0 && index != list.gap {
+		list.compact()
+	}
+	list.gap = index
+	list.hole += 2
+}
+
+// keep steps past the pair at an index of the list, moving it in front of the gap.
+func (list *pairList) keep(index int) {
+	if list.hole > 0 && index == list.gap {
+		copy(list.items[index:index+2], list.items[index+list.hole:index+list.hole+2])
+		list.gap += 2
+	}
+}
+
+// compact closes the gap.
+func (list *pairList) compact() {
+	if list.hole > 0 {
+		end := copy(list.items[list.gap:], list.items[list.gap+list.hole:])
+		list.items = list.items[:list.gap+end]
+		list.gap, list.hole = 0, 0
+	}
+}
 
 // errLimit stops a parse that spent a work budget before the file was checked to the end, with
 // the limit it reached.
@@ -59,7 +108,7 @@ const longScalar = 32
 func newConstruction(data []byte) *construction {
 	return &construction{data: data, pairs: map[*yaml.Node]*pairList{},
 		retagged: map[*yaml.Node]bool{}, constructed: map[*yaml.Node]bool{},
-		tags: map[*yaml.Node]string{}}
+		tags: map[*yaml.Node]string{}, constructs: map[*yaml.Node]string{}}
 }
 
 // charge counts work, and returns errLimit once maxKeysScanned is spent.
@@ -100,8 +149,15 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 	tag := build.tagOf(node)
 	switch node.Kind {
 	case yaml.ScalarNode:
+		if checked, seen := build.constructs[node]; seen && checked == tag {
+			return nil
+		}
 		if !build.scalarConstructs(node, tag) {
 			return malformedAt(node)
+		}
+		if len(node.Value) > longScalar {
+			build.constructs[node] = tag
+			build.longChecks++
 		}
 		return nil
 	case yaml.MappingNode:
@@ -160,12 +216,13 @@ func (build *construction) fill(node *yaml.Node, queue *[]*yaml.Node) error {
 	}
 	// construct_yaml_omap and construct_yaml_pairs read each item as one (key, value) pair, so a
 	// key there is neither a merge key nor retagged, and need not be hashable.
+	// A mapping an earlier constructor flattened gives its pairs as they are then.
 	for _, item := range node.Content {
 		pair := resolve(item)
-		if pair == nil || pair.Kind != yaml.MappingNode || len(pair.Content) != 2 {
+		if pair == nil || pair.Kind != yaml.MappingNode || len(build.items(pair)) != 2 {
 			return malformedAt(item)
 		}
-		for _, part := range pair.Content {
+		for _, part := range build.items(pair) {
 			if err := build.construct(part, false, queue); err != nil {
 				return err
 			}
@@ -177,9 +234,18 @@ func (build *construction) fill(node *yaml.Node, queue *[]*yaml.Node) error {
 // items returns a mapping's current pairs.
 func (build *construction) items(node *yaml.Node) []*yaml.Node {
 	if list, bound := build.pairs[node]; bound {
+		list.compact()
 		return list.items
 	}
 	return node.Content
+}
+
+// current returns a mapping's current pairs as a list, without copying the written ones.
+func (build *construction) current(node *yaml.Node) *pairList {
+	if list, bound := build.pairs[node]; bound {
+		return list
+	}
+	return &pairList{items: node.Content}
 }
 
 // list returns the pair list a mapping is bound to, copying the written pairs the first time it
@@ -204,16 +270,17 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 		return errLimit{limit: maxMergeDepth}
 	}
 	var merge []*yaml.Node
-	for index := 0; index*2+1 < len(build.items(node)); {
+	// The list is fetched again at each step, because following a merge can flatten this mapping
+	// again and bind it to another list.
+	for index := 0; index*2+1 < build.current(node).length(); {
 		if err := build.charge(1); err != nil {
 			return err
 		}
-		items := build.items(node)
-		keyNode, valueNode := resolve(items[index*2]), items[index*2+1]
+		list := build.current(node)
+		keyNode, valueNode := resolve(list.at(index*2)), list.at(index*2+1)
 		switch build.tagOf(keyNode) {
 		case mergeTag:
-			list := build.list(node)
-			list.items = append(list.items[:index*2:index*2], list.items[index*2+2:]...)
+			build.list(node).remove(index * 2)
 			value, before := resolve(valueNode), len(merge)
 			switch {
 			case value == nil:
@@ -236,13 +303,10 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 					if err := build.flatten(source, depth+1); err != nil {
 						return err
 					}
-					if bound, ok := build.pairs[source]; ok {
-						lists = append(lists, bound)
-					} else {
-						lists = append(lists, &pairList{items: source.Content})
-					}
+					lists = append(lists, build.current(source))
 				}
 				for reverse := len(lists) - 1; reverse >= 0; reverse-- {
+					lists[reverse].compact()
 					merge = append(merge, lists[reverse].items...)
 				}
 			default:
@@ -253,13 +317,17 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 			}
 		case valueTag:
 			build.retagged[keyNode] = true
+			list.keep(index * 2)
 			index++
 		default:
+			list.keep(index * 2)
 			index++
 		}
 	}
 	if len(merge) > 0 {
 		build.pairs[node] = &pairList{items: append(merge, build.items(node)...)}
+	} else {
+		build.current(node).compact()
 	}
 	return nil
 }
@@ -290,8 +358,9 @@ func (build *construction) tagOf(node *yaml.Node) string {
 }
 
 // nonSpecific reports whether a quoted or block scalar is written with the non-specific tag `!`
-// or `!<!>`, after its anchor if it has one. PyYAML's parser resolves such a scalar as a plain one
-// (parse_node: implicit is (True, False) when the tag is `!`).
+// or `!<!>`, after its anchor if it has one, and any comments and line breaks between the two.
+// PyYAML's parser resolves such a scalar as a plain one (parse_node: implicit is (True, False)
+// when the tag is `!`).
 func (build *construction) nonSpecific(node *yaml.Node) bool {
 	offset, ok := build.offsetOf(node.Line, node.Column)
 	if !ok {
@@ -299,41 +368,86 @@ func (build *construction) nonSpecific(node *yaml.Node) bool {
 	}
 	text := build.data[offset:]
 	if bytes.HasPrefix(text, []byte("&")) {
-		end := bytes.IndexAny(text, " \t\r\n")
+		end := bytes.IndexAny(text, " \t\n")
 		if end < 0 {
 			return false
 		}
-		text = bytes.TrimLeft(text[end:], " \t\r\n")
+		text = skipSpace(text[end:])
 	}
 	if bytes.HasPrefix(text, []byte("!<!>")) {
 		return true
 	}
-	return len(text) > 1 && text[0] == '!' && bytes.IndexByte([]byte(" \t\r\n"), text[1]) >= 0
+	return len(text) > 1 && text[0] == '!' && bytes.IndexByte([]byte(" \t\n"), text[1]) >= 0
+}
+
+// skipSpace skips the white space, line breaks and comments at the start of text. A comment
+// starts at a `#` after white space, which an anchor always ends with here.
+func skipSpace(text []byte) []byte {
+	for {
+		text = bytes.TrimLeft(text, " \t\n")
+		if !bytes.HasPrefix(text, []byte("#")) {
+			return text
+		}
+		end := bytes.IndexByte(text, '\n')
+		if end < 0 {
+			return nil
+		}
+		text = text[end:]
+	}
 }
 
 // offsetOf converts yaml.v3's line and column, both counted from 1 and the column in
-// characters, into a byte offset in data.
+// characters, into a byte offset in data. yaml.v3 counts a line feed, NEL, LS or PS as a line
+// break. The offsets are indexed once, so the offset of each scalar on a long line costs the same.
 func (build *construction) offsetOf(line, column int) (int, bool) {
 	if build.lineStarts == nil {
-		build.lineStarts = []int{0}
-		for index, char := range build.data {
-			if char == '\n' {
-				build.lineStarts = append(build.lineStarts, index+1)
-			}
-		}
+		build.indexLines()
 	}
 	if line < 1 || line > len(build.lineStarts) || column < 1 {
 		return 0, false
 	}
-	offset := build.lineStarts[line-1]
-	for range column - 1 {
-		if offset >= len(build.data) {
+	lineEnd := len(build.data)
+	if line < len(build.lineStarts) {
+		lineEnd = build.lineStarts[line]
+	}
+	offset := build.lineStarts[line-1] + column - 1
+	if build.charStarts != nil {
+		char := build.lineChars[line-1] + column - 1
+		if char >= len(build.charStarts) {
 			return 0, false
 		}
-		_, size := utf8.DecodeRune(build.data[offset:])
-		offset += size
+		offset = build.charStarts[char]
 	}
-	return offset, offset < len(build.data)
+	return offset, offset < lineEnd
+}
+
+// indexLines records where each line starts, and where each character starts when data is not
+// all ASCII.
+func (build *construction) indexLines() {
+	build.lineStarts = []int{0}
+	ascii := true
+	for _, char := range build.data {
+		if char >= utf8.RuneSelf {
+			ascii = false
+			break
+		}
+	}
+	for offset := 0; offset < len(build.data); {
+		char, size := utf8.DecodeRune(build.data[offset:])
+		if !ascii {
+			build.charStarts = append(build.charStarts, offset)
+		}
+		offset += size
+		if char == '\n' || char == '\u0085' || char == '\u2028' || char == '\u2029' {
+			build.lineStarts = append(build.lineStarts, offset)
+			if !ascii {
+				build.lineChars = append(build.lineChars, len(build.charStarts))
+			}
+		}
+	}
+	if !ascii {
+		build.lineChars = append([]int{0}, build.lineChars...)
+	}
 }
 
 // implicitTag is the tag PyYAML's implicit resolvers (resolver.py at PyYAML 6.0.3) give a plain

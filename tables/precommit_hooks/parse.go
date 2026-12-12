@@ -143,7 +143,9 @@ func parseConfig(data []byte) configResult {
 	if !utf8.Valid(data) {
 		return configResult{Malformed: true}
 	}
-	data = asYAML11(devclients.StripBOM(data))
+	data = devclients.StripBOM(data)
+	data = textMode(data)
+	data = asYAML11(data)
 	document, err := loadDocument(data)
 	if err == nil {
 		err = checkAnchors(document, map[string]struct{}{}, 0)
@@ -173,6 +175,16 @@ func refused(err error) configResult {
 	var malformed errMalformed
 	errors.As(err, &malformed)
 	return configResult{Malformed: true, ErrorLine: malformed.line}
+}
+
+// textMode reads line breaks as Python's text mode does when cfgv opens the file, a CR LF or a
+// CR alone becoming a line feed. The data is copied only when it has a CR.
+func textMode(data []byte) []byte {
+	if bytes.IndexByte(data, '\r') < 0 {
+		return data
+	}
+	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
 }
 
 // asYAML11 rewrites a `%YAML 1.2` directive in the prologue as `%YAML 1.1`, the same length, so
@@ -391,7 +403,12 @@ func (reader *configReader) sequence(mapping *yaml.Node, key string) ([]*yaml.No
 	if value == nil {
 		return nil, malformedAt(mapping)
 	}
-	if value.Kind != yaml.SequenceNode || reader.build.tagOf(value) != "!!seq" {
+	// construct_yaml_omap and construct_yaml_pairs make a list of tuples, which cfgv's
+	// check_array accepts. Each tuple fails the check of a repository or hook, so only an empty
+	// one lists.
+	tag := reader.build.tagOf(value)
+	empty := len(value.Content) == 0 && (tag == "!!omap" || tag == "!!pairs")
+	if value.Kind != yaml.SequenceNode || (tag != "!!seq" && !empty) {
 		return nil, malformedAt(value)
 	}
 	return value.Content, nil

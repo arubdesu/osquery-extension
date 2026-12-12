@@ -3,6 +3,7 @@ package precommit_hooks
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -47,12 +48,15 @@ var (
 // The bounds on the cache read: entries listed in the store and in one clone, and the bytes of the
 // two git files. A shallow fetch writes one FETCH_HEAD line, and a complete one a line per ref.
 const (
-	maxCacheEntries    = 4096
-	maxCloneEntries    = 4096
-	maxFetchHeadSize   = 1 << 20
-	maxHeadSize        = 1 << 10
-	installStateV1File = ".install_state_v1"
-	installStateV2File = ".install_state_v2"
+	maxCacheEntries  = 4096
+	maxCloneEntries  = 4096
+	maxFetchHeadSize = 1 << 20
+	maxHeadSize      = 1 << 10
+	// maxInstallStateSize bounds a .install_state_v1, which lists a hook's additional
+	// dependencies.
+	maxInstallStateSize = 1 << 16
+	installStateV1File  = ".install_state_v1"
+	installStateV2File  = ".install_state_v2"
 )
 
 var (
@@ -175,7 +179,7 @@ func cloneRows(home, owner, cloneRel string) []row {
 			continue
 		}
 		envRel := filepath.Join(cloneRel, name)
-		isInstalled, known := installed(home, envRel)
+		isInstalled, known := installed(home, owner, envRel)
 		unread = unread || !known || (!isInstalled && language == "python" &&
 			hasSubdirectory(home, envRel))
 		if !isInstalled {
@@ -238,25 +242,35 @@ func hasSubdirectory(home, dirRel string) bool {
 
 // installed reports whether an environment directory has the install state pre-commit writes
 // when an install finishes, and known is false when that could not be decided. _hook_installed in
-// pre_commit/repository.py takes any .install_state_v2 that os.path.exists finds, and reads
-// .install_state_v1 as a file, which pre-commit 2.x and earlier wrote alone. A marker this scan
-// refuses to open, such as a symbolic link, or cannot read, is one it cannot decide.
-func installed(home, envRel string) (isInstalled, known bool) {
-	known = true
-	for _, name := range []string{installStateV2File, installStateV1File} {
-		file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, name))
-		if err != nil {
-			known = known && fsscan.ClassifyError(err) == fsscan.ClassAbsent
-			continue
-		}
-		info, statErr := file.Stat()
+// pre_commit/repository.py takes any .install_state_v2 that os.path.exists finds, and otherwise
+// reads .install_state_v1, which pre-commit 2.x and earlier wrote alone, with json.load, and
+// takes it only when it is {"additional_dependencies": [...]}, the hook's own list, which the
+// cache does not record. JSON of another form is never installed. A marker this scan refuses to
+// open, such as a symbolic link, or cannot read, and a v1 marker that is not JSON, on which
+// json.load raises, are ones it cannot decide.
+func installed(home, owner, envRel string) (isInstalled, known bool) {
+	file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, installStateV2File))
+	if err == nil {
 		_ = file.Close()
-		switch {
-		case statErr != nil:
-			known = false
-		case name == installStateV2File || info.Mode().IsRegular():
-			return true, true
-		}
+		return true, true
+	}
+	known = fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	opts := seams.ReadOpts(maxInstallStateSize, owner)
+	data, err := fsscan.ReadProjectFile(home, envRel, installStateV1File, opts)
+	if err != nil {
+		return false, known && fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	}
+	var state map[string]json.RawMessage
+	if json.Unmarshal(data, &state) != nil {
+		// Valid JSON that is not an object is never installed. Python's json also reads NaN and
+		// Infinity, which Go's does not, so anything else is undecided.
+		return false, known && json.Valid(data)
+	}
+	var dependencies []string
+	listed, found := state["additional_dependencies"]
+	if len(state) == 1 && found && json.Unmarshal(listed, &dependencies) == nil &&
+		dependencies != nil {
+		return true, true
 	}
 	return false, known
 }
@@ -289,7 +303,8 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 // the one revision pre-commit asked for, which git marks for merge because the command line names
 // it (get_ref_map in builtin/fetch.c). The fetch of every ref after a failed shallow fetch marks
 // each not-for-merge. git writes the note as `branch '<name>' of `, `tag '<name>' of ` or
-// `'<name>' of ` for a commit or another ref. git removes the user information from the location
+// `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
+// for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from the location
 // it writes (transport_anonymize_url), and writes a line break in it as `\n`.
 func parseFetchHead(data []byte) (fetchRecord, bool) {
 	text := strings.TrimSuffix(string(data), "\n")
@@ -315,6 +330,9 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		}
 		if lines == 0 {
 			firstLocation, record.rev, forMerge = location, rev, match[2] == ""
+			if clear && location == match[3] {
+				record.rev = "HEAD"
+			}
 		} else if location != firstLocation {
 			return fetchRecord{}, false
 		}

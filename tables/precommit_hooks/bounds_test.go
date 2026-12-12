@@ -1,9 +1,11 @@
 package precommit_hooks
 
 import (
+	"math"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // maxBytesPerInputByte bounds what a parse allocates for each byte of the file. yaml.v3 builds a
@@ -38,6 +40,8 @@ func TestParseAllocationIsBounded(t *testing.T) {
 			return result.Truncated && len(result.Entries) == maxEntriesPerFile
 		}},
 		"flow mapping": {dense("x: {", "a: b,", "a: b", "}\nrepos: []\n"), listed},
+		// Each merge key is deleted from the mapping's pairs without copying the rest.
+		"merge keys": {dense("m: &m {}\nx:\n", "  <<: *m\n", "", "repos: []\n"), listed},
 		"aliases": {aliasBomb(), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == 0
 		}},
@@ -59,6 +63,39 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		if limit := uint64(len(input)) * maxBytesPerInputByte; allocated > limit {
 			t.Errorf("%s: %d bytes allocated for %d bytes read, over %d", name, allocated,
 				len(input), limit)
+		}
+	}
+}
+
+// TestLongLinesParseInLinearTime: the quoted scalars of one long flow line, whose source each is
+// read at for a non-specific tag, cost about what the same scalars on their own lines cost.
+// Reading each from the start of its line would make the flow line's cost grow with its square,
+// a hundred times the block form's at the size cap. Each form's fastest of three parses is
+// compared, with a margin for timer noise.
+func TestLongLinesParseInLinearTime(t *testing.T) {
+	fastest := func(data string) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			result := parseConfig([]byte(data))
+			elapsed := time.Since(start)
+			if result.Malformed || result.Truncated {
+				t.Fatalf("malformed %v, truncated %v, want a listing", result.Malformed,
+					result.Truncated)
+			}
+			best = min(best, elapsed)
+		}
+		return best
+	}
+	for name, forms := range map[string][2]string{
+		"ascii": {dense("x: [", "'a',", "'a'", "]\nrepos: []\n"),
+			dense("x:\n", "- 'a'\n", "", "repos: []\n")},
+		"multibyte": {dense("x: [é, ", "'é',", "'é'", "]\nrepos: []\n"),
+			dense("x:\n- é\n", "- 'é'\n", "", "repos: []\n")},
+	} {
+		flow, block := fastest(forms[0]), fastest(forms[1])
+		if flow > 4*block+50*time.Millisecond {
+			t.Errorf("%s: %v to parse the flow line, %v the block form", name, flow, block)
 		}
 	}
 }

@@ -85,6 +85,40 @@ func TestCacheRows(t *testing.T) {
 	}
 }
 
+// TestInstallStateV1: with no .install_state_v2, an environment is installed when its
+// .install_state_v1 is the JSON pre-commit wrote, not when it is other JSON, and undecided when
+// json.load would raise on it.
+func TestInstallStateV1(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	decided := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
+	undecided := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
+	for environment, state := range map[string]string{
+		filepath.Join(decided, "py_env-python3"):      `{"additional_dependencies": []}`,
+		filepath.Join(decided, "py_env-python3.14"):   `{"additional_dependencies": ["black==26.1"]}`,
+		filepath.Join(decided, "py_env-python3.13"):   `{"additional_dependencies": null}`,
+		filepath.Join(decided, "node_env-system"):     `{"other": []}`,
+		filepath.Join(decided, "py_env-python3.12"):   `null`,
+		filepath.Join(undecided, "py_env-python3"):    "not json",
+		filepath.Join(undecided, "py_env-python3.14"): `{"additional_dependencies": NaN}`,
+	} {
+		testutil.WriteFile(t, filepath.Join(environment, installStateV1File), state)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	byPath := map[string][]string{}
+	for _, r := range rows {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["language_version"]+" "+
+			r["scan_complete"]+" "+r["warning"])
+	}
+	for clone, want := range map[string][]string{
+		decided:   {"python3 1 ", "python3.14 1 "},
+		undecided: {" 0 ", " 0 " + warnSentences[warnCloneIncomplete]},
+	} {
+		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
 // TestCacheFindings: a clone whose git files are missing or not in git's form lists nothing and
 // has a warning row with its path, a revision or location that cannot be reported is counted
 // with the clone still listed, incomplete, and the other clones are unaffected.
@@ -128,7 +162,7 @@ func TestCacheFindings(t *testing.T) {
 // a clone whose location is withheld is still listed, an install state that is a symbolic link or sits under an
 // environment directory named with a path makes the clone incomplete, a directory named
 // .install_state_v2 counts as pre-commit's os.path.exists counts it, and one named
-// .install_state_v1, which pre-commit reads as a file, does not.
+// .install_state_v1, which pre-commit fails to open, is undecided.
 func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege the test account may not have")
@@ -157,6 +191,9 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	tildeVersion := writeClone(t, home, "repoffffffff", shallowFetchHead, commitA+"\n")
 	testutil.WriteFile(t, filepath.Join(tildeVersion, "py_env-~", "bin", "python3",
 		installStateV2File), "")
+	// pre-commit installs `language_version: bin/python` into py_env-bin/python.
+	relativeVersion := writeClone(t, home, "repohhhhhhhh", shallowFetchHead, commitA+"\n",
+		"py_env-python3.13", filepath.Join("py_env-bin", "python"))
 	longLocation := writeClone(t, home, "repogggggggg", commitA+"\t\ttag 'v1' of file:///srv/"+
 		strings.Repeat("a", maxRepoLen)+"\n", commitA+"\n")
 	markerDirs := writeClone(t, home, "repodddddddd", shallowFetchHead, commitA+"\n")
@@ -178,13 +215,14 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 			warnSentences[warnGitFileUnreadable] + " [reason=refused_path]"},
 		gitFile: {"   0 " + fetchHeadFile + ": " + warnSentences[warnGitFileUnreadable] +
 			" [reason=refused_path]"},
-		linkedState:  {"cache remote  0 ", incomplete},
-		pathVersion:  {"cache remote  0 ", incomplete},
-		tildeVersion: {"cache remote  0 ", incomplete},
+		linkedState:     {"cache remote  0 ", incomplete},
+		pathVersion:     {"cache remote  0 ", incomplete},
+		tildeVersion:    {"cache remote  0 ", incomplete},
+		relativeVersion: {"cache remote python 0 ", incomplete},
 		// A withheld location leaves the kind empty, and the clone is still listed.
 		longLocation: {"cache   0 ", "   0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
 			" [count=1]"},
-		markerDirs: {"cache remote python 1 "},
+		markerDirs: {"cache remote python 0 ", incomplete},
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
@@ -225,7 +263,9 @@ func TestParseFetchHead(t *testing.T) {
 		{shallowFetchHead, kindRemote, "github.com", "v1.25.1", 0, true},
 		{commitA + "\t\tbranch 'main' of https://example.com/x\n", kindRemote, "example.com", "main", 0, true},
 		{commitA + "\t\t'" + commitA + "' of git@github.com:org/x\n", kindGit, "github.com", commitA, 0, true},
-		{commitA + "\t\thttps://example.com/x\n", kindRemote, "example.com", "", 0, true},
+		// git writes no note for HEAD.
+		{commitA + "\t\thttps://example.com/x\n", kindRemote, "example.com", "HEAD", 0, true},
+		{commitA + "\tnot-for-merge\thttps://example.com/x\n", kindRemote, "example.com", "", 0, true},
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\tnot-for-merge\ttag 'v2' of https://example.com/x\n",
 			kindRemote, "example.com", "", 0, true},
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\t\ttag 'v2' of https://example.com/y\n",

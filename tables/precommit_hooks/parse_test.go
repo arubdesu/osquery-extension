@@ -79,6 +79,13 @@ func TestParseConfigLists(t *testing.T) {
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"constructed tags", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: a\n    e: [!!float 1.5, !!bool YES, !!null x, !!int 0x1F, !!binary \"ab==cd\", !!timestamp 2024-02-29, !!omap [{a: 1}], !!set {a}]\n    3: non-string key in a hook\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"pairs of a flattened mapping", "base: &m {<<: {a: b}}\nextra: !!pairs [*m]\nrepos:\n- repo: https://example.com/b\n  rev: v1\n  hooks:\n  - id: ok\n",
+			[]hookSpot{{"ok", kindRemote, "example.com", "v1", "", ""}}},
+		{"empty pairs and omap hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs []\n- repo: https://example.com/b\n  rev: v1\n  hooks: !!omap []\n- repo: https://example.com/c\n  rev: v1\n  hooks: [{id: ok}]\n",
+			[]hookSpot{{"ok", kindRemote, "example.com", "v1", "", ""}}},
+		{"empty pairs repos", "repos: !!pairs []\n", []hookSpot{}},
+		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
+			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || result.Truncated || result.Dropped != 0 || result.DroppedValues != 0 {
@@ -152,6 +159,11 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"str_on_sequence", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!str [a]}]\n"},
 		{"timestamp_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!timestamp nope}]\n"},
 		{"utf16", utf16Config()},
+		{"nonempty_pairs_hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs [{a: b}]\n"},
+		{"non_specific_after_anchor_comment", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: &id # comment\n      ! \"true\"\n"},
+		{"non_specific_cr", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! \"true\"\r"},
+		{"non_specific_crlf", "repos:\r\n- repo: https://example.com/a\r\n  rev: v1\r\n  hooks:\r\n  - id: ! \"true\"\r\n"},
+		{"non_specific_after_multibyte", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{x: é, id: ! \"true\"}]\n"},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if !result.Malformed || len(result.Entries) != 0 {
@@ -261,7 +273,7 @@ func utf16Config() string {
 }
 
 // TestAliasesAreCheckedOnce: a long plain scalar that many hooks name through an alias is typed
-// once, and an anchored merge sequence that many mappings merge is charged to the work budget,
+// and checked once, and an anchored merge sequence that many mappings merge is charged to the work budget,
 // which stops the parse.
 func TestAliasesAreCheckedOnce(t *testing.T) {
 	var config strings.Builder
@@ -282,6 +294,17 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 		build.longTypings != 1 {
 		t.Errorf("read = %v, %d hooks, long scalars typed %d times, want 1300 hooks and once", err,
 			len(reader.result.Entries), build.longTypings)
+	}
+	// A long integer that many aliases name is checked once, as PyYAML constructs it once.
+	hex := "long: &n 0x" + strings.Repeat("f", 60000) + "\nrepos:\n- repo: local\n  hooks:\n" +
+		strings.Repeat("  - {id: a, name: n, entry: e, language: system, e: *n}\n", 1300)
+	document, err = loadDocument([]byte(hex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build = newConstruction([]byte(hex))
+	if err := build.run(document); err != nil || build.longChecks != 1 {
+		t.Errorf("run = %v, long scalars checked %d times, want once", err, build.longChecks)
 	}
 	merged := "sources: &s [" + strings.Repeat("{},", 16000) + "{}]\nmerged: [" +
 		strings.Repeat("{<<: *s},", 9000) + "{}]\nrepos: []\n"
@@ -320,8 +343,11 @@ func aliasBomb() string {
 }
 
 // TestRepoLocation: each form git accepts gives its kind, the host only for a network location,
-// and clean is false for anything that could be a credential.
+// and clean is false for anything that could be a credential. It reads locations by the rules
+// outside Windows, which TestWindowsDriveRelativePath covers.
 func TestRepoLocation(t *testing.T) {
+	defer func(saved bool) { onWindows = saved }(onWindows)
+	onWindows = false
 	for _, testCase := range []struct {
 		raw, kind, host string
 		clean           bool
