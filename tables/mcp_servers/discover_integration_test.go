@@ -790,6 +790,9 @@ func TestOneCancellationIsOneRow(t *testing.T) {
 	deadline := time.Now().Add(time.Hour)
 	counter := &errCounter{Context: context.Background()}
 	discoverForHome(counter, account, deadline)
+	if counter.calls == 0 {
+		t.Fatal("the scan made no budget checks, so no cancellation point was tested")
+	}
 	for point := range counter.calls {
 		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
 			deadline)
@@ -799,7 +802,8 @@ func TestOneCancellationIsOneRow(t *testing.T) {
 				stops++
 			}
 		}
-		if stops > 1 {
+		// Not just at most one: a scan that stops silently after a later check reports zero.
+		if stops != 1 {
 			t.Errorf("cancelled at budget check %d of %d: %d cancelled_during_home rows, want one",
 				point, counter.calls, stops)
 		}
