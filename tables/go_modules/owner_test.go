@@ -3,7 +3,6 @@ package go_modules
 import (
 	"context"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,9 +48,8 @@ func distinctID(n int) string {
 // identity is not the file's owner is refused, so its project is not listed and a
 // project_list_unreadable row carries reason=owner_mismatch. The files belong to the test
 // account and the roster names another, which is the same refusal as another account's file
-// under this one's home. On Windows the test account owns the profile directory too, which is
-// checked first, so the row is home_unreadable. Under the account that owns them the project is
-// listed, so the refusal is the owner check and not the fixture.
+// under this one's home. Under the account that owns them the project is listed, so the refusal
+// is the owner check and not the fixture.
 func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	project := filepath.Join(home, "svc")
@@ -72,21 +70,17 @@ func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refusal := warnProjectListUnreadable
-	if runtime.GOOS == "windows" {
-		refusal = warnHomeUnreadable
-	}
 	reported := false
 	for _, r := range rows {
 		if r["module_path"] != "" {
 			t.Errorf("a module was listed from a file owned by another account: %v", r)
 		}
-		refused := strings.HasPrefix(r["warning"], warnSentences[refusal])
-		reported = reported || (refused &&
+		listRefused := strings.HasPrefix(r["warning"], warnSentences[warnProjectListUnreadable])
+		reported = reported || (listRefused &&
 			strings.Contains(r["warning"], "reason="+string(fsscan.ClassOwnerMismatch)))
 	}
 	if !reported {
-		t.Errorf("rows = %v, want a %s row with reason=owner_mismatch", rows, refusal)
+		t.Errorf("rows = %v, want a project_list_unreadable row with reason=owner_mismatch", rows)
 	}
 
 	own := roster(map[string]string{"alice": home})

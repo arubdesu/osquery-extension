@@ -626,61 +626,16 @@ func TestListSubdirNames(t *testing.T) {
 	}
 }
 
-// TestVerifyProfileDir: the profile check passes a profile directory, and a directory inside it,
-// for the account that owns them, and refuses them for another account and a file in their
-// place. It runs with this platform's owner check, by uid on POSIX and by SID on Windows. Off
-// Windows the exported check opens nothing.
-func TestVerifyProfileDir(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "alice")
-	roaming := filepath.Join("AppData", "Roaming")
-	testutil.WriteFile(t, filepath.Join(home, roaming, "file"), "x")
-	if err := testutil.OwnAsTestAccount(home); err != nil {
-		t.Fatalf("giving the fixture to the test account: %v", err)
-	}
-	mine, mySID := testutil.Account()
-	_, beforeSID, afterUID, _ := testutil.IdentitiesAround(mine, mySID)
-	owner, other := mine, afterUID
-	if mySID != "" {
-		owner, other = mySID, beforeSID
-	}
-	for _, rel := range []string{".", roaming} {
-		if err := verifyProfileDirFor("windows", home, rel, owner); err != nil {
-			t.Errorf("%q for its owner = %v, want nil", rel, err)
-		}
-	}
-	if err := verifyProfileDirFor("windows", home, filepath.Join(roaming, "file"), owner); !IsNotDirectory(err) {
-		t.Errorf("a file in place of the directory = %v, want not a directory", err)
-	}
-	if err := verifyProfileDirFor("windows", filepath.Join(home, "absent"), ".", owner); ClassifyError(err) != ClassAbsent {
-		t.Errorf("an absent profile = %v, want absent", err)
-	}
-	if runtime.GOOS != "windows" {
-		if err := VerifyProfileDir(filepath.Join(home, "absent"), ".", other); err != nil {
-			t.Errorf("VerifyProfileDir off Windows = %v, want nil without opening anything", err)
-		}
-	}
-	if testutil.PrivilegedOwner(home) {
-		t.Skip("a privileged account owns the fixture, and a privileged owner passes the check")
-	}
-	for _, rel := range []string{".", roaming} {
-		if err := verifyProfileDirFor("windows", home, rel, other); ClassifyError(err) != ClassOwnerMismatch {
-			t.Errorf("%q for another account = %v, want owner_mismatch", rel, err)
-		}
-	}
-}
-
-// Only a refusal of the directory itself counts. A redirect that is absent, denied, has an owner
-// that could not be read, or failed for another reason keeps its location, so its reads report
-// their own failures.
-func TestRefusesProfileDirOnlyForRefusals(t *testing.T) {
+// Only a traversal refusal of the directory itself counts. A redirect that is absent, denied, owned
+// by another account or failed for another reason keeps its location, so its reads report their
+// own failures.
+func TestRefusesDirectoryOnlyForTraversalRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
 		want bool
 	}{
-		{"owner mismatch", fmt.Errorf("profile: %w", ErrOwnerMismatch), true},
-		{"owner unavailable", fmt.Errorf("profile: %w: %w: %w", ErrOwnerMismatch,
-			errOwnerUnavailable, os.ErrPermission), false},
+		{"owner mismatch", fmt.Errorf("profile: %w", ErrOwnerMismatch), false},
 		{"a provider's reparse point", fmt.Errorf("profile: %w", ErrCloudPlaceholder), true},
 		{"not a directory", fmt.Errorf("profile: %w", errNotDirectory), true},
 		{"absent", fmt.Errorf("profile: %w", os.ErrNotExist), false},
@@ -688,8 +643,8 @@ func TestRefusesProfileDirOnlyForRefusals(t *testing.T) {
 		{"other", errors.New("profile: device not ready"), false},
 		{"no error", nil, false},
 	} {
-		if got := RefusesProfileDir(tc.err); got != tc.want {
-			t.Errorf("%s: RefusesProfileDir(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		if got := RefusesDirectory(tc.err); got != tc.want {
+			t.Errorf("%s: RefusesDirectory(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
 		}
 	}
 }

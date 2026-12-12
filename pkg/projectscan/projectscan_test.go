@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -125,32 +123,6 @@ func TestScanListsARecordedProject(t *testing.T) {
 		found[1].Warning.Code != "fixture_bad_line" {
 		t.Errorf("rows = %+v, want an incomplete row for one and a finding about %s", found,
 			fixtureFile)
-	}
-}
-
-// TestTheProfileCheckIsNotStartedAfterTheBudget: the Windows profile check opens the home a second
-// time, so a budget that ran out during the first open stops the account with
-// budget_exhausted_during_home before that open, rather than risking home_unreadable.
-func TestTheProfileCheckIsNotStartedAfterTheBudget(t *testing.T) {
-	home, _ := fixtureHome(t, "one")
-	checked := 0
-	scanner := fixtureScanner()
-	scanner.Seams = func() Seams {
-		seams := DefaultSeams()
-		seams.VerifyProfileDir = func(string, string, string) error {
-			checked++
-			return fsscan.ErrOwnerMismatch
-		}
-		return seams
-	}
-	uid, uuid := testutil.Account()
-	account := fsscan.UserHome{Name: "alice", ID: uuid, UID: uid, Path: home}
-	rows := scanner.DiscoverHome(context.Background(), account, time.Now().Add(-time.Second),
-		Limits{Rows: 100, Bytes: 1 << 20}, Limits{Rows: 100, Bytes: 1 << 20}, nil)
-	if codes := rowWarnings(rows); checked != 0 || len(rows) != 1 ||
-		!slices.Equal(codes, []Code{WarnBudgetExhaustedInHome}) {
-		t.Errorf("profile checks %d, rows %+v; want none and one budget_exhausted_during_home",
-			checked, rows)
 	}
 }
 

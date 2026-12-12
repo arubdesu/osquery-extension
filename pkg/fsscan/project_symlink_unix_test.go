@@ -132,29 +132,3 @@ func TestListSubdirNamesCountsLinks(t *testing.T) {
 		t.Errorf("one directory beside a link: %v %d %v %v", names, links, truncated, err)
 	}
 }
-
-// TestVerifyProfileDirRefusesASymlink: the profile check opens its directory as OpenBeneath
-// does, so a symlinked profile, or a symlink on the way to the directory inside it, is refused
-// rather than followed to a directory the account may own.
-func TestVerifyProfileDirRefusesASymlink(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "alice")
-	testutil.WriteFile(t, filepath.Join(root, "elsewhere", "Roaming", "file"), "x")
-	if err := os.MkdirAll(filepath.Join(home, "AppData"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, "linked")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(root, "elsewhere", "Roaming"),
-		filepath.Join(home, "AppData", "Roaming")); err != nil {
-		t.Fatal(err)
-	}
-	owner, _ := testutil.Account()
-	if err := verifyProfileDirFor("windows", filepath.Join(root, "linked"), ".", owner); ClassifyError(err) != ClassRefusedPath {
-		t.Errorf("a symlinked profile = %v, want refused_path", err)
-	}
-	if err := verifyProfileDirFor("windows", home, filepath.Join("AppData", "Roaming"), owner); ClassifyError(err) != ClassRefusedPath {
-		t.Errorf("a symlinked AppData directory = %v, want refused_path", err)
-	}
-}

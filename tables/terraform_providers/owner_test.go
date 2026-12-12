@@ -2,7 +2,6 @@ package terraform_providers
 
 import (
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,10 +33,8 @@ func otherAccount() (uid, uuid string) {
 // is refused, so a project_list_unreadable row has reason=owner_mismatch and no provider is
 // listed; with project_path named the lock file is read directly, and a project_read_refused row
 // has the same reason. The files belong to the test account and the roster names another,
-// which is the same refusal as another account's file under this one's home. On Windows the test
-// account owns the profile directory too, which is checked first, so both rows are
-// home_unreadable. Under the account that owns them the provider is listed, so the refusal is the
-// owner check and not the fixture.
+// which is the same refusal as another account's file under this one's home. Under the account
+// that owns them the provider is listed, so the refusal is the owner check and not the fixture.
 func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 	home, project := projectWithLock(t, lockBlock(awsSource, "5.0.0", "~> 5.0", zipHash))
 	if err := testutil.OwnAsTestAccount(home); err != nil {
@@ -61,9 +58,6 @@ func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 		"the lock file": {onPath(project),
 			lockFile + ": " + warnSentences[projectscan.WarnProjectRefused]},
 	} {
-		if runtime.GOOS == "windows" {
-			testCase.sentence = warnSentences[projectscan.WarnHomeUnreadable]
-		}
 		rows := run(t, notOwner, testCase.query)
 		if got := providers(rows); len(got) != 0 {
 			t.Errorf("%s: providers were listed from a file owned by another account: %v", name, got)

@@ -53,17 +53,6 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		note(Warning{Code: WarnHomeUnreadable, Class: homeStorage})
 		return out
 	}
-	// On Windows the home is the profile directory the ProfileList registry key names, so it is
-	// refused, with the same row, when another account owns it. The check opens the home again,
-	// so it is not started once the budget has run out during the first open.
-	if !fsscan.BudgetRemains(ctx, deadline) {
-		note(Warning{Code: budgetCode(ctx)})
-		return out
-	}
-	if err := seams.verifyProfileDir(home, ".", owner); err != nil {
-		note(Warning{Code: WarnHomeUnreadable, Class: fsscan.ClassifyError(err)})
-		return out
-	}
 
 	collector := devclients.NewCollector(home, devclients.MaxProjects)
 	// Projects, and .code-workspace files, stored somewhere other than this machine's disk,

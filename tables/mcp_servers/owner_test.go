@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -32,10 +31,9 @@ func otherAccount() (uid, uuid string) {
 // TestAFileOwnedByAnotherAccountIsRefusedAndReported: a configuration file under a home whose
 // roster identity is not the file's owner produces no server and a source_unreadable row naming
 // the file with reason=owner_mismatch. The files belong to the test account, and the roster
-// names another, which is the same refusal as another account's file under this one's home. On
-// Windows the test account owns the profile directory too, which is checked first, so the row is
-// home_unreadable naming the home. The same file under the account that owns it is read, so the
-// refusal is the owner check and not the fixture.
+// names another, which is the same refusal as another account's file under this one's home. The
+// same file under the account that owns it is read, so the refusal is the owner check and not
+// the fixture.
 func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	config := filepath.Join(home, ".cursor", "mcp.json")
@@ -49,21 +47,17 @@ func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 	uid, uuid := otherAccount()
 	notOwner := rosterFrom(map[string]string{"uid": uid, "uuid": uuid, "username": "alice",
 		"directory": home, "shell": "/bin/zsh"})
-	refusal, refused := warnSourceUnreadable, config
-	if runtime.GOOS == "windows" {
-		refusal, refused = warnHomeUnreadable, home
-	}
 	var reported bool
 	for _, row := range withoutStandingNotes(DiscoverAll(context.Background(), notOwner, nil)) {
 		if row.ServerName == "seeded" {
 			t.Error("a file owned by another account was read")
 		}
-		if row.Warning.Code == refusal && row.SourcePath == refused {
+		if row.Warning.Code == warnSourceUnreadable && row.SourcePath == config {
 			reported = row.Warning.Class == fsscan.ClassOwnerMismatch
 		}
 	}
 	if !reported {
-		t.Errorf("no %s row with reason=owner_mismatch names %s", refusal, refused)
+		t.Error("no source_unreadable row with reason=owner_mismatch names the file")
 	}
 	own := rosterOf(t, filepath.Dir(home))
 	var read bool
@@ -78,8 +72,7 @@ func TestAFileOwnedByAnotherAccountIsRefusedAndReported(t *testing.T) {
 // TestAHomeSharedWithAnotherAccountIsReadForEach: two accounts share one home whose configuration
 // the account running the test owns. Each is scanned under its own identity, so the owner gets
 // the server and the other account a source_unreadable row with reason=owner_mismatch, whichever
-// of the two the roster orders first. On Windows the test account owns the profile directory
-// too, so the other account's row is home_unreadable.
+// of the two the roster orders first.
 func TestAHomeSharedWithAnotherAccountIsReadForEach(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "shared")
 	config := filepath.Join(home, ".cursor", "mcp.json")
@@ -92,10 +85,6 @@ func TestAHomeSharedWithAnotherAccountIsReadForEach(t *testing.T) {
 	}
 	mine, mySID := testutil.Account()
 	beforeUID, beforeSID, afterUID, afterSID := testutil.IdentitiesAround(mine, mySID)
-	refusal := warnSourceUnreadable
-	if runtime.GOOS == "windows" {
-		refusal = warnHomeUnreadable
-	}
 	for _, other := range [][2]string{{beforeUID, beforeSID}, {afterUID, afterSID}} {
 		roster := rosterFrom(
 			map[string]string{"uid": mine, "uuid": mySID, "username": "owner", "directory": home,
@@ -109,7 +98,7 @@ func TestAHomeSharedWithAnotherAccountIsReadForEach(t *testing.T) {
 				ownerRead = ownerRead || row.ServerName == "seeded"
 			case "other":
 				otherRead = otherRead || row.ServerName == "seeded"
-				otherRefused = otherRefused || (row.Warning.Code == refusal &&
+				otherRefused = otherRefused || (row.Warning.Code == warnSourceUnreadable &&
 					row.Warning.Class == fsscan.ClassOwnerMismatch)
 			}
 		}

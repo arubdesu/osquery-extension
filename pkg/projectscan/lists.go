@@ -220,18 +220,18 @@ func roamingRoot(ctx context.Context, seams Seams, account fsscan.UserHome,
 	if !fsscan.BudgetRemains(ctx, deadline) {
 		return "", Warning{Code: budgetCode(ctx)}, true
 	}
-	// The hive's answer is checked against the directory it names, as the profile is: a reparse
-	// point on the way, or a directory another account owns, is refused, and the conventional
-	// location is inspected as for an answer that could not be read. Any other failure, such as a
-	// directory that does not exist yet or one that could not be opened, is not a refusal: the
-	// redirect is still where the account's editors write, so it is kept, each read under it
-	// reports its own failure, and nothing is read from the conventional location the account no
-	// longer uses.
+	// The hive's answer is probed as a recorded project is: a reparse point on the way, or a file
+	// in place of the directory, is refused, and the conventional location is used as for an
+	// answer that could not be read. Its owner is not checked, because each file read from it is.
+	// Any other failure, such as a directory that does not exist yet or one that could not be
+	// opened, is not a refusal: the redirect is still where the account's editors write, so it is
+	// kept, each read under it reports its own failure, and nothing is read from the conventional
+	// location the account no longer uses.
 	rel, err := filepath.Rel(account.Path, resolved)
 	if err == nil {
-		err = seams.verifyProfileDir(account.Path, rel, account.OwnerID())
+		err = seams.ProbeProject(account.Path, rel)
 	}
-	if fsscan.RefusesProfileDir(err) {
+	if fsscan.RefusesDirectory(err) {
 		return "", Warning{Code: WarnAppDataUndetermined, Class: fsscan.ClassifyError(err)}, false
 	}
 	return resolved, Warning{}, false

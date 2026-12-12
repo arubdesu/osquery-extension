@@ -18,8 +18,6 @@ type Seams struct {
 	RoamingAppDataFor func(id, path string) (string, bool, bool)
 	// CloudPlaceholder is nil in production, which selects fsscan.IsCloudPlaceholder.
 	CloudPlaceholder func(*os.File) (bool, error)
-	// VerifyProfileDir is nil in production, which selects fsscan.VerifyProfileDir.
-	VerifyProfileDir func(home, rel, owner string) error
 }
 
 // DefaultSeams returns the production checks.
@@ -45,14 +43,6 @@ func (seams Seams) ReadOpts(maxSize int64, owner string) fsscan.ReadOpts {
 // and the same test seams, a recorded project's directory passes.
 func (seams Seams) LinkChecks() fsscan.LinkChecks {
 	return fsscan.LinkChecks{UnderCloudStorage: seams.UnderCloudStorage, ProbeDir: seams.ProbeProject}
-}
-
-// verifyProfileDir runs the VerifyProfileDir seam, or fsscan.VerifyProfileDir when it is nil.
-func (seams Seams) verifyProfileDir(home, rel, owner string) error {
-	if seams.VerifyProfileDir == nil {
-		return fsscan.VerifyProfileDir(home, rel, owner)
-	}
-	return seams.VerifyProfileDir(home, rel, owner)
 }
 
 // seams returns the checks the scanner uses.

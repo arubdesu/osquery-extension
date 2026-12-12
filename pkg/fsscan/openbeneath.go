@@ -77,11 +77,6 @@ var (
 	// privileged owner.
 	ErrOwnerMismatch = errors.New("fsscan: file is owned by another account")
 
-	// errOwnerUnavailable is wrapped with ErrOwnerMismatch when the owner could not be read, so
-	// a read is still refused as owner_mismatch while RefusesProfileDir can tell an unverified
-	// owner from a confirmed other account.
-	errOwnerUnavailable = errors.New("fsscan: the owner is unavailable")
-
 	// errUnsupported reports that this platform has no symlink-refusing traversal.
 	//
 	// Declared here rather than in platform_unsupported.go, which builds for neither unix

@@ -29,9 +29,10 @@ func TestARedirectedRoamingRootIsCheckedAgainstItsDirectory(t *testing.T) {
 	uid, uuid := testutil.Account()
 	account := fsscan.UserHome{Name: "alice", ID: uuid, UID: uid, Path: home}
 	seamsFor := func(resolved string) Seams {
-		return Seams{RoamingAppDataFor: func(string, string) (string, bool, bool) {
-			return resolved, true, true
-		}}
+		return Seams{ProbeProject: fsscan.ProbeProjectDir,
+			RoamingAppDataFor: func(string, string) (string, bool, bool) {
+				return resolved, true, true
+			}}
 	}
 
 	ctx, deadline := context.Background(), time.Now().Add(time.Minute)
@@ -62,7 +63,7 @@ func TestARedirectedRoamingRootIsNotCheckedAfterTheBudget(t *testing.T) {
 		RoamingAppDataFor: func(string, string) (string, bool, bool) {
 			return filepath.Join(home, "Redirected"), true, true
 		},
-		VerifyProfileDir: func(string, string, string) error {
+		ProbeProject: func(string, string) error {
 			checked++
 			return nil
 		},

@@ -717,44 +717,17 @@ func TestHomeOpenIsChargedAgainstTheDeadline(t *testing.T) {
 	}
 }
 
-// The Windows profile check opens the home a second time, so a budget that ran out during the
-// first open stops the account with budget_exhausted_opening_home before that open, rather than
-// risking a home_unreadable row from an open the query had no time for.
-func TestTheProfileCheckIsNotStartedAfterTheBudget(t *testing.T) {
-	saved := verifyProfileDir
-	t.Cleanup(func() { verifyProfileDir = saved })
-	checked := 0
-	verifyProfileDir = func(string, string, string) error {
-		checked++
-		return fsscan.ErrOwnerMismatch
-	}
-	rows := withoutStandingNotes(discoverForHome(context.Background(),
-		fsscan.UserHome{Name: "alice", ID: ownerID(), Path: t.TempDir()}, time.Now().Add(-time.Second)))
-	if checked != 0 || len(rows) != 1 || rows[0].Warning.Code != warnBudgetExhaustedOpening {
-		t.Errorf("profile checks %d, rows %+v; want none and one budget_exhausted_opening_home",
-			checked, rows)
-	}
-}
-
-// A query cancelled while the home was opened stops the account before the profile check, with
-// cancelled_during_home whether or not the deadline has also passed, so a cancellation is never
-// reported as an exhausted budget or followed by another open.
-func TestTheProfileCheckIsNotStartedAfterCancellation(t *testing.T) {
-	saved := verifyProfileDir
-	t.Cleanup(func() { verifyProfileDir = saved })
-	checked := 0
-	verifyProfileDir = func(string, string, string) error {
-		checked++
-		return fsscan.ErrOwnerMismatch
-	}
+// A query cancelled while the home was opened stops the account with cancelled_during_home,
+// whether or not the deadline has also passed, so a cancellation is never reported as an
+// exhausted budget.
+func TestACancelledHomeOpenIsReportedAsCancelled(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, budget := range []time.Duration{time.Hour, -time.Second} {
 		rows := withoutStandingNotes(discoverForHome(cancelled,
 			fsscan.UserHome{Name: "alice", ID: ownerID(), Path: t.TempDir()}, time.Now().Add(budget)))
-		if checked != 0 || len(rows) != 1 || rows[0].Warning.Code != warnCancelledInHome {
-			t.Errorf("budget %v: profile checks %d, rows %+v; want none and one "+
-				"cancelled_during_home", budget, checked, rows)
+		if len(rows) != 1 || rows[0].Warning.Code != warnCancelledInHome {
+			t.Errorf("budget %v: rows %+v; want one cancelled_during_home", budget, rows)
 		}
 	}
 }

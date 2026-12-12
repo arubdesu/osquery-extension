@@ -342,7 +342,7 @@ func checkDescriptor(f *os.File, _ os.FileInfo, opts ReadOpts) error {
 			err = errNoOwner
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %w for this file: %w", ErrOwnerMismatch, errOwnerUnavailable,
+			return fmt.Errorf("%w: the owner is unavailable for this file: %w", ErrOwnerMismatch,
 				err)
 		}
 		if ownerSID := owner.String(); ownerSID != opts.OwnerUID && !privilegedOwner(ownerSID) {

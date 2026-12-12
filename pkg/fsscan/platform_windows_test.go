@@ -276,43 +276,26 @@ func fileOwner(t *testing.T, path string) string {
 	return owner.String()
 }
 
-// TestVerifyProfileDirOnWindows: VerifyProfileDir refuses a junctioned profile and a junction on
-// the way to the AppData directory the hive names, as refused_path, and a profile another
-// account owns, by SID, as owner_mismatch. The same directories pass for the account that owns
-// them.
-func TestVerifyProfileDirOnWindows(t *testing.T) {
+// TestProbeProjectDirRefusesAJunctionedProfileOnWindows: a profile directory that is a junction,
+// and a junction on the way to a directory inside one, are refused as refused_path, which is how
+// a redirected Roaming AppData directory is checked, and the directories themselves pass.
+func TestProbeProjectDirRefusesAJunctionedProfileOnWindows(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "alice")
 	testutil.WriteFile(t, filepath.Join(home, "AppData", "Local", "file"), "x")
 	testutil.WriteFile(t, filepath.Join(root, "elsewhere", "file"), "x")
 	testutil.Junction(t, filepath.Join(root, "linked"), home)
-	// Given to the test account before the junction inside it is made, so the walk that does it
-	// has no junction to meet.
-	if err := testutil.OwnAsTestAccount(home); err != nil {
-		t.Fatalf("giving the fixture to the test account: %v", err)
-	}
 	testutil.Junction(t, filepath.Join(home, "AppData", "Roaming"), filepath.Join(root, "elsewhere"))
-	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		t.Fatal(err)
-	}
-	me := tokenUser.User.Sid.String()
 	for _, rel := range []string{".", filepath.Join("AppData", "Local")} {
-		if err := VerifyProfileDir(home, rel, me); err != nil {
-			t.Errorf("%q for its owner = %v, want nil", rel, err)
+		if err := ProbeProjectDir(home, rel); err != nil {
+			t.Errorf("%q = %v, want nil", rel, err)
 		}
 	}
-	if err := VerifyProfileDir(filepath.Join(root, "linked"), ".", me); ClassifyError(err) != ClassRefusedPath {
-		t.Errorf("a junctioned profile = %v, want refused_path", err)
+	if err := ProbeProjectDir(filepath.Join(root, "linked"), "."); !RefusesDirectory(err) {
+		t.Errorf("a junctioned profile = %v, want a refusal", err)
 	}
-	if err := VerifyProfileDir(home, filepath.Join("AppData", "Roaming"), me); ClassifyError(err) != ClassRefusedPath {
-		t.Errorf("a junctioned AppData directory = %v, want refused_path", err)
-	}
-	if privilegedOwner(me) || testutil.PrivilegedOwner(home) {
-		t.Skip("a privileged account owns the fixture, and a privileged owner passes the check")
-	}
-	if err := VerifyProfileDir(home, ".", "S-1-5-21-1-2-3-1001"); ClassifyError(err) != ClassOwnerMismatch {
-		t.Errorf("a profile another account owns = %v, want owner_mismatch", err)
+	if err := ProbeProjectDir(home, filepath.Join("AppData", "Roaming")); !RefusesDirectory(err) {
+		t.Errorf("a junctioned AppData directory = %v, want a refusal", err)
 	}
 }
 
@@ -381,22 +364,22 @@ func TestExtendedPathMatchesTheOSPackage(t *testing.T) {
 	}
 }
 
-// TestRefusesProfileDirOnlyForAConfirmedReparsePoint: ERROR_CANT_ACCESS_FILE is classified as
+// TestRefusesDirectoryOnlyForAConfirmedReparsePoint: ERROR_CANT_ACCESS_FILE is classified as
 // refused_path for reads, but it does not confirm a reparse point, so a redirected AppData
 // directory that reports it is kept. A refused reparse point and a non-directory still refuse.
-func TestRefusesProfileDirOnlyForAConfirmedReparsePoint(t *testing.T) {
+func TestRefusesDirectoryOnlyForAConfirmedReparsePoint(t *testing.T) {
 	inconclusive := fmt.Errorf("open: %w", windows.ERROR_CANT_ACCESS_FILE)
-	if ClassifyError(inconclusive) != ClassRefusedPath || RefusesProfileDir(inconclusive) {
+	if ClassifyError(inconclusive) != ClassRefusedPath || RefusesDirectory(inconclusive) {
 		t.Errorf("ERROR_CANT_ACCESS_FILE: class %q, refuses %v, want refused_path and kept",
-			ClassifyError(inconclusive), RefusesProfileDir(inconclusive))
+			ClassifyError(inconclusive), RefusesDirectory(inconclusive))
 	}
 	for _, err := range []error{
 		fmt.Errorf("open: %w", reparsePointRefused),
 		fmt.Errorf("open: %w", windows.ERROR_DIRECTORY),
 		fmt.Errorf("open: %w", windows.ERROR_INVALID_REPARSE_DATA),
 	} {
-		if !RefusesProfileDir(err) {
-			t.Errorf("RefusesProfileDir(%v) = false, want a refusal", err)
+		if !RefusesDirectory(err) {
+			t.Errorf("RefusesDirectory(%v) = false, want a refusal", err)
 		}
 	}
 }

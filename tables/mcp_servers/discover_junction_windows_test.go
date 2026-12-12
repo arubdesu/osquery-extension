@@ -97,13 +97,13 @@ func TestARedirectedAppDataIsNotCheckedAfterTheBudget(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	uid, uuid := testutil.Account()
 	account := fsscan.UserHome{Name: "alice", ID: uuid, UID: uid, Path: home}
-	savedLookup, savedVerify := roamingAppDataFor, verifyProfileDir
-	t.Cleanup(func() { roamingAppDataFor, verifyProfileDir = savedLookup, savedVerify })
+	savedLookup, savedProbe := roamingAppDataFor, probeRedirectedDir
+	t.Cleanup(func() { roamingAppDataFor, probeRedirectedDir = savedLookup, savedProbe })
 	roamingAppDataFor = func(string, string) (string, bool, bool) {
 		return filepath.Join(home, "Redirected"), true, true
 	}
 	checked := 0
-	verifyProfileDir = func(string, string, string) error {
+	probeRedirectedDir = func(string, string) error {
 		checked++
 		return nil
 	}
