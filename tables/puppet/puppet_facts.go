@@ -108,5 +108,5 @@ func getPuppetExecPath() (string, error) {
 	}
 
 	// puppet command not found
-	return "", errors.New("puppet command not found.")
+	return "", errors.New("puppet command not found")
 }

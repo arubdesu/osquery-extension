@@ -144,7 +144,7 @@ func findFileInUserDirs(pattern string, opts ...FindFileOpt) ([]userFileInfo, er
 
 	homedirRoots, ok := homeDirLocations[runtime.GOOS]
 	if !ok {
-		return []userFileInfo{}, errors.New("No homedir location found for this GOOS")
+		return []userFileInfo{}, errors.New("no homedir location found for this GOOS")
 	}
 
 	foundPaths := []userFileInfo{}

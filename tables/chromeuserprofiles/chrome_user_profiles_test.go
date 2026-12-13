@@ -98,7 +98,7 @@ func TestFindFileInUserDirsUnknownHomeLocation(t *testing.T) {
 	foundFiles, err := findFileInUserDirs("Local State")
 	assert.Error(t, err)
 	assert.Empty(t, foundFiles)
-	assert.ErrorContains(t, err, "No homedir location found")
+	assert.ErrorContains(t, err, "no homedir location found")
 }
 
 func TestGenerateForPath(t *testing.T) {

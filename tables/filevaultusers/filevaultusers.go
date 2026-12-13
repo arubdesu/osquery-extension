@@ -84,7 +84,7 @@ func processFDESetupToUsers(bytes []byte) ([]FileVaultUser, error) {
 		}
 		split := strings.Split(scanner.Text(), ",")
 		if len(split) != 2 {
-			err := errors.New("Split string does not contain exactly two elements")
+			err := errors.New("split string does not contain exactly two elements")
 			return users, err
 		}
 		var user FileVaultUser
