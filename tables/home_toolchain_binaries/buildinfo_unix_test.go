@@ -25,11 +25,9 @@ import (
 // when no go command can build here.
 func buildGo(t *testing.T, modulePath, goarch, output string, extra ...string) string {
 	t.Helper()
-	goCommand := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if _, err := os.Stat(goCommand); err != nil {
-		if goCommand, err = exec.LookPath("go"); err != nil {
-			t.Skip("no go command")
-		}
+	goCommand, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go command")
 	}
 	source := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(source, "go.mod"), "module "+modulePath+"\n\ngo 1.21\n")
