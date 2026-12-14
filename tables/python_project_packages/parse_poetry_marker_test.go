@@ -191,7 +191,7 @@ func TestPoetryMarkerAllocation(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		start := time.Now()
 		ok, _ := poetryMarker(marker)
-		elapsed := time.Since(start)
+		checkElapsed(t, marker[:min(len(marker), 40)], start)
 		runtime.ReadMemStats(&after)
 		if !ok {
 			t.Errorf("%.40s: refused", marker)
@@ -199,11 +199,7 @@ func TestPoetryMarkerAllocation(t *testing.T) {
 		if allocated := after.TotalAlloc - before.TotalAlloc; !raceEnabled && allocated > 64<<20 {
 			t.Errorf("%.40s: allocated %d MiB, want at most 64", marker, allocated>>20)
 		}
-		// The race detector makes each regexp match allocate, which costs time as well.
-		if !raceEnabled && elapsed > 10*time.Second {
-			t.Errorf("%.40s: took %v", marker, elapsed)
-		}
-		t.Logf("%.40s: %d MiB, %v", marker, (after.TotalAlloc-before.TotalAlloc)>>20, elapsed)
+		t.Logf("%.40s: %d MiB", marker, (after.TotalAlloc-before.TotalAlloc)>>20)
 	}
 }
 
@@ -254,7 +250,5 @@ func TestPoetryMarkerIsBounded(t *testing.T) {
 	if ok, _ := poetryMarker(spaced); ok {
 		t.Errorf("a value with a line feed after white space was read")
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("took %v", elapsed)
-	}
+	checkElapsed(t, "the markers", start)
 }

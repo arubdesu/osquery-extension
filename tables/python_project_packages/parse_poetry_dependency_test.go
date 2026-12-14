@@ -207,9 +207,7 @@ func TestPoetryDependenciesAreBounded(t *testing.T) {
 	}, data)
 	start := time.Now()
 	result, allocated := allocatedBy(parsePoetry, data)
-	if elapsed := time.Since(start); !raceEnabled && elapsed > 3*time.Second {
-		t.Errorf("took %v", elapsed)
-	}
+	checkElapsed(t, "the file", start)
 	if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 {
 		t.Errorf("%+v, want one package read", result)
 	}

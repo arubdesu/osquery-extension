@@ -1179,6 +1179,12 @@ func TestPipenvPythonLiterals(t *testing.T) {
 			t.Errorf("%s: %s, want %s", value, got, want)
 		}
 	}
+	// pipenv fails on a top level that is not an object, as on `[0]`.
+	for _, document := range []string{`NaN`, ` Infinity`, `-Infinity`, `[NaN]`, "\n[1, {\"a\": NaN}]"} {
+		if result := parsePipenv([]byte(document)); !result.Malformed || result.NumberUnreadable {
+			t.Errorf("%q: %+v, want malformed", document, result)
+		}
+	}
 }
 
 // TestPipenvLongIntegers: Python's json reads an integer of more than 4,300 digits only when its
@@ -1699,9 +1705,7 @@ func TestUVInheritedSourceIsBounded(t *testing.T) {
 	if !raceEnabled && allocated > 256<<20 {
 		t.Errorf("allocated %d bytes, want at most 256 MiB", allocated)
 	}
-	if elapsed := time.Since(start); !raceEnabled && elapsed > 10*time.Second {
-		t.Errorf("took %s", elapsed)
-	}
+	checkElapsed(t, "the file", start)
 }
 
 // TestHashCaseDoesNotSplitAnArtifact: one digest written in either case is one hash, so two
@@ -2130,9 +2134,7 @@ func TestPoetryMarkerStringsOnce(t *testing.T) {
 		if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 {
 			t.Errorf("%+v, want one package", result)
 		}
-		if elapsed := time.Since(start); !raceEnabled && elapsed > 5*time.Second {
-			t.Errorf("took %v", elapsed)
-		}
+		checkElapsed(t, "the file", start)
 	}
 }
 

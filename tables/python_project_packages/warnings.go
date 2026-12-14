@@ -37,9 +37,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"or has a structure the tool that writes it refuses, so none of its packages are listed",
 	warnLockfileUnsupported: "this lock file declares a format version this table does not " +
 		"read, or none, so none of its packages are listed",
-	warnLockfileTooManyValues: "this lock file has more TOML keys, values and tables, deeper " +
-		"nesting or more dots in a key than this scan decodes, or would take more memory to " +
-		"decode than this scan allows, so none of its packages are listed",
+	warnLockfileTooManyValues: "this lock file has more TOML keys, values and tables, more dots " +
+		"in a key, or deeper nesting of TOML arrays and tables or JSON objects and arrays than " +
+		"this scan decodes, or would take more memory to decode than this scan allows, so none of " +
+		"its packages are listed",
 	warnLockfileNumberUnreadable: "this lock file has a number this scan's decoder does not read, " +
 		"one past its range or a NaN or Infinity, which the tool that reads it may accept, so none " +
 		"of its packages are listed",

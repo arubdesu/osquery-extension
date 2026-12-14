@@ -1468,8 +1468,14 @@ func uvDirectURL(location string) (decided, archive bool) {
 	}
 	path, _, _ := strings.Cut(location[len(scheme)+len("://"):], "?")
 	path, _, _ = strings.Cut(path, "#")
+	// plainURL requires a `/` after the host, so a URL with none, which rust-url gives the path
+	// `/`, is not decided there, and is not decided here either.
+	slash := strings.IndexByte(path, '/')
+	if slash < 0 {
+		return false, false
+	}
 	// Outside Windows a path is never unsure.
-	archive, _ = uvDistExtension(path[strings.IndexByte(path, '/'):], false)
+	archive, _ = uvDistExtension(path[slash:], false)
 	return true, archive
 }
 

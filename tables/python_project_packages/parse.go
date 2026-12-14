@@ -73,7 +73,8 @@ type parseResult struct {
 	// listed from it. Unsupported is true when the file declares a format version this parser does
 	// not read, and TooManyValues when a TOML file nests deeper than maxTOMLDepth, has a key with
 	// more dots than maxTOMLKeyDots, more keys, values and tables than maxTOMLValues, or would
-	// allocate more than maxTOMLDecodeBytes to decode, and nothing is listed from either.
+	// allocate more than maxTOMLDecodeBytes to decode, or a JSON file nests deeper than
+	// maxJSONDepth, and nothing is listed from either.
 	Malformed     bool
 	Unsupported   bool
 	TooManyValues bool
@@ -83,7 +84,7 @@ type parseResult struct {
 	// reads, so nothing is listed from it. ErrorLine is set with it.
 	NumberUnreadable bool
 	// ValueLimit is the limit TooManyValues reached: maxTOMLDepth, maxTOMLKeyDots, maxTOMLValues,
-	// or maxTOMLDecodeBytes for what the decode would allocate.
+	// maxTOMLDecodeBytes for what the decode would allocate, or maxJSONDepth.
 	ValueLimit int
 	// SearchAll is a Pipfile.lock listed as pipenv installs it when the Pipfile sets
 	// `install_search_all_sources`: with several sources, every index host withheld, and with one,

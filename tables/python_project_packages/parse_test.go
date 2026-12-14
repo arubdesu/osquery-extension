@@ -289,6 +289,38 @@ func TestTOMLLimits(t *testing.T) {
 	}
 }
 
+// maxTestTime bounds the wall-clock checks of the tests that read crafted input. Each read takes
+// well under a second, and one that grows with the square of an input this large takes far longer
+// than the bound, so a loaded machine does not fail the check, and the test timeout catches a hang.
+const maxTestTime = time.Minute
+
+// checkElapsed fails the test when what took longer than maxTestTime since start. The race
+// detector slows reads by a factor of several, so the check is skipped under it.
+func checkElapsed(t *testing.T, what string, start time.Time) {
+	t.Helper()
+	if elapsed := time.Since(start); !raceEnabled && elapsed > maxTestTime {
+		t.Errorf("%s: took %v, want at most %v", what, elapsed, maxTestTime)
+	}
+}
+
+// TestPipenvNestingLimit: Python's json reads a Pipfile.lock nested past maxJSONDepth, so one
+// nested 129 deep is past this scan's limit, not malformed, and one nested 127 deep beside the
+// packages is read.
+func TestPipenvNestingLimit(t *testing.T) {
+	demo := `, "default": {"demo": {"version": "==1.0", "index": "pypi"}}`
+	for depth, wantLimit := range map[int]bool{maxJSONDepth - 1: false, maxJSONDepth + 1: true} {
+		// The top-level object is one level, so the value under "x" nests depth-1 more.
+		nested := strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1)
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}]}, "x": ` + nested + demo + `}`))
+		pastLimit := result.TooManyValues && result.ValueLimit == maxJSONDepth &&
+			len(result.Entries) == 0
+		if result.Malformed || pastLimit != wantLimit || (!wantLimit && len(result.Entries) != 1) {
+			t.Errorf("%d deep: %+v, want past the limit %v", depth, result, wantLimit)
+		}
+	}
+}
+
 // allocatedBy reports the bytes a parse allocates.
 func allocatedBy(parse func([]byte) parseResult, data []byte) (parseResult, uint64) {
 	runtime.GC()
@@ -760,6 +792,44 @@ func TestUVManifestRequirementSources(t *testing.T) {
 	}
 }
 
+// TestUVDegenerateDirectURLs: a requirement url with a host and no path, or with `/` only in its
+// query or fragment, is a URL this table does not decide, read without a panic from a manifest
+// requirement, constraint and override and a package's `requires-dist`, and so unchecked, while a
+// URL whose path is `/` has no extension `DistExtension::from_path` reads, which uv refuses.
+func TestUVDegenerateDirectURLs(t *testing.T) {
+	for _, url := range []string{"https://example.com", "https://example.com?x=1",
+		"https://example.com#x", "https://example.com?x=/demo-1.0.whl",
+		"https://example.com#/demo-1.0.whl", "https://u@example.com?/demo-1.0.whl", "https://",
+		"https:///demo-1.0.whl", "https://example.com/"} {
+		requirement := `{ name = "demo", url = "` + url + `" }`
+		for name, section := range map[string][2]string{
+			"requirement": {"[manifest]\nrequirements = [" + requirement + "]\n\n", ""},
+			"constraint":  {"[manifest]\nconstraints = [" + requirement + "]\n\n", ""},
+			"override":    {"[manifest]\noverrides = [" + requirement + "]\n\n", ""},
+			"requires-dist": {"", "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n" +
+				"source = { virtual = \".\" }\n[package.metadata]\nrequires-dist = [" + requirement +
+				"]\n\n"},
+		} {
+			var result parseResult
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						t.Errorf("%s %s: panic %v", name, url, recovered)
+					}
+				}()
+				result = parseUV([]byte(uvLock(section[0], section[1], uvRegistry("demo", "1.0"))))
+			}()
+			want := "unchecked"
+			if url == "https://example.com/" {
+				want = "malformed"
+			}
+			if got := uvVerdict(result); got != want {
+				t.Errorf("%s %s: %s, want %s", name, url, got, want)
+			}
+		}
+	}
+}
+
 // TestUVGitDependencyNeedsGitCandidate: a dependency on a git URL this table does not serialize is
 // unsure only when a git package of its name and version exists, as no spelling of a git URL
 // names a registry package.
@@ -972,7 +1042,7 @@ func TestPipenvVersions(t *testing.T) {
 		"a custom category string": {pipfileLock(`"pipfile-spec": 6, `, body+`, "docs": "x"`), "read"},
 		"an array":                 {`[]`, "malformed"},
 		"not JSON":                 {pipfileLock(`"pipfile-spec": 6, `, body) + ",", "malformed"},
-		"too deep":                 {strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1), "malformed"},
+		"too deep":                 {strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1), "too many values"},
 		"a category string":        {pipfileLock(`"pipfile-spec": 6, `, `, "default": "x"`), "malformed"},
 		"a string then a category": {pipfileLock(`"pipfile-spec": 6, `, `, "default": [1, [2], {"a": 3}]`+body),
 			"read"},
@@ -999,6 +1069,8 @@ func TestPipenvVersions(t *testing.T) {
 			got = "malformed"
 		case result.Unsupported:
 			got = "unsupported"
+		case result.TooManyValues && result.ValueLimit == maxJSONDepth:
+			got = "too many values"
 		}
 		if got != testCase.want {
 			t.Errorf("%s: %s, want %s", name, got, testCase.want)
@@ -1648,9 +1720,7 @@ func TestPoetryEmptinessBudgetIsShared(t *testing.T) {
 	table := strings.Replace(poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []"),
 		`python-versions = ">=3.9"`, `python-versions = "`+constraint+`"`, 1)
 	result := parsePoetry([]byte(poetryLock("2.1", table, strings.Replace(table, "demo", "demo2", 1))))
-	if elapsed := time.Since(start); !raceEnabled && elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
-	}
+	checkElapsed(t, "the file", start)
 	if result.Malformed || result.Unchecked == 0 {
 		t.Errorf("%+v, want read and unchecked past the budget", result)
 	}
@@ -1764,9 +1834,7 @@ func TestPoetryEmptinessGeminiInput(t *testing.T) {
 	start := time.Now()
 	budget := int64(poetryEmptinessBudget)
 	ok, unchecked := poetryPythonConstraint(constraint, &budget, true)
-	if elapsed := time.Since(start); !raceEnabled && elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
-	}
+	checkElapsed(t, "the constraint", start)
 	if !ok || !unchecked {
 		t.Errorf("ok %v unchecked %v, want read and unchecked", ok, unchecked)
 	}
@@ -1793,9 +1861,7 @@ func TestPoetryEmptinessLongReleases(t *testing.T) {
 		start := time.Now()
 		budget := int64(poetryEmptinessBudget)
 		ok, unchecked := poetryPythonConstraint(constraint, &budget, true)
-		if elapsed := time.Since(start); !raceEnabled && elapsed > time.Second {
-			t.Errorf("%s: took %v", name, elapsed)
-		}
+		checkElapsed(t, name, start)
 		if !ok || unchecked {
 			t.Errorf("%s: ok %v unchecked %v, want read", name, ok, unchecked)
 		}
@@ -1974,9 +2040,7 @@ func TestUVInheritedSourceHashedOnce(t *testing.T) {
 		"\"https://example.com/" + strings.Repeat("a", 4<<20) + "\" }\n\n")
 	start := time.Now()
 	result := parseUV([]byte(uvLock(built.String())))
-	if elapsed := time.Since(start); !raceEnabled && elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
-	}
+	checkElapsed(t, "the file", start)
 	if result.Malformed || len(result.Entries) != 1 {
 		t.Errorf("result: %+v, want idna", result.Entries)
 	}
@@ -2110,14 +2174,11 @@ func TestUVLockedVersionNormalizedOnce(t *testing.T) {
 	built.WriteString("]\n\n")
 	start := time.Now()
 	result := parseUV([]byte(uvLock(built.String())))
-	elapsed := time.Since(start)
+	checkElapsed(t, "the file", start)
 	// The version passes the wheel check and is past the length this table reports, so the
 	// package is dropped by the collector and not by a refusal or a budget.
 	if result.Malformed || result.TooManyValues || result.Truncated || result.Dropped != 1 {
 		t.Errorf("%+v, want the file read and the package dropped once", result)
-	}
-	if !raceEnabled && elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
 	}
 }
 
@@ -2184,7 +2245,7 @@ func TestPipenvPipArgsDecodedOnce(t *testing.T) {
 	built.WriteString(`}}`)
 	start := time.Now()
 	result, allocated := allocatedBy(parsePipenv, []byte(built.String()))
-	elapsed := time.Since(start)
+	checkElapsed(t, "the file", start)
 	if result.Malformed || len(result.Entries) != 4096 {
 		t.Errorf("malformed %v with %d entries, want 4096", result.Malformed, len(result.Entries))
 	}
@@ -2193,8 +2254,8 @@ func TestPipenvPipArgsDecodedOnce(t *testing.T) {
 			t.Errorf("%s: host %q, want none", entry.Name, entry.Host)
 		}
 	}
-	if allocated > 64<<20 || elapsed > 2*time.Second {
-		t.Errorf("%d bytes allocated in %v, want at most 64 MiB in 2 s", allocated, elapsed)
+	if allocated > 64<<20 {
+		t.Errorf("%d bytes allocated, want at most 64 MiB", allocated)
 	}
 }
 

@@ -1146,21 +1146,25 @@ func pipenvPrefetchHash(hash string) bool {
 	return found && len(digest) == 64 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
-// malformedJSON returns a malformed result for a document nested deeper than maxJSONDepth or that
-// is not valid JSON, with the line of the first syntax error, or a NumberUnreadable one with the
-// line of the first `NaN` or `Infinity` in a document that is JSON with them, and reports whether
-// it did. The checks are linear passes, so a file is refused before any of it is decoded.
+// malformedJSON returns a TooManyValues result for a document nested deeper than maxJSONDepth, a
+// malformed one for a document that is not valid JSON, with the line of the first syntax error,
+// or a NumberUnreadable one with the line of the first `NaN` or `Infinity` in a document that is
+// JSON with them, and reports whether it did. The checks are linear passes, so a file is refused
+// before any of it is decoded.
 func malformedJSON(data []byte) (parseResult, bool) {
+	// Python's json reads nesting past the limit, so such a file is never called malformed.
 	if jsonTooDeep(data) {
-		return parseResult{Malformed: true}, true
+		return parseResult{TooManyValues: true, ValueLimit: maxJSONDepth}, true
 	}
 	if json.Valid(data) {
 		return parseResult{}, false
 	}
 	// Python's json reads `NaN`, `Infinity` and `-Infinity` (allow_nan), which pipenv's encoder
 	// writes, so a file that is JSON with them as numbers has a number this scan does not read.
+	// pipenv fails on a top level that is not an object, so a literal in one is malformed.
 	substituted, first := pythonJSONLiterals(data)
-	if first >= 0 && json.Valid(substituted) {
+	object := bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{"))
+	if first >= 0 && object && json.Valid(substituted) {
 		return parseResult{NumberUnreadable: true,
 			ErrorLine: 1 + bytes.Count(data[:first], []byte("\n"))}, true
 	}
