@@ -225,6 +225,7 @@ func parsePipenv(data []byte) parseResult {
 		unknown := list(pipenvListUnknown)
 		result.SearchUnknown = &unknown
 	}
+	result.Unchecked = jsonLongIntegers(data)
 	return result
 }
 
@@ -971,17 +972,10 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		gathered.drop()
 		return
 	}
-	if pin == "" {
-		// pipenv selects the source by which keys are present, whatever their values, so an
-		// entry is skipped only when the value it selects names a source.
-		if (vcs != "" && repository == "") || (vcs == "" && local == "") {
-			gathered.drop()
-		}
-		return
-	}
 	// pipenv fails to write a line with an unpaired surrogate to its requirements file
 	// (`pip_install_deps` encodes it), and U+FFFD here may be one or U+FFFD itself, which is not
-	// told apart, so an entry with U+FFFD in the fields its line joins for its source is dropped.
+	// told apart, so an entry with U+FFFD in the fields its line joins for its source is dropped,
+	// one with no version included, as pipenv writes its line too.
 	lineKeys := []string{"extras", "version", "markers", "os_markers", "hashes"}
 	switch {
 	case vcs != "":
@@ -993,6 +987,14 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	}
 	if pipenvLineLossy(entry, lineKeys) {
 		gathered.drop()
+		return
+	}
+	if pin == "" {
+		// pipenv selects the source by which keys are present, whatever their values, so an
+		// entry is skipped only when the value it selects names a source.
+		if (vcs != "" && repository == "") || (vcs == "" && local == "") {
+			gathered.drop()
+		}
 		return
 	}
 	version, pinned := strings.CutPrefix(pin, pipenvVersionPin)
@@ -1145,8 +1147,9 @@ func pipenvPrefetchHash(hash string) bool {
 }
 
 // malformedJSON returns a malformed result for a document nested deeper than maxJSONDepth or that
-// is not valid JSON, with the line of the first syntax error, and reports whether it did. Both
-// checks are linear passes that keep nothing, so a file is refused before any of it is decoded.
+// is not valid JSON, with the line of the first syntax error, or a NumberUnreadable one with the
+// line of the first `NaN` or `Infinity` in a document that is JSON with them, and reports whether
+// it did. The checks are linear passes, so a file is refused before any of it is decoded.
 func malformedJSON(data []byte) (parseResult, bool) {
 	if jsonTooDeep(data) {
 		return parseResult{Malformed: true}, true
@@ -1154,15 +1157,113 @@ func malformedJSON(data []byte) (parseResult, bool) {
 	if json.Valid(data) {
 		return parseResult{}, false
 	}
+	// Python's json reads `NaN`, `Infinity` and `-Infinity` (allow_nan), which pipenv's encoder
+	// writes, so a file that is JSON with them as numbers has a number this scan does not read.
+	substituted, first := pythonJSONLiterals(data)
+	if first >= 0 && json.Valid(substituted) {
+		return parseResult{NumberUnreadable: true,
+			ErrorLine: 1 + bytes.Count(data[:first], []byte("\n"))}, true
+	}
+	// The first syntax error is the first one Python's json finds, past any literal it reads.
+	if first < 0 {
+		substituted = data
+	}
 	result := parseResult{Malformed: true}
 	var syntaxErr *json.SyntaxError
-	if errors.As(json.Unmarshal(data, new(any)), &syntaxErr) {
+	if errors.As(json.Unmarshal(substituted, new(any)), &syntaxErr) {
 		// Offset is the number of bytes read when the error was found, so the offending byte, or
 		// the last byte of a file cut short, is the one before it.
 		offset := min(max(syntaxErr.Offset-1, 0), int64(len(data)))
 		result.ErrorLine = 1 + bytes.Count(data[:offset], []byte("\n"))
 	}
 	return result, true
+}
+
+// pythonJSONLiterals returns data with each `NaN`, `Infinity` and `-Infinity` that starts a value
+// outside strings replaced by a number of the same length, and the offset of the first, or -1
+// with no copy.
+func pythonJSONLiterals(data []byte) ([]byte, int) {
+	var substituted []byte
+	first, inString, escaped := -1, false, false
+	// previous is the last byte outside strings and white space, or a quote for a string, so a
+	// literal is replaced only where a value starts, after `:`, `[`, `,` or nothing.
+	previous := byte(',')
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			escaped, inString = char == '\\', char != '"'
+		case char == ' ' || char == '\t' || char == '\r' || char == '\n':
+		case char == '"':
+			inString, previous = true, char
+		default:
+			literal := 0
+			for _, word := range []string{"NaN", "Infinity", "-Infinity"} {
+				if bytes.IndexByte([]byte(":[,"), previous) >= 0 &&
+					bytes.HasPrefix(data[index:], []byte(word)) {
+					literal = len(word)
+				}
+			}
+			previous = char
+			if literal == 0 {
+				continue
+			}
+			if substituted == nil {
+				substituted, first = bytes.Clone(data), index
+			}
+			// A 0 and spaces keep every later offset, so a syntax error has its own line.
+			substituted[index] = '0'
+			copy(substituted[index+1:index+literal], bytes.Repeat([]byte(" "), literal-1))
+			index += literal - 1
+			previous = '0'
+		}
+	}
+	return substituted, first
+}
+
+// maxPythonIntDigits is the most digits Python's `int` reads from a string by default
+// (`sys.int_info.default_max_str_digits`, from Python 3.11), which `json.load` reads each integer
+// with. The limit is set by `PYTHONINTMAXSTRDIGITS` or `sys.set_int_max_str_digits`, so whether
+// pipenv reads a longer integer depends on how it runs.
+const maxPythonIntDigits = 4300
+
+// jsonLongIntegers counts the integers of valid JSON with more than maxPythonIntDigits digits.
+// A number with a fraction or an exponent is a float, which has no such limit.
+func jsonLongIntegers(data []byte) int {
+	count, inString, escaped := 0, false, false
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			escaped, inString = char == '\\', char != '"'
+		case char == '"':
+			inString = true
+		case char == '-' || (char >= '0' && char <= '9'):
+			start := index
+			if char == '-' {
+				start++
+			}
+			end := start
+			for end < len(data) && data[end] >= '0' && data[end] <= '9' {
+				end++
+			}
+			float := end < len(data) && bytes.IndexByte([]byte(".eE"), data[end]) >= 0
+			if !float && end-start > maxPythonIntDigits {
+				count++
+			}
+			// The rest of a float's fraction and exponent are digits, signs and letters that
+			// start no number of their own.
+			for end < len(data) && bytes.IndexByte([]byte("0123456789.eE+-"), data[end]) >= 0 {
+				end++
+			}
+			index = end - 1
+		}
+	}
+	return count
 }
 
 // jsonTooDeep reports whether a JSON document nests objects and arrays deeper than maxJSONDepth,

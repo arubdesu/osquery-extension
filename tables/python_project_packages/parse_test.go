@@ -270,15 +270,22 @@ func TestTOMLLimits(t *testing.T) {
 		"many key parts":           {strings.Repeat("a.b = 1\n", maxTOMLValues/2+1), false, true},
 		"many floats":              {"a = [" + strings.Repeat("1.5, ", maxTOMLKeyDots+1) + "1.5]", false, false},
 	} {
-		tooDeep, tooMany := tomlLimits([]byte(testCase.document))
+		limit := tomlLimits([]byte(testCase.document))
+		tooDeep := limit == maxTOMLDepth || limit == maxTOMLKeyDots
+		tooMany := limit == maxTOMLValues
 		if tooDeep != testCase.tooDeep || tooMany != testCase.tooMany {
 			t.Errorf("%s: deep %v many %v, want %v %v", name, tooDeep, tooMany, testCase.tooDeep,
 				testCase.tooMany)
 		}
 	}
-	// A file nested far past the decoder's recursion is refused before it is decoded.
-	if result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\na = " + strings.Repeat("[", 1<<20))); !result.Malformed {
-		t.Errorf("deep file: %+v, want malformed", result)
+	// A file nested far past the decoder's recursion is refused before it is decoded, as past a
+	// limit of this scan, not malformed, and so is a valid key with more dots than the limit.
+	for _, document := range []string{"a = " + strings.Repeat("[", 1<<20),
+		"a" + strings.Repeat(".a", maxTOMLKeyDots+1) + " = 1\n"} {
+		result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + document))
+		if result.Malformed || !result.TooManyValues || result.ValueLimit == 0 {
+			t.Errorf("%.20q: %+v, want past a limit", document, result)
+		}
 	}
 }
 
@@ -456,6 +463,22 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 
 // TestTOMLDecodeBytesBoundsMalformed: a malformed lock file under the decode estimate allocates at
 // most what the estimate allows before the decoder refuses it: long numbers, words and dates the
+// TestTOMLKeyWhiteSpaceNotCharged: white space around a dotted key or header is not part of the
+// key the decoder builds, so it costs only its bytes in the file.
+func TestTOMLKeyWhiteSpaceNotCharged(t *testing.T) {
+	padding := strings.Repeat(" ", 10000)
+	for _, lines := range [][2]string{
+		{"a.b.c.d.e.f.g.h = 1\n", padding + "a . b.c.d.e.f.g.h" + padding + "= 1\n"},
+		{"[a.b.c.d]\nx = 1\n", "[" + padding + "a.b.c.d" + padding + "]\nx = 1\n"},
+		{"t = { a.b.c = 1 }\n", "t = {" + padding + "a.b.c" + padding + "= 1 }\n"},
+	} {
+		plain, padded := tomlDecodeBytes([]byte(lines[0])), tomlDecodeBytes([]byte(lines[1]))
+		if want := plain + tomlFileByteCost*(len(lines[1])-len(lines[0])); padded != want {
+			t.Errorf("%q: %d, want %d", lines[1][:20], padded, want)
+		}
+	}
+}
+
 // lexer collects and parses, and the lines an error's position splits the file into.
 func TestTOMLDecodeBytesBoundsMalformed(t *testing.T) {
 	if raceEnabled {
@@ -485,7 +508,10 @@ func TestTOMLDecodeBytesBoundsMalformed(t *testing.T) {
 		data := []byte("version = 1\nrequires-python = \">=3.9\"\n" + body + "\n")
 		estimate := tomlDecodeBytes(data)
 		result, allocated := allocatedBy(parseUV, data)
-		if !result.Malformed || estimate > maxTOMLDecodeBytes || allocated > uint64(estimate) {
+		// A run of dots past the key-dot limit is past a pre-scan limit, and a run of digits is a
+		// number past the decoder's range.
+		refused := result.Malformed || result.TooManyValues || result.NumberUnreadable
+		if !refused || estimate > maxTOMLDecodeBytes || allocated > uint64(estimate) {
 			t.Errorf("%s: malformed %v, %d bytes allocated, estimated %d", name, result.Malformed,
 				allocated, estimate)
 		}
@@ -790,10 +816,11 @@ func poetryLock(version string, packages ...string) string {
 }
 
 // TestTOMLNumberOutOfRange: BurntSushi/toml refuses a number past float64 or int64, which Python's
-// tomllib reads and uv's toml crate refuses, so such a poetry.lock is unreadable here and such a
-// uv.lock is malformed.
+// tomllib reads and uv 0.13.14 reads in a key it ignores, so such a lock file is unreadable here,
+// not malformed.
 func TestTOMLNumberOutOfRange(t *testing.T) {
-	for _, number := range []string{"1e999", "-1e999", "99999999999999999999", "0xffffffffffffffffff"} {
+	for _, number := range []string{"1e999", "-1e999", "9223372036854775808", "99999999999999999999",
+		"0xffffffffffffffffff"} {
 		poetry := parsePoetry([]byte(poetryLock("2.1", poetryPackage("requests", "2.32.3",
 			`groups = ["main"]`, poetryFiles)) + "note = " + number + "\n"))
 		if poetry.Malformed || !poetry.NumberUnreadable || poetry.ErrorLine == 0 ||
@@ -801,8 +828,8 @@ func TestTOMLNumberOutOfRange(t *testing.T) {
 			t.Errorf("poetry.lock with %s: %+v, want unreadable with a line", number, poetry)
 		}
 		uv := parseUV([]byte(uvLock(uvRegistry("idna", "3.10")) + "note = " + number + "\n"))
-		if !uv.Malformed || uv.NumberUnreadable {
-			t.Errorf("uv.lock with %s: %+v, want malformed", number, uv)
+		if uv.Malformed || !uv.NumberUnreadable || uv.ErrorLine == 0 || len(uv.Entries) != 0 {
+			t.Errorf("uv.lock with %s: %+v, want unreadable with a line", number, uv)
 		}
 	}
 	if result := parsePoetry([]byte(poetryLock("2.1") + "note = 1e308\n")); result.NumberUnreadable {
@@ -1837,13 +1864,20 @@ func TestUVRequirementIndexURL(t *testing.T) {
 	}
 }
 
-// uvVerdict is how a uv.lock is read: malformed, unsupported, unchecked or read.
+// uvVerdict is how a uv.lock is read: malformed, unsupported, past a limit, a number unreadable,
+// read with nothing listed, unchecked, or read with its packages listed.
 func uvVerdict(result parseResult) string {
 	switch {
 	case result.Malformed:
 		return "malformed"
 	case result.Unsupported:
 		return "unsupported"
+	case result.TooManyValues:
+		return "too_many_values"
+	case result.NumberUnreadable:
+		return "number_unreadable"
+	case len(result.Entries) == 0:
+		return "nothing listed"
 	case result.Unchecked > 0:
 		return "unchecked"
 	}

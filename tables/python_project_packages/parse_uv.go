@@ -91,11 +91,6 @@ type uvDependency struct {
 func parseUV(data []byte) parseResult {
 	document, refused, ok := decodeTOML(data)
 	if !ok {
-		// uv's TOML reader refuses a number past int64 or float64 too (`DeInteger::to_i64` and
-		// `DeFloat::to_f64` in the toml crate), so such a file is malformed.
-		if refused.NumberUnreadable {
-			refused.Malformed, refused.NumberUnreadable = true, false
-		}
 		return refused
 	}
 	malformed := parseResult{Malformed: true}

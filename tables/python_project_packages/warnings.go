@@ -14,7 +14,7 @@ const (
 	warnLockfileMalformed     warnCode = "python_lockfile_malformed"
 	warnLockfileUnsupported   warnCode = "python_lockfile_version_unsupported"
 	warnLockfileTooManyValues warnCode = "python_lockfile_too_many_values"
-	// warnLockfileNumberUnreadable is a poetry.lock with a number this scan's TOML decoder refuses.
+	// warnLockfileNumberUnreadable is a lock file with a number this scan's decoder refuses.
 	warnLockfileNumberUnreadable warnCode = "python_lockfile_number_unreadable"
 	warnEntriesTruncated         warnCode = "entries_truncated"
 	warnEntriesDropped           warnCode = "entries_dropped"
@@ -37,10 +37,12 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"or has a structure the tool that writes it refuses, so none of its packages are listed",
 	warnLockfileUnsupported: "this lock file declares a format version this table does not " +
 		"read, or none, so none of its packages are listed",
-	warnLockfileTooManyValues: "this lock file has more TOML keys, values and tables than this " +
-		"scan decodes, so none of its packages are listed",
-	warnLockfileNumberUnreadable: "this lock file has a number past the range this scan's TOML " +
-		"decoder reads, which the tool that reads it accepts, so none of its packages are listed",
+	warnLockfileTooManyValues: "this lock file has more TOML keys, values and tables, deeper " +
+		"nesting or more dots in a key than this scan decodes, or would take more memory to " +
+		"decode than this scan allows, so none of its packages are listed",
+	warnLockfileNumberUnreadable: "this lock file has a number this scan's decoder does not read, " +
+		"one past its range or a NaN or Infinity, which the tool that reads it may accept, so none " +
+		"of its packages are listed",
 	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +
 		"package grammar, longer than this table reports, or containing a known credential " +
 		"format, or are not structured as the format writes an entry, and are not listed",
@@ -64,7 +66,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"more than 4300 digits, with comparisons Poetry may merge into one it reads back " +
 		"differently, with an in or not in comparison on a version-like name, or with a " +
 		"comparison another marker in the file has with the string on the other side, or a " +
-		"poetry.lock source URL outside the URL allowlist, or a dependency or extra requirement " +
+		"Pipfile.lock integer of more than 4300 digits, or a poetry.lock source URL outside " +
+		"the URL allowlist, or a dependency or extra requirement " +
 		"read from a git URL outside the URL allowlist, from the disk or in a form this table " +
 		"does not follow, are in a form the tool reads and this table does not check, so the " +
 		"tool may refuse the file, and its packages are listed, without the host of a URL " +

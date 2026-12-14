@@ -706,8 +706,9 @@ func TestTOMLByteOrderMark(t *testing.T) {
 		result.ValueLimit != maxTOMLDecodeBytes {
 		t.Errorf("a mark and a long table name: %+v, want too many values", result)
 	}
-	if result := parseUV([]byte(mark + "a.b.c.d.e.f.g.h.i.j = 1\n")); !result.Malformed {
-		t.Errorf("a mark and a dotted key: %+v, want malformed", result)
+	if result := parseUV([]byte(mark + "a.b.c.d.e.f.g.h.i.j = 1\n")); result.Malformed ||
+		result.ValueLimit != maxTOMLKeyDots {
+		t.Errorf("a mark and a dotted key: %+v, want past the key-dot limit", result)
 	}
 	uvContent := uvLock(uvRegistry("requests", "2.32.3"))
 	poetryContent := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`,
@@ -1149,6 +1150,53 @@ func TestPipenvCategoryBudget(t *testing.T) {
 	if _, listed := byName(result)["demo@1.0"]; listed || !result.Truncated || !result.RecordCapReached {
 		t.Errorf("demo@1.0 listed %v, truncated %v, record cap %v, want a truncated result without it",
 			listed, result.Truncated, result.RecordCapReached)
+	}
+}
+
+// TestPipenvPythonLiterals: Python's json reads `NaN`, `Infinity` and `-Infinity`, so a file that
+// is JSON with them has a number this scan does not read and lists nothing, while the words in a
+// string are text, and a file Python's json refuses is malformed.
+func TestPipenvPythonLiterals(t *testing.T) {
+	demo := `, "default": {"demo": {"version": "==1.0", "index": "pypi"}}`
+	for value, want := range map[string]string{
+		`NaN`: "unreadable", `Infinity`: "unreadable", `-Infinity`: "unreadable",
+		`[1, NaN, {"a": -Infinity}]`: "unreadable", `"NaN Infinity"`: "read",
+		`-NaN`: "malformed", `+Infinity`: "malformed", `NaNa`: "malformed", `nan`: "malformed",
+		`[NaN,]`: "malformed", `1NaN`: "malformed", `[1 NaN]`: "malformed", `{NaN: 1}`: "malformed",
+		`{"a":NaN}`: "unreadable",
+	} {
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6,`+"\n"+`"x": `+value+`, `, demo)))
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.NumberUnreadable && result.ErrorLine == 2 && len(result.Entries) == 0:
+			got = "unreadable"
+		case len(result.Entries) != 1:
+			got = "nothing listed"
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", value, got, want)
+		}
+	}
+}
+
+// TestPipenvLongIntegers: Python's json reads an integer of more than 4,300 digits only when its
+// digit limit is raised, so such an integer is unchecked and the packages are still listed, while
+// a float of any length and digits in a string are read.
+func TestPipenvLongIntegers(t *testing.T) {
+	demo := `, "default": {"demo": {"version": "==1.0", "index": "pypi"}}`
+	digits := func(count int) string { return "1" + strings.Repeat("0", count-1) }
+	for value, want := range map[string]int{
+		digits(4300): 0, digits(4301): 1, "-" + digits(4301): 1, `"` + digits(4301) + `"`: 0,
+		digits(4301) + ".5": 0, digits(4301) + "e2": 0, "0." + digits(5000): 0,
+		"[" + digits(4301) + ", " + digits(4301) + "]": 2,
+	} {
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, "x": `+value+`, `, demo)))
+		if result.Malformed || result.Unchecked != want || len(result.Entries) != 1 {
+			t.Errorf("%.12s (%d bytes): malformed %v, %d unchecked, %d entries, want %d unchecked",
+				value, len(value), result.Malformed, result.Unchecked, len(result.Entries), want)
+		}
 	}
 }
 
@@ -2658,6 +2706,8 @@ func TestPipenvLossyDecode(t *testing.T) {
 		"name":     `"default": {"f\ud800oo": {"version": "==1.0"}}`,
 		"markers":  `"default": {"foo": {"version": "==1.0", "markers": "os_name == '\udc00'"}}`,
 		"category": `"default": {}, "\ud800": {"foo": {"version": "==1.0"}}`,
+		// pipenv writes the line of a path package with no version too.
+		"pinless path": `"default": {"foo": {"path": "./f\ud800oo"}}`,
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + one + `]}, ` +
 			categories + `}`))
@@ -2732,6 +2782,12 @@ func TestPipenvNumberOverflow(t *testing.T) {
 		}
 		if len(result.Entries) == 0 {
 			t.Errorf("%s: %+v, want packages listed", name, result)
+		}
+		// The prefetched wheel may be the one FOO installs, so FOO is listed with no host.
+		if strings.HasPrefix(name, "prefetch") {
+			if entry, listed := byName(result)["FOO@1.0"]; !listed || entry.Host != "" {
+				t.Errorf("%s: FOO %+v (listed %v), want listed with no host", name, entry, listed)
+			}
 		}
 	}
 }

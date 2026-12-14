@@ -71,18 +71,19 @@ type parseResult struct {
 	ErrorLine int
 	// Malformed is true when the file is not a lock file the tool that wrote it reads. Nothing is
 	// listed from it. Unsupported is true when the file declares a format version this parser does
-	// not read, and TooManyValues when a TOML file has more keys, values and tables than
-	// maxTOMLValues or would allocate more than maxTOMLDecodeBytes to decode, and nothing is listed
-	// from either.
+	// not read, and TooManyValues when a TOML file nests deeper than maxTOMLDepth, has a key with
+	// more dots than maxTOMLKeyDots, more keys, values and tables than maxTOMLValues, or would
+	// allocate more than maxTOMLDecodeBytes to decode, and nothing is listed from either.
 	Malformed     bool
 	Unsupported   bool
 	TooManyValues bool
 	// NumberUnreadable is true when a TOML file has a number BurntSushi/toml refuses as out of
-	// range, past float64 or int64, which Python's tomllib reads, so nothing is listed from it.
-	// ErrorLine is set with it.
+	// range, past float64 or int64, which Python's tomllib reads and uv reads in a key it ignores
+	// or as an unsigned 64-bit number, or a Pipfile.lock has a `NaN` or `Infinity` Python's json
+	// reads, so nothing is listed from it. ErrorLine is set with it.
 	NumberUnreadable bool
-	// ValueLimit is the limit TooManyValues reached: maxTOMLValues, or maxTOMLDecodeBytes for what
-	// the decode would allocate.
+	// ValueLimit is the limit TooManyValues reached: maxTOMLDepth, maxTOMLKeyDots, maxTOMLValues,
+	// or maxTOMLDecodeBytes for what the decode would allocate.
 	ValueLimit int
 	// SearchAll is a Pipfile.lock listed as pipenv installs it when the Pipfile sets
 	// `install_search_all_sources`: with several sources, every index host withheld, and with one,
@@ -860,9 +861,9 @@ func pep440Key(version string) string {
 	return key
 }
 
-// tomlLimits scans a TOML document once, outside strings and comments, and reports whether its
-// arrays and inline tables nest deeper than maxTOMLDepth, whether a dotted key has more than
-// maxTOMLKeyDots dots, and whether it has more than maxTOMLValues keys, key parts, array
+// tomlLimits scans a TOML document once, outside strings and comments, and returns the first limit
+// it passes, or 0: maxTOMLDepth when its arrays and inline tables nest deeper, maxTOMLKeyDots when
+// a dotted key has more dots, and maxTOMLValues when it has more keys, key parts, array
 // separators, inline tables and table headers, counting `=`, `.`, `,`, `[` and `{`. It runs
 // before the document is decoded, so a crafted file is refused in one linear pass that keeps
 // nothing. The decoder builds a table for each part of a dotted key or table header and walks the
@@ -872,7 +873,7 @@ func pep440Key(version string) string {
 // one or two quotes before it, so a bracket after it is counted. A single-line string ends at its
 // closing quote or at the end of the line, so a bracket the scan wrongly takes as inside an
 // unclosed string is one the decoder refuses anyway.
-func tomlLimits(data []byte) (tooDeep, tooMany bool) {
+func tomlLimits(data []byte) int {
 	depth, values, keyDots := 0, 0, 0
 	for index := 0; index < len(data); index++ {
 		char := data[index]
@@ -889,7 +890,7 @@ func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 			values++
 			keyDots = 0
 			if depth > maxTOMLDepth {
-				return true, false
+				return maxTOMLDepth
 			}
 		case ']', '}':
 			if depth > 0 {
@@ -905,14 +906,14 @@ func tomlLimits(data []byte) (tooDeep, tooMany bool) {
 			values++
 			keyDots++
 			if keyDots > maxTOMLKeyDots {
-				return true, false
+				return maxTOMLKeyDots
 			}
 		}
 		if values > maxTOMLValues {
-			return false, true
+			return maxTOMLValues
 		}
 	}
-	return false, false
+	return 0
 }
 
 // maxTOMLDecodeBytes bounds what decoding a TOML lock file may allocate, as tomlDecodeBytes
@@ -981,7 +982,9 @@ func tomlDecodeBytes(data []byte) int {
 	// inline table, whose entries start with a key.
 	var inArray []bool
 	var header, lastKey tomlPath
-	keyStart, dots, quoted := 0, 0, 0
+	// blank counts the white space outside strings since keyStart or headerStart, which is not
+	// part of the key the decoder builds.
+	keyStart, dots, quoted, blank := 0, 0, 0, 0
 	lines := bytes.Count(data, []byte("\n"))
 	total := tomlBaseBytes + tomlFileByteCost*len(data) + tomlLineBytes*lines
 	lineStart, afterEquals, inHeader, headerStart, valueStart := true, false, false, 0, false
@@ -993,7 +996,8 @@ func tomlDecodeBytes(data []byte) int {
 	}
 	// path is the cost of the key or header from start to end, with its dots and quoted bytes.
 	path := func(start, end int) tomlPath {
-		return tomlPath{tomlPathByteCost*max(end-start-quoted, 0) + tomlQuotedByteCost*quoted +
+		bare := max(end-start-quoted-blank, 0)
+		return tomlPath{tomlPathByteCost*bare + tomlQuotedByteCost*quoted +
 			tomlPartBytes*(dots+1), dots + 1}
 	}
 	// charge adds a path built times times, and its slices: a key or header of k parts, built
@@ -1023,10 +1027,12 @@ func tomlDecodeBytes(data []byte) int {
 	for index := 0; index < len(data) && total <= maxTOMLDecodeBytes; index++ {
 		switch char := data[index]; char {
 		case ' ', '\t', '\r':
+			blank++
 			continue
 		case '\n':
+			blank++
 			if len(contexts) == 0 {
-				keyStart, dots, quoted = index+1, 0, 0
+				keyStart, dots, quoted, blank = index+1, 0, 0, 0
 			}
 			lineStart, afterEquals = true, false
 			continue
@@ -1053,7 +1059,7 @@ func tomlDecodeBytes(data []byte) int {
 				if index+1 < len(data) && data[index+1] == '[' {
 					index++
 				}
-				headerStart, dots, quoted = index+1, 0, 0
+				headerStart, dots, quoted, blank = index+1, 0, 0, 0
 			} else {
 				open(tomlArrayBytes, true)
 			}
@@ -1070,12 +1076,12 @@ func tomlDecodeBytes(data []byte) int {
 			}
 		case '{':
 			open(tomlInlineTableBytes, false)
-			keyStart, dots, quoted = index+1, 0, 0
+			keyStart, dots, quoted, blank = index+1, 0, 0, 0
 		case '}':
 			closeContext()
 		case ',':
 			total += tomlElementBytes
-			keyStart, dots, quoted = index+1, 0, 0
+			keyStart, dots, quoted, blank = index+1, 0, 0, 0
 			afterEquals = false
 			valueStart = len(inArray) > 0 && inArray[len(inArray)-1]
 		case '.':
@@ -1178,9 +1184,9 @@ func skipTOMLString(data []byte, index int) int {
 }
 
 // decodeTOML checks a TOML lock file's nesting, value count and estimated decode allocation and
-// decodes it into a generic document, or returns the result that refuses it: too deep or not TOML
-// is malformed, with the line of the first syntax error, and too many values or too large an
-// estimate is TooManyValues.
+// decodes it into a generic document, or returns the result that refuses it: not TOML is
+// malformed, with the line of the first syntax error, a number past the decoder's range is
+// NumberUnreadable, and a file past a pre-scan limit or the estimate is TooManyValues.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	// uv, Poetry and pipenv read the file as UTF-8 and refuse other bytes, which a UTF-16 byte
 	// order mark is. The decoder reads past a leading UTF-8 mark (`parser.parse`), as uv's TOML
@@ -1190,12 +1196,9 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 		return nil, parseResult{Malformed: true}, false
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
-	tooDeep, tooMany := tomlLimits(scanned)
-	if tooDeep {
-		return nil, parseResult{Malformed: true}, false
-	}
-	if tooMany {
-		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLValues}, false
+	// A file past a limit may still be one the tool reads, so it is never called malformed.
+	if limit := tomlLimits(scanned); limit != 0 {
+		return nil, parseResult{TooManyValues: true, ValueLimit: limit}, false
 	}
 	if tomlDecodeBytes(scanned) > maxTOMLDecodeBytes {
 		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
