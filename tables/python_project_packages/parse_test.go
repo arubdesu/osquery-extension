@@ -789,6 +789,27 @@ func poetryLock(version string, packages ...string) string {
 		"python-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
 }
 
+// TestTOMLNumberOutOfRange: BurntSushi/toml refuses a number past float64 or int64, which Python's
+// tomllib reads and uv's toml crate refuses, so such a poetry.lock is unreadable here and such a
+// uv.lock is malformed.
+func TestTOMLNumberOutOfRange(t *testing.T) {
+	for _, number := range []string{"1e999", "-1e999", "99999999999999999999", "0xffffffffffffffffff"} {
+		poetry := parsePoetry([]byte(poetryLock("2.1", poetryPackage("requests", "2.32.3",
+			`groups = ["main"]`, poetryFiles)) + "note = " + number + "\n"))
+		if poetry.Malformed || !poetry.NumberUnreadable || poetry.ErrorLine == 0 ||
+			len(poetry.Entries) != 0 {
+			t.Errorf("poetry.lock with %s: %+v, want unreadable with a line", number, poetry)
+		}
+		uv := parseUV([]byte(uvLock(uvRegistry("idna", "3.10")) + "note = " + number + "\n"))
+		if !uv.Malformed || uv.NumberUnreadable {
+			t.Errorf("uv.lock with %s: %+v, want malformed", number, uv)
+		}
+	}
+	if result := parsePoetry([]byte(poetryLock("2.1") + "note = 1e308\n")); result.NumberUnreadable {
+		t.Errorf("1e308: %+v, want read", result)
+	}
+}
+
 // TestPoetryVersions: the lock-versions a Poetry release writes are read, a missing or other one
 // is unsupported, and a file Poetry fails to read is malformed.
 func TestPoetryVersions(t *testing.T) {

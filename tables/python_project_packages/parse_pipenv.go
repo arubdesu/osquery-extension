@@ -7,8 +7,10 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -88,11 +90,10 @@ func parsePipenv(data []byte) parseResult {
 	notObject := map[string]bool{}
 	var order []string
 	for decoder.More() {
-		token, err := decoder.Token()
+		name, key, err := pipenvKeyToken(decoder, data)
 		if err != nil {
 			return malformed
 		}
-		key, _ := token.(string)
 		if key == pipenvMeta {
 			// _meta is read past here and read from the input once the packages are known, so
 			// it is never copied.
@@ -117,7 +118,7 @@ func parsePipenv(data []byte) parseResult {
 			}
 			continue
 		}
-		entries, isObject, ok := readPipenvCategory(decoder, data, key, &budget)
+		entries, isObject, ok := readPipenvCategory(decoder, data, name, &budget)
 		if !ok {
 			return malformed
 		}
@@ -316,22 +317,94 @@ func pipenvLineRenamed(entry pipenvEntry) bool {
 	})
 }
 
+// pipenvKeyToken reads an object key and returns it decoded and as the key Python compares. Go's
+// decoder reads each unpaired surrogate escape, such as `\ud800`, and U+FFFD itself as U+FFFD,
+// while Python keeps each, so a key with U+FFFD is compared by its JSON text decoded with each
+// unpaired surrogate written as its WTF-8 bytes (pipenvWTF8), which no other decoded key has.
+func pipenvKeyToken(decoder *json.Decoder, data []byte) (string, string, error) {
+	start := decoder.InputOffset()
+	token, err := decoder.Token()
+	if err != nil {
+		return "", "", err
+	}
+	name, _ := token.(string)
+	if !pipenvLossy(name) {
+		return name, name, nil
+	}
+	raw := bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n,")
+	return name, pipenvWTF8(raw[1 : len(raw)-1]), nil
+}
+
+// pipenvWTF8 decodes the text of a JSON string, valid UTF-8 between its quotes, as Python reads
+// it, with an unpaired surrogate escape written as the three bytes WTF-8 gives it.
+func pipenvWTF8(raw []byte) string {
+	decoded := make([]byte, 0, len(raw))
+	unit := func(at int) (rune, bool) {
+		if at+6 > len(raw) || raw[at] != '\\' || raw[at+1] != 'u' {
+			return 0, false
+		}
+		value, err := strconv.ParseUint(string(raw[at+2:at+6]), 16, 16)
+		return rune(value), err == nil
+	}
+	for index := 0; index < len(raw); index++ {
+		if raw[index] != '\\' {
+			decoded = append(decoded, raw[index])
+			continue
+		}
+		index++
+		switch raw[index] {
+		case 'b':
+			decoded = append(decoded, '\b')
+		case 'f':
+			decoded = append(decoded, '\f')
+		case 'n':
+			decoded = append(decoded, '\n')
+		case 'r':
+			decoded = append(decoded, '\r')
+		case 't':
+			decoded = append(decoded, '\t')
+		case 'u':
+			first, _ := unit(index - 1)
+			index += 4
+			if second, paired := unit(index + 1); paired && utf16.IsSurrogate(first) &&
+				first < 0xdc00 && second >= 0xdc00 && second <= 0xdfff {
+				decoded = utf8.AppendRune(decoded, utf16.DecodeRune(first, second))
+				index += 6
+			} else if utf16.IsSurrogate(first) {
+				decoded = append(decoded, byte(0xe0|first>>12), byte(0x80|first>>6&0x3f),
+					byte(0x80|first&0x3f))
+			} else {
+				decoded = utf8.AppendRune(decoded, first)
+			}
+		default:
+			// `"`, `\` and `/` stand for themselves.
+			decoded = append(decoded, raw[index])
+		}
+	}
+	return string(decoded)
+}
+
 // pipenvLossy reports whether a decoded string has U+FFFD, which an unpaired surrogate escape
 // decodes to.
 func pipenvLossy(text string) bool {
 	return strings.ContainsRune(text, utf8.RuneError)
 }
 
-// pipenvLineLossy reports whether a string of an entry's requirement line (pipenvLineTexts) has
-// U+FFFD. Only a field whose JSON has an escape or U+FFFD itself is decoded.
-func pipenvLineLossy(entry pipenvEntry) bool {
+// pipenvLineLossy reports whether the entry's name or a string of the fields its requirement line
+// joins for its source has U+FFFD. Only a field whose JSON has an escape or U+FFFD itself is
+// decoded.
+func pipenvLineLossy(entry pipenvEntry, keys []string) bool {
 	if pipenvLossy(entry.name) {
 		return true
 	}
-	for _, raw := range entry.fields {
-		if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte("\uFFFD")) {
-			texts, ok := pipenvLineTexts(entry)
-			return !ok || slices.ContainsFunc(texts, pipenvLossy)
+	for _, key := range keys {
+		raw := entry.fields[key]
+		if !bytes.Contains(raw, []byte(`\u`)) && !bytes.Contains(raw, []byte("\uFFFD")) {
+			continue
+		}
+		value, ok := pipenvDecode(raw)
+		if !ok || slices.ContainsFunc(pipenvStrings(value, nil), pipenvLossy) {
+			return true
 		}
 	}
 	return false
@@ -365,7 +438,9 @@ func pipenvDecode(raw json.RawMessage) (any, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var value any
-	return value, decoder.Decode(&value) == nil
+	// Decoded first, as Go does not order reading value against the call in one return.
+	err := decoder.Decode(&value)
+	return value, err == nil
 }
 
 // pipenvLineSplits reports whether an entry's requirement line may add an option line, such as
@@ -451,13 +526,12 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 	var entries []pipenvEntry
 	byName := map[string]int{}
 	for decoder.More() {
-		token, err := decoder.Token()
+		name, key, err := pipenvKeyToken(decoder, data)
 		if err != nil {
 			return nil, false, false
 		}
-		name, _ := token.(string)
 		if !budget.record() {
-			if index, seen := byName[name]; seen {
+			if index, seen := byName[key]; seen {
 				entries[index].replaced = true
 			}
 			if !skipJSONValue(decoder, data) {
@@ -484,11 +558,11 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 				entry.fields = map[string]json.RawMessage{"version": pin}
 			}
 		}
-		if index, seen := byName[name]; seen {
+		if index, seen := byName[key]; seen {
 			entries[index] = entry
 			continue
 		}
-		byName[name] = len(entries)
+		byName[key] = len(entries)
 		entries = append(entries, entry)
 	}
 	_, err := decoder.Token()
@@ -826,10 +900,9 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
 	mode pipenvListing, noBinary, prefetchName bool) {
 	// Go's JSON decoder reads an unpaired surrogate escape, such as `\ud800`, as U+FFFD, which
-	// Python keeps, so two names Python tells apart may decode alike here, and pipenv fails to
-	// write a line with a surrogate to its requirements file (`pip_install_deps`). An entry with
-	// U+FFFD in its category or in a string of its requirement line is dropped.
-	if entry.fields == nil || pipenvLossy(entry.category) || pipenvLineLossy(entry) {
+	// Python keeps, so a category name with U+FFFD may be another one in Python, and the entry
+	// is dropped.
+	if entry.fields == nil || pipenvLossy(entry.category) {
 		gathered.drop()
 		return
 	}
@@ -904,6 +977,22 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		if (vcs != "" && repository == "") || (vcs == "" && local == "") {
 			gathered.drop()
 		}
+		return
+	}
+	// pipenv fails to write a line with an unpaired surrogate to its requirements file
+	// (`pip_install_deps` encodes it), and U+FFFD here may be one or U+FFFD itself, which is not
+	// told apart, so an entry with U+FFFD in the fields its line joins for its source is dropped.
+	lineKeys := []string{"extras", "version", "markers", "os_markers", "hashes"}
+	switch {
+	case vcs != "":
+		lineKeys = []string{vcs, "ref", "extras", "subdirectory", "markers", "os_markers"}
+	case filePresent:
+		lineKeys = []string{"file", "extras", "markers", "os_markers"}
+	case pathPresent:
+		lineKeys = []string{"path", "extras", "markers", "os_markers"}
+	}
+	if pipenvLineLossy(entry, lineKeys) {
+		gathered.drop()
 		return
 	}
 	version, pinned := strings.CutPrefix(pin, pipenvVersionPin)

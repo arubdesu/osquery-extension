@@ -67,7 +67,7 @@ type parseResult struct {
 	Truncated        bool
 	RecordCapReached bool
 	// ErrorLine is the line of the first syntax error, or 0 when it is not known. It is set only
-	// with Malformed.
+	// with Malformed or NumberUnreadable.
 	ErrorLine int
 	// Malformed is true when the file is not a lock file the tool that wrote it reads. Nothing is
 	// listed from it. Unsupported is true when the file declares a format version this parser does
@@ -77,6 +77,10 @@ type parseResult struct {
 	Malformed     bool
 	Unsupported   bool
 	TooManyValues bool
+	// NumberUnreadable is true when a TOML file has a number BurntSushi/toml refuses as out of
+	// range, past float64 or int64, which Python's tomllib reads, so nothing is listed from it.
+	// ErrorLine is set with it.
+	NumberUnreadable bool
 	// ValueLimit is the limit TooManyValues reached: maxTOMLValues, or maxTOMLDecodeBytes for what
 	// the decode would allocate.
 	ValueLimit int
@@ -1202,6 +1206,11 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 		var parseErr toml.ParseError
 		if errors.As(err, &parseErr) {
 			result.ErrorLine = parseErr.Position.Line
+			// The decoder stops at the first error, so the file up to the number is TOML.
+			if strings.HasSuffix(parseErr.Message, " is out of range for int64") ||
+				strings.HasSuffix(parseErr.Message, " is out of range for float64") {
+				result.Malformed, result.NumberUnreadable = false, true
+			}
 		}
 		return nil, result, false
 	}

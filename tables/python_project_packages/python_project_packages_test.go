@@ -488,7 +488,8 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		}
 	}
 	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
-		warnLockfileTooManyValues, warnEntriesTruncated, warnEntriesDropped, warnValuesDropped} {
+		warnLockfileTooManyValues, warnLockfileNumberUnreadable, warnEntriesTruncated,
+		warnEntriesDropped, warnValuesDropped} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
 		}
@@ -547,6 +548,15 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 			r["dependency_groups"] != "default" || r["resolved_host"] != "pypi.org") {
 			t.Errorf("pipenv row = %v", r)
 		}
+	}
+
+	home, _ = projectWith(t, map[string]string{poetryLockFile: poetryLock("2.1",
+		poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles)) + "tool-note = 1e999\n"})
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	unreadable := warnings(rows)
+	if len(unreadable) != 1 || !strings.HasPrefix(unreadable[0],
+		poetryLockFile+": "+warnSentences[warnLockfileNumberUnreadable]) || len(packages(rows)) != 0 {
+		t.Errorf("warnings = %v, want one python_lockfile_number_unreadable about poetry.lock", unreadable)
 	}
 
 	home, _ = projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10")),

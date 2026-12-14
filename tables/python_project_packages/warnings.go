@@ -14,10 +14,12 @@ const (
 	warnLockfileMalformed     warnCode = "python_lockfile_malformed"
 	warnLockfileUnsupported   warnCode = "python_lockfile_version_unsupported"
 	warnLockfileTooManyValues warnCode = "python_lockfile_too_many_values"
-	warnEntriesTruncated      warnCode = "entries_truncated"
-	warnEntriesDropped        warnCode = "entries_dropped"
-	warnValuesDropped         warnCode = "values_dropped"
-	warnValuesUnchecked       warnCode = "values_unchecked"
+	// warnLockfileNumberUnreadable is a poetry.lock with a number this scan's TOML decoder refuses.
+	warnLockfileNumberUnreadable warnCode = "python_lockfile_number_unreadable"
+	warnEntriesTruncated         warnCode = "entries_truncated"
+	warnEntriesDropped           warnCode = "entries_dropped"
+	warnValuesDropped            warnCode = "values_dropped"
+	warnValuesUnchecked          warnCode = "values_unchecked"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
@@ -37,6 +39,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"read, or none, so none of its packages are listed",
 	warnLockfileTooManyValues: "this lock file has more TOML keys, values and tables than this " +
 		"scan decodes, so none of its packages are listed",
+	warnLockfileNumberUnreadable: "this lock file has a number past the range this scan's TOML " +
+		"decoder reads, which the tool that reads it accepts, so none of its packages are listed",
 	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +
 		"package grammar, longer than this table reports, or containing a known credential " +
 		"format, or are not structured as the format writes an entry, and are not listed",

@@ -2667,6 +2667,49 @@ func TestPipenvLossyDecode(t *testing.T) {
 	}
 }
 
+// TestPipenvLossyKeys: Python keeps each unpaired surrogate escape and U+FFFD apart in a key, so
+// categories and packages whose keys Go decodes alike stay apart, and none replaces another.
+func TestPipenvLossyKeys(t *testing.T) {
+	meta := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, `
+	for name, testCase := range map[string]struct {
+		categories string
+		dropped    int
+	}{
+		"category not an object": {`"default": {"ok": {"version": "==1.0"}}, "\ud800": "not-an-object", "\ud801": {}`, 1},
+		"U+FFFD category":        {`"default": {"ok": {"version": "==1.0"}}, "\ufffd": {"bar": {"version": "==2.0"}}, "\ud800": {}`, 1},
+		"package names":          {`"default": {"ok": {"version": "==1.0"}, "\ud800": {"version": "==1.0"}, "\ud801": {"version": "==1.0"}}`, 2},
+	} {
+		result := parsePipenv([]byte(meta + testCase.categories + `}`))
+		if _, listed := byName(result)["ok@1.0"]; !listed || result.Dropped != testCase.dropped {
+			t.Errorf("%s: %+v, want ok@1.0 and %d dropped", name, result, testCase.dropped)
+		}
+	}
+	for raw, want := range map[string]string{
+		`\ud800`: "\xed\xa0\x80", `\udc00x`: "\xed\xb0\x80x", `\ud83d\ude00`: "\U0001f600",
+		`\ufffd`: "\ufffd", `a\"\\\/\n`: "a\"\\/\n", `\ud800\u0041`: "\xed\xa0\x80A",
+	} {
+		if got := pipenvWTF8([]byte(raw)); got != want {
+			t.Errorf("pipenvWTF8(%s) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// TestPipenvSurrogateOutsideLine: only the fields a package's requirement line joins for its
+// source are checked for U+FFFD, so a surrogate in a field the line leaves out drops nothing.
+func TestPipenvSurrogateOutsideLine(t *testing.T) {
+	for _, entry := range []string{
+		`{"git": "https://github.com/o/r", "version": "==1.0", "hashes": ["\ud800"]}`,
+		`{"version": "==1.0", "ref": "\ud800"}`,
+		`{"file": "https://example.com/demo-1.0.tar.gz", "path": "\ud800", "version": "==1.0"}`,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}]}, "default": {"demo": ` + entry + `}}`))
+		if _, listed := byName(result)["demo@1.0"]; !listed || result.Dropped != 0 {
+			t.Errorf("%s: %+v, want demo@1.0 listed", entry, result)
+		}
+	}
+}
+
 // TestPipenvNumberOverflow: Python reads a JSON number past float64's range as infinite, so such
 // a number beside a string pipenv joins into a line or prefetches with does not hide the string.
 func TestPipenvNumberOverflow(t *testing.T) {
