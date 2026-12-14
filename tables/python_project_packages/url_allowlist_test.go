@@ -1,0 +1,147 @@
+package python_project_packages
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+// urlCrossCheck is testdata/url_crosscheck/cases.json: how poetry-core 2.5.0's `ParsedUrl.parse`
+// reads each input (matched, resource, port, user and the URL it writes), and how rust-url reads
+// each input of the WHATWG URL tests it passes (href, host, username and password, or null for a
+// failure).
+type urlCrossCheck struct {
+	Poetry  [][]any `json:"poetry"`
+	RustURL [][]any `json:"rust_url"`
+}
+
+func loadURLCrossCheck(t *testing.T) urlCrossCheck {
+	t.Helper()
+	data, err := os.ReadFile("testdata/url_crosscheck/cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases urlCrossCheck
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}
+
+// TestPlainURLAgainstRustURL: every URL the allowlist accepts for uv, rust-url reads with the same
+// host and user and writes back unchanged, which uv's comparisons rely on.
+func TestPlainURLAgainstRustURL(t *testing.T) {
+	accepted := 0
+	for _, testCase := range loadURLCrossCheck(t).RustURL {
+		input := testCase[0].(string)
+		_, host, ok := plainURL(input, true)
+		if !ok {
+			continue
+		}
+		accepted++
+		href, _ := testCase[1].(string)
+		wantHost, _ := testCase[2].(string)
+		username, _ := testCase[3].(string)
+		password, _ := testCase[4].(string)
+		user, pass := plainUserinfo(input)
+		if href != input || host != wantHost || username != user || password != pass {
+			t.Errorf("%q: allowlist host %q, rust-url %v", input, host, testCase[1:])
+		}
+	}
+	t.Logf("%d inputs accepted", accepted)
+	if accepted < 20 {
+		t.Errorf("%d inputs accepted, want at least 20 checked", accepted)
+	}
+}
+
+// TestPlainURLAgainstPoetry: every git URL the allowlist accepts for Poetry, `ParsedUrl.parse`
+// reads, with its `resource`, port and user as the host, port and user this table reads.
+func TestPlainURLAgainstPoetry(t *testing.T) {
+	accepted := 0
+	for _, testCase := range loadURLCrossCheck(t).Poetry {
+		input := testCase[0].(string)
+		host, ok := poetryPlainGit(input)
+		if !ok {
+			continue
+		}
+		accepted++
+		matched := testCase[1].(bool)
+		resource, _ := testCase[2].(string)
+		port, _ := testCase[3].(string)
+		user, _ := testCase[4].(string)
+		wantHost := resource
+		if port != "" {
+			wantHost += ":" + port
+		}
+		wantUser, pass := plainUserinfo(input)
+		if pass != "" {
+			wantUser += ":" + pass
+		}
+		if !matched || host != wantHost || user != wantUser {
+			t.Errorf("%q: allowlist host %q, Poetry %v", input, host, testCase[1:])
+		}
+	}
+	t.Logf("%d inputs accepted", accepted)
+	if accepted < 100 {
+		t.Errorf("%d inputs accepted, want at least 100 checked", accepted)
+	}
+}
+
+// plainUserinfo returns the user and password before the `@` of a URL in the allowlist.
+func plainUserinfo(location string) (user, password string) {
+	if _, rest, found := strings.Cut(location, "://"); found {
+		location = rest
+	}
+	authority, _, _ := strings.Cut(location, "/")
+	userinfo, _, found := strings.Cut(authority, "@")
+	if !found {
+		return "", ""
+	}
+	user, password, _ = strings.Cut(userinfo, ":")
+	return user, password
+}
+
+// TestURLAllowlist: a host is reported only for a URL in the allowlist, and any other URL is
+// counted in values_unchecked with its host withheld, in uv and Poetry alike.
+func TestURLAllowlist(t *testing.T) {
+	uvSource := func(source string) string {
+		return uvLock("[[package]]\nname = \"foo\"\nversion = \"1.0\"\nsource = " + source + "\n\n")
+	}
+	poetryGit := func(location string) string {
+		return poetryLock("2.0", poetryPackage("foo", "1.0", "files = []", "[package.source]\n"+
+			"type = \"git\"\nurl = \""+location+"\"\nresolved_reference = \""+uvCommit40+"\""))
+	}
+	poetryLegacy := func(location string) string {
+		return poetryLock("2.0", poetryPackage("foo", "1.0", poetryFiles, "[package.source]\n"+
+			"type = \"legacy\"\nurl = \""+location+"\"\nreference = \"corp\""))
+	}
+	for name, testCase := range map[string]struct {
+		parse func([]byte) parseResult
+		lock  string
+		host  string
+	}{
+		"uv git":                {parseUV, uvSource(`{ git = "https://github.com/o/r.git?rev=main#` + uvCommit40 + `" }`), "github.com"},
+		"uv git uppercase host": {parseUV, uvSource(`{ git = "https://GitHub.com/o/r.git#` + uvCommit40 + `" }`), ""},
+		"uv git default port":   {parseUV, uvSource(`{ git = "https://github.com:443/o/r.git#` + uvCommit40 + `" }`), ""},
+		"uv git ssh":            {parseUV, uvSource(`{ git = "ssh://git@github.com:22/o/r.git#` + uvCommit40 + `" }`), "github.com:22"},
+		"uv git dot segment":    {parseUV, uvSource(`{ git = "https://github.com/o/../r.git#` + uvCommit40 + `" }`), ""},
+		"uv registry":           {parseUV, uvSource(`{ registry = "https://pypi.org/simple" }`), "pypi.org"},
+		"uv registry IPv4":      {parseUV, uvSource(`{ registry = "https://10.0.0.1/simple" }`), ""},
+		"uv url":                {parseUV, uvSource(`{ url = "https://files.example.com/foo-1.0.whl" }`), "files.example.com"},
+		"uv url double slash":   {parseUV, uvSource(`{ url = "https://files.example.com//foo-1.0.whl" }`), ""},
+		"Poetry git":            {parsePoetry, poetryGit("https://github.com/o/r.git"), "github.com"},
+		"Poetry git scp":        {parsePoetry, poetryGit("git@github.com:o/r.git"), "github.com"},
+		"Poetry git uppercase":  {parsePoetry, poetryGit("https://GitHub.com/o/r.git"), ""},
+		"Poetry git percent":    {parsePoetry, poetryGit("https://github.com/o/r%41.git"), "github.com"},
+		"Poetry legacy":         {parsePoetry, poetryLegacy("https://pypi.corp.example.com/simple"), "pypi.corp.example.com"},
+		"Poetry legacy port":    {parsePoetry, poetryLegacy("https://pypi.corp.example.com:0443/simple"), ""},
+	} {
+		result := testCase.parse([]byte(testCase.lock))
+		wantUnchecked := testCase.host == ""
+		if result.Malformed || len(result.Entries) != 1 || result.Entries[0].Host != testCase.host ||
+			(result.Unchecked > 0) != wantUnchecked {
+			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+		}
+	}
+}

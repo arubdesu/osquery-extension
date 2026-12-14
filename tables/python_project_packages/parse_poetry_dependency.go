@@ -144,9 +144,9 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 	switch {
 	case present("git"):
 		if location, isString := constraint["git"].(string); isString && location != "" {
-			if ok, unchecked, _, _ = poetryGitURL(location); !ok && !unchecked {
-				return false, false
-			}
+			// A URL outside the allowlist is one `ParsedUrl.parse` may refuse.
+			_, plain := poetryPlainGit(location)
+			unchecked = unchecked || !plain
 		} else if !isString && pythonTrue(constraint["git"]) {
 			return false, false
 		}
@@ -224,64 +224,28 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 	return true, unchecked
 }
 
-// poetryGitURL reports whether poetry-core 2.5.0's `ParsedUrl.parse` (vcs/git.py) reads a git URL,
-// which `PackageSpecification` parses for a git source or dependency, and whether that is
-// unchecked. Its patterns are matched with `\w` and `\d` of ASCII only, which Python's Unicode ones
-// also match, so a URL read here is read by Poetry, and one refused with a character outside
-// ASCII is unchecked. It also returns the host the first pattern that matches reads, its
-// `resource`, which `ParsedUrl.url` writes the URL with, as Go's matcher picks the submatches a
-// backtracking one does, and reports whether that is the host Poetry reads, which is not known for
-// a URL with a character outside ASCII, where another pattern may match in Python first.
-func poetryGitURL(location string) (ok, unchecked bool, resource string, known bool) {
-	ascii := !strings.ContainsFunc(location, func(char rune) bool { return char > 0x7f })
-	// Python's `$` also matches before a last line feed.
-	texts := []string{location}
-	if trimmed, found := strings.CutSuffix(location, "\n"); found {
-		texts = append(texts, trimmed)
+// poetryPlainGit reads a Poetry git URL in the allowlist and returns its host, which
+// `ParsedUrl.parse` (poetry-core 2.5.0's vcs/git.py) reads as its `resource` and port, and reports
+// whether it is one: a URL plainURL accepts with no query or fragment, or the scp-like form
+// `git@host:path`, with a host plainURL accepts and no port, and a path of plainPathChars that
+// starts with a letter or `_` and has a `/` before a last segment that is not empty, which the
+// pattern for that form reads.
+func poetryPlainGit(location string) (string, bool) {
+	if _, host, ok := plainURL(location, false); ok {
+		return host, true
 	}
-	for _, text := range texts {
-		for _, pattern := range poetryGitURLRes {
-			if match := pattern.FindStringSubmatch(text); match != nil {
-				return true, false, match[pattern.SubexpIndex("resource")], ascii
-			}
-		}
+	rest, found := strings.CutPrefix(location, "git@")
+	host, path, hasPath := strings.Cut(rest, ":")
+	if !found || !hasPath || path == "" || !strings.Contains(path, "/") ||
+		strings.HasSuffix(path, "/") || strings.Trim(path, plainPathChars) != "" ||
+		!plainPath("/"+path) || (path[0] != '_' && (path[0]|0x20 < 'a' || path[0]|0x20 > 'z')) {
+		return "", false
 	}
-	return false, !ascii, "", false
+	if _, plainHost, ok := plainURL("ssh://"+host+"/", false); !ok || plainHost != host {
+		return "", false
+	}
+	return host, true
 }
-
-// poetryGitURLRes are PATTERNS of vcs/git.py, anchored at both ends as `re.match` and `$` are.
-var poetryGitURLRes = func() []*regexp.Regexp {
-	const (
-		restricted = `[^/?#:@<>\[\]|]`
-		user       = restricted + `+`
-		resource   = `[a-zA-Z0-9_.-]+`
-		path       = `[%A-Za-z0-9_~.\-+/\\$]+`
-		name       = `[%A-Za-z0-9_~.\-]+`
-		subdir     = `[A-Za-z0-9_\-/\\]+`
-		suffix     = `(?:#(?:egg=.+?&subdirectory=|subdirectory=)` + subdir + `|#egg=?.+|[@#][^@#]+?` +
-			`(?:[&#](?:(?:egg=.+?&subdirectory=|subdirectory=)` + subdir + `|egg=.+?))?)?$`
-		tail = `(?::[0-9]+)?[:/\\](?:` + path + `[/\\])?(?:` + name + `?(?:\.git|[/\\])?)?` + suffix
-	)
-	var patterns []*regexp.Regexp
-	for _, pattern := range []string{
-		`^(?:git\+)?(?:git|ssh|rsync|file)://(?:` + user + `@)?(?P<resource>` + resource + `)?` + tail,
-		`^(?:git\+)?https?://(?:` + user + `(?::` + restricted + `*)?@)?(?P<resource>` + resource +
-			`)?` + tail,
-		`^(?:git\+)?[A-Za-z0-9_]+://(?:` + user + `@)?(?P<resource>` + resource + `:?)(?::[0-9]+)?` +
-			path + name +
-			`(?:\.git|/)?` + suffix,
-		`^(?:` + user + `@)?(?P<resource>` + resource + `)(?::[0-9]+)?[:/]` + path + `/` + name +
-			`(?:\.git|/)?` +
-			suffix,
-		// `r"[:/]{{1,2}}"` is a raw string, not an f-string, so Python reads a `{` once or twice
-		// and then a `}`.
-		`^(?:` + user + `@)?(?P<resource>` + resource + `)[:/]\{{1,2}\}` + path + name +
-			`(?:\.git|/)?` + suffix,
-	} {
-		patterns = append(patterns, regexp.MustCompile(pattern))
-	}
-	return patterns
-}()
 
 // poetryPlainParts reports whether each constraint of a version constraint is `*` or one on a
 // release of numbers only (poetryPlainConstraintRe), whose marker `create_nested_marker` writes
@@ -508,12 +472,13 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 	} else if pos != len(text) {
 		return poetryRequirementInvalid, false
 	}
-	markerSyntax, markerOK, markerUnchecked := true, true, false
+	markerOK, markerUnchecked := true, false
 	if hasMarker {
 		// lark parses `*` and `<empty>`, which `parse_marker` takes without parsing, as text.
 		if strings.TrimLeft(marker, " \t") == "" || marker == "*" || marker == "<empty>" {
 			return poetryRequirementInvalid, false
 		}
+		var markerSyntax bool
 		markerSyntax, markerOK, markerUnchecked = poetryMarkerRead(marker, forms, true)
 		if !markerSyntax {
 			return poetryRequirementInvalid, markerUnchecked

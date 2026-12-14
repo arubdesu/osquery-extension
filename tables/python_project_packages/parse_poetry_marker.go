@@ -192,7 +192,7 @@ func (parser *poetryMarkerParser) item() bool {
 	// lark parses the whole text before `_compact_markers` builds a comparison.
 	parser.invalid = parser.invalid || !ok
 	if ok && parser.dependency && (name == "python_version" || name == "python_full_version") &&
-		!(nameFirst && poetryNormalizedPython(operator, value)) {
+		(!nameFirst || !poetryNormalizedPython(operator, value)) {
 		parser.unchecked = true
 	}
 	if ok {
@@ -925,7 +925,8 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 			return 1
 		}
 		low, high := compare(lower.release), compare(upper.release)
-		return !(low < 0 || (low == 0 && !lower.inclusive) || high > 0 || (high == 0 && !upper.inclusive))
+		return low >= 0 && (low != 0 || lower.inclusive) && high <= 0 &&
+			(high != 0 || upper.inclusive)
 	}
 	allowed := func(release []int, past bool) bool {
 		if !within(release, past) {
@@ -1054,7 +1055,8 @@ func poetryAndSplit(text string) []string {
 			after := len(text[at+1:]) - len(strings.TrimLeft(text[at+1:], " "))
 			for count := after; count >= 0; count-- {
 				end := at + 1 + count
-				if end < len(text) && text[end] != ',' && !(end == len(text)-1 && text[end] == '\n') {
+				if end < len(text) && text[end] != ',' &&
+					(end != len(text)-1 || text[end] != '\n') {
 					return end
 				}
 			}
@@ -1084,10 +1086,10 @@ func poetrySingleVersion(part string, pep440 bool) (ok, unchecked bool) {
 		return poetrySingleVersionASCII(part, pep440)
 	}
 	if folded := poetryFoldLetters.Replace(part); folded != part {
-		if ok, unchecked = poetrySingleVersion(folded, pep440); ok {
-			if direct, _ := poetrySingleVersionASCII(part, pep440); !direct {
-				return true, true
-			}
+		// A version the folded letters read is unchecked when the ASCII reading refuses it.
+		if foldedOK, foldedUnchecked := poetrySingleVersion(folded, pep440); foldedOK {
+			direct, directUnchecked := poetrySingleVersionASCII(part, pep440)
+			return true, !direct || directUnchecked || foldedUnchecked
 		}
 	}
 	return poetrySingleVersionASCII(part, pep440)

@@ -1041,9 +1041,9 @@ func uvGitPackage(name, location string) string {
 }
 
 // TestUVGitSourcesCompareParsed: uv parses a git source's URL and compares the URL it serializes,
-// so a dependency naming the repository in another spelling of the same URL names the package,
-// two packages whose URLs serialize alike are one ID, and a URL this table does not serialize
-// is flagged rather than refused.
+// which for a URL in the allowlist is the URL as written, so a dependency naming another URL in
+// it names another package, and a URL outside it, which may be another spelling of the same URL,
+// is counted as unchecked rather than refused.
 func TestUVGitSourcesCompareParsed(t *testing.T) {
 	root := func(location string) string {
 		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
@@ -1055,17 +1055,17 @@ func TestUVGitSourcesCompareParsed(t *testing.T) {
 		malformed, unchecked bool
 	}{
 		"default port": {uvLock(root("https://example.com:443/repo?rev=v1"),
-			uvGitPackage("demo", "https://example.com/repo?rev=v1")), false, false},
+			uvGitPackage("demo", "https://example.com/repo?rev=v1")), false, true},
 		"host case and slashes": {uvLock(root("HTTPS:/Example.COM/a/./b/../repo"),
-			uvGitPackage("demo", "https://example.com/a/repo")), false, false},
+			uvGitPackage("demo", "https://example.com/a/repo")), false, true},
 		"ssh port zeros": {uvLock(root("ssh://git@example.com:022/repo"),
-			uvGitPackage("demo", "ssh://git@example.com:22/repo")), false, false},
+			uvGitPackage("demo", "ssh://git@example.com:22/repo")), false, true},
 		"other path": {uvLock(root("https://example.com/other"),
 			uvGitPackage("demo", "https://example.com/repo")), true, false},
 		"other query spelling": {uvLock(root("https://example.com/repo?rev=%76"),
 			uvGitPackage("demo", "https://example.com/repo?rev=v")), true, false},
 		"duplicate": {uvLock(uvGitPackage("demo", "https://Example.com/repo"),
-			uvGitPackage("demo", "https://example.com/repo")), true, false},
+			uvGitPackage("demo", "https://example.com/repo")), false, true},
 		"not serialized here": {uvLock(root("https://exämple.com/repo"),
 			uvGitPackage("demo", "https://xn--exmple-cua.com/repo")), false, true},
 	} {
@@ -1289,17 +1289,17 @@ func TestPipenvSelectedSource(t *testing.T) {
 }
 
 // TestUVFileGitURLs: rust-url reads a `file` URL with no `//` as a path with an empty host, so
-// `file:/repo`, `file:repo` and `file:///repo` are one git source, and two packages with them are
-// a duplicate uv refuses.
+// `file:/repo`, `file:repo` and `file:///repo` may be one git source. Such a spelling is outside
+// the allowlist, so two packages with them are counted as unchecked, not refused.
 func TestUVFileGitURLs(t *testing.T) {
 	for _, spelling := range []string{"file:/repo", "file:repo", `file:\\repo`, "file:./repo"} {
 		result := parseUV([]byte(uvLock(uvGitPackage("demo", spelling),
 			uvGitPackage("demo", "file:///repo"))))
-		if !result.Malformed {
-			t.Errorf("%s: %+v, want malformed", spelling, result)
+		if result.Malformed || result.Unchecked == 0 {
+			t.Errorf("%s: %+v, want unchecked", spelling, result)
 		}
 	}
-	// Spellings this table does not serialize are compared as written and flagged.
+	// Spellings outside the allowlist are compared as written and flagged.
 	for _, pair := range [][2]string{
 		{"https://user:a:b@example.com/repo.git", "https://user:a%3Ab@example.com/repo.git"},
 		{"ssh://a@b@example.com/repo.git", "ssh://a%40b@example.com/repo.git"},
@@ -1560,22 +1560,6 @@ func TestUVUnresolvedRootEdge(t *testing.T) {
 	}
 }
 
-// TestUVAmbiguousCredentialsIsLinear: a git path with many colons and no `@` is checked in one
-// pass.
-func TestUVAmbiguousCredentialsIsLinear(t *testing.T) {
-	path := "/" + strings.Repeat("a:", maxLockfileSize/4)
-	start := time.Now()
-	if uvAmbiguousCredentials("https", "//example.com"+path) {
-		t.Errorf("a path with no @ was ambiguous")
-	}
-	if !uvAmbiguousCredentials("https", "//example.com"+path+"@x") {
-		t.Errorf("a path with a colon and a later @ was not ambiguous")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Errorf("took %v", elapsed)
-	}
-}
-
 // TestHashKeyIsComplete: two hash lists that share the reported first maxHashesPerEntry hashes
 // and differ after them are different artifacts.
 func TestHashKeyIsComplete(t *testing.T) {
@@ -1637,8 +1621,9 @@ func TestUVSelectiveRequirementWithSource(t *testing.T) {
 }
 
 // TestUVGitPathStartsWithEmptySegment: rust-url writes `/.` before a path that starts with `//`
-// in a URL with no host, so `ssh:/a/..//b` and `ssh://b` are two URLs. A `file` path that starts
-// with `//`, or has a Windows drive letter, after its dot segments are removed is flagged.
+// in a URL with no host, so `ssh:/a/..//b` and `ssh://b` are two URLs, and a `file` path that
+// starts with `//`, or has a Windows drive letter, after its dot segments are removed is written
+// in other ways. Each is outside the allowlist, so it is flagged, not decided.
 func TestUVGitPathStartsWithEmptySegment(t *testing.T) {
 	root := func(location string) string {
 		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
@@ -1648,9 +1633,9 @@ func TestUVGitPathStartsWithEmptySegment(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		lock, want string
 	}{
-		"ssh dependency":         {uvLock(root("ssh:/a/..//b"), uvGitPackage("demo", "ssh://b")), "malformed"},
-		"ssh dependency, /.":     {uvLock(root("ssh:/a/..//b"), uvGitPackage("demo", "ssh:/.//b")), "read"},
-		"ssh packages":           {uvLock(uvGitPackage("demo", "ssh://b"), uvGitPackage("demo", "ssh:/.//b")), "read"},
+		"ssh dependency":         {uvLock(root("ssh:/a/..//b"), uvGitPackage("demo", "ssh://b")), "unchecked"},
+		"ssh dependency, /.":     {uvLock(root("ssh:/a/..//b"), uvGitPackage("demo", "ssh:/.//b")), "unchecked"},
+		"ssh packages":           {uvLock(uvGitPackage("demo", "ssh://b"), uvGitPackage("demo", "ssh:/.//b")), "unchecked"},
 		"file packages":          {uvLock(uvGitPackage("demo", "file:///b"), uvGitPackage("demo", "file:///a/..//b")), "unchecked"},
 		"file dependency":        {uvLock(root("file:///a/..//b"), uvGitPackage("demo", "file:///b")), "unchecked"},
 		"file dependency, /.":    {uvLock(root("file:/.//b"), uvGitPackage("demo", "file:///b")), "unchecked"},
@@ -1811,9 +1796,10 @@ func TestUVRequirementIndexURL(t *testing.T) {
 		"foo:bar":                    "unchecked",
 		"https://xn--/simple":        "unchecked",
 		"./simple":                   "malformed",
-		"https://256.0.0.1/simple":   "malformed",
+		"https://256.0.0.1/simple":   "unchecked",
 		"https://xn--a--/simple":     "unchecked",
-		"https://example.com#top":    "read",
+		"https://example.com#top":    "unchecked",
+		"https://example.com/s#top":  "read",
 	} {
 		manifest := "[manifest]\nrequirements = [{ name = \"idna\", index = \"" + index + "\" }]\n\n"
 		if got := uvVerdict(parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))); got != want {
@@ -1888,8 +1874,8 @@ func TestUVSourceHostUnsure(t *testing.T) {
 	for location, want := range map[string]string{
 		"file:///my%20dir/repo.git":  "read",
 		"file:///xn--dir/repo.git":   "read",
-		"file:/xn--dir/repo.git":     "read",
-		"file://C:/xn--dir/repo.git": "read",
+		"file:/xn--dir/repo.git":     "unchecked",
+		"file://C:/xn--dir/repo.git": "unchecked",
 		"file://xn--a--/repo.git":    "unchecked",
 	} {
 		manifest := "[manifest]\nrequirements = [{ name = \"idna\", git = \"" + location + "\" }]\n\n"
@@ -1900,8 +1886,8 @@ func TestUVSourceHostUnsure(t *testing.T) {
 }
 
 // TestPoetryGitHostAsParsed: Poetry rewrites a git source's URL as `ParsedUrl.parse` reads it, so
-// a host its patterns read differently, such as `example.c` for `https://example.com`, is withheld
-// and counted.
+// a URL outside the allowlist, such as `https://example.com`, whose host its patterns read as
+// `example.c`, is withheld and counted as unchecked.
 func TestPoetryGitHostAsParsed(t *testing.T) {
 	for location, want := range map[string]string{"https://example.com": "",
 		"https://github.com/o/r.git": "github.com", "git@github.com:o/r.git": "github.com"} {
@@ -1909,7 +1895,7 @@ func TestPoetryGitHostAsParsed(t *testing.T) {
 			"url = \""+location+"\"\nresolved_reference = \""+strings.Repeat("a", 40)+"\"")
 		result := parsePoetry([]byte(poetryLock("2.0", source)))
 		if len(result.Entries) != 1 || result.Entries[0].Host != want ||
-			(want == "" && result.DroppedValues == 0) {
+			(want == "") != (result.Unchecked > 0) {
 			t.Errorf("%s: %+v, want host %q", location, result, want)
 		}
 	}
@@ -1964,56 +1950,11 @@ func TestPoetryConstraintModes(t *testing.T) {
 	}
 }
 
-// TestPoetryGitURL: the URLs poetry-core 2.5.0's test_parse_url reads are read, the one
-// test_parse_url_should_fail refuses is refused, and a URL refused only by the ASCII reading of
-// `\w` and `\d` is unchecked when it has a character outside ASCII.
-func TestPoetryGitURL(t *testing.T) {
-	for _, location := range []string{"git+ssh://user@hostname:project.git#commit",
-		"git+http://user@hostname/project/blah.git@commit", "git+https://user@hostname/project/blah.git",
-		"git+https://user@hostname/project%20~_-.foo/blah%20~_-.bar.git",
-		"git+https://user@hostname:project/blah.git", "git+ssh://git@github.com:sdispater/poetry.git#v1.0.27",
-		"git+ssh://git@github.com:sdispater/poetry.git#egg=name",
-		"git+ssh://git@github.com:/sdispater/poetry.git", "git+ssh://git@github.com:org/repo",
-		"git+ssh://git@github.com/org/repo", "git+ssh://foo:22/some/path", "git@github.com:org/repo",
-		"git+https://github.com/sdispater/pendulum", "git+https://username:@github.com/sdispater/pendulum",
-		"git+https://username:password@github.com/sdispater/pendulum",
-		"git+https://username+suffix:password@github.com/sdispater/pendulum",
-		"git+https://github.com/sdispater/pendulum#7a018f2d075b03a73409e8356f9b29c9ad4ea2c5",
-		"git+ssh://git@git.example.com:b/b.git#v1.0.0",
-		"git+ssh://git@github.com:sdispater/pendulum.git#foo/bar", "git+file:///foo/bar.git",
-		"git+file://C:\\Users\\hello\\testing.git#zkat/windows-files",
-		"git+https://git.example.com/sdispater/project/my_repo.git",
-		"git+ssh://git@git.example.com:sdispater/project/my_repo.git",
-		"git+ssh://git@git.example.com:sdispater/project/+git/my_repo.git",
-		"git+ssh://git@git.example.com:sdispater/project/my_repo.git#subdirectory=project-dir",
-		"git+ssh://git@git.example.com:sdispater/project/my_repo.git#commit&subdirectory=project-dir",
-		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#subdirectory=project-dir",
-		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit&subdirectory=project_dir",
-		"git+ssh://git@git.example.com:sdispater/project/my_repo.git@commit#egg=package&subdirectory=project_dir",
-		"https://github.com/python-poetry/poetry-core.git", "github.com:{}ab",
-		"https://github.com/o/r.git\n"} {
-		if ok, unchecked, _, _ := poetryGitURL(location); !ok || unchecked {
-			t.Errorf("%q: ok %v unchecked %v, want read", location, ok, unchecked)
-		}
-	}
-	for location, want := range map[string]bool{"https://" + strings.Repeat("@", 64) + "!": false,
-		"https://example.com/o/r x": false, "https://github.com/o/r.git\n\n": false,
-		// The fifth pattern's `{{1,2}}` is in a raw string, not an f-string, so it requires `{`.
-		"git@github.com:repo": false, "git@github.com:repo.git": false, "github.com::ab": false,
-		"github.com//ab":                false,
-		"https://example.com/o/r\u00e9": true} {
-		if ok, unchecked, _, _ := poetryGitURL(location); ok || unchecked != want {
-			t.Errorf("%q: ok %v unchecked %v, want refused with unchecked %v", location, ok,
-				unchecked, want)
-		}
-	}
-}
-
-// TestPoetryGitSourceURL: a git source's URL `PackageSpecification` refuses fails the file, and
-// one it reads is reported.
+// TestPoetryGitSourceURL: a git source's URL in the allowlist is reported, and another, which
+// `PackageSpecification` may refuse or read with another host, is counted as unchecked.
 func TestPoetryGitSourceURL(t *testing.T) {
 	for location, want := range map[string]string{"https://github.com/o/r.git": "read",
-		"git@github.com:repo": "malformed", "https://example.com/o/r x": "malformed",
+		"git@github.com:repo": "unchecked", "https://example.com/o/r x": "unchecked",
 		"https://example.com/o/r\u00e9": "unchecked"} {
 		source := poetryPackage("demo", "1.0", "files = []", "[package.source]\ntype = \"git\"\n"+
 			"url = \""+location+"\"\nreference = \"main\"\nresolved_reference = \""+

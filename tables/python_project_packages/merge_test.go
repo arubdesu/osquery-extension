@@ -379,12 +379,12 @@ func TestLocationSchemes(t *testing.T) {
 	}
 }
 
-// TestUVGitSourceAuthority: a git source whose URL uv's parser refuses, with no `:` after its
-// scheme, a `file` host with a port, user information or an IPv4 address past range, an `https`
-// host that is not a valid IPv4 address but ends in a number or has a forbidden character once
-// percent-decoded, no host for https,
-// an unclosed bracket, a bracketed value that is not an IPv6 address, a second port, a port with
-// no host, a space in the host or a port past 65535, makes the file malformed.
+// TestUVGitSourceAuthority: a git source whose URL uv's parser accepts is read, and one it refuses,
+// with no `:` after its scheme, a `file` host with a port, user information or an IPv4 address past
+// range, an `https` host that is not a valid IPv4 address but ends in a number or has a forbidden
+// character once percent-decoded, no host for https, an unclosed bracket, a bracketed value that
+// is not an IPv6 address, a second port, a port with no host, a space in the host or a port past
+// 65535, is outside the allowlist, so it is refused or counted as unchecked, never read as is.
 func TestUVGitSourceAuthority(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	for location, want := range map[string]bool{
@@ -453,8 +453,10 @@ func TestUVGitSourceAuthority(t *testing.T) {
 		"https://h/a/./b:c@d#" + commit:                 false,
 		"https://h/a:b/c/../@d#" + commit:               false,
 	} {
-		if got := uvGitSource(location); got != want {
-			t.Errorf("uvGitSource(%q) = %v, want %v", location, got, want)
+		got := uvGitSource(location)
+		if (want && !got) || (!want && got && uvPlainGit(location)) {
+			t.Errorf("uvGitSource(%q) = %v, allowlist %v, want read %v", location, got,
+				uvPlainGit(location), want)
 		}
 	}
 }
@@ -920,8 +922,8 @@ func TestPipenvReplacedPastTheCap(t *testing.T) {
 }
 
 // TestUVGitSourceSchemeOnly: a git source that is a scheme name with no `:` is malformed, not a
-// panic, and an `https` source with no slashes after its scheme is listed with its host, as uv
-// reads it.
+// panic, and an `https` source with no slashes after its scheme, outside the allowlist, is listed
+// with its host withheld and counted as unchecked.
 func TestUVGitSourceSchemeOnly(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	for _, scheme := range []string{"http", "https", "ssh", "file"} {
@@ -933,9 +935,9 @@ func TestUVGitSourceSchemeOnly(t *testing.T) {
 	}
 	result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n" +
 		"source = { git = \"https:github.com/o/r#" + commit + "\" }\n\n")))
-	if entry := byName(result)["demo@1.0.0"]; result.Malformed || entry.Host != "github.com" ||
-		result.DroppedValues != 0 {
-		t.Errorf("%+v, want demo from github.com", result)
+	if entry, listed := byName(result)["demo@1.0.0"]; result.Malformed || !listed ||
+		entry.Host != "" || result.Unchecked != 1 {
+		t.Errorf("%+v, want demo with its host withheld", result)
 	}
 }
 
@@ -1016,9 +1018,9 @@ func TestUVVersionNumbers(t *testing.T) {
 	}
 }
 
-// TestHostsAsUsed: a host a tool would rewrite or check with its own IDNA implementation, a
-// non-ASCII or `xn--` name or an IPv4 address in a short, hexadecimal or zero-padded form, is
-// dropped and counted with the row kept, and a canonical address or name is reported.
+// TestHostsAsUsed: a host outside the allowlist, a non-ASCII or `xn--` name, an IP address in any
+// form or a last label that starts with a digit, is withheld and counted with the row kept, and a
+// name in it is reported.
 func TestHostsAsUsed(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	for host, wantReported := range map[string]bool{
@@ -1028,9 +1030,9 @@ func TestHostsAsUsed(t *testing.T) {
 		"127.1":                 false,
 		"0x7f.0.0.1":            false,
 		"1.2.3.04":              false,
-		"127.0.0.1":             true,
+		"127.0.0.1":             false,
 		"git.example.com":       true,
-		"pkgs.example.1a":       true,
+		"pkgs.example.1a":       false,
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n" +
 			"source = { git = \"https://" + host + "/o/r#" + commit + "\" }\n\n")))
@@ -1038,8 +1040,8 @@ func TestHostsAsUsed(t *testing.T) {
 		if !listed {
 			t.Errorf("%s: %+v, want demo listed", host, result)
 		}
-		reported := entry.Host == host && result.DroppedValues == 0
-		dropped := entry.Host == "" && result.DroppedValues == 1
+		reported := entry.Host == host && result.DroppedValues == 0 && result.Unchecked == 0
+		dropped := entry.Host == "" && result.DroppedValues+result.Unchecked >= 1
 		if result.Malformed || (wantReported && !reported) || (!wantReported && !dropped) {
 			t.Errorf("%s: %+v, want reported %v", host, result, wantReported)
 		}
@@ -1559,23 +1561,26 @@ func TestUVManifestArraysOfTables(t *testing.T) {
 }
 
 // TestUVRegistryScheme: uv reads a registry source as a URL when it starts with a scheme uv
-// knows, matched case-sensitively, and as a path to a local index otherwise, and reads an `http`
-// or `https` URL, a registry's or a `url` source's, with no `//` after its scheme as rust-url does.
+// knows, matched case-sensitively, and as a path to a local index otherwise. An `http` or `https`
+// URL, a registry's or a `url` source's, with no `//` after its scheme or with a space before it,
+// is outside the allowlist, so its host is withheld and counted as unchecked.
 func TestUVRegistryScheme(t *testing.T) {
 	for source, want := range map[string][2]string{
-		`{ registry = "https:pypi.org/simple" }`:               {kindRemote, "pypi.org"},
-		`{ registry = "https:\\pypi.org/simple" }`:             {kindRemote, "pypi.org"},
-		`{ registry = " https://pypi.org/simple" }`:            {kindRemote, "pypi.org"},
+		`{ registry = "https:pypi.org/simple" }`:               {kindRemote, ""},
+		`{ registry = "https:\\pypi.org/simple" }`:             {kindRemote, ""},
+		`{ registry = " https://pypi.org/simple" }`:            {kindRemote, ""},
+		`{ registry = "https://pypi.org/simple" }`:             {kindRemote, "pypi.org"},
 		`{ registry = "HTTPS://pypi.org/simple" }`:             {kindLocal, ""},
 		`{ registry = "ftp://pypi.org/simple" }`:               {kindLocal, ""},
 		`{ registry = "file:///srv/simple" }`:                  {kindLocal, ""},
 		`{ registry = "../simple" }`:                           {kindLocal, ""},
-		`{ url = "https:files.example.com/idna-3.10.tar.gz" }`: {kindRemote, "files.example.com"},
+		`{ url = "https:files.example.com/idna-3.10.tar.gz" }`: {kindRemote, ""},
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = " +
 			source + "\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
 		entry := byName(result)["idna@3.10"]
-		if got := [2]string{entry.Kind, entry.Host}; got != want || result.DroppedValues != 0 {
+		if got := [2]string{entry.Kind, entry.Host}; got != want ||
+			(want[1] != "" && result.DroppedValues != 0) || (want[0] == kindRemote && (want[1] == "") != (result.Unchecked == 1)) {
 			t.Errorf("%s: %+v, want %v", source, result, want)
 		}
 	}
@@ -1881,20 +1886,21 @@ func TestUVWheelPlusUnchecked(t *testing.T) {
 }
 
 // TestUVRegistryVCSScheme: uv reads a registry with a `git+`, `hg+`, `svn+` or `bzr+` scheme as
-// an index URL, so it is remote at its transport's host, or local at a `file:` transport.
+// an index URL, so it is remote, or local at a `file:` transport. Such a URL is outside the
+// allowlist, so no host is reported and it is counted as unchecked.
 func TestUVRegistryVCSScheme(t *testing.T) {
 	for registry, want := range map[string][2]string{
-		"git+https://example.com/simple": {kindRemote, "example.com"},
-		"hg+https://example.com/simple":  {kindRemote, "example.com"},
-		"svn+http://example.com/simple":  {kindRemote, "example.com"},
-		"bzr+https://example.com/simple": {kindRemote, "example.com"},
-		"git+ssh://example.com/simple":   {kindRemote, "example.com"},
+		"git+https://example.com/simple": {kindRemote, ""},
+		"hg+https://example.com/simple":  {kindRemote, ""},
+		"svn+http://example.com/simple":  {kindRemote, ""},
+		"bzr+https://example.com/simple": {kindRemote, ""},
+		"git+ssh://example.com/simple":   {kindRemote, ""},
 		"git+file:///srv/simple":         {kindLocal, ""},
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +
 			"source = { registry = \"" + registry + "\" }\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
 		entry := byName(result)["idna@3.10"]
-		if got := [2]string{entry.Kind, entry.Host}; got != want {
+		if got := [2]string{entry.Kind, entry.Host}; got != want || result.Unchecked != 1 {
 			t.Errorf("%s: %+v, want %v", registry, result, want)
 		}
 	}
@@ -2180,18 +2186,18 @@ func TestPipenvUnknownSetting(t *testing.T) {
 	}
 }
 
-// TestUVRegistryVCSOpaque: rust-url reads a `git+https:` registry with no `//` as a path with no
-// host, so no host is reported and the value is counted.
+// TestUVRegistryVCSOpaque: a `git+https:` or `https:` registry with no `//` is outside the
+// allowlist, so no host is reported and the value is counted.
 func TestUVRegistryVCSOpaque(t *testing.T) {
 	for registry, want := range map[string]string{
 		"git+https:example.com/simple":   "",
-		"git+https://example.com/simple": "example.com",
-		"https:example.com/simple":       "example.com",
+		"git+https://example.com/simple": "",
+		"https:example.com/simple":       "",
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +
 			"source = { registry = \"" + registry + "\" }\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
 		entry := byName(result)["idna@3.10"]
-		if entry.Kind != kindRemote || entry.Host != want || (want == "") != (result.DroppedValues == 1) {
+		if entry.Kind != kindRemote || entry.Host != want || result.DroppedValues+result.Unchecked == 0 {
 			t.Errorf("%s: %+v, want remote at %q", registry, result, want)
 		}
 	}

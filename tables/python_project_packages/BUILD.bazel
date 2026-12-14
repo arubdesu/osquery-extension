@@ -39,6 +39,7 @@ go_test(
         "real_fixtures_test.go",
         "refusal_unix_test.go",
         "refusal_windows_test.go",
+        "url_allowlist_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":python_project_packages"],

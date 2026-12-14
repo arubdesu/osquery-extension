@@ -270,6 +270,101 @@ func validHost(host string) bool {
 	return err == nil && address.Is4() && address.String() == name
 }
 
+// plainURL reads a URL in the allowlist, the forms uv's URL parser (rust-url) and Poetry's
+// `ParsedUrl.parse` read alike and write back as written, and returns its scheme and its host with
+// the port, when it has one, and reports whether it is one. Only a URL in it has its host reported
+// as the tool uses it, and the parsers decide each other one by rules this table does not port.
+// It is `http`, `https` or `ssh` and `://`, optional user information before an `@`, a user and,
+// for http and https, a password, of plainUserChars and not empty, a host of lowercase ASCII
+// letters, digits, `-` and `.` whose last label starts with a letter and that validHost accepts,
+// so no `%`, IDNA label or IP address, a port with no leading zero that is not the scheme's
+// default, and a path of plainPathChars from a `/`, with no `//` and no dot segment, or `file:///`
+// and such a path, with no host. When extras is true a query and a fragment of plainExtraChars
+// may follow, the forms uv reads a git commit and reference from.
+func plainURL(location string, extras bool) (scheme, host string, ok bool) {
+	scheme, rest, found := strings.Cut(location, "://")
+	switch scheme {
+	case "http", "https", "ssh", "file":
+	default:
+		return "", "", false
+	}
+	authority, path, found2 := strings.Cut(rest, "/")
+	if !found || !found2 {
+		return "", "", false
+	}
+	path = "/" + path
+	path, fragment, hasFragment := strings.Cut(path, "#")
+	path, query, hasQuery := strings.Cut(path, "?")
+	if (hasQuery || hasFragment) && !extras {
+		return "", "", false
+	}
+	if strings.Trim(path, plainPathChars) != "" || strings.Trim(query, plainExtraChars) != "" ||
+		strings.Trim(fragment, plainExtraChars) != "" || !plainPath(path) {
+		return "", "", false
+	}
+	if scheme == "file" {
+		return scheme, "", authority == ""
+	}
+	if userinfo, after, hasUser := strings.Cut(authority, "@"); hasUser {
+		user, password, hasPassword := strings.Cut(userinfo, ":")
+		if user == "" || strings.Trim(user, plainUserChars) != "" || (hasPassword &&
+			(password == "" || scheme == "ssh" || strings.Trim(password, plainUserChars) != "")) {
+			return "", "", false
+		}
+		authority = after
+	}
+	name, port, hasPort := strings.Cut(authority, ":")
+	if hasPort {
+		number, err := strconv.Atoi(port)
+		if err != nil || port[0] == '0' || strings.Trim(port, "0123456789") != "" ||
+			(scheme == "http" && number == 80) || (scheme == "https" && number == 443) {
+			return "", "", false
+		}
+	}
+	labels := strings.Split(name, ".")
+	last := labels[len(labels)-1]
+	if strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" || last == "" ||
+		last[0] < 'a' || last[0] > 'z' || !validHost(authority) {
+		return "", "", false
+	}
+	return scheme, authority, true
+}
+
+// plainUserChars are the characters of a user or a password in the allowlist, which rust-url does
+// not percent-encode and Poetry's `USER` pattern reads.
+const plainUserChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.~-"
+
+// plainPathChars are the characters of a path in the allowlist: those of Poetry's `PATH`, with
+// `\w` in ASCII and no `\`, none of which rust-url percent-encodes in a path.
+const plainPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_%~.-+/$"
+
+// plainExtraChars are the characters of a query or a fragment in the allowlist: plainPathChars,
+// `=` and `&`, none of which rust-url percent-encodes there.
+const plainExtraChars = plainPathChars + "=&"
+
+// plainPath reports whether a path of plainPathChars is in the allowlist: no empty segment after
+// its leading `/` other than a last one, so no `//`, no dot segment, `.` or `..` in any spelling
+// rust-url decodes, and a `%` only before two hexadecimal digits.
+func plainPath(path string) bool {
+	if strings.Contains(path, "//") {
+		return false
+	}
+	for segment := range strings.SplitSeq(path, "/") {
+		switch strings.ToLower(segment) {
+		case ".", "..", "%2e", ".%2e", "%2e.", "%2e%2e":
+			return false
+		}
+	}
+	for index := strings.IndexByte(path, '%'); index >= 0; index = strings.IndexByte(path, '%') {
+		if len(path) < index+3 ||
+			strings.Trim(path[index+1:index+3], "0123456789abcdefABCDEF") != "" {
+			return false
+		}
+		path = path[index+3:]
+	}
+	return true
+}
+
 // validLockfileVersion reports whether a declared format version can be reported.
 func validLockfileVersion(version string) bool {
 	return lockfileVersionRe.MatchString(version) && credentialFree(version)

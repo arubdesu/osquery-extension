@@ -3,7 +3,6 @@ package python_project_packages
 import (
 	"maps"
 	"math"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"runtime"
@@ -147,7 +146,7 @@ func parseUV(data []byte) parseResult {
 		unchecked += read.unchecked
 	}
 	resolver := newUVResolver(packages)
-	// A git URL this table does not serialize as uv does may name a package in another spelling,
+	// A git URL outside the allowlist (uvGitKey) may name a package in another spelling,
 	// or be another spelling of a package of the same name and version, so whether uv reads the
 	// file is not known when a dependency names no package or such a package has a twin. With
 	// every package record read, the declarations kept before the name budget ran out are
@@ -169,11 +168,11 @@ func parseUV(data []byte) parseResult {
 	return result
 }
 
-// uvGitTwin reports whether a package's git source is a URL uvGitKey does not serialize and
+// uvGitTwin reports whether a package's git source is a URL outside the allowlist (uvGitKey) and
 // another git package has its name and version, which may be the same URL in another spelling.
 func uvGitTwin(packages []uvPackage, resolver uvResolver) bool {
 	// gitVersions counts the git packages of each name and version, and risky marks those with
-	// one this table does not serialize.
+	// one outside the allowlist.
 	gitVersions, risky := map[[2]string]int{}, map[[2]string]bool{}
 	for index, read := range packages {
 		if read.sourceKind != "git" {
@@ -284,7 +283,7 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 		}
 		ids[own] = struct{}{}
 	}
-	// risky names the packages with a git URL uvGitKey does not serialize, which a dependency
+	// risky names the packages with a git URL outside the allowlist (uvGitKey), which a dependency
 	// may name in another spelling, and gitTargets the name and version of each git package.
 	risky, gitTargets := map[string]bool{}, map[string]bool{}
 	for index, read := range packages {
@@ -312,7 +311,7 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 				if _, found := ids[id]; !ok || !found {
 					// Only a git source the dependency names may be another spelling of one the
 					// file has, of a git package of its name and version. Any other dependency
-					// uv refuses whatever a git URL serializes to.
+					// uv refuses whatever a git URL is written back as.
 					_, serialized := uvGitKey(dependency.sourceValue)
 					if !ok || dependency.sourceKind != "git" || !gitTargets[id.name+"\x00"+id.version] ||
 						(!risky[pep503Name(dependency.name)] && serialized) {
@@ -337,8 +336,8 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 }
 
 // The answers check gives: every dependency names a package, one does not and uv refuses the
-// file, or one names no package only as this table compares a git URL uvGitKey does not
-// serialize, as written.
+// file, or one names no package only as this table compares a git URL outside the allowlist
+// (uvGitKey) as written.
 const (
 	uvCheckRead = iota
 	uvCheckRefused
@@ -509,7 +508,7 @@ func uvVersionNumbers(version string) bool {
 
 // uvKey is a package or dependency as uv compares them: its name normalized as PEP 503 defines
 // it (`PackageName`), its version as PEP 440 defines equal versions, so `1.0` and `1.0.0` are one
-// version, a git source by the URL rust-url serializes (uvGitKey), and a path, a source tree's, a
+// version, a git source by the URL rust-url writes back (uvGitKey), and a path, a source tree's, a
 // local registry's or a subdirectory, by its components.
 func uvKey(dependency uvDependency) uvDependency {
 	dependency.edge, dependency.selective = "", false
@@ -549,142 +548,20 @@ func uvPathKey(path string) string {
 	return key
 }
 
-// uvGitKey returns a git source's URL as rust-url serializes it, which uv keeps and compares
-// (`Source::Git(UrlString::from(url), ...)` after `SafeUrl::parse`), and reports whether this
-// table serializes it as rust-url does. The scheme and a special scheme's host are lowercased,
-// `http` and `https` read any run of slashes or backslashes before the host, a special scheme's
-// `\` is `/`, an empty or default port is dropped and a port's leading zeros are removed, dot
-// segments are removed, and an empty special path is `/`. The query and fragment are kept as
-// written. A URL with a byte past ASCII, a space or control character, a character rust-url
-// percent-encodes, a `%` or a number in the host, an IDNA label, an IPv6 address, user
-// information with an empty part or another character, or a `file` URL with a host or a drive
-// letter is not one this table serializes.
+// uvGitKey returns a git source's URL as uv compares it, by the URL rust-url writes back
+// (`Source::Git(UrlString::from(url), ...)` after `SafeUrl::parse`), and reports whether that is
+// known: a URL in the allowlist (uvPlainGit) is written back as written, and another is returned
+// as written and is not known.
 func uvGitKey(location string) (string, bool) {
-	scheme, rest, _ := strings.Cut(location, ":")
-	scheme = strings.ToLower(scheme)
-	for _, char := range []byte(rest) {
-		if char <= ' ' || char >= 0x7f || strings.IndexByte("\"<>^`{}", char) >= 0 {
-			return location, false
-		}
-	}
-	special := scheme != "ssh"
-	beforeFragment, fragment, hasFragment := strings.Cut(rest, "#")
-	body, query, hasQuery := strings.Cut(beforeFragment, "?")
-	if special {
-		body = strings.ReplaceAll(body, `\`, "/")
-		if hasQuery && strings.Contains(query, "'") {
-			return location, false
-		}
-	}
-	var authority string
-	hasAuthority := false
-	switch {
-	case scheme == "http" || scheme == "https":
-		authority, hasAuthority = strings.TrimLeft(body, "/"), true
-	default:
-		authority, hasAuthority = strings.CutPrefix(body, "//")
-		// rust-url reads a `file` URL with no `//` as a path below an empty host.
-		if scheme == "file" && !hasAuthority {
-			authority, hasAuthority = "/"+strings.TrimPrefix(body, "/"), true
-		}
-	}
-	path := body
-	if hasAuthority {
-		path = ""
-		if end := strings.IndexByte(authority, '/'); end >= 0 {
-			authority, path = authority[:end], authority[end:]
-		}
-	}
-	var built strings.Builder
-	built.WriteString(scheme + ":")
-	if hasAuthority {
-		built.WriteString("//")
-		// rust-url takes the host after the last `@` and percent-encodes an `@` before it.
-		if strings.Count(authority, "@") > 1 {
-			return location, false
-		}
-		userinfo, host, hasUser := strings.Cut(authority, "@")
-		if !hasUser {
-			userinfo, host = "", authority
-		}
-		if hasUser {
-			user, password, hasPassword := strings.Cut(userinfo, ":")
-			// rust-url percent-encodes a `:` in the password.
-			if user == "" || (hasPassword && (password == "" || strings.Contains(password, ":"))) ||
-				strings.Trim(userinfo,
-					"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!$&'()*+,%:") != "" {
-				return location, false
-			}
-			built.WriteString(userinfo + "@")
-		}
-		host, port, hasPort := strings.Cut(host, ":")
-		switch {
-		case scheme == "file":
-			if host != "" || hasPort || hasUser {
-				return location, false
-			}
-		case special:
-			host = strings.ToLower(host)
-			if !uvPlainHostRe.MatchString(host) || strings.Contains(host, "xn--") {
-				return location, false
-			}
-			labels := strings.Split(strings.TrimSuffix(host, "."), ".")
-			if strings.Trim(labels[len(labels)-1], "0123456789") == "" ||
-				strings.HasPrefix(labels[len(labels)-1], "0x") {
-				return location, false
-			}
-		default:
-			if host == "" || strings.ContainsAny(host, "%[]") {
-				return location, false
-			}
-		}
-		built.WriteString(host)
-		if hasPort && port != "" {
-			number, err := strconv.Atoi(port)
-			if err != nil {
-				return location, false
-			}
-			if !(scheme == "http" && number == 80) && !(scheme == "https" && number == 443) {
-				built.WriteString(":" + strconv.Itoa(number))
-			}
-		}
-	}
-	// rust-url keeps a Windows drive letter in a `file` path through dot-segment removal and trims
-	// the slashes before a `file` path that starts with `//`, which this table does not follow.
-	if scheme == "file" && (len(path) >= 3 && path[0] == '/' && (path[2] == ':' || path[2] == '|') ||
-		slices.ContainsFunc(strings.Split(path, "/"), func(segment string) bool {
-			return len(segment) == 2 && (segment[1] == ':' || segment[1] == '|') &&
-				('a' <= segment[0]|0x20 && segment[0]|0x20 <= 'z')
-		})) {
-		return location, false
-	}
-	if hasAuthority || strings.HasPrefix(path, "/") {
-		path = uvDotSegments(path, special)
-	}
-	if scheme == "file" && strings.HasPrefix(path, "//") {
-		return location, false
-	}
-	// rust-url writes `/.` before a path that starts with `//` in a URL with no host, so that the
-	// path is not read back as a host.
-	if !hasAuthority && strings.HasPrefix(path, "//") {
-		path = "/." + path
-	}
-	if special && path == "" {
-		path = "/"
-	}
-	built.WriteString(path)
-	if hasQuery {
-		built.WriteString("?" + query)
-	}
-	if hasFragment {
-		built.WriteString("#" + fragment)
-	}
-	return built.String(), true
+	return location, uvPlainGit(location)
 }
 
-// uvPlainHostRe is a host of ASCII letters, digits and `-` in labels separated by single dots,
-// with an optional final dot, which rust-url and its IDNA mapping keep as written in lowercase.
-var uvPlainHostRe = regexp.MustCompile(`^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?$`)
+// uvPlainGit reports whether a git URL is in the allowlist, with a query and a fragment
+// (plainURL).
+func uvPlainGit(location string) bool {
+	_, _, ok := plainURL(location, true)
+	return ok
+}
 
 // pep503Name is a name as PEP 503 normalizes it: in lowercase, with each run of `-`, `_` and `.`
 // replaced by one `-`.
@@ -1279,8 +1156,8 @@ func uvRequirementNames(table map[string]any, unchecked *int) bool {
 // the specifier is read only when none of them matches: a string for each key, and for url a
 // `subdirectory` that is absent or a string. The git form takes any string, and uv then refuses
 // the file when it is not a git URL (`TryFrom<RequirementSourceWire>`), checked as a package's
-// git source is but with the commit fragment optional (uvGitURL), and unchecked when rust-url's
-// domain checks decide (uvHostUnsure). A url's path and a path must end in an extension
+// git source is but with the commit fragment optional (uvGitURL), and unchecked outside the
+// allowlist (uvPlainGit). A url's path and a path must end in an extension
 // `DistExtension::from_path` reads (uvDirectURL, uvDistExtension). The registry form's `index` is
 // a URL, and its `conflict` a conflict item (uvConflictItem). The second result reports a source
 // this table does not decide.
@@ -1296,7 +1173,7 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 				if !uvGitURL(location, false) || !uvGitArchivePath(location) {
 					return false, false
 				}
-				return true, uvHostUnsure(location)
+				return true, !uvPlainGit(location)
 			case "url":
 				// A url rust-url refuses fails the form, and the later forms are tried.
 				decided, archive := uvDirectURL(location)
@@ -1329,86 +1206,33 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 }
 
 // uvIndexURL reports whether this table decides whether rust-url parses a URL, and if so whether
-// it does: one with no scheme is refused, as there is no base URL, and an http or https URL is
-// read when its authority is one uv's URL parser accepts (uvAuthority) and no host rust-url's
-// domain checks decide (uvHostUnsure). Another scheme is not decided.
+// it does: one with no scheme is refused, as there is no base URL, and an http or https URL in
+// the allowlist (plainURL) is read. Another is not decided.
 func uvIndexURL(location string) (decided, parsed bool) {
 	location = uvURLInput(location)
 	if !uvSchemeRe.MatchString(location) {
 		return true, false
 	}
-	scheme, rest, _ := strings.Cut(location, ":")
-	scheme = strings.ToLower(scheme)
-	if (scheme != "http" && scheme != "https") || uvHostUnsure(location) {
-		return false, false
-	}
-	return true, uvAuthority(scheme, rest)
+	scheme, _, ok := plainURL(location, true)
+	plain := ok && (scheme == "http" || scheme == "https")
+	return plain, plain
 }
 
 // uvSchemeRe is a URL scheme as rust-url reads one, before its `:`.
 var uvSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 
 // uvDirectURL reports whether this table decides how uv reads a requirement's url, an http or
-// https URL whose authority uv's URL parser accepts (uvAuthority) with no host rust-url's domain
-// checks decide and no dot segment in its path, and if so whether the path's last part has an
-// extension `DistExtension::from_path` reads. rust-url reads `\` as `/` in these URLs, and its
-// percent-encoding changes no extension.
+// https URL in the allowlist (plainURL), and if so whether the path's last part has an extension
+// `DistExtension::from_path` reads.
 func uvDirectURL(location string) (decided, archive bool) {
 	location = uvURLInput(location)
-	scheme, rest, found := strings.Cut(location, ":")
-	scheme = strings.ToLower(scheme)
-	if !found || (scheme != "http" && scheme != "https") || !uvAuthority(scheme, rest) ||
-		uvHostUnsure(location) {
+	scheme, _, ok := plainURL(location, true)
+	if !ok || (scheme != "http" && scheme != "https") {
 		return false, false
 	}
-	rest = strings.TrimLeft(rest, `/\`)
-	path := rest[strings.IndexAny(rest+"/", `/\?#`):]
-	path, _, _ = strings.Cut(path, "?")
+	path, _, _ := strings.Cut(location[len(scheme)+len("://"):], "?")
 	path, _, _ = strings.Cut(path, "#")
-	path = strings.ReplaceAll(path, `\`, "/")
-	for part := range strings.SplitSeq(path, "/") {
-		switch strings.ToLower(part) {
-		case ".", "..", "%2e", ".%2e", "%2e.", "%2e%2e":
-			return false, false
-		}
-	}
-	return true, uvDistExtension(path, false)
-}
-
-// uvHostUnsure reports whether an http, https or file URL's host is one rust-url's domain checks
-// decide: with a `%`, a character outside ASCII or an `xn--` label, which it decodes and passes
-// through IDNA, which this table does not port. As in uvAuthority, `\` is a `/`, http and https
-// read the host after any run of slashes, and file reads one only after `//`, and reads an empty
-// one or a Windows drive letter there as a path.
-func uvHostUnsure(location string) bool {
-	scheme, rest, _ := strings.Cut(location, ":")
-	rest = strings.ReplaceAll(rest, `\`, "/")
-	switch strings.ToLower(scheme) {
-	case "http", "https":
-		rest = strings.TrimLeft(rest, "/")
-	case "file":
-		var found bool
-		if rest, found = strings.CutPrefix(rest, "//"); !found {
-			return false
-		}
-	default:
-		return false
-	}
-	authority := rest[:strings.IndexAny(rest+"/", "/?#")]
-	if len(authority) == 2 && (authority[1] == ':' || authority[1] == '|') &&
-		authority[0]|0x20 >= 'a' && authority[0]|0x20 <= 'z' && strings.EqualFold(scheme, "file") {
-		return false
-	}
-	host := authority[strings.LastIndexByte(authority, '@')+1:]
-	if strings.ContainsFunc(host, func(char rune) bool { return char == '%' || char > 0x7f }) {
-		return true
-	}
-	for label := range strings.SplitSeq(strings.ToLower(host), ".") {
-		if strings.HasPrefix(label, "xn--") {
-			return true
-		}
-	}
-	return false
+	return true, uvDistExtension(path[strings.IndexByte(path, '/'):], false)
 }
 
 // uvGroupRequiresPython reports whether a `group-requires-python` table has group names for keys
@@ -1631,8 +1455,8 @@ func pep508NameEnd(requirement string) (name, after string, ok bool) {
 	// the run is a name, which nameRe matches.
 	readName := func(text string) (string, string, bool) {
 		end := strings.IndexFunc(text, func(char rune) bool {
-			return !(char < 0x80 && (char == '-' || char == '_' || char == '.' ||
-				unicode.IsLetter(char) || unicode.IsDigit(char)))
+			return char >= 0x80 || (char != '-' && char != '_' && char != '.' &&
+				!unicode.IsLetter(char) && !unicode.IsDigit(char))
 		})
 		if end < 0 {
 			end = len(text)
@@ -1711,21 +1535,17 @@ func readUVSource(value any) (kind, location, subdirectory string, ok bool) {
 	return kind, location, subdirectory, true
 }
 
-// uvSourceUnsure reports whether rust-url may refuse a package's source that this table reads:
-// a git source, which uv parses when it reads the file, with a host its domain checks decide
-// (uvHostUnsure), or an http, https or file url source, which uv parses when it installs the
-// package (`to_dist`), with such a host or an authority uv's URL parser refuses (uvAuthority).
+// uvSourceUnsure reports whether a package's source is a URL outside the allowlist (plainURL),
+// whose host this table withholds and which rust-url may refuse: a git source, which uv parses
+// when it reads the file, a url source, which uv parses when it installs the package (`to_dist`),
+// or a registry source uv reads as a URL, an http, https or file index.
 func uvSourceUnsure(kind, location string) bool {
-	switch kind {
-	case "git":
-		return uvHostUnsure(location)
-	case "url":
-		location = uvURLInput(location)
-		scheme, rest, _ := strings.Cut(location, ":")
-		switch scheme = strings.ToLower(scheme); scheme {
-		case "http", "https", "file":
-			return !uvAuthority(scheme, rest) || uvHostUnsure(location)
-		}
+	switch {
+	case kind == "git":
+		return !uvPlainGit(location)
+	case kind == "url" || (kind == "registry" && uvRegistryURL(location)):
+		scheme, _, ok := plainURL(location, kind == "url")
+		return !ok || scheme == "ssh"
 	}
 	return false
 }
@@ -1746,29 +1566,31 @@ func uvURLInput(location string) string {
 // `GitSource::from_url` and `GitUrl::from_fields` in crates/uv-git-types/src/lib.rs): an http,
 // https, ssh or file URL, the commit uv locked as its fragment, and a requested `rev` that, when
 // it is itself a full commit, is that commit (`RevisionMismatch`). As uv reads the query, the last
-// of `tag`, `branch` and `rev` is the requested reference. The URL's authority must be one uv's
-// URL parser accepts (`InvalidGitSourceUrl`).
+// of `tag`, `branch` and `rev` is the requested reference.
 func uvGitSource(location string) bool {
 	return uvGitURL(location, true)
 }
 
 // uvGitURL is uvGitSource with the commit fragment required, as for a package's source, or
 // optional, as for a manifest requirement, whose fragment, when present, is still a commit
-// (`GitOid::from_str`).
+// (`GitOid::from_str`). What it refuses uv refuses for certain: a missing or malformed commit, a
+// scheme uv does not fetch git from, and, in a URL in the allowlist, a requested commit that is not
+// the locked one.
 func uvGitURL(location string, commitRequired bool) bool {
 	rest, fragment, found := strings.Cut(location, "#")
 	if (commitRequired || found) && !uvCommit(fragment) {
 		return false
 	}
-	scheme, after, hasScheme := strings.Cut(rest, ":")
+	scheme, _, hasScheme := strings.Cut(rest, ":")
 	scheme = strings.ToLower(scheme)
 	switch scheme {
 	case "http", "https", "ssh", "file":
 	default:
 		return false
 	}
-	if !hasScheme || !uvAuthority(scheme, after) || uvAmbiguousCredentials(scheme, after) {
-		return false
+	// rust-url decides the rest of a URL outside the allowlist, which is counted as unchecked.
+	if !hasScheme || !uvPlainGit(location) {
+		return hasScheme
 	}
 	_, query, _ := strings.Cut(rest, "?")
 	revision, isRevision := "", false
@@ -1807,219 +1629,6 @@ func uvWheelHashRule(kind, location string) (rule, needsHash bool) {
 		return true, false
 	}
 	return false, false
-}
-
-// uvAmbiguousCredentials reports whether uv refuses a URL as one whose credentials are ambiguous
-// (`SafeUrl::reject_ambiguous_credentials` in crates/uv-redacted/src/lib.rs): a scheme other than
-// `file`, no password, and a path, after rust-url removes its dot segments (uvDotSegments), with a
-// `:`, not followed by `//`, and a later `@`.
-func uvAmbiguousCredentials(scheme, rest string) bool {
-	if scheme == "file" {
-		return false
-	}
-	rest, _, _ = strings.Cut(rest, "?")
-	authority, path := "", rest
-	if scheme == "ssh" {
-		if after, found := strings.CutPrefix(rest, "//"); found {
-			authority, path = after, ""
-			if end := strings.IndexByte(after, '/'); end >= 0 {
-				authority, path = after[:end], after[end:]
-			}
-		}
-	} else {
-		authority = strings.TrimLeft(strings.ReplaceAll(rest, `\`, "/"), "/")
-		path = ""
-		if end := strings.IndexByte(authority, '/'); end >= 0 {
-			authority, path = authority[:end], authority[end:]
-		}
-	}
-	if at := strings.LastIndex(authority, "@"); at >= 0 {
-		if _, password, _ := strings.Cut(authority[:at], ":"); password != "" {
-			return false
-		}
-	}
-	path = uvDotSegments(path, scheme != "ssh")
-	// A colon not followed by `//` that comes before the last `@`, found in one pass.
-	last := strings.LastIndexByte(path, '@')
-	for index := 0; index < last; index++ {
-		if path[index] == ':' && !strings.HasPrefix(path[index+1:], "//") {
-			return true
-		}
-	}
-	return false
-}
-
-// uvDotSegments is a path as the WHATWG path state leaves it: a path that does not start with `/`
-// is opaque and kept, and otherwise a `.` segment, `%2e` in any case included, is dropped and a
-// `..` segment drops the one before it, each leaving an empty last segment when it is last. A
-// special scheme's `\` separates segments too.
-func uvDotSegments(path string, special bool) string {
-	if special {
-		path = strings.ReplaceAll(path, `\`, "/")
-	}
-	if !strings.HasPrefix(path, "/") {
-		return path
-	}
-	segments := strings.Split(path[1:], "/")
-	kept := make([]string, 0, len(segments))
-	for index, segment := range segments {
-		last := index == len(segments)-1
-		switch strings.ToLower(segment) {
-		case "..", ".%2e", "%2e.", "%2e%2e":
-			if len(kept) > 0 {
-				kept = kept[:len(kept)-1]
-			}
-		case ".", "%2e":
-		default:
-			kept = append(kept, segment)
-			continue
-		}
-		if last {
-			kept = append(kept, "")
-		}
-	}
-	return "/" + strings.Join(kept, "/")
-}
-
-// uvAuthority reports whether the part of a URL after its scheme has an authority the WHATWG URL
-// parser uv uses (rust-url) accepts. `http`, `https` and `file` are special schemes: `\` is a
-// `/`, `http` and `https` read the authority after any run of slashes, even none, and need a
-// host, and `file` reads a host only after `//`, with no user information or port, and reads a
-// Windows drive letter there as a path. A special host is checked as `Host::parse_cow` does
-// (uvSpecialHost). `ssh` reads an authority only after `//`, whose host has none of the
-// characters an opaque host refuses (`parse_opaque_cow`). A bracketed host is an IPv6 address
-// with no zone, a port is at most 65535, and a port or user information needs a host. The
-// authority ends at the first `/`, `?` or `#`.
-func uvAuthority(scheme, rest string) bool {
-	special := scheme != "ssh"
-	if special {
-		rest = strings.ReplaceAll(rest, `\`, "/")
-	}
-	authority, found := strings.CutPrefix(rest, "//")
-	if scheme == "http" || scheme == "https" {
-		authority, found = strings.TrimLeft(rest, "/"), true
-	}
-	if !found {
-		return true
-	}
-	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
-		authority = authority[:end]
-	}
-	if scheme == "file" {
-		drive := len(authority) == 2 && (authority[0]|0x20 >= 'a' && authority[0]|0x20 <= 'z') &&
-			(authority[1] == ':' || authority[1] == '|')
-		if drive || authority == "" {
-			return true
-		}
-		if strings.Contains(authority, "@") ||
-			(strings.Contains(authority, ":") && !strings.HasPrefix(authority, "[")) {
-			return false
-		}
-	}
-	hasUser := strings.Contains(authority, "@")
-	host := authority[strings.LastIndex(authority, "@")+1:]
-	port, hasPort := "", false
-	if strings.HasPrefix(host, "[") {
-		closing := strings.Index(host, "]")
-		if closing < 0 {
-			return false
-		}
-		address, err := netip.ParseAddr(host[1:closing])
-		if err != nil || !address.Is6() || address.Zone() != "" {
-			return false
-		}
-		host, port = host[:closing+1], host[closing+1:]
-		if port != "" && !strings.HasPrefix(port, ":") {
-			return false
-		}
-		port, hasPort = strings.CutPrefix(port, ":")
-		if scheme == "file" && hasPort {
-			return false
-		}
-	} else {
-		host, port, hasPort = strings.Cut(host, ":")
-		if special && host != "" && !uvSpecialHost(host) {
-			return false
-		}
-		if !special && strings.ContainsAny(host, "\x00 #<>@[\\]^|") {
-			return false
-		}
-	}
-	if (hasPort || hasUser) && host == "" {
-		return false
-	}
-	if port != "" {
-		number, err := strconv.Atoi(port)
-		if err != nil || number < 0 || number > 65535 || strings.TrimLeft(port, "0123456789") != "" {
-			return false
-		}
-	}
-	return host != "" || (scheme != "http" && scheme != "https")
-}
-
-// uvSpecialHost reports whether rust-url's `Host::parse_cow` accepts a host of a special scheme
-// that is not bracketed: percent-decoded, it has no control character, space, `#`, `%`, `/`,
-// `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^` or `|`, and when its last label is a number it is
-// an IPv4 address the WHATWG IPv4 parser accepts. A host with a byte past ASCII is accepted
-// without the IDNA mapping uv applies to it.
-func uvSpecialHost(host string) bool {
-	if decoded, err := url.PathUnescape(host); err == nil {
-		host = decoded
-	}
-	for _, char := range []byte(host) {
-		if char <= 0x20 || char == 0x7f || strings.IndexByte("#%/:<>?@[\\]^|", char) >= 0 {
-			return false
-		}
-	}
-	labels := strings.Split(host, ".")
-	if len(labels) > 1 && labels[len(labels)-1] == "" {
-		labels = labels[:len(labels)-1]
-	}
-	// A last label of digits, even ones that are not a number, such as `08`, or one the IPv4
-	// number parser reads, makes the host an address (`ends_in_a_number`).
-	last := labels[len(labels)-1]
-	if _, isNumber := uvIPv4Number(last); !isNumber && (last == "" || strings.Trim(last, "0123456789") != "") {
-		return true
-	}
-	if len(labels) > 4 {
-		return false
-	}
-	for index, label := range labels {
-		number, isNumber := uvIPv4Number(label)
-		limit := uint64(255)
-		if index == len(labels)-1 {
-			limit = 1<<(8*(5-len(labels))) - 1
-		}
-		if !isNumber || number > limit {
-			return false
-		}
-	}
-	return true
-}
-
-// uvIPv4Number reads one part of an IPv4 address as the WHATWG IPv4 number parser does: hexadecimal
-// after `0x`, octal after a leading `0`, and decimal otherwise.
-func uvIPv4Number(part string) (uint64, bool) {
-	base := 10
-	switch {
-	case len(part) >= 2 && (part[:2] == "0x" || part[:2] == "0X"):
-		part, base = part[2:], 16
-		if part == "" {
-			return 0, true
-		}
-	case len(part) >= 2 && part[0] == '0':
-		part, base = part[1:], 8
-	}
-	digits := map[int]string{8: "01234567", 10: "0123456789", 16: "0123456789abcdefABCDEF"}[base]
-	if part == "" || strings.Trim(part, digits) != "" {
-		return 0, false
-	}
-	number, err := strconv.ParseUint(part, base, 64)
-	if err != nil {
-		// Only a number past 64 bits fails here, which is past every limit.
-		return math.MaxUint64, true
-	}
-	return number, true
 }
 
 // uvCommit reports whether a value is a commit as uv's `GitOid` reads it: 40 hexadecimal digits,
@@ -2143,7 +1752,7 @@ func readUVDependencies(value any, requirements bool,
 				ok = readUVSource(source); !ok {
 				return nil, false
 			}
-			if dependency.sourceKind == "git" && uvHostUnsure(dependency.sourceValue) {
+			if dependency.sourceKind == "git" && !uvPlainGit(dependency.sourceValue) {
 				*unchecked++
 			}
 		}
@@ -2188,8 +1797,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	// declare some of them and not others.
 	uncertain := map[uvDependency]*declaration{}
 	// ids are the packages' IDs. A package's dependency that names none of them is one the file
-	// check let through only as a git URL uvGitKey does not serialize may be another spelling of a
-	// package's, so it may declare any package of its name.
+	// check let through only as a git URL outside the allowlist (uvGitKey) may be another
+	// spelling of a package's, so it may declare any package of its name.
 	ids := make(map[uvDependency]bool, len(resolver.own))
 	for _, own := range resolver.own {
 		ids[own] = true
@@ -2310,40 +1919,42 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 // identity, except for a registry, whose packages are told apart by host and hashes, and by the
 // registry when no hash passes.
 func uvLocation(read uvPackage) (resolution, bool, string) {
-	switch read.sourceKind {
-	case "registry":
-		if uvRegistryURL(read.sourceValue) {
-			// A `git+`, `hg+`, `svn+` or `bzr+` scheme is still an index URL, at its transport.
-			// rust-url reads such a scheme as not special, so it has a host only after `//`, and
-			// a `\` or a run of slashes is not rewritten.
-			value := uvSpecialSlashes(uvURLInput(read.sourceValue))
-			if scheme, rest, _ := strings.Cut(value, ":"); strings.Contains(scheme, "+") {
-				_, transport, _ := strings.Cut(scheme, "+")
-				value = transport + ":" + rest
-				if transport != "file" && !strings.HasPrefix(rest, "//") {
-					return resolution{Kind: kindRemote}, false, ""
-				}
-			}
-			location, ok := remoteLocation(value, nil)
-			if location.Kind != kindLocal {
-				location.Kind = kindRemote
-			}
-			return location, ok, ""
+	var location resolution
+	var ok bool
+	identity := read.sourceValue
+	switch {
+	case read.sourceKind == "registry" && uvRegistryURL(read.sourceValue):
+		// A `git+`, `hg+`, `svn+` or `bzr+` scheme is still an index URL, local only at `file`.
+		value := uvURLInput(read.sourceValue)
+		if scheme, rest, _ := strings.Cut(value, ":"); strings.Contains(scheme, "+") {
+			_, transport, _ := strings.Cut(scheme, "+")
+			value = transport + ":" + rest
 		}
-		location, ok := localLocation(read.sourceValue)
-		return location, ok, ""
-	case "git":
-		location, ok := remoteLocation(uvSpecialSlashes(read.sourceValue), uvGitQuery)
+		location, ok = remoteLocation(value, nil)
+		if location.Kind != kindLocal {
+			location.Kind = kindRemote
+		}
+		identity = ""
+	case read.sourceKind == "git":
+		location, ok = remoteLocation(read.sourceValue, uvGitQuery)
 		location.Kind = kindGit
-		return location, ok, read.sourceValue
-	case "url":
-		// uv fetches the archive at the URL as rust-url reads it.
-		location, ok := remoteLocation(uvSpecialSlashes(uvURLInput(read.sourceValue)), nil)
-		// The subdirectory, after a NUL when present, tells apart packages built from one archive.
-		return location, ok, read.sourceValue + read.sourceSubdirectory
+	case read.sourceKind == "url":
+		// uv fetches the archive at the URL as rust-url reads it. The subdirectory, after a NUL
+		// when present, tells apart packages built from one archive.
+		location, ok = remoteLocation(uvURLInput(read.sourceValue), nil)
+		identity += read.sourceSubdirectory
+	default:
+		location, ok = localLocation(read.sourceValue)
+		if read.sourceKind == "registry" {
+			identity = ""
+		}
+		return location, ok, identity
 	}
-	location, ok := localLocation(read.sourceValue)
-	return location, ok, read.sourceValue
+	// A URL outside the allowlist may name another host as rust-url reads it.
+	if uvSourceUnsure(read.sourceKind, read.sourceValue) {
+		location.Host = ""
+	}
+	return location, ok, identity
 }
 
 // uvRegistryURL reports whether uv reads a registry source as a URL, which it does when the
@@ -2369,18 +1980,6 @@ var uvRegistrySchemes = map[string]struct{}{"file": {}, "http": {}, "https": {},
 	"bzr+file": {}, "hg+file": {}, "hg+http": {}, "hg+https": {}, "hg+ssh": {},
 	"hg+static-http": {}, "svn+ssh": {}, "svn+http": {}, "svn+https": {}, "svn+svn": {},
 	"svn+file": {}}
-
-// uvSpecialSlashes writes an `http` or `https` URL with `//` after its scheme and `/` for `\`, as
-// uv's URL parser reads one with any run of slashes or backslashes there, and returns any other
-// value as written.
-func uvSpecialSlashes(location string) string {
-	scheme, rest, _ := strings.Cut(location, ":")
-	if lower := strings.ToLower(scheme); lower != "http" && lower != "https" {
-		return location
-	}
-	rest = strings.ReplaceAll(rest, `\`, "/")
-	return scheme + "://" + strings.TrimLeft(rest, "/")
-}
 
 // uvGitQuery reports whether a git source's query has only the parameters uv writes.
 func uvGitQuery(query url.Values) bool {
@@ -2552,7 +2151,7 @@ func markerSide(text string, environment bool) (markerValue, string, bool) {
 	kind, known := markerKeys[key]
 	value := markerValue{kind: kind, key: key, variant: key == "variant_label" ||
 		key == "variant_namespaces" || key == "variant_features" || key == "variant_properties"}
-	return value, text[end:], known && !(environment && value.variant)
+	return value, text[end:], known && (!environment || !value.variant)
 }
 
 // markerOperator reads a marker operator at the start of text: `in`, `not`, white space and `in`,

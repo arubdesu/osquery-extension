@@ -158,15 +158,18 @@ func readPoetryPackage(table map[string]any, version string,
 	}
 	found.location, found.locationOK, found.identity = poetryLocation(source)
 	// `PackageSpecification` parses a git source's URL with `ParsedUrl.parse` and keeps the URL
-	// `ParsedUrl.url` writes, so a host other than its `resource` is not the one Poetry reads.
-	if source.kind == "git" && source.url != "" {
-		gitOK, gitUnchecked, resource, known := poetryGitURL(source.url)
-		if !gitOK && !gitUnchecked {
-			return found, false
+	// `ParsedUrl.url` writes, and Poetry fetches an index or an archive at its URL, so a URL
+	// outside the allowlist, whose host may differ or which Poetry may refuse, has its host
+	// withheld and is counted as unchecked.
+	if source.url != "" && source.kind != "file" && source.kind != "directory" {
+		plain := false
+		if source.kind == "git" {
+			_, plain = poetryPlainGit(source.url)
+		} else if scheme, _, ok := plainURL(source.url, false); ok {
+			plain = scheme == "http" || scheme == "https"
 		}
-		found.unchecked = found.unchecked || gitUnchecked
-		if found.location.Host != "" && (!known || !strings.EqualFold(resource, found.location.Host)) {
-			found.location.Host, found.locationOK = "", false
+		if !plain {
+			found.location.Host, found.unchecked = "", true
 		}
 	}
 	if source.kind == "legacy" {
