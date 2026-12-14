@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -51,11 +52,8 @@ type pipenvEntry struct {
 	// replaced is set when a later value for the name was past the record budget, so neither is
 	// listed.
 	replaced bool
-	// pipArgs is the `pip_args` pipenv adds for the entry, which it takes from the first entry of
-	// the category whose name normalizes to the entry's (pipenvPipArgs), and pipArgsUnknown is
-	// set when that entry was replaced past the budget.
-	pipArgs        json.RawMessage
-	pipArgsUnknown bool
+	// pipArgs is set when pipenv may add `pip_args` for the entry (pipenvPipArgs).
+	pipArgs bool
 }
 
 // parsePipenv parses a Pipfile.lock. A file that is not JSON, or that pipenv fails to read, is
@@ -317,18 +315,50 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 
 // pipenvPipArgs sets each entry's pipArgs as `_pip_args_for_dependency` (pipenv/routines/
 // install.py) finds them: from the first entry of the category whose name, in lowercase with `-`
-// and `.` as `_`, is the entry's, with none when that entry is not an object.
+// and `.` as `_`, is the entry's, or whose requirement line (`requirement_from_lockfile`) is the
+// entry's, with none when that entry is not an object. This table does not build requirement
+// lines, so an entry whose first spelling comes after an entry with `pip_args` pipenv uses, or one
+// replaced past the budget, may take them too. Each entry's value is read once.
 func pipenvPipArgs(entries []pipenvEntry) {
-	first := make(map[string]int, len(entries))
+	first := make(map[string]bool, len(entries))
+	earlier := false
 	for index := range entries {
+		used := entries[index].replaced || pipenvPipArgsUsed(entries[index].fields["pip_args"])
 		key := pipenvNameFold.Replace(strings.ToLower(entries[index].name))
-		twin, seen := first[key]
-		if !seen {
-			first[key], twin = index, index
+		// Python's `str.lower` differs from Go's outside ASCII (U+0130, a final sigma), so a
+		// name with a byte outside ASCII is matched only to itself. A spelling it may match
+		// in pipenv and not here only makes this table read pip_args where pipenv may not.
+		if strings.ContainsFunc(entries[index].name, func(char rune) bool {
+			return char > unicode.MaxASCII
+		}) {
+			key = "\x00" + entries[index].name
 		}
-		entries[index].pipArgs = entries[twin].fields["pip_args"]
-		entries[index].pipArgsUnknown = entries[twin].replaced
+		answer, seen := first[key]
+		if !seen {
+			answer = used || earlier
+			first[key] = answer
+		}
+		entries[index].pipArgs = answer
+		earlier = earlier || used
 	}
+}
+
+// pipenvPipArgsUsed reports whether pipenv adds a `pip_args` value to pip's command line: a
+// string, or a list of strings that is not empty. It ignores any other value, a list with an
+// item that is not a string, null included.
+func pipenvPipArgsUsed(value json.RawMessage) bool {
+	if value == nil || jsonNull(value) {
+		return false
+	}
+	var single string
+	var list []json.RawMessage
+	used := json.Unmarshal(value, &single) == nil
+	if json.Unmarshal(value, &list) == nil && len(list) > 0 {
+		used = !slices.ContainsFunc(list, func(item json.RawMessage) bool {
+			return jsonNull(item) || json.Unmarshal(item, &single) != nil
+		})
+	}
+	return used
 }
 
 // pipenvNameFold writes `-` and `.` as `_`, as `_pip_args_for_dependency` compares names.
@@ -650,18 +680,6 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	if !filePresent {
 		local = localPath
 	}
-	pipArgs := entry.pipArgsUnknown
-	if value := entry.pipArgs; value != nil && !jsonNull(value) {
-		var single string
-		var list []json.RawMessage
-		pipArgs = json.Unmarshal(value, &single) == nil
-		if json.Unmarshal(value, &list) == nil && len(list) > 0 {
-			// pipenv ignores a list with an item that is not a string, null included.
-			pipArgs = !slices.ContainsFunc(list, func(item json.RawMessage) bool {
-				return jsonNull(item) || json.Unmarshal(item, &single) != nil
-			})
-		}
-	}
 	indexValue, indexPresent := entry.fields["index"]
 	indexNull := indexPresent && jsonNull(indexValue)
 	// `requirement_from_lockfile` returns for a repository, file or path package before it reads
@@ -784,7 +802,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		// pipenv adds a package's `pip_args`, a string or a list of strings, to pip's command
 		// line (`_pip_args_for_dependency` in pipenv/routines/install.py), where an option such
 		// as `--index-url` or `--find-links` may name another source, so its source is withheld.
-		if pipArgs {
+		if entry.pipArgs {
 			found.location, found.locationOK = resolution{}, false
 		}
 	}

@@ -26,9 +26,16 @@ func TestMergedGroupsAreCapped(t *testing.T) {
 	if len(over.Entries) != 1 {
 		t.Fatalf("65 groups: %d entries, want 1", len(over.Entries))
 	}
-	if len(over.Entries[0].Groups) != maxGroupsPerItem || over.DroppedValues != 1 {
-		t.Errorf("65 groups: %d groups, %d dropped values, want 64 and 1",
-			len(over.Entries[0].Groups), over.DroppedValues)
+	// The first 64 names in sorted order are kept, so c9, the last, is the one left out.
+	kept := make([]string, 0, maxGroupsPerItem+1)
+	for index := range maxGroupsPerItem + 1 {
+		kept = append(kept, "c"+strconv.Itoa(index))
+	}
+	slices.Sort(kept)
+	kept = kept[:maxGroupsPerItem]
+	if !slices.Equal(over.Entries[0].Groups, kept) || over.DroppedValues != 1 {
+		t.Errorf("65 groups: %v, %d dropped values, want %v and 1", over.Entries[0].Groups,
+			over.DroppedValues, kept)
 	}
 	// Python's json keeps the last of a repeated key, so a repeat is written as another spelling
 	// of an existing name: the 65th record repeats a group through Poetry's own list instead.
@@ -1102,8 +1109,8 @@ func TestPipenvDefaultSource(t *testing.T) {
 func TestAuthorityAfterScheme(t *testing.T) {
 	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
 		`, "default": {"demo": {"version": "==1.0", "file": "https:/dist%ZZ//mirror.example/demo-1.0.whl"}}`)))
-	if entry := byName(result)["demo@1.0"]; entry.Host != "" {
-		t.Errorf("%+v, want no host", result)
+	if entry, listed := byName(result)["demo@1.0"]; result.Malformed || !listed || entry.Host != "" {
+		t.Errorf("%+v, want demo@1.0 with no host", result)
 	}
 }
 
@@ -1881,7 +1888,7 @@ func TestUVWheelPlusUnchecked(t *testing.T) {
 			got = "malformed"
 		case result.Unchecked == 1 && len(result.Entries) == 1:
 			got = "unchecked"
-		case result.Unchecked != 0:
+		case result.Unchecked != 0, len(result.Entries) != 1:
 			got = "miscounted"
 		}
 		if got != want {
@@ -2295,13 +2302,70 @@ func TestUVMarkedRequirementOnOnePackage(t *testing.T) {
 			"[manifest.dependency-groups]\ndev = ["+requirement+"]\n\n",
 			"[[package]]\nname = \"parent\"\nversion = \"1.0\"\nsource = { registry = "+
 				"\"https://pypi.org/simple\" }\ndependencies = [{ name = \"demo\" }]\n\n",
-			uvRegistry("demo", "2.0")), "requires-python = \">=3.11\"", "requires-python = \">=3.12\"", 1)
+			uvRegistry("demo", "2.0")), "requires-python = \">=3.11\"",
+			"requires-python = \">=3.12\"", 1)
 		result := parseUV([]byte(content))
-		entry := byName(result)["demo@2.0"]
+		entry, listed := byName(result)["demo@2.0"]
 		got := [4]string{entry.Relationship, entry.DependencyType, strings.Join(entry.Groups, ","),
 			strconv.Itoa(result.DroppedValues)}
-		if result.Malformed || got != want {
+		if result.Malformed || !listed || got != want {
 			t.Errorf("%s: %v %+v, want %v", requirement, got, result, want)
 		}
+	}
+}
+
+// TestPipenvPipArgsFromAnEarlierLine: `_pip_args_for_dependency` also takes `pip_args` from an
+// earlier entry of the category whose requirement line is the package's, which this table does
+// not build, so a package after an entry with `pip_args` pipenv uses has neither kind nor host.
+func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
+	args := `"pip_args": ["--index-url", "https://other.example/simple"]`
+	foo := `"foo": {"version": "==1.0"}`
+	for name, testCase := range map[string]struct {
+		entries, host string
+		dropped       int
+	}{
+		"path alias before":  {`"alias": {"path": "foo==1.0", ` + args + `}, ` + foo, "", 1},
+		"index entry before": {`"bar": {"version": "==2.0", ` + args + `}, ` + foo, "", 2},
+		"alias after":        {foo + `, "alias": {"path": "foo==1.0", ` + args + `}`, "pypi.org", 0},
+		"ignored pip_args": {`"alias": {"path": "foo==1.0", "pip_args": [1]}, ` + foo,
+			"pypi.org", 0},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}]}, "default": {` + testCase.entries + `}}`))
+		entry, listed := byName(result)["foo@1.0"]
+		if !listed || entry.Host != testCase.host || result.DroppedValues != testCase.dropped {
+			t.Errorf("%s: %+v, want foo@1.0 from %q with %d dropped", name, result, testCase.host,
+				testCase.dropped)
+		}
+	}
+}
+
+// TestPipenvPipArgsTwinPastTheBudget: a first spelling whose later value is past the record
+// budget may have any pip_args, so its other spellings have neither kind nor host.
+func TestPipenvPipArgsTwinPastTheBudget(t *testing.T) {
+	for _, old := range []string{`[]`, `123`, `null`} {
+		var built strings.Builder
+		built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
+			`"https://pypi.org/simple"}]}, "default": {"a": {"version": "==1.0", "pip_args": ` + old +
+			`}, "A": {"version": "==1.0"}`)
+		for index := range maxRecordsPerFile {
+			built.WriteString(`, "p` + strconv.Itoa(index) + `": {"version": "==1.0"}`)
+		}
+		built.WriteString(`, "a": {"version": "==1.0", "pip_args": "--index-url x"}}}`)
+		result := parsePipenv([]byte(built.String()))
+		if entry, listed := byName(result)["A@1.0"]; !listed || entry.Host != "" {
+			t.Errorf("%s: listed %v %+v, want A@1.0 with no host", old, listed, entry)
+		}
+	}
+}
+
+// TestPipenvPipArgsNamesOutsideASCII: Python lowers U+0130 to two characters, so `İdna` is not a
+// spelling of `idna` to pipenv, and idna's own pip_args apply.
+func TestPipenvPipArgsNamesOutsideASCII(t *testing.T) {
+	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		`"url": "https://pypi.org/simple"}]}, "default": {"İdna": {"version": "==1.0"}, ` +
+		`"idna": {"version": "==1.0", "pip_args": "--index-url https://other.example/simple"}}}`))
+	if entry, listed := byName(result)["idna@1.0"]; !listed || entry.Host != "" {
+		t.Errorf("listed %v %+v, want idna@1.0 with no host", listed, entry)
 	}
 }

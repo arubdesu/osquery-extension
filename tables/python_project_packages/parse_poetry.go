@@ -378,7 +378,12 @@ func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (ch
 	if !files.hashed {
 		return checkedList{}, true, false
 	}
-	_, recorded := files.hashedNames[filepath.Base(path)]
+	// Poetry takes the name of the resolved path, which for a last part that is empty, `.` or
+	// `..` is a directory's name this table does not know, so no element is taken as its own.
+	fileName := filepath.Base(path)
+	_, recorded := files.hashedNames[fileName]
+	recorded = recorded && fileName != "." && fileName != ".." &&
+		!strings.ContainsAny(fileName, `/\`)
 	return checkedList{recorded: recorded, dropped: true}, true, !files.wholeOK
 }
 

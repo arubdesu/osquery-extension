@@ -2098,3 +2098,52 @@ func TestPoetrySharedFileHashRecorded(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvPipArgsDecodedOnce: the first spelling's `pip_args` is read once, however many other
+// spellings of the name share it.
+func TestPipenvPipArgsDecodedOnce(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector allocates for itself")
+	}
+	var built strings.Builder
+	built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
+		`"https://pypi.org/simple"}]}, "default": {"abcdefghijkl": {"version": "==1.0", ` +
+		`"pip_args": [` + strings.Repeat(`"x",`, 1<<18) + `"x"]}`)
+	// Each other capitalization of abcdefghijkl is another key of one name.
+	for index := 1; index < 4096; index++ {
+		spelled := []byte("abcdefghijkl")
+		for position := range spelled {
+			if index>>position&1 == 1 {
+				spelled[position] -= 'a' - 'A'
+			}
+		}
+		built.WriteString(`, "` + string(spelled) + `": {"version": "==1.0"}`)
+	}
+	built.WriteString(`}}`)
+	start := time.Now()
+	result, allocated := allocatedBy(parsePipenv, []byte(built.String()))
+	elapsed := time.Since(start)
+	if result.Malformed || len(result.Entries) != 4096 || result.Entries[4095].Host != "" {
+		t.Errorf("malformed %v with %d entries, want 4096 with no host", result.Malformed,
+			len(result.Entries))
+	}
+	if allocated > 64<<20 || elapsed > 2*time.Second {
+		t.Errorf("%d bytes allocated in %v, want at most 64 MiB in 2 s", allocated, elapsed)
+	}
+}
+
+// TestPoetrySharedFileDirectoryName: a `file` source whose url ends in `.` names a directory
+// Poetry resolves, so a shared element named `.` is not taken as its file.
+func TestPoetrySharedFileDirectoryName(t *testing.T) {
+	for _, location := range []string{".", "dist/..", "/"} {
+		source := poetryPackage("wheel", "1.0", `category = "main"`,
+			"[package.source]\ntype = \"file\"\nurl = \""+location+"\"")
+		for _, file := range []string{".", "..", "/"} {
+			result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " +
+				`[{file = "` + file + `", hash = "` + sdistHash + `"}]` + "\n"))
+			if entry, listed := byName(result)["wheel@1.0"]; !listed || entry.HashesRecorded {
+				t.Errorf("%s, %s: %+v, want wheel@1.0 without hashes recorded", location, file, result)
+			}
+		}
+	}
+}

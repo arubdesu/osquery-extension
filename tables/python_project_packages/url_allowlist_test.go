@@ -151,10 +151,14 @@ func TestURLAllowlist(t *testing.T) {
 		"Poetry legacy port":     {parsePoetry, poetryLegacy("https://pypi.corp.example.com:0443/simple"), ""},
 	} {
 		result := testCase.parse([]byte(testCase.lock))
-		wantUnchecked := testCase.host == ""
+		wantUnchecked := 0
+		if testCase.host == "" {
+			wantUnchecked = 1
+		}
 		if result.Malformed || len(result.Entries) != 1 || result.Entries[0].Host != testCase.host ||
-			(result.Unchecked > 0) != wantUnchecked {
-			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+			result.Unchecked != wantUnchecked {
+			t.Errorf("%s: %+v, want host %q and %d unchecked", name, result, testCase.host,
+				wantUnchecked)
 		}
 	}
 }
