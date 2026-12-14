@@ -1302,7 +1302,8 @@ func TestPipenvSearchAllListing(t *testing.T) {
 	mixed := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "b", "url": "file:///srv/simple"}`)
 	single := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
 	if single.SearchUnknown != nil || single.SearchAll == nil || byName(single)["requests@2.32.3"].Host != "pypi.org" ||
-		byName(single)["six@1.16.0"].Host != "pypi.org" {
+		byName(single)["six@1.16.0"].Host != "pypi.org" ||
+		byName(*single.SearchAll)["requests@2.32.3"].Host != "pypi.org" {
 		t.Errorf("one source: %+v, want both from pypi.org and a listing for the setting on only", single)
 	}
 	if byName(remote)["requests@2.32.3"].Host != "pypi.org" || remote.DroppedValues != 0 ||
@@ -2377,9 +2378,8 @@ func TestPipenvPipArgsNamesOutsideASCII(t *testing.T) {
 }
 
 // TestPipenvPinnedNullLocation: pipenv joins a selected `file` or `path` of null into the
-// requirement line, which raises, so such a pin is dropped. A null repository URL is read as an
-// empty one, and an empty `file` or `path` gives a line, so those pins are listed without a
-// location.
+// requirement line, and splits a selected repository URL of null as bytes, which both raise, so
+// such a pin is dropped. An empty location gives a line, so those pins are listed without one.
 func TestPipenvPinnedNullLocation(t *testing.T) {
 	for fields, wantDropped := range map[string]bool{
 		`"file": null`:                    true,
@@ -2387,7 +2387,11 @@ func TestPipenvPinnedNullLocation(t *testing.T) {
 		`"file": null, "path": "./local"`: true,
 		`"file": ""`:                      false,
 		`"path": ""`:                      false,
-		`"git": null`:                     false,
+		`"git": null`:                     true,
+		`"svn": null`:                     true,
+		`"hg": null`:                      true,
+		`"bzr": null`:                     true,
+		`"git": ""`:                       false,
 	} {
 		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
 			`, "default": {"demo": {"version": "==1.0", `+fields+`}}`)))
@@ -2433,6 +2437,59 @@ func TestUVWindowsPathComponents(t *testing.T) {
 	}
 }
 
+// TestUVWindowsPrefixedEdge: on Windows a path edge that may start with a prefix is compared
+// only as written, so it may name the packages of its name and source kind, whose relationship
+// it would raise is withheld, while an edge uv refuses as it leaves out a version it needs is
+// malformed whatever its path.
+func TestUVWindowsPrefixedEdge(t *testing.T) {
+	saved := backslashSeparates
+	t.Cleanup(func() { backslashSeparates = saved })
+	backslashSeparates = true
+	root := func(source string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [{ name = \"demo\", source = { " + source + " } }]\n\n"
+	}
+	pin := func(version, source string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"" + version + "\"\nsource = { " + source +
+			" }\n\n"
+	}
+	for name, lock := range map[string]string{
+		"one": uvLock(root(`directory = 'C:\vendor\demo'`), pin("1.0", `directory = "C:/vendor/demo"`)),
+		"versionless": uvLock(root(`directory = 'C:\vendor\demo'`),
+			pin("1.0", `directory = "C:/vendor/demo"`), pin("2.0", `directory = "C:/other/demo"`)),
+	} {
+		result := parseUV([]byte(lock))
+		for _, entry := range result.Entries {
+			if entry.Relationship != "" || entry.DependencyType != "" {
+				t.Errorf("%s: %+v, want the relationship withheld", name, result)
+			}
+		}
+		if result.Malformed || len(result.Entries) == 0 || result.DroppedValues == 0 {
+			t.Errorf("%s: %+v, want packages listed and values dropped", name, result)
+		}
+	}
+	paths := uvLock(root(`path = 'C:\dist\demo-1.0.tar.gz'`),
+		pin("1.0", `path = "C:/dist/demo-1.0.tar.gz"`), pin("2.0", `path = "C:/dist/demo-2.0.tar.gz"`))
+	if result := parseUV([]byte(paths)); !result.Malformed {
+		t.Errorf("path edge with no version: %+v, want malformed", result)
+	}
+	for name, lock := range map[string]string{
+		"no package":   uvLock(root(`directory = 'C:\foo'`), uvRegistry("idna", "3.10")),
+		"plain target": uvLock(root(`directory = 'C:\vendor\demo'`), pin("1.0", `directory = "vendor/demo"`)),
+		"other kind":   uvLock(root(`editable = 'C:\vendor\demo'`), pin("1.0", `directory = "C:/vendor/demo"`)),
+		"other version": strings.Replace(uvLock(root(`directory = 'C:\vendor\demo'`),
+			pin("1.0", `directory = "C:/vendor/demo"`)), `name = "demo", source`, `name = "demo", version = "2.0", source`, 1),
+	} {
+		if result := parseUV([]byte(lock)); !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	versioned := strings.Replace(paths, `name = "demo", source`, `name = "demo", version = "1.0", source`, 1)
+	if result := parseUV([]byte(versioned)); result.Malformed || result.Unchecked == 0 {
+		t.Errorf("path edge with a version: %+v, want read and unchecked", result)
+	}
+}
+
 // TestUVUnresolvedEdgeKeepsItsVersion: a root edge that names no package only as a git URL may be
 // another spelling names a git package of its name and version, so a registry package of that
 // name at another version keeps its indirect relationship.
@@ -2458,11 +2515,16 @@ func TestPipenvLineRenamed(t *testing.T) {
 	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
 		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
 	for entry, want := range map[string]string{
-		`"foo--index-bar": {"version": "==1.0", "index": "corp"}`:                           "",
-		`"foo-bar": {"version": "==1.0+a.zip", "index": "corp"}`:                            "",
-		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == 'a.whl"}`:  "",
-		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == ' -i x'"}`: "",
-		`"foo-bar": {"version": "==1.0+cpu", "index": "corp"}`:                              "pypi.corp.example.com",
+		`"foo--index-bar": {"version": "==1.0", "index": "corp"}`:                                              "",
+		`"foo-bar": {"version": "==1.0+a.zip", "index": "corp"}`:                                               "",
+		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == 'a.whl"}`:                     "",
+		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == ' -i x'"}`:                    "",
+		`"foo-bar": {"version": "==1.0+cpu", "index": "corp"}`:                                                 "pypi.corp.example.com",
+		`"foo": {"version": "==1.0", "index": "corp", "extras": ["a]@file:///tmp/foo-1.0-py3-none-any.whl#"]}`: "",
+		`"foo": {"version": "==1.0", "index": "corp", "extras": ["@ bar+"]}`:                                   "",
+		`"foo": {"version": "==1.0", "index": "corp", "extras": ["a b"]}`:                                      "",
+		`"foo": {"version": "==1.0", "index": "corp", "markers": "os_name == '${X}'"}`:                         "",
+		`"foo": {"version": "==1.0", "index": "corp", "extras": ["socks", "Sock_s.2"]}`:                        "pypi.corp.example.com",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {` + entry + `}}`))
@@ -2470,6 +2532,44 @@ func TestPipenvLineRenamed(t *testing.T) {
 			(want == "") != (result.DroppedValues == 1) {
 			t.Errorf("%s: %+v, want host %q", entry, result, want)
 		}
+	}
+}
+
+// TestPipenvLineSplits: pipenv writes a category's requirement lines to one requirements file,
+// so a line that may add an option line, such as `-i`, withholds the index of every package of
+// the category, and a single source is no exception.
+func TestPipenvLineSplits(t *testing.T) {
+	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	taker := `"bar": {"version": "==2.0", "index": "corp"}`
+	for other, want := range map[string]string{
+		`"foo": {"version": "==1.0", "hashes": ["` + sdistHash + `\n-i https://evil.example.com/simple"]}`: "",
+		`"foo": {"version": "==1.0", "markers": "os_name == 'a'\r-f /tmp/evil"}`:                           "",
+		`"foo": {"version": "==1.0", "markers": "os_name == 'a'\u2028-f /tmp/evil"}`:                       "",
+		`"foo": {"version": "==1.0", "markers": "os_name == '\u00c5'"}`:                                    "",
+		`"foo": {"version": "==1.0\\"}`:                                                                    "",
+		`"-i https://evil.example.com/simple": {"version": "==1.0"}`:                                       "",
+		`"foo": {"git": "https://github.com/o/r", "ref": "main\n-i https://evil.example.com/simple"}`:      "",
+		`"foo": {"version": "==1.0", "markers": "os_name == 'a'"}`:                                         "pypi.corp.example.com",
+	} {
+		for _, category := range []string{`"default": {` + other + `, ` + taker + `}`,
+			`"default": {` + taker + `}, "develop": {` + other + `}`} {
+			result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two + `]}, ` +
+				category + `}`))
+			wantHere := want
+			if strings.Contains(category, "develop") {
+				wantHere = "pypi.corp.example.com"
+			}
+			if entry, listed := byName(result)["bar@2.0"]; !listed || entry.Host != wantHere {
+				t.Errorf("%s: %+v, want bar@2.0 with host %q", category, result, wantHere)
+			}
+		}
+	}
+	single := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		`"url": "https://pypi.org/simple"}]}, "default": {"foo": {"version": "==1.0", ` +
+		`"extras": ["a]@file:///tmp/foo-1.0-py3-none-any.whl#"]}}}`))
+	if entry, listed := byName(single)["foo@1.0"]; !listed || entry.Host != "" {
+		t.Errorf("single source: %+v, want foo@1.0 with no host", single)
 	}
 }
 
@@ -2483,10 +2583,13 @@ func TestPipenvPrefetchSharedByName(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		categories, host string
 	}{
-		"same category":   {`"default": {` + hashed + `, "FOO": {"version": "==2.0", "index": "corp"}}`, ""},
-		"other category":  {`"default": {` + hashed + `}, "develop": {"FOO": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
-		"other name":      {`"default": {` + hashed + `, "bar": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
-		"no_binary taker": {`"default": {` + hashed + `, "FOO": {"version": "==2.0", "index": "corp", "no_binary": true}}`, "pypi.corp.example.com"},
+		"same category":    {`"default": {` + hashed + `, "FOO": {"version": "==2.0", "index": "corp"}}`, ""},
+		"other category":   {`"default": {` + hashed + `}, "develop": {"FOO": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
+		"other name":       {`"default": {` + hashed + `, "bar": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
+		"no_binary taker":  {`"default": {` + hashed + `, "FOO": {"version": "==2.0", "index": "corp", "no_binary": true}}`, "pypi.corp.example.com"},
+		"file, mixed list": {`"default": {"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", "hashes": [123, "` + sdistHash + `"]}, "FOO": {"version": "==2.0", "index": "corp"}}`, ""},
+		"file, object":     {`"default": {"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", "hashes": {"` + sdistHash + `": 1}}, "FOO": {"version": "==2.0", "index": "corp"}}`, ""},
+		"file, numbers":    {`"default": {"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", "hashes": [123]}, "FOO": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two + `]}, ` +
 			testCase.categories + `}`))

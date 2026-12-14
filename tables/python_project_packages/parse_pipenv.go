@@ -54,6 +54,9 @@ type pipenvEntry struct {
 	replaced bool
 	// pipArgs is set when pipenv may add `pip_args` for the entry (pipenvPipArgs).
 	pipArgs bool
+	// fileOptions is set when an entry of the category may add an option line to the
+	// requirements file pip reads the entry from (pipenvLineSplits).
+	fileOptions bool
 }
 
 // parsePipenv parses a Pipfile.lock. A file that is not JSON, or that pipenv fails to read, is
@@ -182,6 +185,11 @@ func parsePipenv(data []byte) parseResult {
 	for _, category := range order {
 		noBinary[category] = pipenvNoBinary(categories[category], budget.recordsSpent)
 		prefetchNames[category] = pipenvPrefetchNames(categories[category], budget.recordsSpent)
+		// A record past the budget may split its line too.
+		splits := budget.recordsSpent || slices.ContainsFunc(categories[category], pipenvLineSplits)
+		for index := range categories[category] {
+			categories[category][index].fileOptions = splits
+		}
 	}
 	list := func(mode pipenvListing) parseResult {
 		gathered := newCollector(pipenvSpecText)
@@ -245,33 +253,98 @@ func pipenvPrefetchNames(entries []pipenvEntry, recordsSpent bool) map[string]bo
 	}
 	names := map[string]bool{}
 	for _, entry := range entries {
-		var hashes []string
-		// A value that is not a list of strings fails the entry's requirement line.
-		if entry.replaced || (json.Unmarshal(entry.fields["hashes"], &hashes) == nil &&
-			slices.ContainsFunc(hashes, pipenvPrefetchHash)) {
+		if entry.replaced || pipenvPrefetchHashes(entry.fields["hashes"]) {
 			names[pep503Name(entry.name)] = true
 		}
 	}
 	return names
 }
 
-// pipenvLineRenamed reports whether pipenv may read another name than the entry's, or none, from
-// an index package's requirement line (`expansive_install_req_from_line` in
-// pipenv/utils/dependencies.py), which it cuts at `--index` or ` -i ` and reads as a file when it
-// ends in one of INSTALLABLE_EXTENSIONS. The line joins the name, extras, version, markers and
-// hashes, so the name and each string of those fields is checked.
+// pipenvPrefetchHashes reports whether `prefetch_wheels` reads a hash it can match from a
+// `hashes` value, which it iterates whatever the entry's source: a string element of a list or a
+// key of an object. A repository, file or path entry's requirement line does not read `hashes`,
+// so its value can be any of these.
+func pipenvPrefetchHashes(raw json.RawMessage) bool {
+	var hashes any
+	if json.Unmarshal(raw, &hashes) != nil {
+		return false
+	}
+	switch typed := hashes.(type) {
+	case []any:
+		return slices.ContainsFunc(typed, func(item any) bool {
+			hash, isString := item.(string)
+			return isString && pipenvPrefetchHash(hash)
+		})
+	case map[string]any:
+		for hash := range typed {
+			if pipenvPrefetchHash(hash) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pipenvLineRenamed reports whether pipenv or pip may read another requirement than the entry's
+// from an index package's requirement line, which joins the name, extras, version, markers and
+// hashes as written, so the name and each string of those fields is checked. pipenv cuts the
+// line at `--index` or ` -i `, reads it as a file when it ends in one of INSTALLABLE_EXTENSIONS,
+// and takes the text before `@ ` as the name (`expansive_install_req_from_line` in
+// pipenv/utils/dependencies.py). An `@` may also start a PEP 508 URL pip fetches, `${` starts an
+// environment variable pip expands in a requirements file (`expand_env_variables` in
+// pip/_internal/req/req_file.py), and an extra outside the extra name characters may close the
+// brackets.
 func pipenvLineRenamed(entry pipenvEntry) bool {
+	var extras any
+	if raw, present := entry.fields["extras"]; present && json.Unmarshal(raw, &extras) == nil {
+		if slices.ContainsFunc(pipenvStrings(extras, nil), func(extra string) bool {
+			return strings.Trim(extra, pipenvExtraCharacters) != ""
+		}) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(pipenvLineTexts(entry), func(text string) bool {
+		return strings.Contains(text, "--index") || strings.Contains(text, " -i ") ||
+			strings.Contains(text, "@") || strings.Contains(text, "${") ||
+			slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
+				return strings.HasSuffix(text, extension)
+			})
+	})
+}
+
+// pipenvExtraCharacters are the characters of an extra's name.
+const pipenvExtraCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_."
+
+// pipenvLineTexts returns the entry's name and each string of the fields `requirement_from_lockfile`
+// joins into a requirement line for any source.
+func pipenvLineTexts(entry pipenvEntry) []string {
 	texts := []string{entry.name}
-	for _, key := range []string{"extras", "version", "markers", "os_markers", "hashes"} {
+	for _, key := range []string{"extras", "version", "markers", "os_markers", "hashes", "ref",
+		"subdirectory", "file", "path", "git", "hg", "svn", "bzr"} {
 		var value any
 		if raw, present := entry.fields[key]; present && json.Unmarshal(raw, &value) == nil {
 			texts = pipenvStrings(value, texts)
 		}
 	}
-	return slices.ContainsFunc(texts, func(text string) bool {
-		return strings.Contains(text, "--index") || strings.Contains(text, " -i ") ||
-			slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
-				return strings.HasSuffix(text, extension)
+	return texts
+}
+
+// pipenvLineSplits reports whether an entry's requirement line may add an option line, such as
+// `-i` or `--find-links`, to the requirements file pipenv writes for a category's packages
+// (`pip_install_deps` in pipenv/utils/pip.py), which applies to every package pip reads from it.
+// pip splits the file with Python's `splitlines`, which splits on control characters and on
+// U+0085, U+2028 and U+2029, decodes a file with no UTF-8 marker in the locale's encoding, in
+// which UTF-8 bytes may read as U+0085, joins a line that ends in `\` to the next, and expands
+// `${` before it parses options (`preprocess` in pip/_internal/req/req_file.py). A line whose name
+// starts with `-` is an option line, so any of these in a string of the line is checked.
+func pipenvLineSplits(entry pipenvEntry) bool {
+	if strings.HasPrefix(strings.TrimSpace(entry.name), "-") {
+		return true
+	}
+	return slices.ContainsFunc(pipenvLineTexts(entry), func(text string) bool {
+		return strings.HasSuffix(text, "\\") || strings.Contains(text, "${") ||
+			strings.ContainsFunc(text, func(char rune) bool {
+				return char < ' ' || char >= 0x7f
 			})
 	})
 }
@@ -766,12 +839,14 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		return
 	}
 	// `requirement_from_lockfile` joins a selected `file` or `path` into the requirement line,
-	// which raises for null, so pipenv fails on the entry.
+	// which raises for null, and splits a selected repository URL in `_vcs_url_with_ref`, where
+	// `urlparse(None)` returns bytes that `rpartition("@")` refuses, so pipenv fails on the entry.
 	selected, selectedPresent := entry.fields["file"]
 	if !selectedPresent {
 		selected, selectedPresent = entry.fields["path"]
 	}
-	if vcs == "" && selectedPresent && jsonNull(selected) {
+	if (vcs == "" && selectedPresent && jsonNull(selected)) ||
+		(vcs != "" && jsonNull(entry.fields[vcs])) {
 		gathered.drop()
 		return
 	}
@@ -879,8 +954,10 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		}
 		// pipenv adds a package's `pip_args`, a string or a list of strings, to pip's command
 		// line (`_pip_args_for_dependency` in pipenv/routines/install.py), where an option such
-		// as `--index-url` or `--find-links` may name another source, so its source is withheld.
-		if entry.pipArgs || pipenvLineRenamed(entry) {
+		// as `--index-url` or `--find-links` may name another source, so its source is withheld,
+		// as it is when an option line in its requirements file may do the same, or its line may
+		// name another requirement.
+		if entry.pipArgs || entry.fileOptions || pipenvLineRenamed(entry) {
 			found.location, found.locationOK = resolution{}, false
 		}
 	}

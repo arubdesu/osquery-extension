@@ -310,10 +310,17 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 	}
 	result := uvCheckRead
 	// A path with a Windows prefix is compared with uv's only as written, so a duplicate package
-	// uv finds may not be found here.
-	for _, read := range packages {
+	// uv finds may not be found here. prefixedTargets are the name, version and source kind, and
+	// the name and kind, of each package with such a path, the only packages a dependency with
+	// such a path may name in another spelling, as a path with no `:` and no two leading
+	// separators has no prefix component to equal one.
+	prefixedTargets := map[string]bool{}
+	for index, read := range packages {
 		if uvPathPrefixed(read.sourceKind, read.sourceValue) {
 			result = uvCheckUnsure
+			own := resolver.own[index]
+			prefixedTargets[own.name+"\x00"+own.version+"\x00"+read.sourceKind] = true
+			prefixedTargets[own.name+"\x00\x00"+read.sourceKind] = true
 		}
 	}
 	type edge struct {
@@ -329,9 +336,13 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 				id, ok := resolver.resolve(dependency)
 				if _, found := ids[id]; !ok || !found {
 					// Only a git source the dependency names may be another spelling of one the
-					// file has, of a git package of its name and version. Any other dependency
-					// uv refuses whatever a git URL is written back as.
+					// file has, of a git package of its name and version, and so may a path with
+					// a Windows prefix, of a package of its name, version and kind with one. Any
+					// other dependency uv refuses whatever a git URL or path is written as.
 					if uvPathPrefixed(dependency.sourceKind, dependency.sourceValue) {
+						if !ok || !prefixedTargets[id.name+"\x00"+id.version+"\x00"+dependency.sourceKind] {
+							return uvCheckRefused
+						}
 						result = uvCheckUnsure
 						continue
 					}
@@ -869,13 +880,59 @@ var uvOptionValues = map[string][]string{
 	"fork-strategy":   {"fewest", "requires-python"},
 }
 
-// uvOptionEnums reports whether each enum field of `[options]` that is present is a string uv
-// reads as one of its values.
+// uvOptionEnums reports whether each enum field of `[options]` that is present, and each
+// `prerelease-package` value, is one uv reads as one of its values (uvUnitEnum).
 func uvOptionEnums(options map[string]any) bool {
 	for key, values := range uvOptionValues {
 		value, present := options[key]
-		text, isString := value.(string)
-		if present && (!isString || !slices.Contains(values, text)) {
+		if present && !uvUnitEnum(value, values, key != "prerelease-mode") {
+			return false
+		}
+	}
+	modes, _ := options["prerelease-package"].(map[string]any)
+	for _, mode := range modes {
+		if !uvUnitEnum(mode, uvOptionValues["prerelease-mode"], false) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvUnitEnum reports whether serde reads a value as one of a unit enum's variants: the variant's
+// name as a string, or a table whose one key is the name and whose value is an empty table. The
+// toml crate's own reader (`TableEnumDeserializer::unit_variant`) also takes an empty array there,
+// which emptyArray allows, while the fields of `PrereleaseWire`, which `ResolverOptionsWire`
+// flattens, are read through serde's `ContentDeserializer`, which refuses it.
+func uvUnitEnum(value any, values []string, emptyArray bool) bool {
+	if text, isString := value.(string); isString {
+		return slices.Contains(values, text)
+	}
+	table, isTable := value.(map[string]any)
+	if !isTable || len(table) != 1 {
+		return false
+	}
+	for name, inner := range table {
+		innerTable, isInnerTable := inner.(map[string]any)
+		innerArray, isInnerArray := inner.([]any)
+		empty := (isInnerTable && len(innerTable) == 0) ||
+			(emptyArray && isInnerArray && len(innerArray) == 0)
+		return empty && slices.Contains(values, name)
+	}
+	return false
+}
+
+// uvExcludeNewerOverrides reports whether each `exclude-newer-package` value is one uv's
+// `ExcludeNewerOverride` reader may accept: a string, `false` or a table. It refuses `true`, a
+// number and an array.
+func uvExcludeNewerOverrides(options map[string]any) bool {
+	overrides, _ := options["exclude-newer-package"].(map[string]any)
+	for _, override := range overrides {
+		switch typed := override.(type) {
+		case bool:
+			if typed {
+				return false
+			}
+		case int64, float64, []any, []map[string]any:
 			return false
 		}
 	}
@@ -883,11 +940,21 @@ func uvOptionEnums(options map[string]any) bool {
 }
 
 // uvOptionsUnchecked reports whether `[options]` has a field this table does not check:
-// `minimum-libc-version` and `exclude-newer-span`, and an `exclude-newer` that is not a string in
-// the timestamp form uv writes (uvArtifactMetadata).
+// `minimum-libc-version` and `exclude-newer-span`, an `exclude-newer` that is not a string in the
+// timestamp form uv writes (uvArtifactMetadata), and an `exclude-newer-package` value that is
+// neither `false` nor such a string, as `ExcludeNewerValue` also reads dates, spans and tables.
 func uvOptionsUnchecked(options map[string]any) bool {
 	_, libc := options["minimum-libc-version"]
 	_, span := options["exclude-newer-span"]
+	overrides, _ := options["exclude-newer-package"].(map[string]any)
+	for _, override := range overrides {
+		text, isString := override.(string)
+		fields := map[string]any{"upload-time": text}
+		ok, unchecked := uvArtifactMetadata(fields)
+		if override != false && (!isString || !ok || unchecked) {
+			return true
+		}
+	}
 	excluded, present := options["exclude-newer"]
 	text, isString := excluded.(string)
 	if present {
@@ -967,7 +1034,8 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 	if value, present := document["options"]; present {
 		options, ok := value.(map[string]any)
 		if !ok || !uvNameKeys(options["prerelease-package"]) ||
-			!uvNameKeys(options["exclude-newer-package"]) || !uvOptionEnums(options) {
+			!uvNameKeys(options["exclude-newer-package"]) || !uvOptionEnums(options) ||
+			!uvExcludeNewerOverrides(options) {
 			return false
 		}
 		if uvOptionsUnchecked(options) {
@@ -1936,10 +2004,12 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 					// Kept by name, as each package of the name is looked up by its name.
 					target, key = uncertain, uvDependency{name: key.name}
 				case !requirements && !ids[key]:
-					// check lets such an edge through only when the file has a git package of
-					// its name and version, so it may name only those.
+					// check lets such an edge through only as a git URL or a Windows path
+					// compared as written may be another spelling of a package's, so it may name
+					// only the packages of its name, version and source kind, and a source tree
+					// edge with no version any of its name and source kind.
 					target, key = uncertain, uvDependency{name: key.name, version: key.version,
-						sourceKind: "git"}
+						sourceKind: key.sourceKind}
 				}
 				each, seen := target[key]
 				if !seen {
@@ -2010,7 +2080,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		// out and counted.
 		ownID := resolver.own[index]
 		for _, key := range []uvDependency{{name: ownID.name},
-			{name: ownID.name, version: ownID.version, sourceKind: ownID.sourceKind}} {
+			{name: ownID.name, version: ownID.version, sourceKind: ownID.sourceKind},
+			{name: ownID.name, sourceKind: ownID.sourceKind}} {
 			each, seen := uncertain[key]
 			if !seen {
 				continue

@@ -2128,9 +2128,13 @@ func TestPipenvPipArgsDecodedOnce(t *testing.T) {
 	start := time.Now()
 	result, allocated := allocatedBy(parsePipenv, []byte(built.String()))
 	elapsed := time.Since(start)
-	if result.Malformed || len(result.Entries) != 4096 || result.Entries[4095].Host != "" {
-		t.Errorf("malformed %v with %d entries, want 4096 with no host", result.Malformed,
-			len(result.Entries))
+	if result.Malformed || len(result.Entries) != 4096 {
+		t.Errorf("malformed %v with %d entries, want 4096", result.Malformed, len(result.Entries))
+	}
+	for _, entry := range result.Entries {
+		if entry.Host != "" {
+			t.Errorf("%s: host %q, want none", entry.Name, entry.Host)
+		}
 	}
 	if allocated > 64<<20 || elapsed > 2*time.Second {
 		t.Errorf("%d bytes allocated in %v, want at most 64 MiB in 2 s", allocated, elapsed)
@@ -2169,22 +2173,44 @@ func TestPoetrySharedFileBackslashName(t *testing.T) {
 }
 
 // TestUVOptions: uv reads `[options]` as `ResolverOptionsWire`, so an enum field with a value uv
-// does not read is malformed, a field this table does not check is unchecked, and an unknown key
-// is ignored.
+// does not read is malformed, as serde reads it in string or table form, a field this table does
+// not check is unchecked, and an unknown key is ignored.
 func TestUVOptions(t *testing.T) {
 	for options, want := range map[string]string{
-		`resolution-mode = "lowest-direct"`:            "read",
-		`resolution-mode = true`:                       "malformed",
-		`resolution-mode = "Highest"`:                  "malformed",
-		`prerelease-mode = "if-necessary-or-explicit"`: "read",
-		`prerelease-mode = "never"`:                    "malformed",
-		`fork-strategy = "fewest"`:                     "read",
-		`fork-strategy = 1`:                            "malformed",
-		`exclude-newer = "2025-01-01T00:00:00Z"`:       "read",
-		`exclude-newer = "2025-01-01"`:                 "unchecked",
-		`exclude-newer-span = "P1D"`:                   "unchecked",
-		`minimum-libc-version = { glibc = "2.28" }`:    "unchecked",
-		`something-new = 1`:                            "read",
+		`resolution-mode = "lowest-direct"`:                           "read",
+		`resolution-mode = true`:                                      "malformed",
+		`resolution-mode = "Highest"`:                                 "malformed",
+		`prerelease-mode = "if-necessary-or-explicit"`:                "read",
+		`prerelease-mode = "never"`:                                   "malformed",
+		`fork-strategy = "fewest"`:                                    "read",
+		`fork-strategy = 1`:                                           "malformed",
+		`exclude-newer = "2025-01-01T00:00:00Z"`:                      "read",
+		`exclude-newer = "2025-01-01"`:                                "unchecked",
+		`exclude-newer-span = "P1D"`:                                  "unchecked",
+		`minimum-libc-version = { glibc = "2.28" }`:                   "unchecked",
+		`something-new = 1`:                                           "read",
+		`resolution-mode = { highest = {} }`:                          "read",
+		`resolution-mode = { lowest = [] }`:                           "read",
+		`resolution-mode = { highest = { a = 1 } }`:                   "malformed",
+		`resolution-mode = { Highest = {} }`:                          "malformed",
+		`resolution-mode = {}`:                                        "malformed",
+		`prerelease-mode = { allow = {} }`:                            "read",
+		`prerelease-mode = { allow = [] }`:                            "malformed",
+		`fork-strategy = { fewest = {}, x = {} }`:                     "malformed",
+		"prerelease-package = { idna = \"allow\" }":                   "read",
+		"prerelease-package = { idna = { allow = {} } }":              "read",
+		"prerelease-package = { idna = \"never\" }":                   "malformed",
+		"prerelease-package = { idna = 1 }":                           "malformed",
+		"prerelease-package = { idna = { allow = [] } }":              "malformed",
+		"exclude-newer-package = { idna = false }":                    "read",
+		"exclude-newer-package = { idna = \"2025-01-01T00:00:00Z\" }": "read",
+		"exclude-newer-package = { idna = \"P3D\" }":                  "unchecked",
+		"exclude-newer-package = { idna = { timestamp = \"x\" } }":    "unchecked",
+		"exclude-newer-package = { idna = 2025-01-01T00:00:00Z }":     "unchecked",
+		"exclude-newer-package = { idna = 42 }":                       "malformed",
+		"exclude-newer-package = { idna = 4.2 }":                      "malformed",
+		"exclude-newer-package = { idna = true }":                     "malformed",
+		"exclude-newer-package = { idna = [] }":                       "malformed",
 	} {
 		lock := uvLock("[options]\n"+options+"\n\n", uvRegistry("idna", "3.10"))
 		if got := uvVerdict(parseUV([]byte(lock))); got != want {
