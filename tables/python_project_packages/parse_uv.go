@@ -310,17 +310,28 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 	}
 	result := uvCheckRead
 	// A path with a Windows prefix is compared with uv's only as written, so a duplicate package
-	// uv finds may not be found here. prefixedTargets are the name, version and source kind, and
-	// the name and kind, of each package with such a path, the only packages a dependency with
-	// such a path may name in another spelling, as a path with no `:` and no two leading
-	// separators has no prefix component to equal one.
-	prefixedTargets := map[string]bool{}
+	// uv finds may not be found here. Each target map has the name, version and source kind, and
+	// the name and kind, of packages: prefixedTargets of each with such a path, kindTargets of
+	// every one, and looseTargets of each whose path starts with two separators, which Rust reads
+	// as no prefix when the UNC server or share is empty (`parse_prefix`), so `///vendor/demo` is
+	// `/vendor/demo` there. A dependency with a `:` path may name in another spelling only a
+	// prefixed package, as a path with no `:` and no two leading separators has no prefix
+	// component to equal one, one with two leading separators any package of its name, version
+	// and kind, and one with neither prefix only a package with two leading separators.
+	prefixedTargets, kindTargets, looseTargets := map[string]bool{}, map[string]bool{},
+		map[string]bool{}
 	for index, read := range packages {
-		if uvPathPrefixed(read.sourceKind, read.sourceValue) {
+		own := resolver.own[index]
+		keys := []string{own.name + "\x00" + own.version + "\x00" + read.sourceKind,
+			own.name + "\x00\x00" + read.sourceKind}
+		prefix := uvPathPrefix(read.sourceKind, read.sourceValue, read.sourceSubdirectory)
+		for _, key := range keys {
+			kindTargets[key] = true
+			prefixedTargets[key] = prefixedTargets[key] || prefix != uvPrefixNone
+			looseTargets[key] = looseTargets[key] || prefix == uvPrefixLoose
+		}
+		if prefix != uvPrefixNone {
 			result = uvCheckUnsure
-			own := resolver.own[index]
-			prefixedTargets[own.name+"\x00"+own.version+"\x00"+read.sourceKind] = true
-			prefixedTargets[own.name+"\x00\x00"+read.sourceKind] = true
 		}
 	}
 	type edge struct {
@@ -339,10 +350,23 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 					// file has, of a git package of its name and version, and so may a path with
 					// a Windows prefix, of a package of its name, version and kind with one. Any
 					// other dependency uv refuses whatever a git URL or path is written as.
-					if uvPathPrefixed(dependency.sourceKind, dependency.sourceValue) {
-						if !ok || !prefixedTargets[id.name+"\x00"+id.version+"\x00"+dependency.sourceKind] {
+					target := id.name + "\x00" + id.version + "\x00" + dependency.sourceKind
+					switch uvPathPrefix(dependency.sourceKind, dependency.sourceValue,
+						dependency.sourceSubdirectory) {
+					case uvPrefixLoose:
+						if !ok || !kindTargets[target] {
 							return uvCheckRefused
 						}
+						result = uvCheckUnsure
+						continue
+					case uvPrefixDrive:
+						if !ok || !prefixedTargets[target] {
+							return uvCheckRefused
+						}
+						result = uvCheckUnsure
+						continue
+					}
+					if ok && looseTargets[target] {
 						result = uvCheckUnsure
 						continue
 					}
@@ -403,9 +427,13 @@ func uvWheelVersion(wheel map[string]any) (string, bool, bool) {
 			name = decoded
 		}
 	} else if path, isPath := wheel["path"].(string); isPath {
-		var named bool
-		if name, named = rustFileName(path, backslashSeparates); !named {
+		var named, unsure bool
+		if name, named, unsure = rustFileName(path, backslashSeparates); !named {
 			return "", false, false
+		}
+		// The version of a wheel whose name is unsure is not known.
+		if unsure {
+			return "", true, true
 		}
 	} else if !hasFilename {
 		return "", false, false
@@ -415,20 +443,20 @@ func uvWheelVersion(wheel map[string]any) (string, bool, bool) {
 }
 
 // rustFileName returns a path's last component as Rust's `Path::file_name` reads it, and reports
-// whether there is one: empty and `.` components are skipped, and a path that ends in `..`, a root
-// or a prefix has none. On Windows, where backslashSeparates, `\` separates components too, and a
-// leading drive (`C:`) or UNC server and share (`\\server\share`) is a prefix. Windows' verbatim
-// and device prefixes (`\\?\`, `\\.\`) are read as a UNC server and share.
-func rustFileName(path string, backslashSeparates bool) (string, bool) {
+// whether there is one and whether that is unsure: empty and `.` components are skipped, and a
+// path that ends in `..`, a root or a prefix has none. On Windows, where backslashSeparates, `\`
+// separates components too, and a leading drive (`C:`) is a prefix. A Windows path with two
+// leading separators may start with a UNC, verbatim or device prefix this table does not port
+// (`parse_prefix`), which may be the whole path, so it is unsure.
+func rustFileName(path string, backslashSeparates bool) (string, bool, bool) {
 	separator := func(char rune) bool { return char == '/' || (backslashSeparates && char == '\\') }
 	if backslashSeparates {
 		switch {
+		case uvTwoSeparators(path):
+			return "", true, true
 		case len(path) >= 2 && path[1] == ':' && strings.ContainsRune(
 			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", rune(path[0])):
 			path = path[2:]
-		case strings.HasPrefix(path, `\\`):
-			parts := strings.FieldsFunc(path[2:], separator)
-			path = strings.Join(parts[min(2, len(parts)):], "/")
 		}
 	}
 	var last string
@@ -437,7 +465,7 @@ func rustFileName(path string, backslashSeparates bool) (string, bool) {
 			last = part
 		}
 	}
-	return last, last != "" && last != ".."
+	return last, last != "" && last != "..", false
 }
 
 // uvWheelFilename returns the version in a wheel file name and reports whether uv reads the name
@@ -595,21 +623,48 @@ func uvPathKey(path string) string {
 // uvWindowsPrefix reports whether a Windows path may start with a prefix as Rust reads one: it
 // has a `:`, or starts with two separators.
 func uvWindowsPrefix(path string) bool {
-	separator := func(char byte) bool { return char == '/' || char == '\\' }
-	return strings.Contains(path, ":") || (len(path) > 1 && separator(path[0]) && separator(path[1]))
+	return strings.Contains(path, ":") || uvTwoSeparators(path)
 }
 
-// uvPathPrefixed reports whether a source is a path uvPathKey compares only as written.
-func uvPathPrefixed(kind, value string) bool {
+// The prefixes uvPathPrefix tells apart.
+const (
+	uvPrefixNone = iota
+	// uvPrefixDrive is a path with a `:` and not two leading separators.
+	uvPrefixDrive
+	// uvPrefixLoose is a path with two leading separators, which may have a prefix or none.
+	uvPrefixLoose
+)
+
+// uvPathPrefix returns which prefix a source's path, its value or a `url` source's
+// `subdirectory`, may start with on Windows, where uvPathKey compares such a path only as
+// written.
+func uvPathPrefix(kind, value, subdirectory string) int {
 	switch kind {
-	case "git", "url", "":
-		return false
+	case "git", "":
+		return uvPrefixNone
+	case "url":
+		var present bool
+		if value, present = strings.CutPrefix(subdirectory, "\x00"); !present {
+			return uvPrefixNone
+		}
 	case "registry":
 		if uvRegistryURL(value) {
-			return false
+			return uvPrefixNone
 		}
 	}
-	return backslashSeparates && uvWindowsPrefix(value)
+	switch {
+	case !backslashSeparates || !uvWindowsPrefix(value):
+		return uvPrefixNone
+	case uvTwoSeparators(value):
+		return uvPrefixLoose
+	}
+	return uvPrefixDrive
+}
+
+// uvTwoSeparators reports whether a Windows path starts with two separators.
+func uvTwoSeparators(path string) bool {
+	separator := func(char byte) bool { return char == '/' || char == '\\' }
+	return len(path) > 1 && separator(path[0]) && separator(path[1])
 }
 
 // uvGitKey returns a git source's URL as uv compares it, by the URL rust-url writes back
@@ -743,8 +798,14 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	}
 	// uv refuses a git package whose `path` names neither a wheel nor a source archive
 	// (`InvalidGitPath` in `PackageWire::unwire`).
-	if read.sourceKind == "git" && !uvGitArchivePath(read.sourceValue) {
-		return read, false
+	if read.sourceKind == "git" {
+		archive, unsure := uvGitArchivePath(read.sourceValue)
+		if !archive {
+			return read, false
+		}
+		if unsure {
+			read.unchecked++
+		}
 	}
 	if sdist, present := table["sdist"]; present {
 		fields, ok := sdist.(map[string]any)
@@ -788,7 +849,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		// wheel's local label (`InconsistentVersions` in `PackageWire::unwire`).
 		whole := pep440Key(uvTrimVersion(version))
 		withoutLocal, _, _ := strings.Cut(whole, "+")
-		if read.version != "" && locked != whole && locked != withoutLocal {
+		if read.version != "" && version != "" && locked != whole && locked != withoutLocal {
 			return read, false
 		}
 		if read.hashes, ok = appendUVHash(read.hashes, wheel["hash"]); !ok {
@@ -980,7 +1041,7 @@ var uvTimestampRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-
 // extension.rs): `whl`, `zip`, `tar`, `tgz`, `tbz`, `txz` or `tlz` as written, or `gz`, `bz2`,
 // `xz`, `lz`, `lzma` or `zst` after a stem whose own extension is `tar` in any case, each as
 // Rust's `Path::extension` reads the last component's name.
-func uvGitArchivePath(location string) bool {
+func uvGitArchivePath(location string) (bool, bool) {
 	rest, _, _ := strings.Cut(location, "#")
 	_, query, _ := strings.Cut(rest, "?")
 	path, present := "", false
@@ -990,13 +1051,20 @@ func uvGitArchivePath(location string) bool {
 			path, present = formValue(value), true
 		}
 	}
-	return !present || uvDistExtension(path, backslashSeparates)
+	if !present {
+		return true, false
+	}
+	return uvDistExtension(path, backslashSeparates)
 }
 
 // uvDistExtension reports whether a path's last component, as Rust's `Path::file_name` reads it,
-// has an extension `DistExtension::from_path` reads.
-func uvDistExtension(path string, backslashSeparates bool) bool {
-	name, named := rustFileName(path, backslashSeparates)
+// has an extension `DistExtension::from_path` reads, and whether the component is unsure, when
+// the path is accepted.
+func uvDistExtension(path string, backslashSeparates bool) (bool, bool) {
+	name, named, unsure := rustFileName(path, backslashSeparates)
+	if unsure {
+		return true, true
+	}
 	extension := func(name string) (stem, extension string, found bool) {
 		dot := strings.LastIndexByte(name, '.')
 		if dot <= 0 {
@@ -1006,16 +1074,16 @@ func uvDistExtension(path string, backslashSeparates bool) bool {
 	}
 	stem, last, found := extension(name)
 	if !named || !found {
-		return false
+		return false, false
 	}
 	switch last {
 	case "whl", "zip", "tar", "tgz", "tbz", "txz", "tlz":
-		return true
+		return true, false
 	case "gz", "bz2", "xz", "lz", "lzma", "zst":
 		_, inner, innerFound := extension(stem)
-		return innerFound && strings.EqualFold(inner, "tar")
+		return innerFound && strings.EqualFold(inner, "tar"), false
 	}
-	return false
+	return false, false
 }
 
 // uvLockNames reports whether every name uv reads outside the packages, in fields the table does
@@ -1333,10 +1401,11 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 			switch key {
 			case "git":
 				location = uvURLInput(location)
-				if !uvGitURL(location, false) || !uvGitArchivePath(location) {
+				archive, unsure := uvGitArchivePath(location)
+				if !uvGitURL(location, false) || !archive {
 					return false, false
 				}
-				return true, !uvPlainGit(location)
+				return true, unsure || !uvPlainGit(location)
 			case "url":
 				// A url rust-url refuses fails the form, and the later forms are tried. One with
 				// no scheme rust-url refuses for certain, as it has no base to join it to.
@@ -1346,7 +1415,7 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 				decided, archive := uvDirectURL(location)
 				return archive || !decided, !decided
 			case "path":
-				return uvDistExtension(location, backslashSeparates), false
+				return uvDistExtension(location, backslashSeparates)
 			}
 			return true, false
 		}
@@ -1399,7 +1468,9 @@ func uvDirectURL(location string) (decided, archive bool) {
 	}
 	path, _, _ := strings.Cut(location[len(scheme)+len("://"):], "?")
 	path, _, _ = strings.Cut(path, "#")
-	return true, uvDistExtension(path[strings.IndexByte(path, '/'):], false)
+	// Outside Windows a path is never unsure.
+	archive, _ = uvDistExtension(path[strings.IndexByte(path, '/'):], false)
+	return true, archive
 }
 
 // uvGroupRequiresPython reports whether a `group-requires-python` table has group names for keys

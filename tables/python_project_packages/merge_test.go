@@ -1675,16 +1675,25 @@ func TestRustFileName(t *testing.T) {
 		"./demo.whl": "demo.whl", "demo.whl": "demo.whl", ".": "", "/": "", "dist/..": "", "": "",
 		`dist\demo.whl`: `dist\demo.whl`,
 	} {
-		if got, ok := rustFileName(path, false); ok != (want != "") || (ok && got != want) {
+		if got, ok, unsure := rustFileName(path, false); unsure || ok != (want != "") ||
+			(ok && got != want) {
 			t.Errorf("rustFileName(%q) = %q, %v, want %q", path, got, ok, want)
 		}
 	}
 	for path, want := range map[string]string{
 		`dist\demo.whl`: "demo.whl", `C:demo.whl`: "demo.whl", `C:\dist\demo.whl\.`: "demo.whl",
-		`\\server\share`: "", `\\server\share\demo.whl`: "demo.whl", `C:`: "",
+		`C:`: "",
 	} {
-		if got, ok := rustFileName(path, true); ok != (want != "") || (ok && got != want) {
+		if got, ok, unsure := rustFileName(path, true); unsure || ok != (want != "") ||
+			(ok && got != want) {
 			t.Errorf("Windows rustFileName(%q) = %q, %v, want %q", path, got, ok, want)
+		}
+	}
+	// A path with two leading separators may start with a prefix that is the whole path, or none.
+	for _, path := range []string{`\\server\share`, `\\server\share\demo.whl`, "//server/demo.whl",
+		`\\?\UNC\server\demo.whl`, `\\demo.whl`, "///demo.whl"} {
+		if _, ok, unsure := rustFileName(path, true); !ok || !unsure {
+			t.Errorf("Windows rustFileName(%q) = %v, %v, want unsure", path, ok, unsure)
 		}
 	}
 	result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
@@ -2490,6 +2499,48 @@ func TestUVWindowsPrefixedEdge(t *testing.T) {
 	}
 }
 
+// TestUVWindowsLoosePrefix: on Windows Rust reads a path with two leading separators as no prefix
+// when the UNC server or share is empty, so `///vendor/demo` may be `/vendor/demo`, and a `url`
+// source's `subdirectory` is a path too. Such paths are unsure, never malformed.
+func TestUVWindowsLoosePrefix(t *testing.T) {
+	saved := backslashSeparates
+	t.Cleanup(func() { backslashSeparates = saved })
+	backslashSeparates = true
+	root := func(source string) string {
+		return "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [{ name = \"demo\", source = { " + source + " } }]\n\n"
+	}
+	pin := func(source, extra string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { " + source + " }\n" +
+			extra + "\n"
+	}
+	archive := `url = "https://example.com/demo-1.0.tar.gz"`
+	sdist := "sdist = { hash = \"" + sdistHash + "\" }\n"
+	for name, testCase := range map[string]struct {
+		lock      string
+		malformed bool
+	}{
+		"loose edge":       {uvLock(root(`directory = "///vendor/demo"`), pin(`directory = "/vendor/demo"`, "")), false},
+		"loose target":     {uvLock(root(`directory = "/vendor/demo"`), pin(`directory = "///vendor/demo"`, "")), false},
+		"loose other kind": {uvLock(root(`directory = "///vendor/demo"`), pin(`editable = "/vendor/demo"`, "")), true},
+		"plain other path": {uvLock(root(`directory = "/vendor/demo"`), pin(`directory = "/other/demo"`, "")), true},
+		"url subdirectory": {uvLock(root(archive+`, subdirectory = 'C:\sub'`), pin(archive+`, subdirectory = "C:/sub"`, sdist)), false},
+		"url duplicate": {uvLock(pin(archive+`, subdirectory = "C:/sub"`, sdist),
+			pin(archive+`, subdirectory = 'C:\sub'`, sdist)), false},
+		"UNC wheel": {uvLock(pin(`path = "dist/demo-1.0-py3-none-any.whl"`,
+			"wheels = [{ path = \"//server/demo-1.0-py3-none-any.whl\", hash = \""+wheelHash+"\" }]")), false},
+		"shareless wheel": {uvLock(pin(`path = "dist/demo-1.0-py3-none-any.whl"`,
+			"wheels = [{ path = '\\\\demo-1.0-py3-none-any.whl', hash = \""+wheelHash+"\" }]")), false},
+	} {
+		result := parseUV([]byte(testCase.lock))
+		if result.Malformed != testCase.malformed || (!result.Malformed &&
+			(result.Unchecked == 0 || len(result.Entries) == 0)) {
+			t.Errorf("%s: %+v, want malformed %v, or packages listed and unchecked", name, result,
+				testCase.malformed)
+		}
+	}
+}
+
 // TestUVUnresolvedEdgeKeepsItsVersion: a root edge that names no package only as a git URL may be
 // another spelling names a git package of its name and version, so a registry package of that
 // name at another version keeps its indirect relationship.
@@ -2550,6 +2601,9 @@ func TestPipenvLineSplits(t *testing.T) {
 		`"foo": {"version": "==1.0\\"}`:                                                                    "",
 		`"-i https://evil.example.com/simple": {"version": "==1.0"}`:                                       "",
 		`"foo": {"git": "https://github.com/o/r", "ref": "main\n-i https://evil.example.com/simple"}`:      "",
+		`"foo": {"path": "-i https://evil.example.com/simple #.zip"}`:                                      "",
+		`"": {"version": "-i https://evil.example.com/simple #.zip"}`:                                      "",
+		`"foo": "1.0 --index-url https://evil.example.com/simple"`:                                         "pypi.corp.example.com",
 		`"foo": {"version": "==1.0", "markers": "os_name == 'a'"}`:                                         "pypi.corp.example.com",
 	} {
 		for _, category := range []string{`"default": {` + other + `, ` + taker + `}`,
@@ -2565,11 +2619,77 @@ func TestPipenvLineSplits(t *testing.T) {
 			}
 		}
 	}
+	path := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		`"url": "https://pypi.org/simple"}]}, "default": {"foo": {"path": ` +
+		`"-i https://evil.example.com/simple #.zip"}, "bar": {"version": "==2.0"}}}`))
+	if entry, listed := byName(path)["bar@2.0"]; !listed || entry.Host != "" {
+		t.Errorf("single source, path option line: %+v, want bar@2.0 with no host", path)
+	}
+	text := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		`"url": "https://pypi.org/simple"}]}, "default": {"foo": "1.0\n-i https://evil.example.com", ` +
+		`"bar": {"version": "==2.0"}}}`))
+	if entry, listed := byName(text)["bar@2.0"]; !listed || entry.Host != "" || text.Dropped != 1 {
+		t.Errorf("string entry: %+v, want bar@2.0 with no host and foo dropped", text)
+	}
 	single := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 		`"url": "https://pypi.org/simple"}]}, "default": {"foo": {"version": "==1.0", ` +
 		`"extras": ["a]@file:///tmp/foo-1.0-py3-none-any.whl#"]}}}`))
 	if entry, listed := byName(single)["foo@1.0"]; !listed || entry.Host != "" {
 		t.Errorf("single source: %+v, want foo@1.0 with no host", single)
+	}
+}
+
+// TestPipenvLossyDecode: Go reads an unpaired surrogate escape as U+FFFD, which Python keeps, so
+// an index with U+FFFD is not matched to a source, and an entry with U+FFFD in its category or
+// requirement line, which pipenv fails to write, is dropped.
+func TestPipenvLossyDecode(t *testing.T) {
+	sources := `{"name": "\ud800", "url": "https://first.example.com/simple"}, ` +
+		`{"name": "\ufffd", "url": "https://second.example.com/simple"}`
+	for _, index := range []string{`\ufffd`, `\ud800`} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources +
+			`]}, "default": {"foo": {"version": "==1.0", "index": "` + index + `"}}}`))
+		if entry, listed := byName(result)["foo@1.0"]; !listed || entry.Host != "" ||
+			result.DroppedValues == 0 {
+			t.Errorf("index %s: %+v, want foo@1.0 with no host and values dropped", index, result)
+		}
+	}
+	one := `{"name": "pypi", "url": "https://pypi.org/simple"}`
+	for name, categories := range map[string]string{
+		"name":     `"default": {"f\ud800oo": {"version": "==1.0"}}`,
+		"markers":  `"default": {"foo": {"version": "==1.0", "markers": "os_name == '\udc00'"}}`,
+		"category": `"default": {}, "\ud800": {"foo": {"version": "==1.0"}}`,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + one + `]}, ` +
+			categories + `}`))
+		if result.Malformed || len(result.Entries) != 0 || result.Dropped != 1 {
+			t.Errorf("%s: %+v, want the entry dropped", name, result)
+		}
+	}
+}
+
+// TestPipenvNumberOverflow: Python reads a JSON number past float64's range as infinite, so such
+// a number beside a string pipenv joins into a line or prefetches with does not hide the string.
+func TestPipenvNumberOverflow(t *testing.T) {
+	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	for name, category := range map[string]string{
+		"extras key": `"foo": {"version": "==1.0", "index": "corp", "extras": ` +
+			`{"a] @ https://files.example/foo-1.0-py3-none-any.whl#": 1e999}}`,
+		"prefetch key": `"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", ` +
+			`"hashes": {"` + sdistHash + `": 1e999}}, "FOO": {"version": "==1.0", "index": "corp"}`,
+		"prefetch item": `"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", ` +
+			`"hashes": [1e999, "` + sdistHash + `"]}, "FOO": {"version": "==1.0", "index": "corp"}`,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two + `]}, ` +
+			`"default": {` + category + `}}`))
+		for _, entry := range result.Entries {
+			if entry.Host == "pypi.corp.example.com" {
+				t.Errorf("%s: %+v, want the corp host withheld", name, result)
+			}
+		}
+		if len(result.Entries) == 0 {
+			t.Errorf("%s: %+v, want packages listed", name, result)
+		}
 	}
 }
 

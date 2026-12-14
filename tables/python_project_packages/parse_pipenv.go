@@ -54,6 +54,9 @@ type pipenvEntry struct {
 	replaced bool
 	// pipArgs is set when pipenv may add `pip_args` for the entry (pipenvPipArgs).
 	pipArgs bool
+	// text is the value of an entry that is a string, which `requirement_from_lockfile` writes
+	// as `name==text`.
+	text string
 	// fileOptions is set when an entry of the category may add an option line to the
 	// requirements file pip reads the entry from (pipenvLineSplits).
 	fileOptions bool
@@ -264,19 +267,19 @@ func pipenvPrefetchNames(entries []pipenvEntry, recordsSpent bool) map[string]bo
 // `hashes` value, which it iterates whatever the entry's source: a string element of a list or a
 // key of an object. A repository, file or path entry's requirement line does not read `hashes`,
 // so its value can be any of these.
+// The items and values are kept as raw JSON, as a number past float64's range, which Python
+// reads as infinite, fails a decode into any.
 func pipenvPrefetchHashes(raw json.RawMessage) bool {
-	var hashes any
-	if json.Unmarshal(raw, &hashes) != nil {
-		return false
-	}
-	switch typed := hashes.(type) {
-	case []any:
-		return slices.ContainsFunc(typed, func(item any) bool {
-			hash, isString := item.(string)
-			return isString && pipenvPrefetchHash(hash)
+	var items []json.RawMessage
+	var object map[string]json.RawMessage
+	switch {
+	case json.Unmarshal(raw, &items) == nil:
+		return slices.ContainsFunc(items, func(item json.RawMessage) bool {
+			var hash string
+			return json.Unmarshal(item, &hash) == nil && pipenvPrefetchHash(hash)
 		})
-	case map[string]any:
-		for hash := range typed {
+	case json.Unmarshal(raw, &object) == nil:
+		for hash := range object {
 			if pipenvPrefetchHash(hash) {
 				return true
 			}
@@ -295,15 +298,16 @@ func pipenvPrefetchHashes(raw json.RawMessage) bool {
 // pip/_internal/req/req_file.py), and an extra outside the extra name characters may close the
 // brackets.
 func pipenvLineRenamed(entry pipenvEntry) bool {
-	var extras any
-	if raw, present := entry.fields["extras"]; present && json.Unmarshal(raw, &extras) == nil {
-		if slices.ContainsFunc(pipenvStrings(extras, nil), func(extra string) bool {
+	if raw, present := entry.fields["extras"]; present {
+		extras, ok := pipenvDecode(raw)
+		if !ok || slices.ContainsFunc(pipenvStrings(extras, nil), func(extra string) bool {
 			return strings.Trim(extra, pipenvExtraCharacters) != ""
 		}) {
 			return true
 		}
 	}
-	return slices.ContainsFunc(pipenvLineTexts(entry), func(text string) bool {
+	texts, ok := pipenvLineTexts(entry)
+	return !ok || slices.ContainsFunc(texts, func(text string) bool {
 		return strings.Contains(text, "--index") || strings.Contains(text, " -i ") ||
 			strings.Contains(text, "@") || strings.Contains(text, "${") ||
 			slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
@@ -312,21 +316,56 @@ func pipenvLineRenamed(entry pipenvEntry) bool {
 	})
 }
 
+// pipenvLossy reports whether a decoded string has U+FFFD, which an unpaired surrogate escape
+// decodes to.
+func pipenvLossy(text string) bool {
+	return strings.ContainsRune(text, utf8.RuneError)
+}
+
+// pipenvLineLossy reports whether a string of an entry's requirement line (pipenvLineTexts) has
+// U+FFFD. Only a field whose JSON has an escape or U+FFFD itself is decoded.
+func pipenvLineLossy(entry pipenvEntry) bool {
+	if pipenvLossy(entry.name) {
+		return true
+	}
+	for _, raw := range entry.fields {
+		if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte("\uFFFD")) {
+			texts, ok := pipenvLineTexts(entry)
+			return !ok || slices.ContainsFunc(texts, pipenvLossy)
+		}
+	}
+	return false
+}
+
 // pipenvExtraCharacters are the characters of an extra's name.
 const pipenvExtraCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_."
 
 // pipenvLineTexts returns the entry's name and each string of the fields `requirement_from_lockfile`
-// joins into a requirement line for any source.
-func pipenvLineTexts(entry pipenvEntry) []string {
-	texts := []string{entry.name}
+// joins into a requirement line for any source, and reports whether each field decoded.
+func pipenvLineTexts(entry pipenvEntry) ([]string, bool) {
+	texts := []string{entry.name, entry.text}
 	for _, key := range []string{"extras", "version", "markers", "os_markers", "hashes", "ref",
 		"subdirectory", "file", "path", "git", "hg", "svn", "bzr"} {
-		var value any
-		if raw, present := entry.fields[key]; present && json.Unmarshal(raw, &value) == nil {
-			texts = pipenvStrings(value, texts)
+		raw, present := entry.fields[key]
+		if !present {
+			continue
 		}
+		value, ok := pipenvDecode(raw)
+		if !ok {
+			return texts, false
+		}
+		texts = pipenvStrings(value, texts)
 	}
-	return texts
+	return texts, true
+}
+
+// pipenvDecode decodes a JSON value with each number kept as its text, as a number past float64's
+// range, which Python reads as infinite, fails a decode into float64.
+func pipenvDecode(raw json.RawMessage) (any, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	return value, decoder.Decode(&value) == nil
 }
 
 // pipenvLineSplits reports whether an entry's requirement line may add an option line, such as
@@ -335,14 +374,17 @@ func pipenvLineTexts(entry pipenvEntry) []string {
 // pip splits the file with Python's `splitlines`, which splits on control characters and on
 // U+0085, U+2028 and U+2029, decodes a file with no UTF-8 marker in the locale's encoding, in
 // which UTF-8 bytes may read as U+0085, joins a line that ends in `\` to the next, and expands
-// `${` before it parses options (`preprocess` in pip/_internal/req/req_file.py). A line whose name
-// starts with `-` is an option line, so any of these in a string of the line is checked.
+// `${` before it parses options (`preprocess` in pip/_internal/req/req_file.py). A line that
+// starts with `-` is an option line, and a line starts with the name, or with the `file` or `path`
+// of a local package (`_location_with_extras`), or with the version when the name is blank, so
+// a blank name and a string of the line that starts with `-` are checked with the rest.
 func pipenvLineSplits(entry pipenvEntry) bool {
-	if strings.HasPrefix(strings.TrimSpace(entry.name), "-") {
+	if strings.TrimSpace(entry.name) == "" {
 		return true
 	}
-	return slices.ContainsFunc(pipenvLineTexts(entry), func(text string) bool {
-		return strings.HasSuffix(text, "\\") || strings.Contains(text, "${") ||
+	texts, ok := pipenvLineTexts(entry)
+	return !ok || slices.ContainsFunc(texts, func(text string) bool {
+		return strings.HasPrefix(strings.TrimSpace(text), "-") || strings.HasSuffix(text, "\\") || strings.Contains(text, "${") ||
 			strings.ContainsFunc(text, func(char rune) bool {
 				return char < ' ' || char >= 0x7f
 			})
@@ -434,8 +476,10 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 			// `requirement_from_lockfile` reads a string as `name==value`, so a version is the
 			// pin of a package with no other key.
 			var value string
-			if json.Unmarshal(raw, &value) == nil &&
-				poetryCompleteVersionRe.MatchString(strings.ToLower(value)) {
+			if json.Unmarshal(raw, &value) == nil {
+				entry.text = value
+			}
+			if entry.text != "" && poetryCompleteVersionRe.MatchString(strings.ToLower(value)) {
 				pin, _ := json.Marshal(pipenvVersionPin + value)
 				entry.fields = map[string]json.RawMessage{"version": pin}
 			}
@@ -781,7 +825,11 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 // subdirectory are the entry's identity.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
 	mode pipenvListing, noBinary, prefetchName bool) {
-	if entry.fields == nil {
+	// Go's JSON decoder reads an unpaired surrogate escape, such as `\ud800`, as U+FFFD, which
+	// Python keeps, so two names Python tells apart may decode alike here, and pipenv fails to
+	// write a line with a surrogate to its requirements file (`pip_install_deps`). An entry with
+	// U+FFFD in its category or in a string of its requirement line is dropped.
+	if entry.fields == nil || pipenvLossy(entry.category) || pipenvLineLossy(entry) {
 		gathered.drop()
 		return
 	}
@@ -922,7 +970,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 			resolved = indexes.first
 		case indexNull:
 			resolved = indexes.null
-		case named:
+		case named && !pipenvLossy(index):
+			// A name with U+FFFD may be another source's name in Python.
 			resolved = &source
 		}
 		// With `install_search_all_sources` pip searches every source for every package, so the

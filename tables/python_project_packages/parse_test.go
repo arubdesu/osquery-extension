@@ -1816,11 +1816,13 @@ func TestUVRequirementIndexURL(t *testing.T) {
 	}
 }
 
-// uvVerdict is how a uv.lock is read: malformed, unchecked or read.
+// uvVerdict is how a uv.lock is read: malformed, unsupported, unchecked or read.
 func uvVerdict(result parseResult) string {
 	switch {
 	case result.Malformed:
 		return "malformed"
+	case result.Unsupported:
+		return "unsupported"
 	case result.Unchecked > 0:
 		return "unchecked"
 	}
