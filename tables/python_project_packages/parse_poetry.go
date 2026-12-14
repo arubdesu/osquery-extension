@@ -57,10 +57,9 @@ func parsePoetry(data []byte) parseResult {
 		return parseResult{Unsupported: true}
 	}
 	// lock-version 1.0 and 1.1 keep each package's files under [metadata.files], keyed by name.
-	sharedFiles, ok := metadata["files"].(map[string]any)
-	if !ok && metadata["files"] != nil {
-		return malformed
-	}
+	// Poetry indexes it by name only for a package that needs it, so one that is not a table
+	// fails only such a package (poetrySharedFiles.hashes).
+	sharedFiles, _ := metadata["files"].(map[string]any)
 	tables, ok := tableList(document["package"])
 	if !ok || document["package"] == nil {
 		return malformed
@@ -378,12 +377,16 @@ func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (ch
 	if !files.hashed {
 		return checkedList{}, true, false
 	}
-	// Poetry takes the name of the resolved path, which for a last part that is empty, `.` or
-	// `..` is a directory's name this table does not know, so no element is taken as its own.
-	fileName := filepath.Base(path)
+	// Poetry takes the name of the resolved path. Its `.` and `..` parts are resolved here as
+	// written, without the symbolic links Poetry follows on the disk, and a path that leaves
+	// `.` or `..` names a directory this table does not know, so no element is taken as its
+	// own. filepath splits on `\` only on Windows, as Python's Path does, and gives the
+	// separator alone for a root.
+	cleaned := filepath.Clean(path)
+	fileName := filepath.Base(cleaned)
 	_, recorded := files.hashedNames[fileName]
 	recorded = recorded && fileName != "." && fileName != ".." &&
-		!strings.ContainsAny(fileName, `/\`)
+		fileName != string(filepath.Separator)
 	return checkedList{recorded: recorded, dropped: true}, true, !files.wholeOK
 }
 

@@ -178,8 +178,10 @@ func parsePipenv(data []byte) parseResult {
 	}
 	// Which packages pip installs from no wheel depends on the category only, not on the mode.
 	noBinary := map[string]map[string]bool{}
+	prefetchNames := map[string]map[string]bool{}
 	for _, category := range order {
 		noBinary[category] = pipenvNoBinary(categories[category], budget.recordsSpent)
+		prefetchNames[category] = pipenvPrefetchNames(categories[category], budget.recordsSpent)
 	}
 	list := func(mode pipenvListing) parseResult {
 		gathered := newCollector(pipenvSpecText)
@@ -191,9 +193,11 @@ func parsePipenv(data []byte) parseResult {
 		for _, category := range order {
 			for _, entry := range categories[category] {
 				if !entry.replaced {
+					names := prefetchNames[category]
+					key := pep503Name(entry.name)
 					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
 						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, mode,
-						noBinary[category][entry.name])
+						noBinary[category][key], names == nil || names[key])
 				}
 			}
 		}
@@ -216,7 +220,8 @@ func parsePipenv(data []byte) parseResult {
 // passes `--no-binary` with the names of the entries whose `no_binary` Python reads as true,
 // joined with commas, and pip reads `:all:` and `:none:` in that list as values that change the
 // names before them, so none is returned when one of them is not a name pip reads as one, or a
-// record past the budget is not known.
+// record past the budget is not known. pip compares the names by `canonicalize_name`, so each is
+// kept and looked up as PEP 503 normalizes it.
 func pipenvNoBinary(entries []pipenvEntry, recordsSpent bool) map[string]bool {
 	names := map[string]bool{}
 	for _, entry := range entries {
@@ -226,9 +231,69 @@ func pipenvNoBinary(entries []pipenvEntry, recordsSpent bool) map[string]bool {
 		if recordsSpent || !nameRe.MatchString(entry.name) {
 			return nil
 		}
-		names[entry.name] = true
+		names[pep503Name(entry.name)] = true
 	}
 	return names
+}
+
+// pipenvPrefetchNames returns the names, as PEP 503 normalizes them, of a category's entries
+// with a hash `prefetch_wheels` may fetch a wheel for, or of one replaced past the budget, which
+// may have one. It returns nil, any name, when a record past the budget is not known.
+func pipenvPrefetchNames(entries []pipenvEntry, recordsSpent bool) map[string]bool {
+	if recordsSpent {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, entry := range entries {
+		var hashes []string
+		// A value that is not a list of strings fails the entry's requirement line.
+		if entry.replaced || (json.Unmarshal(entry.fields["hashes"], &hashes) == nil &&
+			slices.ContainsFunc(hashes, pipenvPrefetchHash)) {
+			names[pep503Name(entry.name)] = true
+		}
+	}
+	return names
+}
+
+// pipenvLineRenamed reports whether pipenv may read another name than the entry's, or none, from
+// an index package's requirement line (`expansive_install_req_from_line` in
+// pipenv/utils/dependencies.py), which it cuts at `--index` or ` -i ` and reads as a file when it
+// ends in one of INSTALLABLE_EXTENSIONS. The line joins the name, extras, version, markers and
+// hashes, so the name and each string of those fields is checked.
+func pipenvLineRenamed(entry pipenvEntry) bool {
+	texts := []string{entry.name}
+	for _, key := range []string{"extras", "version", "markers", "os_markers", "hashes"} {
+		var value any
+		if raw, present := entry.fields[key]; present && json.Unmarshal(raw, &value) == nil {
+			texts = pipenvStrings(value, texts)
+		}
+	}
+	return slices.ContainsFunc(texts, func(text string) bool {
+		return strings.Contains(text, "--index") || strings.Contains(text, " -i ") ||
+			slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
+				return strings.HasSuffix(text, extension)
+			})
+	})
+}
+
+// pipenvInstallableExtensions is pipenv's INSTALLABLE_EXTENSIONS (pipenv/utils/constants.py).
+var pipenvInstallableExtensions = []string{".whl", ".zip", ".tar", ".tar.gz", ".tgz"}
+
+// pipenvStrings appends each string in a decoded JSON value, object keys included.
+func pipenvStrings(value any, texts []string) []string {
+	switch typed := value.(type) {
+	case string:
+		texts = append(texts, typed)
+	case []any:
+		for _, item := range typed {
+			texts = pipenvStrings(item, texts)
+		}
+	case map[string]any:
+		for key, item := range typed {
+			texts = pipenvStrings(item, append(texts, key))
+		}
+	}
+	return texts
 }
 
 // pipenvListing is the `install_search_all_sources` setting a Pipfile.lock is listed for.
@@ -642,7 +707,7 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
 func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
-	mode pipenvListing, noBinary bool) {
+	mode pipenvListing, noBinary, prefetchName bool) {
 	if entry.fields == nil {
 		gathered.drop()
 		return
@@ -697,6 +762,16 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK ||
 		!subdirectoryOK || !vcsOK || !pipenvJoinedFields(entry.fields, vcs == "" &&
 		(filePresent || pathPresent)) {
+		gathered.drop()
+		return
+	}
+	// `requirement_from_lockfile` joins a selected `file` or `path` into the requirement line,
+	// which raises for null, so pipenv fails on the entry.
+	selected, selectedPresent := entry.fields["file"]
+	if !selectedPresent {
+		selected, selectedPresent = entry.fields["path"]
+	}
+	if vcs == "" && selectedPresent && jsonNull(selected) {
 		gathered.drop()
 		return
 	}
@@ -760,7 +835,10 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		// hash as written (`prefetch_wheels` and `_download_and_verify` in
 		// pipenv/utils/prefetch.py), so with several sources such a package may come from any of
 		// them. pip takes no prefetched wheel for a package it installs from no wheel.
-		prefetched := indexes.count > 1 && !noBinary && slices.ContainsFunc(hashes, pipenvPrefetchHash)
+		// The prefetched wheels are passed to every pip install of the category with
+		// `--find-links`, so a package another entry of its name prefetches for may take one too.
+		prefetched := indexes.count > 1 && !noBinary &&
+			(prefetchName || slices.ContainsFunc(hashes, pipenvPrefetchHash))
 		found.location, found.locationOK = resolution{}, false
 		source, named := indexes.named[index]
 		resolved := (*pipenvIndex)(nil)
@@ -802,7 +880,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		// pipenv adds a package's `pip_args`, a string or a list of strings, to pip's command
 		// line (`_pip_args_for_dependency` in pipenv/routines/install.py), where an option such
 		// as `--index-url` or `--find-links` may name another source, so its source is withheld.
-		if entry.pipArgs {
+		if entry.pipArgs || pipenvLineRenamed(entry) {
 			found.location, found.locationOK = resolution{}, false
 		}
 	}

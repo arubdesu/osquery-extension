@@ -700,7 +700,8 @@ func TestUVDeclarationBudgetChecksKeptEdges(t *testing.T) {
 
 // TestUVManifestRequirementSources: uv reads a manifest requirement's url and path only with an
 // extension `DistExtension::from_path` reads, and a url rust-url may refuse, or a git or url host
-// whose IDNA checks decide, is unchecked.
+// whose IDNA checks decide, is unchecked, while a url with no scheme fails the url form and the
+// registry form reads the requirement.
 func TestUVManifestRequirementSources(t *testing.T) {
 	for source, want := range map[string]string{
 		`url = "https://example.com/README.txt"`:        "malformed",
@@ -708,7 +709,7 @@ func TestUVManifestRequirementSources(t *testing.T) {
 		`url = "https://example.com/demo-1.0.whl?x=1"`:  "read",
 		`url = "https://example.com/demo-1.0.whl/"`:     "read",
 		`url = "https://example.com/a/../demo-1.0.whl"`: "unchecked",
-		`url = "not a url"`:                             "unchecked",
+		`url = "not a url"`:                             "read",
 		`url = "ftp://example.com/demo-1.0.whl"`:        "unchecked",
 		`url = "https://xn--/demo-1.0.whl"`:             "unchecked",
 		`path = "dist/README.txt"`:                      "malformed",
@@ -2053,7 +2054,11 @@ func TestUVLockedVersionNormalizedOnce(t *testing.T) {
 	start := time.Now()
 	result := parseUV([]byte(uvLock(built.String())))
 	elapsed := time.Since(start)
-	t.Logf("%v, malformed %v", elapsed, result.Malformed)
+	// The version passes the wheel check and is past the length this table reports, so the
+	// package is dropped by the collector and not by a refusal or a budget.
+	if result.Malformed || result.TooManyValues || result.Truncated || result.Dropped != 1 {
+		t.Errorf("%+v, want the file read and the package dropped once", result)
+	}
 	if !raceEnabled && elapsed > 2*time.Second {
 		t.Errorf("took %v", elapsed)
 	}
@@ -2135,7 +2140,7 @@ func TestPipenvPipArgsDecodedOnce(t *testing.T) {
 // TestPoetrySharedFileDirectoryName: a `file` source whose url ends in `.` names a directory
 // Poetry resolves, so a shared element named `.` is not taken as its file.
 func TestPoetrySharedFileDirectoryName(t *testing.T) {
-	for _, location := range []string{".", "dist/..", "/"} {
+	for _, location := range []string{".", "dist/..", "/", "dist/wheel/.."} {
 		source := poetryPackage("wheel", "1.0", `category = "main"`,
 			"[package.source]\ntype = \"file\"\nurl = \""+location+"\"")
 		for _, file := range []string{".", "..", "/"} {
@@ -2144,6 +2149,77 @@ func TestPoetrySharedFileDirectoryName(t *testing.T) {
 			if entry, listed := byName(result)["wheel@1.0"]; !listed || entry.HashesRecorded {
 				t.Errorf("%s, %s: %+v, want wheel@1.0 without hashes recorded", location, file, result)
 			}
+		}
+	}
+}
+
+// TestPoetrySharedFileBackslashName: outside Windows `\` is an ordinary character of a file name,
+// so a shared element named with one is the file source's own.
+func TestPoetrySharedFileBackslashName(t *testing.T) {
+	if backslashSeparates {
+		t.Skip("`\\` separates path parts on Windows")
+	}
+	source := poetryPackage("demo", "1.0", `category = "main"`,
+		"[package.source]\ntype = \"file\"\nurl = \"dist/demo\\\\archive-1.0.tar.gz\"")
+	result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\ndemo = " +
+		`[{file = "demo\\archive-1.0.tar.gz", hash = "` + sdistHash + `"}]` + "\n"))
+	if entry, listed := byName(result)["demo@1.0"]; !listed || !entry.HashesRecorded {
+		t.Errorf("%+v, want demo@1.0 with hashes recorded", result)
+	}
+}
+
+// TestUVOptions: uv reads `[options]` as `ResolverOptionsWire`, so an enum field with a value uv
+// does not read is malformed, a field this table does not check is unchecked, and an unknown key
+// is ignored.
+func TestUVOptions(t *testing.T) {
+	for options, want := range map[string]string{
+		`resolution-mode = "lowest-direct"`:            "read",
+		`resolution-mode = true`:                       "malformed",
+		`resolution-mode = "Highest"`:                  "malformed",
+		`prerelease-mode = "if-necessary-or-explicit"`: "read",
+		`prerelease-mode = "never"`:                    "malformed",
+		`fork-strategy = "fewest"`:                     "read",
+		`fork-strategy = 1`:                            "malformed",
+		`exclude-newer = "2025-01-01T00:00:00Z"`:       "read",
+		`exclude-newer = "2025-01-01"`:                 "unchecked",
+		`exclude-newer-span = "P1D"`:                   "unchecked",
+		`minimum-libc-version = { glibc = "2.28" }`:    "unchecked",
+		`something-new = 1`:                            "read",
+	} {
+		lock := uvLock("[options]\n"+options+"\n\n", uvRegistry("idna", "3.10"))
+		if got := uvVerdict(parseUV([]byte(lock))); got != want {
+			t.Errorf("%s: %s, want %s", options, got, want)
+		}
+	}
+}
+
+// TestPoetrySharedFilesNotATable: Poetry indexes `[metadata] files` by name only for a package
+// with no `files` of its own, so a value that is not a table fails only such a package.
+func TestPoetrySharedFilesNotATable(t *testing.T) {
+	for _, files := range []string{`files = []`, `files = 5`} {
+		inline := poetryLock("2.1", poetryPackage("demo", "1.0", `groups = ["main"]`, poetryFiles)) +
+			files + "\n"
+		shared := poetryLock("1.1", poetryPackage("demo", "1.0", `category = "main"`)) + files + "\n"
+		if result := parsePoetry([]byte(inline)); result.Malformed || len(result.Entries) != 1 {
+			t.Errorf("inline, %s: %+v, want demo read", files, result)
+		}
+		if result := parsePoetry([]byte(shared)); !result.Malformed {
+			t.Errorf("shared, %s: %+v, want malformed", files, result)
+		}
+	}
+}
+
+// TestPoetrySharedFileDotParts: the `.` and `..` parts of a `file` source's url are resolved as
+// written, so `dist/wheel-1.0-py3-none-any.whl/.` names that wheel.
+func TestPoetrySharedFileDotParts(t *testing.T) {
+	for _, location := range []string{"dist/wheel-1.0-py3-none-any.whl/.",
+		"dist/other/../wheel-1.0-py3-none-any.whl"} {
+		source := poetryPackage("wheel", "1.0", `category = "main"`,
+			"[package.source]\ntype = \"file\"\nurl = \""+location+"\"")
+		result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " +
+			`[{file = "wheel-1.0-py3-none-any.whl", hash = "` + sdistHash + `"}]` + "\n"))
+		if entry, listed := byName(result)["wheel@1.0"]; !listed || !entry.HashesRecorded {
+			t.Errorf("%s: %+v, want wheel@1.0 with hashes recorded", location, result)
 		}
 	}
 }

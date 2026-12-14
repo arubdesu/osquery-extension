@@ -1774,6 +1774,8 @@ func TestPipenvNoBinaryPrefetch(t *testing.T) {
 		"no_binary, :none: list":         {`, "no_binary": true`, `, ":none:": {"file": "x", "no_binary": [1e999]}`, ""},
 		"no_binary past float64":         {`, "no_binary": 1e999`, ``, "pypi.corp.example.com"},
 		"no_binary tiny":                 {`, "no_binary": 1e-999`, ``, ""},
+		"no_binary on another spelling": {``, `, "DEMO": {"version": "==2.0", "no_binary": true}`,
+			"pypi.corp.example.com"},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": ["` +
@@ -2218,17 +2220,21 @@ func TestUVRegistryVCSOpaque(t *testing.T) {
 }
 
 // TestUVRequirementSourceForms: a requirement's url form fails with a `subdirectory` that is not a
-// string, and the registry form with an `index` that is not a string, so the specifier is read
-// in the first case and the file refused in the second.
+// string or a url with no scheme, and the registry form with an `index` that is not a string, so
+// the specifier is read in the first cases and the file refused in the last.
 func TestUVRequirementSourceForms(t *testing.T) {
 	for requirement, wantMalformed := range map[string]bool{
 		`{ name = "idna", url = "https://example.com/idna.whl", subdirectory = 123, specifier = "not-valid" }`:   true,
 		`{ name = "idna", url = "https://example.com/idna.whl", subdirectory = "sub", specifier = "not-valid" }`: false,
 		`{ name = "idna", specifier = ">=1", index = 1 }`:                                                        true,
 		`{ name = "idna", specifier = ">=1", index = "https://pypi.org/simple" }`:                                false,
+		`{ name = "idna", url = "not a url", specifier = "not-valid" }`:                                          true,
+		`{ name = "idna", url = "not a url", specifier = ">=1" }`:                                                false,
+		`{ name = "idna", url = "https://example.com/idna.whl", specifier = "not-valid" }`:                       false,
 	} {
 		result := parseUV([]byte(uvLock("[manifest]\nrequirements = ["+requirement+"]\n\n", uvRegistry("idna", "3.10"))))
-		if result.Malformed != wantMalformed {
+		if result.Malformed != wantMalformed || (!wantMalformed && strings.Contains(requirement,
+			"not a url") && result.Unchecked != 0) {
 			t.Errorf("%s: %+v, want malformed %v", requirement, result, wantMalformed)
 		}
 	}
@@ -2367,5 +2373,147 @@ func TestPipenvPipArgsNamesOutsideASCII(t *testing.T) {
 		`"idna": {"version": "==1.0", "pip_args": "--index-url https://other.example/simple"}}}`))
 	if entry, listed := byName(result)["idna@1.0"]; !listed || entry.Host != "" {
 		t.Errorf("listed %v %+v, want idna@1.0 with no host", listed, entry)
+	}
+}
+
+// TestPipenvPinnedNullLocation: pipenv joins a selected `file` or `path` of null into the
+// requirement line, which raises, so such a pin is dropped. A null repository URL is read as an
+// empty one, and an empty `file` or `path` gives a line, so those pins are listed without a
+// location.
+func TestPipenvPinnedNullLocation(t *testing.T) {
+	for fields, wantDropped := range map[string]bool{
+		`"file": null`:                    true,
+		`"path": null`:                    true,
+		`"file": null, "path": "./local"`: true,
+		`"file": ""`:                      false,
+		`"path": ""`:                      false,
+		`"git": null`:                     false,
+	} {
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+			`, "default": {"demo": {"version": "==1.0", `+fields+`}}`)))
+		_, listed := byName(result)["demo@1.0"]
+		if (result.Dropped == 1) != wantDropped || listed == wantDropped {
+			t.Errorf("%s: %+v, want dropped %v", fields, result, wantDropped)
+		}
+	}
+}
+
+// TestUVWindowsPathComponents: uv compares path sources by Rust's `Path` components, which split
+// on `\` too on Windows, so `vendor\demo` names the package at `vendor/demo` there and not
+// elsewhere. A path that may start with a Windows prefix is compared only as written, so a
+// spelling that differs is unsure.
+func TestUVWindowsPathComponents(t *testing.T) {
+	saved := backslashSeparates
+	t.Cleanup(func() { backslashSeparates = saved })
+	lock := func(dependency, locked string) string {
+		return uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n"+
+			"dependencies = [{ name = \"demo\", source = { directory = '"+dependency+"' } }]\n\n",
+			"[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { directory = '"+locked+"' }\n\n")
+	}
+	for _, testCase := range []struct {
+		windows            bool
+		dependency, locked string
+		malformed          bool
+		unchecked          int
+	}{
+		{false, `vendor\demo`, "vendor/demo", true, 0},
+		{true, `vendor\demo`, "vendor/demo", false, 0},
+		{true, `vendor\\demo\.`, "vendor/demo", false, 0},
+		{true, `C:\vendor\demo`, "C:/vendor/demo", false, 1},
+		{true, `\\server\share\demo`, "//server/share/demo", false, 1},
+		{true, `C:/vendor/demo`, "C:/vendor/demo", false, 1},
+	} {
+		backslashSeparates = testCase.windows
+		result := parseUV([]byte(lock(testCase.dependency, testCase.locked)))
+		if result.Malformed != testCase.malformed || (!result.Malformed &&
+			result.Unchecked != testCase.unchecked) {
+			t.Errorf("%v %s, %s: %+v, want malformed %v and %d unchecked", testCase.windows,
+				testCase.dependency, testCase.locked, result, testCase.malformed, testCase.unchecked)
+		}
+	}
+}
+
+// TestUVUnresolvedEdgeKeepsItsVersion: a root edge that names no package only as a git URL may be
+// another spelling names a git package of its name and version, so a registry package of that
+// name at another version keeps its indirect relationship.
+func TestUVUnresolvedEdgeKeepsItsVersion(t *testing.T) {
+	root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { editable = \".\" }\n" +
+		"dependencies = [{ name = \"demo\", version = \"1.0\", source = { git = " +
+		"\"https://exämple.com/repo#" + uvCommit40 + "\" } }]\n\n"
+	result := parseUV([]byte(uvLock(root, uvGitPackage("demo", "https://xn--exmple-cua.com/repo"),
+		uvRegistry("demo", "2.0"))))
+	entries := byName(result)
+	if result.Malformed || entries["demo@1.0"].Relationship != "" {
+		t.Errorf("demo@1.0: %+v, want no relationship", result)
+	}
+	if entry, listed := entries["demo@2.0"]; !listed || entry.Relationship != relationshipIndirect {
+		t.Errorf("demo@2.0: %+v, want indirect", result)
+	}
+}
+
+// TestPipenvLineRenamed: pipenv reads a package's name from its requirement line, which it cuts at
+// `--index` and reads as a file when it ends in an archive extension, so such a package may take
+// another entry's index or `pip_args`, or none, and its location is withheld.
+func TestPipenvLineRenamed(t *testing.T) {
+	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	for entry, want := range map[string]string{
+		`"foo--index-bar": {"version": "==1.0", "index": "corp"}`:                           "",
+		`"foo-bar": {"version": "==1.0+a.zip", "index": "corp"}`:                            "",
+		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == 'a.whl"}`:  "",
+		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == ' -i x'"}`: "",
+		`"foo-bar": {"version": "==1.0+cpu", "index": "corp"}`:                              "pypi.corp.example.com",
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
+			`]}, "default": {` + entry + `}}`))
+		if len(result.Entries) != 1 || result.Entries[0].Host != want ||
+			(want == "") != (result.DroppedValues == 1) {
+			t.Errorf("%s: %+v, want host %q", entry, result, want)
+		}
+	}
+}
+
+// TestPipenvPrefetchSharedByName: pipenv passes one category's prefetched wheels to every pip
+// install of that category with `--find-links`, so a package with no hash whose name a hashed
+// package of the category has may install the prefetched wheel, and its host is withheld.
+func TestPipenvPrefetchSharedByName(t *testing.T) {
+	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	hashed := `"foo": {"version": "==1.0", "index": "pypi", "hashes": ["` + sdistHash + `"]}`
+	for name, testCase := range map[string]struct {
+		categories, host string
+	}{
+		"same category":   {`"default": {` + hashed + `, "FOO": {"version": "==2.0", "index": "corp"}}`, ""},
+		"other category":  {`"default": {` + hashed + `}, "develop": {"FOO": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
+		"other name":      {`"default": {` + hashed + `, "bar": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
+		"no_binary taker": {`"default": {` + hashed + `, "FOO": {"version": "==2.0", "index": "corp", "no_binary": true}}`, "pypi.corp.example.com"},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two + `]}, ` +
+			testCase.categories + `}`))
+		entry, listed := byName(result)["FOO@2.0"]
+		if !listed {
+			entry, listed = byName(result)["bar@2.0"]
+		}
+		if !listed || entry.Host != testCase.host {
+			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+		}
+	}
+}
+
+// TestUVWheelVariantPreview: `Lock::new` adds the wheel-variants preview for a wheel whose file
+// name has a variant label, and uv refuses such a file unless its settings enable the preview, so
+// the file is unchecked.
+func TestUVWheelVariantPreview(t *testing.T) {
+	for filename, want := range map[string]string{
+		"idna-3.10-py3-none-any-x86_64_v3.whl":   "unchecked",
+		"idna-3.10-1-py3-none-any-x86_64_v3.whl": "unchecked",
+		"idna-3.10-1-py3-none-any.whl":           "read",
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [{ filename = \"" +
+			filename + "\" }]\n\n")))
+		if got := uvVerdict(result); got != want {
+			t.Errorf("%s: %s, want %s", filename, got, want)
+		}
 	}
 }

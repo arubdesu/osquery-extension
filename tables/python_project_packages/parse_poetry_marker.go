@@ -839,8 +839,15 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 	for _, part := range parts {
 		match := poetryPlainConstraintRe.FindStringSubmatch(part)
 		if match == nil {
+			// `parse_single_constraint` reads `(?i)^v?[xX*](\.[xX*])*$` as any version.
+			lowered := strings.Map(func(char rune) rune {
+				if char >= 'A' && char <= 'Z' {
+					return char + 'a' - 'A'
+				}
+				return char
+			}, part)
 			switch {
-			case strings.Trim(part, "*xX. ") == "":
+			case pyFullMatch(poetryAnyVersionRe, lowered):
 			case strings.HasPrefix(part, ">"):
 				looseLower = true
 			case strings.HasPrefix(part, "<") && !strings.HasPrefix(part, "<>"):
@@ -974,6 +981,11 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 		if allowed(next, false) {
 			return poetryNotEmpty
 		}
+	}
+	// Inclusive bounds at one release are that version alone, as poetry-core's
+	// `VersionRange.intersect` reduces them to it, so an exclusion of it leaves nothing.
+	if lower.inclusive && upper.inclusive && poetryCompare(lower.release, upper.release) == 0 {
+		return poetryEmpty
 	}
 	// Bounds that leave a release leave the same versions in both readings, and only `!=`
 	// excludes it, which `parse_constraint` reads with pre-releases this does not follow.

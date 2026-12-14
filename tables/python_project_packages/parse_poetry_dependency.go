@@ -466,6 +466,26 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 	}
 	switch skip(); {
 	case strings.HasPrefix(text[pos:], "@"):
+		// The URI token runs to the next space. An http or https URL in the allowlist passes
+		// `Requirement`'s URL check, which comes before the marker is built, so a marker
+		// `SingleMarker` refuses raises its error before Poetry's URL handling.
+		pos++
+		skip()
+		uri, _, _ := strings.Cut(text[pos:], " ")
+		scheme, _, plain := plainURL(uri, true)
+		pos += len(uri)
+		if skip(); !plain || (scheme != "http" && scheme != "https") ||
+			!strings.HasPrefix(text[pos:], ";") {
+			return poetryRequirementUnknown, true
+		}
+		marker := text[pos+1:]
+		if strings.TrimLeft(marker, " \t") == "" || marker == "*" || marker == "<empty>" {
+			return poetryRequirementUnknown, true
+		}
+		syntax, markerOK, markerUnchecked := poetryMarkerRead(marker, forms, true)
+		if syntax && !markerOK && !markerUnchecked {
+			return poetryRequirementError, false
+		}
 		return poetryRequirementUnknown, true
 	case strings.HasPrefix(text[pos:], "("):
 		pos++

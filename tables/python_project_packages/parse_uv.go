@@ -309,6 +309,13 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 		}
 	}
 	result := uvCheckRead
+	// A path with a Windows prefix is compared with uv's only as written, so a duplicate package
+	// uv finds may not be found here.
+	for _, read := range packages {
+		if uvPathPrefixed(read.sourceKind, read.sourceValue) {
+			result = uvCheckUnsure
+		}
+	}
 	type edge struct {
 		id   uvDependency
 		edge string
@@ -324,6 +331,10 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 					// Only a git source the dependency names may be another spelling of one the
 					// file has, of a git package of its name and version. Any other dependency
 					// uv refuses whatever a git URL is written back as.
+					if uvPathPrefixed(dependency.sourceKind, dependency.sourceValue) {
+						result = uvCheckUnsure
+						continue
+					}
 					_, serialized := uvGitKey(dependency.sourceValue)
 					if !ok || dependency.sourceKind != "git" || !gitTargets[id.name+"\x00"+id.version] ||
 						(!risky[pep503Name(dependency.name)] && serialized) {
@@ -428,7 +439,7 @@ func rustFileName(path string, backslashSeparates bool) (string, bool) {
 // each tag is `.`-separated parts of ASCII letters, digits and `_`. With five parts and no `.` in
 // the tags, uv first tries its own readers of known tags, whose numbers Rust parses with an
 // optional leading `+`, and refuses a `+` otherwise. This table does not port those readers, so
-// such a tag with a `+` is reported as unchecked, the third result.
+// such a tag with a `+` is reported as unchecked, the third result, and so is a variant label.
 func uvWheelFilename(name string) (string, bool, bool) {
 	stem, isWheel := strings.CutSuffix(name, ".whl")
 	parts := strings.Split(stem, "-")
@@ -465,7 +476,9 @@ func uvWheelFilename(name string) (string, bool, bool) {
 	}
 	joined := strings.Join(tags, "-")
 	small := len(parts) == 5 && !strings.Contains(joined, ".")
-	unchecked := false
+	// `Lock::new` adds the wheel-variants preview for a wheel with a variant label, which uv
+	// refuses unless its settings enable it (`check_preview_features`).
+	unchecked := hasVariant
 	for _, tag := range tags {
 		for part := range strings.SplitSeq(tag, ".") {
 			if part != "" && small && strings.Contains(part, "+") &&
@@ -541,10 +554,18 @@ func uvKey(dependency uvDependency) uvDependency {
 
 // uvPathKey is a path as uv compares two (`PortablePathBuf`, compared by Rust's `Path`
 // components): "." is the empty path, and otherwise empty parts and `.` parts after the first
-// are not parts, while a leading `/` or `.` and every `..` are kept.
+// are not parts, while a leading `/` or `.` and every `..` are kept. On Windows `\` separates
+// parts too, and a path that may start with a prefix, a drive or a UNC share, which this table
+// does not port, is compared only as written (uvPathPrefixed).
 func uvPathKey(path string) string {
 	if path == "." {
 		return ""
+	}
+	if backslashSeparates {
+		if uvWindowsPrefix(path) {
+			return "\x00" + path
+		}
+		path = strings.ReplaceAll(path, `\`, "/")
 	}
 	var parts []string
 	for index, part := range strings.Split(path, "/") {
@@ -558,6 +579,26 @@ func uvPathKey(path string) string {
 		key = "/" + key
 	}
 	return key
+}
+
+// uvWindowsPrefix reports whether a Windows path may start with a prefix as Rust reads one: it
+// has a `:`, or starts with two separators.
+func uvWindowsPrefix(path string) bool {
+	separator := func(char byte) bool { return char == '/' || char == '\\' }
+	return strings.Contains(path, ":") || (len(path) > 1 && separator(path[0]) && separator(path[1]))
+}
+
+// uvPathPrefixed reports whether a source is a path uvPathKey compares only as written.
+func uvPathPrefixed(kind, value string) bool {
+	switch kind {
+	case "git", "url", "":
+		return false
+	case "registry":
+		if uvRegistryURL(value) {
+			return false
+		}
+	}
+	return backslashSeparates && uvWindowsPrefix(value)
 }
 
 // uvGitKey returns a git source's URL as uv compares it, by the URL rust-url writes back
@@ -820,6 +861,43 @@ func uvArtifactMetadata(fields map[string]any) (ok, unchecked bool) {
 	return err == nil && parsed.Unix() <= uvTimestampMax, false
 }
 
+// uvOptionValues are the values uv reads for the enum fields of `ResolverOptionsWire`, each
+// kebab-case (`ResolutionMode`, `PrereleaseMode` and `ForkStrategy` in crates/uv-configuration).
+var uvOptionValues = map[string][]string{
+	"resolution-mode": {"highest", "lowest", "lowest-direct"},
+	"prerelease-mode": {"disallow", "allow", "if-necessary", "explicit", "if-necessary-or-explicit"},
+	"fork-strategy":   {"fewest", "requires-python"},
+}
+
+// uvOptionEnums reports whether each enum field of `[options]` that is present is a string uv
+// reads as one of its values.
+func uvOptionEnums(options map[string]any) bool {
+	for key, values := range uvOptionValues {
+		value, present := options[key]
+		text, isString := value.(string)
+		if present && (!isString || !slices.Contains(values, text)) {
+			return false
+		}
+	}
+	return true
+}
+
+// uvOptionsUnchecked reports whether `[options]` has a field this table does not check:
+// `minimum-libc-version` and `exclude-newer-span`, and an `exclude-newer` that is not a string in
+// the timestamp form uv writes (uvArtifactMetadata).
+func uvOptionsUnchecked(options map[string]any) bool {
+	_, libc := options["minimum-libc-version"]
+	_, span := options["exclude-newer-span"]
+	excluded, present := options["exclude-newer"]
+	text, isString := excluded.(string)
+	if present {
+		fields := map[string]any{"upload-time": text}
+		ok, unchecked := uvArtifactMetadata(fields)
+		present = !isString || !ok || unchecked
+	}
+	return libc || span || present
+}
+
 // uvTimestampMax is the second of jiff's `Timestamp::MAX`, 9999-12-30T22:00:00.999999999Z, past
 // which jiff refuses a timestamp.
 const uvTimestampMax = 253402207200
@@ -889,8 +967,11 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 	if value, present := document["options"]; present {
 		options, ok := value.(map[string]any)
 		if !ok || !uvNameKeys(options["prerelease-package"]) ||
-			!uvNameKeys(options["exclude-newer-package"]) {
+			!uvNameKeys(options["exclude-newer-package"]) || !uvOptionEnums(options) {
 			return false
+		}
+		if uvOptionsUnchecked(options) {
+			*unchecked++
 		}
 	}
 	manifest, ok := document["manifest"].(map[string]any)
@@ -1189,7 +1270,11 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 				}
 				return true, !uvPlainGit(location)
 			case "url":
-				// A url rust-url refuses fails the form, and the later forms are tried.
+				// A url rust-url refuses fails the form, and the later forms are tried. One with
+				// no scheme rust-url refuses for certain, as it has no base to join it to.
+				if !uvSchemeRe.MatchString(uvURLInput(location)) {
+					continue
+				}
 				decided, archive := uvDirectURL(location)
 				return archive || !decided, !decided
 			case "path":
@@ -1851,7 +1936,10 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 					// Kept by name, as each package of the name is looked up by its name.
 					target, key = uncertain, uvDependency{name: key.name}
 				case !requirements && !ids[key]:
-					target, key = uncertain, uvDependency{name: key.name}
+					// check lets such an edge through only when the file has a git package of
+					// its name and version, so it may name only those.
+					target, key = uncertain, uvDependency{name: key.name, version: key.version,
+						sourceKind: "git"}
 				}
 				each, seen := target[key]
 				if !seen {
@@ -1920,7 +2008,13 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		// A declaration that may not name this package is reported only where it changes nothing:
 		// a relationship or dependency type it would raise, and a group it would add, are left
 		// out and counted.
-		if each, seen := uncertain[uvDependency{name: resolver.own[index].name}]; seen {
+		ownID := resolver.own[index]
+		for _, key := range []uvDependency{{name: ownID.name},
+			{name: ownID.name, version: ownID.version, sourceKind: ownID.sourceKind}} {
+			each, seen := uncertain[key]
+			if !seen {
+				continue
+			}
 			if relationshipRank[each.relationship] > relationshipRank[found.relationship] {
 				found.relationship, found.declarationWithheld = "", true
 			}
