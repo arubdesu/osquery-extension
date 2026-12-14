@@ -51,6 +51,11 @@ type pipenvEntry struct {
 	// replaced is set when a later value for the name was past the record budget, so neither is
 	// listed.
 	replaced bool
+	// pipArgs is the `pip_args` pipenv adds for the entry, which it takes from the first entry of
+	// the category whose name normalizes to the entry's (pipenvPipArgs), and pipArgsUnknown is
+	// set when that entry was replaced past the budget.
+	pipArgs        json.RawMessage
+	pipArgsUnknown bool
 }
 
 // parsePipenv parses a Pipfile.lock. A file that is not JSON, or that pipenv fails to read, is
@@ -115,6 +120,7 @@ func parsePipenv(data []byte) parseResult {
 		if _, seen := categories[key]; !seen {
 			order = append(order, key)
 		}
+		pipenvPipArgs(entries)
 		categories[key], notObject[key] = entries, !isObject
 	}
 	// pipenv reads `default` and `develop` for every project and fails on one that is not an
@@ -308,6 +314,25 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 	_, err := decoder.Token()
 	return entries, true, err == nil
 }
+
+// pipenvPipArgs sets each entry's pipArgs as `_pip_args_for_dependency` (pipenv/routines/
+// install.py) finds them: from the first entry of the category whose name, in lowercase with `-`
+// and `.` as `_`, is the entry's, with none when that entry is not an object.
+func pipenvPipArgs(entries []pipenvEntry) {
+	first := make(map[string]int, len(entries))
+	for index := range entries {
+		key := pipenvNameFold.Replace(strings.ToLower(entries[index].name))
+		twin, seen := first[key]
+		if !seen {
+			first[key], twin = index, index
+		}
+		entries[index].pipArgs = entries[twin].fields["pip_args"]
+		entries[index].pipArgsUnknown = entries[twin].replaced
+	}
+}
+
+// pipenvNameFold writes `-` and `.` as `_`, as `_pip_args_for_dependency` compares names.
+var pipenvNameFold = strings.NewReplacer("-", "_", ".", "_")
 
 // skipJSONRest reads past the rest of an array or object whose opening delimiter, open, was read
 // from input, and reports whether it was read in full.
@@ -598,7 +623,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 			return "", true
 		}
 		var decoded string
-		return decoded, json.Unmarshal(value, &decoded) == nil
+		decodeErr := json.Unmarshal(value, &decoded)
+		return decoded, decodeErr == nil
 	}
 	pin, versionOK := text("version")
 	_, gitOK := text("git")
@@ -624,8 +650,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	if !filePresent {
 		local = localPath
 	}
-	pipArgs := false
-	if value, present := entry.fields["pip_args"]; present && !jsonNull(value) {
+	pipArgs := entry.pipArgsUnknown
+	if value := entry.pipArgs; value != nil && !jsonNull(value) {
 		var single string
 		var list []json.RawMessage
 		pipArgs = json.Unmarshal(value, &single) == nil
@@ -671,6 +697,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	}
 	found := candidate{name: entry.name, version: version, hashes: checkHashes(hashes),
 		groups: checkGroups([]string{entry.category})}
+	if value, present := entry.fields["hashes"]; present && (vcs != "" || filePresent || pathPresent) {
+		found.hashes = pipenvUnreadHashes(value)
+	}
 	switch entry.category {
 	case pipenvDefault:
 		found.dependencyType = dependencyTypeProd
@@ -924,4 +953,31 @@ func pythonTrue(value any) bool {
 		return false
 	}
 	return true
+}
+
+// pipenvUnreadHashes reads the hashes of a package from a repository, file or path, which
+// pipenv does not read, so a value that is not a list of strings is a dropped value and not a
+// malformed entry.
+func pipenvUnreadHashes(value json.RawMessage) checkedList {
+	var items []json.RawMessage
+	if jsonNull(value) {
+		return checkedList{}
+	}
+	if json.Unmarshal(value, &items) != nil {
+		return checkedList{recorded: true, dropped: true}
+	}
+	hashes := make([]string, 0, len(items))
+	dropped := false
+	for _, item := range items {
+		var hash string
+		if json.Unmarshal(item, &hash) != nil {
+			dropped = true
+			continue
+		}
+		hashes = append(hashes, hash)
+	}
+	checked := checkHashes(hashes)
+	checked.recorded = len(items) > 0
+	checked.dropped = checked.dropped || dropped
+	return checked
 }

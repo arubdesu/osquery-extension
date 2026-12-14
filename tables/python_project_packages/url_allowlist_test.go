@@ -55,6 +55,16 @@ func TestPlainURLAgainstRustURL(t *testing.T) {
 	}
 }
 
+// TestURLCrossCheckLeavesOutRustURLFailures: the inputs rust-url's expected_failures.txt lists
+// with their base, which rust-url reads otherwise than the WHATWG tests expect, are not cases.
+func TestURLCrossCheckLeavesOutRustURLFailures(t *testing.T) {
+	for _, testCase := range loadURLCrossCheck(t).RustURL {
+		if input := testCase[0].(string); input == "file:////one/two" || input == "file:///.//" {
+			t.Errorf("%q is in rust-url's expected failures", input)
+		}
+	}
+}
+
 // TestPlainURLAgainstPoetry: every git URL the allowlist accepts for Poetry, `ParsedUrl.parse`
 // reads, with its `resource`, port and user as the host, port and user this table reads.
 func TestPlainURLAgainstPoetry(t *testing.T) {
@@ -121,21 +131,24 @@ func TestURLAllowlist(t *testing.T) {
 		lock  string
 		host  string
 	}{
-		"uv git":                {parseUV, uvSource(`{ git = "https://github.com/o/r.git?rev=main#` + uvCommit40 + `" }`), "github.com"},
-		"uv git uppercase host": {parseUV, uvSource(`{ git = "https://GitHub.com/o/r.git#` + uvCommit40 + `" }`), ""},
-		"uv git default port":   {parseUV, uvSource(`{ git = "https://github.com:443/o/r.git#` + uvCommit40 + `" }`), ""},
-		"uv git ssh":            {parseUV, uvSource(`{ git = "ssh://git@github.com:22/o/r.git#` + uvCommit40 + `" }`), "github.com:22"},
-		"uv git dot segment":    {parseUV, uvSource(`{ git = "https://github.com/o/../r.git#` + uvCommit40 + `" }`), ""},
-		"uv registry":           {parseUV, uvSource(`{ registry = "https://pypi.org/simple" }`), "pypi.org"},
-		"uv registry IPv4":      {parseUV, uvSource(`{ registry = "https://10.0.0.1/simple" }`), ""},
-		"uv url":                {parseUV, uvSource(`{ url = "https://files.example.com/foo-1.0.whl" }`), "files.example.com"},
-		"uv url double slash":   {parseUV, uvSource(`{ url = "https://files.example.com//foo-1.0.whl" }`), ""},
-		"Poetry git":            {parsePoetry, poetryGit("https://github.com/o/r.git"), "github.com"},
-		"Poetry git scp":        {parsePoetry, poetryGit("git@github.com:o/r.git"), "github.com"},
-		"Poetry git uppercase":  {parsePoetry, poetryGit("https://GitHub.com/o/r.git"), ""},
-		"Poetry git percent":    {parsePoetry, poetryGit("https://github.com/o/r%41.git"), "github.com"},
-		"Poetry legacy":         {parsePoetry, poetryLegacy("https://pypi.corp.example.com/simple"), "pypi.corp.example.com"},
-		"Poetry legacy port":    {parsePoetry, poetryLegacy("https://pypi.corp.example.com:0443/simple"), ""},
+		"uv git":                 {parseUV, uvSource(`{ git = "https://github.com/o/r.git?rev=main#` + uvCommit40 + `" }`), "github.com"},
+		"uv git uppercase host":  {parseUV, uvSource(`{ git = "https://GitHub.com/o/r.git#` + uvCommit40 + `" }`), ""},
+		"uv git default port":    {parseUV, uvSource(`{ git = "https://github.com:443/o/r.git#` + uvCommit40 + `" }`), ""},
+		"uv git ssh":             {parseUV, uvSource(`{ git = "ssh://git@github.com:22/o/r.git#` + uvCommit40 + `" }`), "github.com:22"},
+		"uv git dot segment":     {parseUV, uvSource(`{ git = "https://github.com/o/../r.git#` + uvCommit40 + `" }`), ""},
+		"uv registry":            {parseUV, uvSource(`{ registry = "https://pypi.org/simple" }`), "pypi.org"},
+		"uv registry IPv4":       {parseUV, uvSource(`{ registry = "https://10.0.0.1/simple" }`), ""},
+		"uv url":                 {parseUV, uvSource(`{ url = "https://files.example.com/foo-1.0.whl" }`), "files.example.com"},
+		"uv url double slash":    {parseUV, uvSource(`{ url = "https://files.example.com//foo-1.0.whl" }`), ""},
+		"Poetry git":             {parsePoetry, poetryGit("https://github.com/o/r.git"), "github.com"},
+		"Poetry git scp":         {parsePoetry, poetryGit("git@github.com:o/r.git"), "github.com"},
+		"Poetry git uppercase":   {parsePoetry, poetryGit("https://GitHub.com/o/r.git"), ""},
+		"Poetry git percent":     {parsePoetry, poetryGit("https://github.com/o/r%41.git"), "github.com"},
+		"Poetry git name plus":   {parsePoetry, poetryGit("https://git@example.com/owner/repo+"), ""},
+		"Poetry git port plus":   {parsePoetry, poetryGit("https://example.com:8443/foo+bar"), ""},
+		"Poetry git middle plus": {parsePoetry, poetryGit("https://example.com:8443/a+b/repo.git"), "example.com:8443"},
+		"Poetry legacy":          {parsePoetry, poetryLegacy("https://pypi.corp.example.com/simple"), "pypi.corp.example.com"},
+		"Poetry legacy port":     {parsePoetry, poetryLegacy("https://pypi.corp.example.com:0443/simple"), ""},
 	} {
 		result := testCase.parse([]byte(testCase.lock))
 		wantUnchecked := testCase.host == ""

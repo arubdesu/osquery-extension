@@ -279,8 +279,9 @@ func validHost(host string) bool {
 // letters, digits, `-` and `.` whose last label starts with a letter and that validHost accepts,
 // so no `%`, IDNA label or IP address, a port with no leading zero that is not the scheme's
 // default, and a path of plainPathChars from a `/`, with no `//` and no dot segment, or `file:///`
-// and such a path, with no host. When extras is true a query and a fragment of plainExtraChars
-// may follow, the forms uv reads a git commit and reference from.
+// and such a path, with no host. When extras is true a query and a fragment of plainExtraChars,
+// with a `%` only before two hexadecimal digits, may follow, the forms uv reads a git commit and
+// reference from.
 func plainURL(location string, extras bool) (scheme, host string, ok bool) {
 	scheme, rest, found := strings.Cut(location, "://")
 	switch scheme {
@@ -299,7 +300,8 @@ func plainURL(location string, extras bool) (scheme, host string, ok bool) {
 		return "", "", false
 	}
 	if strings.Trim(path, plainPathChars) != "" || strings.Trim(query, plainExtraChars) != "" ||
-		strings.Trim(fragment, plainExtraChars) != "" || !plainPath(path) {
+		strings.Trim(fragment, plainExtraChars) != "" || !plainPath(path) ||
+		!plainEscapes(query) || !plainEscapes(fragment) {
 		return "", "", false
 	}
 	if scheme == "file" {
@@ -344,7 +346,7 @@ const plainExtraChars = plainPathChars + "=&"
 
 // plainPath reports whether a path of plainPathChars is in the allowlist: no empty segment after
 // its leading `/` other than a last one, so no `//`, no dot segment, `.` or `..` in any spelling
-// rust-url decodes, and a `%` only before two hexadecimal digits.
+// rust-url decodes, and a `%` only before two hexadecimal digits (plainEscapes).
 func plainPath(path string) bool {
 	if strings.Contains(path, "//") {
 		return false
@@ -355,12 +357,17 @@ func plainPath(path string) bool {
 			return false
 		}
 	}
-	for index := strings.IndexByte(path, '%'); index >= 0; index = strings.IndexByte(path, '%') {
-		if len(path) < index+3 ||
-			strings.Trim(path[index+1:index+3], "0123456789abcdefABCDEF") != "" {
+	return plainEscapes(path)
+}
+
+// plainEscapes reports whether each `%` of a text is before two hexadecimal digits.
+func plainEscapes(text string) bool {
+	for index := strings.IndexByte(text, '%'); index >= 0; index = strings.IndexByte(text, '%') {
+		if len(text) < index+3 ||
+			strings.Trim(text[index+1:index+3], "0123456789abcdefABCDEF") != "" {
 			return false
 		}
-		path = path[index+3:]
+		text = text[index+3:]
 	}
 	return true
 }

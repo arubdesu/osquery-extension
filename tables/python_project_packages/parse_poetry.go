@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"bytes"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -187,7 +188,8 @@ func readPoetryPackage(table map[string]any, version string,
 		found.hashes = checkHashes(hashes)
 	} else if _, none := poetryNoFiles[source.kind]; !none {
 		var sharedUnchecked bool
-		if found.hashes, ok, sharedUnchecked = cache.hashes(found.name, source.kind == "file"); !ok {
+		if found.hashes, ok, sharedUnchecked = cache.hashes(found.name, source.kind == "file",
+			source.url); !ok {
 			return found, false
 		}
 		found.unchecked = found.unchecked || sharedUnchecked
@@ -323,10 +325,12 @@ type poetryNameFiles struct {
 	// unnamed is set when an element has no `file`, which Poetry's filter for a `file` source
 	// fails on (`item["file"] == filename` in `Locker._get_locked_package`).
 	unnamed bool
-	// hashed is set when an element has a `hash`.
-	hashed bool
-	all    []map[string]any
-	whole  *checkedList
+	// hashed is set when an element has a `hash`, and hashedNames lists the `file` of each
+	// element with a `hash`.
+	hashed      bool
+	hashedNames map[string]struct{}
+	all         []map[string]any
+	whole       *checkedList
 	// wholeOK is whether each hash of the list is a string.
 	wholeOK bool
 }
@@ -336,8 +340,10 @@ type poetryNameFiles struct {
 // package takes every file, whose hashes must be strings. A `file` source takes the files whose
 // `file` is the name of its path after Poetry resolves it on the disk, so each element needs a
 // `file`, and when any has a hash, which hashes Poetry takes is not known here: they are withheld
-// and counted, and one that is not a string, which may be one Poetry takes, is unchecked.
-func (shared *poetrySharedFiles) hashes(name string, file bool) (checkedList, bool, bool) {
+// and counted, and one that is not a string, which may be one Poetry takes, is unchecked. Such a
+// source records a hash when an element whose `file` is the name of its path as written has one.
+func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (checkedList, bool,
+	bool) {
 	files, seen := shared.byName[name]
 	if !seen {
 		files = &poetryNameFiles{}
@@ -350,6 +356,12 @@ func (shared *poetrySharedFiles) hashes(name string, file bool) (checkedList, bo
 			_, hashed := each["hash"]
 			files.unnamed = files.unnamed || !named
 			files.hashed = files.hashed || hashed
+			if fileName, isText := each["file"].(string); isText && hashed {
+				if files.hashedNames == nil {
+					files.hashedNames = map[string]struct{}{}
+				}
+				files.hashedNames[fileName] = struct{}{}
+			}
 		}
 	}
 	if !files.ok || (file && files.unnamed) {
@@ -366,7 +378,8 @@ func (shared *poetrySharedFiles) hashes(name string, file bool) (checkedList, bo
 	if !files.hashed {
 		return checkedList{}, true, false
 	}
-	return checkedList{recorded: true, dropped: true}, true, !files.wholeOK
+	_, recorded := files.hashedNames[filepath.Base(path)]
+	return checkedList{recorded: recorded, dropped: true}, true, !files.wholeOK
 }
 
 // poetryPackageSource is a package's [package.source] table, with reference the commit a git

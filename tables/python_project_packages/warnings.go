@@ -42,24 +42,26 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"format, or are not structured as the format writes an entry, and are not listed",
 	warnValuesDropped: "values in this lock file, a package's location, file hashes or group " +
 		"names, or a uv.lock package's relationship, dependency type or groups from a manifest " +
-		"requirement that may name another package of that name, are outside their grammar, longer than this table reports, or contain a known " +
-		"credential format, a query, a password or a user name other than git, or are a host the " +
-		"tool may not fetch the package from, so they are not reported, and the packages are " +
-		"listed without them, and a location's kind and host are still reported when they pass " +
-		"their checks",
-	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement " +
-		"with a URL, a wheel file name with a + in a tag, a git URL this table compares as " +
-		"written, or an upload time in a form uv may read, or a poetry.lock version, " +
-		"python-versions or marker that only an older packaging release or another Python " +
-		"version reads, a python-versions constraint whose emptiness is not decided, or a " +
-		"marker nested more than 100 deep, with a number of more than 4300 digits, with " +
-		"comparisons Poetry may merge into one it reads back differently, with an in or not in " +
-		"comparison on a version-like name, or with a comparison another marker in the file " +
-		"has with the string on the other side, or a poetry.lock dependency or extra " +
-		"requirement read from a git URL, from the disk or in a form this table does not " +
-		"follow, are in a form the " +
-		"tool reads and this table does not check, so the tool may refuse the file, and its " +
-		"packages are listed",
+		"requirement that may name another package of that name, or none, are outside their " +
+		"grammar, longer than this table reports, or contain a known credential format, a query, " +
+		"a password or a user name other than git, or are a host the tool may not fetch the " +
+		"package from, so they are not reported, and the packages are listed without them, and a " +
+		"location's kind and host are still reported when they pass their checks",
+	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement with " +
+		"a URL, a manifest or metadata requirement whose url or host this table does not decide, " +
+		"two dependency edges to one package with different marker text, a wheel file name with " +
+		"a + in a tag, a git, url or registry URL outside the URL allowlist, or an upload time " +
+		"in a form uv may read, or a poetry.lock version, python-versions or marker that only an " +
+		"older packaging release or another Python version reads, a python-versions constraint " +
+		"whose emptiness is not decided, or a marker nested more than 100 deep, with a number of " +
+		"more than 4300 digits, with comparisons Poetry may merge into one it reads back " +
+		"differently, with an in or not in comparison on a version-like name, or with a " +
+		"comparison another marker in the file has with the string on the other side, or a " +
+		"poetry.lock source URL outside the URL allowlist, or a dependency or extra requirement " +
+		"read from a git URL outside the URL allowlist, from the disk or in a form this table " +
+		"does not follow, are in a form the tool reads and this table does not check, so the " +
+		"tool may refuse the file, and its packages are listed, without the host of a URL " +
+		"outside the URL allowlist",
 	warnEntriesTruncated: "this lock file lists more packages or declared names than this scan " +
 		"reads, so packages past the limit are not listed, or are listed without the " +
 		"relationships, dependency types and groups that the unread declarations may change",

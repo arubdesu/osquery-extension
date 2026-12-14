@@ -14,7 +14,7 @@ import (
 // test_requirements.py passes to `Requirement`, read unless the test expects
 // InvalidRequirementError, and each string tests/packages/test_dependency.py and test_main.py pass
 // to `Dependency.create_from_pep_508`, with the exception each expects. A string with a URL after
-// `@` is unchecked, as this table does not port Poetry's URL and path handling.
+// ` @ ` is unknown and unchecked, as this table does not port Poetry's URL and path handling.
 func TestPoetryCoreRequirementCases(t *testing.T) {
 	data, err := os.ReadFile("testdata/poetry_core_requirement_cases.json")
 	if err != nil {
@@ -32,18 +32,26 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 	}
 	want := map[string]int{"ok": poetryRequirementRead,
 		"InvalidRequirementError": poetryRequirementInvalid, "InvalidMarkerError": poetryRequirementError}
-	decided := 0
+	decided, urls := 0, 0
 	for _, testCase := range append(cases.Requirement, cases.PEP508...) {
 		text, expected := testCase[0], testCase[1]
 		got, unchecked := poetryRequirement(text, map[string]uint8{}, new(int64(poetryEmptinessBudget)))
-		url := strings.Contains(text, "@")
-		switch {
-		case url && got == poetryRequirementUnknown:
+		// Each case with a direct reference, `name @ file:/.` too, which Poetry refuses, is
+		// unknown and unchecked.
+		switch url := strings.Contains(text, " @ "); {
+		case url && (got != poetryRequirementUnknown || !unchecked):
+			t.Errorf("poetryRequirement(%q) = %d, %v, want unknown and unchecked", text, got,
+				unchecked)
+		case url:
+			urls++
 		case got != want[expected]:
 			t.Errorf("poetryRequirement(%q) = %d, want %d", text, got, want[expected])
 		case !unchecked:
 			decided++
 		}
+	}
+	if urls != 14 {
+		t.Errorf("%d cases with a direct reference, want 14", urls)
 	}
 	t.Logf("%d of %d decided without a flag", decided, len(cases.Requirement)+len(cases.PEP508))
 }

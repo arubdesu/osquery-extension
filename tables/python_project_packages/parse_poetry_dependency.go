@@ -229,22 +229,37 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 // whether it is one: a URL plainURL accepts with no query or fragment, or the scp-like form
 // `git@host:path`, with a host plainURL accepts and no port, and a path of plainPathChars that
 // starts with a letter or `_` and has a `/` before a last segment that is not empty, which the
-// pattern for that form reads.
+// pattern for that form reads. In both, the last segment of the path has only the characters of
+// the patterns' `NAME`, poetryNameChars, as one with a `+` or `$` fails the pattern for its form,
+// and a later pattern can read another host or port.
 func poetryPlainGit(location string) (string, bool) {
 	if _, host, ok := plainURL(location, false); ok {
+		if !poetryNameSegment(location) {
+			return "", false
+		}
 		return host, true
 	}
 	rest, found := strings.CutPrefix(location, "git@")
 	host, path, hasPath := strings.Cut(rest, ":")
 	if !found || !hasPath || path == "" || !strings.Contains(path, "/") ||
 		strings.HasSuffix(path, "/") || strings.Trim(path, plainPathChars) != "" ||
-		!plainPath("/"+path) || (path[0] != '_' && (path[0]|0x20 < 'a' || path[0]|0x20 > 'z')) {
+		!plainPath("/"+path) || (path[0] != '_' && (path[0]|0x20 < 'a' || path[0]|0x20 > 'z')) ||
+		!poetryNameSegment(path) {
 		return "", false
 	}
 	if _, plainHost, ok := plainURL("ssh://"+host+"/", false); !ok || plainHost != host {
 		return "", false
 	}
 	return host, true
+}
+
+// poetryNameChars are the characters of `NAME` in vcs/git.py, with `\w` in ASCII.
+const poetryNameChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_%~.-"
+
+// poetryNameSegment reports whether the last `/` segment of a URL or path has only
+// poetryNameChars.
+func poetryNameSegment(location string) bool {
+	return strings.Trim(location[strings.LastIndexByte(location, '/')+1:], poetryNameChars) == ""
 }
 
 // poetryPlainParts reports whether each constraint of a version constraint is `*` or one on a

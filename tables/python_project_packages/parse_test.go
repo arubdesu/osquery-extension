@@ -655,6 +655,10 @@ func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
 		}
 	}
 	t.Logf("%d documents decoded, at most %.2f of the estimate allocated", decoded, worst)
+	// 300 of the 400 decode, so a pre-scan that refuses most of them fails here.
+	if decoded < 200 {
+		t.Errorf("%d documents decoded, want at least 200", decoded)
+	}
 }
 
 // TestUVDeclarationBudget: past maxRecordsPerFile declared names the rest are not kept and the
@@ -1682,8 +1686,8 @@ func TestUVInvalidDependencyBesideUnserializedGit(t *testing.T) {
 }
 
 // TestPipenvRepositoryHashesUnread: pipenv's `requirement_from_lockfile` returns for a
-// repository, file or path package before it reads `hashes`, so they are neither reported nor
-// checked.
+// repository, file or path package before it reads `hashes`, so a value in any form never
+// drops the package, and hashes_recorded reports that the file has them.
 func TestPipenvRepositoryHashesUnread(t *testing.T) {
 	hash := "sha256:" + strings.Repeat("a", 64)
 	for _, fields := range []string{
@@ -1696,9 +1700,8 @@ func TestPipenvRepositoryHashesUnread(t *testing.T) {
 			fields+`}}`)
 		result := parsePipenv([]byte(body))
 		entry, listed := byName(result)["demo@1.0"]
-		if !listed || entry.HashesRecorded || len(entry.Hashes) != 0 || result.DroppedValues != 0 ||
-			result.Dropped != 0 {
-			t.Errorf("%s: listed %v %+v, want listed without hashes or drops", fields, listed, result)
+		if !listed || !entry.HashesRecorded || result.Dropped != 0 {
+			t.Errorf("%s: listed %v %+v, want listed with hashes recorded", fields, listed, result)
 		}
 	}
 }
@@ -2018,6 +2021,80 @@ func TestUVManifestGitRequirement(t *testing.T) {
 		result := parseUV([]byte(uvLock(manifest, uvGitPackage("demo", "https://github.com/o/r"))))
 		if result.Malformed != wantMalformed {
 			t.Errorf("%s: malformed %v, want %v", git, result.Malformed, wantMalformed)
+		}
+	}
+}
+
+// TestUVPreviewFeatures: uv reads `requires-preview-features` as a set of strings and refuses a
+// file that names a preview it does not know or that is not enabled, which depends on its
+// settings, so a file that names one is unchecked.
+func TestUVPreviewFeatures(t *testing.T) {
+	for value, want := range map[string]string{"": "read", "requires-preview-features = []\n": "read",
+		"requires-preview-features = 1\n": "malformed", "requires-preview-features = [1]\n": "malformed",
+		"requires-preview-features = [\"wheel-variants\"]\n": "unchecked"} {
+		lock := strings.Replace(uvLock(uvRegistry("idna", "3.10")), "requires-python",
+			value+"requires-python", 1)
+		if got := uvVerdict(parseUV([]byte(lock))); got != want {
+			t.Errorf("%q: %s, want %s", value, got, want)
+		}
+	}
+}
+
+// TestUVLockedVersionNormalizedOnce: a long locked version, which a short wheel version can
+// equal, is normalized once for its package, not once for each wheel.
+func TestUVLockedVersionNormalizedOnce(t *testing.T) {
+	var built strings.Builder
+	built.WriteString("[[package]]\nname = \"demo\"\nversion = \"1" + strings.Repeat(".0", 1<<18) +
+		"\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n")
+	for range 20000 {
+		built.WriteString("{ url = \"https://files.example.com/demo-1-py3-none-any.whl\" },\n")
+	}
+	built.WriteString("]\n\n")
+	start := time.Now()
+	result := parseUV([]byte(uvLock(built.String())))
+	elapsed := time.Since(start)
+	t.Logf("%v, malformed %v", elapsed, result.Malformed)
+	if !raceEnabled && elapsed > 2*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+}
+
+// TestUVFormValue: uv decodes a query pair as `form_urlencoded::parse` does, each `%` and two
+// hexadecimal digits on its own and any other `%` as written, so an invalid escape before a valid
+// one leaves the valid one decoded.
+func TestUVFormValue(t *testing.T) {
+	for location, want := range map[string]string{
+		"https://github.com/o/r.git?path=a%zz/pkg%2ewhl": "unchecked",
+		"https://github.com/o/r.git?path=pkg%2ewhl":      "read",
+		"https://github.com/o/r.git?path=a%zz/pkg%2etxt": "malformed",
+	} {
+		manifest := "[manifest]\nrequirements = [{ name = \"idna\", git = \"" + location + "\" }]\n\n"
+		if got := uvVerdict(parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))); got != want {
+			t.Errorf("%s: %s, want %s", location, got, want)
+		}
+	}
+	for part, want := range map[string]string{"a%zz/pkg%2ewhl": "a%zz/pkg.whl", "a+b": "a b",
+		"%": "%", "%4": "%4", "%41%": "A%"} {
+		if got := formValue(part); got != want {
+			t.Errorf("formValue(%q) = %q, want %q", part, got, want)
+		}
+	}
+}
+
+// TestPoetrySharedFileHashRecorded: a lock-version 1.1 `file` source reports hashes_recorded only
+// when a shared file of its path's name has a hash, and its hashes stay withheld and counted.
+func TestPoetrySharedFileHashRecorded(t *testing.T) {
+	source := poetryPackage("wheel", "1.0", `category = "main"`,
+		"[package.source]\ntype = \"file\"\nurl = \"dist/wheel-1.0-py3-none-any.whl\"")
+	for files, want := range map[string]bool{
+		`[{file = "wheel-2.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: false,
+		`[{file = "wheel-1.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: true,
+	} {
+		result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " +
+			files + "\n"))
+		entry, listed := byName(result)["wheel@1.0"]
+		if !listed || entry.HashesRecorded != want || result.DroppedValues != 1 {
+			t.Errorf("%s: %+v, want recorded %v and one dropped value", files, result, want)
 		}
 	}
 }

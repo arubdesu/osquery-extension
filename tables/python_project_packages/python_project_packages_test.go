@@ -232,6 +232,28 @@ func TestFileFindingsReachTheTable(t *testing.T) {
 	}
 }
 
+// TestAnUnsureGitURLReachesTheTable: a uv git URL outside the allowlist is listed without a
+// host, with a values_unchecked warning, and its rows read scan_complete = 0.
+func TestAnUnsureGitURLReachesTheTable(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock("[[package]]\nname = \"demo\"\n" +
+		"version = \"1.0.0\"\nsource = { git = \"https:github.com/o/r#" + strings.Repeat("a", 40) +
+		"\" }\n")})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	unchecked := false
+	for _, warning := range warnings(rows) {
+		unchecked = unchecked || strings.HasPrefix(warning,
+			uvLockFile+": "+warnSentences[warnValuesUnchecked])
+	}
+	if got := packages(rows); !unchecked || len(got) != 1 {
+		t.Fatalf("rows = %v, want demo and a values_unchecked warning", rows)
+	}
+	for _, row := range rows {
+		if row["scan_complete"] != "0" || row["resolved_host"] != "" {
+			t.Errorf("row = %v, want scan_complete = 0 and no host", row)
+		}
+	}
+}
+
 // TestACraftedValueNeverReachesAColumn: a credential in a lock file is dropped before it reaches
 // any column, including the warning.
 func TestACraftedValueNeverReachesAColumn(t *testing.T) {
@@ -393,7 +415,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 		return saved.ProbeProject(base, rel)
 	}
 	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		return strings.Contains(file.Name(), "evicted"), nil
+		return filepath.Dir(file.Name()) == evicted, nil
 	}
 
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -639,5 +661,43 @@ func TestPipfileSearchAllSources(t *testing.T) {
 		if found["requests"] != 1 || found["six"] != 1 {
 			t.Errorf("%s: rows %v, want one requests and one six", name, found)
 		}
+	}
+}
+
+// TestPipfileSearchAllTruncation: a Pipfile.lock's truncation is the one of the listing the
+// Pipfile selects, so copies of each pin in `default` and `develop` from two indexes, which fill
+// the row cap with the setting off and are one row each with it on, are not truncated with it on.
+func TestPipfileSearchAllTruncation(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
+		`"https://pypi.org/simple"}, {"name": "corp", "url": "https://pypi.corp.example.com/simple"}]}`)
+	for _, category := range [][2]string{{"default", "pypi"}, {"develop", "corp"}} {
+		built.WriteString(`, "` + category[0] + `": {`)
+		for index := range maxEntriesPerFile/2 + 1 {
+			if index > 0 {
+				built.WriteString(", ")
+			}
+			built.WriteString(`"p` + strconv.Itoa(index) + `": {"version": "==1.0", "index": "` +
+				category[1] + `"}`)
+		}
+		built.WriteString("}")
+	}
+	built.WriteString("}")
+	home, _ := projectWith(t, map[string]string{pipenvLockFile: built.String(),
+		pipfileFile: "[pipenv]\ninstall_search_all_sources = true\n"})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	listed := 0
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			listed++
+		}
+	}
+	for _, warning := range warnings(rows) {
+		if strings.Contains(warning, warnSentences[warnEntriesTruncated][:20]) {
+			t.Errorf("warning %q with every row listed", warning)
+		}
+	}
+	if listed != maxEntriesPerFile/2+1 {
+		t.Errorf("%d rows, want %d", listed, maxEntriesPerFile/2+1)
 	}
 }

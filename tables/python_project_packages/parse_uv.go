@@ -77,8 +77,10 @@ type uvDependency struct {
 	edge string
 	// selective is true for a manifest requirement with a marker, a source, or a registry's
 	// specifier, index or conflict, which may select some of the packages of its name and not
-	// others. uvKey leaves it out.
-	selective bool
+	// others. marked is true for a manifest requirement with a marker, which uv leaves out of
+	// the resolution when no environment it resolves for meets the marker, so it may select no
+	// package even when the file has one of its name. uvKey leaves both out.
+	selective, marked bool
 	// sourceID numbers a package's source in an ID, which then has no source value or
 	// subdirectory, so a map keyed by IDs never hashes a long source for each lookup.
 	sourceID int
@@ -125,6 +127,16 @@ func parseUV(data []byte) parseResult {
 		return malformed
 	}
 	unchecked := 0
+	// uv reads `requires-preview-features` as a set of strings, and refuses a file that names a
+	// preview it does not know or that its settings do not enable (`check_preview_features`), so
+	// a file that names one is counted as unchecked.
+	previews, ok := stringList(document["requires-preview-features"])
+	if !ok {
+		return malformed
+	}
+	if len(previews) > 0 {
+		unchecked++
+	}
 	if !uvLockNames(document, &unchecked) {
 		return malformed
 	}
@@ -511,7 +523,7 @@ func uvVersionNumbers(version string) bool {
 // version, a git source by the URL rust-url writes back (uvGitKey), and a path, a source tree's, a
 // local registry's or a subdirectory, by its components.
 func uvKey(dependency uvDependency) uvDependency {
-	dependency.edge, dependency.selective = "", false
+	dependency.edge, dependency.selective, dependency.marked = "", false, false
 	dependency.name = pep503Name(dependency.name)
 	dependency.version = pep440Key(uvTrimVersion(dependency.version))
 	isURL := dependency.sourceKind == "registry" && uvRegistryURL(dependency.sourceValue)
@@ -708,6 +720,8 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		return read, false
 	}
 	hashRule, needsHash := uvWheelHashRule(read.sourceKind, read.sourceValue)
+	// The locked version is normalized once, as a long one can equal many short wheel versions.
+	locked := pep440Key(uvTrimVersion(read.version))
 	for _, wheel := range wheels {
 		// uv names a wheel by its url, path or filename, and refuses one with none
 		// (`TryFrom<WheelWire> for Wheel`).
@@ -720,7 +734,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 		}
 		// uv refuses a wheel whose version differs from the package's, with or without the
 		// wheel's local label (`InconsistentVersions` in `PackageWire::unwire`).
-		locked, whole := pep440Key(uvTrimVersion(read.version)), pep440Key(uvTrimVersion(version))
+		whole := pep440Key(uvTrimVersion(version))
 		withoutLocal, _, _ := strings.Cut(whole, "+")
 		if read.version != "" && locked != whole && locked != withoutLocal {
 			return read, false
@@ -1645,13 +1659,29 @@ func uvCommit(value string) bool {
 	return true
 }
 
-// formValue decodes one part of a query as uv's URL parser does, or returns it as written when it
-// has an invalid escape, which that parser keeps.
+// formValue decodes one part of a query as uv's URL parser does (`form_urlencoded::parse`): a `+`
+// is a space, each `%` before two hexadecimal digits is the byte they name, any other `%` is kept
+// as written, and bytes that are not UTF-8 are replaced, as `decode_utf8_lossy` does.
 func formValue(part string) string {
-	if decoded, err := url.QueryUnescape(part); err == nil {
-		return decoded
+	var decoded strings.Builder
+	for index := 0; index < len(part); index++ {
+		char := part[index]
+		switch {
+		case char == '+':
+			decoded.WriteByte(' ')
+		case char == '%' && index+2 < len(part):
+			// ParseUint with base 16 reads two hexadecimal digits only, with no sign or prefix.
+			if value, err := strconv.ParseUint(part[index+1:index+3], 16, 8); err == nil {
+				decoded.WriteByte(byte(value))
+				index += 2
+				continue
+			}
+			decoded.WriteByte(char)
+		default:
+			decoded.WriteByte(char)
+		}
 	}
-	return part
+	return strings.ToValidUTF8(decoded.String(), "\uFFFD")
 }
 
 // appendUVHash appends a distribution's hash, when it has one, and reports whether uv reads it.
@@ -1736,6 +1766,7 @@ func readUVDependencies(value any, requirements bool,
 					dependency.selective = true
 				}
 			}
+			_, dependency.marked = table["marker"]
 			if budget == nil || budget.name() {
 				dependencies = append(dependencies, dependency)
 			}
@@ -1792,7 +1823,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	}
 	declared := map[uvDependency]*declaration{}
 	// uncertain contains, by name, the manifest requirements that select by a marker, a specifier or
-	// a source among several packages of their name. uv matches such a requirement to the
+	// a source among several packages of their name, and those with a marker, which may select
+	// none. uv matches such a requirement to the
 	// packages its marker and specifier select, which this table does not evaluate, so it may
 	// declare some of them and not others.
 	uncertain := map[uvDependency]*declaration{}
@@ -1814,7 +1846,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 				}
 				target := declared
 				switch {
-				case requirements && dependency.selective && resolver.count[key.name] > 1:
+				case requirements && dependency.selective &&
+					(resolver.count[key.name] > 1 || dependency.marked):
 					// Kept by name, as each package of the name is looked up by its name.
 					target, key = uncertain, uvDependency{name: key.name}
 				case !requirements && !ids[key]:

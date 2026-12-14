@@ -7,7 +7,7 @@
 - License (SPDX): BSD-3-Clause
 - Retrieved: 2026-12-12
 - File size: 162288 bytes
-- Tool version: uv.lock version = 1, revision = 2 (uv 0.7 and 0.8)
+- Tool version: uv.lock version = 1, revision = 2 (uv 0.7 to 0.8.3)
 - Covers: an editable root whose dependencies are all in dependency groups, 68 registry packages
 - Copyright line: Copyright 2011 Pallets
 

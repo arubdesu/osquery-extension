@@ -100,15 +100,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 				Limit: int64(result.ValueLimit)}}}
 	}
 	var findings []projectscan.Warning
-	if result.Truncated {
-		limit := int64(maxEntriesPerFile)
-		if result.RecordCapReached {
-			limit = maxRecordsPerFile
-		}
-		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: limit})
-	}
-	if result.Dropped > 0 {
-		findings = append(findings, projectscan.Warning{Code: warnEntriesDropped, Count: result.Dropped})
+	// A Pipfile.lock's truncation and dropped entries are those of the listing buildRows selects.
+	if file != pipenvLockFile {
+		findings = listingFindings(result)
 	}
 	if result.Unchecked > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnValuesUnchecked, Count: result.Unchecked})
@@ -125,13 +119,30 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	return projectscan.Parsed[parseResult]{Value: result, Findings: findings}
 }
 
+// listingFindings returns the findings of a listing's truncation and dropped entries.
+func listingFindings(result parseResult) []projectscan.Warning {
+	var findings []projectscan.Warning
+	if result.Truncated {
+		limit := int64(maxEntriesPerFile)
+		if result.RecordCapReached {
+			limit = maxRecordsPerFile
+		}
+		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: limit})
+	}
+	if result.Dropped > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnEntriesDropped, Count: result.Dropped})
+	}
+	return findings
+}
+
 // buildRows lists one row per package in each of a project's lock files, in the order of
 // projectFiles. A package two of a project's lock files pin is a row for each, because source_file
 // says where each came from. A Pipfile.lock with several sources is listed with every index host
 // withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, with
 // a kind only for a package both settings install when the setting is not known, one with one
-// source lists each index package from it only when the Pipfile was read and sets it, and
-// its dropped values are a diagnostic row that marks its rows incomplete, as a finding would. A
+// source lists each index package from it only when the Pipfile was read and sets it, and the
+// selected listing's truncation, dropped entries and dropped values are diagnostic rows that mark
+// its rows incomplete, as a finding would. A
 // Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host. A
 // Pipfile the scan could not read has its finding from the scan, and a missing one has none.
 func buildRows(_ devclients.Project, files []parseResult) []row {
@@ -156,9 +167,13 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 		case setting != pipfileOff && setting != pipfileOn && file.SearchUnknown != nil:
 			file = *file.SearchUnknown
 		}
+		findings := listingFindings(file)
 		for _, entry := range file.Entries {
 			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,
-				Incomplete: file.DroppedValues > 0})
+				Incomplete: file.DroppedValues > 0 || len(findings) > 0})
+		}
+		for _, finding := range findings {
+			notes = append(notes, row{SourceFile: pipenvLockFile, Warning: finding})
 		}
 		if file.DroppedValues > 0 {
 			notes = append(notes, row{SourceFile: pipenvLockFile,

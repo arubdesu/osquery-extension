@@ -1739,8 +1739,13 @@ func TestPipenvPrefetch(t *testing.T) {
 			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": [` +
 			testCase.hashes + `]}}}`))
 		entry := byName(result)["demo@1.0"]
-		if entry.Host != testCase.host || (testCase.host == "" && entry.Kind != kindRemote) {
-			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+		withheld := 0
+		if testCase.host == "" {
+			withheld = 1
+		}
+		if entry.Host != testCase.host || (testCase.host == "" && entry.Kind != kindRemote) ||
+			result.DroppedValues != withheld {
+			t.Errorf("%s: %+v, want host %q and %d dropped", name, result, testCase.host, withheld)
 		}
 	}
 }
@@ -2159,8 +2164,10 @@ func TestPipenvEmptySourceURLs(t *testing.T) {
 		if testCase.on {
 			result = *result.SearchAll
 		}
-		if entry := byName(result)["requests@2.32.3"]; entry.Kind != testCase.kind || entry.Host != "" {
-			t.Errorf("%s: %+v, want kind %q and no host", name, entry, testCase.kind)
+		entry, listed := byName(result)["requests@2.32.3"]
+		if !listed || entry.Kind != testCase.kind || entry.Host != "" {
+			t.Errorf("%s: listed %v %+v, want kind %q and no host", name, listed, entry,
+				testCase.kind)
 		}
 	}
 }
@@ -2216,6 +2223,85 @@ func TestUVRequirementSourceForms(t *testing.T) {
 		result := parseUV([]byte(uvLock("[manifest]\nrequirements = ["+requirement+"]\n\n", uvRegistry("idna", "3.10"))))
 		if result.Malformed != wantMalformed {
 			t.Errorf("%s: %+v, want malformed %v", requirement, result, wantMalformed)
+		}
+	}
+}
+
+// TestPipenvPipArgsFromFirstSpelling: `_pip_args_for_dependency` takes a package's `pip_args` from
+// the first entry of its category whose name normalizes to its own, so a spelling with no
+// `pip_args` after one with them has its index withheld, and one after an entry with none keeps it.
+func TestPipenvPipArgsFromFirstSpelling(t *testing.T) {
+	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
+	pin := func(version, extra string) string {
+		return `{"version": "==` + version + `", "index": "corp"` + extra + `}`
+	}
+	args, corp := "--index-url https://other.example/simple", "pypi.corp.example.com"
+	for name, testCase := range map[string]struct {
+		entries, host string
+	}{
+		"twin with pip_args first": {`"my_pkg": ` + pin("1.0", `, "pip_args": "`+args+`"`) +
+			`, "my-pkg": ` + pin("2.0", ""), ""},
+		"twin with pip_args after": {`"my-pkg": ` + pin("2.0", "") + `, "my.pkg": ` +
+			pin("1.0", `, "pip_args": "`+args+`"`), corp},
+		"twin not an object first": {`"MY_PKG": "1.0", "my-pkg": ` + pin("2.0", ""), corp},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
+			`]}, "default": {` + testCase.entries + `}}`))
+		entry, listed := byName(result)["my-pkg@2.0"]
+		if !listed || entry.Host != testCase.host {
+			t.Errorf("%s: %+v, want my-pkg@2.0 from %q", name, result, testCase.host)
+		}
+	}
+}
+
+// TestPipenvUnreadHashesAreRecorded: pipenv does not read the hashes of a package from a
+// repository, file or path, so they never fail the entry, and hashes_recorded still reports them.
+func TestPipenvUnreadHashesAreRecorded(t *testing.T) {
+	file := `"file": "https://files.example.com/demo-1.0.tar.gz"`
+	for name, testCase := range map[string]struct {
+		hashes         string
+		recorded       bool
+		count, dropped int
+	}{
+		"valid":       {`["` + sdistHash + `"]`, true, 1, 0},
+		"empty":       {`[]`, false, 0, 0},
+		"null":        {`null`, false, 0, 0},
+		"not a list":  {`"` + sdistHash + `"`, true, 0, 1},
+		"null inside": {`["` + sdistHash + `", null]`, true, 1, 1},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": []}, ` +
+			`"default": {"demo": {"version": "==1.0", ` + file + `, "hashes": ` +
+			testCase.hashes + `}}}`))
+		entry, listed := byName(result)["demo@1.0"]
+		if !listed || entry.HashesRecorded != testCase.recorded ||
+			len(entry.Hashes) != testCase.count || result.DroppedValues != testCase.dropped {
+			t.Errorf("%s: %+v, want recorded %v, %d hashes, %d dropped", name, result,
+				testCase.recorded, testCase.count, testCase.dropped)
+		}
+	}
+}
+
+// TestUVMarkedRequirementOnOnePackage: a manifest requirement with a marker may be one uv keeps
+// out of the resolution, as when the marker and requires-python are disjoint, so even with one
+// package of its name its relationship, type and group are withheld and counted.
+func TestUVMarkedRequirementOnOnePackage(t *testing.T) {
+	marked := `{ name = "demo", specifier = "<2", marker = "python_full_version < '3.12'" }`
+	for requirement, want := range map[string][4]string{
+		marked:                                 {"", "", "", "1"},
+		`{ name = "demo", specifier = ">=2" }`: {relationshipDirectRoot, dependencyTypeDev, "dev", "0"},
+	} {
+		content := strings.Replace(uvLock("[manifest]\nrequirements = [{ name = \"parent\" }]\n\n"+
+			"[manifest.dependency-groups]\ndev = ["+requirement+"]\n\n",
+			"[[package]]\nname = \"parent\"\nversion = \"1.0\"\nsource = { registry = "+
+				"\"https://pypi.org/simple\" }\ndependencies = [{ name = \"demo\" }]\n\n",
+			uvRegistry("demo", "2.0")), "requires-python = \">=3.11\"", "requires-python = \">=3.12\"", 1)
+		result := parseUV([]byte(content))
+		entry := byName(result)["demo@2.0"]
+		got := [4]string{entry.Relationship, entry.DependencyType, strings.Join(entry.Groups, ","),
+			strconv.Itoa(result.DroppedValues)}
+		if result.Malformed || got != want {
+			t.Errorf("%s: %v %+v, want %v", requirement, got, result, want)
 		}
 	}
 }
