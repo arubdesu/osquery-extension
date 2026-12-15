@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -258,5 +259,33 @@ func TestAnInstallRecordThatIsALinkIsFollowedOneHop(t *testing.T) {
 	if got := packages(rows); len(got) != 1 || got[0] != "a@1.0.0 "+npmHiddenLockFile || len(warnings(rows)) != 0 ||
 		rows[0]["source"] != sourceInstalled {
 		t.Errorf("rows = %v, want the linked record's package", rows)
+	}
+}
+
+// TestALinkedCacheIsOneRefusalPerCorepackFolder: a ~/.cache that is a symbolic link is not
+// followed, and each Corepack folder below it is one source_link_refused row, not one per package
+// manager.
+func TestALinkedCacheIsOneRefusalPerCorepackFolder(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	elsewhere := filepath.Join(t.TempDir(), "cache")
+	testutil.WriteFile(t, filepath.Join(elsewhere, "node", "corepack", "v1", "yarn", "4.5.0", corepackMarkerFile), `{}`)
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(home, ".cache")); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var refusals []string
+	for _, r := range rows {
+		if strings.HasPrefix(r["warning"], corepackMarkerFile+": this lockfile or install record is a symbolic link") {
+			refusals = append(refusals, r["project_path"])
+		}
+	}
+	sort.Strings(refusals)
+	folders := corepackFolders()
+	want := []string{filepath.Join(home, folders[1]), filepath.Join(home, folders[0])}
+	if len(packages(rows)) != 0 || !reflect.DeepEqual(refusals, want) {
+		t.Errorf("packages %v, refusals in %q, want none and %q", packages(rows), refusals, want)
 	}
 }

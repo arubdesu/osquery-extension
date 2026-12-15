@@ -200,6 +200,12 @@ func TestPnpmSkippedPackagesAreNotInstalledRows(t *testing.T) {
 			packages: []string{"@scope/peer@1.0.0 " + pnpmInstalledLockFile, "fsevents@2.3.3 " + pnpmInstalledLockFile,
 				"good@1.0.0 " + packageLockFile, "kept@1.0.0 " + pnpmInstalledLockFile},
 			warnings: []string{unread, pnpmModulesFile + ": " + warnSentences[warnLockfileMalformed]}, complete: "0"},
+		// A comment after an item is cut off, so the item is still read, and the pnpm rows are
+		// incomplete because pnpm may have read the file otherwise.
+		"commented .modules.yaml": {modules: ptr("layoutVersion: 5\nskipped:\n  - fsevents@2.3.3 # os\n" +
+			"  - /@scope/peer@1.0.0(react@18.2.0)\n"),
+			packages: []string{"good@1.0.0 " + packageLockFile, "kept@1.0.0 " + pnpmInstalledLockFile},
+			warnings: []string{unread, pnpmModulesFile + ": " + warnSentences[warnCommentUnchecked]}, complete: "0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{packageLockFile: minimalLock("good", "1.0.0"), pnpmInstalledLockFile: lock}

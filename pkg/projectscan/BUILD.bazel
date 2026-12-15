@@ -7,6 +7,7 @@ go_library(
         "limits.go",
         "lists.go",
         "named.go",
+        "nearest.go",
         "read.go",
         "row.go",
         "scan.go",

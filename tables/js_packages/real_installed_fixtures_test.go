@@ -29,28 +29,33 @@ var realInstallRecords = []realFixture{
 		check: realSkipped(17, "fsevents\x002.3.2", "esbuild-windows-arm64\x000.13.15")},
 	// Yarn 3.0.2 writes the state as an object literal with trailing commas. 446 distinct
 	// references: 3 workspaces, 440 npm and 3 patches of npm references. Every workspace declares
-	// the typescript patch.
+	// the typescript patch, which is remote, as the registry reference it patches. Each patch is a
+	// builtin compat patch, which Yarn 3 marks optional with a leading `~`, so whether it applied
+	// is unknown.
 	{dir: "yarn-pnp-3.0-3.1/vue-fuse", source: pnpScriptFile, entries: 443, spots: []realSpot{
-		{"typescript", "4.4.3", relationshipDirectRoot, "", "", "", ""},
 		{"vue", "3.2.20", relationshipDirectRoot, "", kindRemote, "", ""},
 		{"@babel/code-frame", "7.12.11", relationshipIndirect, "", kindRemote, "", ""},
+	}, unknown: 3, unknownSpots: []realSpot{
+		{"typescript", "4.4.3", relationshipDirectRoot, "", kindRemote, "", ""},
 	}},
 	// Yarn 3.3.1 writes the state as a JSON.parse string literal. 274 distinct references: 3
 	// workspaces, 269 npm and 2 patches of npm references.
 	{dir: "yarn-pnp-3.2-3.6/toss-standard-workspace", source: pnpScriptFile, entries: 271,
 		spots: []realSpot{
-			{"typescript", "4.9.5", relationshipDirectRoot, "", "", "", ""},
 			{"eslint", "8.33.0", relationshipDirectRoot, "", kindRemote, "", ""},
-			{"fsevents", "2.3.2", relationshipIndirect, "", "", "", ""},
+		}, unknown: 2, unknownSpots: []realSpot{
+			{"typescript", "4.9.5", relationshipDirectRoot, "", kindRemote, "", ""},
+			{"fsevents", "2.3.2", relationshipIndirect, "", kindRemote, "", ""},
 		}},
 	// Yarn 4.0.2 writes the state in RAW_RUNTIME_STATE. 832 distinct references: 11 workspaces,
 	// 817 npm, 2 patches of npm references and 2 https tarballs, which record no semantic version
 	// in the reference and are skipped without a count.
 	{dir: "yarn-pnp-4.x/rainbow-bridge-client", source: pnpScriptFile, entries: 819,
 		spots: []realSpot{
-			{"typescript", "4.7.4", relationshipDirectRoot, "", "", "", ""},
 			{"@types/bn.js", "5.1.0", relationshipDirectWorkspace, "", kindRemote, "", ""},
 			{"@types/bn.js", "4.11.6", relationshipIndirect, "", kindRemote, "", ""},
+		}, unknown: 2, unknownSpots: []realSpot{
+			{"typescript", "4.7.4", relationshipDirectRoot, "", kindRemote, "", ""},
 		}},
 	// The root workspace and two `file:` references, which record no semantic version and are
 	// skipped without a count.

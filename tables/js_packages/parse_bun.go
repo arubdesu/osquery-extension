@@ -34,6 +34,13 @@ import (
 // true, under the same lockfileVersion values, so a package without it is not known to lack an
 // install script.
 //
+// `patchedDependencies` maps `name@version` to the patch file Bun applies to that package, and Bun
+// writes it in every lockfileVersion, from 1.1.39 (bun.lock.zig) to 1.4.5 (bun.lock.rs), keyed by
+// the package's own name and its resolution's text, the version for a registry package. A listed
+// package with an entry there is patched, and one without is not. Bun's reader refuses a
+// `patchedDependencies` that is not an object, `null` included, or a value that is not a string
+// (InvalidPatchedDependencies), so such a file is malformed.
+//
 // The file is checked as JSON first, and then each `packages` entry and each declared name is read
 // on its own, at most maxRecordsPerFile of each, so the memory a parse takes does not grow with
 // the number of records in the file.
@@ -45,7 +52,7 @@ func parseBun(data []byte) parseResult {
 	if result, malformed := malformedJSON(stripped); malformed {
 		return result
 	}
-	var versionRaw, workspacesRaw, packagesRaw []byte
+	var versionRaw, workspacesRaw, packagesRaw, patchesRaw []byte
 	isObject := jsonMembers(stripped, func(key string, value []byte) bool {
 		switch key {
 		case "lockfileVersion":
@@ -54,6 +61,8 @@ func parseBun(data []byte) parseResult {
 			workspacesRaw = value
 		case "packages":
 			packagesRaw = value
+		case "patchedDependencies":
+			patchesRaw = value
 		}
 		return true
 	})
@@ -101,7 +110,12 @@ func parseBun(data []byte) parseResult {
 	if !ok {
 		return parseResult{Malformed: true}
 	}
+	patches, patchesPartial, ok := bunPatches(patchesRaw, &budget)
+	if !ok {
+		return parseResult{Malformed: true}
+	}
 	gathered := newCollector(strconv.Itoa(lockfileVersion))
+	gathered.wideNumbers = true
 	for _, key := range sortedKeys(packages) {
 		found, ok := bunCandidate(packages[key])
 		if !ok {
@@ -110,6 +124,11 @@ func parseBun(data []byte) parseResult {
 		}
 		if found.skip {
 			continue
+		}
+		if patches[found.name+"@"+found.version] {
+			found.patch = "bun"
+		} else if patchesPartial {
+			found.patchUnknown = true
 		}
 		if workspaces > 0 {
 			// Any other nested key has a version another package needs and is nobody's
@@ -126,6 +145,42 @@ func parseBun(data []byte) parseResult {
 	}
 	budget.mark(&gathered.result)
 	return gathered.finish()
+}
+
+// bunPatches returns the `name@version` keys of a bun.lock's `patchedDependencies`, each counted
+// as a declared name, and reports partial when the name cap stopped the read. A key longer than a
+// package name, `@` and a version cannot name a listed package and is not kept, but is counted.
+// It reports false for a value Bun's reader refuses, past the cap too.
+func bunPatches(raw []byte, budget *recordBudget) (patches map[string]bool, partial, ok bool) {
+	patches = make(map[string]bool)
+	if raw == nil {
+		return patches, false, true
+	}
+	if raw[0] != '{' {
+		return nil, false, false
+	}
+	ok = true
+	jsonMembers(raw, func(key string, value []byte) bool {
+		if value[0] != '"' {
+			ok = false
+			return false
+		}
+		// Past the name cap keys are not kept, but every value is still checked, since Bun refuses
+		// the whole file for one that is not a string. Every key is charged, an oversized one,
+		// which is not kept, included.
+		if partial {
+			return true
+		}
+		if !budget.name() {
+			partial = true
+			return true
+		}
+		if len(key) <= maxNameLen+1+maxVersionLen {
+			patches[key] = true
+		}
+		return true
+	})
+	return patches, partial, ok
 }
 
 // bunDeclarations records, by `packages` key, the dependencies one workspace declares, each

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
 // sri builds an integrity record of the given algorithm over a seed.
@@ -59,6 +60,15 @@ func brief(entry lockEntry) string {
 		part(entry.DependencyType), part(entry.Kind), part(entry.Host), recorded)
 }
 
+// patchedColumn is each entry's Patched, in the order briefs lists them.
+func patchedColumn(result parseResult) []string {
+	var out []string
+	for _, entry := range result.Entries {
+		out = append(out, entry.Patched)
+	}
+	return out
+}
+
 func briefs(result parseResult) []string {
 	var out []string
 	for _, entry := range result.Entries {
@@ -70,7 +80,7 @@ func briefs(result parseResult) []string {
 func clean(t *testing.T, result parseResult) {
 	t.Helper()
 	if result.Malformed || result.Unsupported || result.Dropped != 0 || result.DroppedValues != 0 ||
-		result.Truncated {
+		result.Truncated || result.CommentLines != 0 {
 		t.Errorf("result = %+v, want a clean parse", result)
 	}
 }
@@ -451,10 +461,270 @@ func TestParseNPMMalformedAndUnsupported(t *testing.T) {
 	if result := parseNPM([]byte("{\n\"a\": 1,\n\"b\": }")); result.ErrorLine != 3 {
 		t.Errorf("error line = %d, want 3", result.ErrorLine)
 	}
-	for _, version := range []string{"4", "-1", "99"} {
+	for _, version := range []string{"5", "-1", "99"} {
 		if result := parseNPM([]byte(`{"lockfileVersion": ` + version + `}`)); !result.Unsupported {
 			t.Errorf("lockfileVersion %s: %+v, want unsupported", version, result)
 		}
+	}
+}
+
+// TestParseNPMVersion4ReadsAsVersion3: npm 12 writes version 4 as the version 3 layout with
+// `patched`, `packageExtensionsApplied`, `npmExtensionApplied` and the root's extension hashes
+// added, and none of them changes a row.
+func TestParseNPMVersion4ReadsAsVersion3(t *testing.T) {
+	lock := func(version string) string {
+		return `{"lockfileVersion": ` + version + `, "requires": true, "packages": {
+		  "": {"name": "app", "packageExtensionsHash": "sha512-AAAA", "npmExtensionHash": "sha512-BBBB",
+		    "dependencies": {"a": "1.0.0"}, "devDependencies": {"b": "^2.0.0"}},
+		  "node_modules/a": {"version": "1.0.0",
+		    "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "` + integrityA + `",
+		    "patched": {"path": "patches/a@1.0.0.patch", "integrity": "sha512-DDDD"}},
+		  "node_modules/b": {"version": "2.0.0", "dev": true,
+		    "resolved": "https://registry.npmjs.org/b/-/b-2.0.0.tgz", "integrity": "` + integrityB + `",
+		    "dependencies": {"c": "*"},
+		    "packageExtensionsApplied": {"selector": "b", "dependencies": ["c"]},
+		    "npmExtensionApplied": {"hash": "sha512-FFFF"}},
+		  "node_modules/c": {"version": "3.0.0", "dev": true,
+		    "resolved": "https://registry.npmjs.org/c/-/c-3.0.0.tgz", "integrity": "` + integrityC + `"}}}`
+	}
+	version3, version4 := parseNPM([]byte(lock("3"))), parseNPM([]byte(lock("4")))
+	clean(t, version4)
+	if got, want := briefs(version4), briefs(version3); !reflect.DeepEqual(got, want) || len(got) != 3 {
+		t.Errorf("version 4 entries = %q, want the version 3 entries %q", got, want)
+	}
+	for _, entry := range version4.Entries {
+		if entry.LockfileVersion != "4" {
+			t.Errorf("%s: lockfile version %q, want 4", brief(entry), entry.LockfileVersion)
+		}
+	}
+}
+
+// npmPatchedAlias is the package-lock.json npm 12.2.3 writes for a project that depends on
+// is-number@7.0.0 and has `alternate: npm:is-number@7.0.0` as a dev dependency, with only
+// `alternate` in patchedDependencies: two copies of one registry tarball, one of them patched.
+const npmPatchedAlias = `{
+  "lockfileVersion": 4,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "patch-probe",
+      "version": "1.0.0",
+      "dependencies": {
+        "is-number": "7.0.0"
+      },
+      "devDependencies": {
+        "alternate": "npm:is-number@7.0.0"
+      }
+    },
+    "node_modules/alternate": {
+      "name": "is-number",
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==",
+      "dev": true,
+      "license": "MIT",
+      "engines": {
+        "node": ">=0.12.0"
+      },
+      "patched": {
+        "integrity": "sha512-auJJ8teNfOniQlMh++4bhNLWX5S2YF28fwKxXqU3/UVNow45kLKmYBMS/8M4gS/8uzhyd7DJdslalMN87xsTyg==",
+        "path": "patches/alternate.patch"
+      }
+    },
+    "node_modules/is-number": {
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=0.12.0"
+      }
+    }
+  }
+}`
+
+// TestParseNPMPatchedCopyIsItsOwnRow: a copy npm patched and an unpatched copy of the same
+// registry tarball are two rows, because the patch record's integrity is part of the key, as it is
+// of arborist's linked store key. Copies with one patch are one row. A patch integrity that fails
+// its check keys by its digest and is not counted, since it is never reported, and a `patched`
+// value that is not an object is an entry npm does not write.
+func TestParseNPMPatchedCopyIsItsOwnRow(t *testing.T) {
+	const (
+		plain   = "is-number@7.0.0 direct_root/prod remote registry.npmjs.org ++"
+		patched = "is-number@7.0.0 direct_root/dev remote registry.npmjs.org ++"
+		digest  = "sha512-auJJ8teNfOniQlMh++4bhNLWX5S2YF28fwKxXqU3/UVNow45kLKmYBMS/8M4gS/8uzhyd7DJdslalMN87xsTyg=="
+	)
+	// alsoPatched gives the unpatched copy the patch record value.
+	alsoPatched := func(value string) string {
+		return strings.Replace(npmPatchedAlias, `"license": "MIT",
+      "engines": {
+        "node": ">=0.12.0"
+      }
+    }
+  }`, `"license": "MIT", "patched": `+value+`}}`, 1)
+	}
+	withPatch := func(lock, value string) string {
+		return strings.Replace(lock, `{
+        "integrity": "`+digest+`",
+        "path": "patches/alternate.patch"
+      }`, value, 1)
+	}
+	cases := []struct {
+		name, lock string
+		want       []string
+		dropped    int
+	}{
+		{"as npm writes it", npmPatchedAlias, []string{patched, plain}, 0},
+		{"both patched alike", alsoPatched(`{"integrity": "` + digest + `", "path": "p"}`),
+			[]string{plain}, 0},
+		{"both patched apart", alsoPatched(`{"integrity": "` + integrityA + `", "path": "p"}`),
+			[]string{patched, plain}, 0},
+		{"invalid patch integrity", withPatch(npmPatchedAlias, `{"integrity": "sha512-DDDD"}`),
+			[]string{patched, plain}, 0},
+		{"same invalid patch integrity", withPatch(alsoPatched(`{"integrity": "sha512-DDDD"}`),
+			`{"integrity": "sha512-DDDD"}`), []string{plain}, 0},
+		{"no patch integrity", withPatch(npmPatchedAlias, `{"path": "p"}`),
+			[]string{patched, plain}, 0},
+		{"null patch", withPatch(npmPatchedAlias, `null`), []string{plain}, 0},
+		// arborist interpolates the integrity into its store key, so an absent one keys as the
+		// string "undefined" and apart from an empty string.
+		{"absent and empty integrity", withPatch(alsoPatched(`{"path": "p"}`), `{"integrity": ""}`),
+			[]string{patched, plain}, 0},
+		{"absent and undefined integrity", withPatch(alsoPatched(`{"path": "p"}`),
+			`{"integrity": "undefined"}`), []string{plain}, 0},
+		{"string patch", withPatch(npmPatchedAlias, `"p"`), []string{plain}, 1},
+		{"integrity not a string", withPatch(npmPatchedAlias, `{"integrity": 1}`),
+			[]string{plain}, 1},
+		{"null integrity", withPatch(npmPatchedAlias, `{"integrity": null, "path": "p"}`),
+			[]string{plain}, 1},
+		// npm's JSON.parse keeps the last of a repeated key and matches a key's case.
+		{"repeated integrity, last a string", withPatch(npmPatchedAlias,
+			`{"integrity": 1, "integrity": "sha512-DDDD"}`), []string{patched, plain}, 0},
+		{"repeated patched, last a record", withPatch(npmPatchedAlias,
+			`"p", "patched": {"integrity": "`+digest+`"}`), []string{patched, plain}, 0},
+		{"repeated patched, last null", withPatch(npmPatchedAlias, `{"integrity": 1}, "patched": null`),
+			[]string{plain}, 0},
+		{"uppercase key", strings.Replace(npmPatchedAlias, `"patched": {`, `"PATCHED": {`, 1),
+			[]string{plain}, 0},
+		{"uppercase integrity", withPatch(alsoPatched(`{"integrity": "sha512-DDDD"}`),
+			`{"INTEGRITY": "sha512-DDDD"}`), []string{patched, plain}, 0},
+	}
+	for _, testCase := range cases {
+		result := parseNPM([]byte(testCase.lock))
+		if result.Malformed || result.DroppedValues != 0 || result.Dropped != testCase.dropped {
+			t.Errorf("%s: result = %+v, want %d dropped and no value dropped", testCase.name, result,
+				testCase.dropped)
+		}
+		if got := briefs(result); !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: entries = %q, want %q", testCase.name, got, testCase.want)
+		}
+	}
+	// npm writes the same records in the hidden lockfile, at version 3 and without the project
+	// entry.
+	hidden := `{"lockfileVersion": 3, "requires": true, "packages": {` +
+		npmPatchedAlias[strings.Index(npmPatchedAlias, `"node_modules/alternate"`):]
+	result := parseNPMHidden([]byte(hidden))
+	clean(t, result)
+	if got, want := briefs(result), []string{
+		"is-number@7.0.0 -/dev remote registry.npmjs.org ++",
+		"is-number@7.0.0 -/prod remote registry.npmjs.org ++",
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("hidden lockfile entries = %q, want %q", got, want)
+	}
+}
+
+// TestNPMPatchRecordMustBeApplicable: arborist applies a patch record only with a path and the
+// integrity of the file at it, so a record without either, or with an integrity npm does not
+// write, is NULL, and a path that is not a string is a record npm does not write.
+func TestNPMPatchRecordMustBeApplicable(t *testing.T) {
+	for record, want := range map[string]string{
+		`{"integrity": "` + integrityA + `", "path": "p.patch"}`: patchedYes,
+		`{}`:                                  "",
+		`{"path": "p.patch"}`:                 "",
+		`{"integrity": "` + integrityA + `"}`: "",
+		`{"integrity": "` + integrityA + `", "path": ""}`: "",
+		`{"integrity": "sha512-DDDD", "path": "p.patch"}`: "",
+		// arborist compares the file's sha512 SRI with the record as a string.
+		`{"integrity": "` + sri("sha1", "a") + `", "path": "p.patch"}`:              "",
+		`{"integrity": "` + integrityA + ` ` + integrityB + `", "path": "p.patch"}`: "",
+		`{"integrity": "` + integrityA + `?opt", "path": "p.patch"}`:                "",
+		`{"integrity": "` + integrityA + `", "path": 5}`:                            "dropped",
+	} {
+		result := parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "1.0.0", "patched": ` + record + `}}}`))
+		switch got := patchedColumn(result); {
+		case want == "dropped":
+			if result.Dropped != 1 || len(got) != 0 {
+				t.Errorf("%s: %+v, want the entry dropped", record, result)
+			}
+		case !reflect.DeepEqual(got, []string{want}):
+			t.Errorf("%s: patched = %q, want %q", record, got, want)
+		}
+	}
+}
+
+// TestParseNPMMembersAreExactAndLast: npm reads a lockfile with JSON.parse, which matches a key
+// exactly and keeps the last of a repeated key, so a member in another case is not read, and only
+// the last occurrence of a field decides its value and whether its type is one npm writes, in a
+// `packages` entry, the hidden lockfile, the project entry and a version 1 `dependencies` entry.
+func TestParseNPMMembersAreExactAndLast(t *testing.T) {
+	registry := `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`
+	packages := `"node_modules/a": {` + registry + `, "version": "1.0.0", "VERSION": "2.0.0",
+	    "integrity": "` + integrityA + `", "Integrity": "` + integrityB + `", "DEV": true, "Link": true},
+	  "node_modules/b": {"version": 1, "version": "1.0.0", "dev": "yes", "dev": true,
+	    "resolved": 1, "resolved": false},
+	  "node_modules/c": {"version": "1.0.0", "version": null, ` + registry + `},
+	  "node_modules/d": {"version": "1.0.0", "hasInstallScript": 1, "hasInstallScript": true,
+	    "integrity": "` + integrityC + `", "integrity": null}`
+	want := []string{"a@1.0.0 indirect/prod remote registry.npmjs.org ++", "b@1.0.0 indirect/dev - - -",
+		"d@1.0.0 indirect/prod - - -"}
+	lock := `{"lockfileVersion": 3, "packages": {
+	  "": {"name": 1, "name": "app", "dependencies": {"e": "1.0.0"}},
+	  ` + packages + `}}`
+	result := parseNPM([]byte(lock))
+	if result.Malformed || result.Dropped != 1 || result.DroppedValues != 0 {
+		t.Errorf("package-lock.json: result = %+v, want 1 dropped", result)
+	}
+	if got := briefs(result); !reflect.DeepEqual(got, want) {
+		t.Errorf("package-lock.json: entries = %q, want %q", got, want)
+	}
+	for _, entry := range result.Entries {
+		if entry.Name == "d" && entry.InstallScript != installScriptYes {
+			t.Errorf("d: install script %q, want %q", entry.InstallScript, installScriptYes)
+		}
+	}
+	hidden := parseNPMHidden([]byte(`{"lockfileVersion": 3, "packages": {` + packages + `}}`))
+	for index := range want {
+		want[index] = strings.Replace(want[index], "indirect/", "-/", 1)
+	}
+	if got := briefs(hidden); hidden.Dropped != 1 || !reflect.DeepEqual(got, want) {
+		t.Errorf("hidden lockfile: entries = %q, dropped %d, want %q and 1 dropped", got,
+			hidden.Dropped, want)
+	}
+	// A project entry whose last dependency map is an object is read, whatever came before it.
+	if result := parseNPM([]byte(`{"lockfileVersion": 3, "packages": {
+	  "": {"dependencies": 1, "dependencies": {"a": "1.0.0"}, "WORKSPACES": ["a"]},
+	  "node_modules/a": {"version": "1.0.0"}}}`)); result.Malformed ||
+		!reflect.DeepEqual(briefs(result), []string{"a@1.0.0 direct_root/prod - - -"}) {
+		t.Errorf("project entry: %+v, want a listed as direct_root", result)
+	}
+	// JSON.parse keeps the last of a repeated `packages` key too, so an earlier project entry that
+	// npm would not write does not refuse the file, and an earlier package entry is not listed.
+	repeated := parseNPM([]byte(`{"lockfileVersion": 4, "packages": {
+	  "": {"version": 1}, "node_modules/a": {"version": 1},
+	  "": {"name": "app", "dependencies": {"a": "1.0.0"}}, "node_modules/a": {"version": "1.0.0"},
+	  "node_modules/b": {"version": "2.0.0"}, "node_modules/b": {"version": "3.0.0"}}}`))
+	if got, want := briefs(repeated), []string{"a@1.0.0 direct_root/prod - - -",
+		"b@3.0.0 indirect/prod - - -"}; repeated.Malformed || repeated.Dropped != 0 ||
+		!reflect.DeepEqual(got, want) {
+		t.Errorf("repeated packages keys: %+v, want %q", repeated, want)
+	}
+	version1 := parseNPM([]byte(`{"lockfileVersion": 1, "dependencies": {
+	  "a": {"version": 2, "version": "1.0.0", "Version": "2.0.0", "dev": 1, "dev": true,
+	    "dependencies": 1, "dependencies": {"b": {"version": "1.0.0"}}},
+	  "c": {"version": "1.0.0", "version": null, ` + registry + `}}}`))
+	if got, want := briefs(version1), []string{"a@1.0.0 -/dev - - -", "b@1.0.0 -/prod - - -"}; version1.Dropped != 1 ||
+		!reflect.DeepEqual(got, want) {
+		t.Errorf("version 1: entries = %q, dropped %d, want %q and 1 dropped", got, version1.Dropped, want)
 	}
 }
 
@@ -967,7 +1237,7 @@ var yarnClassic = `# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECT
     lodash "^4.17.0"
     "@other/x" "^1"
 
-alias@npm:real@^1.0.0:
+"alias@npm:real@^1.0.0":
   version "1.0.5"
   resolved "https://registry.yarnpkg.com/real/-/real-1.0.5.tgz#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   integrity ` + integrityB + `
@@ -1087,7 +1357,7 @@ func TestParseYarnBerry(t *testing.T) {
 		"lodash@4.17.21 indirect/- remote - +",
 		"real@1.0.5 direct_root/- remote - +",
 		"tarball@3.0.0 indirect/- remote example.com +",
-		"typescript@5.3.3 direct_root/- - - -",
+		"typescript@5.3.3 direct_root/- remote - -",
 	}
 	if got := briefs(result); !reflect.DeepEqual(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
@@ -1108,6 +1378,18 @@ func TestParseYarnBerry(t *testing.T) {
 // TestParseYarnBerryExplicitKeyHeader: Berry's stringifySyml writes a header longer than 1,024
 // characters as `? header` with `:` alone on the next line. Such a header is read like any other,
 // and a `? header` that no `:` line follows is malformed at the header, as is one in Classic.
+// TestParseYarnBerryExplicitKeyBlankLine: js-yaml reads blank and comment lines between a long
+// header's `? header` line and its `:` line as separation.
+func TestParseYarnBerryExplicitKeyBlankLine(t *testing.T) {
+	data := "__metadata:\n  version: 8\n\n? \"a@npm:^1.0.0\"\n\n# note\n:\n  version: 1.0.0\n" +
+		"  resolution: \"a@npm:1.0.0\"\n"
+	result := parseYarn([]byte(data))
+	clean(t, result)
+	if got, want := briefs(result), []string{"a@1.0.0 -/- remote - -"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("entries = %q, want %q", got, want)
+	}
+}
+
 func TestParseYarnBerryExplicitKeyHeader(t *testing.T) {
 	var descriptors []string
 	for index := range 60 {
@@ -1237,7 +1519,7 @@ func TestParseYarnBerryLocatorBinding(t *testing.T) {
 	want := []string{
 		"link-dep@2.0.0 direct_workspace/- local - -",
 		"other@3.0.0 indirect/- local - -",
-		"patched@1.0.0 direct_root/- - - -",
+		"patched@1.0.0 direct_root/- remote - -",
 		"portal-dep@1.0.0 direct_root/- local - -",
 	}
 	if got := briefs(result); !reflect.DeepEqual(got, want) {
@@ -1667,7 +1949,7 @@ func TestResolvedInfo(t *testing.T) {
 			"", "", false},
 		{"overlong host", "https://" + strings.Repeat("a", maxHostLen) + ".com/a.tgz", kindRemote, "", false},
 	} {
-		resolved, ok := resolvedInfo(testCase.raw)
+		resolved, ok := resolvedInfo(testCase.raw, false)
 		want := resolution{Kind: testCase.kind, Host: testCase.host}
 		if resolved != want || ok != testCase.ok {
 			t.Errorf("%s: resolvedInfo(%q) = %+v, %v, want %+v, %v", testCase.name, testCase.raw, resolved,
@@ -2024,14 +2306,32 @@ func TestCraftedFilesParseInLinearTime(t *testing.T) {
 		}
 		return built.String()
 	}
-	result := within(t, parsePnpm, laughs)
-	if result.Malformed || len(result.Entries) < 2 {
-		t.Fatalf("anchors: %+v", result)
-	}
-	for _, entry := range result.Entries[1:] {
-		if entry.Integrity != "" || entry.IntegrityRecorded {
-			t.Errorf("an alias was expanded into %+v", entry)
+	// Odd short inputs, empty flow items, lone commas and colons among them, are read or refused
+	// by every parser without a panic.
+	parsers := []func([]byte) parseResult{parsePnpm, parsePnpmWorkspace, parseYarn, parseYarnState,
+		parsePnpmModules, parseNPM, parseBun, parseManifest, parsePnpData}
+	for _, odd := range []string{"", ":", ",", "{,}", "{:}", "[,]", "- ", "-", "---#", "...", "|",
+		"lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution: {,}\n",
+		"lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution: {:}\n",
+		"lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution: {, :, }\n",
+		"lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution:\n      :\n",
+		"lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    deprecated: |\n",
+		"__metadata:\n  version: 8\n\n\"a@patch:a@npm%3A1.0.0#&::\":\n  version: 1.0.0\n",
+		"__metadata:\n  version: 1\n\n\"a@patch:a@npm%3A1.0.0#\":\n  locations:\n    - \"node_modules/a\"\n",
+		"layoutVersion: 5\nx: |2\n skipped:\n", "extra: !<\n", "extra: !\n", "extra: &\n"} {
+		for _, parse := range parsers {
+			_ = parse([]byte(odd))
 		}
+	}
+	for _, reference := range []string{"patch:", "patch:#", "patch:#::", "patch:a#", "patch:@#x"} {
+		_ = patchedVersion(reference)
+	}
+	for _, locator := range []string{"", "::", "npm:1.0.0::", "npm:1.0.0::=", "npm:1.0.0::&&"} {
+		_, _ = yarnArchiveURL(locator)
+	}
+	// An anchor or alias in a resolution is refused, never expanded, in linear time.
+	if result := within(t, parsePnpm, laughs); !result.Malformed || len(result.Entries) != 0 {
+		t.Fatalf("anchors: %+v, want malformed", result)
 	}
 
 	berry := func(size int) string {
@@ -2327,11 +2627,44 @@ func checkParseAllocation(t *testing.T, fixtures map[string]sizeCapFixture) {
 			if listed := !strings.Contains(name, ", "); listed && len(result.Entries) != maxEntriesPerFile {
 				t.Errorf("%d entries, want %d", len(result.Entries), maxEntriesPerFile)
 			}
-			// The race detector inflates allocations, so only the record cap is checked under it.
-			if !raceEnabled && allocated > maxParseAllocation {
+			if allocated > maxParseAllocation {
 				t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
 			}
 		})
+	}
+}
+
+// TestNPMLongEscapedKeysDecodeOnce: a package-lock.json at the size cap whose `packages` keys are
+// long and escaped decodes and keeps each key once, so the parse stays within maxParseAllocation.
+func TestNPMLongEscapedKeysDecodeOnce(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation")
+	}
+	stem := `node_modules/\u0061` + strings.Repeat("a", 380)
+	data := lockfileAtTheCap(`{"lockfileVersion": 4, "packages": {`, ",", "}}", func(index int) string {
+		return `"` + stem + strconv.Itoa(index) + `":{}`
+	})
+	result, allocated := allocatedBy(parseNPM, data)
+	if result.Malformed || allocated > maxParseAllocation {
+		t.Errorf("malformed %v, allocated %d bytes, want at most %d", result.Malformed, allocated,
+			maxParseAllocation)
+	}
+}
+
+// TestNPMLastOccurrenceReplacesARefusal: a `packages` key npm would refuse on its own, such as a
+// project entry that is not an object, is read by its last occurrence, as JSON.parse keeps it,
+// and a refused last occurrence makes the file malformed whatever came before it.
+func TestNPMLastOccurrenceReplacesARefusal(t *testing.T) {
+	entries := `"node_modules/a": {"version": "1.0.0"}`
+	result := parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"": [], "": {"dependencies": {"a": "1.0.0"}}, ` +
+		entries + `}}`))
+	clean(t, result)
+	if got := briefs(result); !reflect.DeepEqual(got, []string{"a@1.0.0 direct_root/prod - - -"}) {
+		t.Errorf("entries = %q", got)
+	}
+	result = parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"": {}, "": [], ` + entries + `}}`))
+	if !result.Malformed {
+		t.Errorf("%+v, want malformed", result)
 	}
 }
 
@@ -2339,12 +2672,30 @@ func checkParseAllocation(t *testing.T, fixtures map[string]sizeCapFixture) {
 // whether listed or each rejected, is read only up to the record cap, so a parse allocates a
 // bounded amount however many records the file has.
 func TestParsersBoundMemoryAtTheSizeCap(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
 	number := strconv.Itoa
 	checkParseAllocation(t, map[string]sizeCapFixture{
 		"npm version 3": {parseNPM, `{"lockfileVersion": 3, "packages": {`, ",", "}}",
 			func(index int) string { return `"node_modules/p` + number(index) + `":{"version":"1.0.0"}` }},
 		"npm version 3, rejected": {parseNPM, `{"lockfileVersion": 3, "packages": {`, ",", "}}",
 			func(index int) string { return `"node_modules/p` + number(index) + `":{}` }},
+		"npm version 3 repeated members": {parseNPM, `{"lockfileVersion": 3, "packages": {`, ",", "}}",
+			func(index int) string {
+				return `"node_modules/p` + number(index) + `":{"VERSION":1,"version":1,"version":"1.0.0","dev":0,"dev":false}`
+			}},
+		"npm version 1 repeated members": {parseNPM, `{"lockfileVersion": 1, "dependencies": {`, ",", "}}",
+			func(index int) string {
+				return `"p` + number(index) + `":{"Version":1,"version":1,"version":"1.0.0","dependencies":1,"dependencies":null}`
+			}},
+		"npm version 3, one repeated key": {parseNPM, `{"lockfileVersion": 3, "packages": {`, ",", "}}",
+			func(int) string { return `"node_modules/p":{"version":"1.0.0"}` }},
+		"npm version 4 patched": {parseNPM, `{"lockfileVersion": 4, "packages": {`, ",", "}}",
+			func(index int) string {
+				return `"node_modules/p` + number(index) + `":{"version":"1.0.0","patched":{"integrity":"x` +
+					number(index) + `"}}`
+			}},
 		"npm version 1": {parseNPM, `{"lockfileVersion": 1, "dependencies": {`, ",", "}}",
 			func(index int) string { return `"p` + number(index) + `":{"version":"1.0.0"}` }},
 		"npm version 1, rejected": {parseNPM, `{"lockfileVersion": 1, "dependencies": {`, ",", "}}",
@@ -2366,6 +2717,47 @@ func TestParsersBoundMemoryAtTheSizeCap(t *testing.T) {
 				return "p" + number(index) + "@1:\n  version: 1.0.0\n  resolution: \"p" + number(index) + "@npm:1.0.0\"\n"
 			}},
 	})
+}
+
+// TestParseNPMEntryMembersBoundMemory: one npm entry made of members up to the size cap, distinct
+// or one repeated, in `packages` and in a version 1 `dependencies` tree, is read in one pass that
+// keeps a slice of each member it reads and decodes only the last occurrence, so the parse
+// allocates a bounded amount however many members the entry has.
+func TestParseNPMEntryMembersBoundMemory(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	// An escaped key, such as `\u0061`, is decoded rather than copied, the most a member costs.
+	escaped := `"` + string(rune('\\')) + `u0061":0`
+	members := map[string]func(int) string{
+		"distinct": func(index int) string { return `"m` + strconv.Itoa(index) + `":0` },
+		"repeated": func(int) string { return `"version":"1.0.0"` },
+		"escaped":  func(int) string { return escaped },
+	}
+	// The project entry is scanned once for its fields, its declarations and its workspace
+	// patterns, and its own members list nothing.
+	layouts := map[string]string{
+		"packages":  `{"lockfileVersion": 3, "packages": {"node_modules/a": {`,
+		"version 1": `{"lockfileVersion": 1, "dependencies": {"a": {`,
+		"project":   `{"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "1.0.0"}, "": {`,
+	}
+	for memberName, member := range members {
+		for layoutName, prefix := range layouts {
+			data := lockfileAtTheCap(prefix, ",", "}}}", member)
+			result, allocated := allocatedBy(parseNPM, data)
+			listed := len(result.Entries) == 1 && result.Dropped == 0
+			if memberName != "repeated" && layoutName != "project" {
+				listed = len(result.Entries) == 0 && result.Dropped == 1
+			}
+			if result.Malformed || !listed {
+				t.Errorf("%s, %s: %+v, want the entry read", memberName, layoutName, result)
+			}
+			if allocated > maxParseAllocation {
+				t.Errorf("%s, %s: allocated %d bytes, want at most %d", memberName, layoutName,
+					allocated, maxParseAllocation)
+			}
+		}
+	}
 }
 
 // TestGitRevisionsAreSeparateEntries: one git repository at two commits, with no integrity record,
@@ -2779,7 +3171,7 @@ func TestGitFileRepositories(t *testing.T) {
 		t.Errorf("entries = %q, want %q", got, want)
 	}
 	for raw, want := range map[string]bool{"git+file:///tmp/x#abc": true, "git+file:///tmp/x?q=1#abc": false} {
-		if resolved, ok := resolvedInfo(raw); resolved.Kind != kindGit || resolved.Host != "" || ok != want {
+		if resolved, ok := resolvedInfo(raw, false); resolved.Kind != kindGit || resolved.Host != "" || ok != want {
 			t.Errorf("%s: %+v, %v, want git with no host and ok %v", raw, resolved, ok, want)
 		}
 	}
@@ -2822,11 +3214,16 @@ func TestCutFlowItem(t *testing.T) {
 		}
 	}
 	for text, want := range map[string]string{
-		"'it''s'": "it's", `"a\"b"`: `a"b`, `"a\x41"`: `a\x41`, `"plain"`: "plain", "'x": "'x",
+		"'it''s'": "it's", `"a\"b"`: `a"b`, `"a\x41"`: "aA", `"plain"`: "plain", "'x": "'x",
+		`"\L\uD83D\uDE00"`: "\u2028\U0001F600",
 	} {
 		if got := unquote(text); got != want {
 			t.Errorf("unquote(%q) = %q, want %q", text, got, want)
 		}
+	}
+	// A Classic string is JSON, so a YAML-only escape stays as written.
+	if got := unquoteJSON(`"a\x41"`); got != `a\x41` {
+		t.Errorf("unquoteJSON = %q, want a\\x41", got)
 	}
 }
 
@@ -2955,7 +3352,7 @@ func TestNonRegistryEntryWithoutASemanticVersionIsSkipped(t *testing.T) {
 			"\"hammerjs@git+https://github.com/o/hammer.js.git\":\n  version \"1.0.7dev\"\n" +
 			"  resolved \"git+https://github.com/o/hammer.js.git#0123456789abcdef\"\n\n" +
 			"shorthand@o/shorthand:\n  version \"dev\"\n  resolved \"https://codeload.github.com/o/shorthand/tar.gz/abc\"\n\n" +
-			"local@file:../local:\n  version \"dev\"\n\n" +
+			"\"local@file:../local\":\n  version \"dev\"\n\n" +
 			"bad@^1.0.0:\n  version \"1.0.x\"\n  resolved \"https://registry.yarnpkg.com/bad/-/bad-1.0.0.tgz\"\n")),
 			wantDropped: 1},
 		"Yarn Berry": {result: parseYarn([]byte("__metadata:\n  version: 8\n\n" +
@@ -3022,6 +3419,10 @@ func TestYarnBerryArchiveURLIsCheckedAsTheLocation(t *testing.T) {
 	for locator, want := range map[string]string{
 		"npm:1.0.0": "", "npm:1.0.0::__archiveUrl=https%3A%2F%2Fa.example%2Fb+c.tgz": "https://a.example/b c.tgz",
 		"npm:1.0.0::x=1&__archiveUrl=https%3A%2F%2Fa.example%2F": "https://a.example/",
+		"npm:1.0.0::%5F%5FarchiveUrl=https%3A%2F%2Fa.example%2F": "https://a.example/",
+		// querystring.parse reads the first only, as one string.
+		"npm:1.0.0::__archiveUrl=https%3A%2F%2Fa.example%2F" + strings.Repeat("&", 1000) +
+			"__archiveUrl=https%3A%2F%2Fb.example%2F": "https://a.example/",
 	} {
 		if got, unread := yarnArchiveURL(locator); got != want || unread {
 			t.Errorf("yarnArchiveURL(%q) = %q, %v, want %q", locator, got, unread, want)
@@ -3029,6 +3430,16 @@ func TestYarnBerryArchiveURLIsCheckedAsTheLocation(t *testing.T) {
 	}
 	if got, unread := yarnArchiveURL("npm:1.0.0::__archiveUrl=%zz"); got != "" || !unread {
 		t.Errorf("an undecodable archive URL = %q, %v, want empty and unread", got, unread)
+	}
+	// querystring.parse gives a repeated binding as an array, which NpmHttpFetcher refuses, and
+	// does not read one past its 1,000th field, so neither names the location.
+	for _, locator := range []string{
+		"npm:1.0.0::__archiveUrl=https%3A%2F%2Fa.example%2F&__archiveUrl=https%3A%2F%2Fb.example%2F",
+		"npm:1.0.0::x=1" + strings.Repeat("&", 1000) + "__archiveUrl=https%3A%2F%2Fa.example%2F",
+	} {
+		if got, unread := yarnArchiveURL(locator); got != "" || !unread {
+			t.Errorf("yarnArchiveURL(%.60q) = %q, %v, want empty and unread", locator, got, unread)
+		}
 	}
 }
 
@@ -3047,7 +3458,8 @@ func TestYarnArchiveURLThatDoesNotDecode(t *testing.T) {
 }
 
 // TestYarnBerryPatchLocatorsAreSeparateEntries: two patches of one registry version are two
-// entries, each recorded by Yarn's cache checksum, and neither merges with the unpatched package.
+// entries, each recorded by Yarn's cache checksum, remote as the registry locator they patch, and
+// patched, and neither merges with the unpatched package.
 func TestYarnBerryPatchLocatorsAreSeparateEntries(t *testing.T) {
 	patch := func(file, hash string) string {
 		return "a@patch:a@npm%3A1.0.0#./" + file + "::version=1.0.0&hash=" + hash +
@@ -3061,9 +3473,13 @@ func TestYarnBerryPatchLocatorsAreSeparateEntries(t *testing.T) {
 		"\"\n  checksum: 10c0/cccc\n"
 	result := parseYarn([]byte(data))
 	clean(t, result)
-	want := []string{"a@1.0.0 -/- - - +", "a@1.0.0 -/- - - +", "a@1.0.0 -/- remote - +"}
+	want := []string{"a@1.0.0 -/- remote - +", "a@1.0.0 -/- remote - +", "a@1.0.0 -/- remote - +"}
 	if got := briefs(result); !reflect.DeepEqual(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
+	}
+	if got := patchedColumn(result); !reflect.DeepEqual(got, []string{patchedNo, patchedYes,
+		patchedYes}) {
+		t.Errorf("patched = %q, want the registry copy 0 and each patch 1", got)
 	}
 }
 
@@ -3695,7 +4111,7 @@ func TestNPMWorkspacePatternElementsAreCounted(t *testing.T) {
 func TestCredentialInAnyLocationIsCounted(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a", 36)
 	for _, location := range []string{"git+file:///tmp/" + token, "custom://" + token, "dir/" + token} {
-		if _, ok := resolvedInfo(location); ok {
+		if _, ok := resolvedInfo(location, false); ok {
 			t.Errorf("resolvedInfo(%q) is ok, want the credential counted", location)
 		}
 	}
@@ -3930,7 +4346,8 @@ func TestManyMembersAreReadWithoutADecoder(t *testing.T) {
 }
 
 // TestValidHostLabelsAndPorts: a host's labels are 1 to 63 characters with a letter or digit at
-// both ends, and a port is 1 to 65535. An IPv4 address passes.
+// both ends, and a port is 1 to 65535. An IPv4 address passes in its dotted-decimal form only, and
+// a label starting `xn--` does not.
 func TestValidHostLabelsAndPorts(t *testing.T) {
 	for host, want := range map[string]bool{
 		"registry.npmjs.org": true, "example.com:8080": true, "example.com:1": true,
@@ -3939,10 +4356,35 @@ func TestValidHostLabelsAndPorts(t *testing.T) {
 		"example.com:0":                  false, "example.com:99999": false, "example.com:65536": false,
 		"example-.com": false, "a-.b": false, "a.-b": false, "a..b": false,
 		strings.Repeat("a", 64) + ".com": false,
+		// A label an IDNA implementation checks, and an IPv4 address in a form URL parsers rewrite.
+		"xn--nxasmq6b.example": false, "registry.xn--p1ai": false, "127.1": false,
+		"0x7f.0.0.1": false, "1.2.3.04": false, "1.2.3.4.5": false, "256.1.1.1": false, "0x": false,
+		"127.0.0.1:8080": true, "xn.example.com": true, "1.2.3.example": true, "a.0x7g": true,
 	} {
-		if got := validHost(host); got != want {
+		if got := validHost(host, true); got != want {
 			t.Errorf("validHost(%q) = %v, want %v", host, got, want)
 		}
+	}
+	// git and ssh read a host as an address only when every label is a number.
+	for host, want := range map[string]bool{"build.0xabc": true, "1.2.3.example": true, "127.1": false,
+		"0x7f.0.0.1": false, "10.0.0.1": true, "registry.xn--p1ai": false} {
+		if got := validHost(host, false); got != want {
+			t.Errorf("ssh validHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+	if found, ok := resolvedInfo("git+ssh://git@build.0xabc/repo.git", false); !ok || found.Host != "build.0xabc" {
+		t.Errorf("git+ssh build.0xabc: %+v %v, want the host kept", found, ok)
+	}
+	// git fetches git+https with libcurl, which reads hosts as getaddrinfo does, and a plain
+	// https tarball is read by the WHATWG parser.
+	if found, ok := resolvedInfo("git+https://build.0xabc/repo.git", false); !ok || found.Host != "build.0xabc" {
+		t.Errorf("git+https build.0xabc: %+v %v, want the host kept", found, ok)
+	}
+	if found, ok := resolvedInfo("git+https://127.1/repo.git", false); ok || found.Host != "" {
+		t.Errorf("git+https 127.1: %+v %v, want the host dropped", found, ok)
+	}
+	if found, ok := resolvedInfo("https://build.0xabc/a.tgz", false); ok || found.Host != "" {
+		t.Errorf("https build.0xabc: %+v %v, want the host dropped", found, ok)
 	}
 	gathered := newCollector("3")
 	gathered.add(candidate{name: "a", version: "1.0.0", resolved: "https://example.com:99999/a.tgz"})
@@ -4233,7 +4675,7 @@ func TestLocalAndGitFileLocationChecks(t *testing.T) {
 		"file:C:\\work\\foo": true, "file:///C:/work/foo": true, "file:../foo.tgz#abc": true,
 		"portal:../foo::locator=app%40workspace%3A.": true,
 	} {
-		if resolved, ok := resolvedInfo(raw); resolved.Kind != kindLocal || resolved.Host != "" || ok != want {
+		if resolved, ok := resolvedInfo(raw, false); resolved.Kind != kindLocal || resolved.Host != "" || ok != want {
 			t.Errorf("%s: %+v, %v, want local with no host and ok %v", raw, resolved, ok, want)
 		}
 	}
@@ -4241,7 +4683,7 @@ func TestLocalAndGitFileLocationChecks(t *testing.T) {
 		"git+file://user:hunter2@localhost/tmp/repo.git#abcdef": false, "git+file://bob@localhost/tmp/repo.git#a": false,
 		"git+file://git@localhost/tmp/repo.git#a": true, "git+file:///tmp/x?q=1#abc": false, "git+file:///tmp/x#abc": true,
 	} {
-		if resolved, ok := resolvedInfo(raw); resolved.Kind != kindGit || resolved.Host != "" || ok != want {
+		if resolved, ok := resolvedInfo(raw, false); resolved.Kind != kindGit || resolved.Host != "" || ok != want {
 			t.Errorf("%s: %+v, %v, want git with no host and ok %v", raw, resolved, ok, want)
 		}
 	}
@@ -4264,7 +4706,7 @@ func TestResolvedHostAsWritten(t *testing.T) {
 		"https://[::1]:8080/a.tgz":                                     {Kind: kindRemote},
 		"git+ssh://git@github.com:/o/r.git#0123456789abcdef0123456789": {Kind: kindGit},
 	} {
-		resolved, ok := resolvedInfo(raw)
+		resolved, ok := resolvedInfo(raw, false)
 		if resolved != want || ok != (want.Host != "") {
 			t.Errorf("%s: %+v, %v, want %+v and ok %v", raw, resolved, ok, want, want.Host != "")
 		}
@@ -4494,6 +4936,8 @@ func TestNPMLookupsPastTheNameCapAreStable(t *testing.T) {
 // no `tarball` in its resolution, and pnpm rebuilds it from the key (PR #11410), so the key's path
 // is the location: the entry is local, two such tarballs at one version with no integrity are two
 // rows, and the path is checked for a credential format. One with a `tarball` field is unchanged.
+// A git-hosted tarball those versions wrote the same way is read as pnpm reads it, as a registry
+// package with no location, because pnpm rebuilds only a `file:` one.
 func TestParsePnpmFileTarballWithoutTarballField(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A1b2", 9)
 	data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
@@ -4501,10 +4945,12 @@ func TestParsePnpmFileTarballWithoutTarballField(t *testing.T) {
 		"  two@file:../a/two.tgz:\n    resolution: {}\n    version: 2.0.0\n\n" +
 		"  two@file:../b/two.tgz:\n    resolution: {}\n    version: 2.0.0\n\n" +
 		"  three@file:../three-" + token + ".tgz:\n    resolution: {}\n    version: 3.0.0\n\n" +
-		"  four@file:../four.tgz:\n    resolution: {tarball: file:../four.tgz}\n    version: 4.0.0\n"
+		"  four@file:../four.tgz:\n    resolution: {tarball: file:../four.tgz}\n    version: 4.0.0\n\n" +
+		"  five@https://codeload.github.com/owner/five/tar.gz/0123456789abcdef0123456789abcdef01234567:\n" +
+		"    resolution: {integrity: " + integrityB + "}\n    version: 5.0.0\n"
 	result := parsePnpm([]byte(data))
-	want := []string{"four@4.0.0 -/- local - -", "tar-gz-pkg@1.0.0 -/- local - ++", "three@3.0.0 -/- local - -",
-		"two@2.0.0 -/- local - -", "two@2.0.0 -/- local - -"}
+	want := []string{"five@5.0.0 -/- remote - ++", "four@4.0.0 -/- local - -", "tar-gz-pkg@1.0.0 -/- local - ++",
+		"three@3.0.0 -/- local - -", "two@2.0.0 -/- local - -", "two@2.0.0 -/- local - -"}
 	if got := briefs(result); !reflect.DeepEqual(got, want) || result.DroppedValues != 1 {
 		t.Errorf("entries = %q, dropped values %d, want %q and one dropped value", got, result.DroppedValues, want)
 	}
@@ -4768,7 +5214,8 @@ func TestParsePnpmDocumentsResolveTheirOwnDeclarations(t *testing.T) {
 		"---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      foo:\n" +
 		"        specifier: ^1.0.0\n        version: 1.0.0\n    devDependencies:\n      shared:\n" +
 		"        specifier: ^1.0.0\n        version: 1.0.0\npackages:\n  cfg@1.0.0:\n" + resolution(integrityB) +
-		"  foo@1.0.0:\n" + resolution(integrityB) + "  shared@1.0.0:\n" + resolution(integrityA)
+		"  foo@1.0.0:\n" + resolution(integrityB) + "  shared@1.0.0:\n" + resolution(integrityA) +
+		"snapshots:\n  cfg@1.0.0: {}\n  foo@1.0.0: {}\n  shared@1.0.0: {}\n"
 	result := parsePnpm([]byte(data))
 	clean(t, result)
 	byIntegrity := map[string]string{}
@@ -5121,7 +5568,8 @@ func TestPnpmSetupTypesMergeByRank(t *testing.T) {
 		"setup only": {"---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\npackages: {}\n",
 			[]string{"cfg@1.0.0 direct_root/config remote - ++", "pnpm@11.0.0 direct_root/config remote - ++"}},
 		"declared by the project": {"---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n" +
-			"      pnpm:\n        specifier: 11.0.0\n        version: 11.0.0\npackages:\n  pnpm@11.0.0:\n" + resolution,
+			"      pnpm:\n        specifier: 11.0.0\n        version: 11.0.0\npackages:\n  pnpm@11.0.0:\n" + resolution +
+			"snapshots:\n  pnpm@11.0.0: {}\n",
 			[]string{"cfg@1.0.0 direct_root/config remote - ++", "pnpm@11.0.0 direct_root/dev remote - ++"}},
 	} {
 		result := parsePnpm([]byte(setup + testCase.lockfile))
@@ -5443,6 +5891,134 @@ func TestParsePnpmGitSubdirectoriesAreTwoArtifacts(t *testing.T) {
 		if len(result.Entries) != 2 {
 			t.Errorf("%s: entries = %q, want two", name, briefs(result))
 		}
+	}
+}
+
+// TestParsePnpmGitHttpsHostTakesGitRules: a pnpm git resolution's https repository is fetched by
+// git, which reads a host as an address only when every label is a number, so a host whose last
+// label reads as a number under the WHATWG rule, such as build.0xabc, is still reported.
+func TestParsePnpmGitHttpsHostTakesGitRules(t *testing.T) {
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	result := parsePnpm([]byte("lockfileVersion: '9.0'\n\npackages:\n\n" +
+		"  tool@git+https://build.0xabc/o/r.git#" + commit + ":\n" +
+		"    resolution: {type: git, repo: https://build.0xabc/o/r.git, commit: " + commit + "}\n" +
+		"    name: tool\n    version: 1.0.0\n"))
+	clean(t, result)
+	if len(result.Entries) != 1 || result.Entries[0].Host != "build.0xabc" || result.DroppedValues != 0 {
+		t.Errorf("entries = %+v, dropped values %d, want build.0xabc and none dropped", result.Entries,
+			result.DroppedValues)
+	}
+}
+
+// TestAnEscapeJsYamlRefusesIsMalformed: js-yaml 3.14.1 and 4.1.0 throw for a double-quoted escape
+// outside the ones YAML defines (readDoubleQuotedScalar in loader.js), in a field, a header, a
+// dependency range, a pnpm key or a flow mapping value, so the file is malformed.
+func TestAnEscapeJsYamlRefusesIsMalformed(t *testing.T) {
+	berry := func(field, dependency string) string {
+		return "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: " + field + "\n  resolution: \"a@npm:1.0.0\"\n" +
+			"  dependencies:\n    left-pad: " + dependency + "\n\n\"b@npm:^2\":\n  version: 2.0.0\n  resolution: \"b@npm:2.0.0\"\n"
+	}
+	for name, data := range map[string]string{
+		"field":   berry(`"1.0.0\q"`, `"npm:^1"`),
+		"range":   berry(`"1.0.0"`, `"npm:^1\q"`),
+		"header":  "__metadata:\n  version: 8\n\n\"a@npm:^1\\q\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n",
+		"bad hex": berry(`"1.0.0\xZZ"`, `"npm:^1"`),
+	} {
+		if result := parseYarn([]byte(data)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	// Any Berry field and any pnpm value, key or list item is checked, not only those read.
+	for name, data := range map[string]string{
+		"Berry languageName": "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n  languageName: \"node\\q\"\n",
+		"Berry metadata":     "__metadata:\n  version: 8\n  cacheKey: \"10\\q\"\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n",
+	} {
+		if result := parseYarn([]byte(data)); !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	for name, data := range map[string]string{
+		"pnpm block value":  "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution:\n      integrity: \"sha512-\\q\"\n",
+		"pnpm snapshot key": "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\nsnapshots:\n\n  \"a@1.0.0\\q\": {}\n",
+		"pnpm flow entry":   "lockfileVersion: '9.0'\n\npackages:\n\n  ? a@1.0.0\n  : {resolution: {integrity: " + integrityA + "}, optional: true}\n",
+	} {
+		if result := parsePnpm([]byte(data)); !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	// js-yaml decodes YAML's own escapes, so a version written with one is read.
+	decoded := parseYarn([]byte("__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: \"\\x31.0.0\"\n  resolution: \"a@npm:1.0.0\"\n"))
+	if got := briefs(decoded); len(got) != 1 || got[0] != "a@1.0.0 -/- remote - -" {
+		t.Errorf("a version with a YAML escape = %q, want a@1.0.0", got)
+	}
+	if result := parseYarn([]byte(berry(`"1.0.0"`, `"npm:^1\x41"`))); result.Malformed {
+		t.Errorf("a defined escape: %+v, want it read", result)
+	}
+	pnpm := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: \"sha512-\\q\"}\n\n" +
+		"  b@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n"
+	if result := parsePnpm([]byte(pnpm)); !result.Malformed || len(result.Entries) != 0 {
+		t.Errorf("pnpm flow value: %+v, want malformed", result)
+	}
+	key := "lockfileVersion: '9.0'\n\npackages:\n\n  \"a@1.0.0\\q\":\n    resolution: {integrity: " + integrityA + "}\n"
+	if result := parsePnpm([]byte(key)); !result.Malformed {
+		t.Errorf("pnpm key: %+v, want malformed", result)
+	}
+}
+
+// TestALoneCarriageReturnIsALineBreak: js-yaml 3.14.1 and 4.1.0, and the fork pnpm uses, end a
+// line at a CR not followed by a LF (is_EOL and readLineBreak in loader.js), so the YAML files
+// are read so too. Yarn 1's lexer ends a comment only at a LF and keeps a CR in a string, so a
+// Classic yarn.lock with a lone CR after a `#` or inside quotes on its line is malformed rather
+// than guessed.
+func TestALoneCarriageReturnIsALineBreak(t *testing.T) {
+	pnpm := parsePnpm([]byte("lockfileVersion: '9.0'\r\rpackages:\r\r  a@1.0.0:\r    resolution: {integrity: " +
+		integrityA + "}\r  # comment\r  b@2.0.0:\r    resolution: {integrity: " + integrityB + "}\n"))
+	clean(t, pnpm)
+	if got := briefs(pnpm); len(got) != 2 {
+		t.Errorf("pnpm entries = %q, want a and b", got)
+	}
+	berry := parseYarn([]byte("# c\r__metadata:\r  version: 8\r\r\"a@npm:^1.0.0\":\r  version: 1.0.0\r" +
+		"  resolution: \"a@npm:1.0.0\"\r  # c\r\"b@npm:^1.0.0\":\r  version: 1.0.0\r  resolution: \"b@npm:1.0.0\"\r"))
+	clean(t, berry)
+	if got := briefs(berry); len(got) != 2 {
+		t.Errorf("Berry entries = %q, want a and b", got)
+	}
+	for _, data := range []string{"# yarn lockfile v1\n\n# c\ra@^1:\n  version \"1.0.0\"\n",
+		"# yarn lockfile v1\n\na@^1:\n  version \"1.\r0.0\"\n"} {
+		if classic := parseYarn([]byte(data)); !classic.Malformed || len(classic.Entries) != 0 {
+			t.Errorf("Classic result = %+v, want malformed", classic)
+		}
+	}
+	// readPlainScalar ends a line at a CR alone too, and continues the scalar only on a line
+	// indented at least as far, so a value split by one with the rest at column 0 is refused.
+	split := parseYarn([]byte("__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n" +
+		"  resolution: \"a@npm:1.0.0\"\n  languageName: foo\rbar\n\"b@npm:^2\":\n  version: 2.0.0\n" +
+		"  resolution: \"b@npm:2.0.0\"\n"))
+	if !split.Malformed {
+		t.Errorf("a plain value split by a CR: %+v, want malformed", split)
+	}
+	// Yarn never writes a CR alone, so a Classic file with one anywhere, even where Yarn 1 reads
+	// it as a line break or after a string or a comment, is malformed at its line.
+	for data, line := range map[string]int{
+		"# yarn lockfile v1\n\na@^1:\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz#abc\"\r": 5,
+		"# yarn lockfile v1\n\nfoo@^1:\r  version \"1.0.0\"\n":                                                                3,
+		"# yarn lockfile v1\n\nfoo@^1:\n  version \"1.0.0\"\n  extra \"x\"#note\rbar@^2:\n":                                   5,
+		"# yarn lockfile v1\n\nfoo@^1:\n  version \"1.0.0\"\r# comment\rbar@^2:\n":                                            4,
+		"# yarn lockfile v1\n\n\r# note\ra@^1:\n":                                                                             3,
+		"# yarn lockfile v1\n\nfoo@^1:\n  version \"1.0.0\"\r":                                                                4,
+	} {
+		if got := parseYarn([]byte(data)); !got.Malformed || got.ErrorLine != line ||
+			len(got.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed at line %d", data, got, line)
+		}
+	}
+	crlf := parseYarn([]byte("# yarn lockfile v1\r\n\r\nfoo@^1:\r\n  version \"1.0.0\"\r\n"))
+	clean(t, crlf)
+	if got := briefs(crlf); len(got) != 1 {
+		t.Errorf("Classic CR LF entries = %q, want foo", got)
+	}
+	if parsePnpmWorkspace([]byte("packages: []\rignorePatchFailures: true\n")).PatchFailuresUnset {
+		t.Error("pnpm-workspace.yaml setting after a lone CR read as unset")
 	}
 }
 
@@ -6069,5 +6645,2470 @@ func TestNPMRepeatedKeysKeepTheLast(t *testing.T) {
 	result = parseNPM([]byte(long.String()))
 	if !result.Truncated || !result.RecordCapReached || result.Malformed {
 		t.Errorf("a repeat past the indexed members: %+v, want truncated", result)
+	}
+}
+
+// TestPatchedColumn: each format marks a package its package manager patched as 1 and keeps the
+// kind and host of the bytes it patched, marks any other package 0, and refuses a patch record its
+// package manager's reader refuses.
+func TestPatchedColumn(t *testing.T) {
+	type want struct{ brief, patched string }
+	check := func(t *testing.T, result parseResult, wants []want) {
+		t.Helper()
+		var got []want
+		for _, entry := range result.Entries {
+			got = append(got, want{brief(entry), entry.Patched})
+		}
+		if !reflect.DeepEqual(got, wants) {
+			t.Errorf("entries = %q, want %q", got, wants)
+		}
+	}
+	t.Run("npm version 4", func(t *testing.T) {
+		data := `{"lockfileVersion": 4, "packages": {"": {"dependencies": {"a": "1.0.0", "b": "1.0.0"}},
+		  "node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz",
+		    "integrity": "` + integrityA + `", "patched": {"path": "patches/a.patch", "integrity": "` + integrityB + `"}},
+		  "node_modules/b": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/b/-/b-1.0.0.tgz",
+		    "integrity": "` + integrityB + `"}}}`
+		result := parseNPM([]byte(data))
+		clean(t, result)
+		check(t, result, []want{{"a@1.0.0 direct_root/prod remote registry.npmjs.org ++", "1"},
+			{"b@1.0.0 direct_root/prod remote registry.npmjs.org ++", "0"}})
+	})
+	t.Run("npm version 1", func(t *testing.T) {
+		data := `{"lockfileVersion": 1, "dependencies": {"a": {"version": "1.0.0"}}}`
+		check(t, parseNPM([]byte(data)), []want{{"a@1.0.0 -/prod - - -", "0"}})
+	})
+	t.Run("Yarn Classic", func(t *testing.T) {
+		data := "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz\"\n"
+		check(t, parseYarn([]byte(data)), []want{{"a@1.0.0 -/- remote registry.yarnpkg.com -", "0"}})
+	})
+	t.Run("Yarn Berry", func(t *testing.T) {
+		archive := "a@patch:a@npm%3A1.0.0%3A%3A__archiveUrl=https%253A%252F%252Fmirror.example.com%252Fa.tgz#./a.patch::locator=w%40workspace%3A.&version=1.0.0&hash=111"
+		gitPatch := "g@patch:g@https%3A%2F%2Fgithub.com%2Fo%2Fg.git%23commit=abc#./g.patch::locator=w%40workspace%3A.&version=2.0.0&hash=222"
+		builtin := "typescript@patch:typescript@npm%3A5.3.3#optional!builtin<compat/typescript>::locator=w%40workspace%3A.&version=5.3.3&hash=e012d7"
+		data := "__metadata:\n  version: 8\n\n" +
+			"\"" + archive + "\":\n  version: 1.0.0\n  resolution: \"" + archive + "\"\n\n" +
+			"\"" + gitPatch + "\":\n  version: 2.0.0\n  resolution: \"" + gitPatch + "\"\n\n" +
+			"\"typescript@npm:5.3.3\":\n  version: 5.3.3\n  resolution: \"typescript@npm:5.3.3\"\n\n" +
+			"\"" + builtin + "\":\n  version: 5.3.3\n  resolution: \"" + builtin + "\"\n"
+		result := parseYarn([]byte(data))
+		clean(t, result)
+		check(t, result, []want{{"a@1.0.0 -/- remote mirror.example.com -", "1"},
+			{"g@2.0.0 -/- git github.com -", "1"}, {"typescript@5.3.3 -/- remote - -", "0"},
+			{"typescript@5.3.3 -/- remote - -", ""}})
+	})
+	t.Run("Yarn Berry optional and nested patches", func(t *testing.T) {
+		// The outer locator of nested is an optional patch of a required patch of a git locator,
+		// and deep is nine patch locators of an npm locator, one more than are unwrapped.
+		nested := "n@patch:n@patch%3An@https%253A%252F%252Fgithub.com%252Fo%252Fn.git%2523commit=abc%23./n.patch%3A%3Alocator%3Dw%2540workspace%253A.%26version=1.0.0&hash=1#optional!./o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=2"
+		encode := strings.NewReplacer("%", "%25", ":", "%3A", "#", "%23")
+		deep := "d@npm:1.0.0"
+		for range 9 {
+			deep = "d@patch:" + encode.Replace(deep) + "#./d.patch"
+		}
+		// A version picks the Yarn majors that write it: 3 Yarn 2, 4 Yarn 2 or 3.0, 5 and 6 Yarn 3,
+		// 7 and later Yarn 4. Where the majors that may have written the file disagree, NULL.
+		for name, test := range map[string]struct{ version, locator, brief, patched string }{
+			"optional user patch":        {"8", "o@patch:o@npm%3A1.0.0#optional!./o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"optional and required":      {"8", "o@patch:o@npm%3A1.0.0#optional!./o.patch&./p.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", "1"},
+			"Yarn 3 builtin":             {"6", "o@patch:o@npm%3A1.0.0#~builtin<compat/typescript>::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"Yarn 3 tilde slash":         {"6", "o@patch:o@npm%3A1.0.0#~/.yarn/patches/o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"Yarn 3 optional! is a path": {"6", "o@patch:o@npm%3A1.0.0#optional!./o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", "1"},
+			"Yarn 2 or 3.0 tilde":        {"4", "o@patch:o@npm%3A1.0.0#~builtin<compat/typescript>::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"Yarn 2 or 3.0 plain path":   {"4", "o@patch:o@npm%3A1.0.0#./o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", "1"},
+			"Yarn 2 tilde is a path":     {"3", "o@patch:o@npm%3A1.0.0#~builtin<compat/typescript>::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", "1"},
+			"Yarn 4 tilde is a path":     {"8", "o@patch:o@npm%3A1.0.0#~builtin<compat/typescript>::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", "1"},
+			"project path":               {"8", "o@patch:o@npm%3A1.0.0#~/.yarn/patches/o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", "1"},
+			"no patch path":              {"8", "o@patch:o@npm%3A1.0.0#::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"undecodable patch path":     {"8", "o@patch:o@npm%3A1.0.0#./o%zz.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"nested in a required patch": {"8", nested, "n@1.0.0 -/- git github.com -", "1"},
+			// Yarn fails the install on a required patch at any depth, so an optional outer patch
+			// of a required inner one is patched.
+			"undecodable list at a depth": {"6", "lodash@patch:lodash@patch%3Alodash%40npm%253A4.17.21%23patches%252Finner.patch#patches%2F%ZZ.patch::locator=w%40workspace%3A.&version=4.17.21",
+				"lodash@1.0.0 -/- remote - -", ""},
+			"undecodable inner locator": {"6", "lodash@patch:lodash@npm%ZZ4.17.21#patches/foo.patch::locator=w%40workspace%3A.&version=4.17.21",
+				"lodash@1.0.0 -/- - - -", ""},
+			"patch list not UTF-8":    {"8", "o@patch:o@npm%3A1.0.0#%FF::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"inner locator not UTF-8": {"8", "o@patch:o@npm%3A1.0.0%FF#./o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- - - -", ""},
+			// parseRange decodes the whole source and needs a `#` with no `::` before it.
+			"name escape not decodable": {"8", "foo@patch:foo%zz@npm%3A1.0.0#./a.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "foo@1.0.0 -/- - - -", ""},
+			"encoded @":                 {"8", "foo@patch:foo%40npm%3A1.0.0#./a.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "foo@1.0.0 -/- remote - -", "1"},
+			":: before #":               {"8", "foo@patch:foo@npm%3A1.0.0::locator=w%40workspace%3A.&version=1.0.0#./a.patch", "foo@1.0.0 -/- - - -", ""},
+			"no #":                      {"8", "foo@patch:foo@npm%3A1.0.0::locator=w%40workspace%3A.&version=1.0.0", "foo@1.0.0 -/- - - -", ""},
+			"required under an optional": {"8", "a@patch:a@patch%3Aa@npm%253A1.0.0%23./inner.patch%3A%3Alocator%3Dw%2540workspace%253A.%26version=1.0.0&hash=1#optional!./o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=2",
+				"a@1.0.0 -/- remote - -", "1"},
+			// Past yarnPatchDepth the inner layers are not read, and one may not decode.
+			"nested too deep": {"8", deep, "d@1.0.0 -/- - - -", ""},
+			// parseSpec hands a single `locator` binding to parseLocator, which throws for `/`, an
+			// empty value or the reference `unknown`, and a repeated one is an array it passes over,
+			// which leaves a relative patch with no parent, so onRelative throws.
+			// parseSpec parses the decoded source with parseLocator, which refuses a name with a
+			// `/` and no scope, and the reference `unknown`.
+			"source reference unknown": {"8", "o@patch:o@unknown#./o.patch::locator=w%40workspace%3A.&version=1.0.0", "o@1.0.0 -/- - - -", ""},
+			"source name with a slash": {"8", "o@patch:a%2Fb@npm%3A1.0.0#./o.patch::locator=w%40workspace%3A.&version=1.0.0", "o@1.0.0 -/- - - -", ""},
+			// RANGE_REGEX reads the selector and bindings with `.`, which stops at a line terminator.
+			"newline in the selector": {"8", "o@patch:o@npm%3A1.0.0#./o.patch\\n", "o@1.0.0 -/- - - -", ""},
+			"newline in the bindings": {"8", "o@patch:o@npm%3A1.0.0#./o.patch::hash=1\\n", "o@1.0.0 -/- - - -", ""},
+			// PatchFetcher skips a patch whose source is null, as a builtin no hook supplies is
+			// (loadPatchFiles and PatchFetcher.ts at 4.9.2), so a builtin alone proves nothing.
+			"a builtin alone":       {"8", "o@patch:o@npm%3A1.0.0#builtin<compat/lodash>::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", ""},
+			"a builtin and a patch": {"8", "o@patch:o@npm%3A1.0.0#builtin<compat/lodash>&./p.patch::locator=w%40workspace%3A.&version=1.0.0&hash=1", "o@1.0.0 -/- remote - -", "1"},
+			// makeIdent refuses a scope that starts with `@`, and js-yaml decodes `\x0a` to a line
+			// terminator RANGE_REGEX refuses.
+			"source scope with two @": {"8", "o@patch:%40%40scope%2Fo@npm%3A1.0.0#./o.patch::locator=w%40workspace%3A.&version=1.0.0", "o@1.0.0 -/- - - -", ""},
+			"parent scope with two @": {"8", "o@patch:o@npm%3A1.0.0#./o.patch::locator=%40%40scope%2Fapp%40workspace%3A.", "o@1.0.0 -/- - - -", ""},
+			"escaped line terminator": {"8", "o@patch:o@npm%3A1.0.0#./o.patch\\x0a", "o@1.0.0 -/- - - -", ""},
+			"escaped line separator":  {"8", "o@patch:o@npm%3A1.0.0#./o.patch\\L", "o@1.0.0 -/- - - -", ""},
+			"scoped source":           {"8", "o@patch:%40s%2Fo@npm%3A1.0.0#./o.patch::locator=w%40workspace%3A.&version=1.0.0", "o@1.0.0 -/- remote - -", "1"},
+			"parent locator refused":  {"8", "o@patch:o@npm%3A1.0.0#./o.patch::version=1.0.0&locator=%2F", "o@1.0.0 -/- - - -", ""},
+			"parent locator empty":    {"8", "o@patch:o@npm%3A1.0.0#./o.patch::version=1.0.0&locator=", "o@1.0.0 -/- - - -", ""},
+			"parent locator unknown":  {"8", "o@patch:o@npm%3A1.0.0#./o.patch::locator=app%40unknown", "o@1.0.0 -/- - - -", ""},
+			"parent locator plus":     {"8", "o@patch:o@npm%3A1.0.0#./o.patch::locator=a+b%40workspace%3A.", "o@1.0.0 -/- remote - -", "1"},
+			"parent locator array":    {"8", "o@patch:o@npm%3A1.0.0#./o.patch::locator=%2F&locator=%2F", "o@1.0.0 -/- remote - -", ""},
+			"parent locator inner": {"8", "a@patch:a@patch%3Aa@npm%253A1.0.0%23./inner.patch%3A%3Alocator%3D%252F#./o.patch::version=1.0.0",
+				"a@1.0.0 -/- - - -", ""},
+		} {
+			data := "__metadata:\n  version: " + test.version + "\n\n\"" + test.locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+				test.locator + "\"\n"
+			result := parseYarn([]byte(data))
+			clean(t, result)
+			t.Run(name, func(t *testing.T) { check(t, result, []want{{test.brief, test.patched}}) })
+		}
+	})
+	t.Run("pnpm 9.0", func(t *testing.T) {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"  b@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+			"snapshots:\n\n  a@1.0.0(patch_hash=abc)(b@1.0.0): {}\n\n  a@1.0.0(patch_hash=abc): {}\n\n" +
+			"  b@1.0.0(c@1.0.0(patch_hash=def)): {}\n"
+		result := parsePnpm([]byte(data))
+		clean(t, result)
+		// pnpm 9 and 10 can install on past a patch that fails, so a 9.0 hash is unknown.
+		check(t, result, []want{{"a@1.0.0 -/- remote - ++", ""}, {"b@1.0.0 -/- remote - ++", "0"}})
+	})
+	t.Run("pnpm 9.0 without a snapshot of its own", func(t *testing.T) {
+		// a's hash is written only in a peer group, b's group nests c's hash, which is not b's,
+		// and nothing writes d's.
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"  b@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+			"  d@1.0.0:\n    resolution: {integrity: " + integrityC + "}\n\n" +
+			"snapshots:\n\n  e@1.0.0(a@1.0.0(patch_hash=abc)(b@1.0.0(c@1.0.0(patch_hash=def)))): {}\n"
+		result := parsePnpm([]byte(data))
+		clean(t, result)
+		check(t, result, []want{{"a@1.0.0 -/- remote - ++", ""}, {"b@1.0.0 -/- remote - ++", ""},
+			{"d@1.0.0 -/- remote - ++", ""}})
+	})
+	t.Run("pnpm 9.0 hashes that disagree", func(t *testing.T) {
+		// Peer groups name two hashes for a, f's own snapshots two hashes, and g's one hash and
+		// none, so none of them is reported patched under either hash. h's agree.
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"  f@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+			"  g@1.0.0:\n    resolution: {integrity: " + integrityC + "}\n\n" +
+			"  h@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"snapshots:\n\n  e@1.0.0(a@1.0.0(patch_hash=abc)): {}\n\n  e@2.0.0(a@1.0.0(patch_hash=def)): {}\n\n" +
+			"  f@1.0.0(patch_hash=abc)(x@1.0.0): {}\n\n  f@1.0.0(patch_hash=def)(y@1.0.0): {}\n\n" +
+			"  g@1.0.0(patch_hash=abc)(x@1.0.0): {}\n\n  g@1.0.0(y@1.0.0): {}\n\n" +
+			"  h@1.0.0(patch_hash=abc)(x@1.0.0): {}\n\n  h@1.0.0(patch_hash=abc)(y@1.0.0): {}\n"
+		result := parsePnpm([]byte(data))
+		clean(t, result)
+		check(t, result, []want{{"a@1.0.0 -/- remote - ++", ""}, {"f@1.0.0 -/- remote - ++", ""},
+			{"g@1.0.0 -/- remote - ++", ""}, {"h@1.0.0 -/- remote - ++", ""}})
+	})
+	t.Run("pnpm 6.0", func(t *testing.T) {
+		data := "lockfileVersion: '6.0'\n\npackages:\n\n" +
+			"  /a@1.0.0(patch_hash=abc):\n    resolution: {integrity: " + integrityA + "}\n    patched: true\n\n" +
+			"  /b@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n"
+		result := parsePnpm([]byte(data))
+		clean(t, result)
+		check(t, result, []want{{"a@1.0.0 -/prod remote - ++", "1"}, {"b@1.0.0 -/prod remote - ++", "0"}})
+	})
+	// pnpm 7 and 8 skip an optional dependency whose build, the patch included, fails
+	// (buildDependency in build-modules at v7.33.7 and v8.15.9), so its patch is unknown.
+	t.Run("pnpm 6.0 and 5.4 optional", func(t *testing.T) {
+		for _, data := range []string{"lockfileVersion: '6.0'\n\npackages:\n\n" +
+			"  /a@1.0.0(patch_hash=abc):\n    resolution: {integrity: " + integrityA + "}\n    optional: true\n    patched: true\n",
+			"lockfileVersion: 5.4\n\npackages:\n\n" +
+				"  /a/1.0.0_abc:\n    resolution: {integrity: " + integrityA + "}\n    optional: true\n    patched: true\n"} {
+			result := parsePnpm([]byte(data))
+			clean(t, result)
+			if got := patchedColumn(result); !reflect.DeepEqual(got, []string{""}) {
+				t.Errorf("patched = %q, want NULL", got)
+			}
+		}
+	})
+	t.Run("pnpm 5.4", func(t *testing.T) {
+		data := "lockfileVersion: 5.4\n\npackages:\n\n" +
+			"  /a/1.0.0_abc:\n    resolution: {integrity: " + integrityA + "}\n    patched: true\n\n" +
+			"  /b/1.0.0:\n    resolution: {integrity: " + integrityB + "}\n"
+		result := parsePnpm([]byte(data))
+		clean(t, result)
+		check(t, result, []want{{"a@1.0.0 -/prod remote - ++", "1"}, {"b@1.0.0 -/prod remote - ++", "0"}})
+		repeated := strings.Replace(data, "    patched: true\n", "    patched: true\n    patched: true\n", 1)
+		if result := parsePnpm([]byte(repeated)); !result.Malformed {
+			t.Errorf("a repeated patched field: %+v, want malformed", result)
+		}
+	})
+	t.Run("pnpm 9.0 snapshots past the cap", func(t *testing.T) {
+		var snapshots strings.Builder
+		snapshots.WriteString("  b@1.0.0: {}\n")
+		for index := range maxRecordsPerFile {
+			snapshots.WriteString("  f" + strconv.Itoa(index) + "@1.0.0: {}\n")
+		}
+		snapshots.WriteString("  a@1.0.0(patch_hash=abc): {}\n")
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"  b@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\nsnapshots:\n\n" +
+			snapshots.String()
+		result := parsePnpm([]byte(data))
+		if !result.Truncated {
+			t.Errorf("truncated = false, want the snapshot cap reported")
+		}
+		check(t, result, []want{{"a@1.0.0 -/- remote - ++", ""}, {"b@1.0.0 -/- remote - ++", "0"}})
+		// The hash of each snapshot past the cap of a key with one kept is still read, so a
+		// patched one there leaves b's patch unknown rather than 0.
+		late := strings.Replace(data, "  a@1.0.0(patch_hash=abc): {}\n",
+			"  a@1.0.0(patch_hash=abc): {}\n  b@1.0.0(patch_hash=def): {}\n", 1)
+		check(t, parsePnpm([]byte(late)), []want{{"a@1.0.0 -/- remote - ++", ""}, {"b@1.0.0 -/- remote - ++", ""}})
+	})
+	t.Run("Bun", func(t *testing.T) {
+		head := `{"lockfileVersion": 1, "workspaces": {"": {"dependencies": {"a": "1.0.0", "b": "1.0.0"}}},
+		  "packages": {"a": ["a@1.0.0", "", {}, "` + integrityA + `"], "b": ["b@1.0.0", "", {}, "` +
+			integrityB + `"]}`
+		result := parseBun([]byte(head + `, "patchedDependencies": {"a@1.0.0": "patches/a.patch"}}`))
+		clean(t, result)
+		check(t, result, []want{{"a@1.0.0 direct_root/prod remote - ++", "1"},
+			{"b@1.0.0 direct_root/prod remote - ++", "0"}})
+		for _, patches := range []string{`null`, `[]`, `{"a@1.0.0": 1}`, `{"a@1.0.0": null}`} {
+			if result := parseBun([]byte(head + `, "patchedDependencies": ` + patches + `}`)); !result.Malformed {
+				t.Errorf("patchedDependencies %s: %+v, want malformed", patches, result)
+			}
+		}
+		// Past the name cap the keys are not kept, and a value Bun refuses still refuses the file.
+		var many strings.Builder
+		many.WriteString(`{`)
+		for index := 0; index <= maxRecordsPerFile; index++ {
+			fmt.Fprintf(&many, `"p%d@1.0.0": "patches/p.patch", `, index)
+		}
+		many.WriteString(`"z@1.0.0": 1}`)
+		if result := parseBun([]byte(head + `, "patchedDependencies": ` + many.String() + `}`)); !result.Malformed {
+			t.Errorf("a number past the name cap: %+v, want malformed", result)
+		}
+	})
+}
+
+// TestNodeSemverNumbers: npm, pnpm, Yarn and Corepack read versions with node-semver, which
+// refuses a number past JavaScript's largest safe integer, so such a version is dropped and
+// counted, while Bun reads 64-bit numbers and lists it.
+func TestNodeSemverNumbers(t *testing.T) {
+	npm := parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "9007199254740992.0.0"},
+	  "node_modules/b": {"version": "9007199254740991.0.0"}}}`))
+	if got := briefs(npm); len(got) != 1 || !strings.HasPrefix(got[0], "b@9007199254740991.0.0") || npm.Dropped != 1 {
+		t.Errorf("npm: %q, dropped %d, want b listed and a dropped", got, npm.Dropped)
+	}
+	bun := parseBun([]byte(`{"lockfileVersion": 1, "workspaces": {"": {}}, "packages": {"a": ["a@9007199254740992.0.0", "", {}, "` +
+		integrityA + `"]}}`))
+	if got := briefs(bun); len(got) != 1 || !strings.HasPrefix(got[0], "a@9007199254740992.0.0") {
+		t.Errorf("bun: %q, want a listed", got)
+	}
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, corepackFolders()[0], "yarn", "9007199254740992.0.0", corepackMarkerFile), `{}`)
+	rows := corepackRows(projectscan.HomeScope{Home: home, Wanted: func(string) bool { return true },
+		Continue: func() bool { return true }})
+	if len(rows) != 1 || rows[0].Entry.Listed() || rows[0].Warning.Code != warnEntriesDropped {
+		t.Errorf("Corepack: %+v, want one entries_dropped row", rows)
+	}
+}
+
+// TestPnpmPatchEvidence: a patch hash in a peer group counts only where pnpm writes one, right
+// after the package's name and version, and a key with one elsewhere is unknown, read in time
+// linear in the key. Past the snapshot cap, a package with no snapshot kept is unknown, and one
+// whose kept snapshots name no hash is unknown when a snapshot past the cap names one.
+func TestPnpmPatchEvidence(t *testing.T) {
+	t.Run("a hash after a peer group", func(t *testing.T) {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"  c@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+			"snapshots:\n\n  e@1.0.0(a@1.0.0(c@1.0.0(patch_hash=x))(patch_hash=y)): {}\n"
+		result := parsePnpm([]byte(data))
+		clean(t, result)
+		if got := patchedColumn(result); !reflect.DeepEqual(got, []string{"", ""}) {
+			t.Errorf("patched = %q, want both NULL", got)
+		}
+	})
+	t.Run("an empty hash", func(t *testing.T) {
+		// pnpm never writes an empty hash, so it says nothing either way.
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"  c@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+			"snapshots:\n\n  b@1.0.0(a@1.0.0(patch_hash=)): {}\n\n  c@1.0.0(patch_hash=): {}\n"
+		result := parsePnpm([]byte(data))
+		clean(t, result)
+		if got := patchedColumn(result); !reflect.DeepEqual(got, []string{"", ""}) {
+			t.Errorf("patched = %q, want both NULL", got)
+		}
+	})
+	// Nested groups, a hash after a group or a group inside a hash, are read in memory linear in
+	// the key, measured by allocation rather than time, and make a NULL.
+	for name, key := range map[string]string{
+		"a long nested key": "e@1.0.0" + strings.Repeat("(a@1.0.0", 20000) + "(patch_hash=x)" +
+			strings.Repeat(")(patch_hash=y)", 19999) + ")",
+		"groups inside a hash": "e@1.0.0(a@1.0.0" + strings.Repeat("(patch_hash=x", 4000) +
+			strings.Repeat(")", 4001),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+				"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+				"snapshots:\n\n  '" + key + "': {}\n"
+			result, allocated := allocatedBy(parsePnpm, []byte(data))
+			if allocated > 64*uint64(len(data)) {
+				t.Errorf("a %d-byte file allocated %d bytes", len(data), allocated)
+			}
+			if got := patchedColumn(result); !reflect.DeepEqual(got, []string{""}) {
+				t.Errorf("patched = %q, want NULL", got)
+			}
+		})
+	}
+	t.Run("a hash whose group does not close", func(t *testing.T) {
+		// The hash group closes and foo's does not, so the key does not say foo's hash.
+		got := pnpmPeerPatches(map[string][]string{"bar@1.0.0": {"bar@1.0.0(foo@1.0.0(patch_hash=abc)"},
+			"baz@1.0.0": {"baz@1.0.0(qux@1.0.0(patch_hash=abc))"}})
+		if got["foo@1.0.0"] != pnpmPatchConflict || got["qux@1.0.0"] != pnpmPatchIdentity("abc") {
+			t.Errorf("patches = %q, want foo's unknown and qux's abc", got)
+		}
+	})
+	t.Run("an own snapshot with a group in its hash", func(t *testing.T) {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"snapshots:\n\n  a@1.0.0(patch_hash=x(patch_hash=y)): {}\n"
+		if got := patchedColumn(parsePnpm([]byte(data))); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("patched = %q, want NULL", got)
+		}
+	})
+	t.Run("an empty hash in a later snapshot", func(t *testing.T) {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"snapshots:\n\n  a@1.0.0(x@1.0.0): {}\n\n  a@1.0.0(patch_hash=)(y@1.0.0): {}\n"
+		if got := patchedColumn(parsePnpm([]byte(data))); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("patched = %q, want NULL", got)
+		}
+	})
+	// pnpm writes a package's own hash before its peer groups, so one after a group is unknown,
+	// and one inside a peer group is the peer's.
+	for name, test := range map[string]struct{ data, want string }{
+		"a 9.0 snapshot with a hash after a group": {data: "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"snapshots:\n\n  a@1.0.0(c@1.0.0)(patch_hash=abc): {}\n"},
+		"a 6.0 key with a hash after a group": {data: "lockfileVersion: '6.0'\n\npackages:\n\n" +
+			"  /a@1.0.0(c@1.0.0)(patch_hash=abc):\n    resolution: {integrity: " + integrityA + "}\n"},
+		"a 6.0 key with two hashes": {data: "lockfileVersion: '6.0'\n\npackages:\n\n" +
+			"  /a@1.0.0(patch_hash=abc)(patch_hash=def):\n    resolution: {integrity: " + integrityA + "}\n"},
+		"a 9.0 snapshot with a hash in a peer group": {data: "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"snapshots:\n\n  a@1.0.0(c@1.0.0(patch_hash=abc)): {}\n", want: patchedNo},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := patchedColumn(parsePnpm([]byte(test.data))); !reflect.DeepEqual(got, []string{test.want}) {
+				t.Errorf("patched = %q, want %q", got, test.want)
+			}
+		})
+	}
+	t.Run("past the snapshot cap", func(t *testing.T) {
+		var data strings.Builder
+		data.WriteString("lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n\n" +
+			"  b@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+			"  d@1.0.0:\n    resolution: {integrity: " + integrityC + "}\n\n" +
+			"  g@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+			"snapshots:\n\n  a@1.0.0(x@1.0.0): {}\n\n  d@1.0.0(patch_hash=abc)(x@1.0.0): {}\n\n" +
+			"  e@1.0.0(b@1.0.0(patch_hash=def)): {}\n\n  g@1.0.0(patch_hash=abc)(x@1.0.0): {}\n\n")
+		for index := 4; index < maxRecordsPerFile; index++ {
+			fmt.Fprintf(&data, "  f%d@1.0.0: {}\n\n", index)
+		}
+		data.WriteString("  a@1.0.0(patch_hash=abc)(y@1.0.0): {}\n\n  d@1.0.0(patch_hash=abc)(y@1.0.0): {}\n\n" +
+			"  g@1.0.0(patch_hash=def)(y@1.0.0): {}\n")
+		result := parsePnpm([]byte(data.String()))
+		if !result.PnpmSnapshotsPartial {
+			t.Fatalf("the snapshots were not cut at the cap")
+		}
+		if got := patchedColumn(result); !reflect.DeepEqual(got, []string{"", "", "", ""}) {
+			t.Errorf("patched = %q, want all NULL", got)
+		}
+	})
+}
+
+// TestPnpmPatchHashCostsMemoryOnce: a patch hash keys a row by a fixed-size digest found once per
+// `packages:` key, so a long hash that many entries share, from their own snapshot or a peer
+// group, costs memory in proportion to the file rather than a copy in each entry and its key.
+func TestPnpmPatchHashCostsMemoryOnce(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation")
+	}
+	hash := strings.Repeat("a", 1<<20)
+	for name, snapshot := range map[string]string{"own snapshot": "foo@1.0.0(patch_hash=" + hash + ")",
+		"peer group": "bar@1.0.0(foo@1.0.0(patch_hash=" + hash + "))"} {
+		var packages strings.Builder
+		for index := range 64 {
+			packages.WriteString("  foo@1.0.0(peer" + strconv.Itoa(index) + "@1.0.0):\n    resolution: {integrity: " +
+				integrityA + "}\n")
+		}
+		data := []byte("lockfileVersion: '9.0'\n\npackages:\n\n" + packages.String() + "\nsnapshots:\n\n  " +
+			snapshot + ": {}\n")
+		result, allocated := allocatedBy(parsePnpm, data)
+		if len(result.Entries) != 1 || result.Entries[0].Patched != "" || allocated > 16<<20 {
+			t.Errorf("%s: %+v, allocated %d bytes, want one patched row and at most 16 MiB", name,
+				result.Entries, allocated)
+		}
+	}
+}
+
+// TestYarnLockTabs: a tab Yarn's readers do not read the same way makes a yarn.lock undecided, so
+// nothing is listed from it, a tab both read the same way is read as they read it, and a tab-led
+// field line stays malformed. Berry is read by js-yaml, where 4.x refuses a tab in a content line's
+// indentation and 3.x, which Yarn 2 to 4.0 bundle, reads the line as indented by the spaces before
+// the tab. Classic's tokenizer refuses any tab outside a comment, a quoted one included, and then
+// reads the whole file with js-yaml instead.
+func TestYarnLockTabs(t *testing.T) {
+	berry := func(entry string) string {
+		return "__metadata:\n  version: 8\n\n\"a@npm:^1.0.0\":\n" + entry
+	}
+	classic := func(entry string) string {
+		return "# yarn lockfile v1\n\na@^1.0.0:\n" + entry
+	}
+	berryFields := "  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	classicFields := "  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz\"\n"
+	for name, test := range map[string]struct {
+		data        string
+		undecided   int
+		malformed   bool
+		unsupported bool
+		want        []string
+	}{
+		"berry, tab-led dependencies line": {data: berry(berryFields + "\tdependencies:\n    b: npm:^2.0.0\n"),
+			undecided: 7},
+		"berry, tab after the indentation": {data: berry("  \tversion: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"),
+			undecided: 5},
+		"berry, tab-led header": {data: "__metadata:\n  version: 8\n\n\t\"a@npm:^1.0.0\":\n" + berryFields,
+			undecided: 4},
+		"berry, tab-led field line": {data: berry("\tversion: 1.0.0\n"), malformed: true},
+		"berry, version:<tab>": {data: berry("  version:\t1.0.0\n  resolution: \"a@npm:1.0.0\"\n"),
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, tab after the header's colon": {
+			data: "__metadata:\n  version: 8\n\n\"a@npm:^1.0.0\":\t\n" + berryFields,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, tab after a dependency's colon": {data: berry(berryFields) +
+			"\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"app@workspace:.\"\n" +
+			"  dependencies:\n    a:\tnpm:^1.0.0\n",
+			want: []string{"a@1.0.0 direct_root/- remote - -"}},
+		"berry, tab inside a quoted string": {data: berry(berryFields + "  checksum: \"10c0/ab\tcd\"\n"),
+			want: []string{"a@1.0.0 -/- remote - +"}},
+		"berry, tab-only line and tab before a comment": {data: berry(berryFields + "\t\n\t# note\n"),
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, tab before a ? header": {data: "__metadata:\n  version: 8\n\n\t? \"a@npm:^1.0.0\"\n:\n" + berryFields,
+			undecided: 4},
+		"berry, tab before a ? header's :": {data: "__metadata:\n  version: 8\n\n? \"a@npm:^1.0.0\"\n\t:\n" + berryFields,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, first dependency after three, version 99": {data: "__metadata:\n  version: 99\n\n\"a@npm:^1.0.0\":\n" +
+			berryFields + "  dependencies:\n   \tb: npm:^2.0.0\n", unsupported: true},
+		"berry, tab before __metadata": {data: "\"a@npm:^1.0.0\":\n" + berryFields + "\n\t__metadata:\n  version: 8\n",
+			undecided: 5},
+		"berry, tab and space before a ? header's :": {data: "__metadata:\n  version: 8\n\n? \"a@npm:^1.0.0\"\n\t :\n" + berryFields,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, a quoted key with a colon": {data: berry(berryFields + "  \"version:\": 9.9.9\n"),
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, __metadata<tab>:": {data: "__metadata\t:\n  version: 8\n\n\"a@npm:^1.0.0\":\n" + berryFields,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, __metadata<space>:<tab>": {data: "__metadata :\t\n  version: 8\n\n\"a@npm:^1.0.0\":\n" + berryFields,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, field with no colon, tab":   {data: berry("  version\t1.0.0\n  resolution: \"a@npm:1.0.0\"\n"), malformed: true},
+		"berry, field with no colon, space": {data: berry("  version 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"), malformed: true},
+		"berry, __metadata:<tab>": {data: "__metadata:\t\n  version: 8\n\n\"a@npm:^1.0.0\":\n" + berryFields,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, ?<tab> explicit key and :<tab>": {
+			data: "__metadata:\n  version: 8\n\n?\t\"a@npm:^1.0.0\"\n:\t\n" + berryFields,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, tab before a field's colon": {
+			data: berry("  version\t: 1.0.0\n  resolution \t: \"a@npm:1.0.0\"\n"),
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"berry, tab before a dependency's and the version's colon": {
+			data: "__metadata:\n  version\t: 8\n\n" + "\"a@npm:^1.0.0\":\n" + berryFields +
+				"\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"app@workspace:.\"\n" +
+				"  dependencies:\n    a\t: npm:^1.0.0\n",
+			want: []string{"a@1.0.0 direct_root/- remote - -"}},
+		// js-yaml 3 refuses a continuation line at 1 or 3 spaces. A mapping's first line takes its
+		// column, the tab counted as one, so js-yaml 3 reads ` <tab>version` after a header as a
+		// mapping at 2 and `   <tab>b` after `dependencies:` as one at 4, which js-yaml 4 refuses.
+		"berry, tab after one space":         {data: berry("  version: 1.0.0\n \tresolution: \"a@npm:1.0.0\"\n"), malformed: true},
+		"berry, tab after three spaces":      {data: berry(berryFields + "  dependencies:\n    a: npm:^1.0.0\n   \tb: npm:^2.0.0\n"), malformed: true},
+		"berry, first field after one space": {data: berry(" \tversion: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"), undecided: 5},
+		"berry, first dependency after three": {data: berry(berryFields + "  dependencies:\n   \tb: npm:^2.0.0\n"),
+			undecided: 8},
+		"berry, after an earlier tab":   {data: berry(" \tversion: 1.0.0\n \tresolution: \"a@npm:1.0.0\"\n"), undecided: 5},
+		"berry, header after one space": {data: "__metadata:\n  version: 8\n\n \t\"a@npm:^1.0.0\":\n" + berryFields, malformed: true},
+		"berry, space before a field's colon": {data: berry("  version : 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"),
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"no marker, with a tab": {data: "foo:\n  bar\tbaz\n", malformed: true},
+		// js-yaml 3 takes a mapping's level from its first line, so a tab after spaces at that level
+		// continues the mapping there, and js-yaml 4 refuses the tab.
+		"berry, tab at a one-space mapping's level": {
+			data: berry(" version: 1.0.0\n \tresolution: \"a@npm:1.0.0\"\n"), undecided: 6},
+		"berry, tab at a three-space dependencies level": {
+			data:      berry(berryFields + "  dependencies:\n   b: npm:^2.0.0\n   \tc: npm:^3.0.0\n"),
+			undecided: 9},
+		"berry, tab between levels after dependencies:": {
+			data: berry(berryFields + "  dependencies:\n \tb: npm:^2.0.0\n"), malformed: true},
+		"berry, tab and space before __metadata": {
+			data: "\"a@npm:^1.0.0\":\n" + berryFields + "\n\t __metadata:\n  version: 8\n", undecided: 5},
+		"berry, tab before a : with no key": {
+			data: "__metadata:\n  version: 8\n\n\t:\n" + berryFields, malformed: true},
+		"berry, tab and space before a ? header": {
+			data: "__metadata:\n  version: 8\n\n\t ? \"a@npm:^1.0.0\"\n:\n" + berryFields, undecided: 4},
+		"berry, tab and space before a ? header, unsupported version": {
+			data:        "__metadata:\n  version: 99\n\n\t ? \"a@npm:^1.0.0\"\n:\n" + berryFields,
+			unsupported: true},
+		"berry, version not a number, with a tab": {
+			data:      "__metadata:\n  version: nope\n\n\"a@npm:^1.0.0\":\n" + berryFields + "\tdependencies:\n",
+			malformed: true},
+		"berry, unsupported version, with a tab": {
+			data:        "__metadata:\n  version: 99\n\n\"a@npm:^1.0.0\":\n" + berryFields + "\tdependencies:\n",
+			unsupported: true},
+		"classic, tab after the header's colon": {data: "# yarn lockfile v1\n\na@^1.0.0:\t\n" + classicFields,
+			undecided: 3},
+		"classic, tab-led dependencies line": {data: classic(classicFields + "\tdependencies:\n    b \"^2.0.0\"\n"),
+			undecided: 6},
+		"classic, version<tab>": {data: classic("  version\t\"1.0.0\"\n"), undecided: 4},
+		"classic, tab inside a quoted string": {data: classic(classicFields + "  integrity \"sha1-\tx\"\n"),
+			undecided: 6},
+		"classic, tab-led field line": {data: classic("\tversion \"1.0.0\"\n"), malformed: true},
+		"classic, tab in a comment": {data: classic(classicFields + "  # a\tnote\n"),
+			want: []string{"a@1.0.0 -/- remote registry.yarnpkg.com -"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := parseYarn([]byte(test.data))
+			switch {
+			case test.malformed:
+				if !result.Malformed || result.TabUndecided || len(result.Entries) != 0 {
+					t.Errorf("%+v, want malformed and nothing listed", result)
+				}
+			case test.unsupported:
+				if !result.Unsupported || result.TabUndecided {
+					t.Errorf("%+v, want unsupported", result)
+				}
+			case test.undecided > 0:
+				if !result.TabUndecided || result.ErrorLine != test.undecided || result.Malformed ||
+					len(result.Entries) != 0 {
+					t.Errorf("%+v, want undecided at line %d and nothing listed", result, test.undecided)
+				}
+			default:
+				clean(t, result)
+				if result.TabUndecided {
+					t.Errorf("undecided, want the file read")
+				}
+				if got := briefs(result); !reflect.DeepEqual(got, test.want) {
+					t.Errorf("entries = %q, want %q", got, test.want)
+				}
+			}
+		})
+	}
+}
+
+// TestNodeSemverSatisfies: the ranges read are those node-semver 7.8.6 desugars to one lower and
+// at most one upper bound, and any other is not known.
+func TestNodeSemverSatisfies(t *testing.T) {
+	type outcome struct{ satisfied, known, invalid bool }
+	for test, want := range map[[2]string]outcome{
+		{"1.9.9", "^1.2.3"}: {true, true, false}, {"2.0.0", "^1.2.3"}: {false, true, false}, {"1.2.2", "^1.2.3"}: {false, true, false},
+		{"0.2.9", "^0.2.3"}: {true, true, false}, {"0.3.0", "^0.2.3"}: {false, true, false},
+		{"0.0.3", "^0.0.3"}: {true, true, false}, {"0.0.4", "^0.0.3"}: {false, true, false},
+		{"0.0.9", "^0.0"}: {true, true, false}, {"0.1.0", "^0.0"}: {false, true, false}, {"0.9.0", "^0"}: {true, true, false},
+		{"1.2.9", "~1.2.3"}: {true, true, false}, {"1.3.0", "~1.2.3"}: {false, true, false}, {"1.9.0", "~1"}: {true, true, false},
+		{"1.2.0", "1.2"}: {true, true, false}, {"1.3.0", "1.2"}: {false, true, false}, {"1.9.9", "1"}: {true, true, false},
+		{"10.0.0", ">=9.1"}: {true, true, false}, {"9.0.9", ">=9.1"}: {false, true, false},
+		{"9.0.0", "*"}: {true, true, false}, {"9.0.0", " ^9.0.0 "}: {true, true, false}, {"9.0.0", ""}: {true, true, false},
+		{"9.0.0-rc.1", "^9.0.0"}: {false, true, false}, {"9.0.0-rc.1", "*"}: {false, true, false},
+		{"9.0.0", "v9"}: {false, false, false},
+		// An x, X or * part and those after it are left out (replaceXRange, replaceCaret and
+		// replaceTilde), so `9.x` is `9`, and an x major is `*`.
+		{"9.0.0", "9.x"}: {true, true, false}, {"10.0.0", "9.x"}: {false, true, false}, {"9.0.0", "x"}: {true, true, false},
+		{"9.5.0", "^9.X"}: {true, true, false}, {"9.1.5", "~9.1.*"}: {true, true, false}, {"9.2.0", "~9.1.*"}: {false, true, false},
+		{"9.0.0", ">=9.x"}: {true, true, false}, {"8.9.9", ">=9.x"}: {false, true, false}, {"0.5.0", "^0.x"}: {true, true, false},
+		{"1.0.0", "^0.x"}: {false, true, false},
+		// replaceXRange leaves a number after an x part as written, which Comparator refuses, while
+		// replaceCaret and replaceTilde, which run first, cut the range at the first x part.
+		{"9.1.0", "9.x.3"}: {false, true, true}, {"9.1.0", ">=9.x.3"}: {false, true, true},
+		{"9.0.0", "x.1"}: {false, true, true}, {"9.0.0", "x.x.1"}: {false, true, true},
+		{"9.0.0", ">=x.1"}: {false, true, true},
+		// The safe regexes cap a number at 257 digits, so a longer part after an x part of a caret
+		// or tilde range fails CARET, TILDE and XRANGE, and Comparator refuses it.
+		{"9.1.0", "^9.x.1" + strings.Repeat("0", 257)}: {false, true, true},
+		{"9.1.0", "~9.x.1" + strings.Repeat("0", 256)}: {true, true, false}, {"9.1.0", "^9.x.3"}: {true, true, false},
+		{"9.0.0", "^x.1"}: {true, true, false}, {"9.0.0", "~x.1"}: {true, true, false}, {"9.1.0", "~9.x.1"}: {true, true, false},
+		{"9.0.0", "<9.x"}: {false, false, false}, {"9.1.0", "v9 || ^9007199254740992"}: {false, true, true}, {"9.0.0-rc.1", "x"}: {false, true, false},
+		{"9.0.0", "^9007199254740992"}: {false, true, true},
+		// node-semver cannot build a bound past MAX_SAFE_INTEGER, so the range is invalid.
+		{"9.9007199254740991.0", "~9.9007199254740991"}: {false, true, true},
+		{"9007199254740991.0.0", "^9007199254740991"}:   {false, true, true},
+		{"0.9007199254740991.0", "^0.9007199254740991"}: {false, true, true}, {"9.1.5", "~9.1"}: {true, true, false},
+		// A union is satisfied by any alternative, an empty one matches as `*` does, and one
+		// alternative not read leaves the union unknown.
+		{"9.1.0", "^8 || ^9"}: {true, true, false}, {"9.1.0", "^8||^9"}: {true, true, false}, {"10.0.0", "^8 || ^9"}: {false, true, false},
+		{"10.0.0", "^8 ||"}: {true, true, false}, {"10.0.0", "^8 || *"}: {true, true, false},
+		{"9.1.0", "^8 || 9.x"}: {true, true, false}, {"9.1.0", "^9 || ^9007199254740992"}: {false, true, true},
+		// node-semver refuses a bound past MAX_SAFE_INTEGER whether or not the version is below the
+		// range, so such an alternative leaves the union unknown.
+		{"9.1.0", "^9 || ^9007199254740991"}: {false, true, true}, {"9.1.0", "^9 || ~9.9007199254740991"}: {false, true, true},
+		{"9.1.0", "^9 || 9007199254740991"}: {false, true, true}, {"9.1.0-rc.1", "^9007199254740991"}: {false, true, true},
+	} {
+		if satisfied, known, invalid := nodeSemverSatisfies(test[0], test[1]); (outcome{satisfied, known, invalid}) != want {
+			t.Errorf("nodeSemverSatisfies(%q, %q) = %v, %v, %v, want %+v", test[0], test[1], satisfied, known, invalid, want)
+		}
+	}
+}
+
+// TestParseManifestLongPinAllocation: a pin that fills a package.json at the size cap is measured
+// in UTF-16 code units without a copy of it, so the parse stays within maxParseAllocation.
+func TestParseManifestLongPinAllocation(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"packageManager": `{"packageManager": "yarn@`,
+		"devEngines":     `{"devEngines": {"packageManager": {"name": "yarn", "version": "`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			suffix := `"}`
+			if name == "devEngines" {
+				suffix = `"}}}`
+			}
+			filler := strings.Repeat("a", maxLockfileSize-len(prefix)-len(suffix))
+			result, allocated := allocatedBy(parseManifest, []byte(prefix+filler+suffix))
+			if len(result.Entries) != 0 {
+				t.Errorf("entries = %v, want none", result.Entries)
+			}
+			if !raceEnabled && allocated > maxParseAllocation {
+				t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+			}
+		})
+	}
+}
+
+// TestParseYarnBerryIndentationLevels: a Berry line is read at the level of the open mapping it
+// is at, and a line between two levels, or deeper than the last with no key opening a mapping,
+// which js-yaml refuses or reads as more of the value above, makes the file malformed.
+func TestParseYarnBerryIndentationLevels(t *testing.T) {
+	berry := func(entry string) string {
+		return "__metadata:\n  version: 8\n\n\"a@npm:^1.0.0\":\n" + entry
+	}
+	resolution := "  resolution: \"a@npm:1.0.0\"\n"
+	workspaceWith := func(dependencies string) string {
+		return "__metadata:\n  version: 8\n\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n" +
+			"  resolution: \"app@workspace:.\"\n  dependencies:\n" + dependencies + "  languageName: unknown\n" +
+			"\"a@npm:^1\":\n  version: 1.0.0\n" + resolution
+	}
+	for name, test := range map[string]struct {
+		data string
+		want []string
+	}{
+		"one-space fields, two-space dependencies": {data: berry(" version: 1.0.0\n" +
+			" resolution: \"a@npm:1.0.0\"\n dependencies:\n  resolution: npm:^2.0.0\n"),
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"a field between two levels": {data: berry("  version: 1.0.0\n resolution: \"a@npm:1.0.0\"\n")},
+		"a plain value continued":    {data: berry("  version: 1.0.0\n    extra\n" + resolution)},
+		"a value under a dependency": {data: berry("  version: 1.0.0\n" + resolution + "  dependencies:\n    b:\n      c: x\n")},
+		// js-yaml reads a root mapping at the column of its first key, which Yarn writes at 0, and
+		// the scanner reads only that layout.
+		"a root mapping at one space": {data: " __metadata:\n  version: 8\n\n \"a@npm:^1.0.0\":\n" +
+			"   version: 1.0.0\n   resolution: \"a@npm:1.0.0\"\n"},
+		// js-yaml reads a first line with no colon as the scalar value of `dependencies`, which
+		// Yarn skips, and a mapping entry after it is refused.
+		"dependencies as a scalar": {data: "__metadata:\n  version: 8\n\n\"app@workspace:.\":\n" +
+			"  version: 0.0.0-use.local\n  resolution: \"app@workspace:.\"\n  dependencies:\n" +
+			"    a \"npm:^1\"\n    more\n\"a@npm:^1\":\n  version: 1.0.0\n" + resolution,
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		// A first line that is one quoted scalar is the scalar too, and js-yaml
+		// refuses any text or line after it.
+		"dependencies as a quoted scalar": {data: workspaceWith("    \"a\"\n"), want: []string{"a@1.0.0 -/- remote - -"}},
+		// A colon in a comment is not a separator.
+		"a field line with a colon only in its comment": {data: berry("  version: 1.0.0\n" + resolution + "  bad # a: b\n")},
+		"a line after a quoted scalar":                  {data: workspaceWith("    \"a\"\n    more\n")},
+		// readPlainScalar ends at a comment after its text too, so a line after it is refused.
+		"a line after a scalar's comment": {data: workspaceWith("    foo # c\n    bar\n")},
+		// readPlainScalar ends at a comment line, and js-yaml refuses a deeper line after it.
+		"a line after a comment line": {data: workspaceWith("    foo\n    # c\n    bar\n")},
+		// `?` starts an explicit key only before a space, a tab or the line's end, so `?a` is a
+		// plain key, and a plain value ending with a colon after it is refused.
+		"a ? key with a colon-ended value": {data: workspaceWith("    a: npm:^1\n  ?a: b:\n")},
+		// Only a header at column 0 is an explicit key here, so an indented one is read as a key.
+		"an indented explicit key": {data: workspaceWith("    a: npm:^1\n  ? a: b:\n")},
+		// A flow collection is not a plain value, so its colons are not checked as one, and one
+		// that does not close on its line is refused.
+		"a field in flow style":            {data: workspaceWith("    a: npm:^1\n  dependenciesMeta: {foo: {optional: true}}\n"), want: []string{"a@1.0.0 direct_root/- remote - -"}},
+		"a flow field that does not close": {data: workspaceWith("    a: npm:^1\n  dependenciesMeta: {foo: bar\n")},
+		// `?`, `-` and `:` start a plain scalar when no space or tab follows them.
+		"dependencies as a scalar starting with ?": {data: workspaceWith("    ?a\n"), want: []string{"a@1.0.0 -/- remote - -"}},
+		"dependencies as a scalar starting with -": {data: workspaceWith("    -foo\n"), want: []string{"a@1.0.0 -/- remote - -"}},
+		"dependencies as a scalar starting with :": {data: workspaceWith("    :foo\n"), want: []string{"a@1.0.0 -/- remote - -"}},
+		"a scalar with a blank line inside":        {data: workspaceWith("    foo\n\n    bar\n"), want: []string{"a@1.0.0 -/- remote - -"}},
+		"text after a quoted scalar":               {data: workspaceWith("    \"a\" x\n")},
+		"a quoted scalar that does not close":      {data: workspaceWith("    \"a\n")},
+		// js-yaml 3.14.1 and 4.1.0 refuse an escape outside YAML's set, and a \x, \u or \U escape
+		// without its 2, 4 or 8 hexadecimal digits.
+		"a quoted scalar with an unknown escape": {data: workspaceWith("    \"\\q\"\n")},
+		"a quoted scalar with a bad hex escape":  {data: workspaceWith("    \"\\xGG\"\n")},
+		"a quoted scalar with a short \\u":       {data: workspaceWith("    \"\\u12\"\n")},
+		"a quoted scalar with YAML escapes": {data: workspaceWith("    \"\\x61\\u0062\\U00000063\\N\\_\\ \\/\\t\"\n"),
+			want: []string{"a@1.0.0 -/- remote - -"}},
+		"a mapping entry after a scalar": {data: berry("  version: 1.0.0\n" + resolution +
+			"  dependencies:\n    a \"npm:^1\"\n    b: npm:^2.0.0\n")},
+		// js-yaml reads a colon at a plain value's end, or a colon and a space inside it, as a
+		// mapping it refuses on that line.
+		"a plain value ending with a colon": {data: berry("  version: 1.0.0\n" + resolution + "  languageName: node:\n")},
+		"a nested line under such a value":  {data: berry("  version: 1.0.0\n" + resolution + "  languageName: node:\n    extra: 1\n")},
+		"a colon and a space in a value":    {data: berry("  version: 1.0.0\n" + resolution + "  languageName: node: x\n")},
+		"a : with no key":                   {data: "__metadata:\n  version: 8\n\n:\n  version: 1.0.0\n" + resolution},
+		"a metadata line with no colon":     {data: "__metadata:\n  version: 8\n  bad line\n\n\"a@npm:^1.0.0\":\n  version: 1.0.0\n" + resolution},
+		"a dependency with no colon":        {data: berry("  version: 1.0.0\n" + resolution + "  dependencies:\n    c: \"npm:^3.0.0\"\n    b\t\"npm:^2.0.0\"\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := parseYarn([]byte(test.data))
+			if test.want == nil {
+				if !result.Malformed || len(result.Entries) != 0 {
+					t.Errorf("%+v, want malformed", result)
+				}
+				return
+			}
+			clean(t, result)
+			if got := briefs(result); !reflect.DeepEqual(got, test.want) {
+				t.Errorf("entries = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestParseManifest: package.json's packageManager, or devEngines.packageManager when it is
+// absent, null or empty, is one row for the package manager Corepack installs, at the version
+// without its hash. A valid hash is recorded and never reported, one this table does not check is
+// recorded and counted, and a pin it cannot report exactly is dropped and counted.
+func TestParseManifest(t *testing.T) {
+	sha512 := strings.Repeat("ab", 64)
+	sha224 := strings.Repeat("c", 56)
+	type want struct {
+		entries               []string
+		dropped, droppedValue int
+	}
+	yarn := func(recorded string) []string {
+		return []string{"yarn@4.5.0 direct_root/package_manager remote - " + recorded}
+	}
+	unchecked := map[string]bool{"devEngines invalid range": true, "range not read": true}
+	for name, test := range map[string]struct {
+		data string
+		want want
+	}{
+		"sha512 hash":         {`{"packageManager": "yarn@4.5.0+sha512.` + sha512 + `"}`, want{yarn("+"), 0, 0}},
+		"sha224 hash":         {`{"packageManager": "yarn@4.5.0+sha224.` + sha224 + `"}`, want{yarn("+"), 0, 0}},
+		"no hash":             {`{"packageManager": "pnpm@9.1.0"}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"prerelease":          {`{"packageManager": "pnpm@10.0.0-rc.1"}`, want{[]string{"pnpm@10.0.0-rc.1 direct_root/package_manager remote - -"}, 0, 0}},
+		"uppercase hex":       {`{"packageManager": "yarn@4.5.0+sha512.` + strings.ToUpper(sha512) + `"}`, want{yarn("+"), 0, 1}},
+		"short hex":           {`{"packageManager": "yarn@4.5.0+sha512.abcd"}`, want{yarn("+"), 0, 1}},
+		"algorithm only":      {`{"packageManager": "yarn@4.5.0+sha512"}`, want{yarn("-"), 0, 1}},
+		"unchecked algorithm": {`{"packageManager": "yarn@4.5.0+md5.` + strings.Repeat("a", 32) + `"}`, want{yarn("+"), 0, 1}},
+		"part after the hash": {`{"packageManager": "yarn@4.5.0+sha512.` + sha512 + `.x"}`, want{yarn("+"), 0, 1}},
+		"leading v":           {`{"packageManager": "yarn@v4.5.0"}`, want{yarn("-"), 0, 0}},
+		// node-semver's limits: a major past Number.MAX_SAFE_INTEGER is refused, and the 256 code
+		// unit cap counts the version with its build metadata, not the name.
+		"unsafe major": {`{"packageManager": "yarn@9007199254740992.0.0"}`, want{nil, 1, 0}},
+		"largest safe major": {`{"packageManager": "yarn@9007199254740991.0.0"}`,
+			want{[]string{"yarn@9007199254740991.0.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"long pre-release": {`{"packageManager": "yarn@1.0.0-` + strings.Repeat("a", 111) + `+sha512.` + sha512 + `"}`,
+			want{[]string{"yarn@1.0.0-" + strings.Repeat("a", 111) + " direct_root/package_manager remote - +"}, 0, 0}},
+		"spaces around": {`{"packageManager": "yarn@ 4.5.0 "}`, want{yarn("-"), 0, 0}},
+		"version and hash of 255": {`{"packageManager": "pnpm@1.0.0-` + strings.Repeat("a", 113) + `+sha512.` + strings.Repeat("a", 128) + `"}`,
+			want{[]string{"pnpm@1.0.0-" + strings.Repeat("a", 113) + " direct_root/package_manager remote - +"}, 0, 0}},
+		"unsupported name":               {`{"packageManager": "bun@1.1.0"}`, want{nil, 1, 0}},
+		"custom URL":                     {`{"packageManager": "yarn@https://example.com/yarn.tgz"}`, want{nil, 1, 0}},
+		"no version":                     {`{"packageManager": "yarn"}`, want{nil, 1, 0}},
+		"not a string":                   {`{"packageManager": 5}`, want{nil, 1, 0}},
+		"credential":                     {`{"packageManager": "yarn@1.0.0-glpat-` + strings.Repeat("x", 24) + `"}`, want{nil, 1, 0}},
+		"too long":                       {`{"packageManager": "yarn@4.5.0+sha512.` + sha512 + strings.Repeat(".a", 64) + `"}`, want{nil, 1, 0}},
+		"last occurrence":                {`{"packageManager": "yarn@4.5.0", "packageManager": "pnpm@9.1.0"}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"key in another case":            {`{"PackageManager": "yarn@4.5.0"}`, want{nil, 0, 0}},
+		"none":                           {`{"name": "app", "version": "1.0.0"}`, want{nil, 0, 0}},
+		"devEngines exact":               {`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.5.0"}}}`, want{nil, 1, 0}},
+		"devEngines with hash":           {`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.5.0+sha512.` + sha512 + `"}}}`, want{nil, 1, 0}},
+		"devEngines range":               {`{"devEngines": {"packageManager": {"name": "yarn", "version": "^4.5.0"}}}`, want{nil, 0, 0}},
+		"devEngines invalid range":       {`{"devEngines": {"packageManager": {"name": "yarn", "version": "not-a-range!!!"}}}`, want{nil, 0, 0}},
+		"devEngines invalid range, warn": {`{"devEngines": {"packageManager": {"name": "yarn", "version": "not-a-range!!!", "onFail": "warn"}}}`, want{nil, 0, 0}},
+		"devEngines no version":          {`{"devEngines": {"packageManager": {"name": "yarn"}}}`, want{nil, 0, 0}},
+		"devEngines array":               {`{"devEngines": {"packageManager": [{"name": "yarn", "version": "4.5.0"}]}}`, want{nil, 0, 0}},
+		"devEngines leading v":           {`{"devEngines": {"packageManager": {"name": "yarn", "version": "v4.5.0"}}}`, want{nil, 1, 0}},
+		"devEngines bun":                 {`{"devEngines": {"packageManager": {"name": "bun", "version": "1.1.0"}}}`, want{nil, 1, 0}},
+		"empty packageManager":           {`{"packageManager": "", "devEngines": {"packageManager": {"name": "yarn", "version": "4.5.0"}}}`, want{nil, 1, 0}},
+		// Corepack throws when packageManager does not match devEngines, unless onFail is "ignore"
+		// or another value it only warns for, and the same for a devEngines name or version it
+		// refuses. A range is not evaluated, so a pin it decides is counted.
+		"packageManager first":                                {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "yarn", "version": "4.5.0"}}}`, want{nil, 1, 0}},
+		"mismatch, onFail error":                              {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "yarn", "onFail": "error"}}}`, want{nil, 1, 0}},
+		"mismatch, onFail warn":                               {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "yarn", "onFail": "warn"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"mismatch, onFail ignore":                             {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "yarn", "onFail": "ignore"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"mismatch, onFail null":                               {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "yarn", "onFail": null}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"matching name":                                       {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"matching exact version":                              {`{"packageManager": "pnpm@9.1.0+sha512.` + sha512 + `", "devEngines": {"packageManager": {"name": "pnpm", "version": "9.1.0"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - +"}, 0, 0}},
+		"other exact version":                                 {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "9.2.0"}}}`, want{nil, 1, 0}},
+		"range satisfied":                                     {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^9.0.0"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"range not satisfied":                                 {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "~9.2.0"}}}`, want{nil, 1, 0}},
+		"range not satisfied, onFail warn":                    {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": ">=10", "onFail": "warn"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"union satisfied":                                     {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^8 || ^9"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"union not satisfied":                                 {`{"packageManager": "pnpm@10.0.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^8 || ^9"}}}`, want{nil, 1, 0}},
+		"union with an x-range":                               {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^8 || 9.x"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"union with an x-range not satisfied":                 {`{"packageManager": "pnpm@10.0.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^8 || 9.x"}}}`, want{nil, 1, 0}},
+		"range not read":                                      {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "v9"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"union with a bound past MAX_SAFE_INTEGER":            {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^9 || ^9007199254740991"}}}`, want{nil, 1, 0}},
+		"union with a tilde bound past MAX_SAFE_INTEGER":      {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^9.0.0 || ~9.9007199254740991"}}}`, want{nil, 1, 0}},
+		"devEngines alone with a bound past MAX_SAFE_INTEGER": {`{"devEngines": {"packageManager": {"name": "pnpm", "version": "~9.9007199254740991"}}}`, want{nil, 1, 0}},
+		"an x-range out of order":                             {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "9.x.3"}}}`, want{nil, 1, 0}},
+		"bound past MAX_SAFE_INTEGER":                         {`{"packageManager": "pnpm@9.9007199254740991.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "~9.9007199254740991"}}}`, want{nil, 1, 0}},
+		"pre-release against a range":                         {`{"packageManager": "pnpm@9.1.0-rc.1", "devEngines": {"packageManager": {"name": "pnpm", "version": "^9.0.0"}}}`, want{nil, 1, 0}},
+		"range, onFail warn":                                  {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "^9.0.0", "onFail": "warn"}}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"devEngines bad name":                                 {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": 5}}}`, want{nil, 1, 0}},
+		"devEngines bad version":                              {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": {"name": "pnpm", "version": 9}}}`, want{nil, 1, 0}},
+		"devEngines string":                                   {`{"packageManager": "pnpm@9.1.0", "devEngines": {"packageManager": "yarn"}}`, want{[]string{"pnpm@9.1.0 direct_root/package_manager remote - -"}, 0, 0}},
+		"devEngines only, bad name, ignore":                   {`{"devEngines": {"packageManager": {"name": "a@b", "version": "4.5.0", "onFail": "ignore"}}}`, want{nil, 0, 0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := parseManifest([]byte(test.data))
+			got := want{briefs(result), result.Dropped, result.DroppedValues}
+			if result.Malformed || !reflect.DeepEqual(got, test.want) {
+				t.Errorf("%+v, want %+v (malformed %v)", got, test.want, result.Malformed)
+			}
+			// A range this table does not evaluate, where Corepack would throw were it not met,
+			// lists the pin with a finding rather than dropping it.
+			if result.EnginesUnchecked != unchecked[name] {
+				t.Errorf("engines unchecked %v, want %v", result.EnginesUnchecked, unchecked[name])
+			}
+			if len(result.Entries) == 1 && (result.Entries[0].Patched != patchedNo || result.Entries[0].Integrity != "") {
+				t.Errorf("patched %q, integrity %q, want 0 and none", result.Entries[0].Patched, result.Entries[0].Integrity)
+			}
+		})
+	}
+	// Corepack's JSON.parse refuses a leading byte order mark, so the pin it names is never run.
+	for _, data := range []string{`[]`, `{"packageManager": "yarn@4.5.0"`, `"yarn@4.5.0"`,
+		"\uFEFF" + `{"packageManager": "yarn@4.5.0"}`} {
+		if result := parseManifest([]byte(data)); !result.Malformed {
+			t.Errorf("%q: %+v, want malformed", data, result)
+		}
+	}
+}
+
+// TestPnpmPatchedDependenciesRepeatedKey: js-yaml refuses a repeated key in patchedDependencies or
+// in one selector's fields, as in every mapping the scanner reads, so the file is malformed.
+func TestPnpmPatchedDependenciesRepeatedKey(t *testing.T) {
+	tail := "\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA +
+		"}\n\nsnapshots:\n\n  a@1.0.0(patch_hash=abc): {}\n"
+	for name, patches := range map[string]string{
+		"a repeated hash":     "  a@1.0.0:\n    hash: abc\n    hash: abc\n    path: patches/a.patch\n",
+		"a repeated selector": "  a@1.0.0:\n    hash: abc\n  a@1.0.0:\n    hash: abc\n",
+	} {
+		data := "lockfileVersion: '9.0'\n\npatchedDependencies:\n" + patches + tail
+		if result := parsePnpm([]byte(data)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	data := "lockfileVersion: '9.0'\n\npatchedDependencies:\n  a@1.0.0:\n    hash: abc\n  b@1.0.0:\n    hash: abc\n" + tail
+	if result := parsePnpm([]byte(data)); result.Malformed {
+		t.Errorf("two selectors with one field each: malformed, want read")
+	}
+}
+
+// TestAClassicOddIndentIsMalformed: Yarn 1's lexer throws `Invalid number of spaces` at an odd
+// run of spaces after a line break, on any line, blank or a comment included (tokenise in
+// src/lockfile/parse.js at v1.22.22), and its fallback reads no entry, so the file is malformed.
+func TestAClassicOddIndentIsMalformed(t *testing.T) {
+	entry := "a@^1:\n  version \"1.0.0\"\n"
+	for _, data := range []string{
+		"# yarn lockfile v1\n\na@^1:\n   version \"1.0.0\"\n",
+		"# yarn lockfile v1\n\na@^1:\n     version \"1.0.0\"\n",
+		"# yarn lockfile v1\n\n" + entry + " # note\n",
+		"# yarn lockfile v1\n\n" + entry + "   \n",
+	} {
+		if classic := parseYarn([]byte(data)); !classic.Malformed || len(classic.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed", data, classic)
+		}
+	}
+	even := parseYarn([]byte("# yarn lockfile v1\n\n" + entry + "  # note\n    \n"))
+	clean(t, even)
+	if got := briefs(even); len(got) != 1 {
+		t.Errorf("entries = %q, want a", got)
+	}
+}
+
+// TestAnEscapeInAPnpmFlowValueIsMalformed: js-yaml 4.1.0 refuses an escape YAML does not define in
+// any double-quoted scalar, one in a flow value, after a tab indicator or on an explicit key's
+// `:` line included, and a quoted first field on that line is read as a field.
+func TestAnEscapeInAPnpmFlowValueIsMalformed(t *testing.T) {
+	entry := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " +
+		integrityA + "}\n"
+	for _, extra := range []string{"    engines: {node: \"\\q\"}\n", "    os: [\"linux\\q\"]\n",
+		"    os:\n    -\t\"linux\\q\"\n", "    os:\n    - [\"linux\\q\"]\n"} {
+		if got := parsePnpm([]byte(entry + extra)); !got.Malformed || len(got.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed", extra, got)
+		}
+	}
+	// A backslash outside a double-quoted scalar, in a single-quoted or plain scalar, is text.
+	for _, extra := range []string{"    deprecated: 'see \"C:\\queue\"'\n",
+		"    deprecated: see \"C:\\queue\"\n"} {
+		got := parsePnpm([]byte(entry + extra))
+		clean(t, got)
+		if len(got.Entries) != 1 {
+			t.Errorf("%q: entries = %q, want a", extra, briefs(got))
+		}
+	}
+	explicit := parsePnpm([]byte("lockfileVersion: '9.0'\n\npackages:\n\n  ? a@1.0.0\n" +
+		"  : \"resolution\": {integrity: " + integrityA + "}\n"))
+	clean(t, explicit)
+	if got := briefs(explicit); len(got) != 1 {
+		t.Errorf("entries = %q, want a", got)
+	}
+}
+
+// TestABerryKeyJsYamlRefusesIsMalformed: an indented plain key that is empty or starts with an
+// indicator, which js-yaml 3.14.1 and 4.1.0 refuse, makes a Berry yarn.lock malformed.
+func TestABerryKeyJsYamlRefusesIsMalformed(t *testing.T) {
+	entry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	for _, extra := range []string{"  : foo\n", "  [a: 1\n", "  @bad: 1\n"} {
+		if got := parseYarn([]byte(entry + extra)); !got.Malformed || len(got.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed", extra, got)
+		}
+	}
+	clean(t, parseYarn([]byte(entry+"  \"@ok\": 1\n")))
+}
+
+// TestAYarnPatchOfAScopeWithAnAt: LOCATOR_REGEX_LOOSE takes `@a@b/pkg` as scope `a@b` and name
+// `pkg`, which makeIdent accepts (structUtils.ts at 4.9.2), so the inner reference is what
+// follows the name, and an inner `patch:` with no source is refused.
+func TestAYarnPatchOfAScopeWithAnAt(t *testing.T) {
+	for locator, want := range map[string]string{
+		"o@patch:%40a%40b%2Fpkg@npm%3A1.0.0#./o.patch::version=1.0.0&locator=w%40workspace%3A.": "o@1.0.0 -/- remote - - 1",
+		"o@patch:%40a%40b%2Fpkg@patch%3Abad#./o.patch::version=1.0.0":                           "o@1.0.0 -/- - - - ",
+	} {
+		data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+			locator + "\"\n"
+		result := parseYarn([]byte(data))
+		var got []string
+		for _, entry := range result.Entries {
+			got = append(got, brief(entry)+" "+entry.Patched)
+		}
+		if !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("%s: entries = %q, want %q", locator, got, want)
+		}
+	}
+}
+
+// TestARelativeYarnPatchNeedsItsParent: Yarn 2, 3 and 4 read a relative patch path from the
+// parent locator's files and throw without one (loadPatchFiles in patchUtils.ts at 2.4.3, 3.8.7
+// and 4.9.2), so a relative patch with no `locator` binding leaves patched NULL, and an absolute
+// or project path does not need one.
+func TestARelativeYarnPatchNeedsItsParent(t *testing.T) {
+	for locator, want := range map[string]string{
+		"a@patch:a@npm%3A1.0.0#./a.patch::version=1.0.0&hash=abc":                           "",
+		"a@patch:a@npm%3A1.0.0#./a.patch::version=1.0.0&hash=abc&locator=w%40workspace%3A.": "1",
+		"a@patch:a@npm%3A1.0.0#/abs/a.patch::version=1.0.0&hash=abc":                        "1",
+		"a@patch:a@npm%3A1.0.0#~/.yarn/patches/a.patch::version=1.0.0&hash=abc":             "1",
+		"a@patch:a@npm%3A1.0.0#/abs/a.patch&./b.patch::version=1.0.0&hash=abc":              "",
+		// querystring.parse makes a repeated key an array, which parseSpec does not take as the
+		// parent (patchUtils.ts at 2.4.3, 3.8.7 and 4.9.2).
+		"a@patch:a@npm%3A1.0.0#./a.patch::version=1.0.0&hash=abc&locator=w%40workspace%3A.&locator=w%40workspace%3A.": "",
+		"a@patch:a@npm%3A1.0.0#./a.patch::version=1.0.0&hash=abc&locator=w%40workspace%3A.&loc%61tor=x":               "",
+		"a@patch:a@npm%3A1.0.0#./a.patch::version=1.0.0&hash=abc&locator=":                                            "",
+		// querystring.parse decodes `+` as a space, as url.QueryUnescape does, and parseLocator's
+		// loose pattern takes a reference with a space (structUtils.ts at 4.9.2).
+		"a@patch:a@npm%3A1.0.0#./a.patch::version=1.0.0&hash=abc&locator=w%40workspace%3A.+extra": "1",
+		// querystring.parse reads at most 1,000 fields (maxKeys), so a longer binding string is
+		// not read past them, and is left unknown.
+		"a@patch:a@npm%3A1.0.0#./a.patch::version=1.0.0&hash=abc" + strings.Repeat("&", 1000) + "locator=w%40workspace%3A.": "",
+		"a@patch:a@npm%3A1.0.0#./a.patch::locator=w%40workspace%3A.&version=1.0.0&hash=abc" + strings.Repeat("&", 997):      "1",
+		"a@patch:a@npm%3A1.0.0#/abs/a.patch::locator=w%40workspace%3A.&version=1.0.0&hash=abc" + strings.Repeat("&", 998):   "",
+		// An empty patch path, which visitPatchPath reads as the parent's directory, leaves the
+		// patch unknown.
+		"a@patch:a@npm%3A1.0.0#optional!~/ok.patch&::locator=w%40workspace%3A.&version=1.0.0&hash=abc": "",
+		"a@patch:a@npm%3A1.0.0#&~/ok.patch::locator=w%40workspace%3A.&version=1.0.0&hash=abc":          "",
+		// Only the majors that wrote the file are read: Yarn 4 takes `~` as a file name and Yarn
+		// 3 `fix!`, so neither is empty, and both are required.
+		"a@patch:a@npm%3A1.0.0#~::locator=w%40workspace%3A.&version=1.0.0&hash=abc":                    "1",
+		"a@patch:a@npm%3A1.0.0#~/ok.patch&optional!::locator=w%40workspace%3A.&version=1.0.0&hash=abc": "",
+	} {
+		data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+			locator + "\"\n"
+		var got []string
+		for _, entry := range parseYarn([]byte(data)).Entries {
+			got = append(got, entry.Patched)
+		}
+		if !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("%s: patched = %q, want %q", locator, got, want)
+		}
+	}
+	locator := "a@patch:a@npm%3A1.0.0#./fix!::locator=w%40workspace%3A.&version=1.0.0&hash=abc"
+	data := "__metadata:\n  version: 6\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+		locator + "\"\n"
+	if entries := parseYarn([]byte(data)).Entries; len(entries) != 1 || entries[0].Patched != "1" {
+		t.Errorf("Yarn 3 with ./fix!: %+v, want patched 1", entries)
+	}
+}
+
+// TestBerryMetadataForms: `__metadata` with a comment after its colon marks a Berry file, and only
+// a `version` directly under it is the lockfile's version.
+func TestBerryMetadataForms(t *testing.T) {
+	entry := "\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	got := parseYarn([]byte("__metadata\t:\t# format\n  version: 8\n" + entry))
+	if len(got.Entries) != 1 || got.Entries[0].LockfileVersion != "8" {
+		t.Errorf("comment after the colon: %+v, want a at version 8", got.Entries)
+	}
+	got = parseYarn([]byte("__metadata:\n  version: 4\n  extra:\n    version: 8\n" + entry))
+	if len(got.Entries) != 1 || got.Entries[0].LockfileVersion != "4" {
+		t.Errorf("nested version: %+v, want a at version 4", got.Entries)
+	}
+}
+
+// TestMoreBerryFormsJsYamlRefusesAreMalformed: js-yaml 3.14.1 and 4.1.0 refuse a line dedented
+// between two open levels, a quoted key with a bad escape or text after its closing quote, a
+// column-0 plain header that starts with an indicator, and a plain value that starts with one.
+func TestMoreBerryFormsJsYamlRefusesAreMalformed(t *testing.T) {
+	entry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	for _, data := range []string{
+		entry + "  foo:\n    bar:\n   baz: 1\n",
+		entry + "  peerDependencies:\n    \"b\\q\": \"*\"\n",
+		entry + "  peerDependencies:\n    \"b: \"*\"\n",
+		"__metadata:\n  version: 8\n\n@a/b@npm:^1:\n  version: 1.0.0\n  resolution: \"@a/b@npm:1.0.0\"\n",
+		"__metadata:\n  version: 8\n\n[a@npm:^1:\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n",
+		entry + "  languageName: @node\n",
+		entry + "  languageName: ]\n",
+		entry + "  languageName: *a\n",
+		// js-yaml's white space is a space or a tab, so a no-break space is content.
+		entry + "  \u00a0\n",
+	} {
+		if got := parseYarn([]byte(data)); !got.Malformed || len(got.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed", data, got)
+		}
+	}
+	for _, data := range []string{entry + "  foo:\n    bar:\n  baz: 1\n", entry + "  languageName: node\n",
+		entry + "  peerDependencies:\n    \"b\\x41\": \"*\"\n"} {
+		got := parseYarn([]byte(data))
+		clean(t, got)
+		if len(got.Entries) != 1 {
+			t.Errorf("%q: entries = %q, want a", data, briefs(got))
+		}
+	}
+}
+
+// TestUnicodeSpaceIsNotYamlWhiteSpace: js-yaml 3.14.1 and 4.1.0 take only a space or a tab as
+// white space (is_WHITE_SPACE), and Yarn 1.22.22's lexer skips only a space, so a no-break or
+// other Unicode space in a value, key or header, or on a line of its own, is content: the file is
+// malformed, or the value keeps it.
+func TestUnicodeSpaceIsNotYamlWhiteSpace(t *testing.T) {
+	pnpm := func(version, resolution, snapshot string) string {
+		return "lockfileVersion: '9.0'" + version + "\n\npackages:\n\n  a@1.0.0:\n    resolution:" +
+			resolution + "\n\nsnapshots:\n\n  a@1.0.0" + snapshot + "\n"
+	}
+	integrity := " {integrity: " + integrityA + "}"
+	for _, space := range []string{"\u00a0", "\u1680", "\u2000", "\u200a", "\u2028", "\u2029",
+		"\u3000", "\ufeff"} {
+		for name, data := range map[string]string{
+			"version":           pnpm(space, integrity, ": {}"),
+			"flow mapping":      pnpm("", integrity+space, ": {}"),
+			"block mapping":     pnpm("", " "+space+"\n      integrity: "+integrityA, ": {}"),
+			"snapshot key":      pnpm("", integrity, "(patch_hash=abc): {}"+space),
+			"snapshot comment":  pnpm("", integrity, ": {}"+space+"# c"),
+			"snapshot text":     pnpm("", integrity, ": {}"+space+"x"),
+			"ascii text":        pnpm("", integrity, ": {} extra"),
+			"flow comment":      pnpm("", " {integrity: "+integrityA+"}"+space+"# c", ": {}"),
+			"a line of its own": pnpm("", integrity, ": {}") + "  " + space + "\n",
+			"a line, no indent": pnpm("", integrity, ": {}") + space + "\n",
+		} {
+			if got := parsePnpm([]byte(fill(data))); !got.Malformed || len(got.Entries) != 0 {
+				t.Errorf("pnpm %s %q: %+v, want malformed", name, space, got)
+			}
+		}
+		got := parsePnpm([]byte(pnpm("", " {"+space+"integrity: "+integrityA+"}", ": {}")))
+		if len(got.Entries) != 1 || got.Entries[0].Integrity != "" {
+			t.Errorf("pnpm key %q: %+v, want a with no integrity", space, got.Entries)
+		}
+		for name, data := range map[string]string{
+			"skipped then a list": "layoutVersion: 5\nskipped: " + space + "\n  - a@1.0.0\n",
+			"an empty list":       "layoutVersion: 5\nskipped: []" + space + "\n",
+			"a quoted item":       "skipped:\n  - 'a@1.0.0'" + space + "\n",
+			"an indented line":    "layoutVersion: 5\nskipped: []\n  " + space + "\n",
+		} {
+			if got := parsePnpmModules([]byte(data)); !got.Malformed {
+				t.Errorf(".modules.yaml %s %q: %+v, want malformed", name, space, got)
+			}
+		}
+		plain := parsePnpmModules([]byte("skipped:\n  - a@1.0.0" + space + "\n"))
+		if _, skipped := plain.SkippedKeys["a@1.0.0"]; plain.Malformed || skipped {
+			t.Errorf(".modules.yaml plain item %q: %+v, want a@1.0.0 not skipped", space, plain)
+		}
+		entry := "  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+		for name, data := range map[string]string{
+			"explicit header": "__metadata:\n  version: 8\n\n? \"a@npm:1.0.0\"" + space + "\n:\n" + entry,
+			"state version":   "",
+		} {
+			if name == "state version" {
+				if got := parseYarnState([]byte("__metadata:\n  version: 1" + space +
+					"\n\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n")); !got.Malformed {
+					t.Errorf(".yarn-state.yml version %q: %+v, want malformed", space, got)
+				}
+				continue
+			}
+			if got := parseYarn([]byte(data)); !got.Malformed || len(got.Entries) != 0 {
+				t.Errorf("yarn.lock %s %q: %+v, want malformed", name, space, got)
+			}
+		}
+		if got := parseYarnState([]byte("__metadata:\n  version: 1\n  " + space +
+			"\n\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n")); !got.Malformed {
+			t.Errorf(".yarn-state.yml indented line %q: %+v, want malformed", space, got)
+		}
+		got = parseYarn([]byte("__metadata:\n  version: 8\n\n\"a@npm:1.0.0\":\n  version: 1.0.0" + space +
+			"\n  resolution: \"a@npm:1.0.0\"\n"))
+		if len(got.Entries) != 0 {
+			t.Errorf("yarn.lock version %q: %+v, want a not listed", space, got.Entries)
+		}
+		classic := "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n" +
+			"  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz#" +
+			"1111111111111111111111111111111111111111\"\n"
+		for name, data := range map[string]string{"a line of its own": classic + "  " + space + "\n",
+			"after a value":  strings.Replace(classic, "\"1.0.0\"", "\"1.0.0\""+space, 1),
+			"before a value": strings.Replace(classic, "\"1.0.0\"", space+"\"1.0.0\"", 1)} {
+			if got := parseYarn([]byte(data)); !got.Malformed || len(got.Entries) != 0 {
+				t.Errorf("classic %s %q: %+v, want malformed", name, space, got)
+			}
+		}
+		// Yarn 1's lexer reads an unquoted string from a letter to a colon, space or comma, so a
+		// Unicode space inside one is part of the key, and the entry is read.
+		got = parseYarn([]byte(strings.Replace(classic, "a@^1.0.0:", "a@^1.0.0"+space+":", 1)))
+		if got.Malformed || len(got.Entries) != 1 {
+			t.Errorf("classic header %q: %+v, want a", space, got)
+		}
+	}
+}
+
+// TestAFlowCollectionMayHaveProperties: js-yaml reads an anchor or a tag before a flow node, an
+// alias as a node, and an anchor's name to white space or a flow indicator.
+func TestAFlowCollectionMayHaveProperties(t *testing.T) {
+	if !yamlLineCloses("resolution: {tarball: &x 'b #c'}") {
+		t.Errorf("a quoted scalar after an anchor: refused, want read")
+	}
+	// js-yaml throws for a tag its schema doesn't know, and pnpm writes none, so a tag is refused.
+	// A `:` is a value indicator only before a space, the end or a flow indicator, or right after
+	// a quoted key, and otherwise is part of a plain scalar.
+	for raw, want := range map[string]bool{"{a: &x [b]}": true, "{a: &x}": true, "[!t {a: b}]": false,
+		"[!<tag:yaml.org,2002:seq> [a]]": false, "{a: *x}": true, "{a: &x [b]} y": false, "{} x": false,
+		"{a: &x 'b #c'}": true, "{a: b:'c}": true, "{\"a\":b}": true, "{a: [b]} # c": false,
+		"{\"k\" :\"unclosed}": false, "{\"k\" :'v #1'}": true, "{[1]:\"v\"}": true, "{\"a\"#c}": false,
+		"{a: & [b]}": false, "{a: &}": false, "{a: *}": false, "[*, a]": false, "[! foo]": false} {
+		if got := yamlFlowCloses(raw); got != want {
+			t.Errorf("%q: %v, want %v", raw, got, want)
+		}
+	}
+}
+
+// TestClassicTokensFollowYarnsLexer: Yarn 1.22.22's tokenise reads digits, `true` and `false` as
+// tokens of their own, so a byte after one that starts no token is invalid, as is a line starting
+// with a form feed, a vertical tab or `@`. Its parser takes only a string as a key, so a line that
+// starts with a number or a boolean, `trueish` included, is refused too, and the file is malformed.
+func TestClassicTokensFollowYarnsLexer(t *testing.T) {
+	classic := "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n" +
+		"  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz#" +
+		"1111111111111111111111111111111111111111\"\n"
+	for _, line := range []string{"  1 \n", "  true \n", "  false \n", "  \f\n", "  \v\n",
+		"  @x \"1\"\n", "  trueish \"1\"\n", "  1x \"1\"\n", "falsey@^1:\n  version \"1\"\n"} {
+		if got := parseYarn([]byte(classic + line)); !got.Malformed || len(got.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed", line, got)
+		}
+	}
+	for _, line := range []string{"  x \"1\n", "  x \"\\q\"\n", "  x \"a\x01\"\n"} {
+		if got := parseYarn([]byte(classic + line)); !got.Malformed || len(got.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed", line, got)
+		}
+	}
+	for _, line := range []string{"  /x 2\n", "  x true\n"} {
+		if got := parseYarn([]byte(classic + line)); got.Malformed || len(got.Entries) != 1 {
+			t.Errorf("%q: %+v, want a", line, got)
+		}
+	}
+}
+
+// TestClassicLinesFollowYarnsGrammar: Yarn 1.22.22's parser takes a string key, more string keys
+// after commas, then a colon, a value or both, and only a string after a comma, so a later
+// descriptor that lexes as a boolean, a second value, a comma or colon after a value, and an empty
+// quoted key are refused. A second key and value on one line, which Yarn reads but never writes, is
+// refused too, as each line is read as one entry.
+func TestClassicLinesFollowYarnsGrammar(t *testing.T) {
+	classic := "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n" +
+		"  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz#" +
+		"1111111111111111111111111111111111111111\"\n"
+	for _, line := range []string{"b@^1.0.0, trueish@^1.0.0:\n  version \"1\"\n",
+		"b@^1.0.0, 2:\n  version \"1\"\n", "b@^1.0.0,:\n  version \"1\"\n",
+		"  version 1.0.0\n", "  x \"1\" 2\n", "  x \"1\", y\n", "  x \"1\":\n", "  x\n",
+		"  \"\" \"1\"\n", "  x \"1\" y \"2\"\n", "  x: :\n", "  x: 1 2\n"} {
+		if got := parseYarn([]byte(classic + line)); !got.Malformed || len(got.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed", line, got)
+		}
+	}
+	for _, line := range []string{"  x \"\"\n", "  x: 1\n", "  x, y \"1\"\n"} {
+		if got := parseYarn([]byte(classic + line)); got.Malformed || len(got.Entries) != 1 {
+			t.Errorf("%q: %+v, want a", line, got)
+		}
+	}
+}
+
+// TestALongYarnPatchPathListStaysInBudget: a Berry yarn.lock at the size cap whose one locator
+// lists patch paths up to the cap is read without a slice of every path for each reading, so the
+// parse stays within maxParseAllocation.
+func TestALongYarnPatchPathListStaysInBudget(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation")
+	}
+	paths := strings.Repeat("&a", (maxLockfileSize-1024)/4)
+	locator := "a@patch:a@npm%3A1.0.0#./p" + paths + "::version=1.0.0&hash=abc&locator=w%40workspace%3A."
+	data := []byte("__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+		locator + "\"\n")
+	if len(data) > maxLockfileSize {
+		t.Fatalf("fixture is %d bytes, over the cap", len(data))
+	}
+	_, allocated := allocatedBy(parseYarn, data)
+	t.Logf("%.1f MiB allocated", float64(allocated)/(1<<20))
+	if allocated > maxParseAllocation {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+}
+
+// TestRound20FieldForms: spaces after a list dash are skipped before a quoted item, a dash, `?`
+// or `:` before a tab is an indicator, and a patchedDependencies line with no key at a field's
+// level is refused.
+func TestRound20FieldForms(t *testing.T) {
+	for item, key := range map[string]string{"-  \"a@1.0.0\"": "a@1.0.0", "-  \"a@1.0.0 #1\"": "a@1.0.0 #1"} {
+		modules := parsePnpmModules([]byte("layoutVersion: 5\nskipped:\n  " + item + "\n"))
+		if _, skipped := modules.SkippedKeys[key]; modules.Malformed || modules.CommentLines != 0 || !skipped {
+			t.Errorf(".modules.yaml %q: %+v, want %s skipped", item, modules, key)
+		}
+	}
+	// js-yaml takes a tab after a list item's dash as separation before a scalar.
+	tabbed := parsePnpmModules([]byte("layoutVersion: 5\nskipped:\n  -\tfsevents@2.3.3\n"))
+	if _, skipped := tabbed.SkippedKeys["fsevents@2.3.3"]; tabbed.Malformed || !skipped {
+		t.Errorf(".modules.yaml with a tab after the dash: %+v, want fsevents skipped", tabbed)
+	}
+	for _, item := range []string{"-\tx", "?\tx", ":\tx"} {
+		if yamlStringItem(item) {
+			t.Errorf("yamlStringItem(%q) = true, want false", item)
+		}
+	}
+	tail := "\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA +
+		"}\n\nsnapshots:\n\n  a@1.0.0(patch_hash=abc): {}\n"
+	if got := parsePnpm([]byte("lockfileVersion: '9.0'\n\npatchedDependencies:\n  a@1.0.0:\n" +
+		"    hash: abc\n    stray\n" + tail)); !got.Malformed {
+		t.Errorf("a field line with no key: %+v, want malformed", got)
+	}
+}
+
+// TestSolRound25Inputs: an empty flow item between commas is refused without a panic, a trailing
+// comma is read, a key with no colon is a member with a null value, and a Yarn patch path whose dot
+// segments resolve to a directory leaves the patch unknown.
+func TestSolRound25Inputs(t *testing.T) {
+	head := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: "
+	for resolution, want := range map[string]string{
+		"{, tarball: https://example.com/a.tgz}":                        "malformed",
+		"{integrity: " + integrityA + ",, tarball: https://x.example/}": "malformed",
+		"{integrity: " + integrityA + ", }":                             "",
+		"{integrity: " + integrityA + ",}":                              "",
+		"{integrity: " + integrityA + ",,}":                             "malformed",
+		"{,}":                                                           "malformed",
+		"{,,}":                                                          "malformed",
+		"{ , }":                                                         "malformed",
+		"{tarball: https://example.com/a.tgz, integrity}":               "example.com",
+		"{tarball: https://example.com/a.tgz, \"integrity\"}":           "example.com",
+	} {
+		got := parsePnpm([]byte(head + resolution + "\n"))
+		switch {
+		case want == "malformed" && !got.Malformed:
+			t.Errorf("%s: %+v, want malformed", resolution, got)
+		case want != "malformed" && (got.Malformed || len(got.Entries) != 1 || got.Entries[0].Host != want):
+			t.Errorf("%s: %+v, want host %q", resolution, got, want)
+		}
+	}
+	for _, paths := range []string{"~/.", "~/..", "optional!~/.", "~/a/..", "./.", "..", "../..", "a/.."} {
+		locator := "a@patch:a@npm%3A1.0.0#" + paths + "::locator=w%40workspace%3A.&version=1.0.0&hash=abc"
+		data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+			locator + "\"\n"
+		if entries := parseYarn([]byte(data)).Entries; len(entries) != 1 || entries[0].Patched != "" {
+			t.Errorf("%s: %+v, want patched NULL", paths, entries)
+		}
+	}
+}
+
+// TestCodeRabbitRound26Inputs: querystring decodes a binding with a bad escape leniently, an npm
+// patch path naming a directory is unknown, a dedented comment ends a block scalar, a repeated
+// `.modules.yaml` key behind a block scalar is refused, and a later empty `__metadata` replaces
+// the first, as Yarn's js-yaml with `json: true` reads it.
+func TestCodeRabbitRound26Inputs(t *testing.T) {
+	for reference, want := range map[string]string{
+		"patch:a@file%3A../a.tgz#./a.patch::version=1.0.0&note%zz=x":   "1.0.0",
+		"patch:a@file%3A../a.tgz#./a.patch::versio%6e=1.0.0&note%zz=x": "1.0.0",
+		"patch:a@file%3A../a.tgz#./a.patch::version%zz=1.0.0":          "",
+		"patch:a@file%3A../a.tgz#./a.patch::vers+ion=1.0.0":            "",
+	} {
+		if got := patchedVersion(reference); got != want {
+			t.Errorf("patchedVersion(%q) = %q, want %q", reference, got, want)
+		}
+	}
+	// The installed row is listed whatever the other bindings hold.
+	state := "__metadata:\n  version: 1\n\n\"a@patch:a@file%3A../a.tgz#./a.patch::version=1.0.0&" +
+		"note%zz=x\":\n  locations:\n    - \"node_modules/a\"\n"
+	if got := parseYarnState([]byte(state)); got.Malformed || len(got.Entries) != 1 {
+		t.Errorf(".yarn-state.yml patch with a bad escape: %+v, want a listed", got)
+	}
+	// Node reads `\` as a separator on Windows only.
+	withWindowsPaths(t, true)
+	for _, patchPath := range []string{".", "./", "a/..", "..", "/", `.\`, `a\..`} {
+		record := `{"integrity": "` + integrityA + `", "path": "` + strings.ReplaceAll(patchPath, `\`, `\\`) + `"}`
+		result := parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "1.0.0", "patched": ` + record + `}}}`))
+		if got := patchedColumn(result); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("npm patch path %q: patched = %q, want NULL", patchPath, got)
+		}
+	}
+	block := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    deprecated: |\n      text\n" +
+		"     # note\n    resolution: {integrity: " + integrityA + "}\n"
+	if got := parsePnpm([]byte(block)); got.Malformed || len(got.Entries) != 1 || got.CommentLines != 0 {
+		t.Errorf("a dedented comment after a block scalar: %+v, want a listed", got)
+	}
+	notComment := strings.Replace(block, "     # note", "     note", 1)
+	if got := parsePnpm([]byte(notComment)); !got.Malformed {
+		t.Errorf("a dedented line after a block scalar: %+v, want malformed", got)
+	}
+	modules := "layoutVersion: 5\nnote: |\n  a\nnote: |\n  b\nskipped:\n  - a@1.0.0\n"
+	if got := parsePnpmModules([]byte(modules)); !got.Malformed {
+		t.Errorf(".modules.yaml repeated key behind a block scalar: %+v, want malformed", got)
+	}
+	once := "layoutVersion: 5\nnote: |\n  a\nskipped:\n  - a@1.0.0\n"
+	if got := parsePnpmModules([]byte(once)); got.Malformed || len(got.SkippedKeys) != 1 {
+		t.Errorf(".modules.yaml with one block scalar: %+v, want a@1.0.0 skipped", got)
+	}
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n" +
+		"\n__metadata:\n"
+	if got := parseYarn([]byte(berry)); !got.Malformed && !got.Unsupported && len(got.Entries) != 0 {
+		t.Errorf("Berry with a later empty __metadata: %+v, want no entries", got)
+	}
+	replaced := strings.Replace(berry, "\n__metadata:\n", "\n__metadata:\n  version: 6\n", 1)
+	if got := parseYarn([]byte(replaced)); got.Malformed || len(got.Entries) != 1 ||
+		got.Entries[0].LockfileVersion != "6" {
+		t.Errorf("Berry with a later __metadata version: %+v, want a at version 6", got)
+	}
+}
+
+// TestSolRound26Inputs: pnpm's writer emits a block scalar for any multi-line string, such as a
+// peer range, so one is read on a field the table doesn't read and refused where it would be a
+// value the table reports.
+func TestSolRound26Inputs(t *testing.T) {
+	head := "lockfileVersion: '9.0'\n\n"
+	entry := "packages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n"
+	for name, data := range map[string]string{
+		"peer range": entry + "    peerDependencies:\n      b: |-\n        >=1\n        <3\n",
+		"specifier": "importers:\n\n  .:\n    dependencies:\n      a:\n        specifier: |-\n" +
+			"          >=1\n          <3\n        version: 1.0.0\n\n" + entry,
+		"unknown top-level key": "note: |\n  text\n\n" + entry,
+	} {
+		got := parsePnpm([]byte(head + data))
+		if got.Malformed || len(got.Entries) != 1 {
+			t.Errorf("%s: %+v, want a listed", name, got)
+		}
+	}
+	for name, data := range map[string]string{
+		"version":        entry + "    version: |-\n      1.0.0\n",
+		"dev":            entry + "    dev: |-\n      true\n",
+		"importer":       "importers:\n\n  .:\n    dependencies:\n      a:\n        specifier: ^1\n        version: |-\n          1.0.0\n\n" + entry,
+		"v5 importer":    "dependencies:\n  a: |-\n    1.0.0\n\n" + entry,
+		"package key":    "packages:\n\n  a@1.0.0: |-\n    text\n",
+		"lockfile ver":   "lockfileVersion: |-\n  '9.0'\n\n" + entry,
+		"section":        "packages: |-\n  text\n",
+		"explicit field": "packages:\n\n  ? a@1.0.0\n  : version: |\n      2.0.0\n    resolution: {integrity: " + integrityA + "}\n",
+	} {
+		if !strings.HasPrefix(data, "lockfileVersion") {
+			data = head + data
+		}
+		if got := parsePnpm([]byte(data)); !got.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, got)
+		}
+	}
+}
+
+// TestGrokRound27Inputs: js-yaml ends a plain scalar at a `#` only after white space, so
+// `true#note` is the string "true#note", which pnpm reads as truthy. A boolean field the table
+// reports is read only from a YAML boolean or null, and a declared version with a `#` in it, which
+// names no package, is refused rather than missed. Yarn 1's lexer starts a comment only at a token,
+// so a `#` inside an unquoted string is part of it.
+func TestGrokRound27Inputs(t *testing.T) {
+	head := "lockfileVersion: '6.0'\n\npackages:\n\n  /a/1.0.0:\n    resolution: {integrity: " + integrityA + "}\n"
+	for _, field := range []string{"requiresBuild: true#note", "patched: true#note", "dev: true#note",
+		"requiresBuild: 'false'", "requiresBuild: yes", "requiresBuild: 1", "dev: [true]",
+		"requiresBuild:\n      a: b"} {
+		if got := parsePnpm([]byte(head + "    " + field + "\n")); !got.Malformed {
+			t.Errorf("%q: %+v, want malformed", field, got)
+		}
+	}
+	for field, install := range map[string]string{"requiresBuild: True": installScriptYes,
+		"requiresBuild: TRUE": installScriptYes, "requiresBuild: false": installScriptNo,
+		"requiresBuild: null": installScriptNo, "requiresBuild: ~": installScriptNo,
+		"requiresBuild:": installScriptNo} {
+		got := parsePnpm([]byte(head + "    " + field + "\n"))
+		if got.Malformed || len(got.Entries) != 1 || got.Entries[0].InstallScript != install {
+			t.Errorf("%q: %+v, want install script %q", field, got, install)
+		}
+	}
+	importer := "lockfileVersion: '6.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n" +
+		"        specifier: ^1\n        version: 1.0.0#note\n\npackages:\n\n  /a@1.0.0:\n" +
+		"    resolution: {integrity: " + integrityA + "}\n"
+	if got := parsePnpm([]byte(importer)); !got.Malformed {
+		t.Errorf("importer version with a #: %+v, want malformed", got)
+	}
+	v5 := "lockfileVersion: 5.4\n\ndependencies:\n  a: 1.0.0#note\n\npackages:\n\n  /a/1.0.0:\n" +
+		"    resolution: {integrity: " + integrityA + "}\n"
+	if got := parsePnpm([]byte(v5)); !got.Malformed {
+		t.Errorf("top-level version with a #: %+v, want malformed", got)
+	}
+	setup := "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies:\n" +
+		"      cfg:\n        specifier: 1.0.0\n        version: 1.0.0\npackages:\n  cfg@1.0.0:\n" +
+		"    resolution: {integrity: " + integrityA + "}\n  foo@1.0.0:\n    resolution: {integrity: " +
+		integrityB + "}\nsnapshots:\n  cfg@1.0.0:\n    dependencies:\n      foo: 1.0.0#note\n" +
+		"  foo@1.0.0: {}\n---\nlockfileVersion: '9.0'\n"
+	if got := parsePnpm([]byte(setup)); !got.Malformed {
+		t.Errorf("setup dependency version with a #: %+v, want malformed", got)
+	}
+	// A git URL's fragment is kept.
+	git := "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n" +
+		"        specifier: git+https://example.com/a.git#abc\n        version: git+https://example.com/a.git#abc\n"
+	if got := parsePnpm([]byte(git)); got.Malformed {
+		t.Errorf("git importer version: %+v, want read", got)
+	}
+	classic := "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n  integrity " + integrityA + "#note\n"
+	got := parseYarn([]byte(classic))
+	if got.Malformed || got.CommentLines != 0 || len(got.Entries) != 1 || got.Entries[0].Integrity != "" ||
+		got.DroppedValues != 1 {
+		t.Errorf("Classic # inside an unquoted string: %+v, want the integrity dropped and no comment", got)
+	}
+}
+
+// TestSolRound27Inputs: arborist resolves an npm patch path, which drops a trailing slash, and
+// Yarn on Windows, as these cases are read, turns a patch path's backslashes into slashes (npath.toPortablePath in
+// parseSpec at 4.9.2), so `~/a\..` names the project's directory there.
+func TestSolRound27Inputs(t *testing.T) {
+	withWindowsPaths(t, true)
+	for patchPath, want := range map[string]string{"a.patch/": patchedYes, "dir/a.patch//": patchedYes,
+		"./": "", "C:\\\\": "", "a/../": ""} {
+		record := `{"integrity": "` + integrityA + `", "path": "` + patchPath + `"}`
+		result := parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "1.0.0", "patched": ` + record + `}}}`))
+		if got := patchedColumn(result); !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("npm patch path %q: patched = %q, want %q", patchPath, got, want)
+		}
+	}
+	for _, paths := range []string{"~/a%5C..", "optional!~/a%5C..", "~%5C.", ".%5C"} {
+		locator := "a@patch:a@npm%3A1.0.0#" + paths + "::locator=w%40workspace%3A.&version=1.0.0&hash=abc"
+		data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+			locator + "\"\n"
+		if entries := parseYarn([]byte(data)).Entries; len(entries) != 1 || entries[0].Patched != "" {
+			t.Errorf("%s: %+v, want patched NULL", paths, entries)
+		}
+	}
+	// `~\a.patch` is a project path on Windows and a relative one elsewhere, which needs a parent.
+	locator := "a@patch:a@npm%3A1.0.0#~%5Ca.patch::version=1.0.0&hash=abc"
+	data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+		locator + "\"\n"
+	if got := patchedColumn(parseYarn([]byte(data))); !reflect.DeepEqual(got, []string{patchedYes}) {
+		t.Errorf("~\\a.patch with no parent on Windows: patched = %q, want applied", got)
+	}
+	withWindowsPaths(t, false)
+	if entries := parseYarn([]byte(data)).Entries; len(entries) != 1 || entries[0].Patched != "" {
+		t.Errorf("~\\a.patch with no parent: %+v, want patched NULL", entries)
+	}
+}
+
+// TestCodeRabbitRound27Inputs: js-yaml takes a leading blank line's spaces as a block scalar's
+// content indentation until a content line sets it, Yarn reads a quoted `"__metadata"` as the same
+// key, and a Classic file whose lexer fails is read by Yarn's js-yaml fallback, so a tab in it
+// leaves the rows undecided.
+func TestCodeRabbitRound27Inputs(t *testing.T) {
+	head := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n"
+	if got := parsePnpm([]byte(head + "    deprecated: |\n        \n      text\n")); !got.Malformed {
+		t.Errorf("content shallower than a leading blank line: %+v, want malformed", got)
+	}
+	if got := parsePnpm([]byte(head + "    deprecated: |\n      \n      text\n")); got.Malformed ||
+		len(got.Entries) != 1 {
+		t.Errorf("content at a leading blank line's spaces: %+v, want a listed", got)
+	}
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n" +
+		"\n\"__metadata\":\n  version: 11\n"
+	if got := parseYarn([]byte(berry)); !got.Unsupported || len(got.Entries) != 0 {
+		t.Errorf("Berry with a quoted later __metadata: %+v, want unsupported", got)
+	}
+	quotedOnly := "'__metadata':\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	if got := parseYarn([]byte(quotedOnly)); got.Malformed || len(got.Entries) != 1 {
+		t.Errorf("Berry with a quoted __metadata: %+v, want a listed", got)
+	}
+	for name, classic := range map[string]string{
+		"tab before": "# yarn lockfile v1\n\na@^1:\t\n version: \"1.0.0\"\n",
+		"tab after":  "# yarn lockfile v1\n\na@^1:\n version: \"1.0.0\"\nb@^1:\t\n  version \"1.0.0\"\n",
+	} {
+		if got := parseYarn([]byte(classic)); !got.TabUndecided || got.Malformed {
+			t.Errorf("Classic %s: %+v, want tab undecided", name, got)
+		}
+	}
+	noTab := "# yarn lockfile v1\n\na@^1:\n version: \"1.0.0\"\n"
+	if got := parseYarn([]byte(noTab)); !got.Malformed {
+		t.Errorf("Classic odd spaces with no tab: %+v, want malformed", got)
+	}
+}
+
+// TestGeminiRound27Inputs: no writer of these files emits an anchor, alias or tag, so one where a
+// node starts is refused in each, a flow collection that starts a line closes on it, a block scalar
+// is read as a list item, an explicit key's field is read at four spaces however many spaces follow
+// its `:`, a later `__metadata` replaces the first however it is written, a line still deeper than
+// the key after a comment that ends a block scalar is refused, and a block resolution value is one
+// plain scalar.
+func TestGeminiRound27Inputs(t *testing.T) {
+	head := "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n"
+	for name, data := range map[string]string{
+		"anchored section":   "lockfileVersion: '9.0'\npackages: &x |\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n",
+		"tagged section":     "lockfileVersion: '9.0'\npackages: !!str |\n  a@1.0.0:\n",
+		"anchored key":       head + "    &k extra: 1\n",
+		"alias value":        head + "    extra: *k\n",
+		"tagged list item":   head + "    os:\n      - !!str darwin\n",
+		"flow list open":     head + "    extra:\n      - {a: 1\n        }#note\n",
+		"flow list open [":   head + "    extra:\n      - [a: 1\n        ]#note\n",
+		"flow key open":      head + "    extra:\n      {a: 1}: [1\n        ]#note\n",
+		"compact spaces":     "lockfileVersion: '6.0'\npackages:\n  ? /a@1.0.0\n  :  patched: |-\n       true\n",
+		"bare explicit":      "lockfileVersion: '9.0'\nsnapshots:\n  ? a@1.0.0\n  : |\n    hello\n",
+		"deep version":       "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a:\n          specifier: ^1\n          version: |-\n            1.0.0\n",
+		"after a comment":    "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a:\n        specifier: |-\n          >=1\n         # comment\n          version: 1.0.0\n" + head[len("lockfileVersion: '9.0'\n"):],
+		"resolution a: b: c": "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution:\n      integrity: " + integrityA + "\n      a: b: c\n",
+		"resolution colon":   "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution:\n      integrity: " + integrityA + "\n      tarball: https://x.example/a:\n",
+		"resolution tab":     "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution:\n      integrity: " + integrityA + "\n      a: b:\tc\n",
+	} {
+		if got := parsePnpm([]byte(data)); !got.Malformed {
+			t.Errorf("pnpm %s: %+v, want malformed", name, got)
+		}
+	}
+	// `a&b` and `x*y` are plain scalars, and a block scalar as a list item is text.
+	for name, data := range map[string]string{
+		"plain &":         head + "    extra: a&b x*y !z\n",
+		"list item block": head + "    os:\n      - |-\n        hello\n        \"world #12\n",
+	} {
+		got := parsePnpm([]byte(data))
+		if got.Malformed || got.CommentLines != 0 || len(got.Entries) != 1 {
+			t.Errorf("pnpm %s: %+v, want a listed with no comment", name, got)
+		}
+	}
+	for name, modules := range map[string]string{
+		"anchor":         "layoutVersion: 5\nnote: &x 1\nskipped:\n  - a@1.0.0\n",
+		"tag item":       "layoutVersion: 5\nskipped:\n  - !!str a@1.0.0\n",
+		"block skipped":  "layoutVersion: 5\nskipped:\n  - |-\n    a@1.0.0\n",
+		"flow list open": "layoutVersion: 5\nextra:\n  - {a: 1\n    }#note\nskipped:\n  - a@1.0.0\n",
+	} {
+		if got := parsePnpmModules([]byte(modules)); !got.Malformed {
+			t.Errorf(".modules.yaml %s: %+v, want malformed", name, got)
+		}
+	}
+	listBlock := "layoutVersion: 5\nignoredBuilds:\n  - |-\n    see #12\nskipped:\n  - a@1.0.0\n"
+	if got := parsePnpmModules([]byte(listBlock)); got.Malformed || got.CommentLines != 0 ||
+		len(got.SkippedKeys) != 1 {
+		t.Errorf(".modules.yaml list item block: %+v, want a@1.0.0 skipped and no comment", got)
+	}
+	state := "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n"
+	for name, extra := range map[string]string{
+		"anchor":         "  extra: &x 1\n",
+		"list block":     "  extra:\n    - |-\n      text\n",
+		"flow open":      "  extra:\n    - {a: 1\n      }#note\n",
+		"empty metadata": "\n__metadata:\n",
+	} {
+		if got := parseYarnState([]byte(state + extra)); !got.Malformed {
+			t.Errorf(".yarn-state.yml %s: %+v, want malformed", name, got)
+		}
+	}
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	for name, extra := range map[string]string{
+		"anchor":            "  checksum: &x abc\n",
+		"explicit metadata": "\n? __metadata\n:\n  version: 11\n",
+		"explicit empty":    "\n? \"__metadata\"\n:\n",
+	} {
+		if got := parseYarn([]byte(berry + extra)); !got.Malformed && !got.Unsupported {
+			t.Errorf("Berry %s: %+v, want malformed or unsupported", name, got)
+		}
+	}
+}
+
+// TestGeminiRound26Inputs: .modules.yaml checks a block scalar's header line as any other, a block
+// resolution is read only at six spaces with a value on each line, every quoted scalar and flow
+// collection closes on its line, a flow resolution item has one separator, and a block scalar's
+// header and its blank lines are read as js-yaml reads them.
+func TestGeminiRound26Inputs(t *testing.T) {
+	for _, modules := range []string{
+		"layoutVersion: 5\nskipped:\n  - a@1.0.0\nnote: |\n  hi\n- b@1.0.0\n",
+		"layoutVersion: 5\nskipped:\nnote: |\n  hi\n- a@1.0.0\n",
+		"layoutVersion: 5\nnote: |\n  hi\nnote: 1\nskipped:\n  - a@1.0.0\n",
+		"layoutVersion: 5\nskipped:\n  - a@1.0.0\n  sub: |\n    bar\n",
+		"layoutVersion: 5\n\tnote: |\n  hi\nskipped:\n  - a@1.0.0\n",
+		"layoutVersion: 5\nextra: [\n  1\n  ]#note\nskipped:\n  - a@1.0.0\n",
+		"layoutVersion: 5\nextra: 'a\n  b'#note\nskipped:\n  - a@1.0.0\n",
+		"layoutVersion: 5\nnote: |#x\nskipped:\n  - a@1.0.0\n",
+	} {
+		if got := parsePnpmModules([]byte(modules)); !got.Malformed {
+			t.Errorf(".modules.yaml %q: %+v, want malformed", modules, got)
+		}
+	}
+	head := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n"
+	for name, entry := range map[string]string{
+		"tarball on the next line": "    resolution:\n      integrity: " + integrityA + "\n      tarball:\n        https://evil.example/a.tgz\n",
+		"fields at seven":          "    resolution:\n       integrity: " + integrityA + "\n       tarball: https://evil.example/a.tgz\n",
+		"fields at five":           "    resolution:\n     integrity: " + integrityA + "\n",
+		"nested list":              "    resolution:\n      integrity: " + integrityA + "\n      x:\n        - a\n",
+		"single quote open":        "    resolution: {integrity: " + integrityA + "}\n    extra: 'hello\n      world'#note\n",
+		"anchored flow open":       "    resolution: {integrity: " + integrityA + "}\n    extra: &x [\n      1\n      ]#note\n",
+		"tagged quote open":        "    resolution: {integrity: " + integrityA + "}\n    extra: !!str \"hello\n      world\"#note\n",
+		"quoted value then colon":  "    resolution: {tarball: 'https://evil.example/a.tgz':'x', integrity: " + integrityA + "}\n",
+		"double quoted then colon": "    resolution: {tarball: \"https://evil.example/a.tgz\":\"x\", integrity: " + integrityA + "}\n",
+		"plain two colons":         "    resolution: {tarball: https://evil.example/a.tgz: x, integrity: " + integrityA + "}\n",
+		"a: b: c":                  "    resolution: {integrity: " + integrityA + ", a: b: c}\n",
+		"block header in flow":     "    resolution: {integrity: " + integrityA + ", x: |}\n",
+		"backtick":                 "    resolution: {integrity: " + integrityA + ", x: `y}\n",
+		"bad header":               "    resolution: {integrity: " + integrityA + "}\n    deprecated: |#note\n",
+		"zero indicator":           "    resolution: {integrity: " + integrityA + "}\n    deprecated: |0\n      x\n",
+		"tab blank in block":       "    resolution: {integrity: " + integrityA + "}\n    deprecated: |\n      hi\n    \t\n      there\n",
+	} {
+		if got := parsePnpm([]byte(head + entry)); !got.Malformed {
+			t.Errorf("pnpm %s: %+v, want malformed", name, got)
+		}
+	}
+	explicit := "lockfileVersion: '9.0'\n\npackages:\n\n  ? a@1.0.0\n  : deprecated: |\n      [see #12, \"quoted\n" +
+		"    resolution: {integrity: " + integrityA + "}\n"
+	if got := parsePnpm([]byte(explicit)); got.Malformed || len(got.Entries) != 1 {
+		t.Errorf("explicit key with a deprecated block: %+v, want a listed", got)
+	}
+	state := "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n" +
+		"  extra: [\n    1\n    ]#note\n"
+	if got := parseYarnState([]byte(state)); !got.Malformed && got.CommentLines == 0 {
+		t.Errorf(".yarn-state.yml multi-line flow: %+v, want malformed or a comment line", got)
+	}
+	if got := parseYarnState([]byte(strings.Replace(state, "  extra: [\n    1\n    ]#note\n",
+		"  extra: |#note\n", 1))); !got.Malformed {
+		t.Errorf(".yarn-state.yml bad block header: %+v, want malformed", got)
+	}
+}
+
+// TestGeminiRound25Inputs: a flow resolution is read only as a list of `key: scalar` items, which
+// is all pnpm writes, so an explicit `?` key, a collection key or value, and an anchor, alias or
+// tag at any level are refused, in a block resolution as well. An alias key ends at white space or
+// a flow indicator, so a `:` and a `#` right after it are a separator and a comment.
+func TestGeminiRound25Inputs(t *testing.T) {
+	head := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: "
+	for _, resolution := range []string{
+		"{integrity: " + integrityA + ", ? tarball: https://evil.example/a.tgz}",
+		"{integrity: " + integrityA + ", ?\ttarball: https://evil.example/a.tgz}",
+		"{integrity: " + integrityA + ", ? \"tarball\": \"https://evil.example/a.tgz\"}",
+		"{integrity: " + integrityA + ", [tarball]: https://evil.example/a.tgz}",
+		"{integrity: " + integrityA + ", {tarball: x}: https://evil.example/a.tgz}",
+		"{integrity: " + integrityA + ", tarball: [https://evil.example/a.tgz]}",
+		"{integrity: " + integrityA + ", x: [&a \"x[\"], tarball: https://evil.example/a.tgz, y: [&b \"]\"]}",
+		"{integrity: " + integrityA + ", x: [&a \"],tarball: https://evil.example/a.tgz,y: [x\"]}",
+		"{integrity: " + integrityA + ", x: [*a], tarball: https://evil.example/a.tgz}",
+		"{integrity: " + integrityA + ", x: {y: !t z}}",
+		"{integrity: " + integrityA + ", - tarball: https://evil.example/a.tgz}",
+	} {
+		if got := parsePnpm([]byte(head + resolution + "\n")); !got.Malformed {
+			t.Errorf("%s: %+v, want malformed", resolution, got)
+		}
+	}
+	for _, resolution := range []string{
+		"{integrity: " + integrityA + ", tarball: \"https://example.com/[a].tgz\"}",
+		"{integrity: " + integrityA + ", tarball: https://example.com/?a=1, x: -1}",
+		"{\"integrity\":" + integrityA + ", tarball: https://example.com/a.tgz}",
+	} {
+		got := parsePnpm([]byte(head + resolution + "\n"))
+		if got.Malformed || len(got.Entries) != 1 || got.Entries[0].Host != "example.com" {
+			t.Errorf("%s: %+v, want host example.com", resolution, got)
+		}
+	}
+	for _, line := range []string{"? tarball: https://evil.example/a.tgz", "?\ttarball: x", "?",
+		"[tarball]: https://evil.example/a.tgz", "{tarball: x}: y", "tarball: [https://evil.example/]",
+		"tarball: {a: b}"} {
+		data := head + "\n      integrity: " + integrityA + "\n      " + line + "\n"
+		if got := parsePnpm([]byte(data)); !got.Malformed {
+			t.Errorf("block %q: %+v, want malformed", line, got)
+		}
+	}
+	for _, flow := range []string{"{*x :#note", "{*x :\"v\"#note", "{*x: v #note"} {
+		state := "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n" +
+			"  a: &x \"k\"\n  b: " + flow + "\n  }\n"
+		if got := parseYarnState([]byte(state)); !got.Malformed && got.CommentLines == 0 {
+			t.Errorf(".yarn-state.yml %q: %+v, want a comment line or malformed", flow, got)
+		}
+		modules := "layoutVersion: 5\na: &x \"k\"\nb: " + flow + "\n  }\nskipped:\n  - a@1.0.0\n"
+		if got := parsePnpmModules([]byte(modules)); !got.Malformed && got.CommentLines == 0 {
+			t.Errorf(".modules.yaml %q: %+v, want a comment line or malformed", flow, got)
+		}
+	}
+	for raw, want := range map[string]bool{"{*x :\"v}\"}": true, "{*x : v}": true, "[*x, *y]": true,
+		"{* : v}": false} {
+		if got := yamlFlowCloses(raw); got != want {
+			t.Errorf("yamlFlowCloses(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
+// TestABlockScalarsContentIsNotYAML: js-yaml writes a multi-line string, such as a deprecation
+// message, as a literal or folded block scalar, whose content lines are text: no bracket, quote,
+// `#`, marker or property in them is YAML syntax. pnpm writes one only for `deprecated`, and a
+// block scalar elsewhere, where a value this table reads would be the header, is refused, as it
+// is in .yarn-state.yml, which Yarn writes with JSON strings, so a content line can't pose as a
+// location.
+func TestABlockScalarsContentIsNotYAML(t *testing.T) {
+	content := "      [see #12, \"quoted\n      --- &x *y !z {\n\n      ... end\n"
+	for _, header := range []string{"|", "|-", ">", ">+", "|2-", "|-2", "| # header comment"} {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " +
+			integrityA + "}\n    deprecated: " + header + "\n" + content + "\n  b@1.0.0:\n" +
+			"    resolution: {integrity: " + integrityB + "}\n"
+		comments := 0
+		if strings.Contains(header, "#") {
+			comments = 1
+		}
+		got := parsePnpm([]byte(data))
+		if got.Malformed || got.CommentLines != comments || len(got.Entries) != 2 {
+			t.Errorf("pnpm deprecated %q: %+v, want a and b and %d comment lines", header, got, comments)
+		}
+	}
+	tarball := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution:\n" +
+		"      integrity: " + integrityA + "\n      tarball: |-\n        https://example.com/a.tgz\n"
+	if got := parsePnpm([]byte(tarball)); !got.Malformed {
+		t.Errorf("a block scalar as a tarball: %+v, want malformed", got)
+	}
+	hash := "lockfileVersion: '9.0'\n\npatchedDependencies:\n  a@1.0.0:\n    hash: |\n" +
+		"    path: patches/a.patch\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n"
+	if got := parsePnpm([]byte(hash)); !got.Malformed {
+		t.Errorf("a block scalar as a patch hash: %+v, want malformed", got)
+	}
+	modules := "layoutVersion: 5\nnote: |\n  [unclosed # text\n  - b@1.0.0\nskipped:\n  - a@1.0.0\n"
+	got := parsePnpmModules([]byte(modules))
+	if _, skipped := got.SkippedKeys["a@1.0.0"]; got.Malformed || got.CommentLines != 0 || !skipped ||
+		len(got.SkippedKeys) != 1 {
+		t.Errorf(".modules.yaml with a block scalar: %+v, want only a@1.0.0 skipped", got)
+	}
+	state := "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  extra: |\n    - \"node_modules/b\"\n" +
+		"  locations:\n    - \"node_modules/a\"\n"
+	if got := parseYarnState([]byte(state)); !got.Malformed {
+		t.Errorf(".yarn-state.yml with a block scalar: %+v, want malformed", got)
+	}
+	// Berry refuses a block scalar's header as a value it does not follow.
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n" +
+		"  description: |\n    [see #12\n"
+	if got := parseYarn([]byte(berry)); !got.Malformed {
+		t.Errorf("Berry with a block scalar: %+v, want malformed", got)
+	}
+}
+
+// TestGeminiRound24Inputs: a flow resolution splits at any unquoted `,` and a quoted key's `:`
+// with no space, a verbatim tag ends at its `>`, a patch locator Yarn's RANGE_REGEX or parseSpec
+// refuses names no version, Yarn 4's `~/` is an empty project path, and Berry refuses a leading
+// `---#`.
+func TestGeminiRound24Inputs(t *testing.T) {
+	head := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: "
+	for name, test := range map[string]struct {
+		resolution string
+		host       string
+	}{
+		"a comma with no space":        {"{integrity: " + integrityA + ",tarball: https://evil.example/a.tgz}", "evil.example"},
+		"a quoted key's colon":         {"{integrity: " + integrityA + ", \"tarball\":\"https://evil.example/a.tgz\"}", "evil.example"},
+		"an anchor after a bare comma": {"{x: 1,&a#b tarball: https://evil.example/a.tgz}", ""},
+		"an anchor after a quoted key": {"{integrity: " + integrityA + ", \"tarball\":&t https://evil.example/a.tgz}", ""},
+		"a repeated key with no value": {"{tarball: https://evil.example/a.tgz, tarball}", ""},
+	} {
+		got := parsePnpm([]byte(head + test.resolution + "\n"))
+		switch {
+		case test.host == "" && !got.Malformed:
+			t.Errorf("%s: %+v, want malformed", name, got)
+		case test.host != "" && (got.Malformed || len(got.Entries) != 1 || got.Entries[0].Host != test.host):
+			t.Errorf("%s: %+v, want host %s", name, got, test.host)
+		}
+	}
+	verbatim := "extra: !<tag:yaml.org,2002:str>#comment\n"
+	for name, test := range map[string]struct {
+		parse func([]byte) parseResult
+		data  string
+	}{
+		"pnpm": {parsePnpm, "lockfileVersion: '9.0'\n" + verbatim + "packages:\n  a@1.0.0:\n" +
+			"    resolution: {integrity: " + integrityA + "}\n"},
+		".modules.yaml": {parsePnpmModules, "layoutVersion: 5\n" + verbatim + "skipped:\n  - a@1.0.0\n"},
+		".yarn-state.yml": {parseYarnState, "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  locations:\n" +
+			"    - \"node_modules/a\"\n  " + verbatim},
+	} {
+		if got := test.parse([]byte(test.data)); !got.Malformed && got.CommentLines == 0 {
+			t.Errorf("%s with a verbatim tag and a comment: %+v, want flagged or refused", name, got)
+		}
+	}
+	for _, reference := range []string{"patch:a@npm%3A1.0.0", "patch:a@npm%3A1.0.0::x=1#./a.patch",
+		"patch:a@npm%3A1.0.0#./a.patch\n"} {
+		if got := patchedVersion(reference); got != "" {
+			t.Errorf("patchedVersion(%q) = %q, want none", reference, got)
+		}
+	}
+	for _, locator := range []string{"a@patch:a@npm%3A1.0.0#optional!~/&~/ok.patch::version=1.0.0&hash=abc",
+		"a@patch:a@npm%3A1.0.0#~/::version=1.0.0&hash=abc"} {
+		data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+			locator + "\"\n"
+		if entries := parseYarn([]byte(data)).Entries; len(entries) != 1 || entries[0].Patched != "" {
+			t.Errorf("%s: %+v, want patched NULL", locator, entries)
+		}
+	}
+	berry := "---#comment:\n__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n" +
+		"  resolution: \"a@npm:1.0.0\"\n"
+	if got := parseYarn([]byte(berry)); !got.Malformed {
+		t.Errorf("Berry with a leading ---#comment: %+v, want malformed", got)
+	}
+}
+
+// TestSolRound24Inputs: js-yaml keeps a node's start after a tag property, as after an anchor, so
+// a quoted scalar after `!!str`, `!<tag:yaml.org,2002:str>` or a named handle closes and a `#`
+// right after it is a comment.
+func TestSolRound24Inputs(t *testing.T) {
+	for _, tag := range []string{"!!str", "!<tag:yaml.org,2002:str>", "!e!str"} {
+		state := "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  extra: " + tag + " \"x\"#note\n" +
+			"  locations:\n    - \"node_modules/a\"\n"
+		if got := parseYarnState([]byte(state)); !got.Malformed && got.CommentLines == 0 {
+			t.Errorf(".yarn-state.yml %s: %+v, want flagged or refused", tag, got)
+		}
+		pnpm := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " +
+			integrityA + "}\n    deprecated: " + tag + " \"x\"#note\n"
+		if got := parsePnpm([]byte(pnpm)); !got.Malformed && got.CommentLines == 0 {
+			t.Errorf("pnpm %s: %+v, want flagged or refused", tag, got)
+		}
+	}
+	// A tag's name runs to white space, `#` included, so `!!str#x` has no comment.
+	if cut, found := cutTrailingComment("  extra: !!str#x \"y\""); found {
+		t.Errorf("a # in a tag's name: cut to %q, want kept", cut)
+	}
+}
+
+// TestGeminiRound23Inputs: js-yaml skips separation, a comment included, right after a flow
+// collection's `[`, `{`, `,` and value `:`, and takes `---` or `...` at column 0 before a space or
+// a tab as a document separator, so content after one on its line is refused.
+func TestGeminiRound23Inputs(t *testing.T) {
+	state := "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n" +
+		"  extra: {x: 1,#comment\n    y: 2}\n"
+	if got := parseYarnState([]byte(state)); !got.Malformed && got.CommentLines == 0 {
+		t.Errorf(".yarn-state.yml with {x: 1,#comment: %+v, want flagged or refused", got)
+	}
+	modules := "layoutVersion: 5\nhoistedDependencies: {#comment\n  x: 1}\nskipped:\n  - a@1.0.0\n"
+	if got := parsePnpmModules([]byte(modules)); !got.Malformed && got.CommentLines == 0 {
+		t.Errorf(".modules.yaml with {#comment: %+v, want flagged or refused", got)
+	}
+	for line, want := range map[string]bool{"{a:#foo}": false, "[-#foo]": false, "[&x#foo]": false,
+		"{a: \"#foo\"}": false, "{#comment": true, "{x: 1,#comment": true, "{\"k\":#c": true,
+		"[#c": true} {
+		if _, found := cutTrailingComment("  extra: " + line); found != want {
+			t.Errorf("cutTrailingComment(%q) found = %v, want %v", line, found, want)
+		}
+	}
+	lock := "lockfileVersion: '9.0'\npatchedDependencies:\n  a@1.0.0:\n    hash: abc\n" +
+		"    path: patches/a.patch\npackages:\n  a@1.0.0:\n    resolution: {integrity: " + integrityA +
+		"}\nsnapshots:\n  a@1.0.0(patch_hash=abc): {}\n"
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	for name, test := range map[string]struct {
+		parse func([]byte) parseResult
+		data  string
+	}{
+		"pnpm, --- foo: bar":          {parsePnpm, "---\n" + lock + "--- foo: bar\n"},
+		"pnpm, ... foo: bar":          {parsePnpm, lock + "... foo: bar\n"},
+		"pnpm, ---<tab>foo: bar":      {parsePnpm, lock + "---\tfoo: bar\n"},
+		"pnpm, ---#note: 1 after ...": {parsePnpm, "---\nlockfileVersion: '9.0'\n...\n---#note: 1\n---\n" + lock},
+		"berry, --- foo:":             {parseYarn, berry + "--- foo:\n  version: 1.0.0\n"},
+		".yarn-state.yml, ... foo:":   {parseYarnState, "__metadata:\n  version: 1\n... foo: 1\n"},
+		".modules.yaml, --- foo: 1":   {parsePnpmModules, "layoutVersion: 5\n--- foo: 1\n"},
+	} {
+		if got := test.parse([]byte(test.data)); !got.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, got)
+		}
+	}
+}
+
+// TestAFlowResolutionWithAPropertyIsRefused: js-yaml strips an anchor, alias or tag before a flow
+// mapping's key or value, and ends an anchor's name only at white space or a flow indicator
+// (readAnchorProperty at 4.1.0), so `&note#secret` is a name and no comment. pnpm writes none, and
+// the line scanner would read `&a#b tarball` as one key and hide the field, so the file is refused.
+func TestAFlowResolutionWithAPropertyIsRefused(t *testing.T) {
+	for name, resolution := range map[string]string{
+		"an anchor before the first key": "{&note#secret integrity: " + integrityA +
+			", tarball: https://example.com/a.tgz}",
+		"an anchor before tarball": "{integrity: " + integrityA + ", &a#b tarball: https://example.com/a.tgz}",
+		"an anchor before a value": "{integrity: " + integrityA + ", tarball: &t https://example.com/a.tgz}",
+		"an alias as a value":      "{integrity: " + integrityA + ", tarball: *t}",
+		"a tag before a key":       "{integrity: " + integrityA + ", !!str tarball: https://example.com/a.tgz}",
+		// A block resolution is read the same way.
+		"a block value's anchor": "\n      integrity: " + integrityA + "\n      tarball: &source https://example.com/a.tgz",
+		"a block key's anchor":   "\n      integrity: " + integrityA + "\n      &k tarball: https://example.com/a.tgz",
+		"a block value's alias":  "\n      integrity: " + integrityA + "\n      tarball: *source",
+		"a block value's tag":    "\n      integrity: " + integrityA + "\n      tarball: !!str https://example.com/a.tgz",
+	} {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: " + resolution + "\n"
+		if got := parsePnpm([]byte(data)); !got.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, got)
+		}
+	}
+}
+
+// TestGeminiRound22Inputs: a `:` inside a flow plain scalar opens no scalar, a `]` outside a flow
+// collection closes none, a Classic comment is cut before its tabs are weighed, and `---#` is a
+// marker only at the file's start.
+func TestGeminiRound22Inputs(t *testing.T) {
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n" +
+		"  resolution: \"a@npm:1.0.0\"\n"
+	state := "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n  %s\n  locations:\n" +
+		"    - \"node_modules/a\"\n%s"
+	pnpm := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " +
+		integrityA + "}\n"
+	classic := "# yarn lockfile v1\n\n%s\n  version %s\n" +
+		"  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz\"\n%s"
+	for name, test := range map[string]struct {
+		parse     func([]byte) parseResult
+		data      string
+		comments  int
+		malformed bool
+		undecided bool
+	}{
+		"berry, b:'c in a flow mapping": {parseYarn, berry + "  extra: {a: b:'c, d: 'e #1'}\n",
+			0, false, false},
+		".yarn-state.yml, b:'c and a comment": {parseYarnState,
+			fmt.Sprintf(state, "extra: {a: b:'c} # don't", ""), 1, false, false},
+		"berry, foo]#bar key": {parseYarn, berry + "  foo]#bar: 1\n", 0, false, false},
+		"pnpm, issue[1]#2":    {parsePnpm, pnpm + "    deprecated: see issue[1]#2\n", 0, false, false},
+		".yarn-state.yml, foo]#bar": {parseYarnState,
+			fmt.Sprintf(state, "extra: 1", "    - node_modules/foo]#bar\n"), 0, false, false},
+		"classic, a tab-indented header and a comment": {parseYarn,
+			fmt.Sprintf(classic, "\ta@^1.0.0: # note", "\"1.0.0\"", ""), 0, false, true},
+		"classic, a tab in a comment after a number": {parseYarn,
+			fmt.Sprintf(classic, "a@^1.0.0:", "\"1.0.0\"", "  ignored 1#\tnote\n"), 1, false, false},
+		"classic, a bad line with a tab in its comment": {parseYarn,
+			fmt.Sprintf(classic, "a@^1.0.0:", "1.0.0 # a\tb", ""), 0, true, false},
+		"pnpm, a ---#foo key": {parsePnpm, "lockfileVersion: '9.0'\n---#foo: bar\n" +
+			pnpm[len("lockfileVersion: '9.0'\n"):], 0, false, false},
+		"pnpm, ---#note between documents": {parsePnpm, "---\nlockfileVersion: '9.0'\n---#note\n" +
+			pnpm, 0, true, false},
+	} {
+		got := test.parse([]byte(test.data))
+		if got.Malformed != test.malformed || got.TabUndecided != test.undecided {
+			t.Errorf("%s: malformed %v, undecided %v, want %v, %v", name, got.Malformed,
+				got.TabUndecided, test.malformed, test.undecided)
+			continue
+		}
+		if !test.malformed && !test.undecided && (got.CommentLines != test.comments ||
+			len(got.Entries) != 1) {
+			t.Errorf("%s: %+v, want one entry and %d comment lines", name, got, test.comments)
+		}
+	}
+}
+
+// TestADocumentEndIsReadAsJsYamlReadsIt: js-yaml ends a document at a `...` line, alone or before
+// white space and a comment, and refuses anything after it but another document's `---`, which
+// pnpm 11 splits on before js-yaml reads either. `...#note` is no marker but a scalar where a
+// mapping entry is due, which js-yaml refuses, so each reader refuses it.
+func TestADocumentEndIsReadAsJsYamlReadsIt(t *testing.T) {
+	pnpm := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " +
+		integrityA + "}\n"
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n" +
+		"  resolution: \"a@npm:1.0.0\"\n"
+	state := "__metadata:\n  version: 1\n  nmMode: classic\n\n\"a@npm:1.0.0\":\n" +
+		"  locations:\n    - \"node_modules/a\"\n"
+	modules := "layoutVersion: 5\nskipped:\n  - a@1.0.0\n"
+	for name, test := range map[string]struct {
+		parse     func([]byte) parseResult
+		data      string
+		malformed bool
+	}{
+		"pnpm, ...":                 {parsePnpm, pnpm + "...\n", false},
+		"pnpm, ... and a comment":   {parsePnpm, pnpm + "... #note\n", false},
+		"pnpm, ...#note":            {parsePnpm, pnpm + "...#note\n", true},
+		"pnpm, a key after ...":     {parsePnpm, pnpm + "...\nextra: 1\n", true},
+		"pnpm, a key-less top line": {parsePnpm, pnpm + "stray\n", true},
+		"berry, ...#note":           {parseYarn, berry + "...#note\n", true},
+		".yarn-state.yml, ...#note": {parseYarnState, state + "...#note\n", true},
+		".modules.yaml, ...#note":   {parsePnpmModules, modules + "...#note\n", true},
+		"pnpm 11, ... before the lockfile": {parsePnpm, "---\nlockfileVersion: '9.0'\n" +
+			"importers:\n\n  .:\n    configDependencies: {}\n...\n---\n" + pnpm, false},
+	} {
+		if got := test.parse([]byte(test.data)); got.Malformed != test.malformed {
+			t.Errorf("%s: malformed = %v, want %v", name, got.Malformed, test.malformed)
+		}
+	}
+}
+
+// TestATrailingCommentIsCutAndFlagged: pnpm and Yarn write no comment after a line's content, so
+// one, a `#` after a space or a tab or right after a closing quote, is cut off rather than read
+// exactly, the file's packages are still listed, and each such line is counted. A whole-line
+// comment and a `#` inside a quoted scalar are neither.
+func TestATrailingCommentIsCutAndFlagged(t *testing.T) {
+	resolved := "  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz#" +
+		"1111111111111111111111111111111111111111\"\n"
+	for name, test := range map[string]struct {
+		parse    func([]byte) parseResult
+		data     string
+		comments int
+	}{
+		"pnpm": {parsePnpm, "lockfileVersion: '9.0' # v9\n\npackages:\n  # whole line\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "} # npm\n", 2},
+		"pnpm, # in a quote": {parsePnpm, "lockfileVersion: '9.0'\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n    deprecated: 'see #1'\n", 0},
+		"classic": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0: # header\n  version \"1.0.0\"#v\n" +
+			resolved, 2},
+		"berry": {parseYarn, "__metadata: # m\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\t# v\n" +
+			"  resolution: \"a@npm:1.0.0\"\n", 2},
+		// A comment the cut misses but a check reads past is counted too.
+		"pnpm, # after a flow closer": {parsePnpm, "lockfileVersion: '9.0'\n\nsettings: {}# note\n\n" +
+			"packages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n", 1},
+		"classic, # after a colon": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n" +
+			resolved + "  ignored:# note\n", 1},
+		"classic, # after a number": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n" +
+			resolved + "  ignored 1#note\n", 1},
+		"classic, # after true": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0:\n  version \"1.0.0\"\n" +
+			resolved + "  optional true#note\n", 1},
+		"classic, a tab in a comment after true": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0:\n" +
+			"  version \"1.0.0\"\n" + resolved + "  optional true# note\t\n", 1},
+		"classic header, # after the colon": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0:#note\n" +
+			"  version \"1.0.0\"\n" + resolved, 1},
+		"pnpm snapshot, # after {}": {parsePnpm, "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n" +
+			"    resolution: {integrity: " + integrityA + "}\n\nsnapshots:\n\n  a@1.0.0: {}#note\n", 1},
+		"berry, # after a nested flow": {parseYarn, "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n" +
+			"  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n  dependenciesMeta: {foo: {optional: true}}#note\n", 1},
+		"classic, # after dependencies' colon": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0:\n" +
+			"  version \"1.0.0\"\n" + resolved + "  dependencies:#comment\n    b \"^1\"\n", 1},
+		"classic, # in a string after a colon": {parseYarn, "# yarn lockfile v1\n\na@^1.0.0:\n" +
+			"  version \"1.0.0\"\n" + resolved + "  extra:\"v #1\"\n", 0},
+		"pnpm, a quote inside a plain scalar": {parsePnpm, "lockfileVersion: '9.0'\n\n" + "packages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n" +
+			"    deprecated: see \"x # comment\"\n", 1},
+		"pnpm, ---# at the start": {parsePnpm, "---#comment\nlockfileVersion: '9.0'\n\n" + "packages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n", 1},
+		"pnpm, # in a quoted flow value": {parsePnpm, "lockfileVersion: '9.0'\n\n" + "packages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n" +
+			"    extra: {\"k\" :'v #1'}\n", 0},
+		"berry, # in a quoted flow value": {parseYarn, "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n" +
+			"  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n  extra: {\"k\" :'v #1'}\n", 0},
+		".yarn-state.yml, # after a flow closer": {parseYarnState, "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n" +
+			"  extra: {}#comment\n  locations:\n    - \"node_modules/a\"\n", 1},
+		".yarn-state.yml": {parseYarnState, "__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n" +
+			"  locations:\n    - \"node_modules/a\" # installed\n    - \"packages/b #1/node_modules/a\"\n", 1},
+	} {
+		got := test.parse([]byte(test.data))
+		if got.Malformed || got.CommentLines != test.comments || len(got.Entries) != 1 {
+			t.Errorf("%s: %+v, want one entry and %d comment lines", name, got, test.comments)
+		}
+	}
+	// A `]` inside a plain scalar closes no flow collection, so a `#` after it is text.
+	if cut, found := cutTrailingComment("  - foo@file:../pkg]#test.tgz"); found {
+		t.Errorf("a # after a plain scalar's ]: cut to %q, want kept", cut)
+	}
+	// In a flow collection a `:` starts a value only before white space or a flow indicator, or
+	// after a quoted or collection key, so `a:'v` is one plain scalar and its `#` is a comment.
+	for line, want := range map[string]bool{
+		"  extra: {a:'v # comment'}":   true,
+		"  extra: {\"k\" :'v #1'}":     false,
+		"  extra: {\"k\":'v #1'}":      false,
+		"  extra: {[a]:'v #1'}":        false,
+		"  extra: {a: 'v #1'}":         false,
+		"  extra: {a:[b], c:'d # e'}":  true,
+		"  extra: {a:[b], c: 'd # e'}": false,
+	} {
+		if _, found := cutTrailingComment(line); found != want {
+			t.Errorf("cutTrailingComment(%q) found = %v, want %v", line, found, want)
+		}
+	}
+	state := parseYarnState([]byte("__metadata:\n  version: 1\n\n\"a@npm:1.0.0\":\n" +
+		"  extra: {a:'v # comment'}\n  locations:\n    - \"node_modules/a\"\n"))
+	if !state.Malformed && state.CommentLines == 0 {
+		t.Errorf(".yarn-state.yml with a comment after a:'v: %+v, want it flagged or refused", state)
+	}
+	for data, comments := range map[string]int{
+		"layoutVersion: 5\nskipped:\n  - a@1.0.0 # optional\n":                       1,
+		"layoutVersion: 5\nhoistedDependencies: {}#comment\nskipped:\n  - a@1.0.0\n": 1,
+	} {
+		modules := parsePnpmModules([]byte(data))
+		if _, skipped := modules.SkippedKeys["a@1.0.0"]; modules.Malformed || modules.CommentLines != comments || !skipped {
+			t.Errorf(".modules.yaml %q: %+v, want a@1.0.0 skipped and %d comment lines", data, modules, comments)
+		}
+	}
+}
+
+// TestOversizedBunPatchKeysAreCharged: every patchedDependencies key is charged to the name
+// budget before its length is checked, so oversized keys past the cap still mark the read partial.
+func TestOversizedBunPatchKeysAreCharged(t *testing.T) {
+	long := strings.Repeat("a", maxNameLen+maxVersionLen+2)
+	budget := recordBudget{names: maxRecordsPerFile - 1}
+	patches, partial, ok := bunPatches([]byte(`{"`+long+`1": "p1", "`+long+`2": "p2"}`), &budget)
+	if !ok || !partial || len(patches) != 0 {
+		t.Errorf("patches %v, partial %v, ok %v, want none kept, partial and ok", patches, partial, ok)
+	}
+}
+
+// TestARepeatedNpmRootSpendsNoNamesOfItsOwn: JSON.parse keeps the last of a repeated
+// `packages[""]`, so only that occurrence's declarations are charged to the name budget, and a
+// replaced one that declares more names than the cap leaves the kept one's direct dependency
+// direct.
+func TestARepeatedNpmRootSpendsNoNamesOfItsOwn(t *testing.T) {
+	var many strings.Builder
+	for index := range maxRecordsPerFile + 1 {
+		if index > 0 {
+			many.WriteString(",")
+		}
+		many.WriteString(`"n` + strconv.Itoa(index) + `": "1"`)
+	}
+	data := `{"lockfileVersion": 3, "packages": {"": {"dependencies": {` + many.String() + `}},` +
+		`"": {"dependencies": {"lodash": "^4"}}, "node_modules/lodash": {"version": "4.17.21"}}}`
+	result := parseNPM([]byte(data))
+	if result.Truncated || len(result.Entries) != 1 || result.Entries[0].Relationship != "direct_root" {
+		t.Errorf("%+v, want lodash direct_root and no truncation", result)
+	}
+}
+
+// TestARepeatedYarnPatchVersionIsNone: Yarn's patchUtils reads a `version` binding only when
+// querystring gives one string, so a repeated one, which it gives as an array, is no version, and
+// a `file:` patch with one has none.
+func TestARepeatedYarnPatchVersionIsNone(t *testing.T) {
+	base := "patch:a@file%3A../a.tgz#./a.patch::"
+	for params, want := range map[string]string{"version=1.0.0&hash=abc": "1.0.0",
+		"version=1.0.0&version=2.0.0&hash=abc": "", "version=1.0.0&version=1.0.0": ""} {
+		if got := patchedVersion(base + params); got != want {
+			t.Errorf("%s: %q, want %q", params, got, want)
+		}
+	}
+	// parseRange decodes the whole source before parseLocator splits it, so an encoded `@` names
+	// the locator too, and a reference of `unknown` is refused.
+	for reference, want := range map[string]string{
+		"patch:a%40npm%3A1.0.0#./a.patch":                      "1.0.0",
+		"patch:%40s%2Fa%40npm%3A1.0.0#./a.patch":               "1.0.0",
+		"patch:a%40file%3A..%2Fa.tgz#./a.patch::version=1.0.0": "1.0.0",
+		"patch:a#./a.patch::version=1.0.0":                     "",
+		"patch:a@unknown#./a.patch::version=1.0.0":             "",
+		"patch:a@npm%3A1.0.0#./a.patch":                        "1.0.0",
+	} {
+		if got := patchedVersion(reference); got != want {
+			t.Errorf("%s: %q, want %q", reference, got, want)
+		}
+	}
+	// querystring.parse reads the first 1,000 fields, empty ones included, so a binding after
+	// them is not seen.
+	filler := strings.Repeat("&", 1000)
+	for params, want := range map[string]string{"version=1.0.0" + filler + "version=2.0.0": "1.0.0",
+		filler + "version=2.0.0": "", "x" + filler + "version=2.0.0": "",
+		strings.Repeat("&", 999) + "version=2.0.0":     "2.0.0",
+		strings.Repeat("k=1&", 1000) + "version=1.0.0": ""} {
+		if got := patchedVersion(base + params); got != want {
+			t.Errorf("%d fields: %q, want %q", strings.Count(params, "&")+1, got, want)
+		}
+	}
+}
+
+// withWindowsPaths sets whether patch paths are read as the scan's platform reads them on Windows
+// for one test.
+func withWindowsPaths(t *testing.T, windows bool) {
+	t.Helper()
+	saved := windowsPaths
+	t.Cleanup(func() { windowsPaths = saved })
+	windowsPaths = windows
+}
+
+// TestGeminiRound28Inputs: pnpm keeps a `#` in a link: or file: path as written, a later
+// `__metadata` in .yarn-state.yml replaces the first however its key is written, every Berry line's
+// flow collections close on it, a Classic file whose lexer fails is read as a whole, pnpm 5 and 6
+// test `optional` for truth, a block header is never alone on its line, and a drive's root names a
+// directory on Windows.
+func TestGeminiRound28Inputs(t *testing.T) {
+	packages := "\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n"
+	for name, data := range map[string]string{
+		"link importer": "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      local:\n" +
+			"        specifier: link:../lib#one\n        version: link:../lib#one\n" + packages,
+		"file importer": "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      c-lib:\n" +
+			"        specifier: workspace:*\n        version: link:packages/c#-lib\n" + packages,
+		"v5 top-level file": "lockfileVersion: 5.4\n\ndependencies:\n  local: file:../x#y\n" +
+			"\npackages:\n\n  /a/1.0.0:\n    resolution: {integrity: " + integrityA + "}\n",
+	} {
+		if got := parsePnpm([]byte(data)); got.Malformed || len(got.Entries) != 1 {
+			t.Errorf("pnpm %s: %+v, want a listed", name, got)
+		}
+	}
+	entry := "\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n"
+	for name, test := range map[string]struct {
+		data              string
+		unsupported, rows bool
+	}{
+		"later plain":    {data: "__metadata:\n  version: 1\n\n" + entry + "\n__metadata:\n  version: 2\n", unsupported: true},
+		"later restores": {data: "__metadata:\n  version: 2\n\n" + entry + "\n__metadata:\n  version: 1\n", rows: true},
+		"later quoted": {data: "__metadata:\n  version: 1\n\n" + entry +
+			"\n\"__metadata\":\n  locations:\n    - \"node_modules/x\"\n  version: 2\n", unsupported: true},
+		"later padded": {data: "__metadata:\n  version: 1\n\n" + entry + "\n__metadata :\n  version: 2\n",
+			unsupported: true},
+		"nested version": {data: "__metadata:\n other:\n  version: 1\n\n" + entry},
+	} {
+		got := parseYarnState([]byte(test.data))
+		if got.Unsupported != test.unsupported || (len(got.Entries) == 1) != test.rows ||
+			!test.unsupported && !test.rows && !got.Malformed {
+			t.Errorf(".yarn-state.yml %s: %+v, want unsupported %v, rows %v", name, got,
+				test.unsupported, test.rows)
+		}
+	}
+	berry := "__metadata:\n  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+	for _, extra := range []string{"  extra:\n    [1\n    ]#note\n", "  extra:\n    {a\n    }#note\n",
+		"  extra:\n    - [1\n    ]#note\n"} {
+		if got := parseYarn([]byte(berry + extra)); !got.Malformed {
+			t.Errorf("Berry %q: %+v, want malformed", extra, got)
+		}
+	}
+	for name, test := range map[string]struct {
+		data string
+		tab  int
+	}{
+		"no marker":      {data: "\"unclosed\na:\t\n"},
+		"tab in comment": {data: "# yarn lockfile v1\n\na@^1:\n version \"1.0.0\"\nb@^1:\n  extra true#\ttab\n"},
+		"tab header":     {data: "# yarn lockfile v1\n\na@^1:\n version \"1.0.0\"\n\tb@^1: # note\n  version \"1.0.0\"\n", tab: 5},
+	} {
+		got := parseYarn([]byte(test.data))
+		if test.tab == 0 && (!got.Malformed || got.TabUndecided) ||
+			test.tab > 0 && (!got.TabUndecided || got.ErrorLine != test.tab) {
+			t.Errorf("Classic %s: %+v, want tab line %d or malformed", name, got, test.tab)
+		}
+	}
+	v6 := "lockfileVersion: '6.0'\n\npackages:\n\n  /a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n"
+	for _, field := range []string{"optional: True", "optional: TRUE", "optional: true"} {
+		got := parsePnpm([]byte(v6 + "    " + field + "\n"))
+		if got.Malformed || len(got.Entries) != 1 || got.Entries[0].DependencyType != dependencyTypeOptional {
+			t.Errorf("v6 %q: %+v, want a optional", field, got)
+		}
+	}
+	for _, field := range []string{"optional: true#note", "optional: 'false'", "optional: 1",
+		"optional:\n      a: b"} {
+		if got := parsePnpm([]byte(v6 + "    " + field + "\n")); !got.Malformed {
+			t.Errorf("v6 %q: %+v, want malformed", field, got)
+		}
+	}
+	v9 := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n" +
+		"    optional: true#note\n"
+	if got := parsePnpm([]byte(v9)); got.Malformed || len(got.Entries) != 1 {
+		t.Errorf("v9 optional with a #: %+v, want a listed", got)
+	}
+	standalone := "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n" +
+		"        specifier: ^1.0.0\n        version:\n          |-\n            1.0.0\n" + packages
+	if got := parsePnpm([]byte(standalone)); !got.Malformed {
+		t.Errorf("pnpm standalone block header: %+v, want malformed", got)
+	}
+	if got := parsePnpmModules([]byte("layoutVersion: 5\nnote:\n  |\n    hi\nskipped:\n  - a@1.0.0\n")); !got.Malformed {
+		t.Errorf(".modules.yaml standalone block header: %+v, want malformed", got)
+	}
+	withWindowsPaths(t, true)
+	for _, paths := range []string{"C%3A%5Ca%5C..", "C%3A/a/..", "/C%3A/a/..", "flag!C%3A%5Ca%5C..", "C%3A"} {
+		locator := "a@patch:a@npm%3A1.0.0#" + paths + "::locator=w%40workspace%3A.&version=1.0.0&hash=abc"
+		data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+			locator + "\"\n"
+		if got := patchedColumn(parseYarn([]byte(data))); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("Yarn on Windows %s: patched = %q, want NULL", paths, got)
+		}
+	}
+	for _, patchPath := range []string{"C:", "C:.", "C:..", "C:./."} {
+		record := `{"integrity": "` + integrityA + `", "path": "` + patchPath + `"}`
+		result := parseNPM([]byte(`{"lockfileVersion": 4, "packages": {"node_modules/a": {"version": "1.0.0", "patched": ` + record + `}}}`))
+		if got := patchedColumn(result); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("npm on Windows %q: patched = %q, want NULL", patchPath, got)
+		}
+	}
+}
+
+// TestSolRound28Inputs: Node's win32 resolve keeps a UNC share's root, which is a directory.
+func TestSolRound28Inputs(t *testing.T) {
+	withWindowsPaths(t, true)
+	for _, patchPath := range []string{"//server/share", "//server/share/dir/..", `\\\\server\\share`} {
+		record := `{"integrity": "` + integrityA + `", "path": "` + patchPath + `"}`
+		result := parseNPM([]byte(`{"lockfileVersion": 4, "packages": {"node_modules/a": {"version": "1.0.0", "patched": ` + record + `}}}`))
+		if got := patchedColumn(result); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("npm on Windows %q: patched = %q, want NULL", patchPath, got)
+		}
+	}
+}
+
+// TestGrokRound28Inputs: a comment no deeper than a block scalar's key ends it, arborist refuses a
+// patch path outside the project before reading it, and Yarn reads a backslash as a separator only
+// on Windows.
+func TestGrokRound28Inputs(t *testing.T) {
+	for name, modules := range map[string]string{
+		"before content": "layoutVersion: 5\nnote: |\n# comment\n  text\nskipped:\n  - real@1.0.0\n",
+		"after content":  "layoutVersion: 5\nnote: |\n  a\n# comment\n  text\nskipped:\n  - real@1.0.0\n",
+	} {
+		if got := parsePnpmModules([]byte(modules)); !got.Malformed {
+			t.Errorf(".modules.yaml %s: %+v, want malformed", name, got)
+		}
+	}
+	ended := "layoutVersion: 5\nnote: |\n  a\n# comment\nskipped:\n  - real@1.0.0\n"
+	if got := parsePnpmModules([]byte(ended)); got.Malformed || len(got.SkippedKeys) != 1 {
+		t.Errorf(".modules.yaml comment then a key: %+v, want real@1.0.0 skipped", got)
+	}
+	lock := "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n" +
+		"    deprecated: |\n    # comment\n      text\n  b@1.0.0:\n    resolution: {integrity: " + integrityB + "}\n"
+	if got := parsePnpm([]byte(lock)); !got.Malformed {
+		t.Errorf("pnpm comment at the key's column: %+v, want malformed", got)
+	}
+	npm := func(patchPath string) []string {
+		record := `{"integrity": "` + integrityA + `", "path": "` + patchPath + `"}`
+		return patchedColumn(parseNPM([]byte(`{"lockfileVersion": 4, "packages": {"node_modules/a": {"version": "1.0.0", "patched": ` + record + `}}}`)))
+	}
+	yarn := func(paths string) []string {
+		locator := "a@patch:a@npm%3A1.0.0#" + paths + "::locator=w%40workspace%3A.&version=1.0.0&hash=abc"
+		return patchedColumn(parseYarn([]byte("__metadata:\n  version: 8\n\n\"" + locator +
+			"\":\n  version: 1.0.0\n  resolution: \"" + locator + "\"\n")))
+	}
+	for _, windows := range []bool{false, true} {
+		withWindowsPaths(t, windows)
+		for _, patchPath := range []string{"../a.patch", "/etc/passwd", "a/../../b.patch", "..a.patch",
+			"C:/a.patch"} {
+			if windows || patchPath != "C:/a.patch" {
+				if got := npm(patchPath); !reflect.DeepEqual(got, []string{""}) {
+					t.Errorf("npm (windows %v) %q: patched = %q, want NULL", windows, patchPath, got)
+				}
+			}
+		}
+		for _, patchPath := range []string{"patches/a.patch", "a/../a.patch", "a.patch/"} {
+			if got := npm(patchPath); !reflect.DeepEqual(got, []string{patchedYes}) {
+				t.Errorf("npm (windows %v) %q: patched = %q, want applied", windows, patchPath, got)
+			}
+		}
+		want := []string{patchedYes}
+		if windows {
+			want = []string{""}
+		}
+		if got := npm(`a\\..`); !reflect.DeepEqual(got, want) {
+			t.Errorf("npm (windows %v) a\\..: patched = %q, want %q", windows, got, want)
+		}
+		if got := yarn("a.patch%5C"); !reflect.DeepEqual(got, want) {
+			t.Errorf("Yarn (windows %v) a.patch\\: patched = %q, want %q", windows, got, want)
+		}
+	}
+	// On Linux and macOS `C:/a.patch` is a relative path in the project.
+	withWindowsPaths(t, false)
+	if got := npm("C:/a.patch"); !reflect.DeepEqual(got, []string{patchedYes}) {
+		t.Errorf("npm C:/a.patch elsewhere: patched = %q, want applied", got)
+	}
+}
+
+// TestSolRound29Inputs: Yarn on Windows turns a UNC path into `/unc/server/share` (toPortablePathWin32
+// at 4.9.2), so a share's root is a directory there and a file under it is read.
+func TestSolRound29Inputs(t *testing.T) {
+	yarn := func(paths string) []string {
+		locator := "a@patch:a@npm%3A1.0.0#" + paths + "::locator=w%40workspace%3A.&version=1.0.0&hash=abc"
+		return patchedColumn(parseYarn([]byte("__metadata:\n  version: 8\n\n\"" + locator +
+			"\":\n  version: 1.0.0\n  resolution: \"" + locator + "\"\n")))
+	}
+	withWindowsPaths(t, true)
+	for _, paths := range []string{"//server/share", "//server/share/a/..", "%5C%5Cserver%5Cshare",
+		"%5C%5Cserver%5Cshare%5Ca%5C..", "//server", "//server/share/..", "//./C%3A"} {
+		if got := yarn(paths); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("Yarn on Windows %s: patched = %q, want NULL", paths, got)
+		}
+	}
+	for _, paths := range []string{"//server/share/a.patch", "%5C%5Cserver%5Cshare%5Cp%5Ca.patch",
+		"//./C%3A/a.patch"} {
+		if got := yarn(paths); !reflect.DeepEqual(got, []string{patchedYes}) {
+			t.Errorf("Yarn on Windows %s: patched = %q, want applied", paths, got)
+		}
+	}
+}
+
+// TestCodeRabbitRound29Inputs: js-yaml reads a sequence's items at its first item's column only,
+// and Berry is told apart by an explicit `? __metadata` key too.
+func TestCodeRabbitRound29Inputs(t *testing.T) {
+	for _, modules := range []string{"layoutVersion: 5\nskipped:\n  - foo@1.0.0\n-\tbar@1.0.0\n",
+		"layoutVersion: 5\nskipped:\n- foo@1.0.0\n  - bar@1.0.0\n"} {
+		if got := parsePnpmModules([]byte(modules)); !got.Malformed {
+			t.Errorf(".modules.yaml %q: %+v, want malformed", modules, got)
+		}
+	}
+	for _, modules := range []string{"layoutVersion: 5\nskipped:\n  - foo@1.0.0\n  -\tbar@1.0.0\n",
+		"layoutVersion: 5\nskipped:\n- foo@1.0.0\n- bar@1.0.0\n"} {
+		if got := parsePnpmModules([]byte(modules)); got.Malformed || len(got.SkippedKeys) != 2 {
+			t.Errorf(".modules.yaml %q: %+v, want two skipped", modules, got)
+		}
+	}
+	for _, header := range []string{"? __metadata\n:\n", "? \"__metadata\"\n:\n"} {
+		berry := header + "  version: 8\n\n\"a@npm:^1\":\n  version: 1.0.0\n  resolution: \"a@npm:1.0.0\"\n"
+		if got := parseYarn([]byte(berry)); got.Malformed || len(got.Entries) != 1 ||
+			got.Entries[0].LockfileVersion != "8" {
+			t.Errorf("Berry with %q: %+v, want a listed at version 8", header, got)
+		}
+	}
+}
+
+// TestGrokRound29Inputs: an explicit `? __metadata` key in .yarn-state.yml is the same key as
+// `__metadata:`, and a later one replaces the first, as in yarn.lock.
+func TestGrokRound29Inputs(t *testing.T) {
+	entry := "\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n"
+	for name, test := range map[string]struct {
+		data              string
+		unsupported, rows bool
+	}{
+		"explicit first":    {data: "? __metadata\n:\n  version: 1\n\n" + entry, rows: true},
+		"explicit later":    {data: "__metadata:\n  version: 1\n\n" + entry + "\n? \"__metadata\"\n:\n  version: 2\n", unsupported: true},
+		"single quoted":     {data: "__metadata:\n  version: 1\n\n" + entry + "\n'__metadata':\n  version: 2\n", unsupported: true},
+		"explicit no colon": {data: "? __metadata\n  version: 1\n\n" + entry},
+	} {
+		got := parseYarnState([]byte(test.data))
+		if got.Unsupported != test.unsupported || (len(got.Entries) == 1) != test.rows ||
+			!test.unsupported && !test.rows && !got.Malformed {
+			t.Errorf(".yarn-state.yml %s: %+v, want unsupported %v, rows %v", name, got,
+				test.unsupported, test.rows)
+		}
+	}
+}
+
+// TestGeminiRound29Inputs: js-yaml writes `? key` only for a long single-line key, so an explicit
+// key that is a block scalar, a flow collection or empty is refused in every file, a compact
+// field after an explicit key's `:` is read at its own depth, a block scalar after `: - ` opens in
+// .modules.yaml and is refused in .yarn-state.yml, and `__metadata` in .yarn-state.yml is a
+// mapping at one indentation.
+func TestGeminiRound29Inputs(t *testing.T) {
+	resolution := "resolution: {integrity: " + integrityA + "}\n"
+	for name, data := range map[string]string{
+		"block key":  "lockfileVersion: '9.0'\npackages:\n ? |\n  fake@1.0.0:\n    " + resolution + " : 1\n",
+		"folded key": "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    " + resolution + "    ? >\n      dev: true\n    : 1\n",
+		"flow key":   "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    " + resolution + "    ? [x]\n    : 1\n",
+		"empty key":  "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    " + resolution + "    ?\n    : 1\n",
+		"compact deep": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      ? a\n      : version: |\n          1.0.0\n" +
+			"packages:\n  a@1.0.0:\n    " + resolution,
+	} {
+		if got := parsePnpm([]byte(data)); !got.Malformed {
+			t.Errorf("pnpm %s: %+v, want malformed", name, got)
+		}
+	}
+	state := "__metadata:\n  version: 1\n"
+	for name, data := range map[string]string{
+		"block key":    state + "\"a@npm:1.0.0\":\n ? |\n  locations:\n    - \"node_modules/a\"\n : 1\n",
+		"compact list": state + "\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n  extra:\n    ? x\n    : - |\n        text\n",
+		"dedented":     "__metadata:\n    version: 1\n  version: 2\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n",
+		"not a key":    "__metadata:\n  version: 1\n  not a key\n\"a@npm:1.0.0\":\n  locations:\n    - \"node_modules/a\"\n",
+	} {
+		if got := parseYarnState([]byte(data)); !got.Malformed {
+			t.Errorf(".yarn-state.yml %s: %+v, want malformed", name, got)
+		}
+	}
+	modules := "layoutVersion: 5\nextra:\n  ? x\n  : - |\n      skipped:\n      - fake@1.0.0\nskipped:\n  - a@1.0.0\n"
+	if got := parsePnpmModules([]byte(modules)); got.Malformed || len(got.SkippedKeys) != 1 {
+		t.Errorf(".modules.yaml block after `: - `: %+v, want a@1.0.0 skipped alone", got)
+	}
+	if got := parsePnpmModules([]byte("layoutVersion: 5\n? |\n  skipped:\n: 1\n")); !got.Malformed {
+		t.Errorf(".modules.yaml block key: %+v, want malformed", got)
+	}
+	berry := "__metadata:\n  version: 8\n\n? |\n  \"a@npm:^1\":\n:\n  version: 1.0.0\n"
+	if got := parseYarn([]byte(berry)); !got.Malformed {
+		t.Errorf("Berry block key: %+v, want malformed", got)
+	}
+	// Sol and Gemini's UNC inputs as written.
+	withWindowsPaths(t, true)
+	for _, paths := range []string{"%5C%5Cserver", "flag!%5C%5Cserver%5Cshare"} {
+		locator := "a@patch:a@npm%3A1.0.0#" + paths + "::version=1.0.0&hash=abc"
+		data := "__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 1.0.0\n  resolution: \"" +
+			locator + "\"\n"
+		if got := patchedColumn(parseYarn([]byte(data))); !reflect.DeepEqual(got, []string{""}) {
+			t.Errorf("Yarn on Windows %s: patched = %q, want NULL", paths, got)
+		}
 	}
 }

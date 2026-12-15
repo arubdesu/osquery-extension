@@ -3,11 +3,13 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "js_packages",
     srcs = [
+        "corepack.go",
         "discover.go",
         "js_packages.go",
         "parse.go",
         "parse_bun.go",
         "parse_installed.go",
+        "parse_manifest.go",
         "parse_npm.go",
         "parse_pnpm.go",
         "parse_yarn.go",

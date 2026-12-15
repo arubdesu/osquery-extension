@@ -1,11 +1,11 @@
 package js_packages
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"iter"
 	"path"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,19 +16,15 @@ import (
 // npmPackage is the part of one `packages` entry this table reads. The empty key is the project
 // itself, and a key outside any node_modules directory is a workspace member or the target of a
 // link. Those entries declare dependencies, which are read into declared, and the project entry
-// records its workspace patterns. The other entries do not need either.
+// records its workspace patterns. The other entries do not need either. npmPackageOf reads it.
 type npmPackage struct {
-	Name             string      `json:"name"`
-	Version          string      `json:"version"`
-	Resolved         npmLocation `json:"resolved"`
-	Integrity        string      `json:"integrity"`
-	Dev              bool        `json:"dev"`
-	Optional         bool        `json:"optional"`
-	DevOptional      bool        `json:"devOptional"`
-	Peer             bool        `json:"peer"`
-	Link             bool        `json:"link"`
-	HasInstallScript bool        `json:"hasInstallScript"`
-	declared         map[string]string
+	Name, Version                          string
+	Resolved                               npmLocation
+	Integrity                              string
+	Dev, Optional, DevOptional, Peer, Link bool
+	HasInstallScript                       bool
+	patched                                npmPatch
+	declared                               map[string]string
 	// linksRoot marks a link whose resolved is the empty path, the project itself, which arborist
 	// writes for a dependency on the root package (metaFromNode in shrinkwrap.js).
 	linksRoot bool
@@ -41,18 +37,220 @@ type npmPackage struct {
 // (npm/cli issue 1138) and which records no location.
 type npmLocation string
 
-// UnmarshalJSON reads false as no location and anything else as a string.
-func (location *npmLocation) UnmarshalJSON(data []byte) error {
-	if string(data) == "false" {
-		*location = ""
-		return nil
+// The members of a `packages` entry or a version 1 `dependencies` entry that this table reads, by
+// their index in npmMembers. The dependency maps and `workspaces` are read only for the project
+// and a workspace member, and `dependencies` is also a version 1 entry's children.
+const (
+	npmMemberName = iota
+	npmMemberVersion
+	npmMemberResolved
+	npmMemberIntegrity
+	npmMemberDev
+	npmMemberOptional
+	npmMemberDevOptional
+	npmMemberPeer
+	npmMemberLink
+	npmMemberHasInstallScript
+	npmMemberPatched
+	npmMemberDependencies
+	npmMemberDevDependencies
+	npmMemberPeerDependencies
+	npmMemberOptionalDependencies
+	npmMemberWorkspaces
+	npmMemberCount
+)
+
+var npmMemberIndex = map[string]int{
+	"name": npmMemberName, "version": npmMemberVersion, "resolved": npmMemberResolved,
+	"integrity": npmMemberIntegrity, "dev": npmMemberDev, "optional": npmMemberOptional,
+	"devOptional": npmMemberDevOptional, "peer": npmMemberPeer, "link": npmMemberLink,
+	"hasInstallScript": npmMemberHasInstallScript, "patched": npmMemberPatched,
+	"dependencies": npmMemberDependencies, "devDependencies": npmMemberDevDependencies,
+	"peerDependencies":     npmMemberPeerDependencies,
+	"optionalDependencies": npmMemberOptionalDependencies, "workspaces": npmMemberWorkspaces,
+}
+
+// npmDeclarationMembers are the members that declare dependencies, by their key.
+var npmDeclarationMembers = map[int]string{
+	npmMemberDependencies: "dependencies", npmMemberDevDependencies: "devDependencies",
+	npmMemberPeerDependencies:     "peerDependencies",
+	npmMemberOptionalDependencies: "optionalDependencies",
+}
+
+// npmMembers are the raw values npmEntryMembers keeps, nil for a member the entry does not have,
+// and the position of each among the entry's members, so declarations are read in the order of
+// the last occurrences.
+type npmMembers struct {
+	raw      [npmMemberCount][]byte
+	position [npmMemberCount]int
+}
+
+// npmEntryMembers returns the raw value of each member npmMemberIndex names in the JSON object
+// entry, nil for one it does not have, and reports false when entry is not an object. npm reads
+// a lockfile with JSON.parse, which matches a key exactly and keeps the last value of a repeated
+// key, so a key in another case is not read and only the last occurrence of one is kept, and
+// only that occurrence's type decides whether the entry is one npm writes. A value is a slice of
+// entry, not a copy. The entry is scanned once, whatever is read from it.
+func npmEntryMembers(entry []byte) (npmMembers, bool) {
+	var members npmMembers
+	position := 0
+	isObject := jsonMembers(entry, func(key string, value []byte) bool {
+		if index, read := npmMemberIndex[key]; read {
+			members.raw[index], members.position[index] = value, position
+		}
+		position++
+		return true
+	})
+	return members, isObject
+}
+
+// npmString decodes a member npm writes as a string. An absent or null member is empty, as the
+// zero value, and a value of another type reports false.
+func npmString(raw []byte, target *string) bool {
+	if jsonNull(raw) {
+		*target = ""
+		return true
+	}
+	return raw[0] == '"' && json.Unmarshal(raw, target) == nil
+}
+
+// npmBool decodes a member npm writes as true or false. An absent or null member is false, and
+// a value of another type reports false.
+func npmBool(raw []byte, target *bool) bool {
+	*target = string(raw) == "true"
+	return jsonNull(raw) || *target || string(raw) == "false"
+}
+
+// npmLocationOf decodes a `resolved` member: a string, or false or null, which record no
+// location. A value of another type reports false.
+func npmLocationOf(raw []byte, target *npmLocation) bool {
+	if string(raw) == "false" {
+		*target = ""
+		return true
 	}
 	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
-		return err
+	ok := npmString(raw, &text)
+	*target = npmLocation(text)
+	return ok
+}
+
+// npmPatch is what tells a copy npm patched apart from another copy of the same tarball: the
+// `integrity` of the `patched` record npm 12 writes, `{path, integrity}`, from the root's
+// patchedDependencies, or empty for an entry with no record. arborist keys a patched package's
+// directory in its linked store by that integrity (getKey in isolated-reifier.js at v12.2.3).
+// An integrity that passes its check is kept as written, and any other as the SHA-256 of its
+// text, an absent one as that of `undefined`, so two records that fail the check with one value
+// are one patch and the value is not kept. npm writes the record as an object with a string integrity
+// (resolvePatchedDependencies in patched-dependencies.js), so a record of another type, or with an
+// integrity of another type, null included, is refused. arborist reads a null integrity as a
+// value of its own, not as an absent one, and no npm writes it. A `path` that is not a string is
+// refused too. A record with no path, an empty one, no integrity or an integrity that fails its
+// check is kept apart and is unknown (npmPatchUnknown). A null record is no patch, as
+// arborist reads any falsy value. The exact, last `patched` and `integrity` members are read, as
+// JSON.parse in npm's reader keeps the last of a repeated key and matches a key's case.
+type npmPatch string
+
+// npmPatchOf reads the raw `patched` member of an entry, nil when it has none, as the patch it
+// names. It reports false for a record npm does not write. The file is checked as JSON before
+// any record is read.
+func npmPatchOf(data []byte) (npmPatch, bool) {
+	if jsonNull(data) {
+		return "", true
 	}
-	*location = npmLocation(text)
-	return nil
+	if data[0] != '{' {
+		return "", false
+	}
+	// The decoder reads a null member into a string as an empty one, so the member's type is
+	// checked as written.
+	// arborist interpolates the integrity into its linked store key, so an absent one keys as
+	// the text `undefined`, apart from an empty string.
+	raw := jsonMember(data, "integrity")
+	integrity := "undefined"
+	if raw != nil && (raw[0] != '"' || json.Unmarshal(raw, &integrity) != nil) {
+		return "", false
+	}
+	var patchPath string
+	pathRaw := jsonMember(data, "path")
+	if pathRaw != nil && (pathRaw[0] != '"' || json.Unmarshal(pathRaw, &patchPath) != nil) {
+		return "", false
+	}
+	// arborist's #applyPatch (reify.js at v12.2.3) reads the file at `path` and stops the install
+	// when it is missing or its patchIntegrity, one sha512 SRI as ssri writes it, is not the
+	// recorded integrity as a string, so a record with no path, a path naming a directory or
+	// outside the project, no integrity or any other integrity is not one an install applied, and
+	// for a path whose place this parser cannot tell (npmPatchPathUnknown) that is unknown too.
+	unknown := ""
+	if npmPatchPathUnknown(patchPath) || raw == nil || !npmPatchIntegrity(integrity) {
+		unknown = npmPatchUnknown
+	}
+	if validIntegrity(integrity) {
+		return npmPatch(unknown + "integrity:" + integrity), true
+	}
+	return npmPatch(unknown + "digest:" + locationIdentity(integrity)), true
+}
+
+// npmPatchPathUnknown reports whether arborist refuses a patch path or fails to read it, or
+// whether that cannot be told from the path. It resolves the path from the project and refuses
+// one whose relative path from the project is empty, starts with `..` or is absolute
+// (resolvePatchedDependencies in patched-dependencies.js at v12.2.3), and reads the resolved path
+// as a file (#applyPatch in reify.js). Resolving drops a trailing separator, so `a.patch/` is the
+// file. An empty path, `.`, `a/..`, `..` and any path starting with `..` are refused. Whether an
+// absolute path is in the project cannot be told, since the parser does not know the project's
+// directory, and on Windows neither can it for a UNC share or a path with a drive letter: `C:/a`
+// is absolute, and `C:a.patch` is drive-relative, resolving from that drive's current directory
+// unless the project is on it. Each of those is unknown. Only Node on Windows reads `\` as a
+// separator, so elsewhere it is part of a name.
+func npmPatchPathUnknown(patchPath string) bool {
+	name := patchPath
+	if windowsPaths {
+		name = strings.ReplaceAll(name, `\`, "/")
+		if windowsDrive(name) {
+			return true
+		}
+	}
+	cleaned := path.Clean(name)
+	return strings.HasPrefix(name, "/") || cleaned == "." || strings.HasPrefix(cleaned, "..")
+}
+
+// npmPatchIntegrity reports whether an integrity is the one string arborist's patchIntegrity
+// writes: `sha512-` and the canonical base64 of a 64-byte digest.
+func npmPatchIntegrity(integrity string) bool {
+	encoded, found := strings.CutPrefix(integrity, "sha512-")
+	digest, err := base64.StdEncoding.DecodeString(encoded)
+	return found && err == nil && len(digest) == 64 &&
+		base64.StdEncoding.EncodeToString(digest) == encoded
+}
+
+// npmPatchUnknown starts an npmPatch whose record is not one an install applied, so whether the
+// package on disk is patched is unknown.
+const npmPatchUnknown = "unknown:"
+
+// npmPackageOf decodes one `packages` entry from the members npmEntryMembers returns. It reports
+// false for an entry that is not an object or has a member of a type npm does not write.
+func npmPackageOf(raw []byte) (npmPackage, npmMembers, bool) {
+	var entry npmPackage
+	all, isObject := npmEntryMembers(raw)
+	members := all.raw
+	if !isObject {
+		return entry, all, false
+	}
+	ok := npmString(members[npmMemberName], &entry.Name) &&
+		npmString(members[npmMemberVersion], &entry.Version) &&
+		npmLocationOf(members[npmMemberResolved], &entry.Resolved) &&
+		npmString(members[npmMemberIntegrity], &entry.Integrity) &&
+		npmBool(members[npmMemberDev], &entry.Dev) &&
+		npmBool(members[npmMemberOptional], &entry.Optional) &&
+		npmBool(members[npmMemberDevOptional], &entry.DevOptional) &&
+		npmBool(members[npmMemberPeer], &entry.Peer) &&
+		npmBool(members[npmMemberLink], &entry.Link) &&
+		npmBool(members[npmMemberHasInstallScript], &entry.HasInstallScript)
+	if ok {
+		entry.patched, ok = npmPatchOf(members[npmMemberPatched])
+	}
+	// An absent resolved and an empty one both decode as empty, so a link to the project itself
+	// is told by the member as written.
+	entry.linksRoot = ok && entry.Link && string(members[npmMemberResolved]) == `""`
+	return entry, all, ok
 }
 
 // npmDependencyV1 is one version 1 `dependencies` entry, without its children.
@@ -104,10 +302,20 @@ var npmDeclarationGroups = map[string]string{
 }
 
 // parseNPM reads the packages of a package-lock.json or npm-shrinkwrap.json, lockfile versions 1
-// to 3. A file with no lockfileVersion, as npm 2 to 4 wrote for a shrinkwrap, has the version 1
-// layout. The version picks the one map that is read: `packages` for version 2 and 3, even when
-// it is empty, and `dependencies` for version 1 or for a version 2 or 3 file whose `packages` is
+// to 4. A file with no lockfileVersion, as npm 2 to 4 wrote for a shrinkwrap, has the version 1
+// layout. The version picks the one map that is read: `packages` for version 2 to 4, even when
+// it is empty, and `dependencies` for version 1 or for a version 2 to 4 file whose `packages` is
 // absent or null. The top level must be a JSON object.
+//
+// npm 12 writes version 4 in place of 3 when an entry has a `patched` record, from the root's
+// `patchedDependencies`, or a `packageExtensionsApplied` or `npmExtensionApplied` record, or the
+// root entry has a `packageExtensionsHash` or `npmExtensionHash` (Shrinkwrap.commit in arborist's
+// shrinkwrap.js at v12.2.3). It writes the version 3 layout with those fields added, and its
+// reader reads version 4 as it reads 3 and refuses a later version. A patch applies only to a
+// registry package and leaves its `resolved` and `integrity` those of the registry tarball, so the
+// row is that tarball, and the `patched` record is read only to keep a patched copy apart from an
+// unpatched one. An extension adds dependencies to a fetched package's manifest, never to the
+// project or a workspace member, so no other added field changes a row and none is read.
 func parseNPM(data []byte) parseResult { return parseNPMLock(data, false) }
 
 // parseNPMHidden reads the packages of node_modules/.package-lock.json, the hidden lockfile npm 7
@@ -118,7 +326,9 @@ func parseNPM(data []byte) parseResult { return parseNPMLock(data, false) }
 // another version is not read.
 func parseNPMHidden(data []byte) parseResult { return parseNPMLock(data, true) }
 
-// parseNPMLock reads either. With hidden set, it admits only lockfile versions 2 and 3.
+// parseNPMLock reads either. With hidden set, it admits only lockfile versions 2 and 3, because
+// npm 12 writes the hidden lockfile at version 3 whatever its entries record (the Shrinkwrap
+// constructor and Shrinkwrap.commit in arborist's shrinkwrap.js at v12.2.3).
 //
 // The file is checked as JSON first, and then each record is decoded on its own, so the memory a
 // parse takes is bounded by maxRecordsPerFile rather than by the number of records in the file.
@@ -146,7 +356,7 @@ func parseNPMLock(data []byte, hidden bool) parseResult {
 		(hidden && jsonNull(versionRaw)) {
 		return parseResult{Malformed: true}
 	}
-	if lockfileVersion < 0 || lockfileVersion > 3 || (hidden && lockfileVersion < 2) {
+	if lockfileVersion < 0 || lockfileVersion > 4 || (hidden && (lockfileVersion < 2 || lockfileVersion > 3)) {
 		return parseResult{Unsupported: true}
 	}
 	// Only the map that is read is checked, so a version 2 or 3 file with `packages` is not
@@ -195,35 +405,80 @@ func npmReadPackages(raw []byte, budget *recordBudget) (map[string]npmPackage, n
 	if jsonNull(raw) {
 		return packages, workspaces, true
 	}
-	ok := true
+	// JSON.parse keeps the last value of a repeated key, so of a key `packages` repeats only the
+	// last entry is kept, as for a version 1 level. One pass decodes each member as it is read, so
+	// each key is decoded and kept once, and a later occurrence replaces the entry, the project's
+	// workspace patterns and a refusal an earlier one gave. The first maxRecordsPerFile members
+	// are read, and a member after them, whose key can repeat one already read, stops the read and
+	// truncates the file, as the record cap does. Only the occurrence npm keeps of a key outside
+	// node_modules has its declarations read and charged to the name budget, after the read and in
+	// the order of those occurrences, so a replaced one cannot spend the names the kept one
+	// declares.
+	// refused names the keys whose last occurrence so far npm would refuse.
+	refused := make(map[string]struct{})
+	read := 0
+	// rootWorkspaces is the project entry's workspaces field, expanded once after the read, so a
+	// project entry the file repeats costs one expansion, of the occurrence npm keeps.
+	var rootWorkspaces []byte
+	rootRead := false
+	// outside lists each occurrence of a key outside node_modules, with its members, and lastAt
+	// the position of each such key's last occurrence.
+	type occurrence struct {
+		key      string
+		members  npmMembers
+		position int
+	}
+	var outside []occurrence
+	lastAt := make(map[string]int)
 	isObject := jsonMembers(raw, func(key string, value []byte) bool {
+		if read >= maxRecordsPerFile {
+			budget.recordsSpent = true
+			return false
+		}
+		read++
 		if !budget.record() {
 			return false
 		}
-		var entry npmPackage
-		// null decodes into a struct without an error, so the type is checked first.
-		if value[0] != '{' || json.Unmarshal(value, &entry) != nil {
-			if !underNodeModules(key) {
-				ok = false
-				return false
-			}
+		delete(refused, key)
+		entry, entryMembers, decoded := npmPackageOf(value)
+		if !underNodeModules(key) {
+			lastAt[key] = read
+		}
+		switch {
+		case !decoded && !underNodeModules(key):
+			refused[key] = struct{}{}
+			delete(packages, key)
+			return true
+		case !decoded:
 			packages[key] = npmPackage{dropped: true}
 			return true
-		}
-		// An absent resolved and an empty one both decode as empty, so the member is looked up
-		// only for a link with neither.
-		if entry.Link && entry.Resolved == "" {
-			entry.linksRoot = string(jsonMember(value, "resolved")) == `""`
-		}
-		if !underNodeModules(key) {
-			entry.declared, ok = npmDeclarations(value, budget)
-			if ok && key == "" {
-				workspaces = npmWorkspacePatterns(jsonMember(value, "workspaces"), budget)
-			}
+		case !underNodeModules(key):
+			outside = append(outside, occurrence{key, entryMembers, read})
 		}
 		packages[key] = entry
-		return ok
+		return true
 	})
+	for _, each := range outside {
+		if lastAt[each.key] != each.position {
+			continue
+		}
+		declared, declaredOK := npmDeclarations(each.members, budget)
+		if !declaredOK {
+			refused[each.key] = struct{}{}
+			delete(packages, each.key)
+			continue
+		}
+		entry := packages[each.key]
+		entry.declared = declared
+		packages[each.key] = entry
+		if each.key == "" {
+			rootWorkspaces, rootRead = each.members.raw[npmMemberWorkspaces], true
+		}
+	}
+	if rootRead {
+		workspaces = npmWorkspacePatterns(rootWorkspaces, budget)
+	}
+	ok := len(refused) == 0
 	return packages, workspaces, ok && isObject
 }
 
@@ -231,19 +486,20 @@ func npmReadPackages(raw []byte, budget *recordBudget) (map[string]npmPackage, n
 // declaredDependencyType picks it for a name in several maps. It reports false when a map is not
 // an object. npm's JSON reader keeps the last value of a repeated key, so of a dependency map the
 // entry repeats only the last is read, in the order of the last occurrences.
-func npmDeclarations(entry []byte, budget *recordBudget) (map[string]string, bool) {
+func npmDeclarations(members npmMembers, budget *recordBudget) (map[string]string, bool) {
 	type group struct {
-		key string
-		raw []byte
+		key      string
+		raw      []byte
+		position int
 	}
 	var groups []group
-	jsonMembers(entry, func(key string, raw []byte) bool {
-		if _, declares := npmDeclarationGroups[key]; declares {
-			// slices.DeleteFunc removes an earlier occurrence of the key, at most one.
-			groups = append(slices.DeleteFunc(groups, func(each group) bool { return each.key == key }),
-				group{key, raw})
+	for index, key := range npmDeclarationMembers {
+		if members.raw[index] != nil {
+			groups = append(groups, group{key, members.raw[index], members.position[index]})
 		}
-		return true
+	}
+	sort.Slice(groups, func(first, second int) bool {
+		return groups[first].position < groups[second].position
 	})
 	names := make(map[string]string)
 	for _, each := range groups {
@@ -464,6 +720,9 @@ func npmPackages(gathered *collector, packages map[string]npmPackage,
 		if after, isFile := strings.CutPrefix(found.resolved, "file:"); isFile {
 			found.identity = locationIdentity(path.Clean(after))
 		}
+		// A copy npm patched is another artifact than an unpatched copy of the same tarball.
+		found.patch = string(entry.patched)
+		found.patchUnknown = strings.HasPrefix(found.patch, npmPatchUnknown)
 		// An aliased dependency, and a link target, record the package's name in `name`.
 		if entry.Name != "" {
 			found.name = entry.Name
@@ -1372,35 +1631,20 @@ func npmDependenciesV1(gathered *collector, top []byte, budget *recordBudget) {
 	}
 }
 
-// npmEntryV1 decodes one version 1 entry and returns its raw children. It reports false for an
-// entry that is not an object or has a field of a type npm does not write.
+// npmEntryV1 decodes one version 1 entry from the members npmEntryMembers returns, and returns
+// its raw children. It reports false for an entry that is not an object or has a member of a type
+// npm does not write.
 func npmEntryV1(raw []byte) (entry npmDependencyV1, children []byte, ok bool) {
-	ok = true
-	isObject := jsonMembers(raw, func(key string, value []byte) bool {
-		var target any
-		switch key {
-		case "version":
-			target = &entry.Version
-		case "resolved":
-			target = &entry.Resolved
-		case "integrity":
-			target = &entry.Integrity
-		case "dev":
-			target = &entry.Dev
-		case "optional":
-			target = &entry.Optional
-		case "devOptional":
-			target = &entry.DevOptional
-		case "peer":
-			target = &entry.Peer
-		case "dependencies":
-			children, ok = value, jsonObjectOrNull(value)
-			return ok
-		default:
-			return true
-		}
-		ok = json.Unmarshal(value, target) == nil
-		return ok
-	})
-	return entry, children, ok && isObject
+	all, isObject := npmEntryMembers(raw)
+	members := all.raw
+	children = members[npmMemberDependencies]
+	ok = isObject && jsonObjectOrNull(children) &&
+		npmString(members[npmMemberVersion], &entry.Version) &&
+		npmLocationOf(members[npmMemberResolved], &entry.Resolved) &&
+		npmString(members[npmMemberIntegrity], &entry.Integrity) &&
+		npmBool(members[npmMemberDev], &entry.Dev) &&
+		npmBool(members[npmMemberOptional], &entry.Optional) &&
+		npmBool(members[npmMemberDevOptional], &entry.DevOptional) &&
+		npmBool(members[npmMemberPeer], &entry.Peer)
+	return entry, children, ok
 }

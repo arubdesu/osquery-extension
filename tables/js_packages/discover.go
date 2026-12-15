@@ -11,7 +11,8 @@ import (
 
 // Discovery reads the projects each client recorded for an account, then the known lockfiles in
 // each: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock and bun.lock at the
-// project root, and the install records npm, pnpm and Yarn Berry write when they install. It never
+// project root, then package.json for the package manager it pins, and the install records npm,
+// pnpm and Yarn Berry write when they install. It never
 // walks a directory tree. See pkg/devclients for why the project lists replace a walk, and the
 // table README for what that costs. The scan itself is pkg/projectscan's, and this file supplies
 // what is specific to JavaScript package managers.
@@ -44,10 +45,29 @@ const (
 	pnpScriptFile         = ".pnp.cjs"
 )
 
+// manifestFile is the project's package.json, read after the lockfiles for the package manager it
+// pins for Corepack and for pnpm's ignorePatchFailures setting.
+const manifestFile = "package.json"
+
 // pnpmModulesFile is read after the install records and lists no packages. pnpm records in it,
 // under `skipped`, the optional packages it did not install, such as another platform's binary,
 // which node_modules/.pnpm/lock.yaml still lists.
 const pnpmModulesFile = "node_modules/.modules.yaml"
+
+// pnpmWorkspaceFile is read last and lists no packages: pnpm 10.7.0 and later read their
+// ignorePatchFailures setting from it, at the workspace root, as well as from package.json, which
+// decides whether a pnpm 9.0 patch is known to have applied.
+const pnpmWorkspaceFile = "pnpm-workspace.yaml"
+
+// npmrcFile is the project's npm and pnpm settings file, which is only looked for.
+const npmrcFile = ".npmrc"
+
+// pnpmRefusedWorkspaceFiles are the names pnpm's findWorkspaceDir looks for beside
+// pnpm-workspace.yaml and fails at, BAD_WORKSPACE_MANIFEST_NAME, when one is the nearest:
+// pnpm-workspace.yml at v9.15.9, and the other six from v10 (v10.33.0).
+var pnpmRefusedWorkspaceFiles = []string{"pnpm-workspaces.yaml", "pnpm-workspaces.yml",
+	"pnpm-workspace.yml", ".pnpm-workspace.yaml", ".pnpm-workspace.yml", ".pnpm-workspaces.yaml",
+	".pnpm-workspaces.yml"}
 
 // lockfiles and installRecords are the files read in a project, in order.
 var (
@@ -88,9 +108,10 @@ var openBunBinary = fsscan.OpenBeneath
 // lockfile or install record sets it as SourceFile.
 type row = projectscan.Row[lockEntry, struct{}]
 
-// sourceFiles are the lockfiles, the install records and then pnpm's .modules.yaml, in the order
-// they are read.
-var sourceFiles = slices.Concat(lockfiles, installRecords, []string{pnpmModulesFile})
+// sourceFiles are the lockfiles, package.json, the install records and then pnpm's .modules.yaml
+// and pnpm-workspace.yaml, in the order they are read.
+var sourceFiles = slices.Concat(lockfiles, []string{manifestFile}, installRecords,
+	[]string{pnpmModulesFile, pnpmWorkspaceFile})
 
 // scanner is the scan of the lockfiles and install records in each recorded project.
 var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
@@ -114,6 +135,20 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Publish:     publish,
 	Observe:     binaryLockAt,
 	ObserveCode: warnBinaryBunLockfile,
+	// The package managers Corepack downloaded, in its default install folders in each home.
+	HomeRows: corepackRows,
+	// pnpm reads its settings from the nearest pnpm-workspace.yaml at or above the project and the
+	// package.json beside it (findWorkspaceDir, and rootProjectManifestDir in @pnpm/config, at
+	// v9.15.9 and v10.33.0), and a per-project install from the project's own package.json too,
+	// which Files reads.
+	// The workspace directory's .npmrc is looked for too: npm-conf 3.0.2, which pnpm 10.33.0
+	// uses, loads it (workspace-prefix in index.js), and it can name lockfile-dir.
+	Nearest: &projectscan.Nearest{File: pnpmWorkspaceFile, With: []string{manifestFile},
+		Refused: pnpmRefusedWorkspaceFiles, Stat: []string{npmrcFile}},
+	// A per-project install in a workspace spreads the project's own .npmrc over its options,
+	// every key camelCased (readLocalConfig, and recursive.ts at v10.33.0), so that file can set
+	// ignorePatchFailures. It is looked for and not read, because it can hold credentials.
+	Stat: []string{npmrcFile},
 }
 
 // parseFile parses one lockfile or install record read in full, by its path. Each reason the
@@ -137,12 +172,24 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 		result = parsePnpScript(data)
 	case pnpmModulesFile:
 		result = parsePnpmModules(data)
+	case manifestFile:
+		result = parseManifest(data)
+	case pnpmWorkspaceFile:
+		result = parsePnpmWorkspace(data)
 	default:
 		result = parseNPM(data)
+	}
+	if result.Malformed && file == manifestFile {
+		return projectscan.Parsed[parseResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnManifestMalformed, Line: result.ErrorLine}}}
 	}
 	if result.Malformed {
 		return projectscan.Parsed[parseResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileMalformed, Line: result.ErrorLine}}}
+	}
+	if result.TabUndecided {
+		return projectscan.Parsed[parseResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileTabAmbiguous, Line: result.ErrorLine}}}
 	}
 	if result.Unsupported {
 		return projectscan.Parsed[parseResult]{Unusable: true,
@@ -170,6 +217,13 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if result.DroppedValues > 0 {
 		findings = append(findings,
 			projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})
+	}
+	if result.CommentLines > 0 {
+		findings = append(findings,
+			projectscan.Warning{Code: warnCommentUnchecked, Count: result.CommentLines})
+	}
+	if result.EnginesUnchecked {
+		findings = append(findings, projectscan.Warning{Code: warnEnginesUnchecked})
 	}
 	for index := range result.Entries {
 		result.Entries[index].SourceFile = file
@@ -213,7 +267,9 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 	modules := files[slices.Index(sourceFiles, pnpmModulesFile)]
 	pnpmFile := files[slices.Index(sourceFiles, pnpmInstalledLockFile)]
 	pnpmEntries := pnpmFile.Entries
-	pnpmShort := len(pnpmEntries) > 0 && (!modules.Present || modules.Truncated)
+	// A .modules.yaml with a comment cut off can name other packages than pnpm read in it.
+	pnpmShort := len(pnpmEntries) > 0 &&
+		(!modules.Present || modules.Truncated || modules.CommentLines > 0)
 	// skipped reports whether every snapshot of an entry with keys is skipped. The snapshots of a
 	// `packages:` key that several merged entries share are checked once.
 	skipped := func(entry lockEntry) bool {
@@ -248,6 +304,39 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 		}
 		return true
 	}
+	// A pnpm 9.0 patch pnpm applies strictly is known to have applied only when every file pnpm
+	// reads ignorePatchFailures from was read and leaves it unset or false: the nearest
+	// pnpm-workspace.yaml at or above the project, up to the home, when there is one, the
+	// package.json beside it, and the project's own package.json. Which file wins when they
+	// disagree depends on how pnpm ran: its config copies the workspace file's keys over the
+	// workspace root's package.json (getConfig in config/config at v10.33.0), its install spreads
+	// that package.json's keys back over them (installDeps.ts), and a per-project install, which
+	// writes a member's own lockfile, spreads the member's package.json last (recursive.ts). So
+	// each must leave it unset or false. package.json must be there, as pnpm can read
+	// package.yaml or package.json5 in its place. The scanner's Nearest search gives the workspace
+	// file and the package.json beside it after the project's files, noted when the search ended
+	// at a name pnpm refuses, and the project's own package.json without a workspace.
+	own := files[slices.Index(sourceFiles, manifestFile)]
+	manifest, workspace := own, files[slices.Index(sourceFiles, pnpmWorkspaceFile)]
+	// npmrc is noted when the project has an .npmrc, which a per-project install in a workspace
+	// reads ignorePatchFailures from. pnpm's config takes from an .npmrc only the keys its types
+	// name, which do not include ignore-patch-failures (index.ts and types.ts in config/config at
+	// v10.33.0), so no other .npmrc sets it directly, and the shared-lockfile install reads only a
+	// few named keys from a project's.
+	var workspaceNpmrc, npmrc parseResult
+	if len(files) == len(sourceFiles)+4 {
+		workspace, manifest = files[len(sourceFiles)], files[len(sourceFiles)+1]
+		workspaceNpmrc, npmrc = files[len(sourceFiles)+2], files[len(sourceFiles)+3]
+	}
+	files = files[:len(sourceFiles)]
+	// A project .npmrc, or the workspace directory's, can also name lockfile-dir, which moves the
+	// package.json pnpm reads its settings from (rootProjectManifestDir = lockfileDir ??
+	// workspaceDir ?? dir in getConfig at v10.33.0), with or without a workspace, so either
+	// leaves the patch unknown.
+	strictApplied := own.Present && own.PatchFailuresUnset && !npmrc.Noted &&
+		!workspaceNpmrc.Noted && manifest.Present && manifest.PatchFailuresUnset &&
+		((!workspace.Present && !workspace.Noted) ||
+			(workspace.Present && workspace.PatchFailuresUnset))
 	var rows []row
 	for index, file := range files {
 		if scriptEmbedsState && sourceFiles[index] == pnpDataFile {
@@ -264,6 +353,9 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			}
 			// The keys are read only by the skipped-package filter above.
 			entry.pnpmKeys, entry.pnpmBases, entry.pnpmSnapshotBases = nil, nil, nil
+			if entry.pnpmStrictPatch && strictApplied {
+				entry.Patched = patchedYes
+			}
 			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,
 				Incomplete: (pnpm && pnpmShort) || dataShort})
 		}

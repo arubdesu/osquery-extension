@@ -1,6 +1,8 @@
 // Package js_packages implements the js_packages table: one row per artifact a
-// project on this host pins in an npm, pnpm, Yarn or Bun lockfile at its root, and one per
-// package the install record of npm, pnpm or Yarn Berry in the project lists.
+// project on this host pins in an npm, pnpm, Yarn or Bun lockfile at its root, one per package the
+// install record of npm, pnpm or Yarn Berry in the project lists, and one for the package manager
+// the project's package.json pins for Corepack, and one per package manager version Corepack
+// downloaded into the account's home.
 //
 // It is an inventory of the dependency lockfiles and install records the JavaScript package
 // managers write. It does not resolve packages or contact a registry, and its integrity records
@@ -42,9 +44,9 @@ import (
 
 // JSPackagesColumns returns the table schema. The columns run in the order go_modules
 // uses: the package, how the lockfile records the project's dependence on it, the kind of record
-// and the file it comes from, where it is fetched from and whether it runs an install script,
-// what the lockfile records to verify it, the project and user it was found for, and whether the
-// project's listing is complete.
+// and the file it comes from, where it is fetched from, whether it was patched and whether it runs
+// an install script, what the lockfile records to verify it, the project and user it was found
+// for, and whether the project's listing is complete.
 func JSPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name"),
@@ -56,12 +58,13 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("relationship"),
 		// prod, dev, optional or peer where the file records it, config for a pnpm
 		// configDependencies package and package_manager for the pnpm version a project pins and
-		// its dependencies, both from the document pnpm 11 writes before the lockfile, otherwise
-		// empty.
+		// its dependencies, both from the document pnpm 11 writes before the lockfile, and for the
+		// package manager package.json pins for Corepack, otherwise empty.
 		table.TextColumn("dependency_type"),
-		// What the row's package record comes from: lockfile, for a package a lockfile pins, or
+		// What the row's package record comes from: lockfile, for a package a lockfile pins,
 		// installed, for a package an install record lists as installed by the last install of
-		// its package manager. Every package row has one and every diagnostic row is empty.
+		// its package manager or a package manager version Corepack downloaded, or manifest, for the package manager a project's package.json pins
+		// for Corepack. Every package row has one and every diagnostic row is empty.
 		table.TextColumn("source"),
 		// The lockfile or install record the row came from, and the format version it declares.
 		table.TextColumn("source_file"),
@@ -70,7 +73,20 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		// from when it records one.
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
-		// 1 when the file marks the package as running an install script (npm version 2 and 3
+		// 1 when the package manager applied a patch to the package after fetching it, one the
+		// install stops for when it fails, so the code on disk can differ: an npm `patched`
+		// record, a Yarn Berry `patch:` locator, a pnpm `(patch_hash=...)` or `patched: true`, or
+		// an entry of Bun's patchedDependencies. resolved_kind and resolved_host still name where
+		// the unpatched bytes came from. 0 when the file records no patch for the package, and NULL
+		// when it cannot say: an npm patched record an install did not apply, a pnpm 9.0 hash
+		// that no exact-version selector names or whose project settings may let a failed patch
+		// pass, a Yarn patch whose every patch file is optional, as Yarn's builtin compatibility
+		// patches are, which Yarn skips when it fails to apply, or whose files the Yarn majors
+		// that may have written the file read differently, a pnpm package whose snapshots or peer
+		// groups name different hashes, a pnpm 9.0 package with no snapshot of its own that names
+		// its hash, or a record cap stopping the read.
+		table.IntegerColumn("patched"),
+		// 1 when the file marks the package as running an install script (npm version 2 to 4
 		// and Bun's hasInstallScript, pnpm's requiresBuild before lockfile version 9.0), 0 when the
 		// format records that mark and the package lacks it, and NULL when the format does not
 		// record it (npm version 1, pnpm 9.0, Yarn, Plug'n'Play): an INTEGER column osquery has no
@@ -126,29 +142,34 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 }
 
 // The closed sets checked before a row is reported: the file a warning or a row is about, and the
-// relationship, dependency_type, resolved_kind and has_install_script columns. Every value comes
+// relationship, dependency_type, resolved_kind, patched and has_install_script columns. Every value comes
 // from a constant in this package, and the check makes that a fact rather than a claim.
 var (
 	allowedLockfiles = map[string]struct{}{packageLockFile: {}, shrinkwrapFile: {},
 		pnpmLockFile: {}, yarnLockFile: {}, bunLockFile: {}}
 	allowedInstallRecords = map[string]struct{}{npmHiddenLockFile: {}, pnpmInstalledLockFile: {},
-		yarnStateFile: {}, pnpDataFile: {}, pnpScriptFile: {}}
-	// pnpm's .modules.yaml lists no packages, and a finding about it names it.
-	allowedSourceFiles = unionOf(allowedLockfiles, allowedInstallRecords,
-		map[string]struct{}{pnpmModulesFile: {}})
+		yarnStateFile: {}, pnpDataFile: {}, pnpScriptFile: {}, corepackMarkerFile: {}}
+	allowedManifests = map[string]struct{}{manifestFile: {}}
+	// pnpm's .modules.yaml and pnpm-workspace.yaml list no packages, and a finding about one
+	// names it.
+	allowedSourceFiles = unionOf(allowedLockfiles, allowedInstallRecords, allowedManifests,
+		map[string]struct{}{pnpmModulesFile: {}, pnpmWorkspaceFile: {}})
 	allowedRelationships = map[string]struct{}{relationshipDirectRoot: {},
 		relationshipDirectWorkspace: {}, relationshipIndirect: {}}
 	allowedDependencyTypes = map[string]struct{}{dependencyTypeProd: {}, dependencyTypeDev: {},
 		dependencyTypeOptional: {}, dependencyTypePeer: {}, dependencyTypeConfig: {},
 		dependencyTypePackageManager: {}}
 	allowedKinds          = map[string]struct{}{kindRemote: {}, kindGit: {}, kindLocal: {}}
+	allowedPatched        = map[string]struct{}{patchedYes: {}, patchedNo: {}}
 	allowedInstallScripts = map[string]struct{}{installScriptYes: {}, installScriptNo: {}}
 )
 
-// The source column's values: a package a lockfile pins, and one an install record lists.
+// The source column's values: a package a lockfile pins, one an install record lists, and the
+// package manager a project's package.json pins.
 const (
 	sourceLockfile  = "lockfile"
 	sourceInstalled = "installed"
+	sourceManifest  = "manifest"
 )
 
 // unionOf returns a set with the members of each of sets.
@@ -184,15 +205,21 @@ func publish(r row) map[string]string {
 	if _, installed := allowedInstallRecords[published["source_file"]]; installed {
 		published["source"] = sourceInstalled
 	}
+	if _, manifest := allowedManifests[published["source_file"]]; manifest {
+		published["source"] = sourceManifest
+	}
 	published["lockfile_version"] = ""
 	if validLockfileVersion(entry.LockfileVersion) {
 		published["lockfile_version"] = entry.LockfileVersion
 	}
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)
 	published["resolved_host"] = ""
-	if validHost(entry.Host) {
+	// The getaddrinfo rule keeps every host the URL rule keeps, and the collector already applied
+	// the rule the location's scheme calls for.
+	if validHost(entry.Host, false) {
 		published["resolved_host"] = entry.Host
 	}
+	published["patched"] = projectscan.ClosedValue(entry.Patched, allowedPatched)
 	published["has_install_script"] = projectscan.ClosedValue(entry.InstallScript,
 		allowedInstallScripts)
 	published["integrity_recorded"] = utils.BoolToIntString(entry.IntegrityRecorded)

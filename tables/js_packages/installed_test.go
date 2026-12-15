@@ -124,7 +124,7 @@ func TestParseYarnState(t *testing.T) {
 		"left-pad@1.3.0 -/- remote mirror.example.com -",
 		"lodash@4.17.21 -/- remote - -",
 		"react-dom@18.2.0 -/- remote - -",
-		"typescript@5.3.3 -/- - - -",
+		"typescript@5.3.3 -/- remote - -",
 	}
 	// The portal records no semantic version, so it is skipped without a count.
 	if got := briefs(result); !reflect.DeepEqual(got, want) || result.Malformed || result.Dropped != 0 {
@@ -152,6 +152,28 @@ func TestParseYarnState(t *testing.T) {
 			result.ErrorLine != testCase.line || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v", name, result)
 		}
+	}
+}
+
+// TestParseYarnStatePatchOfAnotherName: Yarn's PatchResolver gives the patch locator the
+// dependency's name and resolves the source locator under its own (resolve in PatchResolver.ts at
+// 4.9.2), so a patch of `lodash@npm:4.17.21` under an alias is listed with the source's version,
+// under the alias's name as the yarn.lock row is.
+func TestParseYarnStatePatchOfAnotherName(t *testing.T) {
+	locator := "alias@patch:lodash@npm%3A4.17.21#./p.patch::locator=w%40workspace%3A.&version=4.17.21&hash=abc"
+	state := parseYarnState([]byte("__metadata:\n  version: 1\n\n\"" + locator +
+		"\":\n  locations:\n    - \"node_modules/alias\"\n"))
+	lock := parseYarn([]byte("__metadata:\n  version: 8\n\n\"" + locator + "\":\n  version: 4.17.21\n" +
+		"  resolution: \"" + locator + "\"\n"))
+	for source, result := range map[string]parseResult{"state": state, "yarn.lock": lock} {
+		if len(result.Entries) != 1 || result.Entries[0].Name != "alias" ||
+			result.Entries[0].Version != "4.17.21" || result.Entries[0].Kind != kindRemote ||
+			result.Entries[0].Patched != patchedYes {
+			t.Errorf("%s entries = %+v, want alias@4.17.21, remote and patched", source, result.Entries)
+		}
+	}
+	if got, want := briefs(state), briefs(lock); !reflect.DeepEqual(got, want) {
+		t.Errorf("state entries = %q, want the yarn.lock entries %q", got, want)
 	}
 }
 
@@ -190,7 +212,7 @@ var wantPnp = []string{
 	"lodash@4.17.21 direct_root/- remote - -",
 	"loose-envify@1.4.0 indirect/- remote - -",
 	"react-dom@18.2.0 direct_root/- remote - -",
-	"typescript@5.3.3 direct_workspace/- - - -",
+	"typescript@5.3.3 direct_workspace/- remote - -",
 }
 
 // yarn4Script embeds a state in a .pnp.cjs as Yarn 4 does: the JSON as a single-quoted string
@@ -347,15 +369,42 @@ func TestCraftedInstallRecordsParseInLinearTime(t *testing.T) {
 // TestPnpDeclarationsMatchTheWholeReference: a workspace that depends on `lodash@npm:4.17.21`
 // makes only that reference direct, not a patched copy at the same version.
 func TestPnpDeclarationsMatchTheWholeReference(t *testing.T) {
-	patch := "patch:lodash@npm%3A4.17.21#./.yarn/patches/lodash.patch::version=4.17.21&hash=abc123"
+	patch := "patch:lodash@npm%3A4.17.21#./.yarn/patches/lodash.patch::locator=w%40workspace%3A.&version=4.17.21&hash=abc123"
 	state := `{"packageRegistryData": [
 	  ["app", [["workspace:.", {"packageDependencies": [["lodash", "npm:4.17.21"]]}]]],
 	  ["lodash", [["npm:4.17.21", {"packageDependencies": []}], ["` + patch + `", {"packageDependencies": []}]]]]}`
 	result := parsePnpData([]byte(state))
 	clean(t, result)
-	want := []string{"lodash@4.17.21 indirect/- - - -", "lodash@4.17.21 direct_root/- remote - -"}
+	want := []string{"lodash@4.17.21 direct_root/- remote - -", "lodash@4.17.21 indirect/- remote - -"}
 	if got := briefs(result); !reflect.DeepEqual(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
+	}
+	if got := patchedColumn(result); !reflect.DeepEqual(got, []string{patchedNo, patchedYes}) {
+		t.Errorf("patched = %q, want the declared copy 0 and the patched copy 1", got)
+	}
+}
+
+// TestPnpPatchesNestedAndOptional: a PnP reference that patches a patch locator takes the kind
+// of the innermost locator, and one whose every patch is optional is NULL, as in a yarn.lock.
+func TestPnpPatchesNestedAndOptional(t *testing.T) {
+	nested := "patch:n@patch%3An@https%253A%252F%252Fgithub.com%252Fo%252Fn.git%2523commit=abc%23./n.patch%3A%3Alocator%3Dw%2540workspace%253A.%26version=1.0.0&hash=1#optional!./o.patch::locator=w%40workspace%3A.&version=1.0.0&hash=2"
+	builtin := "patch:typescript@npm%3A5.3.3#optional!builtin<compat/typescript>::locator=w%40workspace%3A.&version=5.3.3&hash=e012d7"
+	state := `{"packageRegistryData": [
+	  ["n", [["` + nested + `", {"packageDependencies": []}]]],
+	  ["p", [["patch:p@npm%3A1.0.0#~/.yarn/patches/p.patch::locator=w%40workspace%3A.&version=1.0.0&hash=3", {"packageDependencies": []}]]],
+	  ["r", [["patch:r@npm%3A1.0.0#./r.patch::locator=w%40workspace%3A.&version=1.0.0&hash=4", {"packageDependencies": []}]]],
+	  ["typescript", [["` + builtin + `", {"packageDependencies": []}]]]]}`
+	result := parsePnpData([]byte(state))
+	clean(t, result)
+	want := []string{"n@1.0.0 -/- git github.com -", "p@1.0.0 -/- remote - -", "r@1.0.0 -/- remote - -",
+		"typescript@5.3.3 -/- remote - -"}
+	if got := briefs(result); !reflect.DeepEqual(got, want) {
+		t.Errorf("entries = %q, want %q", got, want)
+	}
+	// A Plug'n'Play state does not say which Yarn major wrote it, and `~/` is optional in Yarn 3 and
+	// a project path in Yarn 4, so it is NULL.
+	if got := patchedColumn(result); !reflect.DeepEqual(got, []string{patchedYes, "", patchedYes, ""}) {
+		t.Errorf("patched = %q, want the nested and plain patches 1, the ~/ and optional ones NULL", got)
 	}
 }
 
@@ -434,6 +483,9 @@ func TestParsePnpmModules(t *testing.T) {
 // smallest records, whether listed or each rejected, is read only up to the record cap. A
 // .pnp.cjs copies its state literal once, which the size cap bounds.
 func TestInstallRecordParsersBoundMemoryAtTheSizeCap(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
 	number := strconv.Itoa
 	pnpRecord := func(name string) string { return `["` + name + `",[["npm:1.0.0",{}]]]` }
 	checkParseAllocation(t, map[string]sizeCapFixture{
@@ -1070,8 +1122,8 @@ func TestYarnStateLocationMustBeAString(t *testing.T) {
 
 // TestYarnPatchOfAFileDependencyTakesTheVersionParameter: Yarn's patch plugin binds a patch locator's
 // `version` parameter to the patched package's own version, so a patched `file:` or `portal:`
-// package with a semantic version there is listed at it with no kind, keyed by the whole patch
-// locator, and one without a semantic version there is skipped without a count, as the unpatched
+// package with a semantic version there is listed at it, patched, with the kind of the locator it
+// patches, keyed by the whole patch locator, and one without a semantic version there is skipped without a count, as the unpatched
 // `file:` package is.
 func TestYarnPatchOfAFileDependencyTakesTheVersionParameter(t *testing.T) {
 	state := "__metadata:\n  version: 1\n\n" +
@@ -1083,9 +1135,13 @@ func TestYarnPatchOfAFileDependencyTakesTheVersionParameter(t *testing.T) {
 		"\"plain@file:../plain#../plain::hash=abc&locator=app%40workspace%3A.\":\n  locations:\n    - \"node_modules/plain\"\n"
 	result := parseYarnState([]byte(state))
 	clean(t, result)
-	want := []string{"lib@1.2.3 -/- - - -", "lib@1.2.3 -/- - - -", "near@0.1.0 -/- - - -"}
+	want := []string{"lib@1.2.3 -/- local - -", "lib@1.2.3 -/- local - -", "near@0.1.0 -/- local - -"}
 	if got := briefs(result); !reflect.DeepEqual(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
+	}
+	if got := patchedColumn(result); !reflect.DeepEqual(got, []string{patchedYes, patchedYes,
+		patchedYes}) {
+		t.Errorf("patched = %q, want each 1", got)
 	}
 }
 

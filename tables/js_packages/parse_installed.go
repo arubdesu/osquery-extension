@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 )
@@ -42,14 +43,62 @@ func parseYarnState(data []byte) parseResult {
 		// read, and inLocations is set under its `locations:` line.
 		entryLine   int
 		inLocations bool
+		// metadataIndent is the indentation of the first key under `__metadata`, or -1 before it.
+		metadataIndent = -1
+		// explicitLine is the line of an explicit `? __metadata` key until the `:` line after it.
+		explicitLine int
 	)
+	comments := 0
 	forEachLine(data, func(number int, line string) bool {
-		trimmed := strings.TrimSpace(line)
+		// js-yaml's white space is a space or a tab only (is_WHITE_SPACE).
+		trimmed := strings.Trim(line, " \t")
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			return true
 		}
-		if strings.TrimLeft(line, " ")[0] == '\t' {
+		// A line with only Unicode spaces is a plain scalar where js-yaml wants a mapping entry.
+		if strings.TrimLeft(line, " ")[0] == '\t' ||
+			strings.TrimFunc(trimmed, javascriptSpace) == "" {
 			malformedLine = number
+			return false
+		}
+		// A comment after a line's content, which Yarn never writes, is cut off, and the file is
+		// flagged.
+		cut, found, property := scanYAMLLine(line)
+		if found {
+			comments++
+			line, trimmed = cut, strings.Trim(cut, " \t")
+		}
+		// Yarn writes a quoted scalar or a flow collection on one line, and no anchor, alias or
+		// tag (scanYAMLLine).
+		if property || !yamlLineCloses(trimmed) {
+			malformedLine = number
+			return false
+		}
+		// Yarn writes a string that is not plain as JSON (stringifySyml in syml.ts), never as a
+		// block scalar, whose content lines could otherwise pose as locations, so one is refused.
+		// An explicit key's value, after `: `, is checked as the line's.
+		field, compact := cutSeparator(trimmed)
+		if !compact {
+			field = trimmed
+		}
+		item, dash := yamlSequenceItem(field)
+		if _, raw, separated := splitKeyRaw(item); separated || dash >= 0 || compact {
+			if !separated {
+				raw = item
+			}
+			if _, block := yamlBlockHeader(raw); block {
+				malformedLine = number
+				return false
+			}
+		}
+		// js-yaml refuses content after a document separator on its line.
+		if yamlSeparatorLine(line) {
+			malformedLine = number
+			return false
+		}
+		// The line after an explicit key is `:` alone, at column 0.
+		if explicitLine > 0 && strings.TrimRight(line, " \t") != ":" {
+			malformedLine = explicitLine
 			return false
 		}
 		if line[0] != ' ' {
@@ -58,9 +107,22 @@ func parseYarnState(data []byte) parseResult {
 				return false
 			}
 			key, found := strings.CutSuffix(line, ":")
-			inMetadata = found && key == "__metadata"
+			// stringifySyml writes a key longer than 1,024 characters as `? key` with `:` on the
+			// next line, and js-yaml reads `? __metadata` as the same key, so it is read as
+			// `__metadata:` is. An explicit locator key is still refused, as before.
+			if explicitLine > 0 {
+				key, found, explicitLine = "__metadata", true, 0
+			} else if header, explicit := strings.CutPrefix(line, "? "); explicit &&
+				yarnQuotedOrPlain(header) == "__metadata" {
+				explicitLine = number
+				return true
+			}
+			inMetadata = found && yarnQuotedOrPlain(key) == "__metadata"
 			sawMetadata = sawMetadata || inMetadata
+			// Yarn reads the file with parseSyml, whose js-yaml `json` option keeps the last of a
+			// repeated key, quoted or not, so a later `__metadata` replaces the version before it.
 			if inMetadata {
+				declared, inLocations, metadataIndent = "", false, -1
 				return true
 			}
 			locator, ok := yarnStateKey(key)
@@ -92,9 +154,21 @@ func parseYarnState(data []byte) parseResult {
 			}
 			return true
 		}
-		// The metadata's own fields are at two spaces.
-		if inMetadata && !strings.HasPrefix(line, "   ") {
-			if key, value, _ := splitKeyValue(trimmed); key == "version" {
+		// Only a version directly under `__metadata`, at the indentation of its first key, is the
+		// file's, not one in a mapping nested below it.
+		// js-yaml refuses a line under it shallower than its first key, or a line at that key's
+		// indentation that is not a key, as parseYarn does.
+		if inMetadata {
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			if metadataIndent < 0 {
+				metadataIndent = indent
+			}
+			key, value, separated := splitKeyValue(trimmed)
+			if indent < metadataIndent || indent == metadataIndent && !separated {
+				malformedLine = number
+				return false
+			}
+			if key == "version" && indent == metadataIndent {
 				declared = value
 			}
 		}
@@ -102,6 +176,9 @@ func parseYarnState(data []byte) parseResult {
 	})
 	if entryLine > 0 && malformedLine == 0 {
 		malformedLine = entryLine
+	}
+	if explicitLine > 0 && malformedLine == 0 {
+		malformedLine = explicitLine
 	}
 	if malformedLine > 0 {
 		return parseResult{Malformed: true, ErrorLine: malformedLine}
@@ -123,7 +200,9 @@ func parseYarnState(data []byte) parseResult {
 		addYarnLocator(gathered, seen, name, reference, nil)
 	}
 	budget.mark(&gathered.result)
-	return gathered.finish()
+	result := gathered.finish()
+	result.CommentLines = comments
+	return result
 }
 
 // yarnStateKey reads an entry's key: a JSON string, as Yarn writes it, or a bare locator. A JSON
@@ -155,9 +234,10 @@ type yarnLocator struct{ name, reference string }
 // Berry `resolution`. A `virtual:<hash>#` prefix, which Yarn adds to each instance of a package
 // with peer dependencies, is removed, and a locator already seen with or without it adds nothing.
 // A `workspace:` reference is the project or a workspace member and is not listed. An `npm:`
-// reference is the version, and a `patch:` of one is that version with no kind, as yarn.lock's
-// patch entries are, and a `patch:` of another locator is the version patchedVersion reads. Any other reference, such as `link:`, `portal:`, `file:`, git or a URL,
-// records no semantic version, so the entry is skipped without a count. An `npm:` reference with
+// reference is the version, and a `patch:` of one is that version, patched, with the patched
+// locator's kind as yarn.lock's patch entries have, and a `patch:` of another locator is the
+// version patchedVersion reads. Any other reference, such as `link:`, `portal:`, `file:`, git or
+// a URL, records no semantic version, so the entry is skipped without a count. An `npm:` reference with
 // parameters, such as `::__archiveUrl=`, is its own entry, apart from the plain reference at the
 // same version, and the parameters are never reported. The archive URL is checked as the entry's
 // location, as in yarn.lock. direct maps a name and the reference a
@@ -191,9 +271,8 @@ func addYarnLocator(gathered *collector, seen map[yarnLocator]bool, name, refere
 			return
 		}
 	case "patch":
-		// The reference names the patch file and its hash, so two patches of one version are
-		// two entries.
-		found.version, found.identity = patchedVersion(name, reference), locationIdentity(reference)
+		found.version = patchedVersion(reference)
+		yarnPatchSource(&found, reference, yarnAnyPatchReadings)
 	default:
 		return
 	}
@@ -232,19 +311,31 @@ func npmReferenceVersion(reference string) string {
 }
 
 // patchedVersion returns the version a `patch:` reference applies its patch to, such as `5.3.3`
-// in `patch:typescript@npm%3A5.3.3#optional!builtin<compat/typescript>::version=5.3.3&hash=...`,
-// when the patched locator is one of the same package: an `npm:` locator's version, and for any
-// other locator, such as `file:` or `portal:`, the `version` parameter, which Yarn's patch plugin
-// sets to the patched package's own version (makeLocator in patchUtils.ts), when it is a semantic
-// version. Otherwise it is empty.
-func patchedVersion(name, reference string) string {
-	inner, selector, _ := strings.Cut(strings.TrimPrefix(reference, "patch:"), "#")
-	innerName, encoded, ok := splitDescriptor(inner)
-	if !ok || innerName != name {
+// in `patch:typescript@npm%3A5.3.3#optional!builtin<compat/typescript>::version=5.3.3&hash=...`:
+// an `npm:` locator's version, whatever its name, since Yarn's PatchResolver gives the patch
+// locator the dependency's name, an alias's included, and resolves the source under its own
+// (resolve in PatchResolver.ts at 4.9.2), and for any other locator, such as `file:` or
+// `portal:`, the `version` parameter, which Yarn's patch plugin sets to the patched package's own
+// version (makeLocator in patchUtils.ts), when it is one semantic version. Otherwise it is empty.
+func patchedVersion(reference string) string {
+	// RANGE_REGEX needs a `#` before any `::`, and its `.` stops at a line terminator, so
+	// parseSpec refuses a locator otherwise, as yarnPatchSource reads it.
+	rest := strings.TrimPrefix(reference, "patch:")
+	hash, params := strings.IndexByte(rest, '#'), strings.Index(rest, "::")
+	if hash < 0 || params >= 0 && params < hash ||
+		strings.ContainsAny(rest[hash+1:], "\n\r\u2028\u2029") {
 		return ""
 	}
-	decoded, err := url.PathUnescape(encoded)
-	if err != nil {
+	inner, selector := rest[:hash], rest[hash+1:]
+	// parseRange decodes the whole source with decodeURIComponent before parseLocator splits it,
+	// so an encoded `@` separates the name too, as yarnPatchSource reads it.
+	source, err := url.PathUnescape(inner)
+	if err != nil || !utf8.ValidString(source) {
+		return ""
+	}
+	// A source with no reference is read as `unknown`, which parseLocator refuses.
+	decoded, ok := yarnLocatorReference(source)
+	if !ok || decoded == "" {
 		return ""
 	}
 	if strings.HasPrefix(decoded, "npm:") {
@@ -252,8 +343,21 @@ func patchedVersion(name, reference string) string {
 	}
 	// Yarn writes the parameters with querystring.stringify after `::` (makeRange in structUtils.ts).
 	_, encodedParams, _ := strings.Cut(selector, "::")
-	params, err := url.ParseQuery(encodedParams)
-	if version := params.Get("version"); err == nil && versionRe.MatchString(version) {
+	// patchUtils reads the binding only when querystring gives one string, so a repeated one,
+	// which it gives as an array, is no version (parseLocator in patchUtils.ts at 4.9.2).
+	// querystring.parse reads the fields before its 1,000th `&`, empty ones included, so a field
+	// after them is not seen, and decodes each key and value leniently.
+	version, versions, fields := "", 0, 0
+	for field := range strings.SplitSeq(encodedParams, "&") {
+		if fields++; fields > yarnMaxBindingFields {
+			break
+		}
+		rawKey, rawValue, _ := strings.Cut(field, "=")
+		if querystringUnescape(rawKey) == "version" {
+			version, versions = querystringUnescape(rawValue), versions+1
+		}
+	}
+	if versions == 1 && versionRe.MatchString(version) {
 		return version
 	}
 	return ""
@@ -737,7 +841,8 @@ func yamlStringItem(item string) bool {
 		return yarnValueQuoted(item)
 	case strings.ContainsRune(",[]{}#&*!|>%@`", rune(item[0])):
 		return false
-	case strings.ContainsRune("-?:", rune(item[0])) && (len(item) == 1 || item[1] == ' '):
+	case strings.ContainsRune("-?:", rune(item[0])) && (len(item) == 1 || item[1] == ' ' ||
+		item[1] == '\t'):
 		return false
 	}
 	return !strings.Contains(item, ": ") && !strings.Contains(item, ":\t") && !strings.HasSuffix(item, ":")
@@ -826,15 +931,75 @@ func parsePnpmModules(data []byte) parseResult {
 	// `skipped:` with no value until an item under it is read, because js-yaml reads such a key with
 	// no item as null, which the JSON form refuses, and pnpm writes `skipped: []` for an empty list.
 	inSkipped, inList, sawKey, malformedLine, skippedLine := false, false, false, 0, 0
+	// skippedColumn is the column of the first item under `skipped:`, or -1 before it. js-yaml
+	// reads a sequence's items at that column only (readBlockSequence), so an item at another is
+	// refused.
+	skippedColumn := -1
 	// pnpm reads the file with js-yaml (read-yaml-file in readModulesManifest), which refuses a
 	// repeated key, and an error other than a missing file stops the install, so a repeated
 	// top-level key, such as two `skipped:` lists, is malformed.
 	topKeys := pnpmMappingKeys{}
+	comments := 0
+	// blockKey is the indentation of the key whose block scalar is open, or -1, and blockText its
+	// content's indentation once known.
+	blockKey, blockText := -1, 0
 	forEachLine(data, func(number int, line string) bool {
-		trimmed := strings.TrimSpace(line)
+		// A block scalar's content lines are text, a `#` in them included.
+		switch content, refused := yamlBlockContent(line, &blockKey, &blockText); {
+		case refused:
+			malformedLine = number
+			return false
+		case content:
+			return true
+		}
+		// js-yaml's white space is a space or a tab only (is_WHITE_SPACE).
+		trimmed := strings.Trim(line, " \t")
+		// A comment after a line's content, which pnpm never writes, is cut off, and the file is
+		// flagged.
+		cut, found, property := scanYAMLLine(line)
+		if found {
+			comments++
+			line, trimmed = cut, strings.Trim(cut, " \t")
+		}
+		// A quoted scalar or a flow collection pnpm writes closes on its line, and pnpm writes no
+		// anchor, alias or tag (scanYAMLLine).
+		if property || trimmed != "" && !yamlLineCloses(trimmed) {
+			malformedLine = number
+			return false
+		}
+		// js-yaml writes a multi-line string as a block scalar, read here as text once its header
+		// line has had every check below, a `skipped:` header refused as no list. One in the
+		// `skipped` list is no item, and is refused there.
+		// js-yaml's dump writes a multi-line string in a list as `- |-`, whose content is deeper
+		// than the dash.
+		indicator, block, blockAt := 0, false, 0
+		// An explicit key's value, after `: `, is read as the line's, and a block scalar as that
+		// value is the key's, at the line's indentation.
+		field, compact := cutSeparator(trimmed)
+		if !compact {
+			field = trimmed
+		}
+		if item, dash := yamlSequenceItem(field); trimmed != "" {
+			lineIndent := len(line) - len(strings.TrimLeft(line, " "))
+			offset := len(trimmed) - len(field)
+			if _, raw, separated := splitKeyRaw(item); separated {
+				indicator, block = yamlBlockHeader(raw)
+				blockAt = lineIndent + len(trimmed) - len(item)
+			} else if dash >= 0 {
+				indicator, block = yamlBlockHeader(item)
+				blockAt = lineIndent + offset + dash
+			} else if compact {
+				indicator, block = yamlBlockHeader(item)
+				blockAt = lineIndent
+			}
+		}
 		switch {
 		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
-		case strings.TrimLeft(line, " ")[0] == '\t', line[0] == '-' && !inList, !sawKey && line[0] == ' ':
+		// A line with only Unicode spaces is a plain scalar where js-yaml wants a mapping entry,
+		// and js-yaml refuses content after a document separator on its line.
+		case strings.TrimLeft(line, " ")[0] == '\t', line[0] == '-' && !inList,
+			yamlSeparatorLine(line),
+			!sawKey && line[0] == ' ', strings.TrimFunc(trimmed, javascriptSpace) == "":
 			malformedLine = number
 			return false
 		case line[0] != ' ' && line[0] != '-':
@@ -850,26 +1015,42 @@ func parsePnpmModules(data []byte) parseResult {
 			sawKey, inList = true, value == ""
 			inSkipped = key == "skipped" && value == ""
 			if inSkipped {
-				skippedLine = number
+				skippedLine, skippedColumn = number, -1
 			}
 			// A quoted `"[]"` is a string, which the JSON form refuses, so the value is compared as
 			// written.
 			if _, raw, _ := splitKeyRaw(trimmed); key == "skipped" &&
-				strings.TrimSpace(raw) != "" && strings.TrimSpace(raw) != "[]" {
+				strings.Trim(raw, " \t") != "" && strings.Trim(raw, " \t") != "[]" {
 				malformedLine = number
 				return false
 			}
 		case inSkipped:
 			// js-yaml writes a top-level list's items at column 0 or indented, as `- item`, and
 			// nothing else under it.
+			// js-yaml takes a space or a tab after the dash as separation before a scalar.
 			item, found := strings.CutPrefix(trimmed, "- ")
-			if !found || !yamlScalarItem(item) {
+			if !found {
+				item, found = strings.CutPrefix(trimmed, "-\t")
+			}
+			// js-yaml skips the spaces and tabs after the dash before the item.
+			item = strings.TrimLeft(item, " \t")
+			column := len(line) - len(strings.TrimLeft(line, " "))
+			if skippedColumn < 0 {
+				skippedColumn = column
+			}
+			if !found || !yamlScalarItem(item) || column != skippedColumn {
 				malformedLine = number
 				return false
 			}
 			skippedLine = 0
 			if !budget.recordsSpent {
 				skip(unquote(item))
+			}
+		}
+		if block {
+			blockKey = blockAt
+			if blockText = 0; indicator > 0 {
+				blockText = blockKey + indicator
 			}
 		}
 		return true
@@ -884,6 +1065,7 @@ func parsePnpmModules(data []byte) parseResult {
 	if !sawKey {
 		return parseResult{Malformed: true}
 	}
+	result.CommentLines = comments
 	budget.mark(&result)
 	return result
 }

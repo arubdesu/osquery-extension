@@ -8,11 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
@@ -52,6 +55,12 @@ type lockEntry struct {
 	// script, installScriptNo when the format records that mark and the package lacks it, and empty
 	// when the format does not record it, which the INTEGER column reports as NULL.
 	InstallScript string
+	// Patched is patchedYes when the package manager applied a patch to the package after fetching
+	// it, one the install stops for when it fails, as npm's and pnpm's patchedDependencies, Yarn
+	// Berry's `patch:` protocol and Bun's patchedDependencies do, patchedNo when the file records
+	// no patch for it, and empty when the file cannot say, which the INTEGER column reports as
+	// NULL.
+	Patched string
 	// pnpmKeys are the dependency paths of a pnpm entry's snapshots, without a leading `/`, which
 	// node_modules/.modules.yaml's skipped list can name, and pnpmBases the `packages:` keys, without
 	// a leading `/`, of an entry whose snapshots the file does not list. A version 9
@@ -59,6 +68,10 @@ type lockEntry struct {
 	// pnpmSkipKey writes it, whose snapshots the result's PnpmSnapshots lists once for every entry
 	// of that key. A merged entry has those of every entry merged into it.
 	pnpmKeys, pnpmBases, pnpmSnapshotBases []string
+	// pnpmStrictPatch marks a pnpm 9.0 entry whose patch hash the lockfile's patchedDependencies
+	// names under the entry's exact name and version, which pnpm applies strictly, so buildRows
+	// reports it patched when the project's settings let no patch failure pass.
+	pnpmStrictPatch bool
 }
 
 // Listed reports whether the entry names a package, which a diagnostic row's does not.
@@ -78,6 +91,9 @@ type parseResult struct {
 	// resolved location, in whole or in the part that was left out, and an integrity record. Each
 	// is counted once per listed entry, so a merged or truncated occurrence adds nothing.
 	DroppedValues int
+	// CommentLines counts the lines of a pnpm or Yarn lockfile or install record with a comment
+	// after their content, which cutTrailingComment cuts off before the line is read.
+	CommentLines int
 	// Truncated is true when the file has more artifacts than maxEntriesPerFile or more records
 	// or declared names than maxRecordsPerFile, and RecordCapReached is true for the second.
 	Truncated        bool
@@ -92,12 +108,19 @@ type parseResult struct {
 	// ErrorLine is the line of the first syntax error, or 0 when it is not known. It is set
 	// only with Malformed.
 	ErrorLine int
+	// EnginesUnchecked is set for a package.json whose devEngines.packageManager version is a range
+	// this table does not evaluate, where Corepack throws when the range is not met, so its pin is
+	// listed or left out as it would be were the range met, and the file is flagged.
+	EnginesUnchecked bool
 	// Malformed is true when the file is not a lockfile this parser reads. Nothing is listed
 	// from it, because a recovered fragment of a broken file can pair one package's name with
 	// another's version. Unsupported is true when the file declares a format version this
 	// parser does not read, and nothing is listed from it either.
 	Malformed   bool
 	Unsupported bool
+	// TabUndecided is true for a yarn.lock with a tab that Yarn's readers do not read the same
+	// way, at ErrorLine, so nothing is listed from it.
+	TabUndecided bool
 	// Present is true for a file that was read and parsed, whether or not it listed an entry.
 	// PnpSplitLoader is true for a .pnp.cjs that embeds no state and loads .pnp.data.json.
 	Present        bool
@@ -115,6 +138,9 @@ type parseResult struct {
 	// when the file has more snapshots than are kept, so an entry's list can lack some.
 	PnpmSnapshots        map[string][]string
 	PnpmSnapshotsPartial bool
+	// PatchFailuresUnset is true for a package.json or pnpm-workspace.yaml read in full that sets
+	// pnpm's ignorePatchFailures to nothing, null or false, as pnpm 10 reads it.
+	PatchFailuresUnset bool
 }
 
 // maxEntriesPerFile bounds the artifacts, and so the rows, one lockfile contributes, so a file's
@@ -180,7 +206,7 @@ const (
 	maxIntegrityLen = 128
 	maxNestingDepth = 32
 	// maxJSONDepth bounds the objects and arrays a JSON lockfile nests, checked before it is
-	// decoded. npm version 2 and 3 and Bun nest about six deep. npm version 1 nests two levels per
+	// decoded. npm version 2 to 4 and Bun nest about six deep. npm version 1 nests two levels per
 	// package level, and its walk lists maxNestingDepth package levels, so this leaves room for
 	// those and refuses a file nested far past anything a package manager writes.
 	maxJSONDepth = 4 * maxNestingDepth
@@ -208,6 +234,9 @@ const (
 
 	installScriptYes = "1"
 	installScriptNo  = "0"
+
+	patchedYes = "1"
+	patchedNo  = "0"
 )
 
 // preReleaseIdentifier is one identifier of a version's pre-release: a number with no leading
@@ -275,10 +304,31 @@ func validVersion(version string) bool {
 	return true
 }
 
-// validHost reports whether a fetch host can be reported: hostRe's characters, each dot-separated
-// label 1 to 63 characters with a letter or digit at both ends, as a DNS name has, and a port, when
-// there is one, from 1 to 65535.
-func validHost(host string) bool {
+// nodeSemverNumbers reports whether a valid version's three numbers are at most JavaScript's
+// Number.MAX_SAFE_INTEGER, past which node-semver, which npm, pnpm, Yarn and Corepack use,
+// refuses the version (classes/semver.js at v7.8.6). Bun reads them as unsigned 64-bit numbers
+// (VersionType<u64> in src/semver/Version.rs at bun-v1.4.5).
+func nodeSemverNumbers(version string) bool {
+	match := versionRe.FindStringSubmatch(version)
+	for _, part := range match[1:4] {
+		if number, err := strconv.ParseUint(part, 10, 64); err != nil || number > maxSafeInteger {
+			return false
+		}
+	}
+	return true
+}
+
+// validHost reports whether a fetch host can be reported as the package manager uses it: hostRe's
+// characters, each dot-separated label 1 to 63 characters with a letter or digit at both ends, as
+// a DNS name has, no label that starts with `xn--`, which each package manager's URL parser checks
+// with its own IDNA implementation and can refuse, an address in the dotted-decimal form URL
+// parsers write when the last label is a number, as the WHATWG URL parser reads `127.1` and
+// `0x7f.0.0.1` as 127.0.0.1, and a port, when there is one, from 1 to 65535. The WHATWG rule is
+// for an http or https location, urlRules. git and ssh resolve a host with getaddrinfo, and git
+// over https with libcurl, which read it as an IPv4 address only when every label is a number
+// (inet_aton), so for them a name such as `build.0xabc` is a DNS name and `127.1` is still an
+// address not as written.
+func validHost(host string, urlRules bool) bool {
 	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
 		return false
 	}
@@ -286,16 +336,26 @@ func validHost(host string) bool {
 	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
 		return false
 	}
-	for rest := name; ; {
-		var label string
-		label, rest, _ = strings.Cut(rest, ".")
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.HasPrefix(label, "xn--") {
 			return false
 		}
-		if rest == "" {
-			return true
-		}
 	}
+	// A label of digits, or `0x` and hexadecimal digits, is a number.
+	number := func(label string) bool {
+		hexadecimal := strings.HasPrefix(label, "0x") &&
+			strings.Trim(label[2:], "0123456789abcdef") == ""
+		return hexadecimal || strings.Trim(label, "0123456789") == ""
+	}
+	// Any label that is not a number makes the host a name, for getaddrinfo.
+	named := slices.ContainsFunc(labels, func(label string) bool { return !number(label) })
+	if (urlRules && !number(labels[len(labels)-1])) || (!urlRules && named) {
+		return true
+	}
+	address, err := netip.ParseAddr(name)
+	return err == nil && address.Is4() && address.String() == name
 }
 
 // validLockfileVersion reports whether a declared format version can be reported.
@@ -355,7 +415,9 @@ type resolution struct {
 // and are checked as locationClean checks them.
 // A value in a scheme this table does not know,
 // or with none, has no kind, and is ok unless it has a known credential format. No value is ok.
-func resolvedInfo(raw string) (resolved resolution, ok bool) {
+// git marks a location the format says git fetches, such as pnpm's https repository, whose host
+// takes git's rules rather than the URL ones.
+func resolvedInfo(raw string, git bool) (resolved resolution, ok bool) {
 	if raw == "" {
 		return resolution{}, true
 	}
@@ -374,10 +436,10 @@ func resolvedInfo(raw string) (resolved resolution, ok bool) {
 	case scheme == "file" || scheme == "link" || scheme == "portal":
 		return resolution{Kind: kindLocal}, clean && locationClean(raw, rest)
 	case gitShortcuts[scheme] != "":
-		return locate(kindGit, gitShortcuts[scheme], clean && !hasQuery(rest))
+		return locate(kindGit, gitShortcuts[scheme], clean && !hasQuery(rest), false)
 	}
 	if match := scpRe.FindStringSubmatch(raw); match != nil {
-		return locate(kindGit, match[1], clean && !hasQuery(raw))
+		return locate(kindGit, match[1], clean && !hasQuery(raw), false)
 	}
 	kind, target := kindRemote, raw
 	if after, found := strings.CutPrefix(scheme, "git+"); found {
@@ -400,7 +462,11 @@ func resolvedInfo(raw string) (resolved resolution, ok bool) {
 	}
 	// The host and port are checked as the location writes them, so an empty port, as in
 	// `registry.npmjs.org:`, fails the check rather than being dropped from the host reported.
-	return locate(kind, parsed.Host, clean && urlClean)
+	// git fetches a `git+https:` location with libcurl, which reads a host as an address only
+	// when every label is a number, as getaddrinfo does, so only a plain http or https location
+	// takes the WHATWG rule.
+	urlRules := kind != kindGit && !git && (scheme == "http" || scheme == "https")
+	return locate(kind, parsed.Host, clean && urlClean, urlRules)
 }
 
 // parseLocation parses a URL location and reports whether it is clean: no query, no password and
@@ -445,8 +511,8 @@ func hasQuery(location string) bool {
 
 // locate builds the resolution for a host. A host that fails its check, an uppercase one or an
 // IPv6 literal included, is left out and counted, and the kind is still reported.
-func locate(kind, host string, clean bool) (resolution, bool) {
-	if !validHost(host) {
+func locate(kind, host string, clean, urlRules bool) (resolution, bool) {
+	if !validHost(host, urlRules) {
 		return resolution{Kind: kind}, false
 	}
 	return resolution{Kind: kind, Host: host}, clean
@@ -460,8 +526,11 @@ type candidate struct {
 	resolved, kind string
 	// integrity is the record as written. checksumOnly marks an integrity record of a form that
 	// is never reported, such as Yarn Berry's cache checksum: recorded, and not listed.
-	integrity      string
-	checksumOnly   bool
+	integrity    string
+	checksumOnly bool
+	// checksumUnread marks a record of such a form that fails its check, such as a Corepack hash
+	// in a form this table does not check. It is counted in DroppedValues once per listed entry.
+	checksumUnread bool
 	relationship   string
 	dependencyType string
 	// installScript is installScriptYes, installScriptNo or empty, as lockEntry.InstallScript.
@@ -472,8 +541,19 @@ type candidate struct {
 	// have as resolved, and add derives it otherwise from a git or local location, or from a
 	// remote location when there is no integrity record.
 	identity string
-	// pnpmKeys, pnpmBases and pnpmSnapshotBases are lockEntry's.
+	// patch tells apart a copy of an artifact that the package manager changed after the fetch, as
+	// npm's patchedDependencies does, from another copy with another patch or none. It is part of
+	// the key alongside identity, so it does not replace the location an artifact with no
+	// integrity record keys by, and it is never reported. A candidate with one is patched.
+	patch string
+	// patchUnknown marks a candidate whose file cannot say whether it is patched, so patched is
+	// NULL, such as a pnpm package with no snapshot of its own that names a hash, or a Yarn patch
+	// locator whose every patch is optional, which Yarn skips when it fails to apply. A patch it
+	// has still keys it.
+	patchUnknown bool
+	// pnpmKeys, pnpmBases, pnpmSnapshotBases and pnpmStrictPatch are lockEntry's.
 	pnpmKeys, pnpmBases, pnpmSnapshotBases []string
+	pnpmStrictPatch                        bool
 	// locationUnread marks a location the parser could not read and left out of resolved, such as
 	// a Yarn `__archiveUrl` that does not decode. It is counted in DroppedValues as a withheld
 	// location is, and the entry is still listed.
@@ -492,8 +572,13 @@ type collector struct {
 	// resolvedCounted marks, by entry index, an entry whose resolved location was already counted
 	// in DroppedValues, so a merged occurrence does not count it again.
 	resolvedCounted []bool
+	// wideNumbers keeps a version whose numbers fit 64 bits, as Bun reads them, rather than only
+	// those node-semver reads.
+	wideNumbers bool
 }
 
+// newCollector starts a collector for one file. A version number past JavaScript's largest safe
+// integer is dropped and counted unless wideNumbers is set, for Bun.
 func newCollector(lockfileVersion string) *collector {
 	return &collector{lockfileVersion: lockfileVersion, byKey: make(map[string]int)}
 }
@@ -507,23 +592,25 @@ func (gathered *collector) drop() {
 }
 
 // add checks a candidate and lists it. An entry is one artifact: the name, version, kind, host,
-// integrity record and identity. A package at several places in one lockfile with the same source
-// and integrity, as npm writes a package once under each node_modules directory that has it, is
-// one entry: it takes the most direct relationship, the broadest dependency type and the
+// integrity record, identity and patch. A package at several places in one lockfile with the same
+// source and integrity, as npm writes a package once under each node_modules directory that has
+// it, is one entry: it takes the most direct relationship, the broadest dependency type and the
 // install-script mark if any place has it. The same name and version from another source, with
 // another integrity, at another git revision, from another local location or, with no integrity
-// record that passes its check, from another URL is another entry. An integrity record that fails
-// its check keys by its URL, so two invalid ones at one URL are one entry. A dropped value is
-// counted only for a listed entry, once. Past the per-file cap nothing is listed, merged or counted.
+// record that passes its check, from another URL, or with another patch or none, is another
+// entry. An integrity record that fails its check keys by its URL, so two invalid ones at one URL
+// are one entry. A dropped value is counted only for a listed entry, once. Past the per-file cap
+// nothing is listed, merged or counted.
 func (gathered *collector) add(found candidate) {
 	if gathered.result.Truncated {
 		return
 	}
-	if !validName(found.name) || !validVersion(found.version) {
+	if !validName(found.name) || !validVersion(found.version) ||
+		(!gathered.wideNumbers && !nodeSemverNumbers(found.version)) {
 		gathered.drop()
 		return
 	}
-	resolved, ok := resolvedInfo(found.resolved)
+	resolved, ok := resolvedInfo(found.resolved, found.kind == kindGit)
 	ok = ok && !found.locationUnread
 	kind := resolved.Kind
 	// A kind the format states, git or local, outranks the one the URL's scheme gives: pnpm
@@ -539,6 +626,13 @@ func (gathered *collector) add(found candidate) {
 		integrity, integrityValid = found.integrity, true
 	}
 	recorded := found.integrity != "" || found.checksumOnly
+	patched := patchedNo
+	switch {
+	case found.patchUnknown:
+		patched = ""
+	case found.patch != "":
+		patched = patchedYes
+	}
 	identity := found.identity
 	// A git location names a revision, a local location a directory or file on this disk, and a
 	// tarball URL with no integrity record that passes its check, whether none, one that fails it
@@ -551,7 +645,7 @@ func (gathered *collector) add(found candidate) {
 		identity = locationIdentity(found.resolved)
 	}
 	key := strings.Join([]string{found.name, found.version, kind, resolved.Host, integrity,
-		strconv.FormatBool(recorded), identity}, "\x00")
+		strconv.FormatBool(recorded), identity, found.patch, patched}, "\x00")
 	index, seen := gathered.byKey[key]
 	// Checked after validity, so the cap reports truncation only when an entry that would have
 	// been listed is cut.
@@ -567,15 +661,15 @@ func (gathered *collector) add(found candidate) {
 		LockfileVersion: lockfileVersion, Relationship: found.relationship,
 		DependencyType: found.dependencyType, Kind: kind, Host: resolved.Host,
 		IntegrityRecorded: recorded, Integrity: integrity, InstallScript: found.installScript,
-		pnpmKeys: found.pnpmKeys, pnpmBases: found.pnpmBases,
-		pnpmSnapshotBases: found.pnpmSnapshotBases}
+		Patched: patched, pnpmKeys: found.pnpmKeys, pnpmBases: found.pnpmBases,
+		pnpmSnapshotBases: found.pnpmSnapshotBases, pnpmStrictPatch: found.pnpmStrictPatch}
 	if !seen {
 		if !ok {
 			gathered.result.DroppedValues++
 		}
 		// An invalid integrity record keys by its URL, so a merged occurrence with another invalid
 		// one at that URL is counted only here.
-		if !integrityValid {
+		if !integrityValid || found.checksumUnread {
 			gathered.result.DroppedValues++
 		}
 		// A value read from the file can be part of a longer line, which a listed entry would
@@ -602,6 +696,8 @@ func (gathered *collector) add(found candidate) {
 	merged.pnpmKeys = append(merged.pnpmKeys, entry.pnpmKeys...)
 	merged.pnpmBases = append(merged.pnpmBases, entry.pnpmBases...)
 	merged.pnpmSnapshotBases = append(merged.pnpmSnapshotBases, entry.pnpmSnapshotBases...)
+	// A merged row's patch is strict only when each copy's is, whatever their order.
+	merged.pnpmStrictPatch = merged.pnpmStrictPatch && entry.pnpmStrictPatch
 	if relationshipRank[entry.Relationship] > relationshipRank[merged.Relationship] {
 		merged.Relationship = entry.Relationship
 	}
@@ -685,7 +781,7 @@ func realName(name, spec string) string {
 // backslash is decoded as a JSON string, as Yarn writes one. A double-quoted scalar that does not
 // decode as JSON, such as one with a YAML-only escape, keeps its text between the quotes.
 func unquote(text string) string {
-	text = strings.TrimSpace(text)
+	text = strings.Trim(text, " \t")
 	if len(text) < 2 || (text[0] != '"' && text[0] != '\'') || text[len(text)-1] != text[0] {
 		return text
 	}
@@ -694,12 +790,66 @@ func unquote(text string) string {
 	case text[0] == '\'':
 		return strings.ReplaceAll(inner, "''", "'")
 	case strings.IndexByte(inner, '\\') >= 0:
-		var decoded string
-		if json.Unmarshal([]byte(text), &decoded) == nil {
+		if decoded, valid := yamlDecodeEscapes(inner); valid {
 			return decoded
 		}
 	}
 	return inner
+}
+
+// unquoteJSON is unquote for a Yarn Classic string, which Yarn 1's lexer decodes with JSON.parse
+// (tokenise in src/lockfile/parse.js), so a YAML-only escape is kept as written.
+func unquoteJSON(text string) string {
+	text = strings.Trim(text, " \t")
+	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+		var decoded string
+		if json.Unmarshal([]byte(text), &decoded) == nil {
+			return decoded
+		}
+		return text[1 : len(text)-1]
+	}
+	return unquote(text)
+}
+
+// yamlEscapeRunes are the one-character escapes of a double-quoted YAML scalar and what js-yaml
+// decodes each to (simpleEscapeSequence in loader.js at 3.14.1 and 4.1.0).
+var yamlEscapeRunes = map[byte]rune{'0': 0, 'a': 7, 'b': 8, 't': 9, '\t': 9, 'n': 10, 'v': 11,
+	'f': 12, 'r': 13, 'e': 27, ' ': ' ', '"': '"', '/': '/', '\\': '\\', 'N': 0x85, '_': 0xA0,
+	'L': 0x2028, 'P': 0x2029}
+
+// yamlDecodeEscapes decodes the escapes of a double-quoted YAML scalar's text as js-yaml does,
+// `\x`, `\u` and `\U` by their hexadecimal digits, a `\u` high surrogate and the low one after
+// it as one character, as JavaScript joins them. It reports false for an escape yamlEscapeLength
+// refuses.
+func yamlDecodeEscapes(inner string) (string, bool) {
+	var decoded strings.Builder
+	for index := 0; index < len(inner); index++ {
+		if inner[index] != '\\' {
+			decoded.WriteByte(inner[index])
+			continue
+		}
+		length, valid := yamlEscapeLength(inner[index+1:])
+		if !valid {
+			return "", false
+		}
+		escape := inner[index+1 : index+1+length]
+		index += length
+		if single, found := yamlEscapeRunes[escape[0]]; found && length == 1 {
+			decoded.WriteRune(single)
+			continue
+		}
+		code, _ := strconv.ParseUint(escape[1:], 16, 32)
+		character := rune(code)
+		if utf16.IsSurrogate(character) && strings.HasPrefix(inner[index+1:], "\\u") &&
+			len(inner) >= index+7 {
+			low, _ := strconv.ParseUint(inner[index+3:index+7], 16, 32)
+			if joined := utf16.DecodeRune(character, rune(low)); joined != utf8.RuneError {
+				character, index = joined, index+6
+			}
+		}
+		decoded.WriteRune(character)
+	}
+	return decoded.String(), true
 }
 
 // jsonTooDeep reports whether a JSON document nests objects and arrays deeper than maxJSONDepth,
@@ -888,22 +1038,251 @@ func jsonSkip(data []byte, index int) int {
 }
 
 // forEachLine calls visit with each line of data, without its line ending, and its 1-based
-// number, until visit returns false.
+// number, until visit returns false. A line ends at a LF, a CR LF or a CR alone, as js-yaml 3.14.1
+// and 4.1.0 end one (is_EOL and readLineBreak in loader.js).
 func forEachLine(data []byte, visit func(number int, line string) bool) {
 	number := 0
 	for len(data) > 0 {
-		end := bytes.IndexByte(data, '\n')
 		var line []byte
-		if end < 0 {
-			line, data = data, nil
-		} else {
-			line, data = data[:end], data[end+1:]
-		}
+		line, data = nextLine(data)
 		number++
-		if !visit(number, strings.TrimSuffix(string(line), "\r")) {
+		if !visit(number, string(line)) {
 			return
 		}
 	}
+}
+
+// nextLine splits data at its first line ending, a LF, a CR LF or a CR alone.
+func nextLine(data []byte) (line, rest []byte) {
+	end := bytes.IndexAny(data, "\r\n")
+	switch {
+	case end < 0:
+		return data, nil
+	case data[end] == '\r' && end+1 < len(data) && data[end+1] == '\n':
+		return data[:end], data[end+2:]
+	}
+	return data[:end], data[end+1:]
+}
+
+// classicCarriageReturn returns the 1-based line of the first CR not followed by a LF, or 0. Yarn
+// writes a LF, or a CR LF after a checkout that converts line ends, and its 1.22.22 lexer reads a
+// CR alone differently from a LF in a comment, a string and before indentation (tokenise in
+// src/lockfile/parse.js), so a Classic file with one is not guessed at. Lines are counted at each
+// LF, as the CR alone is the first that is not one.
+func classicCarriageReturn(data []byte) int {
+	for index, character := range data {
+		if character == '\r' && (index+1 == len(data) || data[index+1] != '\n') {
+			return 1 + bytes.Count(data[:index], []byte("\n"))
+		}
+	}
+	return 0
+}
+
+// cutTrailingComment returns a YAML lockfile or install-record line without a comment after its
+// content, and whether it had one: a `#` after a space, a tab or a flow collection's closer, not
+// a `]` or `}` in a plain scalar, or right after a quoted scalar's closing quote, outside a quoted
+// scalar. A quote opens one only where a scalar starts, at the line's content, after a `-`, `?`
+// or `:` indicator and a space, or after a flow collection's opener, a comma or a colon inside
+// one, or after an anchor there, so a quote inside a plain scalar is text. pnpm and Yarn write no
+// such comment and rewrite these files on every install, so the comment is not read exactly: the
+// line is read without it, and the file is flagged. A `#` the scan takes for a comment where a
+// reader would not only flags the file too, and a reader that meets a comment the scan misses
+// refuses the file rather than reading past it.
+func cutTrailingComment(line string) (string, bool) {
+	cut, found, _ := scanYAMLLine(line)
+	return cut, found
+}
+
+// scanYAMLLine is cutTrailingComment, and also reports whether the line has an anchor, an alias or
+// a tag where a node starts, before any comment, so a `&` inside a plain scalar, as in `a&b`, is
+// text. pnpm's writer (js-yaml's dump with noRefs), Yarn's stringifySyml and the install records'
+// writers emit none, and read as text one can hide or invent a value, so a lockfile or install
+// record with one is refused.
+func scanYAMLLine(line string) (cut string, found, property bool) {
+	if content := strings.TrimLeft(line, " \t"); content == "" || content[0] == '#' {
+		return line, false, false
+	}
+	// start reports that the next character starts a scalar, and depth counts the flow
+	// collections open.
+	// closed reports that the previous character closed a flow collection, as a `]` or `}` in a
+	// plain scalar does not. node reports that a quoted scalar or a flow collection ended
+	// before any spaces or tabs since.
+	start, depth, previous, closed, node := true, 0, byte(' '), false, false
+	for index := 0; index < len(line); index++ {
+		character := line[index]
+		separated := index+1 == len(line) || line[index+1] == ' ' || line[index+1] == '\t'
+		wasClosed, wasNode := closed, node
+		closed, node = false, false
+		// In a flow collection, js-yaml ends a plain scalar at a `:` before a flow indicator too
+		// (readPlainScalar), and takes a `:` right after a quoted or collection key as the
+		// separator (readFlowCollection), so `a:'v` is one plain scalar.
+		flowColon := depth > 0 && (wasNode ||
+			index+1 < len(line) && strings.IndexByte(",[]{}", line[index+1]) >= 0)
+		switch {
+		// readFlowCollection skips separation right after `[`, `{`, `,` and a value `:`, so a
+		// `#` where a node starts in a flow collection starts a comment too.
+		case character == '#' && (previous == ' ' || previous == '\t' || wasClosed ||
+			depth > 0 && start):
+			return strings.TrimRight(line[:index], " \t"), true, property
+		case character == ' ' || character == '\t':
+			node = wasNode
+		case (character == '"' || character == '\'') && start:
+			start = false
+			if end := quoteEnd(line[index:]); end > 0 {
+				index, node = index+end, true
+				if index+1 < len(line) && line[index+1] == '#' {
+					return line[:index+1], true, property
+				}
+			}
+		case (character == '[' || character == '{') && start:
+			depth++
+		case (character == ']' || character == '}') && depth > 0:
+			depth, start, closed, node = depth-1, false, true, true
+		case character == ',' && depth > 0, character == ':' && (separated || flowColon):
+			start = true
+		case (character == '-' || character == '?') && start && separated:
+		case character == '&' && start:
+			property = true
+			// An anchor's name runs to white space or a flow indicator, and the node after it
+			// starts a scalar.
+			for index+1 < len(line) && strings.IndexByte(" \t,[]{}", line[index+1]) < 0 {
+				index++
+			}
+		case character == '*' && start:
+			property = true
+			// An alias's name runs to white space or a flow indicator too (readAlias), and the
+			// alias is a whole node, so in a flow collection a `:` after it is the separator.
+			for index+1 < len(line) && strings.IndexByte(" \t,[]{}", line[index+1]) < 0 {
+				index++
+			}
+			start, node = false, true
+		case character == '!' && start:
+			property = true
+			// A tag is a property too (readTagProperty): a verbatim `!<...>` runs to its `>`, and
+			// any other, a named handle's included, to white space, `#` included.
+			stop := " \t"
+			if index+1 < len(line) && line[index+1] == '<' {
+				stop = ">"
+			}
+			for index+1 < len(line) && strings.IndexByte(stop, line[index+1]) < 0 {
+				index++
+			}
+			// js-yaml skips separation right after a verbatim tag's `>`, so a `#` there starts a
+			// comment.
+			if stop == ">" && index+1 < len(line) {
+				index, closed = index+1, true
+			}
+		default:
+			start = false
+		}
+		previous = line[index]
+	}
+	return line, false, property
+}
+
+// yamlSeparatorLine reports a line that js-yaml takes as a document separator followed by content:
+// `---` or `...` at column 0 before a space or a tab (testDocumentSeparator), with text after them
+// that is not a comment, which a comment cut leaves off. js-yaml refuses such a line in a file it
+// loads as one document.
+func yamlSeparatorLine(line string) bool {
+	if !strings.HasPrefix(line, "---") && !strings.HasPrefix(line, "...") {
+		return false
+	}
+	rest := line[3:]
+	return rest != "" && (rest[0] == ' ' || rest[0] == '\t') && strings.Trim(rest, " \t") != ""
+}
+
+// yamlBlockHeader reports whether a key's value as written, its comment cut, is a block scalar's
+// header, `|` or `>` with an optional chomping indicator and an optional indentation indicator
+// from 1 to 9 in either order (readBlockScalar at 3.14.1 and 4.1.0), and returns that indicator,
+// or 0 when the first content line sets the indentation.
+func yamlBlockHeader(raw string) (indicator int, ok bool) {
+	if raw == "" || raw[0] != '|' && raw[0] != '>' {
+		return 0, false
+	}
+	rest := strings.TrimLeft(raw[1:], "+-")
+	switch {
+	case len(raw)-len(rest) > 2:
+		return 0, false
+	case rest == "":
+		return 0, true
+	case len(rest) == 1 && rest[0] >= '1' && rest[0] <= '9':
+		return int(rest[0] - '0'), len(raw) == 2 || raw[1] == '+' || raw[1] == '-'
+	case len(rest) == 2 && rest[0] >= '1' && rest[0] <= '9' && (rest[1] == '+' || rest[1] == '-'):
+		return int(rest[0] - '0'), len(raw) == 3
+	}
+	return 0, false
+}
+
+// yamlBlockContent reads a line while a block scalar may be open: key is the indentation of the
+// key whose value it is, or -1 when none is, and text the content's indentation, 0 or less until
+// the first content line sets it. js-yaml reads a line at least that deep, or blank, as text, and
+// ends the scalar at a shallower one, refusing one still deeper than the key, which no mapping
+// is at. A comment there ends the scalar too, and the first line after it that is not blank or a
+// comment is refused when it is deeper than the key. A line of spaces is
+// blank, and one with a tab ends the scalar unless the content's indentation comes before the
+// tab, as js-yaml counts only spaces (readBlockScalar), and then a deeper line after it is
+// refused, so the line is refused. content reports a line that is text, which no other check
+// reads.
+func yamlBlockContent(line string, key, text *int) (content, refused bool) {
+	if *key < 0 {
+		return false, false
+	}
+	rest := strings.TrimLeft(line, " ")
+	indent, opened := len(line)-len(rest), *key
+	// After a comment that ended the scalar, blank and comment lines are skipped as any are, and
+	// the first other line is still refused when it is deeper than the key, where no mapping is.
+	if *text == yamlBlockEnded {
+		if strings.Trim(rest, " \t") == "" || rest[0] == '#' {
+			return false, false
+		}
+		*key, *text = -1, 0
+		return false, indent > opened
+	}
+	// Until a content line sets the content's indentation, js-yaml raises it to the spaces of
+	// any blank line deeper than it, so a later content line shallower than that ends the
+	// scalar. Such a blank line's spaces are kept as -*text.
+	if rest == "" {
+		if *text <= 0 && indent > opened && indent > -*text {
+			*text = -indent
+		}
+		return true, false
+	}
+	switch {
+	case *text > 0 && indent >= *text:
+		return true, false
+	case strings.Trim(rest, " \t") == "":
+		*key, *text = -1, 0
+		return false, true
+	case *text <= 0 && indent > opened && indent >= -*text:
+		*text = indent
+		return true, false
+	}
+	// A comment shallower than the content ends the scalar, wherever it is: js-yaml counts the
+	// spaces before it, so one at the key's column or less ends it too (readBlockScalar).
+	if rest[0] == '#' {
+		*text = yamlBlockEnded
+		return false, false
+	}
+	*key, *text = -1, 0
+	return false, indent > opened
+}
+
+// yamlBlockEnded is yamlBlockContent's text after a comment ended the scalar, below any
+// indentation's negative.
+const yamlBlockEnded = -1 << 30
+
+// yamlBoolean reads a scalar as written as js-yaml's default schema reads a boolean, with null,
+// written empty, `~` or `null` in its three cases, as false. ok is false for any other value,
+// which pnpm tests for truth.
+func yamlBoolean(raw string) (value, ok bool) {
+	switch strings.Trim(raw, " \t") {
+	case "true", "True", "TRUE":
+		return true, true
+	case "", "~", "null", "Null", "NULL", "false", "False", "FALSE":
+		return false, true
+	}
+	return false, false
 }
 
 // lineAt returns the 1-based line of the byte at an offset.

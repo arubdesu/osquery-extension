@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -16,6 +17,13 @@ type realFixture struct {
 	source  string
 	entries int
 	spots   []realSpot
+	// patched counts the rows with patched = 1, and patchedSpots are among them. unknown counts the
+	// rows with patched NULL, and unknownSpots are among them. spots are rows with patched = 0, and
+	// every other row has 0 too.
+	patched      int
+	patchedSpots []realSpot
+	unknown      int
+	unknownSpots []realSpot
 	// absent are names the file records that are never listed.
 	absent []string
 	// check, when set, checks the rest of the result.
@@ -54,8 +62,9 @@ var realLockfiles = []realFixture{
 	// artifact under a nested key. `@mdream/js` is patched by `patchedDependencies` and declared
 	// through a catalog by a workspace member.
 	{dir: "bun-v2/solidjs-overrides-patches", source: bunLockFile, entries: 541, spots: []realSpot{
-		{"@mdream/js", "2.2.0", relationshipDirectWorkspace, dependencyTypeProd, kindRemote, "", ""},
 		{"@solidjs/signals", "2.0.3", relationshipIndirect, "", kindRemote, "", ""},
+	}, patched: 1, patchedSpots: []realSpot{
+		{"@mdream/js", "2.2.0", relationshipDirectWorkspace, dependencyTypeProd, kindRemote, "", ""},
 	}},
 	// 25 records, each listed.
 	{dir: "bun-v3/sarclib-small", source: bunLockFile, entries: 25, spots: []realSpot{
@@ -104,6 +113,25 @@ var realLockfiles = []realFixture{
 				installScriptNo},
 		},
 		absent: []string{"tsumo-cli", "@tsumo/engine"}},
+	// 447 keys under node_modules, all from the registry. The root's packageExtensions adds
+	// oxc-transform-react to @vitejs/plugin-react's peerDependencies, which npm 12 records in
+	// `packageExtensionsApplied` and the root's `packageExtensionsHash`, so it writes version 4.
+	{dir: "npm-lock-v4/jvdx-package-extensions", source: packageLockFile, entries: 447,
+		spots: []realSpot{
+			{"@vitejs/plugin-react", "6.3.0", relationshipDirectRoot, dependencyTypeDev, kindRemote,
+				"registry.npmjs.org", installScriptNo},
+			{"oxc-transform-react", "0.158.0", relationshipDirectRoot, dependencyTypeDev, kindRemote,
+				"registry.npmjs.org", installScriptNo},
+		}},
+	// 226 keys under node_modules, all from the registry, and 2 repeat the name, version and
+	// integrity of another under a nested key, and merge. vscode-languageclient has a `patched`
+	// record from the root's patchedDependencies, so npm 12 writes version 4, and keeps the
+	// registry tarball's location and integrity.
+	{dir: "npm-lock-v4/merman-patched-dependencies", source: packageLockFile, entries: 224,
+		patched: 1, patchedSpots: []realSpot{
+			{"vscode-languageclient", "11.0.0", relationshipDirectRoot, dependencyTypeProd, kindRemote,
+				"registry.npmjs.org", installScriptNo},
+		}},
 	// 337 nested `dependencies` records with no lockfileVersion, the version 1 layout. 22 repeat
 	// the version and location of another and merge. Nothing records an integrity.
 	{dir: "npm-shrinkwrap-legacy/solid", source: shrinkwrapFile, entries: 315, spots: []realSpot{
@@ -157,12 +185,15 @@ var realLockfiles = []realFixture{
 	// `resolutions` maps ipc-runtime to the portal, and the `ts` workspace's declaration,
 	// `"@aztec-foundation/ipc-runtime": "@aztec-foundation/ipc-runtime"`, is not the portal's
 	// descriptor with or without its `::locator=`. This table does not read `resolutions`, so the
-	// portal is indirect. Yarn adds the typescript patch itself, and no workspace declares it.
+	// portal is indirect. Yarn adds the typescript patch itself, its builtin compat patch, and no
+	// workspace declares it. The patch is of the registry locator, so it is remote, and it is
+	// optional, so whether it applied is unknown.
 	{dir: "yarn-berry-v8/aztec-wsdb-portal", source: yarnLockFile, entries: 36, spots: []realSpot{
 		{"@aztec-foundation/ipc-runtime", "0.0.0-use.local", relationshipIndirect, "", kindLocal,
 			"", ""},
 		{"msgpackr", "1.11.13", relationshipDirectWorkspace, "", kindRemote, "", ""},
-		{"typescript", "5.9.3", relationshipIndirect, "", "", "", ""},
+	}, unknown: 1, unknownSpots: []realSpot{
+		{"typescript", "5.9.3", relationshipIndirect, "", kindRemote, "", ""},
 	}},
 	// 389 entries: the root workspace, 386 npm, a portal and a patch. The root declares the
 	// portal as `portal:../viewer`, and its header adds Yarn's `::locator=`, which is removed to
@@ -171,6 +202,8 @@ var realLockfiles = []realFixture{
 		spots: []realSpot{
 			{"@cognite/reveal", "0.0.0-use.local", relationshipDirectRoot, "", kindLocal, "", ""},
 			{"@cognite/sdk", "10.22.0", relationshipDirectRoot, "", kindRemote, "", ""},
+		}, unknown: 1, unknownSpots: []realSpot{
+			{"typescript", "6.0.3", "*", "", kindRemote, "", ""},
 		}},
 }
 
@@ -196,8 +229,30 @@ func checkRealFixtures(t *testing.T, fixtures []realFixture) {
 			if got := len(parsed.Value.Entries); got != fixture.entries {
 				t.Errorf("entries = %d, want %d", got, fixture.entries)
 			}
+			patched, unknown := 0, 0
+			for _, entry := range parsed.Value.Entries {
+				switch entry.Patched {
+				case patchedYes:
+					patched++
+				case "":
+					unknown++
+				case patchedNo:
+				default:
+					t.Errorf("%s: patched = %q, want 1, 0 or NULL", brief(entry), entry.Patched)
+				}
+			}
+			if patched != fixture.patched || unknown != fixture.unknown {
+				t.Errorf("patched rows = %d and NULL rows = %d, want %d and %d", patched, unknown,
+					fixture.patched, fixture.unknown)
+			}
 			for _, spot := range fixture.spots {
-				checkRealSpot(t, parsed.Value.Entries, spot)
+				checkRealSpot(t, parsed.Value.Entries, spot, patchedNo)
+			}
+			for _, spot := range fixture.patchedSpots {
+				checkRealSpot(t, parsed.Value.Entries, spot, patchedYes)
+			}
+			for _, spot := range fixture.unknownSpots {
+				checkRealSpot(t, parsed.Value.Entries, spot, "")
 			}
 			for _, name := range fixture.absent {
 				for _, entry := range parsed.Value.Entries {
@@ -213,12 +268,14 @@ func checkRealFixtures(t *testing.T, fixtures []realFixture) {
 	}
 }
 
-// checkRealSpot finds the entry with the spot's name, version and kind, and compares the rest.
-func checkRealSpot(t *testing.T, entries []lockEntry, spot realSpot) {
+// checkRealSpot finds the entry with the spot's name, version, kind and patched, and compares the
+// rest.
+func checkRealSpot(t *testing.T, entries []lockEntry, spot realSpot, patched string) {
 	t.Helper()
 	matches := func(want, got string) bool { return want == "*" || want == got }
 	for _, entry := range entries {
-		if entry.Name != spot.name || entry.Version != spot.version || entry.Kind != spot.kind {
+		if entry.Name != spot.name || entry.Version != spot.version || entry.Kind != spot.kind ||
+			entry.Patched != patched {
 			continue
 		}
 		if !matches(spot.relationship, entry.Relationship) ||
@@ -228,5 +285,34 @@ func checkRealSpot(t *testing.T, entries []lockEntry, spot realSpot) {
 		}
 		return
 	}
-	t.Errorf("no entry %s@%s with kind %q", spot.name, spot.version, spot.kind)
+	t.Errorf("no entry %s@%s with kind %q and patched %q", spot.name, spot.version, spot.kind,
+		patched)
+}
+
+// TestRealManifests: each real package.json lists the package manager it pins for Corepack, at the
+// version without its hash, with the hash recorded and not reported, and a name Corepack does not
+// support is dropped and counted.
+func TestRealManifests(t *testing.T) {
+	for dir, want := range map[string]struct {
+		entries []string
+		dropped int
+	}{
+		"found-yarn-hash": {[]string{"yarn@4.10.3 direct_root/package_manager remote - +"}, 0},
+		"prettier-sort-imports-pnpm-hash": {
+			[]string{"pnpm@9.5.0 direct_root/package_manager remote - +"}, 0},
+		"solidjs-bun": {nil, 1},
+	} {
+		t.Run(dir, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", "real", "package-json", dir, manifestFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := parseManifest(data)
+			if got := briefs(result); result.Malformed || result.DroppedValues != 0 ||
+				result.Dropped != want.dropped || !reflect.DeepEqual(got, want.entries) {
+				t.Errorf("entries = %q, dropped %d, values dropped %d, want %q and %d dropped", got,
+					result.Dropped, result.DroppedValues, want.entries, want.dropped)
+			}
+		})
+	}
 }

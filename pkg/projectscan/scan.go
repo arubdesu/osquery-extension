@@ -3,7 +3,8 @@
 //
 // A scan reads the projects each client recorded for an account (see pkg/devclients for why those
 // lists replace a directory walk), then the named files in each project through pkg/fsscan: files
-// at the project root, or at fixed paths below it. It never walks a directory tree.
+// at the project root, or at fixed paths below it, and, for a table with Nearest, named files in
+// the directories from the project root up to the home. It never walks a directory tree.
 //
 // The scan owns everything that does not depend on what the files hold: the account roster from
 // osquery's users table, the account and project_path filters, the home probe and the storage
@@ -68,7 +69,8 @@ type Scanner[E Entry, P, F any] struct {
 	Seams func() Seams
 	// Parse parses one source file that was read in full.
 	Parse func(file string, data []byte) Parsed[F]
-	// Build turns the parsed files of one project, in the order of Files, into its listed rows. A
+	// Build turns the parsed files of one project, in the order of Files and then those Nearest
+	// finds, into its listed rows. A
 	// file that is absent or unusable is the zero F. Build leaves Home, ProjectPath and
 	// ScanComplete to the scan, which sets them: a project's rows are complete unless a finding
 	// about any of its files, or a stop before all were read, says otherwise.
@@ -79,7 +81,8 @@ type Scanner[E Entry, P, F any] struct {
 	// Noted, when set, is applied to the value of each file that has a finding before Build sees
 	// it, so Build can tell a file that is there but was not read or not usable, such as one over
 	// MaxFileSize, a cloud placeholder, a refused link or a malformed file, from an absent one:
-	// both are otherwise the zero F.
+	// both are otherwise the zero F. It is applied as well to each file a stop for the time
+	// budget or a cancellation left unread.
 	Noted func(value F) F
 	// Publish renders a row as the strings osquery receives, so the output cap measures what is
 	// returned rather than what is stored.
@@ -102,6 +105,39 @@ type Scanner[E Entry, P, F any] struct {
 	// that count after the project rows.
 	Observe     func(home string, homeStorage fsscan.ErrClass, projectRel string) bool
 	ObserveCode Code
+	// HomeRows, when set, lists rows read at fixed paths within each account's home that belong to
+	// no recorded project, such as a package manager's cache, after the project rows. Each row
+	// sets its ProjectPath to the directory it was read in, inside the home, and its own
+	// ScanComplete. The rows count against the output caps as project rows do, per ProjectPath,
+	// and are not listed once a cap, the time budget or a cancellation stopped the projects.
+	HomeRows func(scope HomeScope) []Row[E, P]
+	// Nearest, when set, is a file looked for in the nearest directory at or above each project
+	// root, up to and including the home. Build's values then go on, after one for each of Files,
+	// with its value, those of the files read beside it, and one for each name it stats there;
+	// see projectRows.
+	Nearest *Nearest
+	// Stat, when set, names files at each project root that are opened to see whether they are
+	// there and never read, such as an .npmrc, which can hold credentials. Build's values then go
+	// on, after those of Files and Nearest, with one for each: the zero F, passed through Noted
+	// when an entry with the name is there, anything but a directory, device or FIFO, a link
+	// included, or when a stop left it unchecked.
+	Stat []string
+}
+
+// HomeScope is what HomeRows reads in one home with.
+type HomeScope struct {
+	// Home is the account's home and Owner the account the reads must find as each file's owner,
+	// as for a project's files.
+	Home, Owner string
+	// Storage is where the home is stored.
+	Storage fsscan.ErrClass
+	// Wanted reports whether the query asks about a directory, its absolute path, so HomeRows
+	// skips one a project_path constraint does not name before reading it.
+	Wanted func(dir string) bool
+	// Continue reports whether the time budget and the query allow another read. HomeRows calls
+	// it before each listing and file read, and once it returns false stops, marking the rows of
+	// the directory it was reading incomplete. The scan then reports the stop.
+	Continue func() bool
 }
 
 // DiscoverAll lists the rows for every account the query asks about.
