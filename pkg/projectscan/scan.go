@@ -1,5 +1,5 @@
 // Package projectscan is the scan shared by the tables that inventory known files in each project
-// developer clients record: go_modules, terraform_providers and js_packages.
+// developer clients record: go_modules, terraform_providers, js_packages and conda_packages.
 //
 // A scan reads the projects each client recorded for an account (see pkg/devclients for why those
 // lists replace a directory walk), then the named files in each project through pkg/fsscan: files
