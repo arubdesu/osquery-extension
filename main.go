@@ -9,6 +9,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/macadmins/osquery-extension/tables/alt_system_info"
+	buildwrappers "github.com/macadmins/osquery-extension/tables/build_wrappers"
 	"github.com/macadmins/osquery-extension/tables/chromeuserprofiles"
 	"github.com/macadmins/osquery-extension/tables/crowdstrike_falcon"
 	"github.com/macadmins/osquery-extension/tables/energyimpact"
@@ -118,6 +119,11 @@ func main() {
 			"js_packages", jspackages.JSPackagesColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
+			}))
+		plugins = append(plugins, newTable(
+			"build_wrappers", buildwrappers.BuildWrappersColumns(),
+			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+				return buildwrappers.BuildWrappersGenerate(ctx, queryContext, *flSocketPath)
 			}))
 	}
 

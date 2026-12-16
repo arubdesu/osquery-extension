@@ -1,0 +1,74 @@
+package build_wrappers
+
+import (
+	"reflect"
+	"testing"
+)
+
+// TestReadPropertiesAsJavaDoes: each case is a file and what Properties.load at jdk-21-ga gives
+// for the keys asked for, worked out from LineReader.readLine, load0 and loadConvert.
+func TestReadPropertiesAsJavaDoes(t *testing.T) {
+	wanted := map[string]struct{}{"a": {}, "b": {}, "key with space": {}, "distributionUrl": {}}
+	for name, testCase := range map[string]struct {
+		data string
+		want map[string]string
+	}{
+		"separators": {"a=1\nb:2\n", map[string]string{"a": "1", "b": "2"}},
+		"whitespace separator and one = after it": {"a   = 1\nb  ==2\n",
+			map[string]string{"a": "1", "b": "=2"}},
+		"whitespace alone separates":                {"a 1 2\n", map[string]string{"a": "1 2"}},
+		"leading whitespace skipped, trailing kept": {"  \t\fa=1  \n", map[string]string{"a": "1  "}},
+		"comments with # and !":                     {"#a=1\n!b=2\n  # a=3\n", map[string]string{}},
+		"a comment does not continue":               {"#a=1\\\nb=2\n", map[string]string{"b": "2"}},
+		"continuation drops the next line's leading whitespace": {"a=1\\\n    2\n",
+			map[string]string{"a": "12"}},
+		"an even run of backslashes does not continue": {"a=1\\\\\nb=2\n",
+			map[string]string{"a": `1\`, "b": "2"}},
+		"CRLF and CR line ends": {"a=1\r\nb=2\rc=3", map[string]string{"a": "1", "b": "2"}},
+		"CRLF continuation":     {"a=1\\\r\n 2\r\n", map[string]string{"a": "12"}},
+		"trailing backslash at the end of the file is dropped": {"a=1\\", map[string]string{"a": "1"}},
+		"escapes": {`a=\t\n\r\f\x\:\=\\` + "\n", map[string]string{"a": "\t\n\r\fx:=\\"}},
+		"unicode escape": {"distributionUrl=https\\u003a//h/\n",
+			map[string]string{"distributionUrl": "https://h/"}},
+		"escaped colon": {"distributionUrl=https\\://services.gradle.org/x.zip\n",
+			map[string]string{"distributionUrl": "https://services.gradle.org/x.zip"}},
+		"escaped space in a key":          {"key\\ with\\ space=v\n", map[string]string{"key with space": "v"}},
+		"last value wins":                 {"a=1\na=2\n", map[string]string{"a": "2"}},
+		"ISO-8859-1":                      {"a=\xe9\n", map[string]string{"a": "é"}},
+		"blank continuation line ends it": {"a=1\\\n\nb=2\n", map[string]string{"a": "1", "b": "2"}},
+		"key with no value":               {"a\n", map[string]string{"a": ""}},
+		"comment at the end of file":      {"a=1\n# no newline", map[string]string{"a": "1"}},
+	} {
+		got, status := readProperties([]byte(testCase.data), wanted)
+		if status != propertiesRead || !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: got %q, %v, want %q", name, got, status, testCase.want)
+		}
+	}
+}
+
+// TestReadPropertiesRefusedAndUndecided: \u with four characters that are not all hexadecimal
+// throws in every Java release, and the constructs Java 8 and Java 21 read differently are
+// undecided.
+func TestReadPropertiesRefusedAndUndecided(t *testing.T) {
+	wanted := map[string]struct{}{"a": {}}
+	for name, testCase := range map[string]struct {
+		data string
+		want propertiesStatus
+	}{
+		"bad hex in a kept value":                      {"a=\\u00zz\n", propertiesRefused},
+		"bad hex in another key":                       {"other=\\uXYZW\na=1\n", propertiesRefused},
+		"bad hex in a key":                             {"\\u12g4=1\n", propertiesRefused},
+		"truncated escape":                             {"a=\\u00\n", propertiesUndecided},
+		"truncated escape in a key":                    {"o\\u1=2\n", propertiesUndecided},
+		"comment after an emptied continuation":        {"\\\n#a=1\n", propertiesUndecided},
+		"backslash line after a comment ending in one": {"#x\\\n\\\na=1\n", propertiesUndecided},
+	} {
+		if _, status := readProperties([]byte(testCase.data), wanted); status != testCase.want {
+			t.Errorf("%s: status %v, want %v", name, status, testCase.want)
+		}
+	}
+	// A backslash line after a comment whose state Java 8 clears reads the same in both.
+	if _, status := readProperties([]byte("#x\\y\n\\\na=1\n"), wanted); status != propertiesRead {
+		t.Errorf("a comment ending without a backslash: status %v, want read", status)
+	}
+}

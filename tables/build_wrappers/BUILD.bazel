@@ -1,0 +1,46 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "build_wrappers",
+    srcs = [
+        "build_wrappers.go",
+        "discover.go",
+        "home.go",
+        "parse.go",
+        "properties.go",
+        "url.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/build_wrappers",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
+
+go_test(
+    name = "build_wrappers_test",
+    srcs = [
+        "alloc_test.go",
+        "build_wrappers_test.go",
+        "norace_test.go",
+        "parse_test.go",
+        "properties_test.go",
+        "race_test.go",
+        "real_fixtures_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":build_wrappers"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

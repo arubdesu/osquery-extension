@@ -1,0 +1,197 @@
+# `build_wrappers`
+
+One row per Gradle or Maven wrapper that a project on this host configures, and one per Gradle, Maven or mvnd distribution that a wrapper downloaded into an account's home. `gradlew` and `mvnw` run a jar or script committed to the project, and that code downloads a build tool distribution from the URL in the project's properties file into the account's home and runs it, outside any package manager the host's management tools see. Security uses the table to find projects whose wrapper downloads from an unexpected host, distributions with no SHA-256 pinned, committed wrapper jars that do not match a known checksum, and the distributions already on disk when an advisory names a build tool version.
+
+The table never runs a wrapper, a build tool or Java, never contacts a host, and never hashes a distribution. Core osquery has no wrapper reader.
+
+## What a row establishes
+
+A project row, `source = 'project'`, records what a project's properties file configures, not what ran. A home row, `source = 'home'`, records a distribution directory a wrapper created in the account's home, not that a project still uses it.
+
+- A wrapper runs only when a user or a build runs `gradlew` or `mvnw`, and the properties file can change before the next run.
+- `version` is the version the distribution's file or directory name states, such as `8.5` for `gradle-8.5-bin.zip`. The wrapper does not read a version: it runs whatever the archive contains. A distribution with a custom name has no `version`.
+- A home row stays until the user deletes the directory. Gradle and the Maven wrapper never remove an old distribution.
+- `wrapper_jar_sha256` is the SHA-256 of the jar in the project. Gradle lists the checksum of each official wrapper jar at <https://gradle.org/release-checksums/>, and the Maven wrapper jar is in Maven Central with its checksum.
+
+## Sources
+
+The table reads the projects that clients record, then up to four files at fixed paths in each project, then two folders in each home. It never walks a directory tree.
+
+| Client | Where it records projects |
+| --- | --- |
+| VS Code, Code - Insiders, Cursor, Windsurf, VSCodium | the `folder` of each `workspaceStorage/*/workspace.json` under the editor's application-support directory, for the 500 most recently used records, or for a multi-root workspace the `folders` of the `.code-workspace` file the record names |
+| IntelliJ IDEA and every other JetBrains IDE | the keys of `RecentProjectsManager` in `JetBrains/<product><version>/options/recentProjects.xml` under the application-support directory |
+| Claude Code | the keys of `projects` in `~/.claude.json` |
+| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml` |
+
+The lists, their caps, the editor's workspace records and the JetBrains format are read by the same code as the [go_modules](../go_modules/README.md) table, which documents them in full.
+
+In each recorded project the table reads, relative to the project root:
+
+| File | Read by |
+| --- | --- |
+| `gradle/wrapper/gradle-wrapper.properties` | the Gradle wrapper jar beside it (`wrapperProperties` in `GradleWrapperMain.java` at Gradle v9.9.4) |
+| `gradle/wrapper/gradle-wrapper.jar` | hashed with SHA-256, never opened as a jar |
+| `.mvn/wrapper/maven-wrapper.properties` | the `mvnw` and `mvnw.cmd` scripts and the Maven wrapper jar (maven-wrapper-3.3.4) |
+| `.mvn/wrapper/maven-wrapper.jar` | hashed with SHA-256, never opened as a jar |
+
+A project with neither properties file is silent. A jar without its properties file is not listed, because neither wrapper runs without one.
+
+### How a properties file is read
+
+The Gradle wrapper and the Maven wrapper jar read the file with `java.util.Properties.load(InputStream)` (`loadProperties` in each `WrapperExecutor.java`). The table follows `LineReader.readLine`, `load0` and `loadConvert` in `java/util/Properties.java` at jdk-21-ga step by step:
+
+- Each byte is an ISO-8859-1 character. A line ends at a line feed, a carriage return, or both.
+- Spaces, tabs and form feeds at the start of a line are skipped, and so are blank lines. A line whose first character is `#` or `!` is a comment, and a backslash at its end does not continue it.
+- An odd number of backslashes at the end of a line joins the next line to it, without that line's leading whitespace.
+- The key ends at the first unescaped `=`, `:`, space, tab or form feed. Whitespace after it, and one `=` or `:` in that whitespace, are skipped, and the rest of the line, trailing whitespace included, is the value.
+- `\uXXXX` is that UTF-16 unit, `\t`, `\r`, `\n` and `\f` are those characters, and a backslash before any other character is that character, so the `https\://` that Gradle writes is `https://`.
+- A later key replaces an earlier one.
+
+`\u` followed by four characters that are not all hexadecimal makes `Properties.load` throw, so the wrapper refuses the file: `wrapper_properties_refused`. Two constructs are read differently by Java 8 (jdk8u) and Java 21, and a wrapper can run on either: `\u` with fewer than four characters after it on the line, which Java 21 refuses and Java 8 reads past, and a comment or an emptied continuation before a line whose reading depends on the old or new `LineReader` rules. A file with either is `wrapper_properties_undecided`, and nothing is listed from it.
+
+A Gradle file without `distributionUrl` is refused, as `readDistroUrl` throws. `validate_distribution_url` is `validateDistributionUrl` as `Boolean.parseBoolean` reads it, so `TRUE` is `1` and `true` followed by a space is `0`. Gradle 8.3 and later validate the URL when the key is absent, and earlier wrappers do not read it, so an absent key is NULL.
+
+A Maven file has three readers at maven-wrapper-3.3.4. The wrapper jar reads it with `Properties.load`. The `mvnw` scripts read it with a `while IFS="=" read -r key value` loop, which compares the text before the first `=` with the key as written, takes the rest of the line with every whitespace character removed, ignores a last line with no line feed, and applies no escapes (`only-mvnw`, and `mvnw` for `wrapperUrl` and `wrapperSha256Sum`). `mvnw.cmd` reads it with PowerShell's `ConvertFrom-StringData`, which unescapes backslashes and refuses a key set twice. Which reader runs depends on the committed script and the operating system, so a value is reported only when the jar's reading and the scripts' reading agree, and the line that sets it is the key at the start of the line, `=`, and no backslash, set once. Each key read that fails this is counted in `maven_wrapper_readers_differ`, and its values are not reported. A Maven file in which neither the jar nor the scripts find a `distributionUrl` is refused, as both stop.
+
+### The distribution URL
+
+Of `distributionUrl` the table reports the host, whether a part looks like a credential, the Gradle directory name, and the version and type the file name states. The rest of the URL never reaches a column.
+
+- `distribution_host` is the host, with its port when the URL has one, when the URL is in a form `java.net.URI` reads as written: a scheme and `//`, optional user information, a host name of letters, digits and inner hyphens whose last label starts with a letter or a dotted-decimal IPv4 address, a port from 1 to 65535 with no leading zero, and a path and query of the characters `java.net.URI` accepts and does not quote, with `%` escapes. An IPv6 literal, a host name `java.net.URI` reads as a registry-based authority, such as one with `_`, a relative path and a `file:` URL have no host. A URL with an authority and no reported host is counted in `values_dropped`.
+- `distribution_url_credential` is `1` when the URL has user information, a known credential format, or a `name=value` part whose name contains `token`, `secret`, `password`, `passwd`, `pwd`, `auth`, `key`, `sig`, `credential`, `session`, `jwt` or `bearer`, in any case. When a Maven file's readers disagree on the URL, any text in the file is checked.
+- `distribution_hash` on a Gradle project row is the directory the Gradle wrapper keeps the distribution in: the URL without its user information, as `Download.safeUri` rebuilds it, MD5-hashed and written in base 36 with no leading zeros (`PathAssembler.getHash` at v9.9.4). It is computed only when the URL has no `%` escape and no fragment, which `safeUri` can rewrite, and is otherwise empty and counted in `values_dropped`. It is never computed for Maven, whose jar names the directory by `URI.hashCode`, and whose scripts use a 32-bit hash on macOS and Linux and SHA-256 on Windows.
+- `version` and `distribution_type` come from the last segment of the path, decoded. For Gradle, the segment with the text from its last dot removed, as `PathAssembler.removeExtension` does, must be `gradle-<version>-bin` or `gradle-<version>-all`. A URL that ends in `gradle-8.5-bin` with no extension gives `gradle-8`, as it does for Gradle, and no version. For Maven, the file name must be `apache-maven-<version>-bin.zip` or `.tar.gz`, `maven-mvnd-<version>-bin.zip`, or `maven-mvnd-<version>-<platform>.zip`. Any other name is a custom distribution, and is counted in `values_dropped`.
+
+| Tool | Version forms |
+| --- | --- |
+| `gradle` | releases, release candidates, milestones and nightly snapshots: `8.5`, `8.6-rc-1`, `8.6-milestone-1`, `8.6-20231120230000+0000` |
+| `maven` | releases and pre-releases: `3.9.6`, `4.0.0-rc-4`, `4.0.0-alpha-13`, `3.9.7-SNAPSHOT` |
+| `mvnd` | `1.0.2`, `2.0.0-rc-3`, `1.0-m8-m39` |
+
+### Distributions in the home
+
+After the projects, the table reads `.gradle/wrapper/dists` and `.m2/wrapper/dists` in each home. Each directory two levels down, `<name>/<hash>`, is one home row, with the folder as `project_path` and the folder, relative to the home, as `source_file`. The `<name>` directory is never reported, because it comes from the URL's path: only the version and type read from it are.
+
+- The Gradle wrapper at v9.9.4 keeps a distribution in `<GRADLE_USER_HOME>/wrapper/dists/<name>/<hash>`, `~/.gradle` by default (`GradleUserHomeLookup`), with `<name>` and `<hash>` derived from the URL as above (`PathAssembler.getDistribution`). It downloads the archive there, unpacks it, checks that the directory has exactly one directory, and creates `<file>.ok` beside it, where `<file>` is the URL's file name (`Install.createDist`). It reuses the directory on the next run only when `<file>.ok` is a file and there is exactly one directory, with a launcher jar in it, and otherwise downloads the distribution again. `installed` is `1` when there is a regular file named `<name>.ok`, or `<name>`, a dot, an extension without a dot, and `.ok`, and exactly one directory, and `0` otherwise. The launcher jar is not looked for. `<file>.lck`, the lock `ExclusiveFileAccessManager` takes, stays after the run and is not read.
+- The Maven wrapper jar keeps a distribution in `<MAVEN_USER_HOME>/wrapper/dists/<name>/<hash>`, `~/.m2` by default (`MavenWrapperMain`), where `<name>` is the file name without its extension, such as `apache-maven-3.9.6-bin`, and keeps the downloaded archive beside the one directory it unpacks, which it runs, failing when there is more than one (`Installer.createDist`). `installed` is `1` when there is exactly one directory.
+- The only-script `mvnw` moves the unpacked distribution itself to `~/.m2/wrapper/dists/<name>/<hash>`, with `-bin` removed from `<name>`, and runs it whenever the directory exists. A directory with a `bin` directory directly in it is read as this layout, with `installed = 1`. The `mvnw.url` file it writes there contains the URL and is never read.
+
+A version that a single directory inside the distribution states differently, such as `gradle-8.3` under `gradle-8.4-bin`, is not reported, and is counted in `distribution_version_differs`. A marker or directory that is a symbolic link, which Gradle's `File.isFile` and `File.isDirectory` follow and this table does not, or that cannot be inspected, leaves `installed` NULL, counted in `distribution_install_undecided`. A directory name outside the hash grammar, 1 to 25 characters of `0-9a-z` for Gradle and 1 to 8 or 64 lowercase hex digits for Maven, leaves `distribution_hash` empty, counted in `values_dropped`.
+
+`GRADLE_USER_HOME`, the `gradle.user.home` system property, which a project's `gradle.properties` or the command line can set, a `distributionBase` of `PROJECT` or a non-default `distributionPath`, and `MAVEN_USER_HOME` move these folders. The first ones exist only in the environment and configuration of the process that ran the wrapper, so only the default folders are read, and `distributionBase` and `distributionPath` are not reported. A query with a `project_path` constraint reads a folder only when the constraint names it.
+
+### What is not covered
+
+- A project that the user never opened in one of the clients above, unless a query names it with `project_path`. A wrapper that is not at a project root.
+- Distribution folders that the variables and properties above moved.
+- A Maven file whose PowerShell reading fails for a line other than the ones that set the keys this table reads, such as a line with no `=`: the scripts and the jar still read it, and the row is listed.
+- Which `mvnw` script a project commits. The scripts are not read, so a value that only the jar reads, such as a `distributionUrl` written with `https\://` under a jar-based `mvnw`, is still counted in `maven_wrapper_readers_differ`.
+- The JDK a wrapper runs on, and the build's own dependencies and plugins.
+- A recorded project outside the account's home, on another host, recorded as an unusable path, or stored with a cloud provider, on a network filesystem or on a userspace filesystem unlike the home. Each is counted in a warning row and not read.
+
+## Columns
+
+| Column | Content |
+| --- | --- |
+| `tool` | `gradle`, `maven` or `mvnd` |
+| `version` | the version the distribution's file or directory name states, empty for a custom name |
+| `distribution_type` | `bin` or `all` for Gradle, `bin` for a Maven or mvnd name with `-bin`, otherwise empty |
+| `distribution_host` | the host of `distributionUrl`, with its port when it has one. Empty on a home row |
+| `distribution_url_credential` | `1` when `distributionUrl` has a part that looks like a credential, `0` when it has none, NULL on a home row |
+| `distribution_hash` | on a Gradle project row, the directory name the wrapper derives from the URL, and on a home row, the directory's name |
+| `distribution_sha256_recorded` | `1` when the file sets `distributionSha256Sum`, `0` when it does not, NULL on a home row |
+| `distribution_sha256` | the value of `distributionSha256Sum` when it is 64 hex digits. Gradle compares it with lowercase hex, so an uppercase value never matches |
+| `validate_distribution_url` | Gradle's `validateDistributionUrl`, `1` or `0`, NULL when unset and on Maven and home rows |
+| `wrapper_jar_sha256` | the SHA-256 of `gradle-wrapper.jar` or `maven-wrapper.jar` beside the properties file, empty when there is none |
+| `wrapper_sha256_recorded` | on a Maven project row, `1` when the file sets `wrapperSha256Sum`, which the `mvnw` scripts check a downloaded jar against. NULL otherwise |
+| `wrapper_sha256` | the value of `wrapperSha256Sum` when it is 64 hex digits |
+| `wrapper_version` | Maven's `wrapperVersion`, which the wrapper plugin writes and no wrapper reads |
+| `installed` | on a home row, `1` when the wrapper reuses the distribution, `0` when it downloads it again or fails, NULL when undecided and on a project row |
+| `source` | `project` or `home` |
+| `source_file` | the properties file of a project row, or the distribution folder of a home row, relative to the project or the home |
+| `project_path` | the project directory, or the distribution folder of a home row. Empty on a warning row about the user |
+| `user` | the account name, as osquery's `users` table reports it |
+| `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)`. On Windows it is only the last part of the SID |
+| `user_id` | the whole SID on Windows, and the uid on macOS and Linux |
+| `scan_complete` | `1` when the row's own file or directory was read in full with nothing left out, and `0` otherwise, and on every warning row |
+| `warning` | empty on a listed row. On a warning row, a fixed sentence followed in brackets by the details that apply, prefixed with the file or folder and a colon when the problem is in one |
+
+### What `scan_complete` means
+
+On a project row, `scan_complete = 1` means the properties file was read in full, every value this table reports from it was reported, and the jar beside it, if any, was hashed. A value counted in `values_dropped` or `maven_wrapper_readers_differ`, a jar that exists and was not read, such as one over the size cap or a symbolic link, or a stop partway through the project makes it `0`.
+
+On a home row, `scan_complete = 1` means its directory was listed in full and its name, hash, version and installed state were all reported. A folder listing that was cut short or refused a link makes every row of the folder `0`.
+
+A problem finding a user's projects is a warning row for that user, with `project_path` empty, and does not change the rows that were read. The descriptive sentences, which describe what the table reads rather than something it failed to read, all start with "recorded project", as in [go_modules](../go_modules/README.md#what-scan_complete-means).
+
+### Warning codes
+
+Every warning row contains one sentence from the fixed list in `warnings.go` and in pkg/projectscan, followed by details in brackets. Every warning row reads `scan_complete = 0`.
+
+| Code | Sentence starts | About |
+| --- | --- | --- |
+| `wrapper_properties_refused` | the wrapper refuses this properties file | a properties file Java cannot load, or with no `distributionUrl` |
+| `wrapper_properties_undecided` | the Java releases a wrapper can run on read this properties file differently | a properties file Java 8 and Java 21 read differently |
+| `maven_wrapper_readers_differ` | the wrapper jar, the mvnw script and mvnw.cmd read | a Maven file, `count=` keys |
+| `values_dropped` | values in this file, or names on disk | a file or folder, `count=` values |
+| `entries_truncated` | this folder has more entries than this scan reads | a folder, `limit=` |
+| `distribution_install_undecided` | a distribution directory in this folder has a marker or a directory | a folder, `count=` |
+| `distribution_version_differs` | a distribution directory in this folder contains a directory whose name states a different version | a folder, `count=` |
+| `wrapper_dists_stored_elsewhere` | this distribution folder is stored with a cloud storage provider | a folder, `reason=` |
+| `source_too_large`, `source_unreadable`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder` | as in [go_modules](../go_modules/README.md) | a file, or a folder or directory in it |
+
+The scan's own codes, for the roster, the project lists, storage, the caps and the budget, are the ones [go_modules](../go_modules/README.md) documents, in this table's words.
+
+## Size caps
+
+| Cap | Value | Reaching it |
+| --- | --- | --- |
+| each project file | 1 MiB. A properties file is under 1 KiB and a wrapper jar under 100 KiB | `source_too_large` |
+| rows per query | 50,000 | `row_limit_reached_during_home` |
+| bytes per query | 64 MiB | `output_size_reached_during_home` |
+| distribution names in a folder, directories under one name, entries in one directory | 1,000 each | `entries_truncated` |
+| `distributionUrl` | 2,048 bytes, past which nothing of it is reported but the credential column | `values_dropped` |
+
+## Narrowing by project and user
+
+A `project_path` constraint reads only the named directories, as in [go_modules](../go_modules/README.md#narrowing-by-project). Naming `~/.gradle/wrapper/dists` or `~/.m2/wrapper/dists` reads that folder's home rows. A `user` constraint reads only the named accounts.
+
+## Example queries
+
+Projects whose wrapper downloads from a host other than the official ones:
+
+```sql
+SELECT user, project_path, tool, version, distribution_host, distribution_url_credential
+FROM build_wrappers
+WHERE source = 'project'
+  AND distribution_host NOT IN ('services.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org');
+```
+
+Wrappers with no distribution checksum pinned:
+
+```sql
+SELECT user, project_path, tool, version, distribution_host
+FROM build_wrappers
+WHERE source = 'project' AND distribution_sha256_recorded = 0;
+```
+
+Gradle distributions on disk with the projects that configure them, joined on the directory name the wrapper derives from the URL, which needs no URL:
+
+```sql
+SELECT home.user, home.version, home.installed, project.project_path, project.distribution_host
+FROM build_wrappers AS home
+LEFT JOIN build_wrappers AS project
+  ON project.source = 'project' AND project.tool = 'gradle'
+  AND project.distribution_hash = home.distribution_hash AND project.user = home.user
+WHERE home.source = 'home' AND home.tool = 'gradle';
+```
+
+Committed Gradle wrapper jars, to compare with the checksums Gradle lists:
+
+```sql
+SELECT wrapper_jar_sha256, COUNT(*) AS projects
+FROM build_wrappers
+WHERE source = 'project' AND tool = 'gradle' AND wrapper_jar_sha256 != ''
+GROUP BY wrapper_jar_sha256;
+```

@@ -1,0 +1,55 @@
+package build_wrappers
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
+// project lists, storage and the output caps, and this file adds the ones for what the wrapper
+// files and the distribution folders hold. The codes for conditions other tables report too,
+// such as a dropped value, keep their names.
+const (
+	warnPropertiesRefused   warnCode = "wrapper_properties_refused"
+	warnPropertiesUndecided warnCode = "wrapper_properties_undecided"
+	warnReadersDiffer       warnCode = "maven_wrapper_readers_differ"
+	warnValuesDropped       warnCode = "values_dropped"
+	warnEntriesTruncated    warnCode = "entries_truncated"
+	warnInstallUndecided    warnCode = "distribution_install_undecided"
+	warnVersionDiffers      warnCode = "distribution_version_differs"
+	warnDistsElsewhere      warnCode = "wrapper_dists_stored_elsewhere"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for wrappers, and
+// this table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "wrapper row",
+	Rows:    "wrapper rows",
+	Items:   "wrappers and distributions",
+	File:    "wrapper file",
+	Files:   "wrapper files",
+	Sources: "gradle/wrapper/gradle-wrapper.properties or .mvn/wrapper/maven-wrapper.properties",
+	Unread:  "its wrapper files were not read",
+}, map[warnCode]string{
+	warnPropertiesRefused: "the wrapper refuses this properties file, because Java cannot load " +
+		"it or it sets no distributionUrl, so the wrapper it configures is not listed",
+	warnPropertiesUndecided: "the Java releases a wrapper can run on read this properties file " +
+		"differently, so what it configures cannot be established and is not listed",
+	warnReadersDiffer: "the wrapper jar, the mvnw script and mvnw.cmd read some of the values " +
+		"this table reports from this file differently, so those values are not reported",
+	warnValuesDropped: "values in this file, or names on disk, are not in a form this table " +
+		"reads exactly, are custom distribution names, or contain a known credential format, so " +
+		"they are not reported, and the row is listed without them",
+	warnEntriesTruncated: "this folder has more entries than this scan reads, so distributions " +
+		"past the limit are not listed",
+	warnInstallUndecided: "a distribution directory in this folder has a marker or a directory " +
+		"that is a symbolic link or could not be read, so whether the wrapper reuses it is not " +
+		"reported",
+	warnVersionDiffers: "a distribution directory in this folder contains a directory whose " +
+		"name states a different version from the distribution's name, so its version is not " +
+		"reported",
+	warnDistsElsewhere: "this distribution folder is stored with a cloud storage provider, or on " +
+		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
+		"distributions in it are not listed",
+})

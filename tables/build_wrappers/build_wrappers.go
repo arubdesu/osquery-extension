@@ -1,0 +1,195 @@
+// Package build_wrappers implements the build_wrappers table: one row per Gradle or Maven wrapper
+// a project on this host configures, from gradle/wrapper/gradle-wrapper.properties and
+// .mvn/wrapper/maven-wrapper.properties at its root, and one per Gradle, Maven or mvnd
+// distribution a wrapper downloaded into the account's home, under ~/.gradle/wrapper/dists and
+// ~/.m2/wrapper/dists.
+//
+// gradlew and mvnw run a jar or script committed to the project, which downloads a build tool
+// distribution from the URL the properties file names into the account's home and runs it. A
+// project row says what a project's wrapper downloads and from which host, whether the file pins
+// the distribution's SHA-256, and the SHA-256 of the committed wrapper jar. A home row says which
+// distributions are on disk, and whether the wrapper finished installing each. The table never
+// runs a wrapper, a build tool or Java, never contacts a host, and never hashes a distribution.
+//
+// Credential handling. Every column has a value from a closed set, an integer, a value checked
+// against a version, host, hash or SHA-256 grammar, the account's name and identifiers as
+// osquery's users table reports them, or the project path. Of a distribution URL only the host is
+// reported, and only when the URL is in a form this table reads as java.net.URI does: its user
+// information, path, query and fragment never reach a column, and distribution_url_credential
+// says whether any of them looked like a credential. A home row's project_path is the
+// distribution folder, never the directory below it, whose name comes from the URL's path. The
+// project path has no grammar, because a user names their directories. It is redacted for known
+// token formats and must be absolute, clean and inside the home it was found in, or it is
+// emptied.
+package build_wrappers
+
+import (
+	"context"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// The source column's values.
+const (
+	sourceProject = "project"
+	sourceHome    = "home"
+)
+
+// wrapperEntry is one wrapper a project configures or one distribution in a home. Its string
+// fields for an INTEGER column are "1", "0" or empty, which osquery reports as NULL.
+type wrapperEntry struct {
+	Tool, Version, DistributionType, Host, Hash string
+	URLCredential                               bool
+	DistributionSHA256Recorded                  bool
+	DistributionSHA256                          string
+	ValidateURL                                 string
+	JarSHA256                                   string
+	WrapperSHA256Recorded                       bool
+	WrapperSHA256                               string
+	WrapperVersion                              string
+	Installed                                   string
+	Source, SourceFile                          string
+}
+
+// Listed reports whether the entry describes a wrapper or distribution.
+func (entry wrapperEntry) Listed() bool { return entry.Tool != "" }
+
+// BuildWrappersColumns returns the table schema. The columns run in the order the other project
+// tables use: what runs and its version, where it comes from, what verifies it, the kind of
+// record and the file it comes from, the project and user it was found for, and whether the
+// listing is complete.
+func BuildWrappersColumns() []table.ColumnDefinition {
+	return []table.ColumnDefinition{
+		// gradle, maven or mvnd.
+		table.TextColumn("tool"),
+		// The version the distribution's file or directory name states.
+		table.TextColumn("version"),
+		// bin or all for Gradle, bin for a Maven or mvnd name with -bin, otherwise empty.
+		table.TextColumn("distribution_type"),
+		// The host of distributionUrl, with its port when it has one. Empty on a home row.
+		table.TextColumn("distribution_host"),
+		// 1 when distributionUrl has user information, a known credential format or a parameter
+		// named like a credential, 0 when it has none, NULL on a home row.
+		table.IntegerColumn("distribution_url_credential"),
+		// The name of the directory the Gradle wrapper keeps the distribution in, which it
+		// derives from the URL, on a Gradle project row, and the directory's name on a home row.
+		table.TextColumn("distribution_hash"),
+		table.IntegerColumn("distribution_sha256_recorded"),
+		table.TextColumn("distribution_sha256"),
+		// Gradle's validateDistributionUrl as Boolean.parseBoolean reads it, NULL when unset.
+		table.IntegerColumn("validate_distribution_url"),
+		// The SHA-256 of the committed wrapper jar, empty when there is none.
+		table.TextColumn("wrapper_jar_sha256"),
+		// Maven's wrapperSha256Sum, which the mvnw scripts check the jar they download against.
+		table.IntegerColumn("wrapper_sha256_recorded"),
+		table.TextColumn("wrapper_sha256"),
+		// Maven's wrapperVersion, as the wrapper plugin wrote it.
+		table.TextColumn("wrapper_version"),
+		// On a home row, 1 when the wrapper finished installing the distribution and reuses it,
+		// and 0 when it does not. NULL on a project row.
+		table.IntegerColumn("installed"),
+		// project or home.
+		table.TextColumn("source"),
+		// The properties file of a project row, or the distribution folder of a home row,
+		// relative to the project or the home.
+		table.TextColumn("source_file"),
+		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
+		// OptimizedColumn alone keeps osquery from indexing it, as the other project tables do.
+		table.BigIntColumn("uid", table.OptimizedColumn()),
+		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
+		table.TextColumn("user_id"),
+		// 1 when the row's own file or folder was read in full with nothing left out, and the
+		// scan of its project was not stopped partway. 0 on every diagnostic row.
+		table.IntegerColumn("scan_complete"),
+		table.TextColumn("warning"),
+	}
+}
+
+// BuildWrappersGenerate generates the table's rows.
+func BuildWrappersGenerate(ctx context.Context, queryContext table.QueryContext,
+	socketPath string) ([]map[string]string, error) {
+	return generate(ctx, queryContext, utils.SocketClienter(socketPath))
+}
+
+// generate is BuildWrappersGenerate with the osquery client injected, so tests drive it through a
+// mock. main.go registers the table through utils.RecoverPanics.
+func generate(ctx context.Context, queryContext table.QueryContext,
+	clienter utils.OsqueryClienter) ([]map[string]string, error) {
+	userFilter, pathFilter := projectscan.Filters(queryContext)
+	found := scanner.DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	rows := make([]map[string]string, 0, len(found))
+	for _, r := range found {
+		rows = append(rows, publish(r))
+	}
+	return rows, nil
+}
+
+// The closed sets checked before a row is reported. Every value comes from a constant in this
+// package, and the check makes that a fact rather than a claim.
+var (
+	allowedSourceFiles = map[string]struct{}{gradlePropertiesFile: {}, gradleJarFile: {},
+		mavenPropertiesFile: {}, mavenJarFile: {}, gradleDistsFolder: {}, mavenDistsFolder: {}}
+	allowedTools   = map[string]struct{}{toolGradle: {}, toolMaven: {}, toolMvnd: {}}
+	allowedTypes   = map[string]struct{}{typeBin: {}, typeAll: {}}
+	allowedSources = map[string]struct{}{sourceProject: {}, sourceHome: {}}
+	allowedBits    = map[string]struct{}{"1": {}, "0": {}}
+)
+
+// publish converts a row to the strings osquery receives, checking each value against its
+// grammar again, which the parser already applied, so its form is a fact at the point the row is
+// reported.
+func publish(r row) map[string]string {
+	columns := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
+	entry := r.Entry
+	columns["tool"] = projectscan.ClosedValue(entry.Tool, allowedTools)
+	columns["version"] = ""
+	if validVersion(entry.Tool, entry.Version) {
+		columns["version"] = entry.Version
+	}
+	columns["distribution_type"] = projectscan.ClosedValue(entry.DistributionType, allowedTypes)
+	columns["distribution_host"] = ""
+	if _, ok := javaServerHost(entry.Host); ok {
+		columns["distribution_host"] = entry.Host
+	}
+	columns["distribution_hash"] = ""
+	if validHash(entry.Tool, entry.Hash) {
+		columns["distribution_hash"] = entry.Hash
+	}
+	columns["distribution_sha256"], columns["wrapper_sha256"] = "", ""
+	if sha256Re.MatchString(entry.DistributionSHA256) {
+		columns["distribution_sha256"] = entry.DistributionSHA256
+	}
+	if sha256Re.MatchString(entry.WrapperSHA256) {
+		columns["wrapper_sha256"] = entry.WrapperSHA256
+	}
+	columns["wrapper_jar_sha256"] = ""
+	if lowerSHA256Re.MatchString(entry.JarSHA256) {
+		columns["wrapper_jar_sha256"] = entry.JarSHA256
+	}
+	columns["wrapper_version"] = ""
+	if mavenVersionRe.MatchString(entry.WrapperVersion) {
+		columns["wrapper_version"] = entry.WrapperVersion
+	}
+	columns["validate_distribution_url"] = projectscan.ClosedValue(entry.ValidateURL, allowedBits)
+	columns["installed"] = projectscan.ClosedValue(entry.Installed, allowedBits)
+	columns["source"] = projectscan.ClosedValue(entry.Source, allowedSources)
+	columns["source_file"] = projectscan.ClosedValue(entry.SourceFile, allowedSourceFiles)
+	// The project-only integer columns are NULL on a home row and a diagnostic row.
+	columns["distribution_url_credential"] = ""
+	columns["distribution_sha256_recorded"] = ""
+	columns["wrapper_sha256_recorded"] = ""
+	if columns["source"] == sourceProject {
+		columns["distribution_url_credential"] = utils.BoolToIntString(entry.URLCredential)
+		columns["distribution_sha256_recorded"] = utils.BoolToIntString(
+			entry.DistributionSHA256Recorded)
+		if entry.Tool != toolGradle {
+			columns["wrapper_sha256_recorded"] = utils.BoolToIntString(entry.WrapperSHA256Recorded)
+		}
+	}
+	return columns
+}
