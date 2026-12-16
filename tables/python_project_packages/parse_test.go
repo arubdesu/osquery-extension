@@ -2,13 +2,14 @@ package python_project_packages
 
 import (
 	"fmt"
-	"math/rand"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // byName indexes a result's entries by name and version.
@@ -265,43 +266,12 @@ func TestUVURLSourceNotGit(t *testing.T) {
 	}
 }
 
-// TestTOMLLimits: nesting and the value count are measured outside strings and comments, and a
-// multi-line string that ends with extra quotes does not hide the brackets after it.
-func TestTOMLLimits(t *testing.T) {
-	deep := strings.Repeat("[", maxTOMLDepth+1)
-	for name, testCase := range map[string]struct {
-		document         string
-		tooDeep, tooMany bool
-	}{
-		"nested arrays":            {"a = " + deep + strings.Repeat("]", maxTOMLDepth+1), true, false},
-		"nested inline tables":     {"a = " + strings.Repeat("{b=", maxTOMLDepth+1), true, false},
-		"brackets in a string":     {`a = "` + deep + `"`, false, false},
-		"brackets in a literal":    {`a = '` + deep + `'`, false, false},
-		"brackets in a comment":    {"# " + deep + "\na = 1", false, false},
-		"an escaped quote":         {`a = "\"` + deep + `"`, false, false},
-		"a multi-line string":      {"a = \"\"\"\n" + deep + "\n\"\"\"", false, false},
-		"extra closing quotes":     {`a = ["""x""""` + deep, true, false},
-		"extra literal quotes":     {`a = ['''x''''` + deep, true, false},
-		"an unclosed basic string": {"a = \"" + deep + "\nb = " + deep, true, false},
-		"many values":              {"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]", false, true},
-		"a long dotted key":        {"a" + strings.Repeat(".a", maxTOMLKeyDots+1) + " = 1", true, false},
-		"a long table header":      {"[a" + strings.Repeat(".a", maxTOMLKeyDots+1) + "]", true, false},
-		"dots in a quoted key":     {`"a` + strings.Repeat(".a", maxTOMLKeyDots+1) + `" = 1`, false, false},
-		"many key parts":           {strings.Repeat("a.b = 1\n", maxTOMLValues/2+1), false, true},
-		"many floats":              {"a = [" + strings.Repeat("1.5, ", maxTOMLKeyDots+1) + "1.5]", false, false},
-	} {
-		limit := tomlLimits([]byte(testCase.document))
-		tooDeep := limit == maxTOMLDepth || limit == maxTOMLKeyDots
-		tooMany := limit == maxTOMLValues
-		if tooDeep != testCase.tooDeep || tooMany != testCase.tooMany {
-			t.Errorf("%s: deep %v many %v, want %v %v", name, tooDeep, tooMany, testCase.tooDeep,
-				testCase.tooMany)
-		}
-	}
-	// A file nested far past the decoder's recursion is refused before it is decoded, as past a
-	// limit of this scan, not malformed, and so is a valid key with more dots than the limit.
+// TestUVPastAScanLimit: a uv.lock nested far past the decoder's recursion is refused before it
+// is decoded, as past a limit of this scan, not malformed, and so is a valid key with more dots
+// than the limit.
+func TestUVPastAScanLimit(t *testing.T) {
 	for _, document := range []string{"a = " + strings.Repeat("[", 1<<20),
-		"a" + strings.Repeat(".a", maxTOMLKeyDots+1) + " = 1\n"} {
+		"a" + strings.Repeat(".a", tomlscan.MaxKeyDots+1) + " = 1\n"} {
 		result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + document))
 		if result.Malformed || !result.TooManyValues || result.ValueLimit == 0 {
 			t.Errorf("%.20q: %+v, want past a limit", document, result)
@@ -355,389 +325,31 @@ func allocatedBy(parse func([]byte) parseResult, data []byte) (parseResult, uint
 
 // maxDecodeAllocation bounds the bytes one parse of a TOML lock file may allocate: what the
 // decode estimate allows, as the estimate is an upper bound.
-const maxDecodeAllocation = maxTOMLDecodeBytes
+const maxDecodeAllocation = tomlscan.MaxDecodeBytes
 
-// TestTOMLDecodeIsBounded: a lock file just under the value cap and the decode estimate, made of
-// the values and paths that cost the decoder most, allocates at most its estimate and the cap,
-// and the entry cap bounds what is listed from it.
-func TestTOMLDecodeIsBounded(t *testing.T) {
-	number := strconv.Itoa
-	packagesAtTheCap := func() string {
-		var built strings.Builder
-		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
-		for index := range maxTOMLValues/7 - 1 {
-			built.WriteString("[[package]]\nname = \"p" + number(index) +
-				"\"\nversion = \"1.0\"\nsource = { registry = \"r\" }\n")
-		}
-		return built.String()
+// TestUVDecodeIsBounded: a uv.lock of package records just under the value cap allocates at most
+// the decode cap, and the entry cap bounds what is listed from it.
+func TestUVDecodeIsBounded(t *testing.T) {
+	var built strings.Builder
+	built.WriteString("version = 1\nrequires-python = \">=3.9\"\n")
+	for index := range tomlscan.MaxValues/7 - 1 {
+		built.WriteString("[[package]]\nname = \"p" + strconv.Itoa(index) +
+			"\"\nversion = \"1.0\"\nsource = { registry = \"r\" }\n")
 	}
-	// fit returns the largest count of repeated parts, each adding perValues to the value count,
-	// that both the value cap and the decode estimate allow.
-	fit := func(document func(int) string, perValues int) string {
-		low, high := 1, maxTOMLValues/perValues-4
-		for low < high {
-			middle := (low + high + 1) / 2
-			if tomlDecodeBytes([]byte(document(middle))) <= maxTOMLDecodeBytes {
-				low = middle
-			} else {
-				high = middle - 1
-			}
-		}
-		return document(low)
+	data := []byte(built.String())
+	start := time.Now()
+	result, allocated := allocatedBy(parseUV, data)
+	t.Logf("%d bytes, %.1f MiB allocated, %v", len(data), float64(allocated)/(1<<20),
+		time.Since(start))
+	if result.TooManyValues || result.Malformed || result.Unsupported || result.NumberUnreadable {
+		t.Errorf("%+v, want it decoded just under the cap", result)
 	}
-	header := "version = 1\nrequires-python = \">=3.9\"\n"
-	path := strings.Repeat(".a", maxTOMLKeyDots)
-	// Keys or headers with the most dots the scan accepts, each dot a table the decoder builds,
-	// with or without a long table name above the keys.
-	dotted := func(line func(int) string, above string) func() string {
-		return func() string {
-			return fit(func(count int) string {
-				var built strings.Builder
-				built.WriteString(header + above)
-				for index := range count {
-					built.WriteString(line(index))
-				}
-				return built.String()
-			}, maxTOMLKeyDots+1)
-		}
+	if !raceEnabled && allocated > maxDecodeAllocation {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, maxDecodeAllocation)
 	}
-	dottedKey := func(index int) string { return "k" + number(index) + path + " = 1\n" }
-	dottedHeader := func(index int) string { return "[k" + number(index) + path + "]\n" }
-	// Repeated lines or elements under one table header, as many as the estimate allows.
-	repeated := func(above string, item func(int) string, after string) func() string {
-		return func() string {
-			return fit(func(count int) string {
-				var built strings.Builder
-				built.WriteString(header + above)
-				for index := range count {
-					built.WriteString(item(index))
-				}
-				return built.String() + after
-			}, 2)
-		}
-	}
-	key := func(index int) string { return "k" + number(index) + " = 1\n" }
-	emptyTable := func(int) string { return "{}, " }
-	emptyArray := func(int) string { return "[], " }
-	long := func(length int) string { return "[" + strings.Repeat("a", length) + "]\n" }
-	dottedTables := ""
-	for index := range 25 {
-		dottedTables += "a" + number(index) + path + " = {"
-	}
-	// Keys in inline tables nested 25 deep under a header, each table's key with 8 dots, as many
-	// as the estimate allows.
-	nested := func() string {
-		inner := "a" + path
-		return fit(func(count int) string {
-			var built strings.Builder
-			built.WriteString(header + "[" + inner + "]\n")
-			built.WriteString(strings.Repeat(inner+" = { ", 25))
-			for index := range count {
-				if index > 0 {
-					built.WriteString(", ")
-				}
-				built.WriteString("k" + number(index) + " = 1")
-			}
-			return built.String() + strings.Repeat(" }", 25) + "\n"
-		}, 2)
-	}
-	escapedTables := strings.Repeat(`"`+strings.Repeat(`\e`, 300)+`" = { `, 20)
-	element := func(value string) func(int) string { return func(int) string { return value + ", " } }
-	for name, build := range map[string]func() string{
-		"distinct keys":                    repeated("", key, ""),
-		"times in an array":                repeated("x = [", element("00:00"), "]\n"),
-		"dates with offsets in an array":   repeated("x = [", element("2006-01-02t15:04+00:01"), "]\n"),
-		"floats in an array":               repeated("x = [", element("-1.5e-300"), "]\n"),
-		"keys under a name of \\e escapes": repeated("[\""+strings.Repeat(`\e`, 1<<13)+"\"]\n", key, ""),
-		"empty tables under \\e-escaped keys": repeated("k = { "+escapedTables+"x = [", emptyTable,
-			"]"+strings.Repeat("}", 20)+" }\n"),
-		"a comment past 32 KiB": func() string { return header + "#" + strings.Repeat("a", 32768) },
-		"a date with a long fraction": func() string {
-			return header + "x = 2024-01-15 07:32:00." + strings.Repeat("9", 2_000_000) + "\n"
-		},
-		"dotted keys in nested dotted tables": func() string {
-			return fit(func(count int) string {
-				var built strings.Builder
-				built.WriteString(header + "[a" + path + "]\n" + strings.Repeat("a"+path+"={", 30))
-				for index := range count {
-					if index > 0 {
-						built.WriteString(",")
-					}
-					built.WriteString("a.a.a.a.a.a.a.a.k" + number(index) + "=1")
-				}
-				return built.String() + strings.Repeat("}", 30) + "\n"
-			}, maxTOMLKeyDots+1)
-		},
-		"a multi-line string": func() string {
-			return header + "x = \"\"\"" + strings.Repeat("a", 7<<20) + "\"\"\"\n"
-		},
-		"nested inline tables":           nested,
-		"a long table name":              repeated(long(1<<18), key, ""),
-		"keys under a header":            repeated(long(200), key, ""),
-		"empty tables under a long name": repeated(long(1<<16)+"x = [", emptyTable, "]\n"),
-		"empty arrays under a long key":  repeated(strings.Repeat("k", 1<<16)+" = [", emptyArray, "]\n"),
-		"keys under a quoted name":       repeated("['"+strings.Repeat("\t", 1<<14)+"']\n", key, ""),
-		"keys under an escaped name": repeated("[\""+strings.Repeat(`\"`, 1<<13)+"\"]\n", key,
-			""),
-		"empty tables under dotted keys": repeated("k = { "+dottedTables+"x = [", emptyTable,
-			"]"+strings.Repeat("}", 25)+" }\n"),
-		"dotted keys":    dotted(dottedKey, ""),
-		"dotted headers": dotted(dottedHeader, ""),
-		"dotted keys under a long table name": dotted(dottedKey,
-			"["+strings.Repeat("h", 1700)+"]\n"),
-		"inline tables": func() string {
-			return "version = 1\nrequires-python = \">=3.9\"\na = [" + strings.Repeat("{},", maxTOMLValues/2-3) + "{}]\n"
-		},
-		"package records": packagesAtTheCap,
-	} {
-		data := []byte(build())
-		start := time.Now()
-		result, allocated := allocatedBy(parseUV, data)
-		t.Logf("%s: %d bytes, %.1f MiB allocated, %v", name, len(data), float64(allocated)/(1<<20),
-			time.Since(start))
-		if result.TooManyValues || result.Malformed || result.Unsupported || result.NumberUnreadable {
-			t.Errorf("%s: %+v, want it decoded just under the cap", name, result)
-		}
-		if !raceEnabled && allocated > maxDecodeAllocation {
-			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxDecodeAllocation)
-		}
-		// Listing package records allocates past decoding, which the estimate does not cover, and
-		// the checks after decoding, the first use of a regular expression's matcher included,
-		// allocate a small constant amount.
-		if estimate := tomlDecodeBytes(data); !raceEnabled && name != "package records" &&
-			allocated > uint64(estimate)+64<<10 {
-			t.Errorf("%s: allocated %d bytes, estimated %d", name, allocated, estimate)
-		}
-		if name == "package records" && (len(result.Entries) != maxEntriesPerFile || !result.Truncated) {
-			t.Errorf("package records: %d entries, truncated %v, want the entry cap", len(result.Entries),
-				result.Truncated)
-		}
-	}
-}
-
-// TestTOMLDecodeBytesBoundsMalformed: a malformed lock file under the decode estimate allocates at
-// most what the estimate allows before the decoder refuses it: long numbers, words and dates the
-// TestTOMLKeyWhiteSpaceNotCharged: white space around a dotted key or header is not part of the
-// key the decoder builds, so it costs only its bytes in the file.
-func TestTOMLKeyWhiteSpaceNotCharged(t *testing.T) {
-	padding := strings.Repeat(" ", 10000)
-	for _, lines := range [][2]string{
-		{"a.b.c.d.e.f.g.h = 1\n", padding + "a . b.c.d.e.f.g.h" + padding + "= 1\n"},
-		{"[a.b.c.d]\nx = 1\n", "[" + padding + "a.b.c.d" + padding + "]\nx = 1\n"},
-		{"t = { a.b.c = 1 }\n", "t = {" + padding + "a.b.c" + padding + "= 1 }\n"},
-	} {
-		plain, padded := tomlDecodeBytes([]byte(lines[0])), tomlDecodeBytes([]byte(lines[1]))
-		if want := plain + tomlFileByteCost*(len(lines[1])-len(lines[0])); padded != want {
-			t.Errorf("%q: %d, want %d", lines[1][:20], padded, want)
-		}
-	}
-}
-
-// lexer collects and parses, and the lines an error's position splits the file into.
-func TestTOMLDecodeBytesBoundsMalformed(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector allocates for itself")
-	}
-	repeat := strings.Repeat
-	for name, body := range map[string]string{
-		"exponents":                     "x = 1" + repeat("e1", 1_000_000),
-		"decimal points":                "x = -" + repeat("1.", 1_000_000),
-		"a word":                        "x = " + repeat("a", 2_000_000),
-		"a word after true":             "x = true" + repeat("a", 2_000_000),
-		"a word of runes":               "x = " + repeat("é", 1_000_000),
-		"a word in an array":            "x = [1, " + repeat("a", 2_000_000),
-		"a word in a table":             "x = { y = " + repeat("a", 2_000_000),
-		"dates":                         "x = " + repeat("2026-01-01T07:32:00Z", 100_000),
-		"digits":                        "x = " + repeat("1", 2_000_000),
-		"hexadecimal digits":            "x = 0x" + repeat("f", 2_000_000),
-		"lines after an error":          "x = nope" + repeat("\n", 2_000_000),
-		"lines before an error":         repeat("\n", 2_000_000) + "?",
-		"an unclosed multi-line string": "x = \"\"\"" + repeat("a\n", 1_000_000),
-		"a date and letters":            "x = 2026-01-02 " + repeat("t", 2_000_000),
-		"digits after a dash":           "x = 1- " + repeat("1", 2_000_000),
-		"letters after a dash":          "x = 1-" + repeat("t", 2_000_000),
-		"spaces in a date":              "x = 2024-01-15" + repeat(" ", 2_000_000) + "07:32:00",
-		"an exponent run and a colon":   "x = 1" + repeat("e1", 1_000_000) + ":",
-	} {
-		data := []byte("version = 1\nrequires-python = \">=3.9\"\n" + body + "\n")
-		estimate := tomlDecodeBytes(data)
-		result, allocated := allocatedBy(parseUV, data)
-		// A run of dots past the key-dot limit is past a pre-scan limit, and a run of digits is a
-		// number past the decoder's range.
-		refused := result.Malformed || result.TooManyValues || result.NumberUnreadable
-		if !refused || estimate > maxTOMLDecodeBytes || allocated > uint64(estimate) {
-			t.Errorf("%s: malformed %v, %d bytes allocated, estimated %d", name, result.Malformed,
-				allocated, estimate)
-		}
-	}
-}
-
-// tomlDocument writes random TOML documents that mix what costs the decoder most: table headers
-// and arrays of tables, keys with up to 8 dots, bare and quoted parts from 1 byte to a long length,
-// quoted parts of `\e` and tab escapes, nested inline tables, wide arrays of values, of one value,
-// of empty inline tables, of empty arrays and of inline tables, and integers, floats, booleans,
-// dates and times, and strings with escapes or on many lines.
-type tomlDocument struct {
-	random             *rand.Rand
-	built              strings.Builder
-	parts, long, width int
-	limit              int
-	// depth is how deep values nest, 6 or, for nested dotted inline tables, 30.
-	depth int
-	// flat writes keys of one part of at most 3 bytes and arrays of one value, so values cost
-	// more than paths.
-	flat bool
-}
-
-// part is a key part, unique in the document so no key is defined twice.
-func (document *tomlDocument) part() string {
-	document.parts++
-	lengths := []int{1, 3, 8, 30, 200, document.long}
-	if document.flat {
-		lengths = lengths[:2]
-	}
-	length, unique := lengths[document.random.Intn(len(lengths))], strconv.Itoa(document.parts)
-	switch document.random.Intn(4) {
-	case 0:
-		return `"` + strings.Repeat(`\e`, length) + unique + `"`
-	case 1:
-		return `"` + strings.Repeat(`\t`, length) + unique + `"`
-	}
-	return strings.Repeat("a", length) + unique
-}
-
-// tomlScalars are values of each kind the decoder reads differently.
-var tomlScalars = []string{"1", "-9223372036854775808", "0x1f", "1_000", "1.5", "-1.5e-300",
-	"1_000.000_1", "inf", "nan", "true", "false", "00:00", "07:32:00.123456789", "2006-01-02",
-	"2006-01-02t15:04+00:01", "2006-01-02T15:04:05.999999999-07:00", "2006-01-02 15:04:05",
-	"1979-05-27T07:32:00Z", "1979-05-27 07:32:00.999999", `"s\t"`, `"\e\e"`, "'s'", "\"\"\"\nline\nline\n\"\"\"", "'''\nline\n'''"}
-
-func (document *tomlDocument) key() string {
-	parts := make([]string, 1+document.random.Intn(maxTOMLKeyDots+1))
-	if document.flat {
-		parts = parts[:1]
-	}
-	for index := range parts {
-		parts[index] = document.part()
-	}
-	return strings.Join(parts, ".")
-}
-
-func (document *tomlDocument) full() bool { return document.built.Len() > document.limit }
-
-func (document *tomlDocument) value(depth int) {
-	choice := document.random.Intn(7)
-	if depth > document.depth || document.full() {
-		choice = 0
-	} else if document.flat {
-		choice = document.random.Intn(5)
-	}
-	switch choice {
-	case 0, 1:
-		document.built.WriteString(tomlScalars[document.random.Intn(len(tomlScalars))])
-	case 2, 3, 4:
-		document.built.WriteString("[")
-		element, scalar := document.random.Intn(5), tomlScalars[document.random.Intn(len(tomlScalars))]
-		if document.flat {
-			element = 3
-		}
-		for index := range document.random.Intn(document.width) {
-			if document.full() {
-				break
-			}
-			if index > 0 {
-				document.built.WriteString(",")
-			}
-			switch element {
-			case 0:
-				document.built.WriteString("{}")
-			case 1:
-				document.built.WriteString("[]")
-			case 2:
-				document.inline(depth + 1)
-			case 3:
-				document.built.WriteString(scalar)
-			default:
-				document.value(depth + 1)
-			}
-		}
-		document.built.WriteString("]")
-	default:
-		document.inline(depth + 1)
-	}
-}
-
-func (document *tomlDocument) inline(depth int) {
-	document.built.WriteString("{")
-	for index := range document.random.Intn(4) {
-		if document.full() {
-			break
-		}
-		if index > 0 {
-			document.built.WriteString(", ")
-		}
-		document.built.WriteString(document.key() + " = ")
-		document.value(depth + 1)
-	}
-	document.built.WriteString("}")
-}
-
-func (document *tomlDocument) write(sections, keys int) []byte {
-	for range sections {
-		switch document.random.Intn(3) {
-		case 0:
-			document.built.WriteString("[" + document.key() + "]\n")
-		case 1:
-			document.built.WriteString("[[t" + strconv.Itoa(document.random.Intn(3)) + "]]\n")
-		}
-		for range 1 + document.random.Intn(keys) {
-			if document.full() {
-				break
-			}
-			document.built.WriteString(document.key() + " = ")
-			document.value(0)
-			document.built.WriteString("\n")
-		}
-	}
-	return []byte(document.built.String())
-}
-
-// TestTOMLDecodeBytesBoundsTheDecoder: for random documents the decoder reads, what decoding
-// allocates is at most what tomlDecodeBytes estimates.
-func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector allocates for itself")
-	}
-	worst, decoded := 0.0, 0
-	for seed := range 400 {
-		random := rand.New(rand.NewSource(int64(seed)))
-		document := &tomlDocument{random: random, long: []int{50, 2000, 1 << 16}[seed%3],
-			width: []int{4, 64, 2048}[seed/3%3], limit: 128 << 10, flat: seed%4 == 3, depth: []int{6, 30}[seed/2%2]}
-		data := document.write(1+random.Intn(20), 1+random.Intn(30))
-		estimate := tomlDecodeBytes(data)
-		if estimate > maxTOMLDecodeBytes {
-			continue
-		}
-		result, allocated := allocatedBy(func(data []byte) parseResult {
-			_, result, _ := decodeTOML(data)
-			return result
-		}, data)
-		if result.Malformed || result.NumberUnreadable {
-			t.Fatalf("seed %d: the document is not TOML the decoder reads: %+v", seed, result)
-		}
-		if result.TooManyValues {
-			continue
-		}
-		decoded++
-		worst = max(worst, float64(allocated)/float64(estimate))
-		if allocated > uint64(estimate) {
-			t.Errorf("seed %d: %d bytes allocated, estimated %d", seed, allocated, estimate)
-		}
-	}
-	t.Logf("%d documents decoded, at most %.2f of the estimate allocated", decoded, worst)
-	// 300 of the 400 decode, so a pre-scan that refuses most of them fails here.
-	if decoded < 200 {
-		t.Errorf("%d documents decoded, want at least 200", decoded)
+	if len(result.Entries) != maxEntriesPerFile || !result.Truncated {
+		t.Errorf("%d entries, truncated %v, want the entry cap", len(result.Entries),
+			result.Truncated)
 	}
 }
 
@@ -2726,7 +2338,7 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 // Pipfile, which pipenv reads in Python's text mode, has such a carriage return read as a line
 // feed, so the scans see what tomlkit parses, and a Pipfile with one is no longer unusable.
 func TestTOMLBareCarriageReturn(t *testing.T) {
-	deep := "x = " + strings.Repeat("[", maxTOMLDepth+8) + strings.Repeat("]", maxTOMLDepth+8) + "\n"
+	deep := "x = " + strings.Repeat("[", tomlscan.MaxDepth+8) + strings.Repeat("]", tomlscan.MaxDepth+8) + "\n"
 	for name, testCase := range map[string]struct {
 		data      string
 		malformed bool

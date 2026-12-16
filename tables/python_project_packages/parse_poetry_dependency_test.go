@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // TestPoetryCoreRequirementCases runs poetry-core 2.5.0's own requirement cases, extracted from
@@ -377,7 +379,7 @@ func TestPoetryLongConstraintAllocation(t *testing.T) {
 		"python-versions": lock(parts),
 		"extras":          lock("*", "[package.extras]", `e = ["b `+strings.TrimSuffix(strings.Repeat("==1,", 1_500_000), ",")+`"]`),
 	} {
-		if len(data) > maxLockfileSize || tomlLimits(data) != 0 {
+		if len(data) > maxLockfileSize || tomlscan.CheckLimits(data, tomlscan.Options{}) != 0 {
 			t.Fatalf("%s: past a limit", name)
 		}
 		_, decoding := allocatedBy(func(data []byte) parseResult {

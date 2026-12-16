@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // Poetry 2.5.3 installs a package whose poetry.lock source type is `legacy` from the repository
@@ -88,7 +90,7 @@ func readPyprojectSources(data []byte) pyprojectSources {
 	if !present {
 		return sources
 	}
-	tables, isList := tableList(value)
+	tables, isList := tomlscan.TableList(value)
 	if !isList || value == nil {
 		return pyprojectSources{}
 	}

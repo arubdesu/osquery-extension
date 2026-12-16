@@ -11,11 +11,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
-	"unicode/utf8"
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // lockEntry is one package a lock file pins: the name and version the file records, where it is
@@ -74,10 +75,10 @@ type parseResult struct {
 	ErrorLine int
 	// Malformed is true when the file is not a lock file the tool that wrote it reads. Nothing is
 	// listed from it. Unsupported is true when the file declares a format version this parser does
-	// not read, and TooManyValues when a TOML file nests deeper than maxTOMLDepth, has a key with
-	// more dots than maxTOMLKeyDots, more keys, values and tables than maxTOMLValues, or would
-	// allocate more than maxTOMLDecodeBytes to decode, or a JSON file nests deeper than
-	// maxJSONDepth, and nothing is listed from either.
+	// not read, and TooManyValues when a TOML file nests deeper than tomlscan.MaxDepth, has a
+	// key with more dots than tomlscan.MaxKeyDots, more keys, values and tables than
+	// tomlscan.MaxValues, or would allocate more than tomlscan.MaxDecodeBytes to decode, or a JSON
+	// file nests deeper than maxJSONDepth, and nothing is listed from either.
 	Malformed     bool
 	Unsupported   bool
 	TooManyValues bool
@@ -88,8 +89,9 @@ type parseResult struct {
 	// first error, so the part of the file after the number is not checked, and a later syntax
 	// error is reported only once the number is changed.
 	NumberUnreadable bool
-	// ValueLimit is the limit TooManyValues reached: maxTOMLDepth, maxTOMLKeyDots, maxTOMLValues,
-	// maxTOMLDecodeBytes for what the decode would allocate, or maxJSONDepth.
+	// ValueLimit is the limit TooManyValues reached: tomlscan.MaxDepth, tomlscan.MaxKeyDots,
+	// tomlscan.MaxValues, tomlscan.MaxDecodeBytes for what the decode would allocate, or
+	// maxJSONDepth.
 	ValueLimit int
 	// SearchAll is a Pipfile.lock listed as pipenv installs it when the Pipfile sets
 	// `install_search_all_sources`: with several sources, every index host withheld, and with one,
@@ -120,21 +122,6 @@ const maxEntriesPerFile = 10000
 // merged or dropped: package records, and separately the dependency names a root or workspace
 // member declares.
 const maxRecordsPerFile = 4 * maxEntriesPerFile
-
-// maxTOMLValues bounds the keys, key parts, array elements, inline tables and table headers a TOML
-// lock file may have before it is decoded. The decoder builds the whole document in memory, at up
-// to about 960 bytes of allocation for each of them, and maxTOMLDecodeBytes bounds the rest.
-// apache/airflow's uv.lock, 3.3 MB with 1,006 packages, has about 122,800.
-const maxTOMLValues = 150000
-
-// maxTOMLDepth bounds the arrays and inline tables a TOML lock file nests, checked before it is
-// decoded, because the decoder recurses once per level. uv and Poetry nest four deep.
-const maxTOMLDepth = 32
-
-// maxTOMLKeyDots bounds the dots in one key or table header of a TOML lock file, checked before it
-// is decoded, because the decoder's allocation for a key grows with the square of its parts. uv
-// and Poetry write at most two.
-const maxTOMLKeyDots = 8
 
 // The caps on reported values. A value over a cap is dropped and counted like one outside the
 // grammar, never truncated.
@@ -995,265 +982,6 @@ func asciiDigits(text string) bool {
 	return true
 }
 
-// tomlLimits scans a TOML document once, outside strings and comments, and returns the first limit
-// it passes, or 0: maxTOMLDepth when its arrays and inline tables nest deeper, maxTOMLKeyDots when
-// a dotted key has more dots, and maxTOMLValues when it has more keys, key parts, array
-// separators, inline tables and table headers, counting `=`, `.`, `,`, `[` and `{`. It runs
-// before the document is decoded, so a crafted file is refused in one linear pass that keeps
-// nothing. The decoder builds a table for each part of a dotted key or table header and walks the
-// key's path again for each part, so the dots are both counted and bounded per key. A dot in a
-// number or a date counts too, which uv and Poetry do not write outside strings. A multi-line
-// string's closing delimiter is the last three quotes of a run of three to five, as TOML allows
-// one or two quotes before it, so a bracket after it is counted. A single-line string ends at its
-// closing quote or at the end of the line, so a bracket the scan wrongly takes as inside an
-// unclosed string is one the decoder refuses anyway.
-func tomlLimits(data []byte) int {
-	depth, values, keyDots := 0, 0, 0
-	for index := 0; index < len(data); index++ {
-		char := data[index]
-		switch char {
-		case '#':
-			for index < len(data) && data[index] != '\n' {
-				index++
-			}
-			keyDots = 0
-		case '"', '\'':
-			index = skipTOMLString(data, index)
-		case '[', '{':
-			depth++
-			values++
-			keyDots = 0
-			if depth > maxTOMLDepth {
-				return maxTOMLDepth
-			}
-		case ']', '}':
-			if depth > 0 {
-				depth--
-			}
-			keyDots = 0
-		case '=', ',':
-			values++
-			keyDots = 0
-		case '\n':
-			keyDots = 0
-		case '.':
-			values++
-			keyDots++
-			if keyDots > maxTOMLKeyDots {
-				return maxTOMLKeyDots
-			}
-		}
-		if values > maxTOMLValues {
-			return maxTOMLValues
-		}
-	}
-	return 0
-}
-
-// maxTOMLDecodeBytes bounds what decoding a TOML lock file may allocate, as tomlDecodeBytes
-// estimates it before the file is decoded. The estimate is an upper bound on what BurntSushi/toml
-// v1.6.0 allocates, so no file that passes allocates more. apache/airflow's uv.lock, 3.3 MB and
-// the largest of 42 real lock files measured, is estimated at about 120 MiB and allocates about
-// 52 MiB to decode.
-const maxTOMLDecodeBytes = 256 << 20
-
-// What the decoder allocates, as tomlDecodeBytes charges it. Every key, table header, inline table
-// and value array makes the decoder build its full path, the parts above it and its own, as a new
-// string, sized at 25 bytes a part, up to 32 with the allocator's size classes, and grown as it is
-// written (`Key.String`), up to about six
-// times the path's bytes when long parts outgrow that size, and up to 24 times for the bytes of a
-// quoted part, which is escaped again, up to three times as long for a TOML 1.1 `\e`, and copied.
-// Each also copies the path into slices of 16 bytes a part, and makes map entries, maps and slices
-// of a fixed size. A value costs by its kind: a date or time is tried against up to seven layouts,
-// each failure an error, a float is split and rewritten, and a bare word other than a number is
-// collected rune by rune, four bytes each, and named in an error.
-const (
-	tomlPartBytes        = 32
-	tomlPathByteCost     = 6
-	tomlQuotedByteCost   = 24
-	tomlSliceBytes       = 64
-	tomlEscapedByteCost  = 8
-	tomlFileByteCost     = 5
-	tomlBaseBytes        = 16 << 10
-	tomlLineBytes        = 32
-	tomlHeaderBytes      = 1000
-	tomlKeyBytes         = 900
-	tomlInlineTableBytes = 700
-	tomlArrayBytes       = 200
-	tomlElementBytes     = 64
-	tomlScalarBytes      = 128
-	tomlFloatBytes       = 192
-	tomlDatetimeBytes    = 1024
-	tomlValueByteCost    = 16
-	tomlWordByteCost     = 48
-	tomlFloatByteCost    = 80
-)
-
-// tomlPath is a key path as the decoder's string building costs it: the bytes it allocates to
-// build the path once, and its parts.
-type tomlPath struct{ cost, parts int }
-
-// tomlDecodeBytes scans a TOML document once, outside strings and comments, and returns an upper
-// bound on what BurntSushi/toml v1.6.0 allocates to decode it, or a number above
-// maxTOMLDecodeBytes as soon as the bound passes it. It follows the decoder's parser
-// (`parser.topLevel`, `valueArray`, `valueInlineTable`, `addContext`, `setValue` and `setType`),
-// which builds a path's string each time it records or looks up a key:
-//   - a table header with k parts: once for its type and up to four times for each part above
-//     it, which it marks as an implied table, looks up and unmarks, so 4k-3 times.
-//   - a key with m parts, under the header, inline table or array it is in: the same 4m-3 times.
-//   - an inline table or value array directly after its key: four times, once to mark it and
-//     three times when the key's value replaces the mark, and once as an element of an array.
-//
-// Each adds tomlSliceBytes a part for the path's slices and a fixed size for its maps and entries.
-// The file is copied about five times as it is read, and split into lines for an error's
-// position, a basic string with a backslash, and every multi-line basic string, is rebuilt as its
-// escapes are replaced, and each value is charged by its kind (tomlValueBytes). It runs after
-// tomlLimits, which bounds the nesting it follows. A table header is a `[` or `[[` at the start of
-// a line outside any value.
-func tomlDecodeBytes(data []byte) int {
-	var contexts []tomlPath
-	// inArray is, for each context, whether it is a value array, whose elements are values, or an
-	// inline table, whose entries start with a key.
-	var inArray []bool
-	var header, lastKey tomlPath
-	// blank counts the white space outside strings since keyStart or headerStart, which is not
-	// part of the key the decoder builds.
-	keyStart, dots, quoted, blank := 0, 0, 0, 0
-	lines := bytes.Count(data, []byte("\n"))
-	total := tomlBaseBytes + tomlFileByteCost*len(data) + tomlLineBytes*lines
-	lineStart, afterEquals, inHeader, headerStart, valueStart := true, false, false, 0, false
-	context := func() tomlPath {
-		if len(contexts) == 0 {
-			return header
-		}
-		return contexts[len(contexts)-1]
-	}
-	// path is the cost of the key or header from start to end, with its dots and quoted bytes.
-	path := func(start, end int) tomlPath {
-		bare := max(end-start-quoted-blank, 0)
-		return tomlPath{tomlPathByteCost*bare + tomlQuotedByteCost*quoted +
-			tomlPartBytes*(dots+1), dots + 1}
-	}
-	// charge adds a path built times times, and its slices: a key or header of k parts, built
-	// 4k-3 times, copies its context into up to three new slices for each implied table
-	// (`addImplicitContext`) and three more for itself.
-	charge := func(at tomlPath, times int) {
-		total += times*at.cost + tomlSliceBytes*(1+times/4)*at.parts
-	}
-	// open charges a value array or inline table, built four times directly after its key and
-	// once as an element of an array, and makes its path the context of the values inside it.
-	open := func(fixed int, array bool) {
-		at, times := context(), 1
-		if afterEquals {
-			at, times = lastKey, 4
-		}
-		total += fixed
-		charge(at, times)
-		contexts, inArray = append(contexts, at), append(inArray, array)
-		afterEquals, valueStart = false, array
-	}
-	closeContext := func() {
-		if len(contexts) > 0 {
-			contexts, inArray = contexts[:len(contexts)-1], inArray[:len(inArray)-1]
-		}
-		valueStart = false
-	}
-	for index := 0; index < len(data) && total <= maxTOMLDecodeBytes; index++ {
-		switch char := data[index]; char {
-		case ' ', '\t', '\r':
-			blank++
-			continue
-		case '\n':
-			blank++
-			if len(contexts) == 0 {
-				keyStart, dots, quoted, blank = index+1, 0, 0, 0
-			}
-			lineStart, afterEquals = true, false
-			continue
-		case '#':
-			// A comment is not part of the key the decoder builds, as white space is not.
-			start := index
-			for index+1 < len(data) && data[index+1] != '\n' {
-				index++
-			}
-			blank += index - start + 1
-			continue
-		case '"', '\'':
-			end := skipTOMLString(data, index)
-			length := min(end+1, len(data)) - index
-			quoted += length
-			multiline := bytes.HasPrefix(data[index:], []byte(`"""`))
-			if char == '"' && (multiline || bytes.IndexByte(data[index:index+length], '\\') >= 0) {
-				total += tomlEscapedByteCost * length
-			}
-			if valueStart {
-				total += tomlScalarBytes
-			}
-			index, afterEquals, valueStart = end, false, false
-		case '[':
-			if len(contexts) == 0 && lineStart {
-				inHeader = true
-				if index+1 < len(data) && data[index+1] == '[' {
-					index++
-				}
-				headerStart, dots, quoted, blank = index+1, 0, 0, 0
-			} else {
-				open(tomlArrayBytes, true)
-			}
-		case ']':
-			if inHeader {
-				header, inHeader = path(headerStart, index), false
-				total += tomlHeaderBytes
-				charge(header, 4*dots+1)
-				if index+1 < len(data) && data[index+1] == ']' {
-					index++
-				}
-			} else {
-				closeContext()
-			}
-		case '{':
-			open(tomlInlineTableBytes, false)
-			keyStart, dots, quoted, blank = index+1, 0, 0, 0
-		case '}':
-			closeContext()
-		case ',':
-			total += tomlElementBytes
-			keyStart, dots, quoted, blank = index+1, 0, 0, 0
-			afterEquals = false
-			valueStart = len(inArray) > 0 && inArray[len(inArray)-1]
-		case '.':
-			dots++
-			afterEquals = false
-		case '=':
-			own, above := path(keyStart, index+1), context()
-			lastKey = tomlPath{above.cost + own.cost, above.parts + own.parts}
-			total += tomlKeyBytes
-			charge(lastKey, 4*dots+1)
-			afterEquals, valueStart = true, true
-		default:
-			if valueStart {
-				// A bare value: a number, date, time, boolean or a word the decoder refuses. A
-				// date or time runs on through spaces, as the lexer reads one (`lexDatetime`).
-				end := index
-				if tomlDatetime(data[index:]) {
-					for end < len(data) && (data[end] >= '0' && data[end] <= '9' ||
-						bytes.IndexByte([]byte("-:Tt .Zz+"), data[end]) >= 0) {
-						end++
-					}
-				}
-				for end < len(data) && bytes.IndexByte([]byte(" \t\r\n,]}#"), data[end]) < 0 {
-					end++
-				}
-				total += tomlValueBytes(data[index:end])
-				index, valueStart = end-1, false
-			}
-			afterEquals = false
-		}
-		lineStart = false
-	}
-	return total
-}
-
 // tomlDatetime reports whether a bare value is read as a date or time: digits followed by a `-`
 // or `:` (`lexNumberOrDate`).
 func tomlDatetime(value []byte) bool {
@@ -1262,24 +990,6 @@ func tomlDatetime(value []byte) bool {
 		digits++
 	}
 	return digits > 0 && digits < len(value) && (value[digits] == '-' || value[digits] == ':')
-}
-
-// tomlValueBytes returns what the decoder allocates for one bare value, by its kind as the lexer
-// reads it: a word starting with a letter, which is `true`, `false`, `inf` or `nan` or an error
-// that collects it rune by rune, a date or time, a float, which has a `.`, an exponent or a
-// letter, and an integer. The bytes it is charged for are an upper bound on the token the lexer
-// reads, as a scan to the next space or delimiter, or through spaces for a date or time.
-func tomlValueBytes(token []byte) int {
-	first, length := token[0], len(token)
-	switch {
-	case first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z' || first >= 0x80:
-		return tomlFloatBytes + tomlWordByteCost*length
-	case tomlDatetime(token):
-		return tomlDatetimeBytes + tomlWordByteCost*length
-	case bytes.ContainsAny(token, ".eEinaf"):
-		return tomlFloatBytes + tomlFloatByteCost*length
-	}
-	return tomlScalarBytes + tomlValueByteCost*length
 }
 
 // skipTOMLString returns the index of the last byte of the string that starts at index: a basic
@@ -1320,15 +1030,16 @@ func skipTOMLString(data []byte, index int) int {
 	return len(data)
 }
 
-// decodeTOML checks a TOML lock file's nesting, value count and estimated decode allocation and
-// decodes it into a generic document, or returns the result that refuses it: not TOML, or a
-// date-time offset the tools refuse (tomlDatetimes), is malformed, with the line of the first
-// syntax error or of that value, a number past the decoder's range is NumberUnreadable, and a
-// file past a pre-scan limit or the estimate is TooManyValues. A second of 60 and a date or
+// decodeTOML checks a TOML lock file's nesting, value count and estimated decode allocation with
+// tomlscan's limits and decodes it into a generic document, or returns the result that refuses
+// it: not UTF-8, a carriage return that is not part of CRLF, not TOML, or a date-time offset the
+// tools refuse (tomlDatetimes), is malformed, with the line of the first syntax error or of that
+// value, a number past the decoder's range is NumberUnreadable, and a file past a pre-scan limit
+// or the estimate is TooManyValues, with the limit it passed. A second of 60 and a date or
 // date-time in year 0000 are refused, as Python's tomllib, tomli and tomlkit refuse them. When
-// tomlDatetimes stops at maxTOMLDepth, the decoder's refusal is returned when it refuses the file,
-// and the file is TooManyValues when the decoder accepts it or when the stopped scan had begun a
-// leap second copy.
+// tomlDatetimes stops at tomlscan.MaxDepth, the decoder's refusal is returned when it refuses the
+// file, and the file is TooManyValues when the decoder accepts it or when the stopped scan had
+// begun a leap second copy.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	document, _, refused, ok := decodeTOMLKeys(data, false)
 	return document, refused, ok
@@ -1336,6 +1047,9 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 
 // decodeTOMLKeys is decodeTOML that also returns the decoder's metadata, whose key list is in
 // document order, and, when leapSeconds is set, reads a second of 60 as uv's toml_datetime does.
+// The limits are tomlscan.CheckLimits and tomlscan.EstimateDecodeBytes with tomlscan's defaults.
+// It does not call tomlscan.DecodeKeys, because the date-time scan runs between the estimate and
+// the decode and may change what is decoded.
 func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaData, parseResult, bool) {
 	// uv, Poetry and pipenv read the file as UTF-8 and refuse other bytes, which a UTF-16 byte
 	// order mark is. The decoder reads past a leading UTF-8 mark (`parser.parse`), as uv's TOML
@@ -1358,12 +1072,12 @@ func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaDat
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
 	// A file past a limit may still be one the tool reads, so it is never called malformed.
-	if limit := tomlLimits(scanned); limit != 0 {
+	if limit := tomlscan.CheckLimits(scanned, tomlscan.Options{}); limit != 0 {
 		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: limit}, false
 	}
-	cost := tomlDecodeBytes(scanned)
-	if cost > maxTOMLDecodeBytes {
-		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
+	cost := tomlscan.EstimateDecodeBytes(scanned, tomlscan.MaxDecodeBytes)
+	if cost > tomlscan.MaxDecodeBytes {
+		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: tomlscan.MaxDecodeBytes}, false
 	}
 	// The decoder takes an offset hour of 24 and a minute of 60, which every tool refuses, and,
 	// for uv.lock, refuses a leap second that uv takes, so it reads a copy where such a second is
@@ -1377,8 +1091,8 @@ func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaDat
 		if len(scanned) != len(data) {
 			copies += len(data)
 		}
-		if cost+copies > maxTOMLDecodeBytes {
-			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
+		if cost+copies > tomlscan.MaxDecodeBytes {
+			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: tomlscan.MaxDecodeBytes}, false
 		}
 		// A scan that stopped at a limit did not rewrite the leap seconds after it.
 		if passed != 0 {
@@ -1449,29 +1163,6 @@ func bareCR(data []byte) int {
 		}
 		offset++
 	}
-}
-
-// tableList returns a TOML value that is an array of tables, written as `[[name]]` sections or as
-// an inline array of inline tables, and reports whether it is one. An absent value is an empty
-// list.
-func tableList(value any) ([]map[string]any, bool) {
-	switch typed := value.(type) {
-	case nil:
-		return nil, true
-	case []map[string]any:
-		return typed, true
-	case []any:
-		tables := make([]map[string]any, 0, len(typed))
-		for _, element := range typed {
-			table, ok := element.(map[string]any)
-			if !ok {
-				return nil, false
-			}
-			tables = append(tables, table)
-		}
-		return tables, true
-	}
-	return nil, false
 }
 
 // stringList returns a TOML or JSON array of strings, and reports whether it is one. An absent

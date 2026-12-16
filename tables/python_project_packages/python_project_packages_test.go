@@ -17,6 +17,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
@@ -204,7 +205,7 @@ func TestFileFindingsReachTheTable(t *testing.T) {
 	}{
 		{"malformed", uvLock(uvRegistry("idna", "3.10")) + "[[package]\n", warnLockfileMalformed, 0},
 		{"unsupported", "version = 2\n" + uvRegistry("idna", "3.10"), warnLockfileUnsupported, 0},
-		{"too many values", "version = 1\na = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n",
+		{"too many values", "version = 1\na = [" + strings.Repeat("1,", tomlscan.MaxValues) + "1]\n",
 			warnLockfileTooManyValues, 0},
 		{"a dropped package", uvLock(uvRegistry("idna", "3.10"), uvRegistry(strings.Repeat("a", maxNameLen+1), "1.0")),
 			warnEntriesDropped, 1},

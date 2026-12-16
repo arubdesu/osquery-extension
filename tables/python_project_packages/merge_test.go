@@ -12,6 +12,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // TestMergedGroupsAreCapped: an artifact that 65 categories list is one entry with the first 64
@@ -1094,11 +1095,11 @@ func TestTOMLByteOrderMark(t *testing.T) {
 	}
 	mark := "\xef\xbb\xbf"
 	if result := parseUV([]byte(mark + body.String())); !result.TooManyValues ||
-		result.ValueLimit != maxTOMLDecodeBytes {
+		result.ValueLimit != tomlscan.MaxDecodeBytes {
 		t.Errorf("a mark and a long table name: %+v, want too many values", result)
 	}
 	if result := parseUV([]byte(mark + "a.b.c.d.e.f.g.h.i.j = 1\n")); result.Malformed ||
-		result.ValueLimit != maxTOMLKeyDots {
+		result.ValueLimit != tomlscan.MaxKeyDots {
 		t.Errorf("a mark and a dotted key: %+v, want past the key-dot limit", result)
 	}
 	uvContent := uvLock(uvRegistry("requests", "2.32.3"))
@@ -1203,54 +1204,6 @@ func TestPipenvNullRequiredCategory(t *testing.T) {
 		return finding.Code == warnLockfileSyncRefused
 	}) {
 		t.Errorf("%+v, want a %s finding", parsed, warnLockfileSyncRefused)
-	}
-}
-
-// TestTOMLDecodeBytes: the reported repeats of a long path above many keys, empty inline tables
-// or empty arrays, of dates in an array, of long numbers, words and dates, of lines after an
-// error, of digits after a dash, read as a date, and of dotted keys in nested dotted inline
-// tables, are refused before they are decoded.
-func TestTOMLDecodeBytes(t *testing.T) {
-	repeat, number := strings.Repeat, strconv.Itoa
-	nestedKeys := func(count int) string {
-		keys := make([]string, count)
-		for index := range keys {
-			keys[index] = "a.a.a.a.a.a.a.a.k" + number(index) + "=1"
-		}
-		return strings.Join(keys, ",")
-	}
-	keys := func(count int) string {
-		var built strings.Builder
-		for index := range count {
-			built.WriteString("k" + number(index) + " = 1\n")
-		}
-		return built.String()
-	}
-	dotted := ""
-	for index := range 25 {
-		dotted += "a" + number(index) + ".b.c.d.e.f.g.h.i = {"
-	}
-	for name, document := range map[string]string{
-		"keys under a long table name":   "[" + repeat("a", 1<<16) + "]\n" + keys(2000),
-		"empty tables in an array":       "[" + repeat("a", 256<<10) + "]\nx = [" + repeat("{},", 2000) + "]\n",
-		"empty tables under dotted keys": "k = { " + dotted + "x = [" + repeat("{},", 20000) + "]" + repeat("}", 25) + " }\n",
-		"empty tables, 16 KB name":       "[" + repeat("a", 16384) + "]\nk = [" + repeat("{}, ", 20000) + "]\n",
-		"empty tables, 64 KB name":       "[" + repeat("a", 65536) + "]\nk = [" + repeat("{}, ", 10000) + "]\n",
-		"empty arrays under a long key":  repeat("k", 1<<16) + " = [" + repeat("[], ", 20000) + "]\n",
-		"dates with offsets in an array": "a = [" + repeat("2006-01-02t15:04+00:01,", 148000) + "]\n",
-		"exponents":                      "x = 1" + repeat("e1", 3_670_000),
-		"a word":                         "x = " + repeat("a", 7_340_032),
-		"dates":                          "x = " + repeat("2026-01-01T07:32:00Z", 350_000),
-		"lines after an error":           "x = nope\n" + repeat("\n", 8_388_500),
-		"lines before an error":          repeat("\n", 8<<20) + "?",
-		"digits after a dash":            "x = 1- " + repeat("1", 8_200_000),
-		"keys in nested dotted tables": "[a.a.a.a.a.a.a.a.a]\n" + repeat("a.a.a.a.a.a.a.a.a={", 30) +
-			nestedKeys(645) + repeat("}", 30) + "\n",
-	} {
-		result := parseUV([]byte("version = 1\nrequires-python = \">=3.9\"\n" + document))
-		if !result.TooManyValues || result.ValueLimit != maxTOMLDecodeBytes {
-			t.Errorf("%s: %+v, want too many values", name, result)
-		}
 	}
 }
 
@@ -1844,7 +1797,7 @@ func TestParsePipfile(t *testing.T) {
 		"[pipenv\n":                  pipfileUnusable,
 		setting("true") + "# \xff\n": pipfileUnusable,
 		"\xff\xfe" + setting("true"): pipfileUnusable,
-		"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n": pipfileTooManyValues,
+		"a = [" + strings.Repeat("1,", tomlscan.MaxValues) + "1]\n": pipfileTooManyValues,
 	} {
 		if got := parsePipfile([]byte(content)); got != want {
 			t.Errorf("parsePipfile(%.60q) = %d, want %d", content, got, want)
@@ -3753,8 +3706,8 @@ func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
 		`{"name": "first", "url": "https://a.example/simple"}, {"name": "second", "url": "https://b.example/simple"}]}, ` +
 		`"default": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
 	for content, want := range map[string]projectscan.Warning{
-		"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n": {Code: warnPipfileTooManyValues,
-			Limit: maxTOMLValues},
+		"a = [" + strings.Repeat("1,", tomlscan.MaxValues) + "1]\n": {Code: warnPipfileTooManyValues,
+			Limit: tomlscan.MaxValues},
 		"[pipenv]\ninstall_search_all_sources = false\nx = 99999999999999999999\n": {
 			Code: warnPipfileNumberUnreadable, Line: 3},
 		"[pipenv\n": {Code: projectscan.WarnSourceUnusable},
@@ -3990,17 +3943,6 @@ func TestPipenvFalsySources(t *testing.T) {
 			(entry.Kind != kindRemote || entry.Host != "pypi.org") {
 			t.Errorf("%s: %+v, want demo from pypi.org", sources, entry)
 		}
-	}
-}
-
-// TestTOMLDecodeBytesInlineComment: a comment before a key in an inline table costs only its
-// bytes and its line, not the key's path cost for every value under the key.
-func TestTOMLDecodeBytesInlineComment(t *testing.T) {
-	comment := "# " + strings.Repeat("c", 32<<10) + "\n"
-	values := "a = [" + strings.Repeat("{}, ", 1500) + "] }\n"
-	plain, commented := tomlDecodeBytes([]byte("x = { "+values)), tomlDecodeBytes([]byte("x = { "+comment+values))
-	if want := plain + tomlFileByteCost*len(comment) + tomlLineBytes; commented != want {
-		t.Errorf("estimate %d with the comment, want %d", commented, want)
 	}
 }
 

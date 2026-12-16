@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // uv.lock is TOML that uv writes and reads with its own schema (`LockWire`, `PackageWire`,
@@ -135,7 +137,7 @@ func parseUV(data []byte) parseResult {
 		}
 		packagesValue, packagesKey = legacy, "distribution"
 	}
-	tables, ok := tableList(packagesValue)
+	tables, ok := tomlscan.TableList(packagesValue)
 	if !ok {
 		return malformed
 	}
@@ -949,7 +951,7 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 			read.unchecked++
 		}
 	}
-	wheels, ok := tableList(table["wheels"])
+	wheels, ok := tomlscan.TableList(table["wheels"])
 	if !ok {
 		return read, false
 	}
@@ -1258,7 +1260,7 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 	}
 	// A build constraint's `hashes`, when present, is a list of strings
 	// (`NameRequirementSpecification` in crates/uv-distribution-types/src/specified_requirement.rs).
-	buildConstraints, _ := tableList(manifest["build-constraints"])
+	buildConstraints, _ := tomlscan.TableList(manifest["build-constraints"])
 	for _, table := range buildConstraints {
 		if hashes, present := table["hashes"]; present {
 			list, ok := hashes.([]any)
@@ -1302,7 +1304,7 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 			return false
 		}
 	}
-	metadata, ok := tableList(manifest["dependency-metadata"])
+	metadata, ok := tomlscan.TableList(manifest["dependency-metadata"])
 	if !ok {
 		return false
 	}
@@ -1403,7 +1405,7 @@ func uvConflicts(value any) bool {
 		return false
 	}
 	for _, set := range sets {
-		items, ok := tableList(set)
+		items, ok := tomlscan.TableList(set)
 		if !ok {
 			return false
 		}
@@ -1500,7 +1502,7 @@ func uvRequirementTable(value any, unchecked *int) bool {
 // uvRequirementList reports whether a value is a list of requirement tables whose names uv's
 // grammar accepts (uvRequirementNames).
 func uvRequirementList(value any, unchecked *int) bool {
-	tables, ok := tableList(value)
+	tables, ok := tomlscan.TableList(value)
 	if !ok {
 		return false
 	}
@@ -2283,7 +2285,7 @@ func (order *uvKeyOrder) index() {
 // so only their name is read. Past the declared-name budget the rest are not kept.
 func readUVDependencies(value any, requirements bool,
 	budget *recordBudget, unchecked *int) ([]uvDependency, bool) {
-	tables, ok := tableList(value)
+	tables, ok := tomlscan.TableList(value)
 	if !ok {
 		return nil, false
 	}

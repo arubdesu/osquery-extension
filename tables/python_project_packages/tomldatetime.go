@@ -1,6 +1,10 @@
 package python_project_packages
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
+)
 
 // tomlDatetimes reads a TOML document key by key and value by value, as tomlValueScan follows it,
 // and returns the offset of the first bare date-time value whose offset the tools refuse
@@ -28,15 +32,15 @@ import "bytes"
 // is reported as one the tool refuses: every tool refuses an hour past 23, a minute past 59 and a
 // second past 60, and tomllib, tomli and tomlkit a second of 60 too.
 //
-// It runs after tomlLimits, reads the document once and copies it at most once. Only a value,
+// It runs after tomlscan.CheckLimits, reads the document once and copies it at most once. Only a value,
 // never a string, comment, key or header, is read or changed. It stops at the first expression it
 // cannot follow, which the decoder then refuses.
 //
-// In a document the decoder refuses it may read a value differently from tomlLimits, such as a
-// number followed by three apostrophes, which it reads as a bare value and tomlLimits as the
-// start of a multi-line literal string, so it applies maxTOMLDepth to the arrays and inline
+// In a document the decoder refuses it may read a value differently from tomlscan.CheckLimits, such as a
+// number followed by three apostrophes, which it reads as a bare value and tomlscan.CheckLimits as the
+// start of a multi-line literal string, so it applies tomlscan.MaxDepth to the arrays and inline
 // tables it nests, and stops past it and returns it as passed, or 0, so its stack is bounded as
-// tomlLimits bounds the decoder's.
+// tomlscan.CheckLimits bounds the decoder's.
 func tomlDatetimes(data []byte, leapSeconds bool) (refused int, copied []byte, passed int) {
 	scan := tomlValueScan{data: data, refused: -1, leapSeconds: leapSeconds && bytes.Contains(data, []byte(":60")),
 		yearZero: !leapSeconds}
@@ -78,10 +82,10 @@ type tomlValueScan struct {
 }
 
 // enter counts one more array or inline table, nested one deeper, and reports false, with
-// maxTOMLDepth as the limit passed, past it.
+// tomlscan.MaxDepth as the limit passed, past it.
 func (scan *tomlValueScan) enter() bool {
-	if scan.depth++; scan.depth > maxTOMLDepth {
-		scan.passed = maxTOMLDepth
+	if scan.depth++; scan.depth > tomlscan.MaxDepth {
+		scan.passed = tomlscan.MaxDepth
 		return false
 	}
 	return true
@@ -179,7 +183,7 @@ func (scan *tomlValueScan) value() bool {
 			}
 		}
 	}
-	// A bare value. A date or time runs on through spaces, as tomlDecodeBytes reads one.
+	// A bare value. A date or time runs on through spaces, as tomlscan.EstimateDecodeBytes reads one.
 	end := start
 	if tomlDatetime(scan.data[start:]) {
 		for end < len(scan.data) && (scan.data[end] >= '0' && scan.data[end] <= '9' ||

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // uvRecord is a registry package record as uv writes it, with dependencies on the two packages
@@ -48,10 +50,10 @@ func TestUVDecodeAndParseAllocation(t *testing.T) {
 		return []byte(built.String())
 	}
 	fits := func(data []byte) bool {
-		return len(data) <= maxLockfileSize && tomlLimits(data) == 0 &&
-			tomlDecodeBytes(data) <= maxTOMLDecodeBytes
+		return len(data) <= maxLockfileSize && tomlscan.CheckLimits(data, tomlscan.Options{}) == 0 &&
+			tomlscan.EstimateDecodeBytes(data, tomlscan.MaxDecodeBytes) <= tomlscan.MaxDecodeBytes
 	}
-	low, high := 1, maxTOMLValues
+	low, high := 1, tomlscan.MaxValues
 	for low < high {
 		middle := (low + high + 1) / 2
 		if fits(document(middle)) {
@@ -61,7 +63,7 @@ func TestUVDecodeAndParseAllocation(t *testing.T) {
 		}
 	}
 	data := document(low)
-	estimate := tomlDecodeBytes(data)
+	estimate := tomlscan.EstimateDecodeBytes(data, tomlscan.MaxDecodeBytes)
 	start := time.Now()
 	result, allocated := allocatedBy(parseUV, data)
 	t.Logf("%d packages, %d bytes, estimated %.1f MiB, %.1f MiB allocated, %v", low, len(data),
@@ -123,8 +125,8 @@ func TestUVLongVersionAllocation(t *testing.T) {
 		"many hyphens":   {lock("1.0", "a"+strings.Repeat("-", 4<<20)+".whl"), uvOutcome{malformed: true}},
 	} {
 		data := testCase.data
-		estimate := tomlDecodeBytes(data)
-		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes {
+		estimate := tomlscan.EstimateDecodeBytes(data, tomlscan.MaxDecodeBytes)
+		if tomlscan.CheckLimits(data, tomlscan.Options{}) != 0 || estimate > tomlscan.MaxDecodeBytes {
 			t.Fatalf("%s: past a limit, want one that is decoded", name)
 		}
 		result, allocated := allocatedBy(parseUV, data)
@@ -157,8 +159,8 @@ func TestUVLongLocalAndPathAllocation(t *testing.T) {
 			uvOutcome{entries: 1, values: 1}},
 	} {
 		data := testCase.data
-		estimate := tomlDecodeBytes(data)
-		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes || len(data) > maxLockfileSize {
+		estimate := tomlscan.EstimateDecodeBytes(data, tomlscan.MaxDecodeBytes)
+		if tomlscan.CheckLimits(data, tomlscan.Options{}) != 0 || estimate > tomlscan.MaxDecodeBytes || len(data) > maxLockfileSize {
 			t.Fatalf("%s: past a limit, want one that is decoded", name)
 		}
 		result, allocated := allocatedBy(parseUV, data)
@@ -229,8 +231,8 @@ func TestUVLongSpecifierListAllocation(t *testing.T) {
 		"separators":      {metadata("b; '" + strings.Repeat("::", 3_500_000) + "' in variant_features"), true},
 	} {
 		data := testCase.data
-		estimate := tomlDecodeBytes(data)
-		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes || len(data) > maxLockfileSize {
+		estimate := tomlscan.EstimateDecodeBytes(data, tomlscan.MaxDecodeBytes)
+		if tomlscan.CheckLimits(data, tomlscan.Options{}) != 0 || estimate > tomlscan.MaxDecodeBytes || len(data) > maxLockfileSize {
 			t.Fatalf("%s: past a limit, want one that is decoded", name)
 		}
 		result, allocated := allocatedBy(parseUV, data)

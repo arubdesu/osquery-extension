@@ -41,7 +41,7 @@ type projectFile struct {
 }
 
 // maxLockfileSize bounds the read of one lock file, and of a Pipfile or pyproject.toml. apache/airflow's uv.lock, among the largest
-// public ones, is 3.3 MB. The size cap bounds the bytes read, maxTOMLValues what a TOML decode
+// public ones, is 3.3 MB. The size cap bounds the bytes read, tomlscan.MaxValues what a TOML decode
 // builds from them, maxRecordsPerFile the records a parse reads, and maxEntriesPerFile the rows a
 // file can produce.
 const maxLockfileSize = 8 << 20

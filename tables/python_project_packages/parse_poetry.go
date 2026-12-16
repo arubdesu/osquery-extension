@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // poetry.lock is TOML that Poetry writes and reads with its `Locker` (src/poetry/packages/
@@ -77,7 +79,7 @@ func parsePoetryLegacy(data []byte) (parseResult, poetryLegacySources) {
 	if !present {
 		return malformed, legacy
 	}
-	tables, ok := tableList(packagesValue)
+	tables, ok := tomlscan.TableList(packagesValue)
 	if !ok {
 		switch typed := packagesValue.(type) {
 		case string, map[string]any:
@@ -454,7 +456,7 @@ func poetryHashes(files []map[string]any) ([]string, bool) {
 // archive it fetches. A hash that is not a string, or a value that is not a list of tables, gives
 // no hash this table can report, so it is dropped and counted.
 func poetryOwnHashes(value any) checkedList {
-	files, ok := tableList(value)
+	files, ok := tomlscan.TableList(value)
 	if !ok {
 		return checkedList{dropped: true}
 	}
@@ -512,7 +514,7 @@ func (shared *poetrySharedFiles) hashes(name string, file bool) (checkedList, bo
 		// `file`, which fails unless it is a list of tables or an empty string or table.
 		if listed, present := shared.files[name]; present {
 			files.ok = true
-			if files.all, files.listed = tableList(listed); !files.listed &&
+			if files.all, files.listed = tomlscan.TableList(listed); !files.listed &&
 				!pythonTrue(listed) {
 				switch listed.(type) {
 				case string, map[string]any:

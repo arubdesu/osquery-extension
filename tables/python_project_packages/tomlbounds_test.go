@@ -5,27 +5,29 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // hiddenFromLimits returns a document whose second array element, 1 and three apostrophes, the
-// decoder refuses on line 1, and which tomlLimits and tomlDecodeBytes read as the start of a
+// decoder refuses on line 1, and which tomlscan.CheckLimits and tomlscan.EstimateDecodeBytes read as the start of a
 // multi-line literal string running to the end, so the brackets of body are not counted, while
 // tomlDatetimes reads it as a bare value and follows body as the next element.
 func hiddenFromLimits(body string) []byte {
 	return []byte("x = [1 1'''\n" + body + "'''\n")
 }
 
-// TestDatetimeScanBoundsNesting: tomlDatetimes stops at maxTOMLDepth, so a file that nests deeper
-// than tomlLimits counts, as it reads the nesting as inside a string, does not exhaust the stack,
+// TestDatetimeScanBoundsNesting: tomlDatetimes stops at tomlscan.MaxDepth, so a file that nests deeper
+// than tomlscan.CheckLimits counts, as it reads the nesting as inside a string, does not exhaust the stack,
 // and the decoder's refusal is reported, with uv.lock's leap seconds and without them.
 func TestDatetimeScanBoundsNesting(t *testing.T) {
 	defer debug.SetMaxStack(debug.SetMaxStack(16 << 20))
 	data := hiddenFromLimits(strings.Repeat("[", 1<<20))
-	if limit := tomlLimits(data); limit != 0 {
-		t.Fatalf("past the limit %d, want the nesting hidden from tomlLimits", limit)
+	if limit := tomlscan.CheckLimits(data, tomlscan.Options{}); limit != 0 {
+		t.Fatalf("past the limit %d, want the nesting hidden from tomlscan.CheckLimits", limit)
 	}
-	if cost := tomlDecodeBytes(data); cost > maxTOMLDecodeBytes {
-		t.Fatalf("estimate %d, want the nesting hidden from tomlDecodeBytes", cost)
+	if cost := tomlscan.EstimateDecodeBytes(data, tomlscan.MaxDecodeBytes); cost > tomlscan.MaxDecodeBytes {
+		t.Fatalf("estimate %d, want the nesting hidden from tomlscan.EstimateDecodeBytes", cost)
 	}
 	for _, leapSeconds := range []bool{true, false} {
 		if _, _, result, ok := decodeTOMLKeys(data, leapSeconds); ok || !result.Malformed ||
@@ -50,7 +52,7 @@ func TestLeapSecondCopyIsCharged(t *testing.T) {
 		copies int
 	}{{"no mark", nil, 1}, {"byte order mark", utf8BOM, 2}} {
 		data := append(append([]byte{}, testCase.prefix...), body...)
-		charged := uint64(tomlDecodeBytes([]byte(body)) + testCase.copies*len(data))
+		charged := uint64(tomlscan.EstimateDecodeBytes([]byte(body), tomlscan.MaxDecodeBytes) + testCase.copies*len(data))
 		runtime.GC()
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)

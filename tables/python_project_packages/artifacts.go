@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // artifactKinds is what a lock file records for the files an install of a registry package uses,
@@ -334,7 +336,7 @@ func poetryLockedHash(value any) bool {
 // that is not a list of tables, leaves the kinds not decided. An empty list records nothing, as
 // Poetry then installs whichever file the index offers.
 func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool) {
-	files, ok := tableList(value)
+	files, ok := tomlscan.TableList(value)
 	if !ok {
 		return 0, false
 	}

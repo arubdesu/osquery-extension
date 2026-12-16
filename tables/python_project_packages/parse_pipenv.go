@@ -2267,7 +2267,8 @@ func parsePipfile(data []byte) pipfileSetting {
 
 // parsePipfileResult is parsePipfile with the limit or line of a refusal that is not unusable.
 // decodeTOML refuses bytes that are not UTF-8 and reads past one leading byte order mark, as
-// pipenv's `utf-8-sig` decoding does.
+// pipenv's `utf-8-sig` decoding does. It is not tomlscan.Decode with UniversalNewlines, which does
+// not run the date-time scan (tomlDatetimes) that decodeTOML runs.
 func parsePipfileResult(data []byte) parseResult {
 	// pipenv opens the Pipfile in Python's text mode (`Pipfile.read`), which reads a carriage
 	// return that is not part of CRLF as a line feed before tomlkit parses the text, so it is read
