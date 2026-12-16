@@ -91,6 +91,16 @@ func gradleDistName(segment string) string {
 	return segment
 }
 
+// mavenDistName is the name the Maven wrapper jar gives a distribution's directory at
+// maven-wrapper-3.3.4: the URL's file name with the text from its last dot removed, when the dot
+// is not the first character (PathAssembler.removeExtension).
+func mavenDistName(segment string) string {
+	if dot := strings.LastIndex(segment, "."); dot > 0 {
+		return segment[:dot]
+	}
+	return segment
+}
+
 // mavenDistribution reads a Maven or mvnd distribution's name, with no extension:
 // apache-maven-<version>-bin, the name the wrapper jar gives its directory and the name of the
 // file, apache-maven-<version>, the name the only-script mvnw gives it with -bin removed,
@@ -194,11 +204,13 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	if entry.Hash == "" {
 		dropped++
 	}
-	if found, ok := gradleDistribution(gradleDistName(url.segment)); ok && url.parsed {
+	// A name the stock rule does not read, such as a private mirror's, lists no version, which is
+	// not a misreading.
+	name := gradleDistName(url.segment)
+	if found, ok := gradleDistribution(name); ok && url.parsed {
 		entry.Version, entry.DistributionType = found.version, found.kind
-	} else {
-		dropped++
 	}
+	dropped += readDistributionName(url, name, &entry)
 	dropped += readChecksum(values, keyDistributionSHA256, &entry.DistributionSHA256Recorded,
 		&entry.DistributionSHA256)
 	// Boolean.parseBoolean: true in any case is true, and anything else false. Gradle 8.3 and
@@ -211,6 +223,19 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	}
 	return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true},
 		Findings: droppedFinding(dropped)}
+}
+
+// readDistributionName sets the entry's distribution name when the URL was read and the name can
+// be reported, and returns 1 when a URL with a path has a name that is not reported.
+func readDistributionName(url distributionURL, name string, entry *wrapperEntry) int {
+	if url.parsed && validDistributionName(name) {
+		entry.DistributionName = name
+		return 0
+	}
+	if url.segment == "" {
+		return 0
+	}
+	return 1
 }
 
 // readChecksum sets recorded when values has key, and value when it is 64 hexadecimal digits,
@@ -276,9 +301,8 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		}
 		if found, ok := mavenURLDistribution(url.segment); ok && url.parsed {
 			entry.Tool, entry.Version, entry.DistributionType = found.tool, found.version, found.kind
-		} else {
-			dropped++
 		}
+		dropped += readDistributionName(url, mavenDistName(url.segment), &entry)
 	} else {
 		// The credential column describes the text, so any reading of it counts.
 		entry.URLCredential = credentialLike(string(data)) || shellURLHasUserinfo(data)

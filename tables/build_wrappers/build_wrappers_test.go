@@ -1,9 +1,12 @@
 package build_wrappers
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -195,34 +198,80 @@ func homeLayout(t *testing.T, home string, layout map[string]string) {
 	}
 }
 
+// jarWith returns a zip with one entry, as a distribution's jar.
+func jarWith(t *testing.T, name, content string) string {
+	t.Helper()
+	var buffer bytes.Buffer
+	archive := zip.NewWriter(&buffer)
+	file, err := archive.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.String()
+}
+
+// gradleLib is the lib directory of an extracted Gradle distribution: the launcher jar, and a
+// base-services jar whose receipt states version.
+func gradleLib(t *testing.T, dir, base, version string) map[string]string {
+	receipt := "baseVersion=" + base + "\nversionNumber=" + version + "\n"
+	return map[string]string{
+		dir + "/lib/gradle-launcher-" + base + ".jar":      "",
+		dir + "/lib/gradle-base-services-" + base + ".jar": jarWith(t, gradleReceiptEntry, receipt),
+	}
+}
+
 // TestListsDistributionsInTheHome: each URL directory of the Gradle and Maven folders is a home
-// row, installed as the wrapper would decide, with the folder as project_path. A custom name
-// lists no version, a directory name outside the hash grammar no hash, both counted in
-// values_dropped, and a Gradle 8.4 name over a gradle-8.3 directory no version.
+// row, installed as the wrapper would decide, with the folder as project_path and the version its
+// files state. A custom name lists no version and stays complete, a directory name outside the
+// hash grammar lists no hash, counted in values_dropped, and names or files that state different
+// versions list none of those, counted in distribution_version_differs.
 func TestListsDistributionsInTheHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	g, m := ".gradle/wrapper/dists/", ".m2/wrapper/dists/"
-	homeLayout(t, home, map[string]string{
+	layout := map[string]string{
 		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.ok":  "",
 		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.lck": "",
-		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5/lib":         "/",
 		g + "gradle-8.6-all/abc123/gradle-8.6-all.zip.part":              "partial",
 		g + "gradle-8.4-bin/def456/gradle-8.4-bin.zip.ok":                "",
-		g + "gradle-8.4-bin/def456/gradle-8.3":                           "/",
-		g + "corp-gradle/ghi789/corp-gradle.zip.ok":                      "",
-		g + "corp-gradle/ghi789/gradle-8.5":                              "/",
+		g + "corp-gradle-8.5-a1b2/ghi789/corp-gradle-8.5-a1b2.zip.ok":    "",
 		g + "gradle-8.5-bin/NOT_A_HASH/gradle-8.5":                       "/",
+		g + "gradle-8.7-bin/jkl012/gradle-8.7-bin.zip.ok":                "",
+		g + "gradle-8.7-bin/jkl012/gradle-8.7/lib":                       "/",
+		g + "gradle-8.8-bin/mno345/gradle-8.8-bin.zip.ok":                "",
 		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6-bin.zip": "zip",
 		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/bin":     "/",
-		m + "apache-maven-3.9.9/7f8e9d0c/bin":                            "/",
-		m + "apache-maven-3.9.9/7f8e9d0c/lib":                            "/",
-		m + "apache-maven-3.9.9/7f8e9d0c/mvnw.url":                       "https://never.read.example.com/",
-	})
+		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": jarWith(t,
+			mavenBuildEntry, "version=3.9.6\n"),
+		m + "apache-maven-3.9.9/7f8e9d0c/bin":      "/",
+		m + "apache-maven-3.9.9/7f8e9d0c/lib":      "/",
+		m + "apache-maven-3.9.9/7f8e9d0c/mvnw.url": "https://never.read.example.com/",
+		m + "corp-maven/0a0b0c0d/bin":              "/",
+		m + "corp-maven/0a0b0c0d/lib/maven-core-3.9.11.jar": jarWith(t, mavenBuildEntry,
+			"version=3.9.11\n"),
+	}
+	for _, lib := range []map[string]string{
+		gradleLib(t, g+"gradle-8.5-bin/"+gradle85Hash+"/gradle-8.5", "8.5", "8.5"),
+		// The name states 8.4 and the files 8.3.
+		gradleLib(t, g+"gradle-8.4-bin/def456/gradle-8.3", "8.3", "8.3"),
+		gradleLib(t, g+"corp-gradle-8.5-a1b2/ghi789/gradle-8.5", "8.5", "8.5"),
+		// The directory states 8.8 and the receipt 8.9.
+		gradleLib(t, g+"gradle-8.8-bin/mno345/gradle-8.8", "8.8", "8.9"),
+	} {
+		maps.Copy(layout, lib)
+	}
+	homeLayout(t, home, layout)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var got []string
 	for _, r := range listed(rows) {
-		got = append(got, strings.Join([]string{r["tool"], r["version"], r["distribution_type"],
-			r["distribution_hash"], r["installed"], r["scan_complete"], r["source"], r["source_file"]}, " "))
+		got = append(got, strings.Join([]string{r["tool"], r["version"], r["distribution_version"],
+			r["distribution_type"], r["distribution_name"], r["distribution_hash"], r["installed"],
+			r["scan_complete"], r["source"], r["source_file"]}, " "))
 		folder := filepath.Join(home, filepath.FromSlash(r["source_file"]))
 		if r["project_path"] != folder {
 			t.Errorf("project_path %q, want the folder %q", r["project_path"], folder)
@@ -232,13 +281,17 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		}
 	}
 	want := []string{
-		"gradle   ghi789 1 0 home .gradle/wrapper/dists",
-		"gradle  bin def456 1 0 home .gradle/wrapper/dists",
-		"gradle 8.5 bin  0 0 home .gradle/wrapper/dists",
-		"gradle 8.5 bin " + gradle85Hash + " 1 1 home .gradle/wrapper/dists",
-		"gradle 8.6 all abc123 0 1 home .gradle/wrapper/dists",
-		"maven 3.9.6 bin 1a2b3c4d 1 1 home .m2/wrapper/dists",
-		"maven 3.9.9  7f8e9d0c 1 1 home .m2/wrapper/dists",
+		"gradle   bin gradle-8.8-bin mno345 1 0 home .gradle/wrapper/dists",
+		"gradle  8.3 bin gradle-8.4-bin def456 1 0 home .gradle/wrapper/dists",
+		"gradle  8.5  corp-gradle-8.5-a1b2 ghi789 1 1 home .gradle/wrapper/dists",
+		"gradle 8.5  bin gradle-8.5-bin  0 0 home .gradle/wrapper/dists",
+		"gradle 8.5 8.5 bin gradle-8.5-bin " + gradle85Hash + " 1 1 home .gradle/wrapper/dists",
+		"gradle 8.6  all gradle-8.6-all abc123 0 1 home .gradle/wrapper/dists",
+		// Without the launcher jar Gradle does not reuse the directory.
+		"gradle 8.7  bin gradle-8.7-bin jkl012 0 1 home .gradle/wrapper/dists",
+		"maven  3.9.11  corp-maven 0a0b0c0d 1 1 home .m2/wrapper/dists",
+		"maven 3.9.6 3.9.6 bin apache-maven-3.9.6-bin 1a2b3c4d 1 1 home .m2/wrapper/dists",
+		"maven 3.9.9   apache-maven-3.9.9 7f8e9d0c 1 1 home .m2/wrapper/dists",
 	}
 	sort.Strings(got)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -261,8 +314,50 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 			t.Errorf("the Gradle folder was read for a constraint naming the Maven one: %v", r)
 		}
 	}
-	if len(listed(rows)) != 2 {
-		t.Errorf("rows = %v, want the two Maven rows", rows)
+	if len(listed(rows)) != 3 {
+		t.Errorf("rows = %v, want the three Maven rows", rows)
+	}
+}
+
+// TestDistributionFilesThatDoNotSettleAVersion: two receipt jars, a jar that is not a zip, a
+// receipt jar without the receipt, and a Maven core jar whose name states another version list no
+// distribution_version, and two launcher jars leave the distribution not reused, as Gradle does.
+func TestDistributionFilesThatDoNotSettleAVersion(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	g, m := ".gradle/wrapper/dists/", ".m2/wrapper/dists/"
+	receipt := jarWith(t, gradleReceiptEntry, "baseVersion=8.5\nversionNumber=8.5\n")
+	homeLayout(t, home, map[string]string{
+		g + "gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.ok":                         "",
+		g + "gradle-8.5-bin/aaa111/gradle-8.5/lib/gradle-launcher-8.5.jar":        "",
+		g + "gradle-8.5-bin/aaa111/gradle-8.5/lib/gradle-base-services-8.5.jar":   receipt,
+		g + "gradle-8.5-bin/aaa111/gradle-8.5/lib/gradle-base-services-8.5.1.jar": receipt,
+		g + "gradle-8.5-bin/bbb222/gradle-8.5-bin.zip.ok":                         "",
+		g + "gradle-8.5-bin/bbb222/gradle-8.5/lib/gradle-launcher-8.5.jar":        "",
+		g + "gradle-8.5-bin/bbb222/gradle-8.5/lib/gradle-base-services-8.5.jar":   "not a zip",
+		g + "gradle-8.5-bin/ccc333/gradle-8.5-bin.zip.ok":                         "",
+		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-launcher-8.5.jar":        "",
+		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-launcher-8.5-extra.jar":  "",
+		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-base-services-8.5.jar":   jarWith(t, "other", ""),
+		m + "apache-maven-3.9.6/0a0b0c0d/bin":                                     "/",
+		m + "apache-maven-3.9.6/0a0b0c0d/lib/maven-core-3.9.5.jar": jarWith(t, mavenBuildEntry,
+			"version=3.9.6\n"),
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var got []string
+	for _, r := range listed(rows) {
+		got = append(got, strings.Join([]string{r["distribution_hash"], r["version"],
+			r["distribution_version"], r["installed"], r["scan_complete"]}, " "))
+	}
+	sort.Strings(got)
+	want := []string{"0a0b0c0d   1 0", "aaa111 8.5  1 0", "bbb222 8.5  1 0", "ccc333 8.5  0 1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	found := strings.Join(warnings(rows), "\n")
+	for _, code := range []warnCode{warnInstallUndecided, warnVersionDiffers} {
+		if !strings.Contains(found, warnSentences[code]) {
+			t.Errorf("no %s warning in %v", code, found)
+		}
 	}
 }
 

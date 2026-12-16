@@ -1,0 +1,241 @@
+package build_wrappers
+
+import (
+	"archive/zip"
+	"bytes"
+	"errors"
+	"io"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+)
+
+// A distribution's own files state its version, whatever the wrapper named it:
+//
+//   - Gradle writes a build receipt, org/gradle/build-receipt.properties with versionNumber and
+//     baseVersion, into the base-services jar (createBuildReceipt in
+//     platforms/core-runtime/base-services/build.gradle.kts at v9.9.4), and reads the running
+//     version from it (DefaultGradleVersion). Gradle's own cleanup of old wrapper distributions
+//     reads a distribution's version the same way: in its lib directory, the one jar named
+//     gradle-base-services-<digit>...jar, else gradle-version-info-..., else gradle-core-...,
+//     the first whose receipt it finds (WrapperDistributionCleanupAction). The jar's own name has
+//     the base version (archiveVersion in gradlebuild.module-identity.gradle.kts), and the
+//     archive's top directory, gradle-<version>, the full one.
+//   - Maven reports the version in org/apache/maven/messages/build.properties, key version, in
+//     lib/maven-core-<version>.jar (CLIReportingUtils.getBuildProperties at maven-3.9.11), and
+//     its archive's top directory is apache-maven-<version>.
+//
+// The receipt is read with archive/zip from the jar's central directory, never extracted, and
+// its version is reported only when every marker that is there agrees with it.
+
+// The caps on what reading a distribution's version takes: entries in its lib directory, the jar
+// read, and the receipt in it.
+const (
+	maxLibEntries   = 4000
+	maxJarSize      = 16 << 20
+	maxReceiptBytes = 64 << 10
+)
+
+// gradleReceiptEntry and mavenBuildEntry are the version files inside the jars.
+const (
+	gradleReceiptEntry = "org/gradle/build-receipt.properties"
+	mavenBuildEntry    = "org/apache/maven/messages/build.properties"
+)
+
+var (
+	// launcherJarRe is the name BootstrapMainStarter.findLauncherJar matches in lib at v9.9.4.
+	launcherJarRe = regexp.MustCompile(`^gradle-launcher-.*\.jar$`)
+	// receiptJarPrefixes are WrapperDistributionCleanupAction's, in its order.
+	receiptJarPrefixes = []string{"gradle-base-services", "gradle-version-info", "gradle-core"}
+	mavenCoreJarRe     = regexp.MustCompile(`^maven-core-.+\.jar$`)
+	// distributionNameRe is the form of a distribution name this table reports.
+	distributionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+)
+
+// distributionContent is what a distribution's files say: whether Gradle finds its launcher jar,
+// and the version they state.
+type distributionContent struct {
+	launcher, launcherUndecided bool
+	version                     string
+	// differs is set when two markers state different versions, and undecided when a marker
+	// could not be read or is not in the version grammar.
+	differs, undecided bool
+}
+
+// validDistributionName reports whether a distribution's name, the last segment of a URL's path
+// without its extension, can be reported: letters, digits, `.`, `_`, `+` and `-`, at most 128
+// bytes, no known credential format, and no credential word, since it comes from a URL.
+func validDistributionName(name string) bool {
+	if !distributionNameRe.MatchString(name) || credentialLike(name+"=") {
+		return false
+	}
+	lower := strings.ToLower(name)
+	for _, word := range credentialWords {
+		if strings.Contains(lower, word) {
+			return false
+		}
+	}
+	return true
+}
+
+// gradleContent reads the lib directory of the one directory in a Gradle URL directory.
+func (scan *folderScan) gradleContent(distRel, inner string) distributionContent {
+	var content distributionContent
+	names, ok := scan.libNames(distRel)
+	if !ok {
+		content.launcherUndecided, content.undecided = true, true
+		return content
+	}
+	launchers := 0
+	for _, name := range names {
+		if launcherJarRe.MatchString(name) {
+			launchers++
+		}
+	}
+	content.launcher = launchers == 1
+	for _, prefix := range receiptJarPrefixes {
+		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-\d.+.jar$`)
+		var jars []string
+		for _, name := range names {
+			if pattern.MatchString(name) {
+				jars = append(jars, name)
+			}
+		}
+		if len(jars) == 0 {
+			continue
+		}
+		if len(jars) > 1 {
+			content.undecided = true
+			return content
+		}
+		receipt, found, read := scan.jarEntry(filepath.Join(distRel, "lib"), jars[0], gradleReceiptEntry)
+		if !read {
+			content.undecided = true
+			return content
+		}
+		if !found {
+			continue
+		}
+		values, status := readProperties(receipt, map[string]struct{}{"versionNumber": {}, "baseVersion": {}})
+		version := values["versionNumber"]
+		if status != propertiesRead || !gradleVersionRe.MatchString(version) {
+			content.undecided = true
+			return content
+		}
+		jarVersion := strings.TrimSuffix(strings.TrimPrefix(jars[0], prefix+"-"), ".jar")
+		if base, set := values["baseVersion"]; set && base != jarVersion {
+			content.differs = true
+		}
+		if stated, named := strings.CutPrefix(inner, "gradle-"); named && stated != version {
+			content.differs = true
+		}
+		if !content.differs {
+			content.version = version
+		}
+		return content
+	}
+	return content
+}
+
+// mavenContent reads the lib directory of a Maven distribution. inner is the archive's top
+// directory, or empty for the only-script layout, where the URL directory is the distribution.
+func (scan *folderScan) mavenContent(distRel, inner string) distributionContent {
+	var content distributionContent
+	if strings.HasPrefix(inner, "maven-mvnd-") {
+		return content
+	}
+	names, ok := scan.libNames(distRel)
+	if !ok {
+		content.undecided = true
+		return content
+	}
+	var jars []string
+	for _, name := range names {
+		if mavenCoreJarRe.MatchString(name) {
+			jars = append(jars, name)
+		}
+	}
+	switch {
+	case len(jars) == 0:
+		return content
+	case len(jars) > 1:
+		content.undecided = true
+		return content
+	}
+	build, found, read := scan.jarEntry(filepath.Join(distRel, "lib"), jars[0], mavenBuildEntry)
+	if !read || !found {
+		content.undecided = true
+		return content
+	}
+	values, status := readProperties(build, map[string]struct{}{"version": {}})
+	version := values["version"]
+	if status != propertiesRead || !mavenVersionRe.MatchString(version) {
+		content.undecided = true
+		return content
+	}
+	if strings.TrimSuffix(strings.TrimPrefix(jars[0], "maven-core-"), ".jar") != version {
+		content.differs = true
+	}
+	if stated, named := strings.CutPrefix(inner, "apache-maven-"); named && stated != version {
+		content.differs = true
+	}
+	if !content.differs {
+		content.version = version
+	}
+	return content
+}
+
+// libNames lists distRel/lib. ok is false when the listing was refused, failed or cut short, or
+// the query stopped. An absent lib lists nothing.
+func (scan *folderScan) libNames(distRel string) ([]string, bool) {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return nil, false
+	}
+	names, truncated, err := listDirNames(scan.scope.Home, filepath.Join(distRel, "lib"), maxLibEntries)
+	return names, err == nil && !truncated
+}
+
+// jarEntry reads one entry of a jar in dirRel, at most maxReceiptBytes, from its central
+// directory. found is false when the jar has no such entry, and read is false when the jar could
+// not be read, is not a zip, names the entry more than once, or the entry is too large.
+func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, found, read bool) {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return nil, false, false
+	}
+	raw, err := fsscan.ReadProjectFile(scan.scope.Home, dirRel, jar, seams.ReadOpts(maxJarSize, scan.scope.Owner))
+	if err != nil {
+		return nil, false, false
+	}
+	archive, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
+		return nil, false, false
+	}
+	var entry *zip.File
+	for _, file := range archive.File {
+		if file.Name != entryName {
+			continue
+		}
+		if entry != nil {
+			return nil, false, false
+		}
+		entry = file
+	}
+	if entry == nil {
+		return nil, false, true
+	}
+	if entry.UncompressedSize64 > maxReceiptBytes {
+		return nil, false, false
+	}
+	reader, err := entry.Open()
+	if err != nil {
+		return nil, false, false
+	}
+	defer func() { _ = reader.Close() }()
+	data, err = io.ReadAll(io.LimitReader(reader, maxReceiptBytes+1))
+	if err != nil || len(data) > maxReceiptBytes {
+		return nil, false, false
+	}
+	return data, true, true
+}

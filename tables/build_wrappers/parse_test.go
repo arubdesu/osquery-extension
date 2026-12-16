@@ -102,6 +102,25 @@ func TestDistributionNames(t *testing.T) {
 	if _, ok := mavenURLDistribution("apache-maven-3.9.6.zip"); ok {
 		t.Error("a Maven file name without -bin was read as a distribution file")
 	}
+	for name, want := range map[string]bool{
+		"gradle-8.5-bin":                 true,
+		"corp-gradle-8.5-a1b2c3":         true,
+		"apache-maven-3.9.6+corp_1":      true,
+		"":                               false,
+		"-gradle":                        false,
+		"gradle 8.5":                     false,
+		"gradle%2D8.5":                   false,
+		"gradle-token-8.5":               false,
+		"ghp_" + strings.Repeat("a", 36): false,
+		strings.Repeat("a", 129):         false,
+	} {
+		if got := validDistributionName(name); got != want {
+			t.Errorf("validDistributionName(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if got := mavenDistName("apache-maven-3.9.6-bin.tar.gz"); got != "apache-maven-3.9.6-bin.tar" {
+		t.Errorf("mavenDistName: got %q", got)
+	}
 }
 
 // TestParseGradle: a Gradle properties file's row, values that are not reported counted, and a
@@ -123,7 +142,7 @@ func TestParseGradle(t *testing.T) {
 	entry = parsedFile.Value.entry
 	if entry.Version != "" || entry.Host != "corp.example.com" || !entry.URLCredential ||
 		entry.DistributionSHA256 != "" || !entry.DistributionSHA256Recorded || entry.ValidateURL != "0" ||
-		len(parsedFile.Findings) != 1 || parsedFile.Findings[0] != (projectscan.Warning{Code: warnValuesDropped, Count: 2}) {
+		len(parsedFile.Findings) != 1 || parsedFile.Findings[0] != (projectscan.Warning{Code: warnValuesDropped, Count: 1}) {
 		t.Errorf("custom: got %+v, findings %v", entry, parsedFile.Findings)
 	}
 	if strings.Contains(entry.Host+entry.Version+entry.Hash, "u:p") {

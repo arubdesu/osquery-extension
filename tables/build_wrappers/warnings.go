@@ -39,16 +39,15 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnReadersDiffer: "the wrapper jar, the mvnw script and mvnw.cmd read some of the values " +
 		"this table reports from this file differently, so those values are not reported",
 	warnValuesDropped: "values in this file, or names on disk, are not in a form this table " +
-		"reads exactly, are custom distribution names, or contain a known credential format, so " +
-		"they are not reported, and the row is listed without them",
+		"reads exactly or contain a known credential format, so they are not reported, and the " +
+		"row is listed without them",
 	warnEntriesTruncated: "this folder has more entries than this scan reads, so distributions " +
 		"past the limit are not listed",
-	warnInstallUndecided: "a distribution directory in this folder has a marker or a directory " +
-		"that is a symbolic link or could not be read, so whether the wrapper reuses it is not " +
-		"reported",
-	warnVersionDiffers: "a distribution directory in this folder contains a directory whose " +
-		"name states a different version from the distribution's name, so its version is not " +
-		"reported",
+	warnInstallUndecided: "a distribution directory in this folder has a marker, directory or " +
+		"jar that is a symbolic link or could not be read, so whether the wrapper reuses it, or " +
+		"the version its files state, is not reported",
+	warnVersionDiffers: "a distribution in this folder has names or files that state different " +
+		"versions, so the versions that disagree are not reported",
 	warnDistsElsewhere: "this distribution folder is stored with a cloud storage provider, or on " +
 		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
 		"distributions in it are not listed",

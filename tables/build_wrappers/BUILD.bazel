@@ -4,6 +4,7 @@ go_library(
     name = "build_wrappers",
     srcs = [
         "build_wrappers.go",
+        "content.go",
         "discover.go",
         "home.go",
         "parse.go",

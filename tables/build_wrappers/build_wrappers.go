@@ -8,17 +8,19 @@
 // distribution from the URL the properties file names into the account's home and runs it. A
 // project row says what a project's wrapper downloads and from which host, whether the file pins
 // the distribution's SHA-256, and the SHA-256 of the committed wrapper jar. A home row says which
-// distributions are on disk, and whether the wrapper finished installing each. The table never
+// distributions are on disk, whether the wrapper finished installing each, and the version each
+// one's own files state, read from a file in one of its jars without extracting it. The table never
 // runs a wrapper, a build tool or Java, never contacts a host, and never hashes a distribution.
 //
 // Credential handling. Every column has a value from a closed set, an integer, a value checked
-// against a version, host, hash or SHA-256 grammar, the account's name and identifiers as
-// osquery's users table reports them, or the project path. Of a distribution URL only the host is
-// reported, and only when the URL is in a form this table reads as java.net.URI does: its user
-// information, path, query and fragment never reach a column, and distribution_url_credential
-// says whether any of them looked like a credential. A home row's project_path is the
-// distribution folder, never the directory below it, whose name comes from the URL's path. The
-// project path has no grammar, because a user names their directories. It is redacted for known
+// against a version, host, hash, name or SHA-256 grammar, the account's name and identifiers as
+// osquery's users table reports them, or the project path. Of a distribution URL the host is
+// reported, and only when the URL is in a form this table reads as java.net.URI does, and the
+// distribution's name, the file name without its extension, only when it is in a narrow grammar
+// with no known credential format and no credential word. Its user information, query and
+// fragment and the rest of its path never reach a column, and distribution_url_credential says
+// whether any part looked like a credential. A home row's project_path is the distribution
+// folder. The project path has no grammar, because a user names their directories. It is redacted for known
 // token formats and must be absolute, clean and inside the home it was found in, or it is
 // emptied.
 package build_wrappers
@@ -41,17 +43,19 @@ const (
 // wrapperEntry is one wrapper a project configures or one distribution in a home. Its string
 // fields for an INTEGER column are "1", "0" or empty, which osquery reports as NULL.
 type wrapperEntry struct {
-	Tool, Version, DistributionType, Host, Hash string
-	URLCredential                               bool
-	DistributionSHA256Recorded                  bool
-	DistributionSHA256                          string
-	ValidateURL                                 string
-	JarSHA256                                   string
-	WrapperSHA256Recorded                       bool
-	WrapperSHA256                               string
-	WrapperVersion                              string
-	Installed                                   string
-	Source, SourceFile                          string
+	Tool, Version, DistributionVersion string
+	DistributionType, DistributionName string
+	Host, Hash                         string
+	URLCredential                      bool
+	DistributionSHA256Recorded         bool
+	DistributionSHA256                 string
+	ValidateURL                        string
+	JarSHA256                          string
+	WrapperSHA256Recorded              bool
+	WrapperSHA256                      string
+	WrapperVersion                     string
+	Installed                          string
+	Source, SourceFile                 string
 }
 
 // Listed reports whether the entry describes a wrapper or distribution.
@@ -65,10 +69,16 @@ func BuildWrappersColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// gradle, maven or mvnd.
 		table.TextColumn("tool"),
-		// The version the distribution's file or directory name states.
+		// The version the distribution's file or directory name states, empty when the name does
+		// not follow the tool's naming rule.
 		table.TextColumn("version"),
+		// On a home row, the version the downloaded distribution's own files state, empty when
+		// they state none or disagree.
+		table.TextColumn("distribution_version"),
 		// bin or all for Gradle, bin for a Maven or mvnd name with -bin, otherwise empty.
 		table.TextColumn("distribution_type"),
+		// The distribution's file name without its extension, as the wrapper names its directory.
+		table.TextColumn("distribution_name"),
 		// The host of distributionUrl, with its port when it has one. Empty on a home row.
 		table.TextColumn("distribution_host"),
 		// 1 when distributionUrl has user information, a known credential format or a parameter
@@ -151,7 +161,15 @@ func publish(r row) map[string]string {
 	if validVersion(entry.Tool, entry.Version) {
 		columns["version"] = entry.Version
 	}
+	columns["distribution_version"] = ""
+	if validVersion(entry.Tool, entry.DistributionVersion) {
+		columns["distribution_version"] = entry.DistributionVersion
+	}
 	columns["distribution_type"] = projectscan.ClosedValue(entry.DistributionType, allowedTypes)
+	columns["distribution_name"] = ""
+	if validDistributionName(entry.DistributionName) {
+		columns["distribution_name"] = entry.DistributionName
+	}
 	columns["distribution_host"] = ""
 	if _, ok := javaServerHost(entry.Host); ok {
 		columns["distribution_host"] = entry.Host

@@ -9,7 +9,8 @@ The table never runs a wrapper, a build tool or Java, never contacts a host, and
 A project row, `source = 'project'`, records what a project's properties file configures, not what ran. A home row, `source = 'home'`, records a distribution directory a wrapper created in the account's home, not that a project still uses it.
 
 - A wrapper runs only when a user or a build runs `gradlew` or `mvnw`, and the properties file can change before the next run.
-- `version` is the version the distribution's file or directory name states, such as `8.5` for `gradle-8.5-bin.zip`. The wrapper does not read a version: it runs whatever the archive contains. A distribution with a custom name has no `version`.
+- `version` is the version the distribution's file or directory name states, such as `8.5` for `gradle-8.5-bin.zip`. The wrapper does not read a version: it runs whatever the archive contains. A distribution with a custom name, such as a private mirror's `gradle-8.5-corp-a1b2c3-bin.zip`, has no `version`, and its row stays complete, because nothing was misread. `distribution_name` names it.
+- `distribution_version`, on a home row, is the version the downloaded distribution's own files state, read from a file inside one of its jars. It is the version that runs, whatever the distribution is named. A project row has none, and gets it by joining a home row on `distribution_hash` (see [Example queries](#example-queries)).
 - A home row stays until the user deletes the directory. Gradle and the Maven wrapper never remove an old distribution.
 - `wrapper_jar_sha256` is the SHA-256 of the jar in the project. Gradle lists the checksum of each official wrapper jar at <https://gradle.org/release-checksums/>, and the Maven wrapper jar is in Maven Central with its checksum.
 
@@ -56,12 +57,13 @@ A Maven file has three readers at maven-wrapper-3.3.4. The wrapper jar reads it 
 
 ### The distribution URL
 
-Of `distributionUrl` the table reports the host, whether a part looks like a credential, the Gradle directory name, and the version and type the file name states. The rest of the URL never reaches a column.
+Of `distributionUrl` the table reports the host, whether a part looks like a credential, the Gradle directory name, the distribution's name, and the version and type the file name states. The rest of the URL never reaches a column.
 
 - `distribution_host` is the host, with its port when the URL has one, when the URL is in a form `java.net.URI` reads as written: a scheme and `//`, optional user information, a host name of letters, digits and inner hyphens whose last label starts with a letter or a dotted-decimal IPv4 address, a port from 1 to 65535 with no leading zero, and a path and query of the characters `java.net.URI` accepts and does not quote, with `%` escapes. An IPv6 literal, a host name `java.net.URI` reads as a registry-based authority, such as one with `_`, a relative path and a `file:` URL have no host. A URL with an authority and no reported host is counted in `values_dropped`.
 - `distribution_url_credential` is `1` when the URL has user information, a known credential format, or a `name=value` part whose name contains `token`, `secret`, `password`, `passwd`, `pwd`, `auth`, `key`, `sig`, `credential`, `session`, `jwt` or `bearer`, in any case. When a Maven file's readers disagree on the URL, any text in the file is checked.
 - `distribution_hash` on a Gradle project row is the directory the Gradle wrapper keeps the distribution in: the URL without its user information, as `Download.safeUri` rebuilds it, MD5-hashed and written in base 36 with no leading zeros (`PathAssembler.getHash` at v9.9.4). It is computed only when the URL has no `%` escape and no fragment, which `safeUri` can rewrite, and is otherwise empty and counted in `values_dropped`. It is never computed for Maven, whose jar names the directory by `URI.hashCode`, and whose scripts use a 32-bit hash on macOS and Linux and SHA-256 on Windows.
-- `version` and `distribution_type` come from the last segment of the path, decoded. For Gradle, the segment with the text from its last dot removed, as `PathAssembler.removeExtension` does, must be `gradle-<version>-bin` or `gradle-<version>-all`. A URL that ends in `gradle-8.5-bin` with no extension gives `gradle-8`, as it does for Gradle, and no version. For Maven, the file name must be `apache-maven-<version>-bin.zip` or `.tar.gz`, `maven-mvnd-<version>-bin.zip`, or `maven-mvnd-<version>-<platform>.zip`. Any other name is a custom distribution, and is counted in `values_dropped`.
+- `version` and `distribution_type` come from the last segment of the path, decoded. For Gradle, the segment with the text from its last dot removed, as `PathAssembler.removeExtension` does, must be `gradle-<version>-bin` or `gradle-<version>-all`. A URL that ends in `gradle-8.5-bin` with no extension gives `gradle-8`, as it does for Gradle, and no version. For Maven, the file name must be `apache-maven-<version>-bin.zip` or `.tar.gz`, `maven-mvnd-<version>-bin.zip`, or `maven-mvnd-<version>-<platform>.zip`. Any other name is a custom distribution, which lists no version and is not a finding.
+- `distribution_name` is the name the wrapper jar gives the distribution's directory: the last segment of the path with the text from its last dot removed, for Maven only when that dot is not the first character (`PathAssembler.removeExtension` in both wrappers). Because it comes from the URL, it is reported only when it is 1 to 128 characters of letters, digits, `.`, `_`, `+` and `-`, starting with a letter or digit, matches no known credential format, and contains none of the words the credential column looks for, such as `token` or `key`. Any other name is counted in `values_dropped`.
 
 | Tool | Version forms |
 | --- | --- |
@@ -71,13 +73,23 @@ Of `distributionUrl` the table reports the host, whether a part looks like a cre
 
 ### Distributions in the home
 
-After the projects, the table reads `.gradle/wrapper/dists` and `.m2/wrapper/dists` in each home. Each directory two levels down, `<name>/<hash>`, is one home row, with the folder as `project_path` and the folder, relative to the home, as `source_file`. The `<name>` directory is never reported, because it comes from the URL's path: only the version and type read from it are.
+After the projects, the table reads `.gradle/wrapper/dists` and `.m2/wrapper/dists` in each home. Each directory two levels down, `<name>/<hash>`, is one home row, with the folder as `project_path` and the folder, relative to the home, as `source_file`. The `<name>` directory is `distribution_name`, under the same rule as on a project row.
 
-- The Gradle wrapper at v9.9.4 keeps a distribution in `<GRADLE_USER_HOME>/wrapper/dists/<name>/<hash>`, `~/.gradle` by default (`GradleUserHomeLookup`), with `<name>` and `<hash>` derived from the URL as above (`PathAssembler.getDistribution`). It downloads the archive there, unpacks it, checks that the directory has exactly one directory, and creates `<file>.ok` beside it, where `<file>` is the URL's file name (`Install.createDist`). It reuses the directory on the next run only when `<file>.ok` is a file and there is exactly one directory, with a launcher jar in it, and otherwise downloads the distribution again. `installed` is `1` when there is a regular file named `<name>.ok`, or `<name>`, a dot, an extension without a dot, and `.ok`, and exactly one directory, and `0` otherwise. The launcher jar is not looked for. `<file>.lck`, the lock `ExclusiveFileAccessManager` takes, stays after the run and is not read.
+- The Gradle wrapper at v9.9.4 keeps a distribution in `<GRADLE_USER_HOME>/wrapper/dists/<name>/<hash>`, `~/.gradle` by default (`GradleUserHomeLookup`), with `<name>` and `<hash>` derived from the URL as above (`PathAssembler.getDistribution`). It downloads the archive there, unpacks it, checks that the directory has exactly one directory, and creates `<file>.ok` beside it, where `<file>` is the URL's file name (`Install.createDist`). It reuses the directory on the next run only when `<file>.ok` is a file and there is exactly one directory, with a launcher jar in it, and otherwise downloads the distribution again. Before it reuses the directory it checks the launcher jar: `lib` in the one directory must list exactly one name that matches `gradle-launcher-.*\.jar` (`BootstrapMainStarter.findLauncherJar`, through `Install.verifyDistributionRoot`). `installed` is `1` when there is a regular file named `<name>.ok`, or `<name>`, a dot, an extension without a dot, and `.ok`, exactly one directory, and exactly one launcher jar name in its `lib`, and `0` otherwise. `<file>.lck`, the lock `ExclusiveFileAccessManager` takes, stays after the run and is not read.
 - The Maven wrapper jar keeps a distribution in `<MAVEN_USER_HOME>/wrapper/dists/<name>/<hash>`, `~/.m2` by default (`MavenWrapperMain`), where `<name>` is the file name without its extension, such as `apache-maven-3.9.6-bin`, and keeps the downloaded archive beside the one directory it unpacks, which it runs, failing when there is more than one (`Installer.createDist`). `installed` is `1` when there is exactly one directory.
 - The only-script `mvnw` moves the unpacked distribution itself to `~/.m2/wrapper/dists/<name>/<hash>`, with `-bin` removed from `<name>`, and runs it whenever the directory exists. A directory with a `bin` directory directly in it is read as this layout, with `installed = 1`. The `mvnw.url` file it writes there contains the URL and is never read.
 
-A version that a single directory inside the distribution states differently, such as `gradle-8.3` under `gradle-8.4-bin`, is not reported, and is counted in `distribution_version_differs`. A marker or directory that is a symbolic link, which Gradle's `File.isFile` and `File.isDirectory` follow and this table does not, or that cannot be inspected, leaves `installed` NULL, counted in `distribution_install_undecided`. A directory name outside the hash grammar, 1 to 25 characters of `0-9a-z` for Gradle and 1 to 8 or 64 lowercase hex digits for Maven, leaves `distribution_hash` empty, counted in `values_dropped`.
+#### The version a distribution's files state
+
+`distribution_version` is read from inside the one directory of a Gradle or Maven jar layout, or the directory itself in the only-script layout. The jar is read with Go's `archive/zip` from its central directory, at most 16 MiB of it and at most 64 KiB of the one entry, and nothing is extracted.
+
+- Gradle writes a build receipt, `org/gradle/build-receipt.properties` with `versionNumber` and `baseVersion`, into the base-services jar, and reads its own version from it. The table reads it as Gradle's own cleanup of old wrapper distributions does (`WrapperDistributionCleanupAction` at v9.9.4): in `lib`, the one jar named `gradle-base-services-<digit>...jar`, else `gradle-version-info-...`, else `gradle-core-...`, the first whose receipt it finds, read as `Properties.load` does. `distribution_version` is its `versionNumber`, when it is in the version grammar and agrees with the other markers there are: `baseVersion` with the version in the jar's name, which Gradle builds with the base version, and `versionNumber` with the top directory's name, `gradle-<version>`.
+- Maven reports its version from `org/apache/maven/messages/build.properties`, key `version`, in `lib/maven-core-<version>.jar` (`CLIReportingUtils.getBuildProperties` at maven-3.9.11). `distribution_version` is that value when there is exactly one `maven-core-...jar`, and it agrees with the jar's name and, in the jar layout, with the top directory's name, `apache-maven-<version>`.
+- An mvnd distribution embeds a Maven whose version is not mvnd's, so its files are not read. A name that `mavenDistribution` reads as mvnd, or a directory with an `mvn` directory in it, is treated as mvnd.
+
+Markers that state different versions, including the name's `version` and `distribution_version`, list none of the versions in question and are counted in `distribution_version_differs`, as is `gradle-8.3` under `gradle-8.4-bin`. A distribution whose files state nothing, such as one with no `lib`, lists no `distribution_version` and stays complete. Two jars of one kind, a jar that is not a zip, names the entry twice or cannot be read, or a receipt outside the version grammar leaves `distribution_version` empty, counted in `distribution_install_undecided`.
+
+A marker or directory that is a symbolic link, which Gradle's `File.isFile` and `File.isDirectory` follow and this table does not, or that cannot be inspected, leaves `installed` NULL, counted in `distribution_install_undecided`. A directory name outside the hash grammar, 1 to 25 characters of `0-9a-z` for Gradle and 1 to 8 or 64 lowercase hex digits for Maven, leaves `distribution_hash` empty, counted in `values_dropped`.
 
 `GRADLE_USER_HOME`, the `gradle.user.home` system property, which a project's `gradle.properties` or the command line can set, a `distributionBase` of `PROJECT` or a non-default `distributionPath`, and `MAVEN_USER_HOME` move these folders. The first ones exist only in the environment and configuration of the process that ran the wrapper, so only the default folders are read, and `distributionBase` and `distributionPath` are not reported. A query with a `project_path` constraint reads a folder only when the constraint names it.
 
@@ -96,7 +108,9 @@ A version that a single directory inside the distribution states differently, su
 | --- | --- |
 | `tool` | `gradle`, `maven` or `mvnd` |
 | `version` | the version the distribution's file or directory name states, empty for a custom name |
+| `distribution_version` | on a home row, the version the distribution's own files state, empty when they state none or disagree, and on a project row |
 | `distribution_type` | `bin` or `all` for Gradle, `bin` for a Maven or mvnd name with `-bin`, otherwise empty |
+| `distribution_name` | the distribution's file name without its extension, as the wrapper jar names its directory |
 | `distribution_host` | the host of `distributionUrl`, with its port when it has one. Empty on a home row |
 | `distribution_url_credential` | `1` when `distributionUrl` has a part that looks like a credential, `0` when it has none, NULL on a home row |
 | `distribution_hash` | on a Gradle project row, the directory name the wrapper derives from the URL, and on a home row, the directory's name |
@@ -121,7 +135,7 @@ A version that a single directory inside the distribution states differently, su
 
 On a project row, `scan_complete = 1` means the properties file was read in full, every value this table reports from it was reported, and the jar beside it, if any, was hashed. A value counted in `values_dropped` or `maven_wrapper_readers_differ`, a jar that exists and was not read, such as one over the size cap or a symbolic link, or a stop partway through the project makes it `0`.
 
-On a home row, `scan_complete = 1` means its directory was listed in full and its name, hash, version and installed state were all reported. A folder listing that was cut short or refused a link makes every row of the folder `0`.
+On a home row, `scan_complete = 1` means its directory was listed in full and its name, hash, versions and installed state were all reported, and its files did not state different versions. A custom name with no `version` is complete. A folder listing that was cut short or refused a link makes every row of the folder `0`.
 
 A problem finding a user's projects is a warning row for that user, with `project_path` empty, and does not change the rows that were read. The descriptive sentences, which describe what the table reads rather than something it failed to read, all start with "recorded project", as in [go_modules](../go_modules/README.md#what-scan_complete-means).
 
@@ -136,8 +150,8 @@ Every warning row contains one sentence from the fixed list in `warnings.go` and
 | `maven_wrapper_readers_differ` | the wrapper jar, the mvnw script and mvnw.cmd read | a Maven file, `count=` keys |
 | `values_dropped` | values in this file, or names on disk | a file or folder, `count=` values |
 | `entries_truncated` | this folder has more entries than this scan reads | a folder, `limit=` |
-| `distribution_install_undecided` | a distribution directory in this folder has a marker or a directory | a folder, `count=` |
-| `distribution_version_differs` | a distribution directory in this folder contains a directory whose name states a different version | a folder, `count=` |
+| `distribution_install_undecided` | a distribution directory in this folder has a marker, directory or jar | a folder, `count=` |
+| `distribution_version_differs` | a distribution in this folder has names or files that state different versions | a folder, `count=` |
 | `wrapper_dists_stored_elsewhere` | this distribution folder is stored with a cloud storage provider | a folder, `reason=` |
 | `source_too_large`, `source_unreadable`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder` | as in [go_modules](../go_modules/README.md) | a file, or a folder or directory in it |
 
@@ -151,6 +165,8 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | rows per query | 50,000 | `row_limit_reached_during_home` |
 | bytes per query | 64 MiB | `output_size_reached_during_home` |
 | distribution names in a folder, directories under one name, entries in one directory | 1,000 each | `entries_truncated` |
+| entries in a distribution's `lib` | 4,000 | `distribution_install_undecided` |
+| the jar read for a version, and the entry in it | 16 MiB and 64 KiB | `distribution_install_undecided` |
 | `distributionUrl` | 2,048 bytes, past which nothing of it is reported but the credential column | `values_dropped` |
 
 ## Narrowing by project and user
@@ -176,10 +192,11 @@ FROM build_wrappers
 WHERE source = 'project' AND distribution_sha256_recorded = 0;
 ```
 
-Gradle distributions on disk with the projects that configure them, joined on the directory name the wrapper derives from the URL, which needs no URL:
+Gradle distributions on disk with the projects that configure them, joined on the directory name the wrapper derives from the URL, which needs no URL. The join gives a project row with a custom distribution name the version its downloaded distribution states:
 
 ```sql
-SELECT home.user, home.version, home.installed, project.project_path, project.distribution_host
+SELECT home.user, home.distribution_name, home.version, home.distribution_version, home.installed,
+  project.project_path, project.distribution_host
 FROM build_wrappers AS home
 LEFT JOIN build_wrappers AS project
   ON project.source = 'project' AND project.tool = 'gradle'

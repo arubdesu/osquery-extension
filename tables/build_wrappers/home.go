@@ -237,8 +237,8 @@ func (scan *folderScan) elsewhere(rel string) bool {
 	return true
 }
 
-// inspect reads one URL directory: its name, the name of the distribution above it, and what the
-// wrapper looks for in it.
+// inspect reads one URL directory: its name, the name of the distribution above it, what the
+// wrapper looks for in it, and the version the distribution's own files state.
 func (scan *folderScan) inspect(name, hash, hashRel string) {
 	home := scan.scope.Home
 	entry := wrapperEntry{Tool: scan.folder.tool, Source: sourceHome, SourceFile: scan.folder.rel}
@@ -250,8 +250,13 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	} else {
 		found, known = mavenDistribution(name)
 	}
+	// A name the stock rule does not read, such as a private mirror's, is reported as it is and
+	// lists no version, which is not a misreading.
 	if known {
 		entry.Tool, entry.Version, entry.DistributionType = found.tool, found.version, found.kind
+	}
+	if validDistributionName(name) {
+		entry.DistributionName = name
 	} else {
 		scan.dropped++
 		partial = true
@@ -266,35 +271,68 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		return
 	}
 	dirs, links, truncated, err := listSubdirNames(home, hashRel, maxHashEntries)
-	undecided := err != nil || links > 0 || truncated
-	var inner string
-	if len(dirs) == 1 {
-		inner = dirs[0]
-	}
+	listed := err == nil && links == 0 && !truncated
+	undecided := !listed
+	var content distributionContent
+	// An mvnd distribution embeds a Maven whose version is not the distribution's, so its files
+	// are not read for one.
+	mvnd := entry.Tool == toolMvnd || slices.Contains(dirs, "mvn")
 	switch {
-	case scan.folder.tool == toolMaven && slices.Contains(dirs, "bin"):
+	case scan.folder.tool == toolMaven && listed && slices.Contains(dirs, "bin"):
 		// The only-script layout: the directory is the distribution, which mvnw runs.
-		entry.Installed, inner, undecided = "1", "", false
+		entry.Installed, undecided = "1", false
+		if !mvnd {
+			content = scan.mavenContent(hashRel, "")
+		}
 	case scan.folder.tool == toolMaven:
 		entry.Installed = installedBit(len(dirs) == 1)
+		if listed && len(dirs) == 1 && !mvnd {
+			content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
+		}
 	default:
 		ok, markerUndecided := scan.gradleMarker(name, hashRel)
 		if scan.stopped {
 			return
 		}
-		// Without the marker Gradle downloads the distribution again, whatever the directory has.
-		if !ok && !markerUndecided {
-			undecided = false
+		launcher := false
+		if listed && len(dirs) == 1 {
+			content = scan.gradleContent(filepath.Join(hashRel, dirs[0]), dirs[0])
+			launcher = content.launcher
 		}
-		undecided = undecided || markerUndecided
-		entry.Installed = installedBit(ok && len(dirs) == 1)
+		// Without the marker Gradle downloads the distribution again, whatever the directory has.
+		switch {
+		case !ok && !markerUndecided:
+			undecided = false
+		case listed && len(dirs) == 1:
+			undecided = markerUndecided || content.launcherUndecided
+		default:
+			undecided = undecided || markerUndecided
+		}
+		entry.Installed = installedBit(ok && len(dirs) == 1 && launcher)
+	}
+	if scan.stopped {
+		return
 	}
 	if undecided {
 		entry.Installed = ""
 		scan.unsure++
 		partial = true
 	}
-	if known && inner != "" && innerVersionDiffers(entry.Tool, inner, entry.Version) {
+	switch {
+	case content.differs:
+		// The files contradict each other, so the name's version may be the wrong one as well.
+		entry.Version = ""
+		scan.differ++
+		partial = true
+	case content.undecided:
+		scan.unsure++
+		partial = true
+	default:
+		entry.DistributionVersion = content.version
+	}
+	// The name's version and the files' version are two statements about one distribution. When
+	// they differ, the name's is not reported.
+	if entry.Version != "" && entry.DistributionVersion != "" && entry.Version != entry.DistributionVersion {
 		entry.Version = ""
 		scan.differ++
 		partial = true
@@ -343,19 +381,6 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 		}
 	}
 	return ok, undecided && !ok
-}
-
-// innerVersionDiffers reports whether the one directory in a URL directory, which the
-// distribution's archive names, states a version other than the distribution's name does:
-// gradle-<version> for Gradle, apache-maven-<version> for Maven. A directory named otherwise
-// states nothing this table compares.
-func innerVersionDiffers(tool, inner, version string) bool {
-	prefix := map[string]string{toolGradle: "gradle-", toolMaven: "apache-maven-"}[tool]
-	if prefix == "" {
-		return false
-	}
-	stated, found := strings.CutPrefix(inner, prefix)
-	return found && validVersion(tool, stated) && stated != version
 }
 
 // installedBit is the installed column for a condition.
