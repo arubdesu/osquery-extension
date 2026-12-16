@@ -1,0 +1,4 @@
+==> 2026-12-05 10:00:00 <==
+# cmd: micromamba create -n ml -c conda-forge libblas
+# conda version: 3.8.0
++https://conda.anaconda.org/conda-forge/osx-arm64::libblas-3.9.0-26_osxarm64_openblas

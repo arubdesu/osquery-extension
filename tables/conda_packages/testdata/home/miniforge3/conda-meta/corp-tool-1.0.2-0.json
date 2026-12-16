@@ -1,0 +1,19 @@
+{
+  "build": "0",
+  "build_number": 0,
+  "channel": "https://conda.corp.example.com/t/tk-0123-4567/corp/osx-arm64",
+  "depends": [],
+  "files": [
+    "bin/corp-tool"
+  ],
+  "fn": "corp-tool-1.0.2-0.tar.bz2",
+  "name": "corp-tool",
+  "paths_data": {
+    "paths": [],
+    "paths_version": 1
+  },
+  "requested_spec": "corp-tool",
+  "subdir": "osx-arm64",
+  "url": "https://conda.corp.example.com/t/tk-0123-4567/corp/osx-arm64/corp-tool-1.0.2-0.tar.bz2",
+  "version": "1.0.2"
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/macadmins/osquery-extension/tables/alt_system_info"
 	"github.com/macadmins/osquery-extension/tables/chromeuserprofiles"
+	condapackages "github.com/macadmins/osquery-extension/tables/conda_packages"
 	"github.com/macadmins/osquery-extension/tables/crowdstrike_falcon"
 	"github.com/macadmins/osquery-extension/tables/energyimpact"
 	"github.com/macadmins/osquery-extension/tables/fileline"
@@ -118,6 +119,11 @@ func main() {
 			"js_packages", jspackages.JSPackagesColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
+			}))
+		plugins = append(plugins, newTable(
+			"conda_packages", condapackages.CondaPackagesColumns(),
+			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+				return condapackages.CondaPackagesGenerate(ctx, queryContext, *flSocketPath)
 			}))
 	}
 

@@ -41,6 +41,7 @@ go_library(
         "//tables/alt_system_info",
         "//tables/authdb",
         "//tables/chromeuserprofiles",
+        "//tables/conda_packages",
         "//tables/crowdstrike_falcon",
         "//tables/energyimpact",
         "//tables/fileline",

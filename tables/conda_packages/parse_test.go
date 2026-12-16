@@ -1,0 +1,251 @@
+package conda_packages
+
+import (
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// record returns a package record for openssl 3.4.0 with members replaced or added: a value of
+// "" removes the member, and any other value is its raw JSON.
+func record(members map[string]string) string {
+	base := map[string]string{
+		"name":         `"openssl"`,
+		"version":      `"3.4.0"`,
+		"build":        `"h39f12f2_0"`,
+		"build_number": `0`,
+		"channel":      `"https://conda.anaconda.org/conda-forge/osx-arm64"`,
+		"subdir":       `"osx-arm64"`,
+		"url":          `"https://conda.anaconda.org/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`,
+		"md5":          `"00112233445566778899aabbccddeeff"`,
+		"sha256":       `"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"`,
+		"files":        `["bin/openssl"]`,
+		"paths_data":   `{"paths": [{"_path": "bin/openssl", "path_type": "hardlink"}], "paths_version": 1}`,
+		"auth":         `"alice:hunter2"`,
+	}
+	for key, value := range members {
+		base[key] = value
+	}
+	var parts []string
+	for _, key := range []string{"auth", "build", "build_number", "channel", "files", "md5", "name",
+		"paths_data", "sha256", "subdir", "url", "version", "extra"} {
+		if value := base[key]; value != "" {
+			parts = append(parts, `"`+key+`": `+value)
+		}
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+const opensslFile = "openssl-3.4.0-h39f12f2_0.json"
+
+// TestParseRecordListsAPackage: a record conda writes is listed with every column it reports, and
+// its auth, files and paths_data are not read.
+func TestParseRecordListsAPackage(t *testing.T) {
+	got := parseRecord(opensslFile, []byte(record(nil)))
+	want := parsedRecord{entry: condaEntry{Name: "openssl", Version: "3.4.0", Build: "h39f12f2_0",
+		BuildNumber: "0", Channel: "https://conda.anaconda.org/conda-forge/osx-arm64",
+		Subdir: "osx-arm64", URLKind: kindRemote, URLHost: "conda.anaconda.org",
+		MD5: "00112233445566778899aabbccddeeff", SHA256: strings.Repeat("00112233445566778899aabbccddeeff", 2),
+		RecordFile: opensslFile}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// TestParseRecordOutcomes: a record conda skips or cannot read is not listed, and is counted by
+// why. A record conda reads whose name, version or build this table does not report is dropped.
+func TestParseRecordOutcomes(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		file, data string
+		want       recordOutcome
+	}{
+		"named for another version":     {"openssl-3.3.2-h39f12f2_0.json", record(nil), recordIgnored},
+		"named for another build":       {"openssl-3.4.0-h0_0.json", record(nil), recordIgnored},
+		"a name that is not a string":   {opensslFile, record(map[string]string{"name": `7`}), recordIgnored},
+		"a null version":                {opensslFile, record(map[string]string{"version": `null`}), recordIgnored},
+		"no name":                       {opensslFile, record(map[string]string{"name": ""}), recordUnparsed},
+		"no build":                      {opensslFile, record(map[string]string{"build": ""}), recordUnparsed},
+		"a file name with one hyphen":   {"openssl-3.4.0.json", record(nil), recordUnparsed},
+		"not JSON":                      {opensslFile, `{"name": "openssl",`, recordUnparsed},
+		"an array":                      {opensslFile, `["openssl"]`, recordUnparsed},
+		"invalid UTF-8":                 {opensslFile, record(map[string]string{"extra": "\"\xff\""}), recordUnparsed},
+		"nested past the depth limit":   {opensslFile, record(map[string]string{"extra": strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1)}), recordUnparsed},
+		"a name with a space":           {"open ssl-3.4.0-h39f12f2_0.json", record(map[string]string{"name": `"open ssl"`}), recordDropped},
+		"a version with a credential":   {"openssl-ghp_" + strings.Repeat("a", 36) + "-h39f12f2_0.json", record(map[string]string{"version": `"ghp_` + strings.Repeat("a", 36) + `"`}), recordDropped},
+		"a name longer than the cap":    {strings.Repeat("a", maxNameLen+1) + "-3.4.0-h39f12f2_0.json", record(map[string]string{"name": `"` + strings.Repeat("a", maxNameLen+1) + `"`}), recordDropped},
+		"a hyphenated name is listed":   {"ca-certificates-2024.8.30-hf0a4a13_0.json", record(map[string]string{"name": `"ca-certificates"`, "version": `"2024.8.30"`, "build": `"hf0a4a13_0"`}), recordListed},
+		"an escaped name equal to file": {opensslFile, record(map[string]string{"name": `"open\u0073sl"`}), recordListed},
+	} {
+		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
+			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)
+		}
+	}
+}
+
+// TestParseRecordDropsValues: a value outside its grammar, or one that could contain a credential,
+// is not reported and is counted, and the package is still listed. A repeated key keeps its last
+// value, as json.loads does.
+func TestParseRecordDropsValues(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		members map[string]string
+		check   func(condaEntry) bool
+		dropped int
+	}{
+		"a channel token": {map[string]string{"channel": `"https://conda.corp.example.com/t/tk-0123-4567/corp/osx-arm64"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a channel with user information": {map[string]string{"channel": `"https://alice:pw@conda.corp.example.com/corp"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a channel with a query": {map[string]string{"channel": `"https://conda.corp.example.com/corp?token=x"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a channel name": {map[string]string{"channel": `"pkgs/main"`},
+			func(entry condaEntry) bool { return entry.Channel == "pkgs/main" }, 0},
+		"rattler's channel with a trailing slash": {map[string]string{"channel": `"https://conda.anaconda.org/conda-forge/"`},
+			func(entry condaEntry) bool { return entry.Channel == "https://conda.anaconda.org/conda-forge/" }, 0},
+		"conda's unknown channel": {map[string]string{"channel": `"<unknown>"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 0},
+		"a local channel": {map[string]string{"channel": `"file:///Users/alice/conda-bld/osx-arm64"`,
+			"url": `"file:///Users/alice/conda-bld/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`},
+			func(entry condaEntry) bool {
+				return entry.Channel == "" && entry.URLKind == kindLocal && entry.URLHost == ""
+			}, 0},
+		"a channel that is a number": {map[string]string{"channel": `5`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a url with a token reports its host": {map[string]string{"url": `"https://conda.corp.example.com/t/tk-0123-4567/corp/osx-arm64/x.conda"`},
+			func(entry condaEntry) bool {
+				return entry.URLKind == kindRemote && entry.URLHost == "conda.corp.example.com"
+			}, 0},
+		"a url with a port": {map[string]string{"url": `"https://conda.corp.example.com:8443/corp/x.conda"`},
+			func(entry condaEntry) bool { return entry.URLHost == "conda.corp.example.com:8443" }, 0},
+		"a url with an IDNA label": {map[string]string{"url": `"https://xn--80ak6aa92e.com/x.conda"`},
+			func(entry condaEntry) bool { return entry.URLKind == kindRemote && entry.URLHost == "" }, 1},
+		"a url with no scheme this table knows": {map[string]string{"url": `"gopher://conda.example.com/x"`},
+			func(entry condaEntry) bool { return entry.URLKind == "" && entry.URLHost == "" }, 1},
+		"an uppercase md5": {map[string]string{"md5": `"00112233445566778899AABBCCDDEEFF"`},
+			func(entry condaEntry) bool { return entry.MD5 == "" }, 1},
+		"a short sha256": {map[string]string{"sha256": `"0011"`},
+			func(entry condaEntry) bool { return entry.SHA256 == "" }, 1},
+		"null digests": {map[string]string{"md5": `null`, "sha256": `null`},
+			func(entry condaEntry) bool { return entry.MD5 == "" && entry.SHA256 == "" }, 0},
+		"a build number that is a string": {map[string]string{"build_number": `"0"`},
+			func(entry condaEntry) bool { return entry.BuildNumber == "" }, 1},
+		"a fractional build number": {map[string]string{"build_number": `1.5`},
+			func(entry condaEntry) bool { return entry.BuildNumber == "" }, 1},
+		"an unknown subdir form": {map[string]string{"subdir": `"OSX ARM"`},
+			func(entry condaEntry) bool { return entry.Subdir == "" }, 1},
+		"a repeated key keeps the last": {map[string]string{"extra": `"x", "subdir": "noarch"`},
+			func(entry condaEntry) bool { return entry.Subdir == "noarch" }, 0},
+	} {
+		got := parseRecord(opensslFile, []byte(record(testCase.members)))
+		if got.outcome != recordListed || !testCase.check(got.entry) || got.droppedValues != testCase.dropped {
+			t.Errorf("%s: %+v, want listed with %d dropped", name, got, testCase.dropped)
+		}
+	}
+}
+
+// TestParseHistory: each package's last `+` line names the tool its revision establishes, a later
+// `-` line removes it, and an undetermined revision leaves it empty.
+func TestParseHistory(t *testing.T) {
+	history := strings.Join([]string{
+		"+python-2.7.18-0",
+		"==> 2016-01-01 00:00:00 <==",
+		"# cmd: /opt/anaconda/bin/conda install numpy",
+		"+numpy-1.10.4-py27_0",
+		"==> 2026-11-02 09:14:31 <==",
+		"# cmd: /Users/alice/miniforge3/bin/conda install openssl",
+		"# conda version: 26.9.1",
+		"+conda-forge/osx-arm64::openssl-3.3.2-h8359307_0",
+		"+conda-forge/osx-arm64::zlib-1.3.1-h8359307_2",
+		"+conda-forge/osx-arm64::xz-5.6.3-h39f12f2_0",
+		"==> 2026-12-01 16:40:02 <==",
+		"# cmd: micromamba install -n base openssl",
+		"# conda version: 3.8.0",
+		"-conda-forge/osx-arm64::openssl-3.3.2-h8359307_0",
+		"+https://conda.anaconda.org/conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0",
+		"==> 2026-12-02 08:00:00 <==",
+		"# cmd: /Users/alice/conda tools/bin/mamba install tk",
+		"# conda version: 26.11.0",
+		"+conda-forge/osx-arm64::tk-8.6.13-h5083fa2_1",
+		"==> 2026-12-03 08:00:00 <==",
+		"# cmd: C:\\Users\\alice\\miniconda3\\Scripts\\conda-script.py install libzlib",
+		"  # conda version: 25.1.1  ",
+		"+conda-forge/win-64::libzlib-1.3.1-h2466b09_2",
+		"==> 2026-12-04 08:00:00 <==",
+		"# cmd: /Users/alice/miniforge3/bin/python -m conda install pcre2",
+		"# conda version: 26.11.0",
+		"+conda-forge/osx-arm64::pcre2-10.44-h297a79d_2",
+		"-conda-forge/osx-arm64::xz-5.6.3-h39f12f2_0",
+		"",
+	}, "\r\n")
+	got := parseHistory([]byte(history))
+	want := map[string]string{
+		"python-2.7.18-0":          "",
+		"numpy-1.10.4-py27_0":      "",
+		"zlib-1.3.1-h8359307_2":    linkedByConda,
+		"openssl-3.4.0-h39f12f2_0": linkedByMamba,
+		"tk-8.6.13-h5083fa2_1":     "",
+		"libzlib-1.3.1-h2466b09_2": linkedByConda,
+		"pcre2-10.44-h297a79d_2":   linkedByConda,
+	}
+	if got.revisions != 6 || !reflect.DeepEqual(got.linkedBy, want) {
+		t.Errorf("got %d revisions and %v, want 6 and %v", got.revisions, got.linkedBy, want)
+	}
+	if got := parseHistory([]byte("// not relevant for pixi but for `conda run -p`")); got.revisions != 0 ||
+		len(got.linkedBy) != 0 {
+		t.Errorf("pixi's history: %+v, want no revision", got)
+	}
+}
+
+// TestRevisionTool: a command naming one tool's family establishes it, and one naming both or
+// neither does not.
+func TestRevisionTool(t *testing.T) {
+	for _, testCase := range []struct{ cmd, version, want string }{
+		{"/opt/miniconda3/bin/conda update conda", "26.11.0", linkedByConda},
+		{"mamba install -c conda-forge numpy", "1.5.9", linkedByMamba},
+		{"/opt/miniconda3/bin/conda install -p /tmp/mamba numpy", "26.11.0", ""},
+		{"anything at all", "3.8.0", linkedByMamba},
+		{"conda install numpy", "", ""},
+		{"conda install numpy", "not a version", ""},
+		{"C:\\Miniconda3\\Scripts\\conda.exe install numpy", "4.14.0", linkedByConda},
+	} {
+		if got := revisionTool(testCase.cmd, testCase.version); got != testCase.want {
+			t.Errorf("revisionTool(%q, %q) = %q, want %q", testCase.cmd, testCase.version, got,
+				testCase.want)
+		}
+	}
+}
+
+// TestParseEnvironmentsList: each line is a prefix with its surrounding whitespace removed, and
+// empty and commented lines are skipped.
+func TestParseEnvironmentsList(t *testing.T) {
+	got := parseEnvironmentsList([]byte("/Users/alice/miniforge3\r\n\n  # a comment\n /Users/alice/envs/a b \n"))
+	want := []string{"/Users/alice/miniforge3", "/Users/alice/envs/a b"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestParseRecordAllocationIsBounded: a record at the size cap made almost entirely of files and
+// paths_data is parsed without copying them, so it allocates a small fraction of its size.
+func TestParseRecordAllocationIsBounded(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	entry := `"lib/python3.12/site-packages/package/module_0000.py",`
+	files := strings.Repeat(entry, (maxRecordSize-1024)/len(entry))
+	data := []byte(record(map[string]string{"files": "[" + strings.TrimSuffix(files, ",") + "]"}))
+	if len(data) > maxRecordSize {
+		t.Fatalf("fixture is %d bytes, over the cap", len(data))
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	result := parseRecord(opensslFile, data)
+	runtime.ReadMemStats(&after)
+	if result.outcome != recordListed {
+		t.Fatalf("outcome %d, want listed", result.outcome)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+		t.Errorf("allocated %d bytes for a %d-byte record, want at most 1 MiB", allocated, len(data))
+	}
+}

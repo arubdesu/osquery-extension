@@ -1,0 +1,100 @@
+package conda_packages
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// The fixtures in testdata/home are synthetic: a package record is written per install and is not
+// committed anywhere a permissively licensed copy could come from. Each follows the schema conda
+// 26.11.0 reads (PackageRecord and PrefixRecord in conda/models/records.py, commit 9b0a02e), with
+// the members conda writes for a record (miniforge3), libmamba writes (miniforge3/envs/ml, and the
+// libmamba revision of miniforge3's history) and rattler writes for pixi
+// (work/app/.pixi/envs/default, with pixi's marker and history line from
+// crates/pixi_core/src/environment at pixi v0.87.0). Digests and sizes are placeholders.
+// corp-tool's channel has an anaconda.org token, and its url one too.
+
+// copyFixtureHome copies testdata/home into a temporary home, writes environments.txt with the
+// copy's paths, and records work/app as a project.
+func copyFixtureHome(t *testing.T) string {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "alice")
+	source := filepath.Join("testdata", "home")
+	err := filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return walkErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		rel, _ := filepath.Rel(source, path)
+		testutil.WriteFile(t, filepath.Join(home, rel), string(data))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), strings.Join([]string{
+		filepath.Join(home, "miniforge3"), filepath.Join(home, "miniforge3", "envs", "ml"),
+		filepath.Join(filepath.Dir(home), "shared", "env"), ""}, "\n"))
+	project := filepath.Join(home, "work", "app")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	return home
+}
+
+// TestRealFixtureEnvironments: the fixture home's conda, libmamba and pixi environments are listed
+// with the tool each history or marker establishes, the corp-tool channel's token is never
+// reported and drops the channel, and its url's host is still reported.
+func TestRealFixtureEnvironments(t *testing.T) {
+	noSystem(t)
+	home := copyFixtureHome(t)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{
+		"corp-tool@1.0.2 home_location mamba 0",
+		"cuda-version@12.6 project pixi 1",
+		"libblas@3.9.0 home_location mamba 1",
+		"openssl@3.4.0 home_location conda 0",
+		"python@3.12.7 home_location conda 0",
+	}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %q, want %q", got, want)
+	}
+	if got := warnings(rows); len(got) != 2 ||
+		!strings.HasPrefix(got[0], ".conda/environments.txt: ") ||
+		!strings.HasPrefix(got[1], "conda-meta: values in this environment's package records") ||
+		!strings.HasSuffix(got[1], "[count=1]") {
+		t.Errorf("warnings = %q, want the outside prefix and corp-tool's channel", got)
+	}
+	for _, r := range rows {
+		for column, value := range r {
+			if strings.Contains(value, "tk-0123-4567") || strings.Contains(value, "TOKEN") {
+				t.Errorf("%s column reports the channel token: %q", column, value)
+			}
+		}
+		switch r["package_name"] {
+		case "corp-tool":
+			if r["channel"] != "" || r["url_host"] != "conda.corp.example.com" || r["md5"] != "" {
+				t.Errorf("corp-tool row = %v, want no channel and the url's host", r)
+			}
+		case "libblas":
+			if r["channel"] != "https://conda.anaconda.org/conda-forge/" || r["build_number"] != "26" ||
+				r["environment_path"] != filepath.Join(home, "miniforge3", "envs", "ml") {
+				t.Errorf("libblas row = %v, want rattler's channel form and build number 26", r)
+			}
+		case "cuda-version":
+			if r["subdir"] != "noarch" || r["project_path"] != filepath.Join(home, "work", "app") {
+				t.Errorf("cuda-version row = %v, want noarch in the project", r)
+			}
+		}
+	}
+}

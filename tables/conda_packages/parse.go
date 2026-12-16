@@ -1,0 +1,625 @@
+package conda_packages
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// A package record is the JSON file conda, mamba, micromamba and pixi write into an environment's
+// conda-meta directory for each package they link into it, named `<name>-<version>-<build>.json`.
+// Its schema is conda's PrefixRecord, which extends PackageRecord (conda/models/records.py at
+// conda 26.11.0, commit 9b0a02e). PackageRecord's name, version, build, build_number, channel,
+// subdir, url, md5 and sha256 are the fields this table reads. PrefixRecord adds files,
+// paths_data, link and auth, which are never read: files and paths_data list every file the
+// package installed and are most of the record's size, and auth is where conda would keep a
+// channel credential. Rattler, which pixi uses, writes the same fields (PrefixRecord in
+// crates/rattler_conda_types/src/prefix_record.rs at py-rattler-v0.30.2).
+//
+// conda reads an environment's records in PrefixData.load and _load_single_record
+// (conda/core/prefix_data.py at conda 26.11.0): every entry of conda-meta whose name ends in
+// `.json` and does not start with `._`, parsed with json.loads. A record that is not JSON raises
+// CorruptedEnvironmentError for the whole environment. The file name without `.json` is split
+// at its last two hyphens, and a record whose name, version and build differ from those parts is
+// skipped with the log message "Ignoring malformed prefix record". A name with fewer than two
+// hyphens, or a record without one of the three keys, raises.
+
+// Caps on what one environment's records can cost.
+const (
+	// maxRecordSize bounds the read of one package record. A record's files and paths_data list
+	// each file the package installs, with a digest and size for each, so a package of about
+	// fifteen thousand files, as the largest CUDA and deep learning packages have, writes a
+	// record of a few MiB. The cap is several times that.
+	maxRecordSize = 32 << 20
+	// maxHistorySize bounds the read of conda-meta/history, which grows by every package linked
+	// or unlinked over an environment's life. A base environment updated for years reaches a
+	// few MiB.
+	maxHistorySize = 16 << 20
+	// maxJSONDepth bounds the objects and arrays a record nests, checked before it is decoded.
+	// paths_data nests three deep and link two.
+	maxJSONDepth = 32
+)
+
+// Length caps on the values reported. conda's own names, versions and build strings are far
+// shorter. A longer value is one this table does not report.
+const (
+	maxNameLen    = 200
+	maxVersionLen = 128
+	maxBuildLen   = 128
+	maxChannelLen = 512
+	maxSubdirLen  = 32
+	maxHostLen    = 253
+)
+
+// The grammars of the values reported. A package name in a conda channel is lowercase letters,
+// digits, `_`, `-` and `.`, and the grammar also admits uppercase and `+`, which older channels
+// used. A version and a build string cannot contain a hyphen, because the record's file name is
+// split at its last two (conda's version grammar in conda/models/version.py at 26.11.0 admits
+// letters, digits, `.`, `_`, `+` and `!`). A subdir is a platform and an architecture, such as
+// `osx-arm64`, or `noarch`. A channel is a name such as `conda-forge` or `pkgs/main`, or an http
+// or https URL of the same path segments.
+var (
+	nameRe     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
+	versionRe  = regexp.MustCompile(`^[A-Za-z0-9_.+!]+$`)
+	buildRe    = regexp.MustCompile(`^[A-Za-z0-9_.+]+$`)
+	subdirRe   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9_]+)?$`)
+	segmentRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	hostRe     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
+	hexRe      = regexp.MustCompile(`^[0-9a-f]+$`)
+	numberRe   = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
+	versionNum = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
+)
+
+// unknownChannel is what conda writes as the channel of a package whose channel it does not know.
+// It is reported as no channel, and is not a dropped value.
+const unknownChannel = "<unknown>"
+
+// The url_kind column's values: a package fetched over http, https, ftp or from an S3 bucket, and
+// one from a local file channel, such as a package the user built.
+const (
+	kindRemote = "remote"
+	kindLocal  = "local"
+)
+
+// recordOutcome is what parseRecord made of one package record.
+type recordOutcome int
+
+const (
+	// recordListed is a record listed as a row.
+	recordListed recordOutcome = iota
+	// recordIgnored is one conda skips: its file name does not match the name, version and build
+	// it states.
+	recordIgnored
+	// recordUnparsed is one this table cannot read as conda would: not a JSON object it parses,
+	// nested deeper than maxJSONDepth, a file name without two hyphens, or no name, version or
+	// build key.
+	recordUnparsed
+	// recordDropped is one whose name, version or build is outside the grammar, longer than this
+	// table reports, or contains a known credential format.
+	recordDropped
+)
+
+// parsedRecord is one package record's package and what was left out of it.
+type parsedRecord struct {
+	entry         condaEntry
+	outcome       recordOutcome
+	droppedValues int
+}
+
+// parseRecord reads one package record, fileName being its name in conda-meta. Each member is
+// visited without decoding the others, so a record's large files and paths_data cost one scan for
+// where they end and nothing more. A repeated key keeps its last value, as json.loads does.
+func parseRecord(fileName string, data []byte) parsedRecord {
+	// json.loads reads the bytes as UTF-8 here, and a record that is not raises
+	// UnicodeDecodeError.
+	if !utf8.Valid(data) || jsonTooDeep(data) || !json.Valid(data) {
+		return parsedRecord{outcome: recordUnparsed}
+	}
+	wanted := map[string][]byte{"name": nil, "version": nil, "build": nil, "build_number": nil,
+		"channel": nil, "subdir": nil, "url": nil, "md5": nil, "sha256": nil}
+	if !jsonMembers(data, func(key string, value []byte) bool {
+		if _, keep := wanted[key]; keep {
+			wanted[key] = value
+		}
+		return true
+	}) {
+		return parsedRecord{outcome: recordUnparsed}
+	}
+	// str.rsplit("-", 2) on the name without ".json": fewer than three parts raises in conda.
+	stem := strings.TrimSuffix(fileName, ".json")
+	cut := strings.LastIndexByte(stem, '-')
+	if cut < 0 {
+		return parsedRecord{outcome: recordUnparsed}
+	}
+	cutVersion := strings.LastIndexByte(stem[:cut], '-')
+	if cutVersion < 0 {
+		return parsedRecord{outcome: recordUnparsed}
+	}
+	parts := [3]string{stem[:cutVersion], stem[cutVersion+1 : cut], stem[cut+1:]}
+	var stated [3]string
+	for index, key := range []string{"name", "version", "build"} {
+		raw := wanted[key]
+		if raw == nil {
+			return parsedRecord{outcome: recordUnparsed}
+		}
+		// A value that is not a string, null included, never equals the file name's part.
+		value, isString := jsonString(raw)
+		if !isString || value != parts[index] {
+			return parsedRecord{outcome: recordIgnored}
+		}
+		stated[index] = value
+	}
+	name, version, build := stated[0], stated[1], stated[2]
+	if !validName(name) || !validVersion(version) || !validBuild(build) {
+		return parsedRecord{outcome: recordDropped}
+	}
+	result := parsedRecord{entry: condaEntry{Name: name, Version: version, Build: build,
+		RecordFile: fileName}}
+	drop := func() { result.droppedValues++ }
+	if raw := wanted["build_number"]; !jsonNull(raw) {
+		if numberRe.Match(raw) {
+			result.entry.BuildNumber = string(raw)
+		} else {
+			drop()
+		}
+	}
+	if raw := wanted["channel"]; !jsonNull(raw) {
+		channel, isString := jsonString(raw)
+		switch {
+		case isString && channel == unknownChannel:
+		case isString && validChannel(channel):
+			result.entry.Channel = channel
+		case isString && localChannel(channel):
+		default:
+			drop()
+		}
+	}
+	if raw := wanted["subdir"]; !jsonNull(raw) {
+		subdir, isString := jsonString(raw)
+		if isString && validSubdir(subdir) {
+			result.entry.Subdir = subdir
+		} else {
+			drop()
+		}
+	}
+	if raw := wanted["url"]; !jsonNull(raw) {
+		location, isString := jsonString(raw)
+		kind, host, ok := "", "", false
+		if isString {
+			kind, host, ok = locationParts(location)
+		}
+		result.entry.URLKind, result.entry.URLHost = kind, host
+		if !ok {
+			drop()
+		}
+	}
+	for _, digest := range []struct {
+		key    string
+		length int
+		field  *string
+	}{{"md5", 32, &result.entry.MD5}, {"sha256", 64, &result.entry.SHA256}} {
+		raw := wanted[digest.key]
+		if jsonNull(raw) {
+			continue
+		}
+		value, isString := jsonString(raw)
+		if isString && len(value) == digest.length && hexRe.MatchString(value) {
+			*digest.field = value
+		} else {
+			drop()
+		}
+	}
+	return result
+}
+
+// credentialFree reports whether no value contains a known credential format.
+func credentialFree(values ...string) bool {
+	for _, value := range values {
+		if redact.ContainsDistinctiveToken(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// validName, validVersion and validBuild report whether a package's name, version and build string
+// can be reported. The length check runs first, so the other checks never scan an oversized value.
+func validName(name string) bool {
+	return len(name) <= maxNameLen && nameRe.MatchString(name) && credentialFree(name)
+}
+
+func validVersion(version string) bool {
+	return len(version) <= maxVersionLen && versionRe.MatchString(version) && credentialFree(version)
+}
+
+func validBuild(build string) bool {
+	return len(build) <= maxBuildLen && buildRe.MatchString(build) && credentialFree(build)
+}
+
+func validSubdir(subdir string) bool {
+	return len(subdir) <= maxSubdirLen && subdirRe.MatchString(subdir)
+}
+
+// validRecordFile reports whether a record's file name can be reported: the name, version and
+// build it states, which parseRecord checked, and `.json`.
+func validRecordFile(name string) bool {
+	stem, isRecord := strings.CutSuffix(name, ".json")
+	cut := strings.LastIndexByte(stem, '-')
+	if !isRecord || cut < 0 {
+		return false
+	}
+	cutVersion := strings.LastIndexByte(stem[:cut], '-')
+	return cutVersion >= 0 && validName(stem[:cutVersion]) &&
+		validVersion(stem[cutVersion+1:cut]) && validBuild(stem[cut+1:])
+}
+
+// validChannel reports whether a record's channel can be reported as written: a name of path
+// segments, such as `conda-forge` or `pkgs/main`, or an http or https URL with a host and such a
+// path, an optional trailing slash included, as rattler writes one. A URL with user information,
+// a query or a fragment, or with a `t` segment, which is where conda's URL grammar places an
+// anaconda.org token (split_anaconda_token in conda/common/url.py at 26.11.0), is not reported
+// and is counted as a dropped value, because removing the credential would report a channel the
+// record does not state.
+func validChannel(channel string) bool {
+	if len(channel) > maxChannelLen || !credentialFree(channel) {
+		return false
+	}
+	path := channel
+	if scheme, rest, isURL := strings.Cut(channel, "://"); isURL {
+		if scheme != "http" && scheme != "https" {
+			return false
+		}
+		host, below, _ := strings.Cut(rest, "/")
+		if !validHost(host) {
+			return false
+		}
+		if below == "" {
+			return true
+		}
+		path = below
+	}
+	path = strings.TrimSuffix(path, "/")
+	if path == "" {
+		return false
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "t" || segment == "." || segment == ".." || !segmentRe.MatchString(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// localChannel reports whether a channel is a local one, a file URL or an absolute path, which
+// conda writes for a package from a channel on this computer's disk. Its path is not reported,
+// because it names a directory of the user's, and url_kind is then `local`.
+func localChannel(channel string) bool {
+	return strings.HasPrefix(channel, "file:") || strings.HasPrefix(channel, "/") ||
+		(len(channel) > 2 && channel[1] == ':' && (channel[2] == '\\' || channel[2] == '/'))
+}
+
+// validHost reports whether a host, with an optional port, can be reported: DNS labels of letters,
+// digits and hyphens, and a port from 1 to 65535. An IPv6 literal, a label that starts with
+// `xn--`, whose meaning depends on an IDNA implementation, and a known credential format are not
+// reported.
+func validHost(host string) bool {
+	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
+		return false
+	}
+	name, port, hasPort := strings.Cut(host, ":")
+	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if strings.HasPrefix(strings.ToLower(label), "xn--") {
+			return false
+		}
+	}
+	return true
+}
+
+// locationParts returns the kind and host of a record's url, and whether both were reported as
+// the record states them. An http, https, ftp or s3 URL is remote, with its host, which for S3 is
+// the bucket, and a file URL is local, with no host. The URL's user information, path, query and
+// fragment are never reported, so an anaconda.org token or a password in it never reaches a
+// column. A host outside validHost is not reported, and a location with no scheme this table
+// knows has no kind.
+func locationParts(location string) (kind, host string, ok bool) {
+	parsed, err := url.Parse(location)
+	if err != nil {
+		return "", "", false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "file":
+		return kindLocal, "", true
+	case "http", "https", "ftp", "s3":
+		if !validHost(parsed.Host) {
+			return kindRemote, "", false
+		}
+		return kindRemote, parsed.Host, true
+	}
+	return "", "", false
+}
+
+// The tools conda-meta/history can name as linking a package, the linked_by column's values.
+const (
+	linkedByConda = "conda"
+	linkedByMamba = "mamba"
+	linkedByPixi  = "pixi"
+)
+
+// libmambaCondaVersion is the conda version libmamba writes in each history revision it adds,
+// its default for CommandParams.conda_version (libmamba/include/mamba/core/context_params.hpp at
+// mamba 2.10.0), which mamba 2 and micromamba leave as it is. conda added the `# conda version:`
+// line in 4.4.0 (conda/history.py at 4.3.34 writes no such line), so no conda revision has 3.8.0.
+const libmambaCondaVersion = "3.8.0"
+
+// historyResult is what parseHistory made of an environment's conda-meta/history.
+type historyResult struct {
+	// revisions counts the revision headers, `==> <date> <==`.
+	revisions int
+	// linkedBy maps each `<name>-<version>-<build>` whose last mention is a `+` line to the tool
+	// that wrote that revision, or "" when the revision does not establish one.
+	linkedBy map[string]string
+}
+
+// historyHeaderRe, historyCmdRe and historyVersionRe match the lines conda's History.parse reads
+// (com_pat, conda_v_pat and sep_pat in conda/history.py at 26.11.0), on a line with its
+// surrounding whitespace removed.
+var (
+	historyHeaderRe  = regexp.MustCompile(`^==>\s*(.+?)\s*<==`)
+	historyCmdRe     = regexp.MustCompile(`^#\s*cmd:\s*(.+)`)
+	historyVersionRe = regexp.MustCompile(`^#\s*conda version:\s*(.+)`)
+)
+
+// parseHistory reads conda-meta/history, the ledger conda and libmamba append a revision to each
+// time they change an environment: a `==> <date> <==` header, `# cmd: <argv joined by spaces>`,
+// `# conda version: <version>`, then a `-<dist>` line for each package unlinked and a `+<dist>`
+// line for each package linked (write_head and write_changes in conda/history.py at 26.11.0,
+// History::add_entry in libmamba/src/core/history.cpp at mamba 2.10.0). A dist is
+// `<channel>::<name>-<version>-<build>`, or `<name>-<version>-<build>` in revisions conda wrote
+// before 4.3.
+//
+// A revision's tool is mamba when its conda version is libmambaCondaVersion, which only libmamba
+// writes, so mamba 2 or micromamba. Otherwise conda's History class wrote it, which conda and
+// mamba 1 both use, and the tool is the one the command's words name: each space-separated word's
+// last path component, without `.exe` or `-script.py`, that is conda, mamba or micromamba. The
+// command is argv joined by spaces, so a program path with a space in it splits into words, and a
+// command whose words name both conda and a mamba is left undetermined rather than guessed, as is
+// one that names neither, such as a script run by its interpreter.
+func parseHistory(data []byte) historyResult {
+	type mention struct {
+		revision int
+		linked   bool
+	}
+	type revision struct{ cmd, version string }
+	var revisions []revision
+	mentions := make(map[string]mention)
+	current := -1
+	for len(data) > 0 {
+		var line []byte
+		line, data, _ = bytes.Cut(data, []byte("\n"))
+		text := strings.TrimSpace(string(line))
+		switch {
+		case historyHeaderRe.MatchString(text):
+			revisions = append(revisions, revision{})
+			current = len(revisions) - 1
+		case current >= 0 && historyCmdRe.MatchString(text):
+			revisions[current].cmd = historyCmdRe.FindStringSubmatch(text)[1]
+		case current >= 0 && historyVersionRe.MatchString(text):
+			revisions[current].version = strings.TrimSpace(historyVersionRe.FindStringSubmatch(text)[1])
+		case strings.HasPrefix(text, "+"), strings.HasPrefix(text, "-"):
+			dist := text[1:]
+			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
+				dist = dist[cut+2:]
+			}
+			mentions[dist] = mention{revision: current, linked: text[0] == '+'}
+		}
+	}
+	tools := make([]string, len(revisions))
+	for index, entry := range revisions {
+		tools[index] = revisionTool(entry.cmd, entry.version)
+	}
+	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string)}
+	for dist, last := range mentions {
+		if !last.linked {
+			continue
+		}
+		tool := ""
+		if last.revision >= 0 {
+			tool = tools[last.revision]
+		}
+		result.linkedBy[dist] = tool
+	}
+	return result
+}
+
+// revisionTool is the tool a history revision establishes, or "", as parseHistory describes.
+func revisionTool(cmd, version string) string {
+	if version == libmambaCondaVersion {
+		return linkedByMamba
+	}
+	if !versionNum.MatchString(version) {
+		return ""
+	}
+	found := ""
+	for _, word := range strings.Fields(cmd) {
+		if cut := strings.LastIndexAny(word, `/\`); cut >= 0 {
+			word = word[cut+1:]
+		}
+		word = strings.TrimSuffix(strings.TrimSuffix(word, ".exe"), "-script.py")
+		tool := ""
+		switch word {
+		case "conda":
+			tool = linkedByConda
+		case "mamba", "micromamba":
+			tool = linkedByMamba
+		default:
+			continue
+		}
+		if found != "" && found != tool {
+			return ""
+		}
+		found = tool
+	}
+	return found
+}
+
+// parseEnvironmentsList returns the prefixes ~/.conda/environments.txt records, one per line, as
+// conda's yield_lines reads them (conda/gateways/disk/read.py at 26.11.0): each line with its
+// surrounding whitespace removed, skipping empty lines and those starting with `#`. conda and
+// libmamba append each environment they create to it (register_env in conda/core/envs_manager.py
+// at 26.11.0, and libmamba/src/core/environments_manager.cpp at mamba 2.10.0). Rattler and pixi
+// do not.
+func parseEnvironmentsList(data []byte) []string {
+	var prefixes []string
+	for len(data) > 0 {
+		var line []byte
+		line, data, _ = bytes.Cut(data, []byte("\n"))
+		text := strings.TrimSpace(string(line))
+		if text != "" && !strings.HasPrefix(text, "#") {
+			prefixes = append(prefixes, text)
+		}
+	}
+	return prefixes
+}
+
+// jsonTooDeep reports whether a JSON document nests objects and arrays deeper than maxJSONDepth,
+// skipping brackets inside strings. It runs before the document is decoded, so a crafted record
+// nested thousands deep is refused in one linear pass.
+func jsonTooDeep(data []byte) bool {
+	depth, inString, escaped := 0, false, false
+	for _, char := range data {
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			switch char {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+		case char == '"':
+			inString = true
+		case char == '{' || char == '[':
+			depth++
+			if depth > maxJSONDepth {
+				return true
+			}
+		case char == '}' || char == ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return false
+}
+
+// jsonMembers calls visit with the key and the raw value of each member of the JSON object data,
+// in order, until visit returns false, and reports false when data is not an object. data must be
+// valid JSON, which json.Valid checks first, so the scan only finds where each value ends. A value
+// is a slice of data rather than a copy.
+func jsonMembers(data []byte, visit func(key string, value []byte) bool) bool {
+	index := jsonSpace(data, 0)
+	if index >= len(data) || data[index] != '{' {
+		return false
+	}
+	for index = jsonSpace(data, index+1); index < len(data) && data[index] != '}'; {
+		keyEnd := jsonSkip(data, index)
+		key, ok := jsonKey(data[index:keyEnd])
+		if !ok {
+			return false
+		}
+		start := jsonSpace(data, jsonSpace(data, keyEnd)+1)
+		end := jsonSkip(data, start)
+		if !visit(key, data[start:end]) {
+			return true
+		}
+		index = jsonSpace(data, end)
+		if index < len(data) && data[index] == ',' {
+			index = jsonSpace(data, index+1)
+		}
+	}
+	return true
+}
+
+// jsonKey decodes a member's key. A key with no escape and valid UTF-8 is its own text.
+func jsonKey(raw []byte) (string, bool) {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' &&
+		bytes.IndexByte(raw, '\\') < 0 && utf8.Valid(raw) {
+		return string(raw[1 : len(raw)-1]), true
+	}
+	return jsonString(raw)
+}
+
+// jsonString decodes a raw JSON value that is a string, and reports false for any other value.
+func jsonString(raw []byte) (string, bool) {
+	if len(raw) == 0 || raw[0] != '"' {
+		return "", false
+	}
+	var value string
+	err := json.Unmarshal(raw, &value)
+	return value, err == nil
+}
+
+// jsonNull reports whether a raw JSON value is absent or null.
+func jsonNull(value []byte) bool {
+	return value == nil || bytes.Equal(value, []byte("null"))
+}
+
+// jsonSpace returns the index of the first byte at or after index that is not JSON whitespace.
+func jsonSpace(data []byte, index int) int {
+	for index < len(data) && (data[index] == ' ' || data[index] == '\t' || data[index] == '\n' ||
+		data[index] == '\r') {
+		index++
+	}
+	return index
+}
+
+// jsonSkip returns the index just past the valid JSON value that starts at index: a string to its
+// closing quote, an object or array to its matching bracket, counting brackets outside strings,
+// and a number or literal to the next delimiter.
+func jsonSkip(data []byte, index int) int {
+	depth, inString, escaped := 0, false, false
+	for position := index; position < len(data); position++ {
+		char := data[position]
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			switch char {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+				if depth == 0 {
+					return position + 1
+				}
+			}
+		case char == '"':
+			inString = true
+		case char == '{' || char == '[':
+			depth++
+		case char == '}' || char == ']':
+			// At depth 0 the bracket closes the container a number or literal is in.
+			if depth == 0 {
+				return position
+			}
+			depth--
+			if depth == 0 {
+				return position + 1
+			}
+		case depth == 0 && (char == ',' || char == ':' || char == ' ' || char == '\t' ||
+			char == '\n' || char == '\r'):
+			return position
+		}
+	}
+	return len(data)
+}

@@ -1,0 +1,32 @@
+{
+  "build": "h7480c83_3",
+  "build_number": 3,
+  "channel": "https://conda.anaconda.org/conda-forge/",
+  "constrains": [
+    "cudatoolkit 12.6|12.6.*",
+    "__cuda >=12"
+  ],
+  "depends": [],
+  "fn": "cuda-version-12.6-h7480c83_3.conda",
+  "license": "LicenseRef-NVIDIA-End-User-License-Agreement",
+  "md5": "abcdefabcdefabcdefabcdefabcdefab",
+  "name": "cuda-version",
+  "sha256": "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd",
+  "size": 20940,
+  "subdir": "noarch",
+  "timestamp": 1722603967000,
+  "url": "https://conda.anaconda.org/conda-forge/noarch/cuda-version-12.6-h7480c83_3.conda",
+  "version": "12.6",
+  "requested_specs": [
+    "cuda-version 12.6.*"
+  ],
+  "files": [],
+  "paths_data": {
+    "paths_version": 1,
+    "paths": []
+  },
+  "link": {
+    "source": "/Users/alice/Library/Caches/rattler/cache/pkgs/cuda-version-12.6-h7480c83_3",
+    "type": 1
+  }
+}

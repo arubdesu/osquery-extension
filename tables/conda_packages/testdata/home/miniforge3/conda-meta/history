@@ -1,0 +1,16 @@
+==> 2026-11-02 09:14:31 <==
+# cmd: /Users/alice/miniforge3/bin/conda install --yes --prefix /Users/alice/miniforge3 --file /tmp/initial-state.explicit.txt
+# conda version: 26.9.1
++conda-forge/osx-arm64::openssl-3.3.2-h8359307_0
++conda-forge/osx-arm64::python-3.12.7-h739c21a_0_cpython
+==> 2026-12-01 16:40:02 <==
+# cmd: /Users/alice/miniforge3/bin/conda update openssl
+# conda version: 26.11.0
+-conda-forge/osx-arm64::openssl-3.3.2-h8359307_0
++conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0
+# update specs: ['openssl']
+==> 2026-12-03 11:02:45 <==
+# cmd: /Users/alice/miniforge3/bin/mamba install corp-tool
+# conda version: 3.8.0
++corp/osx-arm64::corp-tool-1.0.2-0
+# update specs: ["corp-tool"]

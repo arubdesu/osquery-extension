@@ -1,0 +1,26 @@
+{
+  "arch": "arm64",
+  "build": "26_osxarm64_openblas",
+  "build_number": 26,
+  "channel": "https://conda.anaconda.org/conda-forge/",
+  "depends": [
+    "libopenblas >=0.3.28,<1.0a0"
+  ],
+  "files": [
+    "lib/libblas.3.dylib"
+  ],
+  "fn": "libblas-3.9.0-26_osxarm64_openblas.conda",
+  "license": "BSD-3-Clause",
+  "md5": "0123456789abcdef0123456789abcdef",
+  "name": "libblas",
+  "paths_data": {
+    "paths": [],
+    "paths_version": 1
+  },
+  "platform": "osx",
+  "requested_spec": "libblas",
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "subdir": "osx-arm64",
+  "url": "https://conda.anaconda.org/conda-forge/osx-arm64/libblas-3.9.0-26_osxarm64_openblas.conda",
+  "version": "3.9.0"
+}

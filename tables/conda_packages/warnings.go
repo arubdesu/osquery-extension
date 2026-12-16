@@ -1,0 +1,73 @@
+package conda_packages
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
+// project lists, storage, the output caps and a file that could not be read, and this file adds
+// the ones for what the environment and record readers find. The codes for conditions the other
+// package tables report too, such as a dropped value, keep their names.
+const (
+	warnRecordsIgnored          warnCode = "conda_records_ignored"
+	warnRecordsUnparsed         warnCode = "conda_records_unparsed"
+	warnEntriesDropped          warnCode = "entries_dropped"
+	warnValuesDropped           warnCode = "values_dropped"
+	warnEntriesTruncated        warnCode = "entries_truncated"
+	warnEnvironmentsTruncated   warnCode = "conda_environments_truncated"
+	warnEnvironmentsOutsideHome warnCode = "conda_environments_outside_home"
+	warnEnvironmentsMalformed   warnCode = "conda_environments_malformed"
+	warnEnvironmentElsewhere    warnCode = "conda_environment_stored_elsewhere"
+	warnSystemRowLimit          warnCode = "system_row_limit_reached"
+	warnSystemOutputSize        warnCode = "system_output_size_reached"
+	warnSystemBudgetExhausted   warnCode = "system_budget_exhausted"
+	warnSystemCancelled         warnCode = "system_cancelled"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for conda
+// packages, and this table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "package row",
+	Rows:    "package rows",
+	Items:   "packages",
+	File:    "conda environment file",
+	Files:   "conda environment files",
+	Sources: "conda environment in .pixi/envs",
+	Unread:  "its environments list no packages or were not read",
+}, map[warnCode]string{
+	warnRecordsIgnored: "package records in this environment's conda-meta are named for a " +
+		"different name, version or build than they state, which conda skips as malformed, so " +
+		"they are not listed",
+	warnRecordsUnparsed: "package records in this environment's conda-meta are not UTF-8 JSON " +
+		"objects this table parses, are nested deeper than it reads, have a file name without " +
+		"a version and a build, or have no name, version or build, so they are not listed",
+	warnEntriesDropped: "package records in this environment have a name, version or build " +
+		"outside the conda package grammar, longer than this table reports, or containing a " +
+		"known credential format, and are not listed",
+	warnValuesDropped: "values in this environment's package records, a channel, subdir, " +
+		"build number, download host, md5 or sha256, are outside their grammar, longer than " +
+		"this table reports, or contain a known credential format, a channel token or user " +
+		"information, so they are not reported, and the packages are listed without them",
+	warnEntriesTruncated: "this environment's conda-meta has more entries or package records " +
+		"than this scan reads, so packages past the limit are not listed",
+	warnEnvironmentsTruncated: "this account has more conda environments than this scan " +
+		"reads, so environments past the limit are not listed",
+	warnEnvironmentsOutsideHome: "~/.conda/environments.txt records environments outside " +
+		"this account's home, which are not read for it, and an environment at a system location " +
+		"this table reads is listed with no user",
+	warnEnvironmentsMalformed: "~/.conda/environments.txt records lines that are not usable " +
+		"absolute paths, so those environments are not read",
+	warnEnvironmentElsewhere: "this conda environment is stored with a cloud storage provider, " +
+		"or on a network or userspace filesystem unlike this account's home, and was not read, " +
+		"so its packages are not listed",
+	warnSystemRowLimit: "the query reached the number of package rows this table returns at " +
+		"the system locations, so some of their packages are not listed",
+	warnSystemOutputSize: "the query reached the number of bytes this table returns at the " +
+		"system locations, so some of their packages are not listed",
+	warnSystemBudgetExhausted: "the query budget was exhausted before or while the system " +
+		"locations were read, so some of their environments may not be listed",
+	warnSystemCancelled: "the query was cancelled before or while the system locations were " +
+		"read, so some of their environments may not be listed",
+})
