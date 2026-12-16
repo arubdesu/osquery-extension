@@ -57,6 +57,7 @@ go_library(
         "//tables/pendingappleupdates",
         "//tables/privileges",
         "//tables/puppet",
+        "//tables/ruby_packages",
         "//tables/socpower",
         "//tables/sofa",
         "//tables/terraform_providers",

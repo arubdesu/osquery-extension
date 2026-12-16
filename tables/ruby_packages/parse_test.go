@@ -1,0 +1,521 @@
+package ruby_packages
+
+import (
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The checksums the test lockfiles record.
+const (
+	rackSum  = "sha256=a3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	rakeSum  = "sha256=b3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	nokoSum  = "sha256=c3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	otherSum = "sha256=d3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)
+
+// gemSection is a GEM section on rubygems.org with the given spec lines.
+func gemSection(specs ...string) string {
+	return "GEM\n  remote: https://rubygems.org/\n  specs:\n" + strings.Join(specs, "\n") + "\n\n"
+}
+
+// brief renders an entry as `name@version-platform relationship kind host checksum_recorded`, with
+// `-` for an empty value, and the checksum's first characters.
+func brief(entry lockEntry) string {
+	dash := func(value string) string {
+		if value == "" {
+			return "-"
+		}
+		return value
+	}
+	checksum := dash(entry.Checksum)
+	if len(checksum) > 12 {
+		checksum = checksum[:12]
+	}
+	return entry.Name + "@" + entry.Version + "-" + entry.Platform + " " + dash(entry.Relationship) +
+		" " + dash(entry.Kind) + " " + dash(entry.Host) + " " + dash(entry.ChecksumRecorded) + " " +
+		checksum
+}
+
+func briefs(result parseResult) []string {
+	out := make([]string, 0, len(result.Entries))
+	for _, entry := range result.Entries {
+		out = append(out, brief(entry))
+	}
+	return out
+}
+
+// clean fails the test when a parse has any finding.
+func clean(t *testing.T, result parseResult) {
+	t.Helper()
+	if result.Malformed || result.LayoutUnread || result.Unsupported || result.Truncated ||
+		result.Dropped > 0 || result.DroppedValues > 0 || result.Unchecked > 0 || result.UnreadLines > 0 {
+		t.Errorf("findings: %+v", result)
+	}
+}
+
+// TestParsesEverySection: specs from GEM, GIT, PATH and PLUGIN SOURCE sections, one row per
+// platform variant, relationships from DEPENDENCIES and a PATH gem's dependency lines, checksums,
+// and BUNDLED WITH. Sections Bundler reads and this table lists nothing from are read past.
+func TestParsesEverySection(t *testing.T) {
+	data := "GIT\n  remote: https://github.com/rails/rails.git\n  revision: 0123456789abcdef0123456789abcdef01234567\n" +
+		"  branch: main\n  glob: *.gemspec\n  submodules: true\n  specs:\n    railties (8.0.0)\n      rake (>= 12.2)\n\n" +
+		"PATH\n  remote: .\n  specs:\n    app (0.1.0)\n      rack (~> 3.0)\n\n" +
+		"PLUGIN SOURCE\n  remote: https://example.com/plugin\n  type: custom\n  specs:\n    custom-gem (1.0)\n\n" +
+		gemSection("    nokogiri (1.16.0)", "      racc (~> 1.4)", "    nokogiri (1.16.0-arm64-darwin)",
+			"      racc (~> 1.4)", "    rack (3.1.8)", "    racc (1.8.1)", "    rake (13.2.1)") +
+		"PLATFORMS\n  arm64-darwin\n  ruby\n\nDEPENDENCIES\n  app!\n  nokogiri\n  railties!\n\n" +
+		"CHECKSUMS\n  app (0.1.0)\n  nokogiri (1.16.0) " + nokoSum + "\n  nokogiri (1.16.0-arm64-darwin) " + otherSum +
+		"\n  rack (3.1.8) " + rackSum + "\n  rake (13.2.1) " + rakeSum + "\n  bundler (2.6.2) " + otherSum + "\n\n" +
+		"OVERRIDES\n  \"rack\", version: \">= 3.0\"\n\nRUBY VERSION\n   ruby 3.4.1p0\n\nBUNDLED WITH\n   2.6.2\n"
+	result := parseLockfile([]byte(data))
+	clean(t, result)
+	want := []string{
+		"app@0.1.0-ruby direct_root local - 0 -",
+		"custom-gem@1.0-ruby indirect plugin - 0 -",
+		"nokogiri@1.16.0-arm64-darwin direct_root remote rubygems.org 1 sha256=d3b0c",
+		"nokogiri@1.16.0-ruby direct_root remote rubygems.org 1 sha256=c3b0c",
+		"racc@1.8.1-ruby indirect remote rubygems.org 0 -",
+		"rack@3.1.8-ruby direct_workspace remote rubygems.org 1 sha256=a3b0c",
+		"railties@8.0.0-ruby direct_root git github.com 0 -",
+		"rake@13.2.1-ruby indirect remote rubygems.org 1 sha256=b3b0c",
+	}
+	if got := briefs(result); !reflect.DeepEqual(got, want) {
+		t.Errorf("entries:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, entry := range result.Entries {
+		if entry.BundlerVersion != "2.6.2" {
+			t.Errorf("%s: bundler version %q", entry.Name, entry.BundlerVersion)
+		}
+	}
+}
+
+// TestRelationshipNeedsDependencies: a file with no DEPENDENCIES section cannot say whether the
+// Gemfile declares a gem, and a file without CHECKSUMS records no checksum state.
+func TestRelationshipNeedsDependencies(t *testing.T) {
+	result := parseLockfile([]byte(gemSection("    rack (3.1.8)")))
+	clean(t, result)
+	if got := briefs(result); !reflect.DeepEqual(got, []string{"rack@3.1.8-ruby - remote rubygems.org - -"}) {
+		t.Errorf("entries = %q", got)
+	}
+}
+
+// TestALaterSpecReplacesAnEarlierOne: @specs is keyed by full name, so a second spec line with the
+// same name, version and platform replaces the first, in its own section, and a spec line with no
+// platform and one with `ruby` are one spec.
+func TestALaterSpecReplacesAnEarlierOne(t *testing.T) {
+	data := gemSection("    rack (3.1.8)") + "GIT\n  remote: https://github.com/rack/rack.git\n" +
+		"  revision: 0123456789abcdef0123456789abcdef01234567\n  specs:\n    rack (3.1.8-ruby)\n\n"
+	result := parseLockfile([]byte(data))
+	clean(t, result)
+	if got := briefs(result); !reflect.DeepEqual(got, []string{"rack@3.1.8-ruby - git github.com - -"}) {
+		t.Errorf("entries = %q", got)
+	}
+}
+
+// TestChecksumsFollowTheSpecTheyName: a CHECKSUMS line counts only for a spec read before it, in
+// that spec's source's store, and a spec that replaces it in another source has none.
+func TestChecksumsFollowTheSpecTheyName(t *testing.T) {
+	data := gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8) " + rackSum + "\n  rake (13.2.1) " +
+		rakeSum + "\n\n" + gemSection("    rake (13.2.1)")
+	result := parseLockfile([]byte(data))
+	clean(t, result)
+	want := []string{"rack@3.1.8-ruby - remote rubygems.org 1 sha256=a3b0c",
+		"rake@13.2.1-ruby - remote rubygems.org 0 -"}
+	if got := briefs(result); !reflect.DeepEqual(got, want) {
+		t.Errorf("entries = %q", got)
+	}
+}
+
+// TestChecksumForms: only `sha256=` and 64 lowercase hexadecimal digits is reported. Uppercase
+// hexadecimal, base64 and another algorithm are recorded, not reported, and counted.
+func TestChecksumForms(t *testing.T) {
+	upper := "sha256=" + strings.ToUpper(rackSum[len("sha256="):])
+	base64Form := "sha256=o7DEQpj8HBSa+0/E5km5PJQnrkHkZJs0yKWVmR+3uFU="
+	for name, testCase := range map[string]struct {
+		checksums     string
+		recorded, sum string
+		droppedValues int
+	}{
+		"lowercase hexadecimal":  {rackSum, checksumYes, rackSum, 0},
+		"uppercase hexadecimal":  {upper, checksumYes, "", 1},
+		"base64":                 {base64Form, checksumYes, "", 1},
+		"sha512 beside sha256":   {rackSum + ",sha512=abc", checksumYes, rackSum, 1},
+		"another algorithm only": {"md5=abc", checksumYes, "", 1},
+		"none":                   {"", checksumNo, "", 0},
+	} {
+		line := "  rack (3.1.8)"
+		if testCase.checksums != "" {
+			line += " " + testCase.checksums
+		}
+		result := parseLockfile([]byte(gemSection("    rack (3.1.8)") + "CHECKSUMS\n" + line + "\n"))
+		if len(result.Entries) != 1 || result.Malformed {
+			t.Fatalf("%s: %+v", name, result)
+		}
+		entry := result.Entries[0]
+		if entry.ChecksumRecorded != testCase.recorded || entry.Checksum != testCase.sum ||
+			result.DroppedValues != testCase.droppedValues {
+			t.Errorf("%s: recorded %q checksum %q dropped values %d", name, entry.ChecksumRecorded,
+				entry.Checksum, result.DroppedValues)
+		}
+	}
+}
+
+// TestMalformedFiles: each is a file Bundler 4.1.2 raises an error for, so nothing is listed.
+func TestMalformedFiles(t *testing.T) {
+	spec := gemSection("    rack (3.1.8)")
+	for name, testCase := range map[string]struct {
+		data string
+		line int
+	}{
+		"not UTF-8":                      {spec + "\xff\n", 0},
+		"a merge conflict marker":        {spec + "<<<<<<< HEAD\n", 0},
+		"a marker inside a line":         {gemSection("    rack (3.1.8) =======x"), 0},
+		"a spec version outside grammar": {gemSection("    rack (3.1.x!)"), 4},
+		"a spec version with a space":    {gemSection("    rack (3. 1)"), 4},
+		"a dependency requirement":       {spec + "DEPENDENCIES\n  rack (>> 3)\n", 7},
+		"an empty requirement field":     {spec + "DEPENDENCIES\n  rack (, 3)\n", 7},
+		"a blank requirement":            {spec + "DEPENDENCIES\n  rack ( )\n", 7},
+		"a spec dependency requirement":  {gemSection("    rack (3.1.8)", "      rake (bad)"), 5},
+		"a dependency before any spec":   {"GEM\n  remote: https://rubygems.org/\n  specs:\n      rake (>= 1)\n", 4},
+		"a checksum version":             {spec + "CHECKSUMS\n  rack (3..1) " + rackSum + "\n", 7},
+		"a sha256 with no digest":        {spec + "CHECKSUMS\n  rack (3.1.8) sha256\n", 7},
+		"a sha256 digest too short":      {spec + "CHECKSUMS\n  rack (3.1.8) sha256=abc\n", 7},
+		"base64 with bad padding bits":   {spec + "CHECKSUMS\n  rack (3.1.8) sha256=" + strings.Repeat("A", 42) + "B=\n", 7},
+		"two different checksums":        {spec + "CHECKSUMS\n  rack (3.1.8) " + rackSum + "\n  rack (3.1.8) " + rakeSum + "\n", 8},
+		"hex case that differs":          {spec + "CHECKSUMS\n  rack (3.1.8) " + rackSum + ",sha256=" + strings.ToUpper(rackSum[len("sha256="):]) + "\n", 7},
+		"a checksum of Bundler":          {spec + "CHECKSUMS\n  bundler (2.6.2) sha256=zz\n", 7},
+		"a GEM remote with no scheme":    {"GEM\n  remote: rubygems.org\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM remote of true":           {"GEM\n  remote: true\n  specs:\n    rack (3.1.8)\n", 3},
+		"an https remote with no host":   {"GEM\n  remote: https:rubygems.org/\n  specs:\n    rack (3.1.8)\n", 3},
+		"an override Bundler refuses":    {spec + "OVERRIDES\n  rack, version: \">= 3\"\n", 7},
+		"an override requirement":        {spec + "OVERRIDES\n  \"rack\", version: \"bad\"\n", 7},
+		"an override indented three":     {spec + "OVERRIDES\n   \"rack\", version: \">= 3\"\n", 7},
+		"a content address version":      {spec + "CONTENT ADDRESSES\n  rack (3..1-arm64-darwin) deadbeef\n", 7},
+	} {
+		result := parseLockfile([]byte(testCase.data))
+		if !result.Malformed || len(result.Entries) != 0 || result.ErrorLine != testCase.line {
+			t.Errorf("%s: malformed %v at line %d with %d entries, want malformed at line %d",
+				name, result.Malformed, result.ErrorLine, len(result.Entries), testCase.line)
+		}
+	}
+}
+
+// TestLinesBundlerReadsPast: lines Bundler skips without raising do not make a file malformed.
+func TestLinesBundlerReadsPast(t *testing.T) {
+	for name, data := range map[string]string{
+		"a checksum line for no spec":           gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rake (13.0) sha256=zz\n",
+		"a content address for no spec":         gemSection("    rack (3.1.8)") + "CONTENT ADDRESSES\n  rake (13.0-arm64-darwin) deadbeef sha256=zz\n",
+		"a dependency indented four":            gemSection("    rack (3.1.8)") + "DEPENDENCIES\n    rack (bad)\n",
+		"a spec line indented three":            gemSection("    rack (3.1.8)", "   rake (bad)"),
+		"a PLATFORMS line":                      gemSection("    rack (3.1.8)") + "PLATFORMS\n  anything at all\n",
+		"a BUNDLED WITH line Bundler ignores":   gemSection("    rack (3.1.8)") + "BUNDLED WITH\n   not a version\n",
+		"an option after specs":                 "GEM\n  remote: https://rubygems.org/\n  specs:\n  remote: ftp://x\n    rack (3.1.8)\n",
+		"a trailing comma in a requirement":     gemSection("    rack (3.1.8)") + "DEPENDENCIES\n  rack (>= 3,)\n",
+		"a sha512 with no digest":               gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8) sha512\n",
+		"an empty checksum between two":         gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8) " + rackSum + ",," + rackSum + "\n",
+		"a valid override":                      gemSection("    rack (3.1.8)") + "OVERRIDES\n  :all, required_ruby_version: nil\n  \"rack\", with: \"rack-next\", in: \"rails\", version: \"~> 3.0\"\n",
+		"a valid content address with checksum": gemSection("    rack (3.1.8-arm64-darwin)") + "CONTENT ADDRESSES\n  rack (3.1.8-arm64-darwin) deadbeef abi=3.4 " + rackSum + "\n",
+	} {
+		result := parseLockfile([]byte(data))
+		if result.Malformed || result.LayoutUnread || len(result.Entries) != 1 {
+			t.Errorf("%s: %+v, want one entry", name, result)
+		}
+	}
+}
+
+// TestLayoutsNotRead: lines Bundler never writes whose effect is not modeled list nothing.
+func TestLayoutsNotRead(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		data string
+		line int
+	}{
+		"a spec before specs":       {"GEM\n  remote: https://rubygems.org/\n    rack (3.1.8)\n", 3},
+		"a git section with two":    {"GIT\n  remote: https://a.example/x.git\n  remote: https://b.example/y.git\n  specs:\n    x (1.0)\n", 4},
+		"a path section with none":  {"PATH\n  specs:\n    x (1.0)\n", 2},
+		"a path remote of true":     {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
+		"the current platform":      {gemSection("    rack (3.1.8-current)"), 4},
+		"a checksum of the current": {gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8-current) " + rackSum + "\n", 7},
+	} {
+		result := parseLockfile([]byte(testCase.data))
+		if !result.LayoutUnread || len(result.Entries) != 0 || result.ErrorLine != testCase.line {
+			t.Errorf("%s: layout unread %v at %d, %+v", name, result.LayoutUnread, result.ErrorLine, result)
+		}
+	}
+}
+
+// TestBundledWith: the last line Gem::Version.correct? accepts is the version, a major release
+// after 4 is unsupported even when the file is otherwise malformed, and a version in a form
+// Bundler never writes is counted and not reported.
+func TestBundledWith(t *testing.T) {
+	spec := gemSection("    rack (3.1.8)")
+	result := parseLockfile([]byte(spec + "BUNDLED WITH\n   2.4.0\n   junk here\n   2.5.1\n"))
+	clean(t, result)
+	if got := result.Entries[0].BundlerVersion; got != "2.5.1" {
+		t.Errorf("bundler version %q", got)
+	}
+	for name, data := range map[string]string{
+		"5.0.0":           spec + "BUNDLED WITH\n   5.0.0\n",
+		"a malformed 5.x": gemSection("    rack (bad!)") + "BUNDLED WITH\n   5.1.0\n",
+		"a huge major":    spec + "BUNDLED WITH\n   99999999999999999999.0\n",
+	} {
+		if result := parseLockfile([]byte(data)); !result.Unsupported || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want unsupported", name, result)
+		}
+	}
+	result = parseLockfile([]byte(spec + "BUNDLED WITH\n   2.5.0-beta\n"))
+	if result.DroppedValues != 1 || result.Entries[0].BundlerVersion != "" {
+		t.Errorf("a pre-release with a dash: %+v", result)
+	}
+}
+
+// TestLineEndings: chomp("\n") removes one line feed, carriage return and line feed, or carriage
+// return, so CRLF files read as LF files, and a second carriage return stays.
+func TestLineEndings(t *testing.T) {
+	lf := gemSection("    rack (3.1.8)") + "DEPENDENCIES\n  rack\n"
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+	for name, data := range map[string]string{"LF": lf, "CRLF": crlf,
+		"CR at the end": strings.TrimSuffix(lf, "\n") + "\r"} {
+		result := parseLockfile([]byte(data))
+		clean(t, result)
+		if got := briefs(result); !reflect.DeepEqual(got, []string{"rack@3.1.8-ruby direct_root remote rubygems.org - -"}) {
+			t.Errorf("%s: entries = %q", name, got)
+		}
+	}
+	// "GEM\r\r\n" leaves "GEM\r", which is no section name, so the GEM section is skipped.
+	result := parseLockfile([]byte(strings.Replace(crlf, "GEM\r\n", "GEM\r\r\n", 1)))
+	if len(result.Entries) != 0 || result.UnreadLines != 1 {
+		t.Errorf("a double carriage return: %+v", result)
+	}
+}
+
+// TestUnreadTopLevelLines: a top-level line that is no section Bundler reads, such as a later
+// Bundler's section or one after a byte order mark, which Bundler does not skip, ends the section,
+// and the lines below it are not read, which the result counts.
+func TestUnreadTopLevelLines(t *testing.T) {
+	result := parseLockfile([]byte("\uFEFF" + gemSection("    rack (3.1.8)") + gemSection("    rake (13.2.1)") +
+		"FUTURE SECTION\n  something\n"))
+	if result.UnreadLines != 2 || len(result.Entries) != 1 || result.Entries[0].Name != "rake" {
+		t.Errorf("%+v, want rake and two unread lines", result)
+	}
+}
+
+// TestEntriesDropped: a spec whose name, version or platform this table does not report is counted.
+func TestEntriesDropped(t *testing.T) {
+	result := parseLockfile([]byte(gemSection("    rack", "    _rack (1.0)", "    rack ( 1.0)",
+		"    rack (1.0-x86_64-linux )", "    rack (1.0-i686-linux)", "    123 (1.0)", "    ok (1.0.a)")))
+	if result.Dropped != 6 || len(result.Entries) != 1 || result.Entries[0].Name != "ok" {
+		t.Errorf("%+v, want ok listed and six dropped", result)
+	}
+}
+
+// TestRemoteLocations: hosts in the URL allowlist are reported, user information and queries are
+// counted as dropped values, other remotes are unchecked, and a local repository has no host.
+func TestRemoteLocations(t *testing.T) {
+	gem := func(remotes ...string) string {
+		var out strings.Builder
+		out.WriteString("GEM\n")
+		for _, remote := range remotes {
+			out.WriteString("  remote: " + remote + "\n")
+		}
+		out.WriteString("  specs:\n    rack (3.1.8)\n")
+		return out.String()
+	}
+	git := func(remote string) string {
+		return "GIT\n  remote: " + remote + "\n  revision: 0123456789abcdef0123456789abcdef01234567\n" +
+			"  specs:\n    rack (3.1.8)\n"
+	}
+	for name, testCase := range map[string]struct {
+		data               string
+		kind, host         string
+		dropped, unchecked int
+	}{
+		"rubygems.org":               {gem("https://rubygems.org/"), kindRemote, "rubygems.org", 0, 0},
+		"a token as the user":        {gem("https://TOKEN123@gems.example.com/"), kindRemote, "gems.example.com", 1, 0},
+		"a user and password":        {gem("https://user:pass@gems.example.com/"), kindRemote, "gems.example.com", 1, 0},
+		"a port":                     {gem("https://gems.example.com:8443/"), kindRemote, "gems.example.com:8443", 0, 0},
+		"the default port":           {gem("https://gems.example.com:443/"), kindRemote, "", 0, 1},
+		"an uppercase host":          {gem("https://Gems.Example.com/"), kindRemote, "", 0, 1},
+		"an IP address":              {gem("http://10.0.0.1/"), kindRemote, "", 0, 1},
+		"a query":                    {gem("https://gems.example.com/?token=x"), kindRemote, "", 1, 1},
+		"a file server":              {gem("file:///srv/gems/"), kindLocal, "", 0, 0},
+		"another scheme":             {gem("s3://bucket/gems/"), "", "", 0, 1},
+		"two servers":                {gem("https://rubygems.org/", "https://gems.example.com/"), kindRemote, "", 0, 0},
+		"no server":                  {"GEM\n  specs:\n    rack (3.1.8)\n", "", "", 0, 0},
+		"a git https URL":            {git("https://github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
+		"a git URL with a token":     {git("https://x-access-token:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/o/r.git"), kindGit, "github.com", 1, 0},
+		"git scp-like":               {git("git@github.com:rack/rack.git"), kindGit, "github.com", 0, 0},
+		"scp-like with another user": {git("deploy@github.com:rack/rack.git"), kindGit, "github.com", 1, 0},
+		"git ssh URL":                {git("ssh://git@github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
+		"git protocol":               {git("git://github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
+		"a local repository":         {git("/Users/alice/src/rack"), kindGit, "", 0, 0},
+		"a relative repository":      {git("../rack"), kindGit, "", 0, 0},
+		"a file URL repository":      {git("file:///Users/alice/src/rack"), kindGit, "", 0, 0},
+		"a Windows path":             {git(`C:\src\rack`), kindGit, "", 0, 1},
+	} {
+		result := parseLockfile([]byte(testCase.data))
+		if len(result.Entries) != 1 {
+			t.Errorf("%s: %+v", name, result)
+			continue
+		}
+		entry := result.Entries[0]
+		if entry.Kind != testCase.kind || entry.Host != testCase.host ||
+			result.DroppedValues != testCase.dropped || result.Unchecked != testCase.unchecked {
+			t.Errorf("%s: kind %q host %q dropped %d unchecked %d", name, entry.Kind, entry.Host,
+				result.DroppedValues, result.Unchecked)
+		}
+	}
+}
+
+// TestMatchNameVersion: NAME_VERSION as Ruby's matcher reads each line. The expected captures
+// were produced by Ruby 3.4.5 with the pattern of lockfile_parser.rb at v4.1.2.
+func TestMatchNameVersion(t *testing.T) {
+	for line, want := range map[string]struct {
+		spaces int
+		read   nameVersion
+	}{
+		"    rake (13.0.6)":                     {4, nameVersion{name: "rake", version: "13.0.6", hasVersion: true}},
+		"    nokogiri (1.16.0-arm64-darwin)":    {4, nameVersion{name: "nokogiri", version: "1.16.0", hasVersion: true, platform: "arm64-darwin", hasPlatform: true}},
+		"  rails!":                              {2, nameVersion{name: "rails", pinned: true}},
+		"  avo-advanced (~> 3.33)!":             {2, nameVersion{name: "avo-advanced", version: "~> 3.33", hasVersion: true, pinned: true}},
+		"  rack (3.1.8) sha256=ab":              {2, nameVersion{name: "rack", version: "3.1.8", hasVersion: true, checksum: "sha256=ab", hasChecksum: true}},
+		"  foo (1.0-x86-linux) sha256=ab!":      {2, nameVersion{name: "foo", version: "1.0", hasVersion: true, platform: "x86-linux", hasPlatform: true, checksum: "sha256=ab!", hasChecksum: true}},
+		"  foo x(1.0)":                          {2, nameVersion{name: "foo", checksum: "x(1.0)", hasChecksum: true}},
+		"  foo bar (1.0)":                       {2, nameVersion{name: "foo bar", version: "1.0", hasVersion: true}},
+		"  a (1) (2)":                           {2, nameVersion{name: "a", version: "1) (2", hasVersion: true}},
+		"  a (1-b) c) d":                        {2, nameVersion{name: "a", version: "1", hasVersion: true, platform: "b) c", hasPlatform: true, checksum: "d", hasChecksum: true}},
+		"      nokogiri (>= 1.15.7, != 1.16.7)": {6, nameVersion{name: "nokogiri", version: ">= 1.15.7, != 1.16.7", hasVersion: true}},
+		"     five":                             {0, nameVersion{}},
+	} {
+		spaces, read := matchNameVersion(line)
+		if spaces != want.spaces || read != want.read {
+			t.Errorf("%q: %d %+v, want %d %+v", line, spaces, read, want.spaces, want.read)
+		}
+	}
+}
+
+// TestPlatformString: Gem::Platform.new(text).to_s at RubyGems 4.1.2, checked against the Ruby code.
+func TestPlatformString(t *testing.T) {
+	for text, want := range map[string]string{
+		"arm64-darwin": "arm64-darwin", "x86_64-linux-gnu": "x86_64-linux-gnu",
+		"x64-mingw-ucrt": "x64-mingw-ucrt", "x86-mingw32": "x86-mingw32", "java": "java",
+		"universal-darwin-9": "universal-darwin-9", "i686-linux": "x86-linux", "mswin32": "x86-mswin32",
+		"x86-mswin32_60": "x86-mswin32-60", "x86_64-darwin19": "x86_64-darwin-19", "jruby": "java",
+		"x86_64-openbsd6.2": "x86_64-openbsd-6.2", "arm-linux-": "arm-linux", "foo": "unknown",
+		"a-b_platform-7": "a-b_platform-7", "---": "unknown", "-linux": "-linux",
+		"dalvik-": "dalvik", "x-dalvikx": "x-unknown", "java-1.8": "java-unknown", "java1.8": "java1.8",
+	} {
+		got, ruby := appendPlatform(nil, text, true)
+		if string(got) != want || ruby {
+			t.Errorf("%q: %q (ruby %v), want %q", text, got, ruby, want)
+		}
+	}
+	for _, text := range []string{"ruby", ""} {
+		if got, ruby := appendPlatform(nil, text, true); string(got) != "ruby" || !ruby {
+			t.Errorf("%q: %q %v", text, got, ruby)
+		}
+	}
+}
+
+// TestCaps: a file past the spec cap lists the cap's worth and reports truncation, and a file past
+// the name cap leaves relationships that depend on the unread names empty.
+func TestCaps(t *testing.T) {
+	var specs []string
+	for index := range maxEntriesPerFile + 1 {
+		specs = append(specs, "    g"+strconv.Itoa(index)+" (1.0)")
+	}
+	result := parseLockfile([]byte(gemSection(specs...) + "DEPENDENCIES\n  g0\n"))
+	if !result.Truncated || result.RecordCapReached || len(result.Entries) != maxEntriesPerFile {
+		t.Fatalf("truncated %v at the record cap %v with %d entries", result.Truncated,
+			result.RecordCapReached, len(result.Entries))
+	}
+	for _, entry := range result.Entries {
+		if (entry.Name == "g0") != (entry.Relationship == relationshipDirectRoot) ||
+			(entry.Name != "g0" && entry.Relationship != "") {
+			t.Fatalf("%s: relationship %q", entry.Name, entry.Relationship)
+		}
+	}
+	var names strings.Builder
+	names.WriteString(gemSection("    rack (3.1.8)") + "DEPENDENCIES\n")
+	for index := range maxRecordsPerFile + 1 {
+		names.WriteString("  d" + strconv.Itoa(index) + "\n")
+	}
+	result = parseLockfile([]byte(names.String()))
+	if !result.Truncated || !result.RecordCapReached || result.Entries[0].Relationship != "" {
+		t.Errorf("names past the cap: %+v", result.Entries)
+	}
+}
+
+// maxParseAllocation bounds what one parse of a file at the size cap allocates.
+const maxParseAllocation = 64 << 20
+
+// lockfileAtTheCap builds a file just under maxLockfileSize from a prefix and as many lines as fit.
+func lockfileAtTheCap(prefix string, line func(index int) string) []byte {
+	var built strings.Builder
+	built.Grow(maxLockfileSize)
+	built.WriteString(prefix)
+	for index := 0; ; index++ {
+		next := line(index) + "\n"
+		if built.Len()+len(next) > maxLockfileSize {
+			break
+		}
+		built.WriteString(next)
+	}
+	return []byte(built.String())
+}
+
+// allocatedBy returns what parseLockfile yields for data and the bytes it allocated doing so.
+func allocatedBy(data []byte) (parseResult, uint64) {
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	result := parseLockfile(data)
+	runtime.ReadMemStats(&after)
+	return result, after.TotalAlloc - before.TotalAlloc
+}
+
+// TestParseBoundsMemoryAndTimeAtTheSizeCap: a file at the size cap of the smallest lines each
+// section reads allocates less than maxParseAllocation, and a single line at the cap is read in
+// linear time.
+func TestParseBoundsMemoryAndTimeAtTheSizeCap(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	header := "GEM\n  remote: https://rubygems.org/\n  specs:\n"
+	number := strconv.Itoa
+	long := strings.Repeat(" (", maxLockfileSize/8) + strings.Repeat("-)", maxLockfileSize/8)
+	for name, data := range map[string][]byte{
+		"distinct specs":    lockfileAtTheCap(header, func(index int) string { return "    g" + number(index) + " (1)" }),
+		"one spec repeated": lockfileAtTheCap(header, func(int) string { return "    g (1)" }),
+		"platform variants": lockfileAtTheCap(header, func(index int) string { return "    g (1-x" + number(index) + "-linux)" }),
+		"spec dependencies": lockfileAtTheCap("PATH\n  remote: .\n  specs:\n    app (1)\n", func(index int) string { return "      d" + number(index) }),
+		"dependencies":      lockfileAtTheCap("DEPENDENCIES\n", func(index int) string { return "  d" + number(index) }),
+		"checksums":         lockfileAtTheCap(header+"    g (1)\nCHECKSUMS\n", func(index int) string { return "  g (1) a" + number(index) + "=x" }),
+		"content addresses": lockfileAtTheCap(header+"    g (1-a-b)\nCONTENT ADDRESSES\n", func(index int) string {
+			return "  g (1-a-b) " + strconv.FormatInt(int64(index)+0x10000000, 16) + " a=" + number(index)
+		}),
+		"overrides":                lockfileAtTheCap("OVERRIDES\n", func(int) string { return `  "rack", version: ">= 1"` }),
+		"sections":                 lockfileAtTheCap("", func(int) string { return "PLUGIN SOURCE" }),
+		"unread lines":             lockfileAtTheCap("", func(int) string { return "X" }),
+		"one long spec line":       []byte(header + "    " + long + "\n"),
+		"one long dependency":      []byte("DEPENDENCIES\n  " + long + "\n"),
+		"one long checksum":        []byte(header + "    g (1)\nCHECKSUMS\n  g (1) " + strings.Repeat("a=b,", maxLockfileSize/5) + "\n"),
+		"one long override":        []byte("OVERRIDES\n  \"rack\"" + strings.Repeat(", a: nil", maxLockfileSize/9) + "\n"),
+		"one long content address": []byte(header + "CONTENT ADDRESSES\n  " + long + " deadbeef\n"),
+	} {
+		start := time.Now()
+		result, allocated := allocatedBy(data)
+		elapsed := time.Since(start)
+		t.Logf("%s: %d bytes, %d entries, %.1f MiB allocated, %v", name, len(data),
+			len(result.Entries), float64(allocated)/(1<<20), elapsed)
+		if allocated > maxParseAllocation {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxParseAllocation)
+		}
+		if elapsed > 20*time.Second {
+			t.Errorf("%s: took %v", name, elapsed)
+		}
+	}
+}

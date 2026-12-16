@@ -1,0 +1,711 @@
+package ruby_packages
+
+import (
+	"bytes"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// lockEntry is one gem a lockfile pins: the name, version and platform of a spec line, where its
+// source fetches it from, its checksum, and whether the project declares it. A row establishes
+// what the lockfile states, not what is installed.
+type lockEntry struct {
+	Name, Version, Platform string
+	// SourceFile is the lockfile the entry came from, and BundlerVersion the version of Bundler
+	// its BUNDLED WITH section records.
+	SourceFile, BundlerVersion string
+	// Relationship is direct_root for a gem DEPENDENCIES lists, direct_workspace for one only a
+	// PATH source's gem declares, indirect for any other when the file has DEPENDENCIES, and empty
+	// when it cannot be said.
+	Relationship string
+	// Kind is remote, git, local or plugin, from the section the spec is in, and Host the host of
+	// its one remote when that is a URL this table reads.
+	Kind, Host string
+	// ChecksumRecorded is checksumYes when a CHECKSUMS line records a checksum for the gem,
+	// checksumNo when the file has a CHECKSUMS section and none is recorded for it, and empty when
+	// the file has no CHECKSUMS section. Checksum is its sha256 checksum as `sha256=<hex>`.
+	ChecksumRecorded, Checksum string
+}
+
+// Listed reports whether the entry names a gem, which a diagnostic row's does not.
+func (entry lockEntry) Listed() bool { return entry.Name != "" }
+
+// parseResult is what one lockfile yielded.
+type parseResult struct {
+	Entries []lockEntry
+	// Dropped counts specs that are not listed: a name, version or platform outside its grammar,
+	// longer than this table reports, or containing a known credential format, or a spec line with
+	// no version.
+	Dropped int
+	// DroppedValues counts values withheld from a listed entry, once per entry for each kind: a
+	// remote with user information, a query or a known credential format, a checksum in a form
+	// this table does not report, and a BUNDLED WITH version it does not report.
+	DroppedValues int
+	// Unchecked counts listed entries whose source has a remote outside the URL allowlist, which
+	// Bundler's URI parser or git reads by rules this table does not port, so its host is withheld
+	// and Bundler may refuse the file.
+	Unchecked int
+	// UnreadLines counts the lines at the top level that are not a section Bundler 4.1.2 reads.
+	// Bundler skips them and the lines under them, and a later Bundler may read them.
+	UnreadLines int
+	// Truncated is set when the file has more distinct specs than maxEntriesPerFile, or more
+	// declared names or checksums than maxRecordsPerFile, and RecordCapReached for the second.
+	Truncated, RecordCapReached bool
+	// Malformed is set when Bundler 4.1.2 raises reading the file, at ErrorLine when one line
+	// decides it. LayoutUnread is set for a line Bundler never writes whose effect this table does
+	// not model, at ErrorLine. Unsupported is set for a BUNDLED WITH version of a major release
+	// this table has not seen. Nothing is listed from such a file.
+	Malformed, LayoutUnread, Unsupported bool
+	ErrorLine                            int
+	// Present is true for a file that was read and parsed, and Noted is set by the scan for a
+	// file or a looked-for name it has a finding about or found there.
+	Present, Noted bool
+}
+
+// maxEntriesPerFile bounds the distinct specs, and so the rows, one lockfile contributes. A large
+// application's Gemfile.lock pins a few hundred gems, each platform variant a spec of its own.
+const maxEntriesPerFile = 10000
+
+// maxRecordsPerFile bounds the declared names, from DEPENDENCIES and the dependency lines of PATH
+// specs, and the checksums one file keeps.
+const maxRecordsPerFile = 4 * maxEntriesPerFile
+
+// maxSources bounds the sections of one file. A Gemfile.lock has one per gem server, git
+// repository and path the Gemfile names.
+const maxSources = 4096
+
+// maxRemotes bounds the remotes of one section. Bundler before 2.2 wrote every global gem server
+// in one GEM section.
+const maxRemotes = 64
+
+// The section names Bundler::LockfileParser compares a line with, exactly.
+const (
+	sectionGIT              = "GIT"
+	sectionGEM              = "GEM"
+	sectionPATH             = "PATH"
+	sectionPlugin           = "PLUGIN SOURCE"
+	sectionDependencies     = "DEPENDENCIES"
+	sectionChecksums        = "CHECKSUMS"
+	sectionContentAddresses = "CONTENT ADDRESSES"
+	sectionOverrides        = "OVERRIDES"
+	sectionPlatforms        = "PLATFORMS"
+	sectionRuby             = "RUBY VERSION"
+	sectionRubyABIs         = "RUBY ABIS"
+	sectionBundled          = "BUNDLED WITH"
+	specsLine               = "  specs:"
+)
+
+// The values of the closed-set columns.
+const (
+	relationshipDirectRoot      = "direct_root"
+	relationshipDirectWorkspace = "direct_workspace"
+	relationshipIndirect        = "indirect"
+
+	kindRemote = "remote"
+	kindGit    = "git"
+	kindLocal  = "local"
+	kindPlugin = "plugin"
+
+	checksumYes = "1"
+	checksumNo  = "0"
+)
+
+// parseMethod is the section a line is read as, as @parse_method is.
+type parseMethod int
+
+const (
+	parseNone parseMethod = iota
+	parseSource
+	parseDependency
+	parseChecksum
+	parseContentAddress
+	parseOverride
+	parseIgnored // PLATFORMS, RUBY VERSION and RUBY ABIS, which raise on no line
+	parseBundled
+)
+
+// remoteValue is one `remote:` option, with the conversion parse_source applies to `true` and
+// `false`.
+type remoteValue struct {
+	text    string
+	boolean bool
+}
+
+// lockSource is one section Bundler built a source for at its `  specs:` line.
+type lockSource struct {
+	section string
+	remotes []remoteValue
+	// resolved is set once the source's kind and host are worked out.
+	resolved           bool
+	kind, host         string
+	dropped, unchecked bool
+}
+
+// lockSpec is one spec line Bundler keeps in @specs, by its full name.
+type lockSpec struct {
+	nameVersion
+	source int
+	// deps are the names of a PATH spec's dependency lines.
+	deps []string
+}
+
+// lockParser is the state Bundler::LockfileParser keeps while it reads a file.
+type lockParser struct {
+	result  parseResult
+	method  parseMethod
+	section string
+	remotes []remoteValue
+	// sources are the sources built so far, and current the one spec lines belong to, -1 for none.
+	sources []lockSource
+	current int
+	// specs are the kept specs, byKey indexes them by full name, and spec is the spec dependency
+	// lines belong to: -1 before any, -2 for one past the cap.
+	specs []lockSpec
+	byKey map[string]int
+	spec  int
+	// hasDependencies is set by a DEPENDENCIES header, and direct has the names it lists.
+	hasDependencies bool
+	direct          map[string]bool
+	names           int
+	namesShort      bool
+	// hasChecksums is set by a CHECKSUMS header. checksums are the stores' checksums by store and
+	// full name, a store being a source's index or -1 for Bundler's own metadata source, and
+	// byAlgorithm is each by store, full name and algorithm, the key Bundler's store uses.
+	hasChecksums bool
+	checksums    map[string][]checksumDigest
+	byAlgorithm  map[string]checksumDigest
+	checksumKeys int
+	// bundledText is the last BUNDLED WITH line Gem::Version.correct? accepts, stripped.
+	hasBundled  bool
+	bundledText string
+	// key and storeKey are reused to build a full name and a store key without allocating.
+	key, storeKey, algorithmKey []byte
+	hexBuf                      [64]byte
+	line                        int
+}
+
+// parseLockfile reads a Gemfile.lock or gems.locked as Bundler::LockfileParser#initialize does at
+// v4.1.2. The file is read as UTF-8, and a file that is not raises. One that contains a merge
+// conflict marker anywhere raises. Each line is split at a line feed and loses one trailing line
+// feed, carriage return and line feed, or carriage return, as `chomp("\n")` does. A blank line is
+// skipped, a line equal to a section name starts that section, any other line that does not start
+// with whitespace ends the section, and every other line is read by the section it is in.
+func parseLockfile(data []byte) parseResult {
+	parser := lockParser{current: -1, spec: -1, byKey: make(map[string]int),
+		direct: make(map[string]bool), checksums: make(map[string][]checksumDigest),
+		byAlgorithm: make(map[string]checksumDigest)}
+	if !utf8.Valid(data) {
+		parser.result.Malformed = true
+		return parser.result
+	}
+	for _, marker := range []string{"<<<<<<<", "=======", ">>>>>>>", "|||||||"} {
+		if bytes.Contains(data, []byte(marker)) {
+			parser.result.Malformed = true
+			return parser.result
+		}
+	}
+	text := string(data)
+	for len(text) > 0 {
+		parser.line++
+		raw, rest, _ := strings.Cut(text, "\n")
+		text = rest
+		line := strings.TrimSuffix(raw, "\r")
+		parser.readLine(line)
+	}
+	return parser.finish()
+}
+
+// refused reports whether the file is already known to be one nothing is listed from. Only
+// BUNDLED WITH is read after that, since a major release this table has not seen decides first.
+func (parser *lockParser) refused() bool {
+	return parser.result.Malformed || parser.result.LayoutUnread
+}
+
+// malformed records that Bundler raises at the current line.
+func (parser *lockParser) malformed() {
+	if !parser.refused() {
+		parser.result.Malformed, parser.result.ErrorLine = true, parser.line
+	}
+}
+
+// layoutUnread records a line Bundler never writes whose effect is not modeled.
+func (parser *lockParser) layoutUnread() {
+	if !parser.refused() {
+		parser.result.LayoutUnread, parser.result.ErrorLine = true, parser.line
+	}
+}
+
+// readLine reads one line with its line ending removed.
+func (parser *lockParser) readLine(line string) {
+	if trimRubySpace(line) == "" {
+		return
+	}
+	switch line {
+	case sectionGIT, sectionGEM, sectionPATH, sectionPlugin:
+		parser.method = parseSource
+		parser.readSource(line)
+		return
+	case sectionDependencies:
+		parser.method, parser.hasDependencies = parseDependency, true
+		return
+	case sectionChecksums:
+		parser.method, parser.hasChecksums = parseChecksum, true
+		return
+	case sectionContentAddresses:
+		parser.method = parseContentAddress
+		return
+	case sectionOverrides:
+		parser.method = parseOverride
+		return
+	case sectionPlatforms, sectionRuby, sectionRubyABIs:
+		parser.method = parseIgnored
+		return
+	case sectionBundled:
+		parser.method = parseBundled
+		return
+	}
+	if !rubySpace(line[0]) {
+		parser.method = parseNone
+		parser.result.UnreadLines++
+		return
+	}
+	if parser.method == parseBundled {
+		parser.readBundled(line)
+		return
+	}
+	if parser.refused() {
+		return
+	}
+	switch parser.method {
+	case parseSource:
+		parser.readSource(line)
+	case parseDependency:
+		parser.readDependency(line)
+	case parseChecksum:
+		parser.readChecksum(line)
+	case parseContentAddress:
+		parser.readContentAddress(line)
+	case parseOverride:
+		if !overrideValid(line) {
+			parser.malformed()
+		}
+	}
+}
+
+// readSource is parse_source: the `  specs:` line builds the section's source from its options,
+// an option line `  key: value` records one, a section name starts a section, and any other line
+// is a spec.
+func (parser *lockParser) readSource(line string) {
+	switch {
+	case line == specsLine:
+		parser.buildSource()
+	case optionLine(line):
+		key, value, _ := strings.Cut(line[2:], ": ")
+		if key != "remote" {
+			return
+		}
+		read := remoteValue{text: value, boolean: value == "true" || value == "false"}
+		// `if @opts[key]` is false for a single false value, which a new one replaces.
+		switch {
+		case len(parser.remotes) == 1 && parser.remotes[0].boolean && parser.remotes[0].text == "false":
+			parser.remotes[0] = read
+		case len(parser.remotes) >= maxRemotes:
+			parser.layoutUnread()
+		default:
+			parser.remotes = append(parser.remotes, read)
+		}
+	case line == sectionGIT || line == sectionGEM || line == sectionPATH || line == sectionPlugin:
+		parser.current, parser.section, parser.remotes = -1, line, parser.remotes[:0]
+	default:
+		parser.readSpec(line)
+	}
+}
+
+// optionLine matches OPTIONS, `^  ([a-z_]+): (.*)$` with /i. Under /i Ruby also folds two
+// non-ASCII letters into the class, which only makes a key this table does not read.
+func optionLine(line string) bool {
+	if leadingSpaces(line) != 2 {
+		return false
+	}
+	end := runEnd(line, 2, func(char byte) bool {
+		return char == '_' || (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')
+	})
+	return end > 2 && strings.HasPrefix(line[end:], ": ")
+}
+
+// buildSource is TYPES[@type].from_lock(@opts) at a `  specs:` line. A GEM remote goes through
+// Source::Rubygems#normalize_uri, which raises for a URI that is not absolute, or an http or https
+// one with no host, so a remote with no scheme, or an http or https scheme with no `//` after it,
+// is malformed. GIT and PATH read one remote as a string, which Bundler always writes, and any
+// other number, or `true` or `false`, is not read.
+func (parser *lockParser) buildSource() {
+	if len(parser.sources) >= maxSources {
+		parser.layoutUnread()
+		return
+	}
+	source := lockSource{section: parser.section,
+		remotes: append([]remoteValue(nil), parser.remotes...)}
+	switch parser.section {
+	case sectionGEM:
+		for _, remote := range source.remotes {
+			scheme, rest, hasScheme := cutScheme(remote.text)
+			lower := strings.ToLower(scheme)
+			if !hasScheme || ((lower == "http" || lower == "https") && !strings.HasPrefix(rest, "//")) {
+				parser.malformed()
+				return
+			}
+		}
+	case sectionGIT, sectionPATH:
+		if len(source.remotes) != 1 || source.remotes[0].boolean {
+			parser.layoutUnread()
+			return
+		}
+	}
+	parser.sources = append(parser.sources, source)
+	parser.current = len(parser.sources) - 1
+}
+
+// cutScheme splits a URI's scheme, `[A-Za-z][A-Za-z0-9+.-]*`, from the rest after its colon.
+func cutScheme(text string) (scheme, rest string, found bool) {
+	if text == "" || !isWord(text[0]) || isDigit(text[0]) || text[0] == '_' {
+		return "", text, false
+	}
+	end := runEnd(text, 1, func(char byte) bool {
+		return isWord(char) && char != '_' || char == '+' || char == '.' || char == '-'
+	})
+	if end >= len(text) || text[end] != ':' {
+		return "", text, false
+	}
+	return text[:end], text[end+1:], true
+}
+
+// fullKey writes Bundler's full name for a spec into the parser's key buffer: the name, the
+// version as Gem::Version#to_s writes it, and Gem::Platform#to_s unless the platform is ruby.
+func (parser *lockParser) fullKey(name, version string, hasVersion bool, platform string,
+	hasPlatform bool) []byte {
+	key := append(parser.key[:0], name...)
+	key = append(key, '-')
+	key = append(key, gemVersionString(version, hasVersion)...)
+	mark := len(key)
+	key = append(key, '-')
+	key, ruby := appendPlatform(key, platform, hasPlatform)
+	if ruby {
+		key = key[:mark]
+	}
+	parser.key = key
+	return key
+}
+
+// readSpec is parse_spec: a line indented four spaces is a spec, kept by its full name so a later
+// spec of the same full name replaces it, and one indented six is a dependency of the last spec.
+// Gem::Version.new raises for a version outside its grammar, Gem::Requirement for a requirement
+// outside its, and a dependency line before any spec calls a method on nil.
+func (parser *lockParser) readSpec(line string) {
+	spaces, read := matchNameVersion(line)
+	switch spaces {
+	case 4:
+		if read.hasVersion && !versionCorrect(read.version) {
+			parser.malformed()
+			return
+		}
+		if parser.current < 0 || (read.hasPlatform && read.platform == "current") {
+			parser.layoutUnread()
+			return
+		}
+		key := parser.fullKey(read.name, read.version, read.hasVersion, read.platform,
+			read.hasPlatform)
+		spec := lockSpec{nameVersion: read, source: parser.current}
+		if index, seen := parser.byKey[string(key)]; seen {
+			parser.specs[index] = spec
+			parser.spec = index
+			return
+		}
+		if len(parser.specs) >= maxEntriesPerFile {
+			parser.result.Truncated, parser.namesShort = true, true
+			parser.spec = -2
+			return
+		}
+		parser.byKey[string(key)] = len(parser.specs)
+		parser.specs = append(parser.specs, spec)
+		parser.spec = len(parser.specs) - 1
+	case 6:
+		if !requirementsValid(read.version, read.hasVersion) || parser.spec == -1 {
+			parser.malformed()
+			return
+		}
+		if parser.spec < 0 {
+			return
+		}
+		owner := &parser.specs[parser.spec]
+		if parser.sources[owner.source].section != sectionPATH {
+			return
+		}
+		if !parser.name() {
+			return
+		}
+		owner.deps = append(owner.deps, read.name)
+	}
+}
+
+// name reports whether one more declared name may be kept.
+func (parser *lockParser) name() bool {
+	if parser.names >= maxRecordsPerFile {
+		parser.result.Truncated, parser.result.RecordCapReached, parser.namesShort = true, true, true
+		return false
+	}
+	parser.names++
+	return true
+}
+
+// readDependency is parse_dependency: a line indented two spaces names a dependency the Gemfile
+// declares, and Bundler::Dependency.new raises for a requirement outside the grammar.
+func (parser *lockParser) readDependency(line string) {
+	spaces, read := matchNameVersion(line)
+	if spaces != 2 {
+		return
+	}
+	if !requirementsValid(read.version, read.hasVersion) {
+		parser.malformed()
+		return
+	}
+	if parser.direct[read.name] || !parser.name() {
+		return
+	}
+	parser.direct[read.name] = true
+}
+
+// readChecksum is parse_checksum: a line indented two spaces records the checksums of the spec
+// with that full name, or of Bundler itself, in the spec's source's store. A line for no spec is
+// skipped. Gem::Version.new raises for a version outside its grammar, Checksum.from_lock for an
+// entry readChecksum refuses, and the store for a second, different digest of one algorithm.
+func (parser *lockParser) readChecksum(line string) {
+	spaces, read := matchNameVersion(line)
+	if spaces != 2 {
+		return
+	}
+	if read.hasVersion && !versionCorrect(read.version) {
+		parser.malformed()
+		return
+	}
+	if read.hasPlatform && read.platform == "current" {
+		parser.layoutUnread()
+		return
+	}
+	key := parser.fullKey(read.name, read.version, read.hasVersion, read.platform, read.hasPlatform)
+	store := -1
+	if index, seen := parser.byKey[string(key)]; seen {
+		store = parser.specs[index].source
+	} else if read.name != "bundler" {
+		// A spec past the entry cap is not kept, so its checksums are not checked either.
+		return
+	}
+	if !read.hasChecksum {
+		return
+	}
+	parser.register(store, key, read.checksum)
+}
+
+// readContentAddress is parse_content_address: a line records a content address of a spec, and
+// the checksums of that address, in the spec's source's store under the address's full name.
+// Gem::Version.new raises for a version outside its grammar, and the checksums are read as
+// readChecksum reads them.
+func (parser *lockParser) readContentAddress(line string) {
+	read, matched := matchContentAddress(line)
+	if !matched {
+		return
+	}
+	if !versionCorrect(read.version) {
+		parser.malformed()
+		return
+	}
+	if read.platform == "current" {
+		parser.layoutUnread()
+		return
+	}
+	key := parser.fullKey(read.name, read.version, true, read.platform, true)
+	index, seen := parser.byKey[string(key)]
+	if !seen || !read.hasChecksums {
+		return
+	}
+	// The address's full name, `name-version-address`.
+	addressed := append(parser.key[:0], read.name...)
+	addressed = append(addressed, '-')
+	addressed = append(addressed, gemVersionString(read.version, true)...)
+	addressed = append(addressed, '-')
+	addressed = append(addressed, read.address...)
+	parser.key = addressed
+	parser.register(parser.specs[index].source, addressed, read.checksums)
+}
+
+// register reads a comma-separated list of checksums and registers each in a store. A second
+// checksum of one algorithm with a different digest raises ChecksumMismatchError.
+func (parser *lockParser) register(store int, fullName []byte, checksums string) {
+	storeKey := append(strconv.AppendInt(parser.storeKey[:0], int64(store), 10), 0)
+	storeKey = append(storeKey, fullName...)
+	parser.storeKey = storeKey
+	checksums = strings.TrimRight(checksums, ",")
+	for checksums != "" {
+		entry, rest, _ := strings.Cut(checksums, ",")
+		checksums = rest
+		read, ok := readChecksum(entry, &parser.hexBuf)
+		if !ok {
+			parser.malformed()
+			return
+		}
+		// A nil algorithm is keyed apart from every named one, the empty name included.
+		algorithmKey := append(append(parser.algorithmKey[:0], storeKey...), 0)
+		if read.algorithmNil {
+			algorithmKey = append(algorithmKey, 'n')
+		} else {
+			algorithmKey = append(append(algorithmKey, 'a'), read.algorithm...)
+		}
+		parser.algorithmKey = algorithmKey
+		if kept, known := parser.byAlgorithm[string(algorithmKey)]; known {
+			if kept.digest != read.digest || kept.digestNil != read.digestNil {
+				parser.malformed()
+				return
+			}
+			continue
+		}
+		if parser.checksumKeys >= maxRecordsPerFile {
+			parser.result.Truncated, parser.result.RecordCapReached = true, true
+			return
+		}
+		parser.checksumKeys++
+		read.algorithm, read.digest = strings.Clone(read.algorithm), strings.Clone(read.digest)
+		read.written = strings.Clone(read.written)
+		parser.byAlgorithm[string(algorithmKey)] = read
+		parser.checksums[string(storeKey)] = append(parser.checksums[string(storeKey)], read)
+	}
+}
+
+// readBundled is parse_bundled_with: the line stripped, kept when Gem::Version.correct? accepts
+// it, so the last such line is the file's.
+func (parser *lockParser) readBundled(line string) {
+	stripped := rubyStrip(line)
+	if versionCorrect(stripped) {
+		parser.hasBundled, parser.bundledText = true, stripped
+	}
+}
+
+// finish decides the file's findings and lists its specs, sorted by name, version and platform.
+func (parser *lockParser) finish() parseResult {
+	result := parser.result
+	if parser.hasBundled && unsupportedBundler(parser.bundledText) {
+		return parseResult{Unsupported: true}
+	}
+	if result.Malformed || result.LayoutUnread {
+		return parseResult{Malformed: result.Malformed, LayoutUnread: result.LayoutUnread,
+			ErrorLine: result.ErrorLine}
+	}
+	bundlerVersion, bundlerDropped := "", false
+	if parser.hasBundled {
+		bundlerVersion = parser.bundledText
+		if gemVersionString(bundlerVersion, true) != bundlerVersion || !validVersion(bundlerVersion) {
+			bundlerVersion, bundlerDropped = "", true
+		}
+	}
+	workspace := make(map[string]bool)
+	for _, spec := range parser.specs {
+		for _, name := range spec.deps {
+			workspace[name] = true
+		}
+	}
+	var platformBuf []byte
+	for _, spec := range parser.specs {
+		platformBuf, _ = appendPlatform(platformBuf[:0], spec.platform, spec.hasPlatform)
+		platform := string(platformBuf)
+		if !spec.hasVersion || spec.version != gemVersionString(spec.version, true) ||
+			!validName(spec.name) || !validVersion(spec.version) ||
+			(spec.hasPlatform && spec.platform != platform) || !validPlatform(platform) {
+			result.Dropped++
+			continue
+		}
+		source := parser.resolve(spec.source)
+		entry := lockEntry{Name: strings.Clone(spec.name), Version: strings.Clone(spec.version),
+			Platform: platform, BundlerVersion: strings.Clone(bundlerVersion),
+			Kind: source.kind, Host: source.host}
+		switch {
+		case !parser.hasDependencies:
+		case parser.direct[spec.name]:
+			entry.Relationship = relationshipDirectRoot
+		case workspace[spec.name]:
+			entry.Relationship = relationshipDirectWorkspace
+		case !parser.namesShort:
+			entry.Relationship = relationshipIndirect
+		}
+		if source.dropped {
+			result.DroppedValues++
+		}
+		if source.unchecked {
+			result.Unchecked++
+		}
+		if bundlerDropped {
+			result.DroppedValues++
+		}
+		if parser.hasChecksums {
+			entry.ChecksumRecorded, entry.Checksum = checksumNo, ""
+			key := strconv.AppendInt(nil, int64(spec.source), 10)
+			key = append(key, 0)
+			key = append(key, parser.fullKey(spec.name, spec.version, true, spec.platform,
+				spec.hasPlatform)...)
+			unreported := false
+			for _, kept := range parser.checksums[string(key)] {
+				entry.ChecksumRecorded = checksumYes
+				if kept.algorithm == "sha256" && !kept.algorithmNil && kept.reportable {
+					entry.Checksum = "sha256=" + kept.written
+				} else {
+					unreported = true
+				}
+			}
+			if unreported {
+				result.DroppedValues++
+			}
+		}
+		result.Entries = append(result.Entries, entry)
+	}
+	entries := result.Entries
+	sort.SliceStable(entries, func(first, second int) bool {
+		left, right := entries[first], entries[second]
+		if left.Name != right.Name {
+			return left.Name < right.Name
+		}
+		if left.Version != right.Version {
+			return left.Version < right.Version
+		}
+		return left.Platform < right.Platform
+	})
+	return result
+}
+
+// unsupportedBundler reports whether a BUNDLED WITH version is of a major release after 4, the
+// last this table's parser follows.
+func unsupportedBundler(version string) bool {
+	major := version[:runEnd(version, 0, isDigit)]
+	number, err := strconv.Atoi(major)
+	return major != "" && (err != nil || number >= 5)
+}
+
+// resolve works out a source's kind and host once.
+func (parser *lockParser) resolve(index int) lockSource {
+	source := &parser.sources[index]
+	if source.resolved {
+		return *source
+	}
+	source.resolved = true
+	switch source.section {
+	case sectionGEM:
+		source.kind, source.host, source.dropped, source.unchecked = gemLocation(source.remotes)
+	case sectionGIT:
+		source.kind = kindGit
+		source.host, source.dropped, source.unchecked = gitLocation(source.remotes[0].text)
+	case sectionPATH:
+		source.kind = kindLocal
+	case sectionPlugin:
+		source.kind = kindPlugin
+	}
+	source.host = strings.Clone(source.host)
+	return *source
+}
