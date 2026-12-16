@@ -1,0 +1,85 @@
+package java_runtimes
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster,
+// storage, the budget and the output caps in a home, and this file adds the ones for what the
+// release and Info.plist readers find and for the system locations, which belong to no account.
+// The codes for conditions other tables report too, such as a dropped value, keep their names.
+const (
+	warnReleaseMalformed       warnCode = "java_release_malformed"
+	warnReleaseLinesUnread     warnCode = "java_release_lines_unread"
+	warnReleaseLegacy          warnCode = "java_release_jdk8_format"
+	warnReleaseNoVersion       warnCode = "java_release_version_missing"
+	warnPlistMalformed         warnCode = "java_info_plist_malformed"
+	warnHomeNotFound           warnCode = "java_home_not_found"
+	warnLinksNotFollowed       warnCode = "java_runtime_links_not_followed"
+	warnFolderElsewhere        warnCode = "java_folder_stored_elsewhere"
+	warnEntriesTruncated       warnCode = "entries_truncated"
+	warnEntriesDropped         warnCode = "entries_dropped"
+	warnValuesDropped          warnCode = "values_dropped"
+	warnSystemRowLimit         warnCode = "row_limit_reached_system"
+	warnSystemOutputSize       warnCode = "output_size_reached_system"
+	warnSystemBudget           warnCode = "budget_exhausted_system"
+	warnSystemCancelled        warnCode = "cancelled_system"
+	warnFolderUnreadable       warnCode = "java_folder_unreadable"
+	warnSystemRootUndetermined warnCode = "java_system_root_undetermined"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for runtimes, and
+// this table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "runtime row",
+	Rows:    "runtime rows",
+	Items:   "runtimes",
+	File:    "release or Info.plist file",
+	Files:   "release and Info.plist files",
+	Sources: "release file",
+	Unread:  "its release files were not read",
+}, map[warnCode]string{
+	warnReleaseMalformed: "this release file is not text in the KEY=\"value\" form the JDK " +
+		"build writes, so the runtime it describes is not listed",
+	warnReleaseLinesUnread: "lines in this release file are not in the KEY=\"value\" form the " +
+		"JDK build writes and were not read, so the runtime is listed without what they say",
+	warnReleaseLegacy: "this release file is in the JDK 8 format, which the OpenJDK 8 build " +
+		"writes without IMPLEMENTOR or JAVA_RUNTIME_VERSION, so the vendor and runtime version " +
+		"listed are the vendor build's own additions, when it made any, and are not established " +
+		"for every JDK 8 build",
+	warnReleaseNoVersion: "this release file has no JAVA_VERSION, which every JDK 9 and later " +
+		"image and the OpenJDK 8 build write, so which Java version the runtime is cannot be " +
+		"established from it",
+	warnPlistMalformed: "this Info.plist could not be parsed as a property list, so the " +
+		"runtime is listed without its bundle identifier and version",
+	warnHomeNotFound: "directories in this folder have no release file at the paths this table " +
+		"reads, so whether they contain a runtime is not established and they are not listed",
+	warnLinksNotFollowed: "entries in this folder are symbolic links this scan did not " +
+		"follow, and do not name a directory beside them, so the runtimes they name are listed " +
+		"only where they are installed in a location this table reads",
+	warnFolderElsewhere: "this folder is stored with a cloud storage provider, or on a network " +
+		"or userspace filesystem unlike this account's home, and was not read, so the runtimes " +
+		"in it are not listed",
+	warnEntriesTruncated: "this folder has more entries than this scan reads, so runtimes past " +
+		"the limit are not listed",
+	warnEntriesDropped: "directories in this folder have a name outside the grammar this table " +
+		"reports or containing a known credential format, and are not listed",
+	warnValuesDropped: "values in this release file or Info.plist are outside their grammar, " +
+		"longer than this table reports, recorded twice with different values, or contain a " +
+		"known credential format, so they are not reported, and the runtime is listed without " +
+		"them",
+	warnSystemRowLimit: "the query reached the number of runtime rows this table returns part " +
+		"way through the system locations, so some of their runtimes are not listed",
+	warnSystemOutputSize: "the query reached the number of bytes this table returns part way " +
+		"through the system locations, so some of their runtimes are not listed",
+	warnSystemBudget: "the query budget was exhausted part way through the system locations, " +
+		"so some of their runtimes may not be listed",
+	warnSystemCancelled: "the query was cancelled part way through the system locations, so " +
+		"some of their runtimes may not be listed",
+	warnFolderUnreadable: "this folder, or a runtime directory in it, could not be opened, so " +
+		"the runtimes in it are not listed",
+	warnSystemRootUndetermined: "the Program Files folder could not be determined, so the " +
+		"runtimes installed there are not listed",
+})

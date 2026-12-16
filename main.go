@@ -15,6 +15,7 @@ import (
 	"github.com/macadmins/osquery-extension/tables/fileline"
 	"github.com/macadmins/osquery-extension/tables/filevaultusers"
 	gomodules "github.com/macadmins/osquery-extension/tables/go_modules"
+	javaruntimes "github.com/macadmins/osquery-extension/tables/java_runtimes"
 	jspackages "github.com/macadmins/osquery-extension/tables/js_packages"
 	"github.com/macadmins/osquery-extension/tables/localnetworkpermissions"
 	macosprofiles "github.com/macadmins/osquery-extension/tables/macos_profiles"
@@ -118,6 +119,11 @@ func main() {
 			"js_packages", jspackages.JSPackagesColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
+			}))
+		plugins = append(plugins, newTable(
+			"java_runtimes", javaruntimes.JavaRuntimesColumns(),
+			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+				return javaruntimes.JavaRuntimesGenerate(ctx, queryContext, *flSocketPath)
 			}))
 	}
 

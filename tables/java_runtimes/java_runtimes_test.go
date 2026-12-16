@@ -1,0 +1,408 @@
+package java_runtimes
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// zuluRelease is a JDK 17 release file in the form the build writes.
+const zuluRelease = `IMPLEMENTOR="Azul Systems, Inc."
+IMPLEMENTOR_VERSION="Zulu17.40+19-CA"
+JAVA_RUNTIME_VERSION="17.0.6+10-LTS"
+JAVA_VERSION="17.0.6"
+OS_ARCH="aarch64"
+OS_NAME="Darwin"
+`
+
+// roster is an osquery client whose users table lists the given accounts and homes.
+func roster(homes map[string]string) utils.OsqueryClienter {
+	names := make([]string, 0, len(homes))
+	for name := range homes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var rows []map[string]string
+	uid, uuid := testutil.Account()
+	for _, name := range names {
+		rows = append(rows, map[string]string{"uid": uid, "uuid": uuid, "username": name,
+			"directory": homes[name], "shell": "/bin/zsh"})
+	}
+	return &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: rows}}
+}
+
+// withSystemRoot points the system locations at root for one test.
+func withSystemRoot(t *testing.T, root string) {
+	saved := systemRoot
+	systemRoot = func() (string, bool) { return root, true }
+	t.Cleanup(func() { systemRoot = saved })
+}
+
+func run(t *testing.T, clienter utils.OsqueryClienter, qc table.QueryContext) []map[string]string {
+	t.Helper()
+	rows, err := generate(context.Background(), qc, clienter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// runtimesOf returns "<location> <java_version> <java_home>" for each runtime row.
+func runtimesOf(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["java_home"] != "" && r["warning"] == "" {
+			out = append(out, r["location"]+" "+r["java_version"]+" "+r["java_home"])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func warnings(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			out = append(out, r["warning"])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// everything reads every directory and never stops.
+func everything(home string) projectscan.HomeScope {
+	return projectscan.HomeScope{Home: home, Wanted: func(string) bool { return true },
+		Continue: func() bool { return true }}
+}
+
+// TestEachHomeLocationIsRead: a runtime in each of this platform's home locations, at the
+// deepest home the location reads, is one row for the account, with its location, java_home
+// and release values, complete. The system locations are empty, so they add nothing.
+func TestEachHomeLocationIsRead(t *testing.T) {
+	withSystemRoot(t, t.TempDir())
+	home := filepath.Join(t.TempDir(), "alice")
+	var want []string
+	for _, loc := range homeLocations(runtime.GOOS) {
+		entry := "jdk-17.0.6"
+		if loc.suffix != "" {
+			entry = "IntelliJ IDEA" + loc.suffix
+		}
+		javaHome := filepath.Join(home, loc.folder, entry, loc.homes[len(loc.homes)-1])
+		testutil.WriteFile(t, filepath.Join(javaHome, releaseFile), zuluRelease)
+		want = append(want, loc.kind+" 17.0.6 "+javaHome)
+	}
+	sort.Strings(want)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := runtimesOf(rows); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("runtimes =\n%s\nwant\n%s\nrows %v", strings.Join(got, "\n"), strings.Join(want, "\n"), rows)
+	}
+	uid, _ := testutil.Account()
+	for _, r := range rows {
+		for column, value := range map[string]string{"vendor": "Azul Systems, Inc.",
+			"vendor_version": "Zulu17.40+19-CA", "runtime_version": "17.0.6+10-LTS",
+			"os_name": "Darwin", "os_arch": "aarch64", "user": "alice", "uid": uid,
+			"scan_complete": "1", "warning": ""} {
+			if r[column] != value {
+				t.Errorf("%s %s = %q, want %q", r["java_home"], column, r[column], value)
+			}
+		}
+		if !strings.HasPrefix(r["java_home"], r["location_path"]+string(filepath.Separator)) {
+			t.Errorf("java_home %q is not below location_path %q", r["java_home"], r["location_path"])
+		}
+	}
+}
+
+// TestEachSystemLocationIsRead: a runtime in each of this platform's system locations is a row
+// with no account, and `user =` skips them.
+func TestEachSystemLocationIsRead(t *testing.T) {
+	root := t.TempDir()
+	withSystemRoot(t, root)
+	var want []string
+	for _, loc := range systemLocations(runtime.GOOS) {
+		entry := "zulu-17.jdk"
+		if loc.names != nil {
+			entry = loc.names[0]
+		}
+		if loc.suffix != "" {
+			entry = "Android Studio" + loc.suffix
+		}
+		javaHome := filepath.Join(root, loc.folder, entry, loc.homes[0])
+		testutil.WriteFile(t, filepath.Join(javaHome, releaseFile), zuluRelease)
+		want = append(want, loc.kind+" 17.0.6 "+javaHome)
+	}
+	sort.Strings(want)
+	rows := run(t, roster(nil), table.QueryContext{})
+	if got := runtimesOf(rows); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("runtimes = %v, want %v", got, want)
+	}
+	for _, r := range rows {
+		if r["java_home"] == "" {
+			continue
+		}
+		if r["user"] != "" || r["uid"] != "" || r["scan_complete"] != "1" {
+			t.Errorf("system row %v, want no account and complete", r)
+		}
+	}
+	alice := table.QueryContext{Constraints: map[string]table.ConstraintList{"user": {
+		Constraints: []table.Constraint{{Operator: table.OperatorEquals, Expression: "alice"}}}}}
+	if got := runtimesOf(run(t, roster(nil), alice)); len(got) != 0 {
+		t.Errorf("user = 'alice': system runtimes %v were read", got)
+	}
+}
+
+// TestNestedHomesAndBundles: Gradle keeps an archive's top directory below its own, and a macOS
+// bundle home has the bundle's Info.plist beside it. A directory with no release file is counted
+// and marks the folder's rows incomplete, and a name outside the grammar is counted too.
+func TestNestedHomesAndBundles(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gradle := location{kind: locationGradle, folder: filepath.Join(".gradle", "jdks"),
+		homes: toolHomes, nested: true}
+	folder := filepath.Join(home, gradle.folder)
+	flat := filepath.Join(folder, "eclipse_adoptium-21-x86_64-linux.2")
+	testutil.WriteFile(t, filepath.Join(flat, releaseFile), zuluRelease)
+	bundle := filepath.Join(folder, "azul_systems__inc_-17-aarch64-mac_os_x.2", "zulu-17.jdk")
+	testutil.WriteFile(t, filepath.Join(bundle, bundleHome, releaseFile), zuluRelease)
+	plist, err := os.ReadFile(filepath.Join("testdata", "synthetic", "openjdk-21-macos", plistFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(bundle, "Contents", plistFile), string(plist))
+	rd := reader{base: home, home: true, proceed: func() bool { return true }}
+	rows, stopped := rd.read(gradle)
+	if stopped || len(rows) != 2 {
+		t.Fatalf("rows %+v, want two runtimes", rows)
+	}
+	if got := rows[0].Entry; got.JavaHome != filepath.Join(bundle, bundleHome) ||
+		got.BundleID != "net.java.openjdk.jdk" || got.BundleVersion != "13" || !rows[0].ScanComplete {
+		t.Errorf("bundle row %+v, want its Info.plist values, complete", rows[0])
+	}
+	if got := rows[1].Entry; got.JavaHome != flat || got.BundleID != "" {
+		t.Errorf("flat row %+v, want no bundle values", rows[1])
+	}
+
+	if err := os.MkdirAll(filepath.Join(folder, "partial-download"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(folder, ".hidden", releaseFile), zuluRelease)
+	rows, _ = rd.read(gradle)
+	var codes []string
+	for _, r := range rows {
+		if r.Entry.Found && r.ScanComplete {
+			t.Errorf("row %+v complete beside a directory with no release file", r)
+		}
+		if !r.Warning.Empty() {
+			codes = append(codes, string(r.Warning.Code)+"="+strconv.Itoa(r.Warning.Count))
+		}
+	}
+	if strings.Join(codes, " ") != "entries_dropped=1 java_home_not_found=1" {
+		t.Errorf("findings %v, want one dropped name and one directory with no release file", codes)
+	}
+}
+
+// TestReleaseFindingsAreAboutTheirRuntime: a JDK 8 release file, one with no JAVA_VERSION, one
+// with a line in neither form and one that is not text are each a finding with the runtime's
+// java_home, and only that runtime is incomplete.
+func TestReleaseFindingsAreAboutTheirRuntime(t *testing.T) {
+	withSystemRoot(t, t.TempDir())
+	home := filepath.Join(t.TempDir(), "alice")
+	folder := filepath.Join(home, ".jdks")
+	jdk8, err := os.ReadFile(filepath.Join("testdata", "synthetic", "openjdk-8-linux", releaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"good": zuluRelease, "jdk8": string(jdk8),
+		"noversion": `IMPLEMENTOR="Example"`, "oddline": zuluRelease + "not a key\n",
+		"binary": "JAVA_VERSION=\"17\"\x00"} {
+		testutil.WriteFile(t, filepath.Join(folder, name, releaseFile), content)
+	}
+	loc := location{kind: locationIntelliJ, folder: ".jdks", homes: toolHomes}
+	rd := reader{base: home, home: true, proceed: func() bool { return true }}
+	rows, _ := rd.read(loc)
+	complete := map[string]bool{}
+	findings := map[string]warnCode{}
+	for _, r := range rows {
+		name := filepath.Base(r.Entry.JavaHome)
+		if r.Entry.Found {
+			complete[name] = r.ScanComplete
+		} else {
+			findings[name] = r.Warning.Code
+		}
+	}
+	wantComplete := map[string]bool{"good": true, "jdk8": false, "noversion": false, "oddline": false}
+	for name, want := range wantComplete {
+		if got, listed := complete[name]; !listed || got != want {
+			t.Errorf("%s: listed %v complete %v, want listed and complete %v", name, listed, got, want)
+		}
+	}
+	if _, listed := complete["binary"]; listed {
+		t.Errorf("a release file with a NUL byte was listed")
+	}
+	wantFindings := map[string]warnCode{"jdk8": warnReleaseLegacy, "noversion": warnReleaseNoVersion,
+		"oddline": warnReleaseLinesUnread, "binary": warnReleaseMalformed}
+	for name, want := range wantFindings {
+		if findings[name] != want {
+			t.Errorf("%s: finding %q, want %q", name, findings[name], want)
+		}
+	}
+	published := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	for _, r := range published {
+		if strings.HasSuffix(r["java_home"], "jdk8") && r["warning"] != "" &&
+			!strings.HasPrefix(r["warning"], releaseFile+": "+warnSentences[warnReleaseLegacy]) {
+			t.Errorf("jdk8 warning %q, want the release file prefix and the JDK 8 sentence", r["warning"])
+		}
+	}
+}
+
+// TestTheBudgetStopsTheFolder: a stop leaves the folder being read incomplete and the rest
+// unread, and the table reports it.
+func TestTheBudgetStopsTheFolder(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, name := range []string{"a", "b"} {
+		testutil.WriteFile(t, filepath.Join(home, ".jdks", name, releaseFile), zuluRelease)
+	}
+	calls := 0
+	scope := everything(home)
+	scope.Continue = func() bool { calls++; return calls <= 3 }
+	rows := homeRowsFor(scope, []location{{kind: locationIntelliJ, folder: ".jdks", homes: toolHomes},
+		{kind: locationJabba, folder: filepath.Join(".jabba", "jdk"), homes: toolHomes}})
+	if len(rows) != 1 || rows[0].Entry.JavaHome != filepath.Join(home, ".jdks", "a") || rows[0].ScanComplete {
+		t.Errorf("rows %+v, want a, incomplete, and nothing after it", rows)
+	}
+}
+
+// homeRowsFor is homeRows over the given locations.
+func homeRowsFor(scope projectscan.HomeScope, locations []location) []row {
+	rd := reader{base: scope.Home, owner: scope.Owner, home: true, storage: scope.Storage,
+		proceed: scope.Continue}
+	var rows []row
+	for _, loc := range locations {
+		found, stopped := rd.read(loc)
+		rows = append(rows, found...)
+		if stopped {
+			break
+		}
+	}
+	return rows
+}
+
+// TestAFolderStoredElsewhereIsNotRead: a home folder on a network filesystem the home is not on
+// is one finding and nothing in it is read.
+func TestAFolderStoredElsewhereIsNotRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".jdks", "a", releaseFile), zuluRelease)
+	saved := seams
+	seams.ProbeProject = func(string, string) error { return fsscan.ErrNetworkFilesystem }
+	t.Cleanup(func() { seams = saved })
+	rows := homeRowsFor(everything(home), []location{{kind: locationIntelliJ, folder: ".jdks",
+		homes: toolHomes}})
+	if len(rows) != 1 || rows[0].Warning.Code != warnFolderElsewhere ||
+		rows[0].Warning.Class != fsscan.ClassNetworkFilesystem {
+		t.Errorf("rows %+v, want one java_folder_stored_elsewhere", rows)
+	}
+}
+
+// TestTheSystemRowsFitTheCaps: system rows past what the home rows left are not listed, the kept
+// rows of the folder the cap cut are incomplete, and the cap is reported.
+func TestTheSystemRowsFitTheCaps(t *testing.T) {
+	rows := []row{
+		{ProjectPath: "/a", ScanComplete: true, Entry: runtimeEntry{Found: true, JavaHome: "/a/1"}},
+		{ProjectPath: "/a", ScanComplete: true, Entry: runtimeEntry{Found: true, JavaHome: "/a/2"}},
+		{ProjectPath: "/a", Warning: projectscan.Warning{Code: warnHomeNotFound, Count: 1}},
+	}
+	kept := fitSystemRows(rows, projectscan.Limits{Rows: 1, Bytes: maxOutputBytes})
+	if len(kept) != 3 || kept[0].ScanComplete || kept[1].Warning.Code != warnHomeNotFound ||
+		kept[2].Warning.Code != warnSystemRowLimit {
+		t.Errorf("kept %+v, want the first runtime incomplete, the finding and the cap", kept)
+	}
+}
+
+// TestAnUnreachableRosterStillListsTheSystemRuntimes: the system locations do not need the
+// roster.
+func TestAnUnreachableRosterStillListsTheSystemRuntimes(t *testing.T) {
+	root := t.TempDir()
+	withSystemRoot(t, root)
+	loc := systemLocations(runtime.GOOS)[0]
+	entry := "jdk-17"
+	if loc.names != nil {
+		entry = loc.names[0]
+	}
+	testutil.WriteFile(t, filepath.Join(root, loc.folder, entry, loc.homes[0], releaseFile), zuluRelease)
+	rows := run(t, unreachable{}, table.QueryContext{})
+	if got := runtimesOf(rows); len(got) != 1 {
+		t.Errorf("runtimes %v, want the system one", got)
+	}
+	if got := warnings(rows); len(got) != 1 || !strings.HasPrefix(got[0],
+		warnSentences[projectscan.WarnRosterUnreachable]) {
+		t.Errorf("warnings %v, want roster_unreachable", got)
+	}
+}
+
+type unreachable struct{}
+
+func (unreachable) NewOsqueryClient() (utils.OsqueryClient, error) {
+	return nil, errors.New("no socket")
+}
+
+// TestConcurrentQueries: queries can run at once, as osquery's thread pool runs them, and share
+// no state. Under -race this checks the scan for data races.
+func TestConcurrentQueries(t *testing.T) {
+	withSystemRoot(t, t.TempDir())
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".jdks", "a", releaseFile), zuluRelease)
+	clienter := roster(map[string]string{"alice": home})
+	var group sync.WaitGroup
+	for range 4 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			if _, err := generate(context.Background(), table.QueryContext{}, clienter); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	group.Wait()
+}
+
+// TestPublishedValuesAreChecked: a value that fails its grammar, a location outside the closed
+// set, a system folder this table does not read, and a java_home outside its folder are each
+// reported empty.
+func TestPublishedValuesAreChecked(t *testing.T) {
+	root := t.TempDir()
+	withSystemRoot(t, root)
+	folder := filepath.Join(root, systemLocations(runtime.GOOS)[0].folder)
+	published := publish(row{ProjectPath: folder, Entry: runtimeEntry{Found: true,
+		Location: "elsewhere", JavaHome: filepath.Join(folder, "..", "x"), Vendor: "bad\nvendor",
+		JavaVersion: "17.0.6"}})
+	for column, want := range map[string]string{"location": "", "vendor": "", "java_home": "",
+		"java_version": "17.0.6", "location_path": folder} {
+		if published[column] != want {
+			t.Errorf("%s = %q, want %q", column, published[column], want)
+		}
+	}
+	if _, present := published["project_path"]; present {
+		t.Errorf("project_path reported: %v", published)
+	}
+	other := publish(row{ProjectPath: filepath.Join(root, "Other"), Entry: runtimeEntry{Found: true,
+		JavaHome: filepath.Join(root, "Other", "x")}})
+	if other["location_path"] != "" || other["java_home"] != "" {
+		t.Errorf("a folder this table does not read was reported: %v", other)
+	}
+	if len(published) != len(JavaRuntimesColumns()) {
+		t.Errorf("reported %d columns, the schema has %d", len(published), len(JavaRuntimesColumns()))
+	}
+}

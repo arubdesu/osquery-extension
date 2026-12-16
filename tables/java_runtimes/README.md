@@ -1,0 +1,187 @@
+# `java_runtimes`
+
+One row per Java runtime, a JDK or a JRE, installed at a location this table knows: the system folders installers and packages use, the JetBrains Runtime that JetBrains IDEs bundle, and the folders in each account's home that IntelliJ IDEA, Gradle's toolchain provisioning, SDKMAN, asdf, mise and jabba download runtimes to. Each row reports what the runtime's `release` file states and, for a macOS bundle, its `Info.plist`.
+
+Core osquery has no table for this. The table lists each folder and reads files at fixed paths below each entry. It never walks a directory tree, and it never runs a runtime: `java -version` would execute the code this table inventories.
+
+## What a row establishes
+
+A row records what the runtime's `release` file states. Every JDK 9 and later build writes the file at the top of each image it makes, and the OpenJDK 8 build writes a shorter one. Nothing on the computer updates it, so a runtime patched in place by replacing its files still reads as the version it was built as.
+
+- `vendor` is `IMPLEMENTOR`, the vendor name the build was configured with, such as `Azul Systems, Inc.`, `Eclipse Adoptium`, `Amazon.com Inc.` or `JetBrains s.r.o.`. An unbranded OpenJDK build writes `N/A`, which is reported as written.
+- `vendor_version` is `IMPLEMENTOR_VERSION`, such as `Zulu17.40+19-CA` or `Temurin-17.0.13+11`, which identifies the vendor's release. Not every vendor writes it.
+- `java_version` is `JAVA_VERSION`: the feature, interim, update and patch numbers, such as `21.0.2`, with no pre-release or build part, or `1.8.0_402` for JDK 8.
+- `runtime_version` is `JAVA_RUNTIME_VERSION`, the full version string, such as `21.0.2+13-LTS`. JDK 8 builds and some jlinked runtimes do not write it, and the column is then empty, never inferred from `java_version`.
+- `os_name` and `os_arch` are `OS_NAME` and `OS_ARCH`, the platform the runtime was built for, which can differ from the computer's, for example an `x86_64` runtime under Rosetta.
+- `bundle_identifier` and `bundle_version` are `CFBundleIdentifier` and `CFBundleVersion` from the bundle's `Contents/Info.plist`, for a runtime whose home is a macOS bundle's `Contents/Home`, and empty when there is no `Info.plist`.
+
+### JDK 8
+
+The OpenJDK 8 build writes only `JAVA_VERSION`, `OS_NAME`, `OS_VERSION`, `OS_ARCH` and `SOURCE`, with the legacy architecture names, such as `amd64`. Vendors add keys of their own to some JDK 8 builds and not others. A release file whose `JAVA_VERSION` starts `1.` is listed with what it states, marked `scan_complete = 0`, beside a `java_release_jdk8_format` row, so the vendor and runtime version columns of a JDK 8 row are never taken as complete.
+
+## Sources
+
+| Location | `location` | Folder | Where the release file is |
+| --- | --- | --- | --- |
+| macOS installers | `system` | `/Library/Java/JavaVirtualMachines` | `<entry>/Contents/Home/release` |
+| Oracle JRE 8 Internet plug-in | `system` | `/Library/Internet Plug-Ins` | `JavaAppletPlugin.plugin/Contents/Home/release` |
+| JetBrains Runtime in apps, macOS | `app_bundled` | `/Applications`, `~/Applications` | `<name>.app/Contents/jbr/Contents/Home/release` |
+| Linux packages | `system` | `/usr/lib/jvm` | `<entry>/release` |
+| Windows installers | `system` | `Program Files\Java`, `Eclipse Adoptium`, `Zulu`, `Amazon Corretto`, `BellSoft`, `Microsoft` | `<entry>\release` |
+| IntelliJ IDEA downloads | `intellij` | `~/Library/Java/JavaVirtualMachines` on macOS, `~/.jdks` elsewhere | `<entry>/release` or `<entry>/Contents/Home/release` |
+| Gradle toolchains | `gradle` | `~/.gradle/jdks` | `<entry>/release`, `<entry>/Contents/Home/release`, or either one directory below `<entry>` |
+| SDKMAN | `sdkman` | `~/.sdkman/candidates/java` (macOS, Linux) | `<entry>/release`, or on macOS one directory below |
+| asdf | `asdf` | `~/.asdf/installs/java` (macOS, Linux) | `<entry>/release`, or on macOS one directory below |
+| mise | `mise` | `~/.local/share/mise/installs/java`, `%LOCALAPPDATA%\mise\installs\java` on Windows | `<entry>/release`, or on macOS one directory below |
+| jabba | `jabba` | `~/.jabba/jdk` | `<entry>/release` or `<entry>/Contents/Home/release` |
+
+Each tool's layout comes from its source:
+
+- IntelliJ IDEA names the folder after the download and keeps `Contents/Home` for most macOS archives (`JdkInstaller.kt` in JetBrains/intellij-community at `idea/2026.3.1`).
+- Gradle 8.9 and later name the folder `<vendor>-<major>-<arch>-<os>.2` and keep a macOS archive's top directory. Gradle 8.8 and earlier keep every archive's top directory (`DefaultJdkCacheDirectory.java` in gradle/gradle at `v9.9.4` and `v8.8.0`).
+- SDKMAN moves a macOS archive's `Contents/Home` up, unless the bundle is two levels down (`java_post_osx_tarball` in sdkman/sdkman-hooks).
+- asdf-java does the same, except for Zulu and Liberica on macOS, which it keeps whole (`bin/functions` in halcyon/asdf-java).
+- mise moves `Contents/Home` up and adds a `Contents/Home` link back to the directory, and keeps Zulu's top directory on macOS (`java.rs` in jdx/mise at `v2026.12.9`).
+- jabba always keeps `Contents/Home` on macOS (`install.go` in shyiko/jabba at `0.11.2`).
+
+An entry's homes are tried shallowest first, and the first with a release file is the runtime, so mise's `Contents/Home` link back to the same directory is not read twice. A location that keeps an archive's top directory below the entry is listed one level further when the entry has none.
+
+Each tool's folder can be moved by an environment variable, such as `GRADLE_USER_HOME`, `SDKMAN_DIR`, `ASDF_DATA_DIR`, `MISE_DATA_DIR` or `JABBA_HOME`, or by IntelliJ's `jdk.downloader.home` property. Those settings are the account's own and not visible here, so only the default folder is read.
+
+### What these locations do not cover
+
+- jenv: `~/.jenv/versions` contains only links to runtimes installed elsewhere, which `jenv add` makes (`libexec/jenv-add` in jenv/jenv at `0.6.0`).
+- Homebrew's `openjdk` formulae, in the Homebrew prefix, which core osquery's `homebrew_packages` lists.
+- Runtimes other apps bundle at paths other than `Contents/jbr`, such as Eclipse's JustJ runtime or a jpackage app's `Contents/runtime`, and the JetBrains Runtime of an IDE that JetBrains Toolbox installs on Linux or Windows, whose paths are not fixed.
+- Oracle's older Linux RPMs in `/usr/java`, and a runtime a user unpacks anywhere else.
+
+## Links
+
+A link is read, never followed. A link in a folder that names a directory beside it, by a relative or an absolute path, is an alias for a runtime listed in its own right and is passed over: mise's `17 -> ./17.0.2` and `latest`, SDKMAN's `current`, jabba's `default` and a Linux package's alternative name beside its directory in `/usr/lib/jvm`. Any other link, such as SDKMAN's `sdk install java <name> <path>` for a runtime elsewhere, jabba's `system@` links, or a link through `/etc/alternatives`, is counted in a `java_runtime_links_not_followed` row and marks the folder's rows incomplete. On Windows, fsscan has no link reader, so every junction in a folder, mise's version aliases included, is counted.
+
+A release file, or a directory on the way to it, that is a link is not read. An entry whose only release file is behind a link is counted the same way.
+
+## Columns
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `vendor` | TEXT | `IMPLEMENTOR` |
+| `vendor_version` | TEXT | `IMPLEMENTOR_VERSION` |
+| `java_version` | TEXT | `JAVA_VERSION` |
+| `runtime_version` | TEXT | `JAVA_RUNTIME_VERSION` |
+| `os_name` | TEXT | `OS_NAME` |
+| `os_arch` | TEXT | `OS_ARCH` |
+| `bundle_identifier` | TEXT | `CFBundleIdentifier` of the bundle's `Info.plist` |
+| `bundle_version` | TEXT | `CFBundleVersion` of the bundle's `Info.plist` |
+| `java_home` | TEXT | The runtime's home, the directory its `release` file is in |
+| `location` | TEXT | `system`, `app_bundled`, `intellij`, `gradle`, `sdkman`, `asdf`, `mise` or `jabba` |
+| `location_path` | TEXT | The folder that was listed |
+| `user` | TEXT | The account whose home the folder is in, empty for a system location |
+| `uid` | BIGINT | The account's uid as core osquery's per-user tables report it |
+| `user_id` | TEXT | The whole SID on Windows, the uid on macOS and Linux |
+| `scan_complete` | INTEGER | 1 when the row's `release` file, and its `Info.plist` where there is one, were read in full with nothing left out, and its folder was listed in full |
+| `warning` | TEXT | A finding, on a row that lists no runtime |
+
+A finding about one runtime has its `java_home`, `location` and `location_path`. A finding about a folder has its `location` and `location_path`. A finding about the roster, the budget or a cap has neither.
+
+### What `scan_complete` means
+
+`WHERE scan_complete = 1` selects the runtimes whose listing is complete. A runtime row is 0 when its `release` file had a line not in the `KEY="value"` form, no `JAVA_VERSION`, the JDK 8 form, or a value that was dropped, when its `Info.plist` could not be read or parsed, or when its folder had a finding: more entries than the cap, a name that was dropped, a directory with no release file, a link not followed, a runtime directory that could not be opened, or a stop for the budget or a cap. Every finding row is 0.
+
+### How a value is checked
+
+Every reported value is checked against its grammar when the file is parsed and again when the row is reported, and a value that contains a known credential format is dropped. A value that fails is counted in a `values_dropped` row and the runtime is listed without it. A key that appears twice with different values is dropped too, because a reader could take either.
+
+- `vendor`: letters, digits, spaces and `. , & ( ) ' / + _ -`, at most 80 characters.
+- `vendor_version`: printable ASCII with no space or quote, at most 80 characters, as the JDK's configure script requires.
+- `java_version`: a dotted version number, with JDK 8's `_<update>` and a short pre-release suffix.
+- `runtime_version`: a version string of digits, letters and `. + _ -`, starting with a digit.
+- `os_name` and `os_arch`: short identifiers.
+- `bundle_identifier`: reverse-DNS characters, as Apple requires. `bundle_version`: a dotted version with `+ _ -`.
+- Each directory name in `java_home` below `location_path`: letters, digits, spaces and `. _ + @ -`, starting with a letter or digit, at most 128 characters. A directory with another name is counted in an `entries_dropped` row and not read.
+
+`location_path` is one of the fixed folders in the sources table. For a home folder, the home part comes from the roster, and is redacted for known token formats and emptied unless the folder is inside that home, as `project_path` is in the other tables built on `pkg/projectscan`. A system folder is reported only when it is one this table reads on this platform.
+
+The `release` file format: one `KEY="value"` line per key, as `make/ReleaseFile.gmk` in openjdk/jdk writes them, or `KEY=value` with no quotes, as jlink writes a `--release-info` value it was given unquoted (`ReleaseInfoPlugin.java`). Lines can end in CR LF. A value cannot contain a quote. A blank line is passed over, and keys this table does not report, such as `MODULES`, `SOURCE` and the keys vendors add, are not read.
+
+### Warning codes
+
+| Code | Scope | Meaning |
+| --- | --- | --- |
+| `java_release_malformed` | runtime | The release file is not text, contains a NUL byte or has more than 1000 lines, and the runtime is not listed |
+| `java_release_lines_unread` | runtime | Lines not in either form were not read, with a count |
+| `java_release_jdk8_format` | runtime | The release file is in the JDK 8 form, see [JDK 8](#jdk-8) |
+| `java_release_version_missing` | runtime | The release file has no `JAVA_VERSION` |
+| `java_info_plist_malformed` | runtime | The `Info.plist` is not a property list |
+| `values_dropped` | runtime | Values failed their grammar, were recorded twice, or contain a credential, with a count |
+| `java_home_not_found` | folder | Directories with no release file at the paths this table reads, with a count. Microsoft's Program Files folder and the app folders are shared with other software, so they are not counted there |
+| `java_runtime_links_not_followed` | folder | Links that do not name a directory beside them, with a count |
+| `entries_dropped` | folder | Directory names outside the grammar, with a count |
+| `entries_truncated` | folder | The folder has more than 1000 entries, or a runtime directory listed one level further has more than 16 |
+| `java_folder_stored_elsewhere` | folder | The home folder is stored with a cloud provider, or on a network or userspace filesystem the home is not on, and was not read |
+| `java_folder_unreadable` | folder | The folder, or a runtime directory in it, could not be opened, with the reason |
+| `java_system_root_undetermined` | system | The Program Files folder could not be determined |
+| `budget_exhausted_system`, `cancelled_system` | system | The query budget ran out, or the query was cancelled, while the system locations were read |
+| `row_limit_reached_system`, `output_size_reached_system` | system | A cap was reached while the system rows were added |
+
+The findings `pkg/projectscan` reports about a file (`source_link_refused`, `source_unreadable`, `source_too_large`, `source_cloud_placeholder`, `source_userspace_filesystem` and `project_read_refused`) are prefixed with the file's name, `release:` or `Info.plist:` and a space. The account, budget and cap findings in a home are those of the other tables built on `pkg/projectscan`.
+
+## Containment and reads
+
+Every read goes through `pkg/fsscan`: each path component is opened with symbolic links refused, a file with more than one hard link is refused, and a file in a home must be owned by that account or a privileged owner. A file in a system location belongs to no account, so the owner check does not apply there, and the hard link refusal does. A home folder, and each runtime directory in it, is probed before it is listed, so one stored with a cloud provider or on a network or userspace filesystem the home is not on is reported and not read.
+
+On Windows, Program Files is the folder the shell reports for `FOLDERID_ProgramFiles`, not an environment variable.
+
+## Size caps
+
+| Cap | Value |
+| --- | --- |
+| `release` file | 64 KiB |
+| `Info.plist` | 256 KiB |
+| Lines in a `release` file | 1000 |
+| Entries listed in one folder | 1000 |
+| Entries listed one level below a runtime directory | 16 |
+| Runtime rows per query | 10000 |
+| Bytes of runtime rows per query | 16 MiB |
+
+## Query budget
+
+The homes are read first within the query budget `pkg/fsscan` sets, then the system locations within a budget of their own, so one query can take up to twice the budget. A stop leaves the folder being read incomplete and the rest unread, and is reported.
+
+## Narrowing by user
+
+`WHERE user = 'alice'` reads only that account's home and skips the system locations, whose rows have no account.
+
+## Example queries
+
+Which computers have a given vendor and version:
+
+```sql
+SELECT vendor, java_version, runtime_version, java_home, location, user
+FROM java_runtimes
+WHERE vendor = 'Azul Systems, Inc.' AND java_version LIKE '17.0.%';
+```
+
+Every runtime Gradle provisioned, with whose home it is in:
+
+```sql
+SELECT user, vendor, java_version, os_arch, java_home
+FROM java_runtimes
+WHERE location = 'gradle';
+```
+
+Intel runtimes, which run under Rosetta on an Apple silicon Mac:
+
+```sql
+SELECT java_home, os_arch
+FROM java_runtimes
+WHERE os_arch = 'x86_64' AND scan_complete = 1;
+```
+
+The findings, to see what was not listed:
+
+```sql
+SELECT location, location_path, java_home, warning
+FROM java_runtimes
+WHERE warning != '';
+```

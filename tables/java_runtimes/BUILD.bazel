@@ -1,0 +1,50 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "java_runtimes",
+    srcs = [
+        "java_runtimes.go",
+        "locations.go",
+        "programfiles_other.go",
+        "programfiles_windows.go",
+        "release.go",
+        "scan.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/java_runtimes",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_micromdm_plist//:plist",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ] + select({
+        "@io_bazel_rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "java_runtimes_test",
+    srcs = [
+        "java_runtimes_test.go",
+        "norace_test.go",
+        "parse_test.go",
+        "race_test.go",
+        "refusal_unix_test.go",
+        "refusal_windows_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":java_runtimes"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
