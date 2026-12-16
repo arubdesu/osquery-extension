@@ -1,0 +1,117 @@
+package rust_packages
+
+import (
+	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+)
+
+// Discovery reads the projects each client recorded for an account, then the Cargo.lock at each
+// project root. It never walks a directory tree. See pkg/devclients for why the project lists
+// replace a walk, and the table README for what that costs. The scan itself is pkg/projectscan's,
+// and this file supplies what is specific to Cargo.
+//
+// Only the project root is read. A workspace's Cargo.lock at its root lists the packages of every
+// member, and a member directory recorded on its own, below the workspace root, has no Cargo.lock.
+
+// projectFiles are the files read in a project, in order.
+var projectFiles = []string{cargoLockFile}
+
+// maxLockfileSize bounds the read of one Cargo.lock. The largest public ones, of workspaces with
+// about 1,500 packages, are under 1 MB. The size cap bounds the bytes read, maxTOMLValues what a
+// TOML decode builds from them, maxRecordsPerFile the records a parse reads, and maxEntriesPerFile
+// the rows a file can produce.
+const maxLockfileSize = 8 << 20
+
+// maxRows bounds the package rows one query returns across every account, so a host where users
+// control many large lock files cannot grow the extension's memory without limit. Reaching it is
+// reported, and the package rows kept from the project it stops in are marked incomplete.
+const maxRows = 100000
+
+// maxOutputBytes bounds the bytes of package rows one query returns across every account, as
+// maxRows bounds their number.
+const maxOutputBytes = 64 << 20
+
+// seams are the storage checks the scan makes, a variable so tests can substitute them: a
+// network mount and a cloud placeholder cannot be created in a test.
+var seams = projectscan.DefaultSeams()
+
+// row is one package, or one diagnostic, before publish converts it. A diagnostic row about one
+// lock file sets it as SourceFile.
+type row = projectscan.Row[lockEntry, struct{}]
+
+// scanner is the scan of the Cargo.lock at each recorded project's root.
+var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
+	Files:          projectFiles,
+	MaxFileSize:    maxLockfileSize,
+	MaxRows:        maxRows,
+	MaxOutputBytes: maxOutputBytes,
+	// A lock file refused as a symbolic link is reported: there is no other file it could be
+	// reported beside, and the project would otherwise read as one with no packages.
+	ReportRefusedLink: true,
+	// Each row comes from one lock file, so its scan_complete describes that file alone.
+	CompletePerSource: true,
+	Seams:             func() projectscan.Seams { return seams },
+	Parse:             parseFile,
+	Build:             buildRows,
+	Publish:           publish,
+}
+
+// parseFile parses one lock file read in full. Each reason the file's listing is short is one
+// finding, which becomes one diagnostic row.
+func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
+	result := parseCargo(data)
+	switch {
+	case result.Malformed:
+		return projectscan.Parsed[parseResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileMalformed, Line: result.ErrorLine}}}
+	case result.Unsupported:
+		return projectscan.Parsed[parseResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileUnsupported}}}
+	case result.NumberUnreadable:
+		return projectscan.Parsed[parseResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileNumberUnreadable,
+				Line: result.ErrorLine}}}
+	case result.TooManyValues:
+		return projectscan.Parsed[parseResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileTooManyValues,
+				Limit: int64(result.ValueLimit)}}}
+	}
+	var findings []projectscan.Warning
+	if result.Truncated {
+		limit := int64(maxEntriesPerFile)
+		if result.RecordCapReached {
+			limit = maxRecordsPerFile
+		}
+		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: limit})
+	}
+	for _, counted := range []struct {
+		code  warnCode
+		count int
+	}{
+		{warnEntriesDropped, result.Dropped},
+		{warnValuesDropped, result.DroppedValues},
+		{warnValuesUnchecked, result.Unchecked},
+	} {
+		if counted.count > 0 {
+			findings = append(findings, projectscan.Warning{Code: counted.code, Count: counted.count})
+		}
+	}
+	if result.ChecksumsIgnored {
+		findings = append(findings, projectscan.Warning{Code: warnChecksumsIgnored})
+	}
+	for index := range result.Entries {
+		result.Entries[index].SourceFile = file
+	}
+	return projectscan.Parsed[parseResult]{Value: result, Findings: findings}
+}
+
+// buildRows lists one row per package in a project's Cargo.lock.
+func buildRows(_ devclients.Project, files []parseResult) []row {
+	var rows []row
+	for _, file := range files {
+		for _, entry := range file.Entries {
+			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile})
+		}
+	}
+	return rows
+}

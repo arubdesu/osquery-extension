@@ -1,0 +1,507 @@
+package rust_packages
+
+import (
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Cargo.lock is read as Cargo 0.101.0 (Rust 1.100) reads it: `TomlLockfile` in
+// crates/cargo-util-schemas/src/lockfile.rs for the structure, `into_resolve` in
+// src/resolver/encode.rs for what Cargo makes of it, and `SourceId::from_url` in
+// src/workspace/source_id.rs for sources. A file Cargo refuses there is malformed. Cargo ignores
+// keys it does not know, so this table does too.
+//
+// Format versions. A file with `version = 3` or `version = 4` is read as that version. A file
+// with no version is format 1 or 2, which Cargo tells apart by what the file contains: a package
+// with a `checksum`, a dependency edge with no version, or one with no source that names a
+// package from a registry or git, makes it format 2. Cargo 0.101.0 refuses every other version,
+// except 5, which only a nightly Cargo run with `-Znext-lockfile-bump` reads, so any other
+// version is reported as unsupported rather than malformed.
+//
+// Packages with no source. Cargo writes no source for a package on this disk: a workspace member
+// or a path dependency. Which of those a package is, and whether the workspace still has it, is
+// in Cargo.toml, which this table does not read. Cargo skips a package with no source that the
+// workspace no longer has, and that can change whether a file with no version is format 1 or 2,
+// so the version and the checksums such a file records are reported only when every reading of
+// its packages with no source agrees.
+
+// cargoLockFile is the file read at each project root.
+const cargoLockFile = "Cargo.lock"
+
+// cargoRecord is one package record of a Cargo.lock as Cargo deserializes it
+// (`TomlLockfileDependency`), with its source read.
+type cargoRecord struct {
+	name, version string
+	// hasSource is false for a package on this disk, which Cargo writes with no source.
+	hasSource   bool
+	sourceText  string
+	source      source
+	hasChecksum bool
+	checksum    string
+	// dependencies are the record's edges, and replace the package a `[replace]` table puts in its
+	// place, when it has one.
+	dependencies []packageID
+	hasReplace   bool
+	replace      packageID
+}
+
+// packageID is a dependency edge, a `[replace]` target or a `[metadata]` checksum key as Cargo
+// reads it (`TomlLockfilePackageId::from_str`): a name, then an optional version and an optional
+// source in parentheses, separated by single spaces.
+type packageID struct {
+	name, version string
+	hasVersion    bool
+	hasSource     bool
+	source        source
+}
+
+// readPackageID reads a package ID, and reports false when Cargo refuses it: a third part that is
+// not in parentheses or a source Cargo refuses.
+func readPackageID(text string) (packageID, bool) {
+	parts := strings.SplitN(text, " ", 3)
+	id := packageID{name: parts[0]}
+	if len(parts) > 1 {
+		id.version, id.hasVersion = parts[1], true
+	}
+	if len(parts) > 2 {
+		inner, opened := strings.CutPrefix(parts[2], "(")
+		inner, closed := strings.CutSuffix(inner, ")")
+		if !opened || !closed {
+			return packageID{}, false
+		}
+		id.hasSource, id.source = true, readSource(inner)
+		if id.source.Refused {
+			return packageID{}, false
+		}
+	}
+	return id, true
+}
+
+// readRecord reads one package record, and reports false when Cargo refuses it: a missing or
+// non-string name or version, a source, checksum or replace that is not a string, dependencies
+// that are not an array of strings, an ID Cargo refuses, or a source Cargo refuses.
+func readRecord(table map[string]any) (cargoRecord, bool) {
+	var record cargoRecord
+	name, nameOK := table["name"].(string)
+	version, versionOK := table["version"].(string)
+	sourceText, sourceOK := optionalString(table["source"])
+	checksum, checksumOK := optionalString(table["checksum"])
+	replace, replaceOK := optionalString(table["replace"])
+	edges, edgesOK := stringList(table["dependencies"])
+	if !nameOK || !versionOK || !sourceOK || !checksumOK || !replaceOK || !edgesOK {
+		return record, false
+	}
+	record.name, record.version = name, version
+	if _, present := table["source"]; present {
+		record.hasSource, record.sourceText, record.source = true, sourceText, readSource(sourceText)
+		if record.source.Refused {
+			return record, false
+		}
+	}
+	_, record.hasChecksum = table["checksum"]
+	record.checksum = checksum
+	for _, edge := range edges {
+		id, ok := readPackageID(edge)
+		if !ok {
+			return record, false
+		}
+		record.dependencies = append(record.dependencies, id)
+	}
+	if _, present := table["replace"]; present {
+		id, ok := readPackageID(replace)
+		if !ok {
+			return record, false
+		}
+		record.hasReplace, record.replace = true, id
+	}
+	return record, true
+}
+
+// cargoGraph counts a file's packages the way `lookup_id` in `into_resolve` finds them, so a
+// lookup can be decided for every reading of the packages with no source.
+type cargoGraph struct {
+	// byName counts, for each name, the packages Cargo always keeps (with a source) and all of
+	// them.
+	byName map[string][2]int
+	// byVersion counts, for each name and version, the packages with a source that is not a path,
+	// those with a `path+` source, and those with no source.
+	byVersion map[string][3]int
+}
+
+func newCargoGraph(records []cargoRecord) cargoGraph {
+	graph := cargoGraph{byName: make(map[string][2]int), byVersion: make(map[string][3]int)}
+	for _, record := range records {
+		counts := graph.byName[record.name]
+		if record.hasSource {
+			counts[0]++
+		}
+		counts[1]++
+		graph.byName[record.name] = counts
+		key := record.name + "\x00" + record.version
+		versions := graph.byVersion[key]
+		switch {
+		case !record.hasSource:
+			versions[2]++
+		case record.source.Path:
+			versions[1]++
+		default:
+			versions[0]++
+		}
+		graph.byVersion[key] = versions
+	}
+	return graph
+}
+
+// marksFormat2 reports whether looking up an ID makes Cargo read a file with no version as format
+// 2, in every reading of the packages with no source (certain) and in some (possible). Cargo
+// raises the format when an ID with no version names a package it keeps, and when an ID with a
+// version and no source names exactly one package it keeps, from a registry or git. fromKept is
+// whether Cargo always reads the ID: a record with a source, or a `[metadata]` key, as opposed to
+// a record with no source, which Cargo skips when the workspace no longer has it.
+func (graph cargoGraph) marksFormat2(id packageID, fromKept bool) (certain, possible bool) {
+	if !id.hasVersion {
+		counts := graph.byName[id.name]
+		return fromKept && counts[0] > 0, counts[1] > 0
+	}
+	if id.hasSource {
+		return false, false
+	}
+	counts := graph.byVersion[id.name+"\x00"+id.version]
+	return fromKept && counts[0] == 1 && counts[1] == 0 && counts[2] == 0,
+		counts[0] == 1 && counts[1] == 0
+}
+
+// parseCargo parses a Cargo.lock.
+func parseCargo(data []byte) parseResult {
+	document, refused, ok := decodeTOML(data)
+	if !ok {
+		return refused
+	}
+	declared := ""
+	if value, present := document["version"]; present {
+		number, isInteger := value.(int64)
+		switch {
+		case !isInteger || number < 0 || number > math.MaxUint32:
+			return parseResult{Malformed: true}
+		case number != 3 && number != 4:
+			return parseResult{Unsupported: true}
+		}
+		declared = strconv.FormatInt(number, 10)
+	}
+
+	var tables []map[string]any
+	if root, present := document["root"]; present {
+		table, isTable := root.(map[string]any)
+		if !isTable {
+			return parseResult{Malformed: true}
+		}
+		tables = append(tables, table)
+	}
+	packageTables, isList := tableList(document["package"])
+	if !isList {
+		return parseResult{Malformed: true}
+	}
+	tables = append(tables, packageTables...)
+	var result parseResult
+	if len(tables) > maxRecordsPerFile {
+		tables = tables[:maxRecordsPerFile]
+		result.Truncated, result.RecordCapReached = true, true
+	}
+
+	records := make([]cargoRecord, 0, len(tables))
+	seen := make(map[string]struct{}, len(tables))
+	for _, table := range tables {
+		record, readable := readRecord(table)
+		if !readable {
+			return parseResult{Malformed: true}
+		}
+		// Cargo refuses two records with the same name, version and source, compared as written
+		// for a source in the allowlist, which is the only kind whose comparison is decided here.
+		identity := record.name + "\x00" + record.version + "\x00" + strconv.FormatBool(record.hasSource) +
+			"\x00" + record.sourceText
+		if _, repeat := seen[identity]; repeat {
+			return parseResult{Malformed: true}
+		}
+		seen[identity] = struct{}{}
+		// Cargo reads the version of every package it keeps, and asserts that a replaced package
+		// has no dependencies.
+		if record.hasSource && (!semverVersion(record.version) ||
+			(record.hasReplace && table["dependencies"] != nil)) {
+			return parseResult{Malformed: true}
+		}
+		if record.hasReplace && table["dependencies"] != nil {
+			result.Unchecked++
+		}
+		// rust-url may refuse an edge's source outside the allowlist, and Cargo with it.
+		for _, id := range append(slices.Clone(record.dependencies), record.replace) {
+			if id.hasSource && id.source.Unchecked {
+				result.Unchecked++
+			}
+		}
+		records = append(records, record)
+	}
+	if !readPatches(document, &result) {
+		return parseResult{Malformed: true}
+	}
+	keys, metadataOK := readMetadataKeys(document["metadata"])
+	if !metadataOK {
+		return parseResult{Malformed: true}
+	}
+
+	graph := newCargoGraph(records)
+	certain, possible := declared != "", declared != ""
+	mark := func(id packageID, fromKept bool) {
+		isCertain, isPossible := graph.marksFormat2(id, fromKept)
+		certain, possible = certain || isCertain, possible || isPossible
+	}
+	for _, record := range records {
+		if record.hasChecksum {
+			certain, possible = certain || record.hasSource, true
+		}
+		for _, edge := range record.dependencies {
+			mark(edge, record.hasSource)
+		}
+		if record.hasReplace {
+			mark(record.replace, record.hasSource)
+		}
+	}
+	for _, key := range keys {
+		mark(key.id, true)
+		if key.id.hasSource && key.id.source.Unchecked {
+			result.Unchecked++
+		}
+	}
+	lockfileVersion := declared
+	if declared == "" && !result.Truncated {
+		lockfileVersion = undeclaredVersion(data, records, certain, possible)
+	}
+
+	checksums := assignChecksums(records, keys, certain, possible, result.Truncated, &result)
+	for index, record := range records {
+		if record.hasReplace || !validName(record.name) {
+			result.Dropped++
+			continue
+		}
+		// A package with no source and a version Cargo refuses is skipped when the workspace no
+		// longer has it, and refuses the file otherwise, so it is not listed either way.
+		if !validVersion(record.version) {
+			result.Dropped++
+			continue
+		}
+		if len(result.Entries) >= maxEntriesPerFile {
+			result.Truncated = true
+			break
+		}
+		entry := lockEntry{Name: strings.Clone(record.name), Version: strings.Clone(record.version),
+			LockfileVersion: lockfileVersion, Kind: kindLocal}
+		sourceDropped := false
+		if record.hasSource {
+			entry.Kind, entry.Host = record.source.Kind, strings.Clone(record.source.Host)
+			sourceDropped = !record.source.Clean
+			if record.source.Unchecked {
+				result.Unchecked++
+			}
+		}
+		checksum := checksums[index]
+		entry.ChecksumRecorded, entry.ChecksumUnknown = checksum.recorded, checksum.unknown
+		checksumDropped := false
+		if checksum.recorded {
+			if validChecksum(checksum.value) {
+				entry.Checksum = strings.Clone(checksum.value)
+			} else {
+				checksumDropped = true
+			}
+		}
+		for _, dropped := range []bool{sourceDropped, checksumDropped} {
+			if dropped {
+				result.DroppedValues++
+			}
+		}
+		result.Entries = append(result.Entries, entry)
+	}
+	return finish(result)
+}
+
+// undeclaredVersion returns the format a file with no version is read as: "2" when every reading
+// of its packages with no source makes it format 2, "1" when none does, and "" when they differ.
+// Cargo also reads a format 1 file as format 2 when it ends with exactly one newline and it keeps
+// exactly one package, as a file Cargo writes for a project with no dependencies has nothing else
+// that says which format it is.
+func undeclaredVersion(data []byte, records []cargoRecord, certain, possible bool) string {
+	switch {
+	case certain:
+		return "2"
+	case possible:
+		return ""
+	}
+	text := string(data)
+	if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
+		return "1"
+	}
+	kept := 0
+	for _, record := range records {
+		if record.hasSource {
+			kept++
+		}
+	}
+	// Between kept and len(records) packages are kept, depending on the workspace.
+	switch {
+	case kept == 1 && len(records) == 1:
+		return "2"
+	case kept > 1 || len(records) < 1:
+		return "1"
+	}
+	return ""
+}
+
+// metadataKey is a `[metadata]` checksum entry: the package ID after `checksum ` and the value.
+type metadataKey struct {
+	id    packageID
+	value string
+}
+
+// readMetadataKeys reads the `[metadata]` table, which Cargo deserializes as a map of strings to
+// strings, and returns its checksum entries in key order, as Cargo's BTreeMap iterates them. It
+// reports false when Cargo refuses the table: a value that is not a string, or a checksum key
+// whose ID Cargo refuses.
+func readMetadataKeys(value any) ([]metadataKey, bool) {
+	if value == nil {
+		return nil, true
+	}
+	table, isTable := value.(map[string]any)
+	if !isTable {
+		return nil, false
+	}
+	names := make([]string, 0, len(table))
+	for name, entry := range table {
+		if _, isString := entry.(string); !isString {
+			return nil, false
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var keys []metadataKey
+	for _, name := range names {
+		text, isChecksum := strings.CutPrefix(name, "checksum ")
+		if !isChecksum {
+			continue
+		}
+		id, ok := readPackageID(text)
+		if !ok {
+			return nil, false
+		}
+		keys = append(keys, metadataKey{id: id, value: table[name].(string)})
+	}
+	return keys, true
+}
+
+// readPatches checks the `[patch]` table's unused patches, which are not listed, as Cargo reads
+// them: `unused` must be an array of package records, and Cargo reads the version of each one with
+// a source. It reports false when Cargo refuses the table, and counts an unused patch with a
+// source outside the allowlist in result.Unchecked.
+func readPatches(document map[string]any, result *parseResult) bool {
+	value, present := document["patch"]
+	if !present {
+		return true
+	}
+	table, isTable := value.(map[string]any)
+	if !isTable {
+		return false
+	}
+	unused, present := table["unused"]
+	if !present {
+		return false
+	}
+	patches, isList := tableList(unused)
+	if !isList {
+		return false
+	}
+	for _, patch := range patches {
+		record, readable := readRecord(patch)
+		if !readable || (record.hasSource && !semverVersion(record.version)) {
+			return false
+		}
+		if record.hasSource && record.source.Unchecked {
+			result.Unchecked++
+		}
+	}
+	return true
+}
+
+// checksumFor is the checksum Cargo keeps for one record: whether it has one and its value.
+type checksumFor struct {
+	recorded bool
+	value    string
+	// unknown is true when whether Cargo keeps a checksum for the record depends on the workspace.
+	unknown bool
+}
+
+// assignChecksums returns the checksum Cargo keeps for each record. A file with no checksum in
+// `[metadata]` keeps each package's own `checksum`. One with checksums there that Cargo reads as
+// format 2 or later keeps none (`checksums.drain()`), and one it reads as format 1 keeps the
+// `[metadata]` value of the key that names each package, where `<none>` is no checksum. When
+// which of those applies, or which package a key names, depends on the workspace, or the file was
+// not read to its end, no checksum is reported and each is unknown. result.ChecksumsIgnored is
+// set in every case where Cargo discards, or may discard, a checksum the file records.
+func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possible, truncated bool,
+	result *parseResult) []checksumFor {
+	checksums := make([]checksumFor, len(records))
+	if len(keys) == 0 {
+		for index, record := range records {
+			checksums[index] = checksumFor{recorded: record.hasChecksum, value: record.checksum}
+		}
+		return checksums
+	}
+	result.ChecksumsIgnored = true
+	// unknown marks every record unknown, for a file whose checksums depend on the workspace.
+	unknown := func() []checksumFor {
+		for index := range checksums {
+			checksums[index].unknown = true
+		}
+		return checksums
+	}
+	if certain {
+		return checksums
+	}
+	if possible || truncated {
+		return unknown()
+	}
+	// In a format 1 file every key that names a package names it by its name, version and source,
+	// as Cargo writes them. A key with a part missing, or with a source outside the allowlist or
+	// on this disk, is matched by rules that depend on the workspace.
+	byKey := make(map[string][]int, len(records))
+	for index, record := range records {
+		if record.hasSource && !record.source.Path && !record.source.Unchecked {
+			key := record.name + "\x00" + record.version + "\x00" + record.source.Key
+			byKey[key] = append(byKey[key], index)
+		}
+	}
+	assigned := make(map[int]checksumFor)
+	for _, key := range keys {
+		id := key.id
+		if !id.hasVersion || !id.hasSource || id.source.Path || id.source.Unchecked {
+			return unknown()
+		}
+		matches := byKey[id.name+"\x00"+id.version+"\x00"+id.source.Key]
+		switch len(matches) {
+		case 0:
+			continue
+		case 1:
+		default:
+			// Two records Cargo treats as one source leave which one a key names to a hash map.
+			return unknown()
+		}
+		found := checksumFor{}
+		if key.value != "<none>" {
+			found = checksumFor{recorded: true, value: key.value}
+		}
+		assigned[matches[0]] = found
+	}
+	result.ChecksumsIgnored = false
+	for index, found := range assigned {
+		checksums[index] = found
+	}
+	return checksums
+}
