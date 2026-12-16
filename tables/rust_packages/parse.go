@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
@@ -53,6 +54,15 @@ type lockEntry struct {
 	FeaturesKnown     bool
 	AllFeatures       bool
 	NoDefaultFeatures bool
+	// Relationship and DependencyType are set for a lock file entry when the project's manifests
+	// establish them. member is set for a workspace member, which is not listed, and record is the
+	// entry's index among the lock file's records.
+	Relationship   string
+	DependencyType string
+	member         bool
+	record         int
+	// typeUnknown is set when the manifests leave the dependency type undecided.
+	typeUnknown bool
 }
 
 // Listed reports whether the entry names a package, which a diagnostic row's does not.
@@ -96,6 +106,17 @@ type parseResult struct {
 	// ValueLimit is the limit TooManyValues reached: maxTOMLDepth, maxTOMLKeyDots, maxTOMLValues or
 	// maxTOMLDecodeBytes.
 	ValueLimit int
+	// records are the lock file's package records, which the manifests are matched to.
+	records []cargoRecord
+	// manifestData is a Cargo.toml as read, parsed only beside a lock file, and manifestPresent
+	// is set when one was read. Noted is set on a file the scan has a finding about.
+	manifestData    []byte
+	manifestPresent bool
+	Noted           bool
+	// related is set when the manifests established each entry's relationship and which entries
+	// are members, and manifestFindings are the findings about the manifests.
+	related          bool
+	manifestFindings []projectscan.Warning
 }
 
 // maxEntriesPerFile bounds the packages, and so the rows, one lock file contributes. A large

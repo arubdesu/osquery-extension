@@ -1,0 +1,439 @@
+package rust_packages
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// memoryReader reads a project from a map of slash-separated paths to contents. links names the
+// directories whose listing has a link, and budget is how many reads and listings are allowed.
+func memoryReader(files map[string]string, links map[string]bool, budget int) workspaceReader {
+	return workspaceReader{
+		read: func(rel string) ([]byte, error) {
+			content, found := files[filepath.ToSlash(rel)]
+			if !found {
+				return nil, fs.ErrNotExist
+			}
+			return []byte(content), nil
+		},
+		list: func(rel string) ([]string, int, bool, error) {
+			dir := filepath.ToSlash(rel)
+			prefix := dir + "/"
+			if dir == "." {
+				prefix = ""
+			}
+			seen := map[string]bool{}
+			for path := range files {
+				rest, found := strings.CutPrefix(path, prefix)
+				if !found {
+					continue
+				}
+				if name, _, nested := strings.Cut(rest, "/"); nested {
+					seen[name] = true
+				}
+			}
+			var names []string
+			for name := range seen {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			linked := 0
+			if links[dir] {
+				linked = 1
+			}
+			return names, linked, false, nil
+		},
+		more: func() bool {
+			budget--
+			return budget >= 0
+		},
+		root: "/home/alice/project",
+	}
+}
+
+// directoryReader reads a project from a directory on disk.
+func directoryReader(root string) workspaceReader {
+	return workspaceReader{
+		read: func(rel string) ([]byte, error) { return os.ReadFile(filepath.Join(root, rel)) },
+		list: func(rel string) ([]string, int, bool, error) {
+			entries, err := os.ReadDir(filepath.Join(root, rel))
+			var names []string
+			for _, entry := range entries {
+				if entry.IsDir() {
+					names = append(names, entry.Name())
+				}
+			}
+			return names, 0, false, err
+		},
+		more: func() bool { return true },
+		root: root,
+	}
+}
+
+// related parses a lock file, relates it to the manifests the reader has, and returns the
+// result, with "<name>@<version>" mapped to "<relationship>/<dependency type>" for each listed
+// entry.
+func related(t *testing.T, lockData string, reader workspaceReader) (parseResult, map[string]string) {
+	t.Helper()
+	lock := parseCargo([]byte(lockData))
+	if lock.Malformed {
+		t.Fatalf("lock file malformed")
+	}
+	manifest, err := reader.read(cargoManifestFile)
+	manifestFile := parseResult{manifestData: manifest, manifestPresent: err == nil}
+	relate(&lock, manifestFile, reader)
+	out := map[string]string{}
+	for _, entry := range lock.Entries {
+		if !lock.related || !entry.member {
+			out[entry.Name+"@"+entry.Version] = entry.Relationship + "/" + entry.DependencyType
+		}
+	}
+	return lock, out
+}
+
+// lockPackage is a lock file package record with a source when source is set, and edges.
+func lockPackage(name, version, source string, edges ...string) string {
+	record := "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\n"
+	if source != "" {
+		record += "source = \"" + source + "\"\n"
+	}
+	if len(edges) > 0 {
+		record += "dependencies = [\n \"" + strings.Join(edges, "\",\n \"") + "\",\n]\n"
+	}
+	return record + "\n"
+}
+
+// TestManifestReading: the tables and keys a manifest declares dependencies in, as Cargo reads
+// them, and what Cargo refuses or this table does not resolve.
+func TestManifestReading(t *testing.T) {
+	manifest, verdict := parseManifest([]byte(`[package]
+name = "app"
+version.workspace = true
+
+[dependencies]
+serde = "1"
+json = { package = "serde_json", version = "1", optional = true }
+local = { path = "../local" }
+shared.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[dev_dependencies]
+ignored = "1"
+
+[build_dependencies]
+cc = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[workspace]
+members = ["crates/*"]
+exclude = ["crates/old"]
+package = { version = "2.1.0" }
+dependencies = { shared = { path = "shared", package = "shared-core" } }
+`))
+	if verdict != manifestRead || !manifest.hasPackage || manifest.name != "app" ||
+		!manifest.versionInherited || manifest.workspaceVersion != "2.1.0" || !manifest.hasWorkspace ||
+		strings.Join(manifest.members, ",") != "crates/*" || strings.Join(manifest.exclude, ",") != "crates/old" ||
+		manifest.workspaceDeps["shared"].pkg != "shared-core" || manifest.workspaceDeps["shared"].path != "shared" {
+		t.Fatalf("manifest = %+v, verdict = %d", manifest, verdict)
+	}
+	got := map[string]string{}
+	for _, dep := range manifest.deps {
+		got[dep.key] = dep.pkg + " " + dep.kind
+		if dep.optional {
+			got[dep.key] += " optional"
+		}
+		if dep.inherited {
+			got[dep.key] += " inherited"
+		}
+		if dep.hasPath {
+			got[dep.key] += " " + dep.path
+		}
+	}
+	want := map[string]string{
+		"serde": "serde prod", "json": "serde_json prod optional", "local": "local prod ../local",
+		"shared": " prod inherited", "tempfile": "tempfile dev", "cc": "cc build", "libc": "libc prod",
+		"winres": "winres build",
+	}
+	if len(got) != len(want) {
+		t.Errorf("deps = %v, want %v (dev_dependencies ignored beside dev-dependencies)", got, want)
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("%s = %q, want %q", key, got[key], value)
+		}
+	}
+	if manifest, verdict := parseManifest([]byte("[project]\nname = \"old\"\n")); verdict != manifestRead ||
+		manifest.name != "old" || manifest.version != defaultMemberValue {
+		t.Errorf("[project] = %+v, %d, want read as [package] with the default version", manifest, verdict)
+	}
+	for name, malformed := range map[string]string{
+		"not TOML":            "[package\n",
+		"neither table":       "[dependencies]\nserde = \"1\"\n",
+		"name missing":        "[package]\nversion = \"1.0.0\"\n",
+		"version not semver":  "[package]\nname = \"a\"\nversion = \"1.0\"\n",
+		"workspace false":     "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = false }\n",
+		"dependency a number": "[package]\nname = \"a\"\n[dependencies]\nb = 1\n",
+		"members not strings": "[workspace]\nmembers = [1]\n",
+		"package not string":  "[package]\nname = \"a\"\n[dependencies]\nb = { package = 1 }\n",
+		"target not a table":  "target = 1\n[package]\nname = \"a\"\n",
+	} {
+		if _, verdict := parseManifest([]byte(malformed)); verdict != manifestMalformed {
+			t.Errorf("%s: verdict = %d, want malformed", name, verdict)
+		}
+	}
+	for name, unresolved := range map[string]string{
+		"path base":         "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", base = \"x\" }\n",
+		"optional dev":      "[package]\nname = \"a\"\n[dev-dependencies]\nb = { version = \"1\", optional = true }\n",
+		"path and git":      "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", git = \"https://example.com/b\" }\n",
+		"artifact":          "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", artifact = \"bin\" }\n",
+		"inherited bad opt": "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, optional = 1 }\n",
+	} {
+		if _, verdict := parseManifest([]byte(unresolved)); verdict != manifestUnresolved {
+			t.Errorf("%s: verdict = %d, want unresolved", name, verdict)
+		}
+	}
+}
+
+// TestGlobMatch: `*` and `?` as the glob crate matches one component.
+func TestGlobMatch(t *testing.T) {
+	for _, match := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"*", "core", true}, {"*", ".hidden", true}, {"c*", "core", true}, {"c*", "Core", false},
+		{"*-cli", "app-cli", true}, {"*-cli", "app-cli2", false}, {"a?c", "abc", true},
+		{"a?c", "ac", false}, {"*a*b*", "xaxbx", true}, {"*a*b*", "xbxa", false},
+	} {
+		if got := globMatch(match.pattern, match.name); got != match.want {
+			t.Errorf("globMatch(%q, %q) = %v, want %v", match.pattern, match.name, got, match.want)
+		}
+	}
+}
+
+// TestWorkspaceMembers: members patterns, exclude, members by path dependency, and what is not
+// resolved.
+func TestWorkspaceMembers(t *testing.T) {
+	member := func(name string, deps string) string {
+		return "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\n" + deps
+	}
+	files := map[string]string{
+		"crates/core/Cargo.toml":  member("core", "[dependencies]\nutil = { path = \"../../util\" }\n"),
+		"crates/cli/Cargo.toml":   member("cli", "[dependencies]\ncore = { path = \"../core\" }\n"),
+		"crates/old/Cargo.toml":   member("old", ""),
+		"util/Cargo.toml":         member("util", "[dependencies]\noutside = { path = \"../../elsewhere\" }\n"),
+		"tools/gen/Cargo.toml":    member("gen", ""),
+		"tools/gen/src/main.rs":   "",
+		"docs/README/placeholder": "",
+	}
+	root, _ := parseManifest([]byte("[workspace]\nmembers = [\"crates/*\", \"./tools/gen\"]\nexclude = [\"crates/old\"]\n"))
+	found := findMembers(root, memoryReader(files, nil, 100))
+	var dirs []string
+	for _, workspaceMember := range found.members {
+		dirs = append(dirs, workspaceMember.dir)
+	}
+	sort.Strings(dirs)
+	if found.verdict != manifestRead || strings.Join(dirs, ",") != "crates/cli,crates/core,tools/gen,util" {
+		t.Errorf("members = %v, verdict = %d, want the glob's, the literal one and a path dependency, "+
+			"not the excluded one nor the root", dirs, found.verdict)
+	}
+	for name, pattern := range map[string]string{
+		"double star":     "crates/**",
+		"character class": "crates/[ab]*",
+		"parent":          "../other",
+		"no match":        "nothing/*",
+		"missing literal": "crates/absent",
+		"backslash":       "crates\\\\*",
+	} {
+		root, _ := parseManifest([]byte("[workspace]\nmembers = [\"" + pattern + "\"]\n"))
+		if found := findMembers(root, memoryReader(files, nil, 100)); found.verdict != manifestUnresolved {
+			t.Errorf("%s: verdict = %d, want unresolved", name, found.verdict)
+		}
+	}
+	root, _ = parseManifest([]byte("[workspace]\nmembers = [\"crates/*\"]\n"))
+	if found := findMembers(root, memoryReader(files, map[string]bool{"crates": true}, 100)); found.verdict != manifestUnresolved {
+		t.Errorf("a link beside the directories a glob matches: verdict = %d, want unresolved", found.verdict)
+	}
+	if found := findMembers(root, memoryReader(files, nil, 1)); !found.stopped {
+		t.Errorf("a budget that runs out: %+v, want stopped", found)
+	}
+	standalone, _ := parseManifest([]byte(member("app", "[dependencies]\nlocal = { path = \"local\" }\n")))
+	if found := findMembers(standalone, memoryReader(files, nil, 100)); len(found.members) != 1 ||
+		found.members[0].dir != "." {
+		t.Errorf("a package with no [workspace] = %+v, want itself as the only member", found)
+	}
+}
+
+// TestRelationships: direct_root, direct_workspace and indirect from the members' lock file
+// edges, the dependency type from the manifest tables, members left out, a path dependency that
+// is no member listed, and what leaves the relationships unresolved.
+func TestRelationships(t *testing.T) {
+	lockData := cargoLock(
+		lockPackage("app", "1.0.0", "", "core", "local", "json-x", "serde", "tempfile", "cc"),
+		lockPackage("core", "1.0.0", "", "libc", "serde"),
+		lockPackage("local", "0.3.0", ""),
+		registryPackage("json-x", "1.0.0"),
+		registryPackage("serde", "1.0.200"),
+		registryPackage("tempfile", "3.10.0"),
+		registryPackage("cc", "1.0.90"),
+		registryPackage("libc", "0.2.150"),
+		registryPackage("memchr", "2.7.0"),
+	)
+	files := map[string]string{
+		cargoManifestFile: `[package]
+name = "app"
+version = "1.0.0"
+
+[workspace]
+members = ["core"]
+
+[dependencies]
+core = { path = "core" }
+local = { path = "../local" }
+json = { package = "json-x", version = "1", optional = true }
+serde = "1"
+
+[dev-dependencies]
+tempfile = "3"
+serde = "1"
+
+[build-dependencies]
+cc = "1"
+`,
+		"core/Cargo.toml": "[package]\nname = \"core\"\nversion = \"1.0.0\"\n[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n[dev-dependencies]\nserde = \"1\"\n",
+	}
+	lock, got := related(t, lockData, memoryReader(files, nil, 100))
+	want := map[string]string{
+		"local@0.3.0": "direct_root/prod", "json-x@1.0.0": "direct_root/optional",
+		"serde@1.0.200": "direct_root/prod", "tempfile@3.10.0": "direct_root/dev",
+		"cc@1.0.90": "direct_root/build", "libc@0.2.150": "direct_workspace/prod",
+		"memchr@2.7.0": "indirect/",
+	}
+	if !lock.related || len(lock.manifestFindings) != 0 || len(got) != len(want) {
+		t.Fatalf("related = %v, findings = %v, rows = %v", lock.related, lock.manifestFindings, got)
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s = %q, want %q", name, got[name], value)
+		}
+	}
+
+	undeclared := map[string]string{cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n" +
+		"[workspace]\nmembers = [\"core\"]\n[dependencies]\ncore = { path = \"core\" }\n",
+		"core/Cargo.toml": files["core/Cargo.toml"]}
+	lock, got = related(t, lockData, memoryReader(undeclared, nil, 100))
+	if !lock.related || got["serde@1.0.200"] != "direct_root/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnDependencyTypeUnresolved || lock.manifestFindings[0].Count != 5 {
+		t.Errorf("rows = %v, findings = %v, want the undeclared edges with no type, counted", got, lock.manifestFindings)
+	}
+
+	for name, project := range map[string]map[string]string{
+		"no manifest":     {},
+		"member missing":  {cargoManifestFile: files[cargoManifestFile]},
+		"lock lags":       {cargoManifestFile: strings.Replace(files[cargoManifestFile], "1.0.0", "1.1.0", 1), "core/Cargo.toml": files["core/Cargo.toml"]},
+		"malformed":       {cargoManifestFile: "[package\n"},
+		"inherited alone": {cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\nserde.workspace = true\n"},
+	} {
+		lock, got := related(t, lockData, memoryReader(project, nil, 100))
+		if lock.related || len(lock.manifestFindings) != 1 || got["app@1.0.0"] != "/" {
+			t.Errorf("%s: related = %v, findings = %v, rows = %v, want unresolved with every package listed",
+				name, lock.related, lock.manifestFindings, got)
+		}
+	}
+
+	renamedTwice := cargoLock(
+		lockPackage("app", "1.0.0", "", "rand 0.7.3", "rand 0.8.5"),
+		registryPackage("rand", "0.7.3"), registryPackage("rand", "0.8.5"))
+	_, got = related(t, renamedTwice, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+		"name = \"app\"\nversion = \"1.0.0\"\n[dependencies]\nrand = \"0.8\"\n[dev-dependencies]\n" +
+		"rand07 = { package = \"rand\", version = \"0.7\" }\n"}, nil, 100))
+	if got["rand@0.7.3"] != "direct_root/" || got["rand@0.8.5"] != "direct_root/" {
+		t.Errorf("rows = %v, want no type for a name declared as prod and dev at two versions", got)
+	}
+}
+
+// TestRealManifests: the relationships of the real lock files that have their manifests beside
+// them.
+func TestRealManifests(t *testing.T) {
+	for _, fixture := range []struct {
+		dir     string
+		entries int
+		want    map[string]string
+	}{
+		{"cargo-lock-v3/hyperfine", 153, map[string]string{
+			"clap@4.2.4": "direct_root/prod", "atty@0.2.14": "direct_root/prod",
+			"approx@0.5.1": "direct_root/dev", "clap_complete@4.2.0": "direct_root/build",
+			"libc@0.2.142": "direct_root/prod", "nix@0.26.2": "direct_root/prod",
+			"memchr@2.5.0": "indirect/",
+		}},
+		{"cargo-lock-v4/buildrules-gitcrates", 7, map[string]string{
+			"thiserror@2.0.12": "direct_workspace/prod", "serde_derive@1.0.228": "direct_workspace/prod",
+			"syn@2.0.119": "indirect/",
+		}},
+	} {
+		dir := filepath.Join("testdata", "real", fixture.dir)
+		data, err := os.ReadFile(filepath.Join(dir, cargoLockFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock, got := related(t, string(data), directoryReader(dir))
+		if !lock.related || len(lock.manifestFindings) != 0 || len(got) != fixture.entries {
+			t.Errorf("%s: related = %v, findings = %v, %d rows, want %d", fixture.dir, lock.related,
+				lock.manifestFindings, len(got), fixture.entries)
+		}
+		for name, value := range fixture.want {
+			if got[name] != value {
+				t.Errorf("%s: %s = %q, want %q", fixture.dir, name, got[name], value)
+			}
+		}
+	}
+}
+
+// TestWorkspaceReachesTheTable: a workspace on disk is read through the scan: its members are
+// left out, its packages carry their relationship, and an unreadable member is one warning row.
+func TestWorkspaceReachesTheTable(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "1.0.0", "", "idna"), lockPackage("core", "1.0.0", "", "serde"),
+		registryPackage("idna", "1.0.3"), registryPackage("serde", "1.0.200"))
+	home, project := projectWith(t, map[string]string{cargoLockFile: lockData,
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[workspace]\nmembers = [\"crates/*\"]\n" +
+			"[dependencies]\nidna = \"1\"\n"})
+	testutil.WriteFile(t, filepath.Join(project, "crates", "core", cargoManifestFile),
+		"[package]\nname = \"core\"\nversion = \"1.0.0\"\n[dependencies]\nserde = \"1\"\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r["package_name"]] = r["relationship"] + "/" + r["dependency_type"] + "/" + r["scan_complete"]
+	}
+	if len(rows) != 2 || got["idna"] != "direct_root/prod/1" || got["serde"] != "direct_workspace/prod/1" {
+		t.Errorf("rows = %v, want the two dependencies, complete, and no member", got)
+	}
+
+	if err := os.Remove(filepath.Join(project, "crates", "core", cargoManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(project, "crates", "core", "README"), "")
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 4 || len(warnings(rows)) != 1 ||
+		!strings.HasPrefix(warnings(rows)[0], cargoManifestFile+": "+warnSentences[warnManifestUnresolved]) {
+		t.Errorf("rows = %v, want every package listed and one unresolved warning", rows)
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && (r["scan_complete"] != "0" || r["relationship"] != "") {
+			t.Errorf("row = %v, want it incomplete with no relationship", r)
+		}
+	}
+}

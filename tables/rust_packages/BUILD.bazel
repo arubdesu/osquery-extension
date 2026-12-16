@@ -5,8 +5,10 @@ go_library(
     srcs = [
         "discover.go",
         "installed.go",
+        "manifest.go",
         "parse.go",
         "parse_cargo.go",
+        "relate.go",
         "rust_packages.go",
         "toml.go",
         "warnings.go",
@@ -28,6 +30,7 @@ go_test(
     name = "rust_packages_test",
     srcs = [
         "installed_test.go",
+        "manifest_test.go",
         "norace_test.go",
         "owner_test.go",
         "parse_test.go",

@@ -24,10 +24,16 @@ const (
 	warnInstallRecordUnchecked warnCode = "rust_install_record_unchecked"
 	// warnCargoHomeElsewhere is a home's .cargo folder stored where the scan does not read.
 	warnCargoHomeElsewhere warnCode = "cargo_home_stored_elsewhere"
-	warnEntriesTruncated   warnCode = "entries_truncated"
-	warnEntriesDropped     warnCode = "entries_dropped"
-	warnValuesDropped      warnCode = "values_dropped"
-	warnValuesUnchecked    warnCode = "values_unchecked"
+	// warnManifestMalformed is a root Cargo.toml Cargo refuses, warnManifestUnresolved manifests that
+	// leave the workspace members or declarations undecided, and warnDependencyTypeUnresolved
+	// packages whose dependency type they leave undecided.
+	warnManifestMalformed        warnCode = "rust_manifest_malformed"
+	warnManifestUnresolved       warnCode = "rust_manifest_unresolved"
+	warnDependencyTypeUnresolved warnCode = "rust_dependency_type_unresolved"
+	warnEntriesTruncated         warnCode = "entries_truncated"
+	warnEntriesDropped           warnCode = "entries_dropped"
+	warnValuesDropped            warnCode = "values_dropped"
+	warnValuesUnchecked          warnCode = "values_unchecked"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
@@ -64,6 +70,21 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"table does not check, a UTF-16 surrogate escape, a number past the range of a 64-bit " +
 		"float or deep nesting, so the packages .crates.toml lists are listed without how they " +
 		"were built",
+	warnManifestMalformed: "this Cargo.toml could not be parsed as TOML, or has a structure Cargo " +
+		"refuses, so which packages the workspace declares is not established, relationship and " +
+		"dependency_type are empty on the rows of this project's Cargo.lock, and its packages with " +
+		"no source are listed as local packages",
+	warnManifestUnresolved: "this project's Cargo.lock has no Cargo.toml beside it, or the " +
+		"Cargo.toml or a workspace member's Cargo.toml it names could not be read or is in a form " +
+		"this table does not resolve, such as a members pattern with ** or a character class, a " +
+		"member Cargo.lock does not list, or a dependency it does not decide, so which packages are " +
+		"workspace members and which the workspace declares is not established, relationship and " +
+		"dependency_type are empty on the rows of this project's Cargo.lock, and its packages with " +
+		"no source are listed as local packages",
+	warnDependencyTypeUnresolved: "packages in this project's Cargo.lock are linked from a " +
+		"workspace member that no table of its Cargo.toml declares them in, or that declares one " +
+		"name in tables of different kinds which resolve to several packages, so their " +
+		"dependency_type is empty",
 	warnCargoHomeElsewhere: "this .cargo folder is stored with a cloud storage provider, or on " +
 		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
 		"packages installed with cargo install are not listed",

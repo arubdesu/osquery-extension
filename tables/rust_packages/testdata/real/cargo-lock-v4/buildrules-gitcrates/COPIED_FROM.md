@@ -1,9 +1,10 @@
-# Where Cargo.lock was copied from
+# Where Cargo.lock and the Cargo.toml files were copied from
 
 - Source repository: <https://github.com/komira-ai/buildrules>
 - Pinned commit: 7bf081bd3f29edba62b05f60fb71a06933756d68
 - Path in repository: `examples/gitcrates/Cargo.lock`
 - Permalink: <https://github.com/komira-ai/buildrules/blob/7bf081bd3f29edba62b05f60fb71a06933756d68/examples/gitcrates/Cargo.lock>
+- Also copied: `examples/gitcrates/Cargo.toml` (blob f0c3a3d28ee6d32788c89bc450c97533db6b8a14, 1095 bytes), a virtual workspace with one member and two git dependencies in [workspace.dependencies], and `examples/gitcrates/crates/gdemo/Cargo.toml` (blob 79e21b10f4323fd1577f5871e78e90632beda0a2, 1316 bytes), the member, which inherits both with `workspace = true`, at the same commit
 - License (SPDX): Apache-2.0
 - Retrieved: 2026-12-16
 - File size: 1825 bytes
@@ -13,7 +14,7 @@
 
 ## License
 
-The copied file is used under the Apache License, Version 2.0, of the source repository. Its `LICENSE` at the pinned commit is the full license text, at <https://github.com/komira-ai/buildrules/blob/7bf081bd3f29edba62b05f60fb71a06933756d68/LICENSE>, and the repository has no NOTICE file. The license's appendix at the pinned commit gives this notice, with its copyright line left as the unfilled template:
+The copied files are used under the Apache License, Version 2.0, of the source repository. Its `LICENSE` at the pinned commit is the full license text, at <https://github.com/komira-ai/buildrules/blob/7bf081bd3f29edba62b05f60fb71a06933756d68/LICENSE>, and the repository has no NOTICE file. The license's appendix at the pinned commit gives this notice, with its copyright line left as the unfilled template:
 
 > Copyright [yyyy] [name of copyright owner]
 >

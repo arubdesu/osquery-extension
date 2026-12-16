@@ -1,6 +1,8 @@
 package rust_packages
 
 import (
+	"bytes"
+
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
@@ -14,7 +16,7 @@ import (
 // member, and a member directory recorded on its own, below the workspace root, has no Cargo.lock.
 
 // projectFiles are the files read in a project, in order.
-var projectFiles = []string{cargoLockFile}
+var projectFiles = []string{cargoLockFile, cargoManifestFile}
 
 // maxLockfileSize bounds the read of one Cargo.lock. The largest public ones, of workspaces with
 // about 1,500 packages, are under 1 MB. The size cap bounds the bytes read, maxTOMLValues what a
@@ -54,6 +56,10 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Parse:             parseFile,
 	Build:             buildRows,
 	Publish:           publish,
+	// A Cargo.toml the scan has a finding about is marked, so buildRows can tell it from an absent one.
+	Noted: func(value parseResult) parseResult { value.Noted = true; return value },
+	// The member manifests the root Cargo.toml names are read beside a lock file.
+	Expand: expandProject,
 	// Each home's `cargo install` record lists the packages installed for the account.
 	HomeRows: installedRows,
 }
@@ -61,6 +67,11 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 // parseFile parses one lock file read in full. Each reason the file's listing is short is one
 // finding, which becomes one diagnostic row.
 func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
+	// A Cargo.toml is parsed only beside a lock file, by expandProject.
+	if file == cargoManifestFile {
+		return projectscan.Parsed[parseResult]{Value: parseResult{manifestData: bytes.Clone(data),
+			manifestPresent: true}}
+	}
 	result := parseCargo(data)
 	switch {
 	case result.Malformed:
@@ -113,13 +124,22 @@ func fileFindings(result parseResult) []projectscan.Warning {
 	return findings
 }
 
-// buildRows lists one row per package in a project's Cargo.lock.
+// buildRows lists one row per package in a project's Cargo.lock, leaving out the workspace members
+// when the manifests establish them, and one row for each finding about the manifests. Every row
+// is incomplete when the manifests did not establish the relationships, and a row is when its
+// dependency type is undecided.
 func buildRows(_ devclients.Project, files []parseResult) []row {
+	lock := files[0]
 	var rows []row
-	for _, file := range files {
-		for _, entry := range file.Entries {
-			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile})
+	for _, entry := range lock.Entries {
+		if lock.related && entry.member {
+			continue
 		}
+		rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,
+			Incomplete: !lock.related || entry.typeUnknown})
+	}
+	for _, finding := range lock.manifestFindings {
+		rows = append(rows, row{SourceFile: cargoManifestFile, Warning: finding})
 	}
 	return rows
 }

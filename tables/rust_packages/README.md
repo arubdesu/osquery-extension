@@ -12,7 +12,7 @@ A row records what a lock file states, not what a build resolved. Treat it as a 
 - `version` is the version the lock file pins and Cargo will build again. It does not say the package is built on this host: a lock file pins every package any target, platform or feature of the workspace can use, so it can list a package only another platform or an optional feature builds.
 - Only the project root is read. A workspace's `Cargo.lock` at its root lists the packages of every member, and a member directory recorded on its own has no `Cargo.lock`.
 - A row is one package record: a name, a version and a source. The same `name` and `version` from crates.io and from git, or from one git repository at two commits, is a separate row for each. The source URL is never reported.
-- Workspace members and path dependencies are written with no source, and are listed as `local` packages: the project's own crates are rows too. The file does not say which of them are workspace members, so they cannot be left out the way `js_packages` and `python_project_packages` leave out the project's own packages.
+- Workspace members and path dependencies are written with no source. The manifests say which are members (see "How the manifests are read"): members are left out, the way `js_packages` and `python_project_packages` leave out the project's own packages, and a path dependency is listed as a `local` package. When the manifests do not establish the members, both are listed as `local` packages.
 
 A query for an advisory can therefore give a false positive for a package that is pinned and not built and a false negative for a project whose lock file is not at its root. `scan_complete` says the row's lock file was read in full, not that it describes what is built.
 
@@ -60,13 +60,13 @@ A source with no `+`, with a kind other than those four, or with no URL scheme w
 
 #### Packages with no source
 
-Which packages with no source are workspace members and which are path dependencies, and whether the workspace still has each one, is in `Cargo.toml`, which this table does not read. Cargo skips a package with no source that the workspace no longer has, so whether a file with no version is format 1 or 2, and so which checksums Cargo keeps, can depend on the workspace:
+Which packages with no source are workspace members and which are path dependencies, and whether the workspace still has each one, is in the manifests, which the format and checksum rules here do not read. Cargo skips a package with no source that the workspace no longer has, so whether a file with no version is format 1 or 2, and so which checksums Cargo keeps, can depend on the workspace:
 
 - A file with checksums in `[metadata]` that Cargo reads as format 2 or later keeps none of the checksums the file records (`checksums.drain()` in `into_resolve`): `checksum_recorded` is `0` and a `rust_lockfile_checksums_ignored` row reports it.
 - When the format, or which package a `[metadata]` key names, depends on the workspace, no checksum is reported, `checksum_recorded` is NULL, `lockfile_version` is empty, and a `rust_lockfile_checksums_ignored` row reports it. A file Cargo wrote has one or the other form, so this is a file a merge or a person combined.
 - A package with no source and a version the semver crate refuses is not listed and is counted in `entries_dropped`: Cargo skips it when the workspace no longer has it and refuses the file otherwise.
 
-`relationship` is always empty. A `Cargo.lock` records which package depends on which, but not which packages are the project's own, so it cannot say which ones the project declares. Reading the root `Cargo.toml` would name the root package of a project with no workspace, and a workspace's members need its `members` globs expanded over directories, which this scan does not list. The column is kept so a query can combine this table with `js_packages` and `python_project_packages`. A Cargo.lock does not record whether a dependency is a normal, build or dev dependency either, so there is no `dependency_type` column.
+A `Cargo.lock` records which package depends on which, but not which packages are the project's own nor whether a dependency is a normal, build or dev dependency, so `relationship` and `dependency_type` come from the manifests (see "How the manifests are read").
 
 A package that a `[replace]` table replaces is not listed and is counted in `entries_dropped`: Cargo builds the replacement, which the file records as a package of its own and which is listed. Unused patches in `[[patch.unused]]` are checked as Cargo reads them and not listed, as Cargo does not build them.
 
@@ -83,6 +83,22 @@ Cargo reads URLs with rust-url, the WHATWG URL parser, which rewrites some URLs,
 - `file:///` and such a path, with no host, is in the allowlist too, and reports no host.
 
 The parser is tested against unmodified files from public repositories, one for each format, in `testdata/real`, with counts and rows checked against each file.
+
+### How the manifests are read
+
+Beside a `Cargo.lock` with packages, the table reads the project root's `Cargo.toml`, and the manifest of each workspace member it names, to tell workspace members from path dependencies and to fill `relationship` and `dependency_type`. Every rule here comes from Cargo 0.101.0: `TomlManifest` in `crates/cargo-util-schemas/src/manifest/mod.rs`, and `find_members`, `find_path_deps`, `members_paths` and `is_excluded` in `src/workspace/workspace.rs`. A `Cargo.toml` in a project with no `Cargo.lock` is read by the scan but not parsed.
+
+1. The root `Cargo.toml` is read with the same containment and caps as the lock file, and decoded within the same TOML limits. From `[package]` (or its old name, `[project]`) it takes the name and the version: a semantic version, `version.workspace = true`, which takes `[workspace.package]`'s version, or none, which Cargo reads as `0.0.0`. From `[workspace]` it takes `members`, `exclude`, the inherited version and `[workspace.dependencies]`. From `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]`, and the same three tables in each `[target.<platform>]`, it takes each dependency's package, its `package` key or its name, whether it is `optional`, its `path`, and `workspace = true`. A table and its old underscored name, such as `dev_dependencies`, are read as Cargo reads them: the underscored one only when the other is absent.
+2. A manifest with neither `[package]` nor `[workspace]`, a TOML error, or a value of a type Cargo refuses is `rust_manifest_malformed`. A path base (`base`), a `path` beside `git`, the unstable `builtin` and `artifact` keys, and an optional dev dependency, which Cargo refuses, are `rust_manifest_unresolved`.
+3. A root manifest with no `[workspace]` is a workspace of one: the root package is its only member, as Cargo reads it, and its path dependencies are not members. A dependency with `workspace = true` there is unresolved, as Cargo refuses it.
+4. A root manifest with `[workspace]` has the members Cargo finds. Each `members` entry is a path relative to the root, or a glob pattern. A component with `*` or `?` is matched against the names of the directories one level down, listed one at a time, `*` matching a leading dot too, as the glob crate's default options do. A pattern with `**`, a character class, `{`, a backslash, `..`, an absolute path, no match, or a link beside the directories a component could match is unresolved, because Cargo then refuses the workspace or reads it in a way this table does not follow. The root's own package, when it has one, is a member too.
+5. Each member's `Cargo.toml` is read. One that is missing, cannot be read, is malformed, has its own `[workspace]` or names its workspace root with `package.workspace` is unresolved. Each path dependency of a member, including one it inherits from `[workspace.dependencies]`, whose path is then relative to the root, is a member too when its directory is inside the root, and its manifest is read the same way. A path dependency outside the root is not followed and is taken as no member. Cargo reads it the same way unless its own manifest names this workspace with `package.workspace`, which this table does not read, a known limit. A directory `exclude` covers, by whole path components, is not a member unless a `members` entry as written starts it.
+6. Each member with a package is matched to the one package record with no source, its name and its version in the lock file. No such record, or several, means the lock file lags the manifests, and is unresolved.
+7. Each edge of a member's record names a package the member declares, resolved as Cargo's `lookup_id` resolves it. The package is `direct_root` when the member is the root package, otherwise `direct_workspace`, and `direct_root` wins when both declare it. Every other listed package is `indirect`. An edge that names no record or several is unresolved.
+8. `dependency_type` comes from the tables of the member's manifest that declare the package by its package name: `[dependencies]` gives `prod`, or `optional` with `optional = true`, `[build-dependencies]` gives `build`, and `[dev-dependencies]` gives `dev`. A package declared in several gives the first of `prod`, `optional`, `build` and `dev`, across every member that declares it. A table under `[target.<platform>]` counts with its kind whatever the platform: the lock file pins the packages of every platform, so no `cfg()` expression needs evaluating. An edge no table of the member declares, as when the manifest changed after the lock file was written, and a name the member declares in tables of different kinds that its edges resolve to several packages, such as `rand` 0.8 as a normal dependency and `rand` 0.7 renamed as a dev dependency, give no type, and a `rust_dependency_type_unresolved` row counts them. An indirect package has no type.
+9. When the members are established, they are not listed, as `js_packages` and `python_project_packages` leave out the project's own packages, and a path dependency that is no member is listed as a `local` package with its relationship. When they are not, every package is listed as before, with `relationship` and `dependency_type` empty and `scan_complete = 0`, and one warning row about `Cargo.toml` says why. A project with a `Cargo.lock` and no `Cargo.toml` is unresolved too. A root `Cargo.toml` the scan could not read has the scan's row about it instead.
+
+The scan checks the time budget before each member manifest it reads and each directory it lists. At most 256 member manifests are read and 64 directories listed, of 1,000 entries each, for one project, and reaching a cap is unresolved.
 
 ### What the project lists do not cover
 
@@ -127,7 +143,8 @@ The parser is tested against unmodified files from public repositories, one for 
 | --- | --- | --- |
 | `package_name` | TEXT | The package name as the lock file writes it, which is the name the package's own manifest uses. crates.io does not allow two names that differ only by `-` and `_` |
 | `version` | TEXT | The version the lock file pins, a semantic version |
-| `relationship` | TEXT | Always empty, as a `Cargo.lock` does not say which packages the project declares (see "Packages with no source") |
+| `relationship` | TEXT | On a lock file row, `direct_root` when the root package declares the package, `direct_workspace` when only another workspace member does, and `indirect` otherwise (see "How the manifests are read"). Empty when the manifests do not establish it, and on an installed row |
+| `dependency_type` | TEXT | For a package a workspace member declares, `prod`, `optional`, `build` or `dev`, from the manifest tables that declare it, the first of these when there are several. Empty for an `indirect` package, on an installed row, and when the manifests do not establish it |
 | `source` | TEXT | `lockfile` for a package a project's `Cargo.lock` pins, `installed` for a package a home's `.crates.toml` lists, empty on a diagnostic row |
 | `source_file` | TEXT | `Cargo.lock` or `.crates.toml` on a package row, and the file a warning row is about: `Cargo.lock`, `.crates.toml` or `.crates2.json` |
 | `lockfile_version` | TEXT | `1`, `2`, `3` or `4`: the format Cargo reads the file as, empty when it depends on the workspace, and on an installed row |
@@ -150,7 +167,7 @@ The parser is tested against unmodified files from public repositories, one for 
 
 ### Column order
 
-The columns run in the order `js_packages` uses: the package a hunt filters on, its version, how the lock file records the project's dependence on it, the kind of record and the file it comes from, where it is fetched from, what the lock file records to verify it, what an install put on disk and how it was built, the project and user it was found for, and whether the project's listing is complete.
+The columns run in the order `js_packages` uses: the package a hunt filters on, its version, how the project depends on it and of which kind, the kind of record and the file it comes from, where it is fetched from, what the lock file records to verify it, what an install put on disk and how it was built, the project and user it was found for, and whether the project's listing is complete.
 
 ### What `scan_complete` means
 
@@ -221,6 +238,14 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `values_unchecked` | values in this Cargo.lock or install record, a source URL outside the URL allowlist in a package, a dependency, a [replace] target, an unused patch or a [metadata] key, a replaced package on this disk that also lists dependencies, or install record keys Cargo may read as one package, are in a form Cargo reads and this table does not check, so Cargo may refuse the file or read it differently, and its packages are listed, without the host of a URL outside the URL allowlist, and without the executables or build details of a package whose record is not established | `count=` |
 | `entries_truncated` | this Cargo.lock or install record lists more packages than this scan reads, so packages past the limit are not listed, and a Cargo.lock's format version and checksums are reported only where the packages read establish them | `limit=10000` for the package cap, or `limit=20000` when the record cap stopped the read |
 
+**About a project's manifests.** `project_path` names the project, and the sentence starts with `Cargo.toml: `. The read failure codes above are reported about the root `Cargo.toml` too. Each marks the rows of the project's `Cargo.lock` `scan_complete = 0`: every row for the first two, the counted rows for the third.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `rust_manifest_malformed` | this Cargo.toml could not be parsed as TOML, or has a structure Cargo refuses, so which packages the workspace declares is not established, relationship and dependency_type are empty on the rows of this project's Cargo.lock, and its packages with no source are listed as local packages | none |
+| `rust_manifest_unresolved` | this project's Cargo.lock has no Cargo.toml beside it, or the Cargo.toml or a workspace member's Cargo.toml it names could not be read or is in a form this table does not resolve, such as a members pattern with ** or a character class, a member Cargo.lock does not list, or a dependency it does not decide, so which packages are workspace members and which the workspace declares is not established, relationship and dependency_type are empty on the rows of this project's Cargo.lock, and its packages with no source are listed as local packages | none |
+| `rust_dependency_type_unresolved` | packages in this project's Cargo.lock are linked from a workspace member that no table of its Cargo.toml declares them in, or that declares one name in tables of different kinds which resolve to several packages, so their dependency_type is empty | `count=` |
+
 **About an account's install record.** `project_path` is the home's `.cargo`, and the sentence starts with `.crates.toml: ` or `.crates2.json: `. The read failure codes above, and `entries_dropped`, `values_dropped`, `values_unchecked`, `entries_truncated`, `rust_lockfile_too_many_values` and `rust_lockfile_number_unreadable`, are reported about these files too. A finding about either file marks the account's installed rows `scan_complete = 0`.
 
 | Code | Sentence | Details |
@@ -265,6 +290,7 @@ The lock file is read the way every file in this family of tables is: from the a
 | packages from one file | 10,000 | the rest of the file is not listed, an `entries_truncated` row reports it, and that file's rows are incomplete |
 | package records read from one file | 20,000 | the rest is not read, an `entries_truncated` row with `limit=20000` reports it, and that file's rows are incomplete |
 | a package name, a version, a source, a host | 128, 128, 2,048 and 253 bytes | the entry, or the value, is dropped and counted |
+| member manifests read, and directories listed for `members` patterns, in one project | 256 manifests, and 64 listings of at most 1,000 entries each | the workspace is unresolved: a `rust_manifest_unresolved` row, and the lock file's rows have no relationship and read `scan_complete = 0` |
 | package rows in one query, one per package per project | 100,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
 | bytes of package rows in one query, each row measured as it is reported | 64 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 
@@ -353,4 +379,12 @@ Every package installed with `cargo install` into a home's `.cargo`, with the ex
 SELECT user, package_name, version, resolved_kind, resolved_host, binaries, install_profile,
   install_features, scan_complete
 FROM rust_packages WHERE source = 'installed';
+```
+
+The packages each project declares directly, by kind, which `relationship` and `dependency_type` give when its manifests establish them:
+
+```sql
+SELECT project_path, package_name, version, relationship, dependency_type FROM rust_packages
+WHERE source = 'lockfile' AND relationship IN ('direct_root', 'direct_workspace')
+ORDER BY project_path, dependency_type, package_name;
 ```

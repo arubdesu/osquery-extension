@@ -295,7 +295,7 @@ func parseCargo(data []byte) parseResult {
 			break
 		}
 		entry := lockEntry{Name: strings.Clone(record.name), Version: strings.Clone(record.version),
-			LockfileVersion: lockfileVersion, Kind: kindLocal}
+			LockfileVersion: lockfileVersion, Kind: kindLocal, record: index}
 		sourceDropped := false
 		if record.hasSource {
 			entry.Kind, entry.Host = record.source.Kind, strings.Clone(record.source.Host)
@@ -321,6 +321,7 @@ func parseCargo(data []byte) parseResult {
 		}
 		result.Entries = append(result.Entries, entry)
 	}
+	result.records = records
 	return finish(result)
 }
 

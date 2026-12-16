@@ -75,6 +75,7 @@ func TestAnInHomeSymlinkedLockFileIsFollowedOneHop(t *testing.T) {
 	claudeList(t, home, project)
 	shared := filepath.Join(home, "shared", "Cargo.lock")
 	testutil.WriteFile(t, shared, cargoLock(registryPackage("idna", "1.0.3")))
+	testutil.WriteFile(t, filepath.Join(project, cargoManifestFile), virtualManifest)
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)
 	}

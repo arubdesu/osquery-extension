@@ -50,11 +50,14 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		// The name as the lock file writes it, and the version it pins.
 		table.TextColumn("package_name"),
 		table.TextColumn("version"),
-		// Always empty: a Cargo.lock writes workspace members and path dependencies alike, with no
-		// source, and records no declarations, so it cannot say which packages the project
-		// declares. The column is kept so a query can combine this table with js_packages and
-		// python_project_packages.
+		// On a lock file row: direct_root when the root package declares the package,
+		// direct_workspace when only another workspace member does, and indirect otherwise. Empty
+		// when the manifests do not establish it, and on an installed row.
 		table.TextColumn("relationship"),
+		// For a package a workspace member declares: prod, optional, build or dev, from the
+		// manifest tables that declare it, the first of these when there are several. Empty for an
+		// indirect package and when the manifests do not establish it.
+		table.TextColumn("dependency_type"),
 		// What the row's package record comes from: lockfile for a project's Cargo.lock, installed
 		// for a package .crates.toml in a home's .cargo lists, empty on a diagnostic row.
 		table.TextColumn("source"),
@@ -131,7 +134,10 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 var (
 	allowedSourceFiles = setOf(append(slices.Clone(projectFiles), installRecordFile,
 		installDetailsFile)...)
-	allowedKinds = setOf(kindRemote, kindGit, kindLocal)
+	allowedKinds           = setOf(kindRemote, kindGit, kindLocal)
+	allowedRelationships   = setOf(relationshipDirectRoot, relationshipDirectWorkspace, relationshipIndirect)
+	allowedDependencyTypes = setOf(dependencyTypeProd, dependencyTypeOptional, dependencyTypeBuild,
+		dependencyTypeDev)
 )
 
 // The source column's values on a lock file row and an installed row.
@@ -160,7 +166,6 @@ func publish(r row) map[string]string {
 	if validName(entry.Name) && validVersion(entry.Version) {
 		published["package_name"], published["version"] = entry.Name, entry.Version
 	}
-	published["relationship"] = ""
 	published["source_file"] = projectscan.ClosedValue(entry.SourceFile, allowedSourceFiles)
 	published["source"] = ""
 	switch {
@@ -169,6 +174,11 @@ func publish(r row) map[string]string {
 		published["source"] = sourceInstalled
 	case !entry.Installed && published["source_file"] == cargoLockFile:
 		published["source"] = sourceLockfile
+	}
+	published["relationship"], published["dependency_type"] = "", ""
+	if published["source"] == sourceLockfile {
+		published["relationship"] = projectscan.ClosedValue(entry.Relationship, allowedRelationships)
+		published["dependency_type"] = projectscan.ClosedValue(entry.DependencyType, allowedDependencyTypes)
 	}
 	published["lockfile_version"] = ""
 	if validLockfileVersion(entry.LockfileVersion) && !entry.Installed {

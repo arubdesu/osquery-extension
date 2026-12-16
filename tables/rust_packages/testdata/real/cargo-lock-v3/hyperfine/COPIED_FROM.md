@@ -1,9 +1,10 @@
-# Where Cargo.lock was copied from
+# Where Cargo.lock and Cargo.toml were copied from
 
 - Source repository: <https://github.com/sharkdp/hyperfine>
 - Pinned commit: 64b9c715e99467312c6414e370742bd3fe5972be
 - Path in repository: `Cargo.lock`
 - Permalink: <https://github.com/sharkdp/hyperfine/blob/64b9c715e99467312c6414e370742bd3fe5972be/Cargo.lock>
+- Also copied: `Cargo.toml` at the same commit (blob ee4a4a7974cc252f9b65bde0aeb8722e55d4f7bb, 1666 bytes), <https://github.com/sharkdp/hyperfine/blob/64b9c715e99467312c6414e370742bd3fe5972be/Cargo.toml>, the package's manifest, with normal, target-specific, dev and build dependencies
 - License (SPDX): MIT OR Apache-2.0, used here under MIT
 - Retrieved: 2026-12-16
 - File size: 36445 bytes
@@ -13,7 +14,7 @@
 
 ## License
 
-The copied file is used under the MIT License of the source repository, as its `LICENSE-MIT` at the pinned commit states it:
+The copied files are used under the MIT License of the source repository, as its `LICENSE-MIT` at the pinned commit states it:
 
 > Copyright (c) 2018-2022 David Peter, and all hyperfine contributors
 >

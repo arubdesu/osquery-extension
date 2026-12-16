@@ -1,0 +1,24 @@
+# A virtual workspace, as `buildrules init` writes it, with one member whose dependency is a git repository pinned by its full commit.
+[workspace]
+resolver = "3"
+members = ["crates/gdemo"]
+
+# Every external dependency is declared once, here; members name it with `workspace = true`. thiserror and serde_derive come from
+# their git repositories, pinned by commit (a branch, a tag or a short rev is refused by `buildrules sync`).
+[workspace.dependencies]
+serde_derive = { git = "https://github.com/serde-rs/serde", rev = "a866b336f14aa57a07f0d0be9f8762746e64ecb4" }
+thiserror = { git = "https://github.com/dtolnay/thiserror", rev = "95a512669395f30cf9ae10343149726c0563ed76" }
+
+[workspace.metadata.buildrules]
+# Policy only (profiles and lints stay in cargo's own tables). `ci` is what `buck2 build //:ci` builds.
+default-action = "ci"
+
+[workspace.metadata.buildrules.actions]
+ci = ["lint", "test"]
+
+[workspace.metadata.buildrules.lint]
+deny-warnings = true
+
+# A hermetic build cannot use incremental compilation: the generator refuses a profile that has it on.
+[profile.dev]
+incremental = false

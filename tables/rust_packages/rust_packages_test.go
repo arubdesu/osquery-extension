@@ -91,6 +91,9 @@ const (
 	testChecksum = "a3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 )
 
+// appManifest is the Cargo.toml of appPackage, which declares idna.
+const appManifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nidna = \"1\"\n"
+
 // appPackage is the project's own package, which Cargo writes with no source.
 const appPackage = "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"idna\",\n]\n\n"
 
@@ -128,11 +131,19 @@ func warnings(rows []map[string]string) []string {
 	return out
 }
 
-// projectWith writes a project containing the given files and records it in Claude Code's list.
+// virtualManifest is a Cargo.toml with an empty workspace and no package, so every package of the
+// lock file beside it is indirect.
+const virtualManifest = "[workspace]\n"
+
+// projectWith writes a project containing the given files, a virtualManifest unless they include a
+// Cargo.toml, and records it in Claude Code's list.
 func projectWith(t *testing.T, files map[string]string) (home, project string) {
 	t.Helper()
 	home = filepath.Join(t.TempDir(), "alice")
 	project = filepath.Join(home, "service")
+	if _, written := files[cargoManifestFile]; !written {
+		files[cargoManifestFile] = virtualManifest
+	}
 	for name, content := range files {
 		testutil.WriteFile(t, filepath.Join(project, name), content)
 	}
@@ -141,11 +152,11 @@ func projectWith(t *testing.T, files map[string]string) (home, project string) {
 }
 
 // TestListsPackagesFromARecordedProject: a recorded project's lock file is listed under the
-// account that recorded it, with every column the table reports, the project's own package
-// included as a local package.
+// account that recorded it, with every column the table reports, and the project's own package,
+// which its Cargo.toml establishes as the root package, is left out.
 func TestListsPackagesFromARecordedProject(t *testing.T) {
 	home, project := projectWith(t, map[string]string{cargoLockFile: cargoLock(appPackage,
-		registryPackage("idna", "1.0.3"))})
+		registryPackage("idna", "1.0.3")), cargoManifestFile: appManifest})
 	other := filepath.Join(home, "notes")
 	testutil.WriteFile(t, filepath.Join(other, "README"), "no lock file")
 	claudeList(t, home, project, other, filepath.Join(home, "deleted"))
@@ -155,11 +166,12 @@ func TestListsPackagesFromARecordedProject(t *testing.T) {
 	for _, r := range rows {
 		byName[r["package_name"]] = r
 	}
-	if len(rows) != 2 {
-		t.Fatalf("rows = %v, want the project and its dependency, and no warning", rows)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %v, want the dependency and the project's own package left out", rows)
 	}
 	for column, want := range map[string]string{
-		"package_name": "idna", "version": "1.0.3", "relationship": "", "source": sourceLockfile,
+		"package_name": "idna", "version": "1.0.3", "relationship": relationshipDirectRoot,
+		"dependency_type": dependencyTypeProd, "source": sourceLockfile,
 		"source_file": cargoLockFile, "lockfile_version": "4", "resolved_kind": kindRemote,
 		"resolved_host": "github.com", "checksum_recorded": "1", "checksum": testChecksum,
 		"project_path": project, "user": "alice", "uid": wantUID, "user_id": ownerID(),
@@ -171,10 +183,6 @@ func TestListsPackagesFromARecordedProject(t *testing.T) {
 	}
 	if len(byName["idna"]) != len(RustPackagesColumns()) {
 		t.Errorf("a row has %d columns, the schema %d", len(byName["idna"]), len(RustPackagesColumns()))
-	}
-	if got := byName["app"]; got["resolved_kind"] != kindLocal || got["resolved_host"] != "" ||
-		got["checksum_recorded"] != "0" || got["scan_complete"] != "1" {
-		t.Errorf("project row = %v, want a local package with no checksum", got)
 	}
 }
 
@@ -298,6 +306,7 @@ func TestANamedProjectIsReadAlone(t *testing.T) {
 	empty := filepath.Join(home, "empty")
 	noPackages := filepath.Join(home, "no-packages")
 	testutil.WriteFile(t, filepath.Join(named, cargoLockFile), cargoLock(registryPackage("idna", "1.0.3")))
+	testutil.WriteFile(t, filepath.Join(named, cargoManifestFile), virtualManifest)
 	testutil.WriteFile(t, filepath.Join(empty, "README"), "x")
 	testutil.WriteFile(t, filepath.Join(noPackages, cargoLockFile), cargoLock())
 
@@ -394,6 +403,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 	evicted := filepath.Join(home, "evicted")
 	for _, project := range []string{local, cloudFolder, network, evicted} {
 		testutil.WriteFile(t, filepath.Join(project, cargoLockFile), cargoLock(registryPackage("idna", "1.0.3")))
+		testutil.WriteFile(t, filepath.Join(project, cargoManifestFile), virtualManifest)
 	}
 	claudeList(t, home, local, cloudFolder, network, evicted)
 
@@ -407,7 +417,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 		return saved.ProbeProject(base, rel)
 	}
 	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		return filepath.Dir(file.Name()) == evicted, nil
+		return file.Name() == filepath.Join(evicted, cargoLockFile), nil
 	}
 
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
