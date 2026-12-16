@@ -1,3 +1,3 @@
-# Real Cargo.lock files
+# Real Cargo files
 
-Each directory here contains one unmodified Cargo.lock from a public GitHub repository, used as test data under that repository's license, and a COPIED_FROM.md that names the repository it was copied from, the commit, the path, the license and its copyright line. There is one for each format version Cargo writes, and a second format 4 file for git sources. A new format version lands with a real fixture of it here and its expected count and rows in the test that reads it.
+Each directory here contains unmodified files from a public GitHub repository, used as test data under that repository's license, and a COPIED_FROM.md that names the repository they were copied from, the commit, the paths, the license and its copyright line. The `cargo-lock-*` directories have one Cargo.lock each, one for each format version Cargo writes and a second format 4 file for git sources. The `install-record` directories have one `cargo install` record each, its `.crates.toml` and `.crates2.json`. A new format version lands with a real fixture of it here and its expected count and rows in the test that reads it.

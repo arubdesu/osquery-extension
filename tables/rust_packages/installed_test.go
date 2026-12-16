@@ -1,0 +1,324 @@
+package rust_packages
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// The install record keys the tests use.
+const (
+	ripgrepKey = "ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index)"
+	gitKey     = "tool 0.2.0 (git+https://github.com/example/tool?tag=v0.2.0#0123456789abcdef0123456789abcdef01234567)"
+	pathKey    = "local-tool 0.1.0 (path+file:///Users/alice/src/local-tool)"
+)
+
+// installInfo is a .crates2.json InstallInfo as Cargo writes it.
+func installInfo(bins, features string, profile string) string {
+	return `{"version_req":null,"bins":[` + bins + `],"features":[` + features +
+		`],"all_features":false,"no_default_features":true,"profile":"` + profile +
+		`","target":"aarch64-apple-darwin","rustc":"rustc 1.91.0"}`
+}
+
+// TestInstallRecordKeys: each key is read as Cargo's PackageId deserializer reads one, and a key
+// Cargo refuses makes the record malformed.
+func TestInstallRecordKeys(t *testing.T) {
+	record := "[v1]\n\"" + ripgrepKey + "\" = [\"rg\", \"rg\"]\n\"" + gitKey + "\" = [\"tool\", \"atool\"]\n\"" +
+		pathKey + "\" = []\n"
+	installs, result := parseInstallRecord([]byte(record))
+	if result.Malformed || result.Dropped+result.DroppedValues+result.Unchecked != 0 || len(installs) != 3 {
+		t.Fatalf("installs = %+v, result = %+v, want three clean packages", installs, result)
+	}
+	byName := map[string]lockEntry{}
+	for _, install := range installs {
+		byName[install.entry.Name] = install.entry
+	}
+	for name, want := range map[string]struct {
+		version, kind, host, bins string
+	}{
+		"ripgrep":    {"14.1.1", kindRemote, "github.com", "rg"},
+		"tool":       {"0.2.0", kindGit, "github.com", "atool,tool"},
+		"local-tool": {"0.1.0", kindLocal, "", ""},
+	} {
+		got := byName[name]
+		if got.Version != want.version || got.Kind != want.kind || got.Host != want.host ||
+			strings.Join(got.Binaries, ",") != want.bins || !got.BinariesKnown || !got.Installed {
+			t.Errorf("%s = %+v, want %+v", name, got, want)
+		}
+	}
+	for _, refused := range []string{
+		"[v1]\n\"ripgrep 14.1.1\" = [\"rg\"]\n",
+		"[v1]\n\"ripgrep 14.01.1 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"rg\"]\n",
+		"[v1]\n\"ripgrep 14.1.1 registry+https://github.com/rust-lang/crates.io-index\" = [\"rg\"]\n",
+		"[v1]\n\"ripgrep 14.1.1 (svn+https://example.com/repo)\" = [\"rg\"]\n",
+		"[v1]\n\"" + ripgrepKey + "\" = \"rg\"\n",
+		"[v1]\n\"" + ripgrepKey + "\" = [1]\n",
+		"[v2]\n\"" + ripgrepKey + "\" = [\"rg\"]\n",
+		"v1 = 1\n",
+		" \n",
+		"[v1]\n\"" + ripgrepKey + "\" = [\"\xff\"]\n",
+	} {
+		if installs, result := parseInstallRecord([]byte(refused)); !result.Malformed || installs != nil {
+			t.Errorf("%q: result = %+v, want malformed", refused, result)
+		}
+	}
+	if installs, result := parseInstallRecord(nil); installs != nil || result.Malformed {
+		t.Errorf("an empty record = %+v, want no packages", result)
+	}
+	if installs, result := parseInstallRecord([]byte("other = 1\n[v1]\n")); len(installs) != 0 || result.Malformed {
+		t.Errorf("an empty v1 table = %+v, want no packages and other keys ignored", result)
+	}
+}
+
+// TestInstallRecordChecks: names and executables outside their grammar are dropped and counted,
+// keys Cargo reads as one PackageId are one package with no executables reported, and keys that
+// may be one have none reported.
+func TestInstallRecordChecks(t *testing.T) {
+	record := "[v1]\n" +
+		"\"bad.name 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"x\"]\n" +
+		"\"" + ripgrepKey + "\" = [\"rg\", \"../rg\"]\n" +
+		"\"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"fd\"]\n" +
+		"\"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index/)\" = [\"fdfind\"]\n"
+	installs, result := parseInstallRecord([]byte(record))
+	if result.Malformed || result.Dropped != 1 || result.DroppedValues != 1 || result.Unchecked != 1 ||
+		len(installs) != 2 {
+		t.Fatalf("installs = %+v, result = %+v", installs, result)
+	}
+	for _, install := range installs {
+		switch install.entry.Name {
+		case "ripgrep":
+			if strings.Join(install.entry.Binaries, ",") != "rg" {
+				t.Errorf("ripgrep binaries = %v, want the valid one", install.entry.Binaries)
+			}
+		case "fd-find":
+			if install.entry.BinariesKnown {
+				t.Errorf("fd-find = %+v, want its executables not established", install.entry)
+			}
+		}
+	}
+	unchecked := "[v1]\n\"fd-find 10.2.0 (registry+ftp://example.com/index)\" = [\"fd\"]\n" +
+		"\"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"fd\"]\n"
+	installs, result = parseInstallRecord([]byte(unchecked))
+	if len(installs) != 2 || result.Unchecked != 3 || installs[0].entry.BinariesKnown ||
+		installs[1].entry.BinariesKnown {
+		t.Errorf("installs = %+v, result = %+v, want both listed without executables", installs, result)
+	}
+}
+
+// TestInstallDetailsAsCargoReadsThem: the fields serde requires, the types it takes and what it
+// refuses, and the values Cargo may refuse.
+func TestInstallDetailsAsCargoReadsThem(t *testing.T) {
+	valid := `{"installs":{"` + ripgrepKey + `":` + installInfo(`"rg"`, `"pcre2"`, "release") + `},"future":[1,{"a":null}]}`
+	details := parseInstallDetails([]byte(valid))
+	record, found := details.Records[ripgrepKey]
+	if details.Malformed || details.Unchecked || !found || record.profile != "release" ||
+		record.target != "aarch64-apple-darwin" || !slices.Equal(record.features, []string{"pcre2"}) ||
+		record.allFeatures || !record.noDefaultFeatures || record.dropped {
+		t.Fatalf("details = %+v, want the record read", details)
+	}
+	if details := parseInstallDetails(nil); details.Malformed || details.Unchecked || len(details.Records) != 0 {
+		t.Errorf("an empty file = %+v, want an empty record", details)
+	}
+	info := installInfo(`"rg"`, ``, "release")
+	for name, refused := range map[string]string{
+		"whitespace only":      " ",
+		"not an object":        `[]`,
+		"no installs":          `{}`,
+		"installs null":        `{"installs":null}`,
+		"installs twice":       `{"installs":{},"installs":{}}`,
+		"content after":        `{"installs":{}} {}`,
+		"byte order mark":      "\xef\xbb\xbf{\"installs\":{}}",
+		"not UTF-8":            "{\"installs\":{},\"x\":\"\xff\"}",
+		"key Cargo refuses":    `{"installs":{"ripgrep 14.1.1":` + info + `}}`,
+		"missing profile":      `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":[],"all_features":false,"no_default_features":false}}}`,
+		"profile twice":        `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":[],"all_features":false,"no_default_features":false,"profile":"a","profile":"b"}}}`,
+		"boolean as string":    `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":[],"all_features":"no","no_default_features":false,"profile":"a"}}}`,
+		"bins not strings":     `{"installs":{"` + ripgrepKey + `":{"bins":[1],"features":[],"all_features":false,"no_default_features":false,"profile":"a"}}}`,
+		"target a number":      `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":[],"all_features":false,"no_default_features":false,"profile":"a","target":1}}}`,
+		"info an array":        `{"installs":{"` + ripgrepKey + `":[]}}`,
+		"truncated":            `{"installs":{`,
+		"profile null":         `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":[],"all_features":false,"no_default_features":false,"profile":null}}}`,
+		"features object":      `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":{},"all_features":false,"no_default_features":false,"profile":"a"}}}`,
+		"invalid json literal": `{"installs":{},"x":NaN}`,
+	} {
+		if details := parseInstallDetails([]byte(refused)); !details.Malformed {
+			t.Errorf("%s: details = %+v, want malformed", name, details)
+		}
+	}
+	deep := `{"installs":{},"x":` + strings.Repeat("[", maxDetailsDepth+1) + strings.Repeat("]", maxDetailsDepth+1) + `}`
+	for name, doubtful := range map[string]string{
+		"surrogate escape": `{"installs":{},"x":"\ud800"}`,
+		"number too large": `{"installs":{},"x":1e400}`,
+		"deep nesting":     deep,
+	} {
+		if details := parseInstallDetails([]byte(doubtful)); !details.Unchecked || details.Malformed {
+			t.Errorf("%s: details = %+v, want unchecked", name, details)
+		}
+	}
+	optional := `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":["a","a"],"all_features":true,"no_default_features":false,"profile":"dist"}}}`
+	if record := parseInstallDetails([]byte(optional)).Records[ripgrepKey]; record.target != "" ||
+		!record.allFeatures || !slices.Equal(record.features, []string{"a"}) || record.profile != "dist" {
+		t.Errorf("record = %+v, want the optional fields absent and features as a set", record)
+	}
+	dropped := `{"installs":{"` + ripgrepKey + `":` + strings.Replace(installInfo(`"rg"`, `"ok","x/../y"`, "release"),
+		"aarch64-apple-darwin", "/path/to/spec.json", 1) + `}}`
+	if record := parseInstallDetails([]byte(dropped)).Records[ripgrepKey]; !record.dropped ||
+		record.target != "" || record.profile != "release" || !slices.Equal(record.features, []string{"ok"}) {
+		t.Errorf("record = %+v, want the target and one feature dropped", record)
+	}
+}
+
+// TestInstallDetailsMatchByPackageID: a record matches a package when Cargo reads its key as the
+// same PackageId, a record .crates.toml does not list is ignored, as sync_v1 removes it, and a
+// package with several matching records or a record that may match has no details.
+func TestInstallDetailsMatchByPackageID(t *testing.T) {
+	record := "[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n\"" + gitKey + "\" = [\"tool\"]\n" +
+		"\"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"fd\"]\n"
+	installs, _ := parseInstallRecord([]byte(record))
+	info := installInfo(`"x"`, `"f"`, "release")
+	details := parseInstallDetails([]byte(`{"installs":{` +
+		`"ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index/)":` + info + `,` +
+		`"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)":` + info + `,` +
+		`"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index)":` + info + `,` +
+		`"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index/)":` + info + `}}`))
+	if details.Malformed || details.Unchecked {
+		t.Fatalf("details = %+v", details)
+	}
+	unmatched, dropped := matchDetails(installs, details.Records)
+	if unmatched != 1 || dropped != 0 {
+		t.Errorf("unmatched = %d, dropped = %d, want fd-find's two records unmatched", unmatched, dropped)
+	}
+	for _, install := range installs {
+		want := install.entry.Name == "ripgrep"
+		if install.entry.Details != want {
+			t.Errorf("%s details = %v, want %v", install.entry.Name, install.entry.Details, want)
+		}
+	}
+	if got := installs[0].entry; got.Name == "ripgrep" && strings.Join(got.Binaries, ",") != "rg" {
+		t.Errorf("ripgrep binaries = %v, want .crates.toml's, which sync_v1 keeps", got.Binaries)
+	}
+}
+
+// TestRealInstallRecords: each real install record lists its package with the executables,
+// profile, target and features it records.
+func TestRealInstallRecords(t *testing.T) {
+	for _, fixture := range []struct {
+		dir, name, version, host, bins, features, target string
+	}{
+		{"cavefish-circom", "circom", "2.1.9", "github.com", "circom", "", "aarch64-unknown-linux-gnu"},
+		{"zkool2-zebrad", "zebrad", "5.0.0", "github.com", "zebrad", "internal-miner", "aarch64-apple-darwin"},
+	} {
+		dir := filepath.Join("testdata", "real", "install-record", fixture.dir)
+		recordData, err := os.ReadFile(filepath.Join(dir, installRecordFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		detailsData, err := os.ReadFile(filepath.Join(dir, installDetailsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		installs, result := parseInstallRecord(recordData)
+		details := parseInstallDetails(detailsData)
+		if len(fileFindings(result)) != 0 || details.Malformed || details.Unchecked || len(installs) != 1 {
+			t.Fatalf("%s: installs = %+v, result = %+v, details = %+v", fixture.dir, installs, result, details)
+		}
+		if unmatched, dropped := matchDetails(installs, details.Records); unmatched+dropped != 0 {
+			t.Errorf("%s: unmatched = %d, dropped = %d", fixture.dir, unmatched, dropped)
+		}
+		got := publish(row{Entry: installs[0].entry, SourceFile: installRecordFile})
+		for column, want := range map[string]string{
+			"package_name": fixture.name, "version": fixture.version, "source": sourceInstalled,
+			"resolved_kind": kindGit, "resolved_host": fixture.host, "binaries": fixture.bins,
+			"install_profile": "release", "install_target": fixture.target,
+			"install_features": fixture.features, "install_all_features": "0",
+			"install_no_default_features": "0", "checksum_recorded": "", "lockfile_version": "",
+		} {
+			if got[column] != want {
+				t.Errorf("%s: %s = %q, want %q", fixture.dir, column, got[column], want)
+			}
+		}
+	}
+}
+
+// cargoHome writes a .crates.toml and, when details is not empty, a .crates2.json in the home's
+// .cargo, and records no project.
+func cargoHome(t *testing.T, record, details string) string {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installRecordFile), record)
+	if details != "" {
+		testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installDetailsFile), details)
+	}
+	claudeList(t, home)
+	return home
+}
+
+// TestInstalledRowsReachTheTable: an installed package is one row with .cargo as project_path,
+// a .crates2.json Cargo refuses leaves the packages listed without details and incomplete, a
+// .crates.toml Cargo refuses lists nothing, and a project_path constraint selects .cargo.
+func TestInstalledRowsReachTheTable(t *testing.T) {
+	record := "[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"
+	details := `{"installs":{"` + ripgrepKey + `":` + installInfo(`"rg"`, `"pcre2"`, "release") + `}}`
+	home := cargoHome(t, record, details)
+	cargo := filepath.Join(home, cargoHomeDir)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %v, want one installed row", rows)
+	}
+	for column, want := range map[string]string{
+		"package_name": "ripgrep", "version": "14.1.1", "source": sourceInstalled,
+		"source_file": installRecordFile, "lockfile_version": "", "resolved_kind": kindRemote,
+		"resolved_host": "github.com", "checksum_recorded": "", "checksum": "", "binaries": "rg",
+		"install_profile": "release", "install_target": "aarch64-apple-darwin",
+		"install_features": "pcre2", "install_all_features": "0", "install_no_default_features": "1",
+		"project_path": cargo, "user": "alice", "scan_complete": "1", "warning": "",
+	} {
+		if got := rows[0][column]; got != want {
+			t.Errorf("%s = %q, want %q", column, got, want)
+		}
+	}
+	if len(rows[0]) != len(RustPackagesColumns()) {
+		t.Errorf("a row has %d columns, the schema %d", len(rows[0]), len(RustPackagesColumns()))
+	}
+
+	home = cargoHome(t, record, `{"installs":{}`)
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || len(warnings(rows)) != 1 ||
+		!strings.HasPrefix(warnings(rows)[0], installDetailsFile+": ") {
+		t.Fatalf("rows = %v, want the package and a warning about .crates2.json", rows)
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && (r["scan_complete"] != "0" || r["install_profile"] != "" ||
+			r["install_all_features"] != "" || r["binaries"] != "rg") {
+			t.Errorf("row = %v, want it incomplete with its executables and no build details", r)
+		}
+	}
+
+	home = cargoHome(t, "[v1]\n\"ripgrep 14.1.1\" = [\"rg\"]\n", details)
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if len(packages(rows)) != 0 || len(rows) != 1 ||
+		!strings.Contains(rows[0]["warning"], warnSentences[warnInstallRecordMalformed]) ||
+		rows[0]["project_path"] != filepath.Join(home, cargoHomeDir) {
+		t.Errorf("rows = %v, want one malformed warning about .crates.toml", rows)
+	}
+
+	home = cargoHome(t, record, "")
+	if rows := run(t, roster(map[string]string{"alice": home}), onPath(filepath.Join(home, cargoHomeDir))); len(packages(rows)) != 1 ||
+		rows[0]["install_profile"] != "" || rows[0]["scan_complete"] != "1" {
+		t.Errorf("rows = %v, want the package, with no .crates2.json and so no build details", rows)
+	}
+	if rows := run(t, roster(map[string]string{"alice": home}), onPath(filepath.Join(home, "elsewhere"))); len(packages(rows)) != 0 {
+		t.Errorf("rows = %v, want .cargo not read for another path", rows)
+	}
+	empty := filepath.Join(t.TempDir(), "bob")
+	claudeList(t, empty)
+	if rows := run(t, roster(map[string]string{"bob": empty}), table.QueryContext{}); len(rows) != 0 {
+		t.Errorf("rows = %v, want nothing for a home with no .cargo", rows)
+	}
+}

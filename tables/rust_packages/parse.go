@@ -36,6 +36,23 @@ type lockEntry struct {
 	// ChecksumUnknown is true when whether Cargo keeps a checksum for the package depends on the
 	// workspace, so checksum_recorded is NULL.
 	ChecksumUnknown bool
+	// Installed is true for a package Cargo's install record in a home lists, whose
+	// SourceFile is .crates.toml.
+	Installed bool
+	// Binaries are the executables .crates.toml records for an installed package, sorted, and
+	// BinariesKnown is false when which list Cargo reads is not established.
+	Binaries      []string
+	BinariesKnown bool
+	// Details is true when .crates2.json records how the package was installed, in Profile,
+	// Target (empty when the record has none), Features (FeaturesKnown is false for a list past its
+	// cap), AllFeatures and NoDefaultFeatures.
+	Details           bool
+	Profile           string
+	Target            string
+	Features          []string
+	FeaturesKnown     bool
+	AllFeatures       bool
+	NoDefaultFeatures bool
 }
 
 // Listed reports whether the entry names a package, which a diagnostic row's does not.

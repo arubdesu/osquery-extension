@@ -54,6 +54,8 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Parse:             parseFile,
 	Build:             buildRows,
 	Publish:           publish,
+	// Each home's `cargo install` record lists the packages installed for the account.
+	HomeRows: installedRows,
 }
 
 // parseFile parses one lock file read in full. Each reason the file's listing is short is one
@@ -76,6 +78,15 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 			Findings: []projectscan.Warning{{Code: warnLockfileTooManyValues,
 				Limit: int64(result.ValueLimit)}}}
 	}
+	findings := fileFindings(result)
+	for index := range result.Entries {
+		result.Entries[index].SourceFile = file
+	}
+	return projectscan.Parsed[parseResult]{Value: result, Findings: findings}
+}
+
+// fileFindings returns one finding for each reason a file's listing is short.
+func fileFindings(result parseResult) []projectscan.Warning {
 	var findings []projectscan.Warning
 	if result.Truncated {
 		limit := int64(maxEntriesPerFile)
@@ -99,10 +110,7 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if result.ChecksumsIgnored {
 		findings = append(findings, projectscan.Warning{Code: warnChecksumsIgnored})
 	}
-	for index := range result.Entries {
-		result.Entries[index].SourceFile = file
-	}
-	return projectscan.Parsed[parseResult]{Value: result, Findings: findings}
+	return findings
 }
 
 // buildRows lists one row per package in a project's Cargo.lock.

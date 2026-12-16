@@ -1,6 +1,6 @@
 # `rust_packages`
 
-One row per package that a project on this host pins in the `Cargo.lock` at its root. It is an inventory of the lock files Cargo writes: which package, at which version, fetched from which registry index or git host, with which checksum. It does not resolve packages, contact a registry or verify downloaded content, and its checksums are what the file states, not a verification of anything built. Security uses it to hunt for vulnerable or compromised crate versions when an advisory comes out, platform teams use the range of versions in use, and IT and operations use it to find packages fetched from git or from a registry other than crates.io.
+One row per package that a project on this host pins in the `Cargo.lock` at its root, and one per package `cargo install` installed for an account into its home's `.cargo`, with the executables it put there. It is an inventory of the lock files Cargo writes: which package, at which version, fetched from which registry index or git host, with which checksum. It does not resolve packages, contact a registry or verify downloaded content, and its checksums are what the file states, not a verification of anything built. Security uses it to hunt for vulnerable or compromised crate versions when an advisory comes out, platform teams use the range of versions in use, and IT and operations use it to find packages fetched from git or from a registry other than crates.io.
 
 Core osquery has no table for Rust packages. The name says rust rather than cargo because the rows are Rust packages, as `js_packages` names the language its several package managers serve, and Cargo is the one tool that writes them.
 
@@ -88,11 +88,38 @@ The parser is tested against unmodified files from public repositories, one for 
 
 - A project that the user never opened in one of the clients above. A Rust project worked on only from a terminal is not listed, unless a query names it with `project_path` (see [Narrowing by project](#narrowing-by-project)).
 - A lock file that is not at the project root, such as the workspace root's `Cargo.lock` above a member directory a client recorded.
-- Packages installed with `cargo install`, which `~/.cargo/.crates2.json` records, and the dependencies `cargo auditable` embeds in a binary's `.dep-v0` section.
+- The dependencies `cargo auditable` embeds in a binary's `.dep-v0` section, and the packages an installed binary was built from. Installed packages themselves are read from each home (see "Installed packages").
 - A value whose grammar this table does not port: a source URL outside the URL allowlist. Cargo may refuse a file with one that this table lists, so its packages are listed with `scan_complete = 0` and a `values_unchecked` row.
 - A recorded project outside the account's home, on another host, or recorded as an unusable path. Each is counted in a `warning` row and not read.
 - A recorded project stored somewhere other than this computer's disk: in a cloud storage provider's folder, on a network filesystem or, on Linux, a userspace filesystem such as sshfs or rclone. Such a project is counted in a `warning` row and not read, because reading it would download its content or fetch it over the network. A project stored the same way as the home is read.
 - A lock file whose content a cloud provider stores. It is not read, and a `source_cloud_placeholder` row about that file reports it.
+
+## Installed packages
+
+`cargo install` builds a package and copies its executables into the install root's `bin` folder, and records what it installed in two files in the install root. Rows for them come from each account's home, after its projects, and are read whether or not the account recorded any project. Every rule here comes from `InstallTracker` in `src/ops/common_for_install_and_uninstall.rs` in Cargo 0.101.0.
+
+- `.crates.toml` has a `[v1]` table that maps each installed package's ID, `"<name> <version> (<source>)"`, to the executables it installed. It decides which packages are installed: when Cargo loads the record it removes every `.crates2.json` entry `.crates.toml` does not list and replaces each entry's executables with the ones `.crates.toml` lists (`sync_v1`).
+- `.crates2.json` has an `installs` object that maps the same IDs to how each package was built: `bins`, `features`, `all_features`, `no_default_features`, `profile`, and optionally `version_req`, `target` and `rustc`.
+- Cargo reads both files every time it installs or uninstalls, and stops with an error when either does not parse. An empty file is an empty record, and a missing one is created empty.
+
+### How the install record is read
+
+1. The table checks the query's `project_path` constraint, if any, and reads nothing for a home whose `.cargo` it does not name. It then checks the time budget.
+2. `.cargo` is probed as a project's directory is. A missing `.cargo` is silent. One in a cloud storage provider's folder, or on a network or userspace filesystem the home is not on, is one `cargo_home_stored_elsewhere` row and is not read. A probe that fails for another reason is one row with the read failure's code.
+3. After checking the budget again, `.crates.toml` is read with the same containment and caps as a lock file, at most 4 MiB. A missing file lists nothing. A read failure is one row about `.crates.toml` and lists nothing.
+4. `.crates.toml` is parsed as Cargo's `CrateListingV1`: UTF-8, TOML within the same decode limits as a lock file, and a `v1` table whose keys are package IDs and whose values are arrays of strings. Each key is read as Cargo's `PackageId` deserializer reads one: the name up to the first space, a semantic version up to the next, and a source in parentheses that `SourceId::from_url` reads (`registry+`, `sparse+`, `git+` or `path+`). A file Cargo refuses is one `rust_install_record_malformed` row and lists nothing. Other top-level keys are ignored, as Cargo ignores them.
+5. Each package's name and version are checked as on a lock file row, and its source gives `resolved_kind` and `resolved_host` by the rules in "How a Cargo.lock is read". Its executables are deduplicated and sorted, as Cargo's set keeps them, and each is checked against the executable grammar. Two keys Cargo reads as the same package ID, such as the same registry written with and without a trailing `/`, are one package to Cargo, which keeps the last list in file order: they are one row with `binaries` empty. Keys with the same name and version where one source is outside the URL allowlist may be one package ID, and are each listed with `binaries` empty. Both are counted in `values_unchecked`.
+6. After checking the budget again, `.crates2.json` is read the same way. A missing or empty file gives no build details, which is what Cargo has then too.
+7. `.crates2.json` is parsed as Cargo's `CrateListingV2`: UTF-8, one JSON object with a required `installs` object, each value an object with the required fields above of the types serde reads (arrays of strings, booleans and a string), the optional ones a string or null, other keys any JSON value, and nothing after the object. A named field written twice is refused, as serde refuses it, and a package ID written twice in `installs` keeps its last value, as serde_json does. Each key must be a package ID Cargo reads. A file Cargo refuses is a `rust_install_record_malformed` row about `.crates2.json`. A file with a UTF-16 surrogate escape, a number past a 64-bit float's range, or nesting past 120 levels, near serde_json's limit of 128, is a value Cargo may refuse and this table does not decide, and is a `rust_install_record_unchecked` row. In both cases the packages `.crates.toml` lists are still listed, without build details and with `scan_complete = 0`, because they are still installed and Cargo will refuse to install or uninstall until the file is fixed.
+8. Each package's build details come from the `.crates2.json` record whose key Cargo reads as the same package ID. A package with no such record has no build details, as Cargo then fills in defaults rather than reading them. A package with several such records, or with a record whose source is outside the URL allowlist and that may be its ID, gets none, and is counted in `values_unchecked`. The executables always come from `.crates.toml`, which Cargo keeps over `.crates2.json`'s.
+9. The profile, target and each feature are checked against their grammars. A value that fails is left out and its record is counted once in `values_dropped`. A feature list longer than 1,024 is not reported and is counted the same way.
+10. Each package is a row with `source = 'installed'`, `project_path` the home's `.cargo`, `source_file = '.crates.toml'`, an empty `lockfile_version` and a NULL `checksum_recorded`, as the record has no checksum. Its rows are complete when neither file had a finding and the budget did not stop the read. Each finding is one warning row naming the file it is about.
+
+### What the install record does not cover
+
+- An install root other than `.cargo` in the home. Cargo installs into the `--root` given to `cargo install`, otherwise `CARGO_INSTALL_ROOT`, otherwise the `install.root` setting of a Cargo configuration file, otherwise `CARGO_HOME`, and only otherwise the home's `.cargo`. The first three and `CARGO_HOME` belong to the account's environment or command line, or to configuration files this table does not read, so packages installed elsewhere are not listed and nothing reports them.
+- Whether the executables are still in `bin`, or were changed after Cargo installed them. The record says what Cargo installed, and an executable removed by hand stays in it.
+- Executables installed other ways, such as `cargo binstall` without its Cargo record, `rustup` components or a system package manager.
 
 ## Columns
 
@@ -101,23 +128,29 @@ The parser is tested against unmodified files from public repositories, one for 
 | `package_name` | TEXT | The package name as the lock file writes it, which is the name the package's own manifest uses. crates.io does not allow two names that differ only by `-` and `_` |
 | `version` | TEXT | The version the lock file pins, a semantic version |
 | `relationship` | TEXT | Always empty, as a `Cargo.lock` does not say which packages the project declares (see "Packages with no source") |
-| `source` | TEXT | `lockfile` on every package row, empty on a diagnostic row |
-| `source_file` | TEXT | `Cargo.lock` on a package row and on a warning row about the lock file |
-| `lockfile_version` | TEXT | `1`, `2`, `3` or `4`: the format Cargo reads the file as, empty when it depends on the workspace |
+| `source` | TEXT | `lockfile` for a package a project's `Cargo.lock` pins, `installed` for a package a home's `.crates.toml` lists, empty on a diagnostic row |
+| `source_file` | TEXT | `Cargo.lock` or `.crates.toml` on a package row, and the file a warning row is about: `Cargo.lock`, `.crates.toml` or `.crates2.json` |
+| `lockfile_version` | TEXT | `1`, `2`, `3` or `4`: the format Cargo reads the file as, empty when it depends on the workspace, and on an installed row |
 | `resolved_kind` | TEXT | `remote` for a registry, `git` for a git repository, `local` for a package on this disk or a registry on this disk |
 | `resolved_host` | TEXT | The host of the registry index or git repository, with a port when the URL has one. Empty for a `local` package and for a URL outside the allowlist |
-| `checksum_recorded` | INTEGER | `1` when the file has a checksum Cargo keeps for the package, `0` when it has none, as for a package from git or on this disk, and NULL when whether Cargo keeps one depends on the workspace |
+| `checksum_recorded` | INTEGER | `1` when the file has a checksum Cargo keeps for the package, `0` when it has none, as for a package from git or on this disk, and NULL when whether Cargo keeps one depends on the workspace, and on every installed row, as the install record has no checksum |
 | `checksum` | TEXT | The SHA-256 digest of the package's `.crate` file in lowercase hexadecimal, as Cargo writes it. `checksum_recorded = 1` with no checksum is a value this table does not report, which a `values_dropped` row also counts |
-| `project_path` | TEXT | The project's directory (see "What reaches a column") |
+| `binaries` | TEXT | On an installed row, the executables `.crates.toml` records the install put in the install root's `bin` folder, with the platform's suffix such as `.exe`, sorted and joined by commas. Empty when which list Cargo reads is not established, and on a lock file row |
+| `install_profile` | TEXT | On an installed row, the profile `.crates2.json` records the package was built with, such as `release` or `debug`. Empty when `.crates2.json` has no record Cargo keeps for the package, and on a lock file row |
+| `install_target` | TEXT | The target triple `.crates2.json` records, empty when it records none, as for a package installed before Cargo recorded it |
+| `install_features` | TEXT | The features named with `--features` that `.crates2.json` records, sorted and joined by commas |
+| `install_all_features` | INTEGER | `1` when `.crates2.json` records `--all-features`, `0` when it records that it was not given, NULL when there is no record |
+| `install_no_default_features` | INTEGER | `1` when `.crates2.json` records `--no-default-features`, `0` when it records that it was not given, NULL when there is no record |
+| `project_path` | TEXT | The project's directory, or the home's `.cargo` on an installed row (see "What reaches a column") |
 | `user` | TEXT | The account the project was found for |
 | `uid` | BIGINT | The account's uid, matching core osquery's per-user tables. On Windows the last part of the SID |
 | `user_id` | TEXT | The whole SID on Windows, the uid on macOS and Linux |
-| `scan_complete` | INTEGER | `1` when the row's lock file was read in full with nothing left out and the scan of its project was not stopped partway, `0` otherwise and on every diagnostic row |
+| `scan_complete` | INTEGER | `1` when the row's lock file or install record was read in full with nothing left out and the scan of its project was not stopped partway, `0` otherwise and on every diagnostic row |
 | `warning` | TEXT | Empty on a package row. A diagnostic sentence on a warning row (see "Warning codes") |
 
 ### Column order
 
-The columns run in the order `js_packages` uses: the package a hunt filters on, its version, how the lock file records the project's dependence on it, the kind of record and the file it comes from, where it is fetched from, what the lock file records to verify it, the project and user it was found for, and whether the project's listing is complete.
+The columns run in the order `js_packages` uses: the package a hunt filters on, its version, how the lock file records the project's dependence on it, the kind of record and the file it comes from, where it is fetched from, what the lock file records to verify it, what an install put on disk and how it was built, the project and user it was found for, and whether the project's listing is complete.
 
 ### What `scan_complete` means
 
@@ -154,6 +187,10 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | the source | at most 2,048 bytes, read for its kind and host as above. The host is reported only from a URL in the URL allowlist | a URL outside the allowlist: `values_unchecked`, and the kind is still reported. A longer source: a value |
 | the source, for a credential | a query other than the `branch`, `ref`, `rev` and `tag` of a git reference, a password, a user name other than `git`, a known credential format anywhere in the value, or a redactable string in the query or fragment | only the kind and the host are reported, and the package is listed: each is counted in `values_dropped` |
 | `checksum` | 64 lowercase hexadecimal digits | a value |
+| `binaries`, each | ASCII letters, digits, `_`, `.` and `-`, not starting with `.` or `-`, at most 128 bytes, at most 1,024 in one package. Cargo writes a target name with the platform's suffix | a value, counted once for the package, and the others are still reported. A list past the cap is not reported |
+| `install_profile` | ASCII letters, digits, `_` and `-`, not starting with `-`, at most 64 bytes | a value |
+| `install_target` | ASCII letters, digits, `_`, `.` and `-`, not starting with `.` or `-`, at most 128 bytes. A path to a target specification file is outside it | a value |
+| `install_features`, each | a feature as `--features` names it: `name`, `dep:name`, `package/name` or `package?/name`, of ASCII letters, digits, `_`, `+`, `.` and `-`, at most 128 bytes, at most 1,024 in one package | a value, counted once for the package with the profile and target, and the others are still reported. A list past the cap is not reported |
 | any of the above | contains a known credential format, such as `ghp_` followed by thirty-six characters or an AWS access key id | the same as for the value |
 | packages in one file | at most 10,000 | `entries_truncated` |
 | records in one file | at most 20,000 package records read, counting records that are later dropped | `entries_truncated` with `limit=20000`, and the rest of the file is not read |
@@ -168,32 +205,40 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 
 | Code | Sentence | Details |
 | --- | --- | --- |
-| `source_unreadable` | this lock file could not be read, so what it records is missing from this project's rows | `reason=`, the failure class |
-| `source_too_large` | this lock file is larger than the limit this scan reads, so what it records is missing from this project's rows | `limit=`, in bytes |
-| `source_link_refused` | this lock file is a symbolic link this scan did not follow, so what it records is missing from this project's rows | none |
-| `project_read_refused` | a lock file in a recorded project was refused by a safety check rather than being absent, so it exists and was deliberately not read | `reason=hard_link` or `reason=owner_mismatch` |
-| `source_userspace_filesystem` | a lock file in a recorded project is on a filesystem implemented in userspace, where a read may fetch its contents on demand, and was not read | `count=1` |
-| `source_cloud_placeholder` | the content of this lock file is stored by a cloud storage provider and was not read, so its packages are missing from this project's rows | none |
+| `source_unreadable` | this lock file or install record could not be read, so what it records is missing from this project's rows | `reason=`, the failure class |
+| `source_too_large` | this lock file or install record is larger than the limit this scan reads, so what it records is missing from this project's rows | `limit=`, in bytes |
+| `source_link_refused` | this lock file or install record is a symbolic link this scan did not follow, so what it records is missing from this project's rows | none |
+| `project_read_refused` | a lock file or install record in a recorded project was refused by a safety check rather than being absent, so it exists and was deliberately not read | `reason=hard_link` or `reason=owner_mismatch` |
+| `source_userspace_filesystem` | a lock file or install record in a recorded project is on a filesystem implemented in userspace, where a read may fetch its contents on demand, and was not read | `count=1` |
+| `source_cloud_placeholder` | the content of this lock file or install record is stored by a cloud storage provider and was not read, so its packages are missing from this project's rows | none |
 | `rust_lockfile_malformed` | this Cargo.lock could not be parsed as TOML, or has a structure, source, package ID or version Cargo refuses, so none of its packages are listed | `line=`, the line of the first syntax error, when it is known |
 | `rust_lockfile_version_unsupported` | this Cargo.lock declares a format version this table does not read, so none of its packages are listed | none |
-| `rust_lockfile_too_many_values` | this Cargo.lock has more TOML keys, values and tables, more dots in a key, or deeper nesting of TOML arrays and tables than this scan decodes, or would take more memory to decode than this scan allows, so none of its packages are listed | `limit=32` for the nesting depth, `limit=8` for the dots in a key, `limit=150000` for the values, `limit=268435456` for the decode estimate |
-| `rust_lockfile_number_unreadable` | this Cargo.lock has a number past the range this scan's decoder reads, so none of its packages are listed | `line=`, the line of the number |
+| `rust_lockfile_too_many_values` | this TOML file has more keys, values and tables, more dots in a key, or deeper nesting of TOML arrays and tables than this scan decodes, or would take more memory to decode than this scan allows, so none of its packages are listed | `limit=32` for the nesting depth, `limit=8` for the dots in a key, `limit=150000` for the values, `limit=268435456` for the decode estimate |
+| `rust_lockfile_number_unreadable` | this TOML file has a number past the range this scan's decoder reads, so none of its packages are listed | `line=`, the line of the number |
 | `rust_lockfile_checksums_ignored` | this Cargo.lock records checksums in its [metadata] table, and Cargo discards every checksum the file records when it reads the file as format 2 or later, which it does here or may do depending on the workspace, or matches a [metadata] key to a package by rules that depend on the workspace, so no checksum is reported for its packages, and checksum_recorded is NULL where whether Cargo keeps one is not established | none |
-| `entries_dropped` | entries in this Cargo.lock have a name or version outside the Rust package grammar, longer than this table reports, or containing a known credential format, or are replaced through a [replace] table, whose replacement is listed in its place when the file records it, and are not listed | `count=` |
-| `values_dropped` | values in this Cargo.lock, a package's source or checksum, are outside their grammar, longer than this table reports, or contain a known credential format, a query a git reference does not explain, a password or a user name other than git, so they are not reported, and the packages are listed without them, and a source's kind and host are still reported when they pass their checks | `count=` |
-| `values_unchecked` | values in this Cargo.lock, a source URL outside the URL allowlist in a package, a dependency, a [replace] target, an unused patch or a [metadata] key, or a replaced package on this disk that also lists dependencies, are in a form Cargo reads and this table does not check, so Cargo may refuse the file, and its packages are listed, without the host of a URL outside the URL allowlist | `count=` |
-| `entries_truncated` | this Cargo.lock lists more packages than this scan reads, so packages past the limit are not listed, and its format version and checksums are reported only where the packages read establish them | `limit=10000` for the package cap, or `limit=20000` when the record cap stopped the read |
+| `entries_dropped` | entries in this Cargo.lock or install record have a name or version outside the Rust package grammar, longer than this table reports, or containing a known credential format, or are replaced through a [replace] table, whose replacement is listed in its place when the file records it, and are not listed | `count=` |
+| `values_dropped` | values in this Cargo.lock or install record, a package's source, checksum, executables, profile, target or features, are outside their grammar, longer or more numerous than this table reports, or contain a known credential format, a query a git reference does not explain, a password or a user name other than git, so they are not reported, and the packages are listed without them, and a source's kind and host are still reported when they pass their checks | `count=` |
+| `values_unchecked` | values in this Cargo.lock or install record, a source URL outside the URL allowlist in a package, a dependency, a [replace] target, an unused patch or a [metadata] key, a replaced package on this disk that also lists dependencies, or install record keys Cargo may read as one package, are in a form Cargo reads and this table does not check, so Cargo may refuse the file or read it differently, and its packages are listed, without the host of a URL outside the URL allowlist, and without the executables or build details of a package whose record is not established | `count=` |
+| `entries_truncated` | this Cargo.lock or install record lists more packages than this scan reads, so packages past the limit are not listed, and a Cargo.lock's format version and checksums are reported only where the packages read establish them | `limit=10000` for the package cap, or `limit=20000` when the record cap stopped the read |
+
+**About an account's install record.** `project_path` is the home's `.cargo`, and the sentence starts with `.crates.toml: ` or `.crates2.json: `. The read failure codes above, and `entries_dropped`, `values_dropped`, `values_unchecked`, `entries_truncated`, `rust_lockfile_too_many_values` and `rust_lockfile_number_unreadable`, are reported about these files too. A finding about either file marks the account's installed rows `scan_complete = 0`.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `rust_install_record_malformed` | Cargo refuses this install record, as it is not UTF-8, TOML or JSON, or has a structure, package ID or version Cargo does not read, and Cargo will not install or uninstall for this account until it is fixed, so a .crates.toml Cargo refuses lists no packages, and with a .crates2.json Cargo refuses the packages .crates.toml lists are listed without how they were built | `line=`, for a `.crates.toml` TOML syntax error, when it is known |
+| `rust_install_record_unchecked` | this .crates2.json has a value Cargo may refuse that this table does not check, a UTF-16 surrogate escape, a number past the range of a 64-bit float or deep nesting, so the packages .crates.toml lists are listed without how they were built | none |
+| `cargo_home_stored_elsewhere` | this .cargo folder is stored with a cloud storage provider, or on a network or userspace filesystem unlike this account's home, and was not read, so the packages installed with cargo install are not listed | `reason=cloud_placeholder`, `network_filesystem` or `userspace_filesystem`. It names `.crates.toml` |
 
 **About finding the user's projects, a named `project_path`, and a user that was not scanned, and the descriptive rows.** These codes and sentences are the ones the [go_modules](../go_modules/README.md) table reports, worded for packages and lock files, with `Cargo.lock` as the file a `project_path_without_rows` row names. A `_during_home` code marks the package rows of the project it stopped in `scan_complete = 0`. The descriptive rows, whose sentences start with "recorded project", describe what the table reads rather than something it failed to read.
 
 ## What reaches a column
 
-Every column has a value from a closed set, an integer, a value checked against the package name, version, host or checksum grammar above, the account's name and identifiers as osquery's `users` table reports them, or the project path. Each grammar is checked when the file is parsed and again when the row is reported.
+Every column has a value from a closed set, an integer, a value checked against the package name, version, host, checksum, executable, profile, target or feature grammar above, the account's name and identifiers as osquery's `users` table reports them, or the project path. Each grammar is checked when the file is parsed and again when the row is reported.
 
 - **The project path** is the one value with no grammar, because a user names their directories. It is redacted for issuer token formats and for assignments whose option name announces a credential, and it is emptied unless it is absolute, clean and inside the home it was found in. A recorded project whose absolute path is longer than 1,024 bytes is counted in `project_path_malformed` and not read. A directory that a user names after an opaque secret still reaches the column. The redaction and the emptying mean `project_path` is not a unique key. The one exception is the three warning rows about a path a `project_path` constraint names, which contain that path as the query wrote it: it is the query writer's own text, not a byte any scanned account chose.
-- **The grammars are not a guarantee against free text.** A package name or a version's build metadata can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
+- **The grammars are not a guarantee against free text.** A package name or a version's build metadata, an executable name or a feature can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
 - **The source** is reported as a kind and a host only. A lock file can contain a URL with a token in its query, a password in its user information, or a token in its path. None of them is reported, the host still is when it is valid, and each is counted in `values_dropped`.
-- **The warning column** contains a fixed sentence the table defines for each kind of problem, integers, values from closed sets, and the file-name prefix, which is `Cargo.lock`. No parser or filesystem error text reaches it, because that text can quote the file or the path.
+- **The warning column** contains a fixed sentence the table defines for each kind of problem, integers, values from closed sets, and the file-name prefix, which is `Cargo.lock`, `.crates.toml` or `.crates2.json`. No parser or filesystem error text reaches it, because that text can quote the file or the path.
 
 ## Containment and reads
 
@@ -209,6 +254,10 @@ The lock file is read the way every file in this family of tables is: from the a
 | What | Cap | When it is reached |
 | --- | --- | --- |
 | each lock file | 8 MiB. The largest public `Cargo.lock` files, of workspaces with about 1,500 packages, are under 1 MB | the file is not read, and a `source_too_large` row reports it |
+| each `.crates.toml` and `.crates2.json` | 4 MiB. One installed package's record is a few hundred bytes | the file is not read, and a `source_too_large` row about it reports it. A `.crates.toml` over the cap lists nothing, and one `.crates2.json` over it leaves the packages without build details |
+| packages from one `.crates.toml` | 10,000 | the rest are not listed, and an `entries_truncated` row reports it |
+| executables and features of one installed package | 1,024 each, of 128 bytes each | the list is not reported and is counted in `values_dropped` |
+| nesting in `.crates2.json` | 120 levels, under serde_json's limit of 128 | the file is a `rust_install_record_unchecked` row |
 | keys, dots, array separators, inline tables and table headers, counted before the file is decoded | 150,000. A `Cargo.lock` has about ten for each package | the file is not decoded, and a `rust_lockfile_too_many_values` row reports it |
 | arrays and inline tables nested | 32 deep. Cargo nests two deep | the file is not decoded, and a `rust_lockfile_too_many_values` row with `limit=32` reports it, as Cargo may read it |
 | dots in one key or table header | 8. Cargo writes at most one. The decoder's allocation for a key grows with the square of its parts | the file is not decoded, and a `rust_lockfile_too_many_values` row with `limit=8` reports it, as Cargo may read it |
@@ -296,4 +345,12 @@ One project, including one no client recorded:
 ```sql
 SELECT package_name, version, resolved_kind, scan_complete, warning FROM rust_packages
 WHERE project_path = '/Users/alice/code/service';
+```
+
+Every package installed with `cargo install` into a home's `.cargo`, with the executables it put on disk and how it was built:
+
+```sql
+SELECT user, package_name, version, resolved_kind, resolved_host, binaries, install_profile,
+  install_features, scan_complete
+FROM rust_packages WHERE source = 'installed';
 ```

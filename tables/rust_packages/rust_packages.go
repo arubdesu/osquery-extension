@@ -1,23 +1,27 @@
 // Package rust_packages implements the rust_packages table: one row per package a project on this
-// host pins in a Cargo.lock at its root.
+// host pins in a Cargo.lock at its root, and one per package `cargo install` recorded in a home's
+// .cargo, with the executables it installed and how it was built.
 //
-// It is an inventory of the lock files Cargo writes. It does not resolve packages or contact a
+// It is an inventory of the files Cargo writes. It does not resolve packages or contact a
 // registry, and its checksums are what the file states, not a verification of any downloaded
 // content. Core osquery has no table for Rust packages. The name says rust rather than cargo
 // because the rows are Rust packages, as js_packages names the language its several package
 // managers serve, and Cargo is the one tool that writes them.
 //
-// A row establishes what a lock file states, not what is built: a lock file can lag Cargo.toml, a
-// project can be built from another lock file, and a package can be pinned for a target or
-// feature that is never built. A row is therefore a candidate for a package advisory, to confirm
-// with Cargo in that project, rather than proof that the version is in use.
+// A lock file row establishes what a lock file states, not what is built: a lock file can lag
+// Cargo.toml, a project can be built from another lock file, and a package can be pinned for a
+// target or feature that is never built. A row is therefore a candidate for a package advisory, to
+// confirm with Cargo in that project, rather than proof that the version is in use. An installed
+// row establishes what Cargo recorded it installed, not that the executables are still on disk
+// unchanged.
 //
 // Credential handling. Every column has a value from a closed set, an integer, a value checked
-// against the Rust package name, version, host or checksum grammar, the account's name and
-// identifiers as osquery's users table reports them, or the project path. A source in a lock file
-// is reported as a kind and a host only, so its userinfo, path, query and fragment never reach a
-// column. A query a git reference does not explain, a password, a user name other than git or a
-// known credential format in a source is counted as a dropped value. The project path is the one
+// against the Rust package name, version, host, checksum, executable, profile, target or
+// feature grammar, the account's name and identifiers as osquery's users table reports them, or
+// the project path. A source in a lock file or install record is reported as a kind and a host
+// only, so its userinfo, path, query and fragment never reach a column. A query a git reference
+// does not explain, a password, a user name other than git or a known credential format in a
+// source is counted as a dropped value. The project path is the one
 // value with no grammar, because a user names their directories. It is redacted for known token
 // formats and credential-named assignments and must be absolute, clean and inside the home it was
 // found in, or it is emptied. A directory a user names after an opaque secret still reaches the
@@ -28,6 +32,8 @@ package rust_packages
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -49,8 +55,8 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		// declares. The column is kept so a query can combine this table with js_packages and
 		// python_project_packages.
 		table.TextColumn("relationship"),
-		// What the row's package record comes from: lockfile on every package row, empty on a
-		// diagnostic row.
+		// What the row's package record comes from: lockfile for a project's Cargo.lock, installed
+		// for a package .crates.toml in a home's .cargo lists, empty on a diagnostic row.
 		table.TextColumn("source"),
 		// The lock file the row came from, and the format version Cargo reads it as: 3 or 4 as
 		// the file declares, 1 or 2 for a file with no version, empty when which of the two Cargo
@@ -67,6 +73,19 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		// value this table could not use.
 		table.IntegerColumn("checksum_recorded"),
 		table.TextColumn("checksum"),
+		// On an installed row: the executables .crates.toml records the install put in the install
+		// root's bin folder, sorted and joined by commas, empty when which list Cargo reads is not
+		// established. Then how .crates2.json records the package was built: the profile, the
+		// target triple when recorded, the features named with --features, sorted and joined by
+		// commas, and whether --all-features and --no-default-features were given. These are empty,
+		// and the two integers NULL, when .crates2.json has no record Cargo keeps for the package,
+		// and on every lock file row.
+		table.TextColumn("binaries"),
+		table.TextColumn("install_profile"),
+		table.TextColumn("install_target"),
+		table.TextColumn("install_features"),
+		table.IntegerColumn("install_all_features"),
+		table.IntegerColumn("install_no_default_features"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
@@ -110,12 +129,16 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 // resolved_kind column. Every value comes from a constant in this package, and the check makes
 // that a fact rather than a claim.
 var (
-	allowedSourceFiles = setOf(projectFiles...)
-	allowedKinds       = setOf(kindRemote, kindGit, kindLocal)
+	allowedSourceFiles = setOf(append(slices.Clone(projectFiles), installRecordFile,
+		installDetailsFile)...)
+	allowedKinds = setOf(kindRemote, kindGit, kindLocal)
 )
 
-// sourceLockfile is the source column's value on every package row.
-const sourceLockfile = "lockfile"
+// The source column's values on a lock file row and an installed row.
+const (
+	sourceLockfile  = "lockfile"
+	sourceInstalled = "installed"
+)
 
 // setOf returns a set with the given members.
 func setOf(members ...string) map[string]struct{} {
@@ -140,11 +163,15 @@ func publish(r row) map[string]string {
 	published["relationship"] = ""
 	published["source_file"] = projectscan.ClosedValue(entry.SourceFile, allowedSourceFiles)
 	published["source"] = ""
-	if published["source_file"] != "" && entry.Listed() {
+	switch {
+	case published["source_file"] == "" || !entry.Listed():
+	case entry.Installed && published["source_file"] == installRecordFile:
+		published["source"] = sourceInstalled
+	case !entry.Installed && published["source_file"] == cargoLockFile:
 		published["source"] = sourceLockfile
 	}
 	published["lockfile_version"] = ""
-	if validLockfileVersion(entry.LockfileVersion) {
+	if validLockfileVersion(entry.LockfileVersion) && !entry.Installed {
 		published["lockfile_version"] = entry.LockfileVersion
 	}
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)
@@ -160,5 +187,37 @@ func publish(r row) map[string]string {
 	if validChecksum(entry.Checksum) && entry.ChecksumRecorded && !entry.ChecksumUnknown {
 		published["checksum"] = entry.Checksum
 	}
+	publishInstall(published, entry)
 	return published
+}
+
+// publishInstall sets the install columns, each checked again against its grammar: a list is
+// reported only when every member passes.
+func publishInstall(published map[string]string, entry lockEntry) {
+	for _, column := range []string{"binaries", "install_profile", "install_target",
+		"install_features", "install_all_features", "install_no_default_features"} {
+		published[column] = ""
+	}
+	if published["source"] != sourceInstalled {
+		return
+	}
+	if entry.BinariesKnown && len(entry.Binaries) <= maxBinaries &&
+		!slices.ContainsFunc(entry.Binaries, func(name string) bool { return !validBinary(name) }) {
+		published["binaries"] = strings.Join(entry.Binaries, ",")
+	}
+	if !entry.Details {
+		return
+	}
+	if validProfile(entry.Profile) {
+		published["install_profile"] = entry.Profile
+	}
+	if validTarget(entry.Target) {
+		published["install_target"] = entry.Target
+	}
+	if entry.FeaturesKnown && len(entry.Features) <= maxFeatures &&
+		!slices.ContainsFunc(entry.Features, func(name string) bool { return !validFeature(name) }) {
+		published["install_features"] = strings.Join(entry.Features, ",")
+	}
+	published["install_all_features"] = utils.BoolToIntString(entry.AllFeatures)
+	published["install_no_default_features"] = utils.BoolToIntString(entry.NoDefaultFeatures)
 }
