@@ -1,35 +1,40 @@
 // Package ruby_packages implements the ruby_packages table: one row per gem a Bundler lockfile at
-// the root of a project on this host pins, Gemfile.lock or gems.locked.
+// the root of a project on this host pins, Gemfile.lock or gems.locked, and one per gem installed
+// in a gem directory this table reads: in each home, a version manager's Rubies in it, each
+// recorded project, and the system directories of macOS's, Homebrew's and other shared Rubies.
 //
-// It is an inventory of the lockfiles Bundler writes. It does not resolve gems, contact a gem
-// server or run Ruby, and its checksums are what the file states, not a verification of any
-// installed gem. No core osquery table reads gems: this table reads what a project's lockfile pins,
-// which exists before `bundle install` and after the installed gems are gone.
+// A lockfile row, source = 'lockfile', establishes what a lockfile states, not what is installed:
+// a lockfile can lag the Gemfile, a project can be installed from another lockfile, and a
+// lockfile lists a variant of a gem for every platform it was resolved for, while an install
+// picks the one for its own platform. An installed row, source = 'installed', establishes that a
+// gem's specification is in a gem directory, which is where RubyGems loads the gem's code from,
+// with gem_dir naming the directory. Neither runs Ruby, resolves gems or contacts a gem server.
 //
-// A row establishes what a lockfile states, not what is installed: a lockfile can lag the Gemfile,
-// a project can be installed from another lockfile, and a lockfile lists a variant of a gem for
-// every platform it was resolved for, while an install picks the one for its own platform. A row
-// is therefore a candidate for a gem advisory, to confirm with Bundler in that project, rather
-// than proof that the version is in use.
-//
-// The file is read as Bundler::LockfileParser reads it at Bundler 4.1.2, and a file Bundler raises
-// an error for lists nothing. A Gemfile and a .gemspec are Ruby code and are never read.
+// The lockfile is read as Bundler::LockfileParser reads it at Bundler 4.1.2, and a file Bundler
+// raises an error for lists nothing. An installed gem is read from the stub comment lines of its
+// gem specification, as Gem::StubSpecification reads them at RubyGems 4.1.2, and the Ruby code
+// below them is never read or run. A Gemfile, gems.rb and a project's own .gemspec are Ruby code
+// and are never read.
 //
 // Credential handling. Every column has a value from a closed set, an integer, a value checked
 // against the RubyGems name, version, platform, host or checksum grammar, the account's name and
-// identifiers as osquery's users table reports them, or the project path. A section's remote is
-// reported as a kind and a host only, so its userinfo, path, query and fragment never reach a
-// column. A user other than git, a password, a query or a known credential format in a remote is
-// counted as a dropped value. The project path is the one value with no grammar, because a user
-// names their directories, and it is checked as every table of this family checks it
-// (projectscan.PublishedPath).
+// identifiers as osquery's users table reports them, the project path, or a gem directory. A
+// section's remote is reported as a kind and a host only, so its userinfo, path, query and
+// fragment never reach a column. A user other than git, a password, a query or a known credential
+// format in a remote is counted as a dropped value. The project path and a gem directory in a
+// home are the values with no grammar, because a user names their directories, and are checked
+// as every table of this family checks a path (projectscan.PublishedPath). A system gem
+// directory is checked against a path grammar. .bundle/config can contain gem server
+// credentials, and only BUNDLE_PATH is kept from it.
 package ruby_packages
 
 import (
 	"context"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -50,10 +55,15 @@ func RubyPackagesColumns() []table.ColumnDefinition {
 		// a gem from a PATH section declares it, indirect when the file has DEPENDENCIES and it is
 		// neither, and empty when the file has none or a cap leaves it unknown.
 		table.TextColumn("relationship"),
-		// lockfile for every gem row, and empty on a diagnostic row.
+		// lockfile for a gem a lockfile pins, installed for one a gem directory has, and empty on a
+		// diagnostic row.
 		table.TextColumn("source"),
-		// The lockfile the row came from, and the Bundler version its BUNDLED WITH section records.
+		// The lockfile the row came from, or for an installed gem specifications or
+		// specifications/default, the directory of the gem directory its specification is in, and
+		// the gem directory, empty on a lockfile row.
 		table.TextColumn("source_file"),
+		table.TextColumn("gem_dir"),
+		// The Bundler version the lockfile's BUNDLED WITH section records.
 		table.TextColumn("bundler_version"),
 		// remote for a GEM section with http or https servers, git, local for a PATH section or a
 		// file gem server, or plugin for a PLUGIN SOURCE section, and the host of a GEM section's
@@ -66,6 +76,11 @@ func RubyPackagesColumns() []table.ColumnDefinition {
 		// sha256 checksum as `sha256=<hex>`.
 		table.IntegerColumn("checksum_recorded"),
 		table.TextColumn("checksum"),
+		// On an installed row, 1 when the gem lists native extensions and RubyGems' build marker,
+		// gem.build_complete, is in the gem directory's extensions for it, 0 when it lists some and
+		// none is, and NULL when it lists none, is a default gem, or the marker could not be looked
+		// for. NULL on a lockfile row.
+		table.IntegerColumn("extension_built"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
@@ -95,7 +110,13 @@ func RubyPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
+	deadline := time.Now().Add(fsscan.WalkTimeout())
 	found := scanner.DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	// The system gem directories belong to no account and no project, so a query that names
+	// either does not read them.
+	if userFilter == nil && pathFilter == nil {
+		found = append(found, systemRows(ctx, deadline)...)
+	}
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {
 		rows = append(rows, publish(r))
@@ -106,15 +127,19 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 // The closed sets checked before a row is reported. Every value comes from a constant in this
 // package, and the check makes that a fact rather than a claim.
 var (
-	allowedSourceFiles   = map[string]struct{}{gemfileLockFile: {}, gemsLockedFile: {}}
+	allowedSourceFiles = map[string]struct{}{gemfileLockFile: {}, gemsLockedFile: {},
+		bundleConfigFile: {}, specDir: {}, defaultSpecDir: {}}
 	allowedRelationships = map[string]struct{}{relationshipDirectRoot: {},
 		relationshipDirectWorkspace: {}, relationshipIndirect: {}}
 	allowedKinds     = map[string]struct{}{kindRemote: {}, kindGit: {}, kindLocal: {}, kindPlugin: {}}
 	allowedChecksums = map[string]struct{}{checksumYes: {}, checksumNo: {}}
 )
 
-// sourceLockfile is the source column's value for a gem a lockfile pins.
-const sourceLockfile = "lockfile"
+// The source column's values: a gem a lockfile pins, and one a gem directory has.
+const (
+	sourceLockfile  = "lockfile"
+	sourceInstalled = "installed"
+)
 
 // publish converts a row to the strings osquery receives, applying each column's rule.
 func publish(r row) map[string]string {
@@ -132,8 +157,16 @@ func publish(r row) map[string]string {
 	published["source_file"] = projectscan.ClosedValue(entry.SourceFile, allowedSourceFiles)
 	published["source"] = ""
 	if published["source_file"] != "" && entry.Listed() {
-		published["source"] = sourceLockfile
+		published["source"] = map[bool]string{false: sourceLockfile, true: sourceInstalled}[entry.Installed]
 	}
+	published["gem_dir"] = ""
+	switch {
+	case entry.SystemDir:
+		published["gem_dir"] = publishedSystemDir(entry.GemDir)
+	case entry.Installed:
+		published["gem_dir"] = projectscan.PublishedPath(entry.GemDir, r.Home)
+	}
+	published["extension_built"] = projectscan.ClosedValue(entry.ExtensionBuilt, allowedChecksums)
 	published["bundler_version"] = ""
 	if validVersion(entry.BundlerVersion) {
 		published["bundler_version"] = entry.BundlerVersion

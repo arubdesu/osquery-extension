@@ -18,6 +18,12 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
+// init leaves the system gem directories out of every test, which would otherwise read this
+// host's. TestSystemGemDirectories substitutes directories of its own.
+func init() {
+	systemRoots = func() []systemRoot { return nil }
+}
+
 // wantUID is the uid column the test account reports.
 var wantUID, _ = testutil.Account()
 

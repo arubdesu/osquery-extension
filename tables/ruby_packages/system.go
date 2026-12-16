@@ -1,0 +1,154 @@
+package ruby_packages
+
+import (
+	"context"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// The system gem directories are the ones outside every home that a Ruby installed for every
+// account uses, at fixed paths with a listing only where a component is a version:
+//
+//   - macOS's own Ruby: its default gem directory in Ruby.framework, and `/Library/Ruby/Gems/<ABI
+//     version>`, where `sudo gem install` installs for it (Gem.default_dir as /usr/bin/ruby
+//     reports it on macOS 27)
+//   - Homebrew's Ruby: `<prefix>/lib/ruby/gems/<ABI version>`, where its operating_system.rb
+//     makes `gem install` install, and the default gems in each keg,
+//     `<prefix>/Cellar/ruby[@<version>]/<version>/lib/ruby/gems/<ABI version>` (Formula/r/ruby.rb
+//     in Homebrew/homebrew-core), for the prefixes /opt/homebrew and /usr/local on macOS and
+//     /home/linuxbrew/.linuxbrew on Linux
+//   - a Ruby built with its default prefix, `/usr/local/lib/ruby/gems/<ABI version>`
+//   - ruby-install run as root, `/opt/rubies/<ruby>-<version>` (ruby-install.sh at v0.10.2), which
+//     chruby reads too, and rvm's multi-user installation in /usr/local/rvm (scripts/initialize
+//     at 1.29.12)
+//
+// A Linux distribution's packaged Ruby and gems are not read: the OS package tables list the
+// packages, and their gem directories are the distribution's own layout. A system directory is
+// read with its own owner as the owner its files must have, or root, as a home's are read with
+// the account's, and its symbolic links, such as Ruby.framework's Current, are not followed and
+// not reported. Its rows belong to no account, so `user` and `project_path` are empty, and a
+// query that names a user or a project path does not read them.
+
+// systemRoot is a fixed directory and the steps from it to gem directories.
+type systemRoot struct {
+	base  string
+	steps []step
+}
+
+// homebrewRubyName is a keg directory of Homebrew's Ruby formula or a versioned one.
+var homebrewRubyName = func(name string) bool { return name == "ruby" || strings.HasPrefix(name, "ruby@") }
+
+// systemRoots returns the system directories read on this platform, a variable so tests can
+// substitute directories of their own.
+var systemRoots = defaultSystemRoots
+
+// defaultSystemRoots are the system directories read on this platform.
+func defaultSystemRoots() []systemRoot {
+	homebrew := func(prefix string) []systemRoot {
+		return []systemRoot{
+			{prefix + "/lib/ruby/gems", []step{list(anyName)}},
+			{prefix + "/Cellar", append([]step{list(homebrewRubyName), list(anyName)}, rubyPrefix...)},
+		}
+	}
+	shared := []systemRoot{
+		{"/usr/local/lib/ruby/gems", []step{list(anyName)}},
+		{"/opt/rubies", append([]step{list(anyName)}, rubyPrefix...)},
+		{"/usr/local/rvm/rubies", append([]step{list(anyName)}, rubyPrefix...)},
+		{"/usr/local/rvm/gems", []step{list(anyName)}},
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		roots := []systemRoot{
+			{"/Library/Ruby/Gems", []step{list(anyName)}},
+			{"/System/Library/Frameworks/Ruby.framework/Versions",
+				[]step{list(anyName), fixed("usr/lib/ruby/gems"), list(anyName)}},
+		}
+		roots = append(roots, homebrew("/opt/homebrew")...)
+		// /usr/local/lib/ruby/gems is Intel Homebrew's and a source build's alike.
+		roots = append(roots, systemRoot{"/usr/local/Cellar",
+			append([]step{list(homebrewRubyName), list(anyName)}, rubyPrefix...)})
+		return append(roots, shared...)
+	case "linux":
+		return append(homebrew("/home/linuxbrew/.linuxbrew"), shared...)
+	}
+	return nil
+}
+
+// maxSystemRows bounds the gem rows the system directories give one query, as maxRows bounds the
+// homes'.
+const maxSystemRows = maxRows
+
+// systemRows lists the gems of the system gem directories, within the time budget the query
+// started with. A stop for the budget or a cancellation is a ruby_system_scan_stopped row, and
+// the rows of the directory it stopped in are incomplete.
+func systemRows(ctx context.Context, deadline time.Time) []row {
+	cont := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
+	var rows []row
+	listed := 0
+	for _, root := range systemRoots() {
+		owner, ok := dirOwner(root.base)
+		if !ok {
+			continue
+		}
+		// The reads start at the root's parent, as OpenBeneath opens components below its base.
+		base, start := filepath.Dir(root.base), filepath.Base(root.base)
+		reader := gemReader{base: base, owner: owner, cont: cont,
+			read: func(rel string) ([]byte, error) {
+				return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, owner))
+			}}
+		dirs, findings, stopped := gemDirs(reader, start, root.steps)
+		for _, finding := range findings {
+			rows = append(rows, row{Entry: lockEntry{GemDir: filepath.Join(base, finding.rel),
+				Installed: true, SystemDir: true}, Warning: finding.warning})
+		}
+		for _, dir := range dirs {
+			items, halted := readGemDir(reader, dir)
+			for _, r := range gemRows(items, "", filepath.Join(base, dir)) {
+				r.Entry.SystemDir = true
+				if r.Entry.Listed() {
+					if listed >= maxSystemRows {
+						return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
+							Warning: projectscan.Warning{Code: warnSystemRowsTruncated, Limit: maxSystemRows}})
+					}
+					listed++
+				}
+				rows = append(rows, r)
+			}
+			stopped = stopped || halted
+			if stopped {
+				break
+			}
+		}
+		if stopped {
+			return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
+				Warning: projectscan.Warning{Code: warnSystemScanStopped}})
+		}
+	}
+	return rows
+}
+
+// systemComponentRe is one component of a system gem directory's path that can be reported.
+var systemComponentRe = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._@+-]*$`)
+
+// publishedSystemDir is a system gem directory as the gem_dir column reports it: absolute, clean,
+// unchanged by redaction, and each component of letters, digits and `._@+-`, since the version
+// directories in it are named by whoever installed the Ruby. Any other is empty.
+func publishedSystemDir(path string) string {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path ||
+		redact.Secret(redact.Path(path)) != path {
+		return ""
+	}
+	for _, component := range strings.Split(strings.TrimPrefix(filepath.ToSlash(path), "/"), "/") {
+		if !systemComponentRe.MatchString(component) {
+			return ""
+		}
+	}
+	return path
+}

@@ -28,10 +28,12 @@ const (
 	gemfileFile     = "Gemfile"
 )
 
-// projectFiles are the lockfiles read in a project, in order, and lookedFor the names only
-// opened to see whether they are there.
+// projectFiles are the lockfiles read in a project, in order, scanFiles every file read at the
+// root, the lockfiles and then .bundle/config, for the BUNDLE_PATH installed gems are read from,
+// and lookedFor the names only opened to see whether they are there.
 var (
 	projectFiles = []string{gemfileLockFile, gemsLockedFile}
+	scanFiles    = append(append([]string(nil), projectFiles...), bundleConfigFile)
 	lookedFor    = []string{gemsRBFile, gemfileFile}
 )
 
@@ -60,7 +62,7 @@ type row = projectscan.Row[lockEntry, struct{}]
 
 // scanner is the scan of the lockfiles at each recorded project's root.
 var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
-	Files:          projectFiles,
+	Files:          scanFiles,
 	MaxFileSize:    maxLockfileSize,
 	MaxRows:        maxRows,
 	MaxOutputBytes: maxOutputBytes,
@@ -76,11 +78,23 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Noted:   func(value parseResult) parseResult { value.Noted = true; return value },
 	Publish: publish,
 	Stat:    lookedFor,
+	// The gems installed in each home's gem directories, and in each project's.
+	HomeRows:    installedHomeRows,
+	ProjectRows: installedProjectRows,
 }
 
 // parseFile parses one lockfile read in full. Each reason the file's listing is short is one
 // finding, which becomes one diagnostic row.
 func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
+	if file == bundleConfigFile {
+		bundlePath, unread := parseBundleConfig(data)
+		parsed := projectscan.Parsed[parseResult]{Value: parseResult{Present: true,
+			BundlePath: bundlePath, ConfigUnread: unread}}
+		if unread {
+			parsed.Findings = []projectscan.Warning{{Code: warnBundleConfigUnread}}
+		}
+		return parsed
+	}
 	result := parseLockfile(data)
 	switch {
 	case result.Unsupported:
@@ -128,8 +142,8 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // Gemfile, and gems.locked with no gems.rb, has a diagnostic row of its own, and its rows are
 // marked incomplete, as they may not be what Bundler uses.
 func buildRows(_ devclients.Project, files []parseResult) []row {
-	gemsRB := files[len(projectFiles)+slices.Index(lookedFor, gemsRBFile)].Noted
-	gemfile := files[len(projectFiles)+slices.Index(lookedFor, gemfileFile)].Noted
+	gemsRB := files[len(scanFiles)+slices.Index(lookedFor, gemsRBFile)].Noted
+	gemfile := files[len(scanFiles)+slices.Index(lookedFor, gemfileFile)].Noted
 	var rows []row
 	for index, name := range projectFiles {
 		file := files[index]

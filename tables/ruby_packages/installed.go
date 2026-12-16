@@ -1,0 +1,512 @@
+package ruby_packages
+
+import (
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+)
+
+// Installed gems are read from gem directories, each the GEM_HOME layout RubyGems installs into:
+// `specifications/` with one gem specification per installed gem, `specifications/default/` with
+// the default gems a Ruby ships, and `extensions/<platform>/<extension API version>/<full name>/`
+// with the native extensions built for a gem (Gem::BasicSpecification#extensions_dir at v4.1.2).
+// The gem directories are found at fixed paths, with a one-level listing where a path component
+// is a version that varies, and never by walking a tree:
+//
+//   - in each home, the user installation directory, `~/.gem/<engine>/<Ruby ABI version>`
+//     (Gem.user_dir), or `~/.local/share/gem/...` when `~/.gem` is absent, which is also where
+//     chruby points GEM_HOME, with the full Ruby version (chruby.sh at v0.3.9)
+//   - in each home, the Rubies a version manager installs, each the prefix of its own default
+//     gem directory, `<prefix>/lib/ruby/gems/<ABI version>` (Gem.default_dir): rbenv's
+//     `~/.rbenv/versions/<version>` (libexec/rbenv and rbenv-prefix at v1.3.2), asdf's
+//     `~/.asdf/installs/ruby/<version>` (internal/config and internal/installs at v0.20.2),
+//     mise's `~/.local/share/mise/installs/ruby/<version>` (crates/mise-util/src/env.rs at
+//     v2026.12.9), ruby-install's `~/.rubies/<ruby>-<version>` (ruby-install.sh at v0.10.2),
+//     which chruby reads too, and rvm's `~/.rvm/rubies/<ruby>` and gem homes
+//     `~/.rvm/gems/<ruby>[@<gemset>]` (scripts/initialize at 1.29.12)
+//   - in each recorded project, `vendor/bundle` and `.bundle`, and the BUNDLE_PATH a
+//     .bundle/config names inside the project, each with `<engine>/<ABI version>` in it, the layout
+//     Bundler installs into (Settings::Path#path and Bundler.ruby_scope at v4.1.2), or a gem
+//     directory itself, as Bundler installs with path.system set
+//
+// A Ruby engine directory is read only for ruby, jruby or truffleruby, and an ABI version one only
+// when it starts with three dot-separated numbers, so `~/.gem/specs`, RubyGems' cache of remote
+// specifications, is not taken for a gem directory.
+
+// The directories in a gem directory this table reads, which are also the source_file of an
+// installed row.
+const (
+	specDir        = "specifications"
+	defaultSpecDir = "specifications/default"
+	extensionsDir  = "extensions"
+	buildComplete  = "gem.build_complete"
+)
+
+// The caps on what one gem directory, and one listing, are read for.
+const (
+	// maxGemspecs bounds the entries listed in one specifications directory. A Ruby with every
+	// gem of a large application installed has a few hundred.
+	maxGemspecs = maxEntriesPerFile
+	// maxGemspecSize bounds the read of one gem specification. RubyGems writes the cached form,
+	// without the file lists, a few kilobytes.
+	maxGemspecSize = 1 << 20
+	// maxGemDirEntries bounds the entries read in a directory listed to find gem directories,
+	// such as a version manager's versions.
+	maxGemDirEntries = 256
+	// maxExtensionDirs bounds the platform and API version directories listed in extensions.
+	maxExtensionDirs = 64
+)
+
+// step is one component of the path to gem directories: a fixed relative path, or a level whose
+// directories are listed and kept when keep accepts the name.
+type step struct {
+	fixed string
+	keep  func(name string) bool
+}
+
+// The listing levels' name rules.
+var (
+	anyName = func(string) bool { return true }
+	// engineName is a Ruby engine a gem directory is kept under.
+	engineName = func(name string) bool {
+		return name == "ruby" || name == "jruby" || name == "truffleruby"
+	}
+	// abiVersionRe is a Ruby ABI or full version as a directory name, `3.4.0` or `3.4.5`.
+	abiVersionRe   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+_-]*$`)
+	abiVersionName = abiVersionRe.MatchString
+	list           = func(keep func(string) bool) step { return step{keep: keep} }
+	fixed          = func(path string) step { return step{fixed: filepath.FromSlash(path)} }
+	// engineScope is `<engine>/<ABI version>`, Bundler.ruby_scope and Gem.user_dir's last two.
+	engineScope = []step{list(engineName), list(abiVersionName)}
+	// rubyPrefix is a Ruby's default gem directories below its prefix.
+	rubyPrefix = []step{fixed("lib/ruby/gems"), list(anyName)}
+)
+
+// homeRoots are the paths to gem directories in each home.
+func homeRoots() [][]step {
+	under := func(steps ...[]step) []step {
+		var out []step
+		for _, part := range steps {
+			out = append(out, part...)
+		}
+		return out
+	}
+	return [][]step{
+		under([]step{fixed(".gem")}, engineScope),
+		under([]step{fixed(".local/share/gem")}, engineScope),
+		under([]step{fixed(".rbenv/versions"), list(anyName)}, rubyPrefix),
+		under([]step{fixed(".asdf/installs/ruby"), list(anyName)}, rubyPrefix),
+		under([]step{fixed(".local/share/mise/installs/ruby"), list(anyName)}, rubyPrefix),
+		under([]step{fixed(".rubies"), list(anyName)}, rubyPrefix),
+		under([]step{fixed(".rvm/rubies"), list(anyName)}, rubyPrefix),
+		{fixed(".rvm/gems"), list(anyName)},
+	}
+}
+
+// gemReader reads below one base directory, a home or a system directory, as one owner.
+type gemReader struct {
+	base, owner string
+	// read reads the file at rel below base.
+	read func(rel string) ([]byte, error)
+	// cont reports whether the budget allows another read.
+	cont func() bool
+	// reportLinks makes a symbolic link in a listed directory a finding. A system directory's,
+	// such as Ruby.framework's Current, is the layout its vendor ships.
+	reportLinks bool
+}
+
+// homeReader reads below a home with the scan's refusals.
+func homeReader(home, owner string, cont func() bool) gemReader {
+	return gemReader{base: home, owner: owner, cont: cont, reportLinks: true,
+		read: func(rel string) ([]byte, error) {
+			return fsscan.ReadProjectFile(home, filepath.Dir(rel), filepath.Base(rel),
+				seams.ReadOpts(maxGemspecSize, owner))
+		}}
+}
+
+// dirFinding is a finding about a directory listed to find gem directories, relative to the base.
+type dirFinding struct {
+	rel     string
+	warning projectscan.Warning
+}
+
+// gemDirs follows steps from rel and returns the gem directories it reaches, relative to the base,
+// and the findings about the directories it listed. stopped reports that the budget ran out.
+func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, findings []dirFinding,
+	stopped bool) {
+	if len(steps) == 0 {
+		return []string{rel}, nil, false
+	}
+	if steps[0].keep == nil {
+		return gemDirs(reader, filepath.Join(rel, steps[0].fixed), steps[1:])
+	}
+	if !reader.cont() {
+		return nil, nil, true
+	}
+	names, links, truncated, err := fsscan.ListSubdirNames(reader.base, rel, maxGemDirEntries)
+	if err != nil {
+		return nil, []dirFinding{{rel, dirFailure(err)}}, false
+	}
+	if links > 0 && reader.reportLinks {
+		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnGemDirLinkRefused,
+			Count: links}})
+	}
+	if truncated {
+		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnEntriesTruncated,
+			Limit: maxGemDirEntries}})
+	}
+	for _, name := range names {
+		if !steps[0].keep(name) {
+			continue
+		}
+		found, more, halted := gemDirs(reader, filepath.Join(rel, name), steps[1:])
+		dirs, findings = append(dirs, found...), append(findings, more...)
+		if halted {
+			return dirs, findings, true
+		}
+	}
+	return dirs, findings, false
+}
+
+// gemItem is one row read from a gem directory: an installed gem or a finding, with the
+// directory below the gem directory it is about as source.
+type gemItem struct {
+	source   string
+	entry    lockEntry
+	warning  projectscan.Warning
+	complete bool
+}
+
+// readGemDir lists the gems the stub lines of a gem directory's specifications and default
+// specifications give, rel being relative to the reader's base. A gem specification RubyGems
+// would run, or raises an error reading, is counted, and one with a value this table does not
+// report is counted in entries_dropped. Each source's gems are complete when it has no finding
+// and the budget did not stop it.
+func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
+	if !reader.cont() {
+		return nil, true
+	}
+	extensionDirs, extensionsKnown := builtExtensionDirs(reader, rel)
+	for _, source := range []string{specDir, defaultSpecDir} {
+		if !reader.cont() {
+			return items, true
+		}
+		dir := filepath.Join(rel, filepath.FromSlash(source))
+		names, truncated, err := fsscan.ListDirNamesCapped(reader.base, dir, maxGemspecs)
+		var findings []projectscan.Warning
+		if err != nil {
+			findings = append(findings, dirFailure(err))
+		}
+		if truncated {
+			findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated,
+				Limit: maxGemspecs})
+		}
+		var entries []lockEntry
+		missing, malformed, dropped := 0, 0, 0
+		for _, name := range names {
+			// Gem::Util.glob_files_in_dir("*.gemspec"), which matches no name starting with a dot.
+			if !strings.HasSuffix(name, ".gemspec") || strings.HasPrefix(name, ".") {
+				continue
+			}
+			if !reader.cont() {
+				stopped = true
+				break
+			}
+			data, err := reader.read(filepath.Join(dir, name))
+			if err != nil {
+				if fsscan.ClassifyError(err) != fsscan.ClassAbsent {
+					findings = append(findings, fileFailure(err))
+				}
+				continue
+			}
+			stub, outcome := readStub(data)
+			switch outcome {
+			case stubMissing:
+				missing++
+				continue
+			case stubMalformed:
+				malformed++
+				continue
+			}
+			entry, fullName, drop := installedEntry(stub)
+			if drop {
+				dropped++
+				continue
+			}
+			// RubyGems checks a default gem's extensions as built with its Ruby
+			// (BasicSpecification#missing_extensions? returns false for one).
+			if source == specDir && stub.extensions && extensionsKnown {
+				entry.ExtensionBuilt = checksumNo
+				for _, extensionDir := range extensionDirs {
+					if regularFileAt(reader.base, filepath.Join(extensionDir, fullName, buildComplete)) {
+						entry.ExtensionBuilt = checksumYes
+						break
+					}
+				}
+			}
+			entries = append(entries, entry)
+		}
+		for _, counted := range []struct {
+			code  warnCode
+			count int
+		}{{warnGemspecStubMissing, missing}, {warnGemspecStubMalformed, malformed},
+			{warnEntriesDropped, dropped}} {
+			if counted.count > 0 {
+				findings = append(findings, projectscan.Warning{Code: counted.code, Count: counted.count})
+			}
+		}
+		findings = mergeFindings(findings)
+		for _, entry := range entries {
+			items = append(items, gemItem{source: source, entry: entry,
+				complete: len(findings) == 0 && !stopped})
+		}
+		for _, finding := range findings {
+			items = append(items, gemItem{source: source, warning: finding})
+		}
+		if stopped {
+			return items, true
+		}
+	}
+	return items, false
+}
+
+// builtExtensionDirs lists a gem directory's `extensions/<platform>/<API version>` directories,
+// relative to the base. known is false when a listing failed or was past its cap, so a gem's build
+// marker cannot be looked for in every one.
+func builtExtensionDirs(reader gemReader, rel string) (dirs []string, known bool) {
+	root := filepath.Join(rel, extensionsDir)
+	platforms, _, truncated, err := fsscan.ListSubdirNames(reader.base, root, maxExtensionDirs)
+	if err != nil && fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+		// A gem directory no extension was ever built in has no extensions directory.
+		return nil, true
+	}
+	if err != nil || truncated {
+		return nil, false
+	}
+	for _, platform := range platforms {
+		versions, _, truncated, err := fsscan.ListSubdirNames(reader.base, filepath.Join(root, platform),
+			maxExtensionDirs)
+		if err != nil || truncated {
+			return nil, false
+		}
+		for _, version := range versions {
+			dirs = append(dirs, filepath.Join(root, platform, version))
+		}
+	}
+	return dirs, true
+}
+
+// regularFileAt reports whether rel below base is a regular file, opened with the scan's refusal
+// of symbolic links.
+func regularFileAt(base, rel string) bool {
+	file, err := fsscan.OpenBeneath(base, rel)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	return err == nil && info.Mode().IsRegular()
+}
+
+// dirFailure is the finding for a directory the scan could not list: a symbolic link it does not
+// follow, or a failure as a source file reports it.
+func dirFailure(err error) projectscan.Warning {
+	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		return projectscan.Warning{Code: warnGemDirLinkRefused, Count: 1}
+	}
+	if failure, report := projectscan.ReadFailure(err, 0); report {
+		return failure
+	}
+	return projectscan.Warning{Code: projectscan.WarnSourceUnreadable}
+}
+
+// fileFailure is the finding for a gem specification the scan could not read.
+func fileFailure(err error) projectscan.Warning {
+	switch fsscan.ClassifyError(err) {
+	case fsscan.ClassRefusedPath:
+		return projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}
+	case fsscan.ClassCloudPlaceholder:
+		return projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}
+	}
+	if failure, report := projectscan.ReadFailure(err, maxGemspecSize); report {
+		return failure
+	}
+	return projectscan.Warning{Code: projectscan.WarnSourceUnreadable}
+}
+
+// mergeFindings keeps one of each finding, in order, with Count the number of times it occurred
+// when it has no count of its own.
+func mergeFindings(findings []projectscan.Warning) []projectscan.Warning {
+	var merged []projectscan.Warning
+	seen := make(map[projectscan.Warning]int, len(findings))
+	for _, finding := range findings {
+		if index, repeated := seen[finding]; repeated {
+			if merged[index].Count == 0 {
+				merged[index].Count = 1
+			}
+			merged[index].Count++
+			continue
+		}
+		seen[finding] = len(merged)
+		merged = append(merged, finding)
+	}
+	return merged
+}
+
+// gemDirStorage reports whether a gem directory in a home can be read: one stored where the home
+// is, or on this disk. A missing one is skipped, and one stored elsewhere, a symbolic link or one
+// that cannot be opened is a finding.
+func gemDirStorage(home, rel string, homeStorage fsscan.ErrClass) (read bool,
+	finding *projectscan.Warning) {
+	if seams.UnderCloudStorage(rel) {
+		return false, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}
+	}
+	probe := seams.ProbeProject(home, rel)
+	switch storage := fsscan.ClassifyError(probe); {
+	case storage == fsscan.ClassNone, storage == homeStorage:
+		return true, nil
+	case storage == fsscan.ClassAbsent, fsscan.IsNotDirectory(probe):
+		return false, nil
+	default:
+		failure := dirFailure(probe)
+		return false, &failure
+	}
+}
+
+// installedHomeRows lists the installed gems of the gem directories in a home, with the gem
+// directory as project_path, which a project_path constraint can name. A directory listed to
+// find gem directories that has a finding is a row with that directory as project_path.
+func installedHomeRows(scope projectscan.HomeScope) []row {
+	reader := homeReader(scope.Home, scope.Owner, scope.Continue)
+	var rows []row
+	seen := map[string]bool{}
+	for _, root := range homeRoots() {
+		dirs, findings, stopped := gemDirs(reader, ".", root)
+		for _, finding := range findings {
+			if abs := filepath.Join(scope.Home, finding.rel); scope.Wanted(abs) {
+				rows = append(rows, row{ProjectPath: abs, Entry: lockEntry{GemDir: abs, Installed: true},
+					Warning: finding.warning})
+			}
+		}
+		for _, dir := range dirs {
+			abs := filepath.Join(scope.Home, dir)
+			if seen[dir] || !scope.Wanted(abs) {
+				continue
+			}
+			seen[dir] = true
+			if !scope.Continue() {
+				return rows
+			}
+			read, finding := gemDirStorage(scope.Home, dir, scope.Storage)
+			if finding != nil {
+				rows = append(rows, row{ProjectPath: abs, Entry: lockEntry{GemDir: abs, Installed: true},
+					Warning: *finding})
+			}
+			if !read {
+				continue
+			}
+			items, halted := readGemDir(reader, dir)
+			rows = append(rows, gemRows(items, abs, abs)...)
+			if halted {
+				return rows
+			}
+		}
+		if stopped {
+			return rows
+		}
+	}
+	return rows
+}
+
+// gemRows turns a gem directory's items into rows with the given project_path.
+func gemRows(items []gemItem, projectPath, gemDir string) []row {
+	rows := make([]row, 0, len(items))
+	for _, item := range items {
+		entry := item.entry
+		entry.GemDir, entry.Installed, entry.SourceFile = gemDir, true, item.source
+		rows = append(rows, row{ProjectPath: projectPath, SourceFile: item.source, Entry: entry,
+			Warning: item.warning, ScanComplete: item.complete})
+	}
+	return rows
+}
+
+// projectBases are the directories below a project root Bundler installs into by default:
+// vendor/bundle, the deployment path, and .bundle, the path Bundler 5 defaults to.
+var projectBases = []string{filepath.FromSlash("vendor/bundle"), ".bundle"}
+
+// installedProjectRows lists the installed gems of the gem directories in a recorded project:
+// in each of projectBases and the BUNDLE_PATH its .bundle/config names, the directory itself when
+// it is a gem directory and each `<engine>/<ABI version>` in it. A BUNDLE_PATH outside the project
+// is not read, and a ruby_bundle_path_outside_project row about .bundle/config reports it.
+func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) []row {
+	project := scope.Project
+	reader := homeReader(scope.Home, scope.Owner, scope.Continue)
+	var rows []row
+	bases := append([]string(nil), projectBases...)
+	if config := values[slices.Index(scanFiles, bundleConfigFile)]; config.BundlePath != "" {
+		if rel, inside := bundlePathIn(project.Abs, config.BundlePath); inside {
+			bases = append(bases, rel)
+		} else {
+			rows = append(rows, row{SourceFile: bundleConfigFile,
+				Warning: projectscan.Warning{Code: warnBundlePathOutside}})
+		}
+	}
+	seen := map[string]bool{}
+	for _, base := range bases {
+		baseRel := filepath.Join(project.Rel, base)
+		dirs, findings, stopped := gemDirs(reader, baseRel, engineScope)
+		for _, finding := range findings {
+			abs := filepath.Join(scope.Home, finding.rel)
+			rows = append(rows, row{Entry: lockEntry{GemDir: abs, Installed: true},
+				Warning: finding.warning})
+		}
+		for _, dir := range append([]string{baseRel}, dirs...) {
+			if seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			if !scope.Continue() {
+				return rows
+			}
+			abs := filepath.Join(scope.Home, dir)
+			read, finding := gemDirStorage(scope.Home, dir, scope.Storage)
+			if finding != nil {
+				rows = append(rows, row{Entry: lockEntry{GemDir: abs, Installed: true}, Warning: *finding})
+			}
+			if !read {
+				continue
+			}
+			items, halted := readGemDir(reader, dir)
+			rows = append(rows, gemRows(items, "", abs)...)
+			if halted {
+				return rows
+			}
+		}
+		if stopped {
+			return rows
+		}
+	}
+	return rows
+}
+
+// bundlePathIn resolves a BUNDLE_PATH as Bundler does, `Pathname#expand_path` against the project
+// root, and returns it relative to the root when it is inside it. A path starting with `~`, which
+// expand_path takes to a home, is outside.
+func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
+	if strings.HasPrefix(bundlePath, "~") {
+		return "", false
+	}
+	path := filepath.FromSlash(bundlePath)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(path))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
+}

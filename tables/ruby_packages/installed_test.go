@@ -1,0 +1,237 @@
+package ruby_packages
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// gemspec is a gem specification as RubyGems writes it for an installed gem, with an extensions
+// stub line when extensions is set.
+func gemspec(name, version, platform string, extensions bool) string {
+	stub := "# stub: " + name + " " + version + " " + platform + " lib\n"
+	if extensions {
+		stub += "# stub: ext/" + name + "/extconf.rb\n"
+	}
+	return generated(stub)
+}
+
+// installGem writes a gem's specification into a gem directory, and its build marker when built.
+func installGem(t *testing.T, gemDir, name, version, platform string, extensions, built bool) {
+	t.Helper()
+	fullName := name + "-" + version
+	if platform != "ruby" {
+		fullName += "-" + platform
+	}
+	testutil.WriteFile(t, filepath.Join(gemDir, specDir, fullName+".gemspec"),
+		gemspec(name, version, platform, extensions))
+	if built {
+		testutil.WriteFile(t, filepath.Join(gemDir, extensionsDir, "arm64-darwin-24", "3.4.0", fullName,
+			buildComplete), "")
+	}
+}
+
+// installedRows returns "<name>@<version> <source_file> <gem_dir> <extension_built>" for each
+// installed gem row.
+func installedRows(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["source"] == sourceInstalled && r["package_name"] != "" {
+			out = append(out, r["package_name"]+"@"+r["version"]+" "+r["source_file"]+" "+r["gem_dir"]+
+				" "+r["extension_built"])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestListsGemsInstalledInAHome: the user installation directory and version managers' Rubies
+// are read, `~/.gem/specs` is not, and each row names its gem directory as gem_dir and
+// project_path, with extension_built for a gem with extensions that is not a default gem.
+func TestListsGemsInstalledInAHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	user := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	rbenv := filepath.Join(home, ".rbenv", "versions", "3.4.5", "lib", "ruby", "gems", "3.4.0")
+	installGem(t, user, "rack", "3.0.8", "ruby", false, false)
+	installGem(t, user, "nokogiri", "1.16.0", "arm64-darwin", true, true)
+	installGem(t, user, "sqlite3", "2.0.0", "ruby", true, false)
+	asdf := filepath.Join(home, ".asdf", "installs", "ruby", "3.3.6", "lib", "ruby", "gems", "3.3.0")
+	installGem(t, asdf, "bcrypt", "3.1.20", "ruby", true, false)
+	testutil.WriteFile(t, filepath.Join(rbenv, defaultSpecDir, "json-2.9.1.gemspec"),
+		gemspec("json", "2.9.1", "ruby", true))
+	testutil.WriteFile(t, filepath.Join(home, ".gem", "specs", "rubygems.org%443", "1.0.0", specDir,
+		"a-1.0.gemspec"), gemspec("a", "1.0", "ruby", false))
+	testutil.WriteFile(t, filepath.Join(user, specDir, ".hidden.gemspec"), gemspec("b", "1.0", "ruby", false))
+	testutil.WriteFile(t, filepath.Join(user, specDir, "readme.txt"), "never read")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{
+		"bcrypt@3.1.20 specifications " + asdf + " 0",
+		"json@2.9.1 specifications/default " + rbenv + " ",
+		"nokogiri@1.16.0 specifications " + user + " 1",
+		"rack@3.0.8 specifications " + user + " ",
+		"sqlite3@2.0.0 specifications " + user + " 0",
+	}
+	if got := installedRows(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Fatalf("installed = %v, warnings %v, want %v", got, warnings(rows), want)
+	}
+	for _, r := range rows {
+		if len(r) != len(RubyPackagesColumns()) || r["project_path"] != r["gem_dir"] ||
+			r["scan_complete"] != "1" || r["user"] != "alice" || r["checksum_recorded"] != "" ||
+			r["relationship"] != "" {
+			t.Errorf("row %v", r)
+		}
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), onPath(rbenv))
+	if got := installedRows(rows); len(got) != 1 || !strings.HasPrefix(got[0], "json@") {
+		t.Errorf("narrowed to %s: %v", rbenv, got)
+	}
+}
+
+// TestCountsGemSpecificationsNotRead: a specification with no stub line, one with a stub line
+// RubyGems raises an error reading and one with a value this table does not report are each
+// counted, and the directory's other gems are incomplete.
+func TestCountsGemSpecificationsNotRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	user := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	installGem(t, user, "rack", "3.0.8", "ruby", false, false)
+	for name, content := range map[string]string{
+		"old-1.0.gemspec":       "Gem::Specification.new do |s|\n  s.name = \"old\"\nend\n",
+		"other-1.0.gemspec":     "# -*- encoding: utf-8 -*-\nGem::Specification.new\n",
+		"empty-1.0.gemspec":     generated("# stub: \n"),
+		"current-1.0.gemspec":   gemspec("current", "1.0", "current", false),
+		"unwritten-1.gemspec":   gemspec("unwritten", "1.0-rc1", "ruby", false),
+		"truncated-1.0.gemspec": "# -*- encoding: utf-8 -*-\n# stub: truncated 1.0 ruby lib\n",
+	} {
+		testutil.WriteFile(t, filepath.Join(user, specDir, name), content)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{
+		"specifications: " + warnSentences[warnEntriesDropped] + " [count=2]",
+		"specifications: " + warnSentences[warnGemspecStubMalformed] + " [count=1]",
+		"specifications: " + warnSentences[warnGemspecStubMissing] + " [count=3]",
+	}
+	sort.Strings(want)
+	if got := warnings(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("warnings = %v, want %v", got, want)
+	}
+	for _, r := range rows {
+		if r["scan_complete"] != "0" || r["gem_dir"] != user {
+			t.Errorf("row %v", r)
+		}
+	}
+}
+
+// TestListsGemsInstalledInAProject: vendor/bundle's `<engine>/<ABI version>` and the BUNDLE_PATH
+// .bundle/config names inside the project are read, with the project as project_path, and a
+// BUNDLE_PATH outside it, or a .bundle/config not in the form Bundler writes, is a finding.
+func TestListsGemsInstalledInAProject(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		config    string
+		installed []string
+		warning   string
+	}{
+		"vendor/bundle": {"", []string{"a@1.0 vendor/bundle/ruby/3.4.0"}, ""},
+		"BUNDLE_PATH inside": {"---\nBUNDLE_PATH: \"gems\"\n",
+			[]string{"a@1.0 vendor/bundle/ruby/3.4.0", "b@1.0 gems/ruby/3.4.0"}, ""},
+		"BUNDLE_PATH a gem directory": {"---\nBUNDLE_PATH: \"gems/ruby/3.4.0\"\n",
+			[]string{"a@1.0 vendor/bundle/ruby/3.4.0", "b@1.0 gems/ruby/3.4.0"}, ""},
+		"BUNDLE_PATH outside": {"---\nBUNDLE_PATH: \"../shared\"\n",
+			[]string{"a@1.0 vendor/bundle/ruby/3.4.0"},
+			bundleConfigFile + ": " + warnSentences[warnBundlePathOutside]},
+		"unread": {"---\nBUNDLE_PATH: ~\n", []string{"a@1.0 vendor/bundle/ruby/3.4.0"},
+			bundleConfigFile + ": " + warnSentences[warnBundleConfigUnread]},
+	} {
+		files := map[string]string{gemfileFile: "", gemfileLockFile: minimalLock("a", "1.0"),
+			"vendor/bundle/ruby/3.4.0/specifications/a-1.0.gemspec": gemspec("a", "1.0", "ruby", false),
+			"gems/ruby/3.4.0/specifications/b-1.0.gemspec":          gemspec("b", "1.0", "ruby", false),
+			"vendor/bundle/ruby/specs/specifications/c-1.0.gemspec": gemspec("c", "1.0", "ruby", false)}
+		if testCase.config != "" {
+			files[bundleConfigFile] = testCase.config
+		}
+		home, project := projectWith(t, files)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		var got []string
+		for _, r := range rows {
+			if r["source"] == sourceInstalled && r["package_name"] != "" {
+				rel, _ := filepath.Rel(project, r["gem_dir"])
+				got = append(got, r["package_name"]+"@"+r["version"]+" "+filepath.ToSlash(rel))
+				if r["project_path"] != project || r["scan_complete"] != "1" {
+					t.Errorf("%s: row %v", name, r)
+				}
+			}
+		}
+		sort.Strings(got)
+		if !reflect.DeepEqual(got, testCase.installed) {
+			t.Errorf("%s: installed = %v, want %v", name, got, testCase.installed)
+		}
+		var want []string
+		if testCase.warning != "" {
+			want = []string{testCase.warning}
+		}
+		if got := warnings(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: warnings = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// TestALinkedGemDirectoryIsRefused: a symbolic link where a gem directory is found is not
+// followed, and is a ruby_gem_dir_link_refused row.
+func TestALinkedGemDirectoryIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	elsewhere := filepath.Join(t.TempDir(), "gems")
+	installGem(t, elsewhere, "a", "1.0", "ruby", false, false)
+	if err := os.MkdirAll(filepath.Join(home, ".gem", "ruby"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(home, ".gem", "ruby", "3.4.0")); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	if len(installedRows(rows)) != 0 || len(got) != 1 ||
+		!strings.Contains(got[0], warnSentences[warnGemDirLinkRefused]) {
+		t.Errorf("installed %v, warnings %v", installedRows(rows), got)
+	}
+}
+
+// TestSystemGemDirectories: a system gem directory's gems are rows with no user or project_path
+// and the directory as gem_dir, and a query naming a user or project path does not read them.
+func TestSystemGemDirectories(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Gems")
+	gemDir := filepath.Join(root, "2.6.0")
+	installGem(t, gemDir, "nokogiri", "1.13.8", "ruby", true, true)
+	testutil.WriteFile(t, filepath.Join(gemDir, defaultSpecDir, "json-2.1.0.gemspec"),
+		gemspec("json", "2.1.0", "ruby", false))
+	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	clienter := roster(map[string]string{"alice": home})
+	rows := run(t, clienter, table.QueryContext{})
+	want := []string{"json@2.1.0 specifications/default " + gemDir + " ",
+		"nokogiri@1.13.8 specifications " + gemDir + " 1"}
+	if got := installedRows(rows); !reflect.DeepEqual(got, want) {
+		t.Fatalf("installed = %v, want %v", got, want)
+	}
+	for _, r := range rows {
+		if r["user"] != "" || r["project_path"] != "" || r["scan_complete"] != "1" {
+			t.Errorf("row %v", r)
+		}
+	}
+	if rows := run(t, clienter, onPath(gemDir)); len(installedRows(rows)) != 0 {
+		t.Errorf("a project_path query read the system directories: %v", installedRows(rows))
+	}
+}

@@ -10,7 +10,9 @@ import (
 
 // lockEntry is one gem a lockfile pins: the name, version and platform of a spec line, where its
 // source fetches it from, its checksum, and whether the project declares it. A row establishes
-// what the lockfile states, not what is installed.
+// what the lockfile states, not what is installed. An installed entry is one gem whose gem
+// specification's stub lines a gem directory has, with Installed set, GemDir the directory and
+// ExtensionBuilt whether its native extensions were built, and no lockfile fields.
 type lockEntry struct {
 	Name, Version, Platform string
 	// SourceFile is the lockfile the entry came from, and BundlerVersion the version of Bundler
@@ -27,6 +29,14 @@ type lockEntry struct {
 	// checksumNo when the file has a CHECKSUMS section and none is recorded for it, and empty when
 	// the file has no CHECKSUMS section. Checksum is its sha256 checksum as `sha256=<hex>`.
 	ChecksumRecorded, Checksum string
+	// Installed marks an entry from a gem directory. GemDir is that directory, which a diagnostic
+	// row about one also sets, and SystemDir is set when it is outside every home, one of the
+	// system directories this table reads. ExtensionBuilt is checksumYes when the gem lists native
+	// extensions and RubyGems' build marker for it is there, checksumNo when it lists some and
+	// none is, and empty when it lists none or is a default gem.
+	Installed              bool
+	GemDir, ExtensionBuilt string
+	SystemDir              bool
 }
 
 // Listed reports whether the entry names a gem, which a diagnostic row's does not.
@@ -62,6 +72,10 @@ type parseResult struct {
 	// Present is true for a file that was read and parsed, and Noted is set by the scan for a
 	// file or a looked-for name it has a finding about or found there.
 	Present, Noted bool
+	// BundlePath is the BUNDLE_PATH a .bundle/config sets, as written, and ConfigUnread is set
+	// for a .bundle/config not in the form this table reads.
+	BundlePath   string
+	ConfigUnread bool
 }
 
 // maxEntriesPerFile bounds the distinct specs, and so the rows, one lockfile contributes. A large

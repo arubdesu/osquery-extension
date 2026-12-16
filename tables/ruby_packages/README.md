@@ -1,8 +1,8 @@
 # `ruby_packages`
 
-One row per gem that a Bundler lockfile at the root of a project on this host pins, `Gemfile.lock` or `gems.locked`. It is an inventory of the lockfiles Bundler writes: which gem, at which version and for which platform, fetched from which host, with which checksum. It does not resolve gems, contact a gem server or run Ruby, and its checksums are what the file states, not a verification of anything installed. Security uses it to hunt for vulnerable or compromised gem versions when an advisory comes out, platform teams use the range of versions in use, and IT and operations use it to find gems fetched from somewhere other than rubygems.org.
+One row per gem that a Bundler lockfile at the root of a project on this host pins, `Gemfile.lock` or `gems.locked`, and one per gem installed in a gem directory the table reads: in each home, in a version manager's Rubies, in each recorded project, and in the system directories of macOS's and Homebrew's Ruby. It is an inventory of the lockfiles Bundler writes, which gem, at which version and for which platform, fetched from which host, with which checksum, and of the gems RubyGems can load, with the directory each is in and whether its native extension was built. It does not resolve gems, contact a gem server or run Ruby, and its checksums are what the file states, not a verification of anything installed. Security uses it to hunt for vulnerable or compromised gem versions when an advisory comes out, platform teams use the range of versions in use, and IT and operations use it to find gems fetched from somewhere other than rubygems.org.
 
-No core osquery table reads Ruby gems. This table reads what a project's lockfile pins, which exists before `bundle install` and after the installed gems are gone. It does not read installed gems.
+No core osquery table reads Ruby gems. A lockfile row, `source = 'lockfile'`, says what a project pins, which exists before `bundle install` and after the installed gems are gone. An installed row, `source = 'installed'`, says a gem is in a gem directory, which is where a Ruby loads its code from, whether or not any project pins it.
 
 ## What a row establishes
 
@@ -14,7 +14,9 @@ A row records what a lockfile states, not what an install resolved. Treat it as 
 - Only the project root is read. A monorepo whose subdirectories each have their own Gemfile contributes only the lockfile at the root.
 - A gem from a PATH section, such as the project's own gem in a gem's repository, is listed with `resolved_kind = 'local'`, because the lockfile pins it like any other gem and a project can vendor a gem by path.
 
-A query for an advisory can therefore give a false positive for a gem that is pinned for another platform or group and a false negative for a project whose lockfile is not at its root. `scan_complete` says the row's lockfile was read in full and that Bundler run at the root reads it, not that it describes what is installed.
+An installed row records that a gem specification is in a gem directory, read from its stub lines (see "Installed gems"). It does not say which Ruby, project or process loads the gem: a gem directory serves the Ruby whose `GEM_HOME` or `GEM_PATH` names it, a gem in `~/.gem` serves every Ruby of that ABI version the account runs, and a vendored gem serves the project only when Bundler is set to install there. Confirm it with `gem list` or `bundle info <gem>` run with that Ruby.
+
+A query for a lockfile advisory can therefore give a false positive for a gem that is pinned for another platform or group and a false negative for a project whose lockfile is not at its root. `scan_complete` says the row's lockfile was read in full and that Bundler run at the root reads it, not that it describes what is installed.
 
 ### Comparing versions
 
@@ -22,7 +24,7 @@ A version is reported as Gem::Version#to_s writes it, which is how Bundler write
 
 ## Sources
 
-The table reads the projects that clients record, then up to two lockfiles in each project, and looks for two more files without reading them. It never walks a directory tree.
+The table reads the projects that clients record, then up to two lockfiles and a `.bundle/config` in each project, and looks for two more files without reading them. It reads installed gems at the fixed paths in "Installed gems". It never walks a directory tree.
 
 | Client | Where it records projects |
 | --- | --- |
@@ -41,12 +43,13 @@ In each recorded project the table reads these files at the project root, in thi
 | `gems.locked` | read and listed |
 | `gems.rb` | opened to see whether it is there, never read, because it is Ruby code |
 | `Gemfile` | opened to see whether it is there, never read, because it is Ruby code |
+| `.bundle/config` | read for `BUNDLE_PATH` only (see "Gem directories in a project") |
 
 ### Which lockfile Bundler reads
 
 Bundler run in a directory searches from there up for a Gemfile, taking `gems.rb` before `Gemfile` in each directory, and reads the lockfile named after it: `gems.locked` beside `gems.rb` and `Gemfile.lock` beside `Gemfile` (`Bundler::SharedHelpers#find_gemfile`, `#search_up` and `#default_lockfile` at v4.1.2). So Bundler run at the project root does not read a `Gemfile.lock` beside a `gems.rb`, a `Gemfile.lock` with no `Gemfile`, or a `gems.locked` with no `gems.rb`. Such a lockfile is still listed, as the file states it, and has a `ruby_lockfile_not_selected` row, and its gem rows read `scan_complete = 0`, because they may not be what Bundler uses. A project with both lockfiles beside the matching Gemfile lists both, each row with its `source_file`.
 
-`BUNDLE_GEMFILE` and `BUNDLE_LOCKFILE`, in the environment or a `.bundle/config`, and the Gemfile's `lockfile` method can name another Gemfile or lockfile. The table reads none of them, because the first is a per-shell setting, the second a config file this table does not parse, and the third Ruby code. A lockfile a project selects that way, and not at the root, is not listed.
+`BUNDLE_GEMFILE` and `BUNDLE_LOCKFILE`, in the environment or a `.bundle/config`, and the Gemfile's `lockfile` method can name another Gemfile or lockfile. The table reads none of them, because the environment is a per-shell setting, the table keeps only `BUNDLE_PATH` from `.bundle/config`, and the Gemfile is Ruby code. A lockfile a project selects that way, and not at the root, is not listed.
 
 ### How a lockfile is read
 
@@ -65,11 +68,75 @@ A file with a line Bundler never writes, whose effect this table does not establ
 
 A `BUNDLED WITH` version of Bundler 5 or later lists nothing and is a `ruby_lockfile_version_unsupported` row, because a later major release may write a format this table does not read.
 
-### What the project lists do not cover
+## Installed gems
+
+A gem directory is the `GEM_HOME` layout RubyGems installs into: `specifications/` with one gem specification per installed gem, `specifications/default/` with the default gems a Ruby ships, and `extensions/<platform>/<extension API version>/<full name>/` with the native extensions built for a gem. The table lists each gem specification of a gem directory as a row, with `source_file` `specifications` or `specifications/default` and the directory in `gem_dir`.
+
+### Gem directories in a home
+
+Gem directories are found at fixed paths, with a one-level listing where a component is a version that varies. Each layout is the one the tool's source sets at the version named.
+
+| Where | Path in the home | Source |
+| --- | --- | --- |
+| the user installation directory, `gem install --user-install` | `.gem/<engine>/<ABI version>` | `Gem.user_dir`, RubyGems 4.1.2 |
+| the same when `~/.gem` is absent | `.local/share/gem/<engine>/<ABI version>` | `Gem.user_dir`, with `XDG_DATA_HOME` at its default |
+| chruby's `GEM_HOME` | `.gem/<engine>/<Ruby version>` | `chruby.sh`, chruby 0.3.9 |
+| rbenv | `.rbenv/versions/<version>/lib/ruby/gems/<ABI version>` | `libexec/rbenv` and `rbenv-prefix`, rbenv 1.3.2 |
+| asdf | `.asdf/installs/ruby/<version>/lib/ruby/gems/<ABI version>` | `internal/config` and `internal/installs`, asdf 0.20.2 |
+| mise | `.local/share/mise/installs/ruby/<version>/lib/ruby/gems/<ABI version>` | `crates/mise-util/src/env.rs`, mise 2026.12.9 |
+| ruby-install, which chruby also reads | `.rubies/<ruby>-<version>/lib/ruby/gems/<ABI version>` | `ruby-install.sh`, ruby-install 0.10.2 |
+| rvm | `.rvm/rubies/<ruby>/lib/ruby/gems/<ABI version>` and `.rvm/gems/<ruby>[@<gemset>]` | `scripts/initialize`, rvm 1.29.12 |
+
+`<engine>` is read only when it is `ruby`, `jruby` or `truffleruby`, and an ABI or Ruby version directory only when it starts with three dot-separated numbers, so `~/.gem/specs`, RubyGems' cache of remote specifications, is not taken for a gem directory. A version manager root moved with an environment variable, such as `RBENV_ROOT`, `ASDF_DATA_DIR` or `MISE_DATA_DIR`, is not read, because the environment is a per-shell setting. Each row of a gem directory in a home has that directory as `project_path` as well as `gem_dir`, so `WHERE project_path = '<gem dir>'` reads that directory only.
+
+### Gem directories in a project
+
+In each recorded project the table reads `vendor/bundle`, the path `bundle config set deployment true` installs into, `.bundle`, the path Bundler 5 installs into by default, and the `BUNDLE_PATH` the project's `.bundle/config` sets. Bundler installs into `<path>/<engine>/<ABI version>` (`Bundler::Settings::Path#path` and `Bundler.ruby_scope` at v4.1.2), or into the path itself when `path.system` is set, so each of them is read as a gem directory and each `<engine>/<ABI version>` in it. These rows have the project as `project_path`.
+
+`.bundle/config` can contain gem server credentials, so it is read only in the form `bundle config` writes it, one `KEY: value` line each, with an optional first `---`, blank lines and `#` comments, and only `BUNDLE_PATH` is kept. A double-quoted value without escapes, a single-quoted value and a plain value are read. A file with any other line, a `BUNDLE_PATH` that YAML reads as other than a string, such as `~`, `true` or a number, or an empty one, is a `ruby_bundle_config_unread` row about `.bundle/config`. A `BUNDLE_PATH` is resolved against the project root, as Bundler's `expand_path` resolves it, and one starting with `~` or resolving outside the project is not read and is a `ruby_bundle_path_outside_project` row. `BUNDLE_PATH` in the environment or in `~/.bundle/config` is not read.
+
+### System gem directories
+
+These are outside every home, at fixed paths, with a listing only where a component is a version. They belong here because they are where a Ruby every account runs loads gems from, and `sudo gem install` and Homebrew's `gem install` write to them.
+
+| Platform | Ruby | Path |
+| --- | --- | --- |
+| macOS | macOS's own Ruby, where `sudo gem install` installs | `/Library/Ruby/Gems/<ABI version>` |
+| macOS | macOS's own Ruby, its default gems | `/System/Library/Frameworks/Ruby.framework/Versions/<version>/usr/lib/ruby/gems/<ABI version>` |
+| macOS | Homebrew's Ruby, where its `gem install` installs (`operating_system.rb` in `Formula/r/ruby.rb`) | `/opt/homebrew/lib/ruby/gems/<ABI version>`, and `/usr/local/lib/ruby/gems/<ABI version>` on Intel |
+| macOS | Homebrew's Ruby, the default gems in each keg | `/opt/homebrew/Cellar/ruby[@<version>]/<version>/lib/ruby/gems/<ABI version>`, and the same in `/usr/local/Cellar` |
+| Linux | Homebrew's Ruby | the same paths in `/home/linuxbrew/.linuxbrew` |
+| macOS and Linux | a Ruby built with its default prefix | `/usr/local/lib/ruby/gems/<ABI version>` |
+| macOS and Linux | ruby-install run as root, and rvm's multi-user installation | `/opt/rubies/<ruby>/lib/ruby/gems/<ABI version>`, `/usr/local/rvm/rubies/<ruby>/lib/ruby/gems/<ABI version>` and `/usr/local/rvm/gems/<ruby>` |
+
+A Linux distribution's packaged Ruby and gems are not read: the OS package tables list the packages, and the directories are each distribution's own layout. Windows has no system gem directory this table reads.
+
+A system directory is read with the owner of the directory listed in the table as the owner its files must have, or root, and its symbolic links, such as Ruby.framework's `Current`, are not followed and not reported. Its rows have `user`, `uid`, `user_id` and `project_path` empty. A query with a `user` or `project_path` constraint does not read the system directories.
+
+### How a gem specification is read
+
+A gem specification RubyGems installs is Ruby code with comment lines at the top that RubyGems reads instead of running the file, `Gem::StubSpecification#data` in rubygems/rubygems at tag v4.1.2. The table reads only those lines, exactly as that method does, and never reads or runs the Ruby below them:
+
+- The file is read as UTF-8. The first line is skipped, whatever it is.
+- The second line has to start with `# stub: `. It is `name version platform require_paths`, split on ASCII whitespace into at most four fields as Ruby's `String#split(" ", 4)` splits it.
+- When the third line also starts with `# stub: `, it lists the gem's extensions, and the gem has a native extension when that list is not empty.
+- When the next line starts with `# stub-target: `, its `platform=` value is the gem's platform, and the stub's platform field is a content address when it is 8 to 64 lowercase hexadecimal digits.
+- A file with no stub line on its second line, or that ends right after the stub or extensions line, is one RubyGems runs to read. The table does not run it, does not list the gem, and counts it in a `ruby_gemspec_stub_missing` row. RubyGems 4.1.2 writes stub lines in every gem specification it installs (`Gem::Specification#to_ruby`).
+- A stub line with no gem name, or a byte sequence that is not UTF-8 where RubyGems raises an error for one, is counted in a `ruby_gemspec_stub_malformed` row.
+- A version that is absent, that Gem::Version refuses or that is not written as Gem::Version#to_s writes it, a platform not written as Gem::Platform#to_s writes it, and the `current` platform, which means the platform of whichever Ruby reads it, are counted in `entries_dropped`.
+
+Only names ending in `.gemspec` and not starting with a dot are read, as `Gem::Util.glob_files_in_dir("*.gemspec")` matches them.
+
+### Native extensions
+
+A gem with a native extension runs code built on this host when it is loaded. RubyGems builds it into `extensions/<platform>/<extension API version>/<full name>/` and writes `gem.build_complete` there when the build succeeds (`Gem::BasicSpecification#extension_dir` and `#missing_extensions?` at v4.1.2). `extension_built` is `1` when that file is a regular file in any `extensions/<platform>/<API version>` directory of the gem's directory, `0` when the gem lists extensions and none is, and NULL for a gem with no extensions, a default gem, which RubyGems treats as built with its Ruby, or a gem directory whose `extensions` directory could not be listed in full. `<full name>` is `name-version`, with `-platform` for a gem that is not `ruby`, or with the content address when there is one.
+
+### What the table does not cover
 
 - A project that the user never opened in one of the clients above. A Ruby project worked on only from a terminal is not listed, unless a query names it with `project_path` (see [Narrowing by project](#narrowing-by-project)).
 - A lockfile that is not at the project root, or that `BUNDLE_GEMFILE`, `BUNDLE_LOCKFILE` or the Gemfile's `lockfile` method names.
-- Installed gems: the gem directories of a Ruby installation, a version manager, `~/.gem`, `vendor/bundle` or a `BUNDLE_PATH`. A lockfile row does not say whether the gem is installed.
+- Installed gems in a gem directory other than those in "Installed gems", such as one a `GEM_HOME`, `GEM_PATH` or `BUNDLE_PATH` in the environment names, a version manager root moved with an environment variable, a distribution's packaged gems, or a `BUNDLE_PATH` outside its project. A lockfile row does not say whether the gem is installed.
+- A gem installed by a RubyGems older than 2.1, or one whose specification someone edited, without stub lines.
 - A recorded project outside the account's home, on another host, or recorded as an unusable path. Each is counted in a `warning` row and not read.
 - A recorded project stored somewhere other than this computer's disk: in a cloud storage provider's folder, on a network filesystem or, on Linux, a userspace filesystem such as sshfs or rclone. Such a project is counted in a `warning` row and not read. A lockfile whose content a cloud provider stores is not read, and a `source_cloud_placeholder` row about that file reports it.
 
@@ -85,15 +152,17 @@ A section's remote is reported as a kind and a host only, and the host only for 
 | `version` | TEXT | the version the lockfile pins, as Gem::Version#to_s writes it |
 | `platform` | TEXT | `ruby` for a gem with no platform, or the platform as Gem::Platform#to_s writes it, such as `arm64-darwin`, `x86_64-linux-gnu` or `java` |
 | `relationship` | TEXT | `direct_root` when the lockfile's `DEPENDENCIES` lists the gem, `direct_workspace` when only a gem from a PATH section declares it, `indirect` when the file has `DEPENDENCIES` and it is neither, and empty when the file has none or a cap leaves it unknown |
-| `source` | TEXT | `lockfile` on every gem row, empty on a diagnostic row |
-| `source_file` | TEXT | `Gemfile.lock` or `gems.locked` |
+| `source` | TEXT | `lockfile` on a lockfile's gem row, `installed` on an installed gem's row, empty on a diagnostic row |
+| `source_file` | TEXT | `Gemfile.lock` or `gems.locked`, or for an installed gem `specifications` or `specifications/default` |
+| `gem_dir` | TEXT | the gem directory an installed gem is in, empty on a lockfile row, checked as `project_path` is for a directory in a home and against a path grammar for a system directory |
 | `bundler_version` | TEXT | the version the file's `BUNDLED WITH` records, empty when it has none |
 | `resolved_kind` | TEXT | `remote` for a GEM section whose remotes are http or https, `git` for a GIT section, `local` for a PATH section or a GEM section with `file` remotes, `plugin` for a PLUGIN SOURCE section, and empty for a GEM section with remotes of another scheme or of mixed kinds |
 | `resolved_host` | TEXT | the host, with a port when the URL names one, of a GEM section's one remote or a GIT section's remote, when it is in the URL allowlist |
 | `checksum_recorded` | INTEGER | `1` when the file's `CHECKSUMS` section records a checksum for the gem, `0` when it has a `CHECKSUMS` section that records none, as for a gem from git or a path, and NULL when the file has no `CHECKSUMS` section, which Bundler before 2.5 never writes |
 | `checksum` | TEXT | the sha256 checksum as `sha256=<hex>`, empty when none is recorded or it is not reported |
-| `project_path` | TEXT | the project directory |
-| `user` | TEXT | the account the project was found for |
+| `extension_built` | INTEGER | on an installed row, whether the gem's native extension was built (see "Native extensions"), and NULL on a lockfile row |
+| `project_path` | TEXT | the project directory, the gem directory for a gem directory in a home, and empty for a system gem directory |
+| `user` | TEXT | the account the project or gem directory was found for, empty for a system gem directory |
 | `uid` | BIGINT | the account's uid, or on Windows the last part of its SID |
 | `user_id` | TEXT | the whole SID on Windows, the uid on macOS and Linux |
 | `scan_complete` | INTEGER | see below |
@@ -101,13 +170,13 @@ A section's remote is reported as a kind and a host only, and the host only for 
 
 ### Column order
 
-The columns run in the order `js_packages` uses: the gem a hunt filters on, its version and platform, how the lockfile records the project's dependence on it, the kind of record and the file it comes from, where it is fetched from, what the lockfile records to verify it, the project and user it was found for, and whether the file's listing is complete.
+The columns run in the order `js_packages` uses: the gem a hunt filters on, its version and platform, how the lockfile records the project's dependence on it, the kind of record, the file and gem directory it comes from, where it is fetched from, what the lockfile records to verify it, whether its native extension was built, the project and user it was found for, and whether the file's listing is complete.
 
 `checksum_recorded` and `checksum` tell an absent record from an unusable one. `0` and empty means the `CHECKSUMS` section records none for the gem. `1` and empty means a record exists and is not in a form this table reports, such as one of another algorithm, which is counted in a `values_dropped` row.
 
 ### What `scan_complete` means
 
-On a gem row, `scan_complete = 1` means the table read the row's own lockfile, the one `source_file` names, to the end and left nothing in it out, Bundler run at the project root reads that lockfile, and the scan of the project was not stopped partway. It describes that file, not the project's other lockfile. Every diagnostic row reads `0`.
+On a gem row, `scan_complete = 1` means the table read the row's own lockfile, the one `source_file` names, to the end and left nothing in it out, Bundler run at the project root reads that lockfile, and the scan of the project was not stopped partway. It describes that file, not the project's other lockfile. On an installed row it means every gem specification in the row's `source_file` directory of that gem directory was listed and read, each had a stub line with values the table reports, and the scan was not stopped partway. Every diagnostic row reads `0`.
 
 `scan_complete = 0` on a gem row means one of these:
 
@@ -162,26 +231,42 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `ruby_lockfile_layout_unread` | this lockfile has a line Bundler never writes, a gem before its section's specs line, a git or path section with other than one remote, the current platform, or more sections or remotes than this scan reads, whose effect this table does not establish, so none of its gems are listed | `line=` |
 | `ruby_lockfile_lines_unread` | this lockfile has lines at the top level that are not a section Bundler 4.1.2 reads, which it skips with the lines below them up to the next section, and a later Bundler may read them, so gems they list are not listed | `count=`, the top-level lines |
 | `ruby_lockfile_not_selected` | Bundler run at this project's root reads gems.locked when the root has a gems.rb, and Gemfile.lock when it has a Gemfile and no gems.rb, so it does not read this lockfile unless BUNDLE_GEMFILE or BUNDLE_LOCKFILE names it, and its gems are listed as the file states them | none |
-| `entries_dropped` | specs in this lockfile have a name, version or platform outside the RubyGems grammar or in a form Bundler never writes, longer than this table reports, containing a known credential format, or no version, and are not listed | `count=` |
+| `entries_dropped` | gems in this lockfile or gem directory have a name, version or platform outside the RubyGems grammar or in a form Bundler and RubyGems never write, longer than this table reports, containing a known credential format, no version or one RubyGems reads as 0, or the current platform, and are not listed | `count=` |
 | `values_dropped` | values in this lockfile, a gem server or git remote with user information other than git, a query or a known credential format, a checksum in a form other than sha256 in lowercase hexadecimal, or a BUNDLED WITH version in a form Bundler never writes, are not reported, and the gems are listed without them, and a remote's kind and host are still reported when they pass their checks | `count=` |
 | `values_unchecked` | values in this lockfile, a gem server or git remote outside the URL allowlist, are in a form Bundler's URI parser or git reads by rules this table does not port, so Bundler may refuse the file or fetch from another host, and its gems are listed without that host | `count=`, the gems |
-| `entries_truncated` | this lockfile lists more gems, declared names or checksums than this scan reads, so gems past the limit are not listed, checksums past it are not checked against each other, which Bundler refuses a file for when they differ, and relationships are left empty where the unread declarations may change them | `limit=` |
+| `entries_truncated` | this lockfile or directory lists more gems, declared names, checksums or directories than this scan reads, so gems past the limit are not listed, checksums past it are not checked against each other, which Bundler refuses a file for when they differ, and relationships are left empty where the unread declarations may change them | `limit=` |
+| `ruby_bundle_config_unread` | this project's .bundle/config is not in the form Bundler writes that this table reads, so a BUNDLE_PATH it may set is not read, and gems installed there are not listed | none |
+| `ruby_bundle_path_outside_project` | the BUNDLE_PATH this project's .bundle/config sets is outside the project, which this table does not read for it, so gems installed there are not listed unless another gem directory this table reads is the same | none |
 | `source_unreadable`, `source_too_large`, `source_link_refused`, `source_cloud_placeholder`, `project_read_refused`, `source_userspace_filesystem` | as in [js_packages](../js_packages/README.md#warning-codes), worded for lockfiles | as there |
+
+**About a gem directory.** `gem_dir` names the directory, and the sentence starts with `specifications: ` or `specifications/default: ` when it is about that directory's gem specifications. That directory's gem rows read `scan_complete = 0`. `entries_dropped`, `entries_truncated` and the `source_` codes above apply to a gem directory too.
+
+| Code | Sentence | Details |
+| --- | --- | --- |
+| `ruby_gemspec_stub_missing` | gem specifications in this gem directory have no stub line, which RubyGems reads without running the file, so RubyGems runs their Ruby code to read them and this table, which never runs it, does not list their gems | `count=` |
+| `ruby_gemspec_stub_malformed` | gem specifications in this gem directory have a stub line RubyGems 4.1.2 raises an error reading, for a byte sequence that is not UTF-8 or no gem name, so their gems are not listed | `count=` |
+| `ruby_gem_dir_link_refused` | directories this scan reads to find gem directories, or in a gem directory, are symbolic links, which it does not follow, so gems installed through them are not listed | `count=` |
+| `ruby_system_rows_truncated` | the system gem directories have more gem rows than this table returns, so gems past the limit are not listed | `limit=` |
+| `ruby_system_scan_stopped` | the query budget ran out or the query was cancelled while the system gem directories were read, so the gems of the directories not read are not listed | none |
 
 The rows about a user, an unscanned user, a constraint and the descriptive rows are the scan's, with the same codes, sentences and details as in [js_packages](../js_packages/README.md#warning-codes), worded for gems.
 
 ## What reaches a column
 
-Every column has a value from a closed set, an integer, a value checked against the RubyGems name, version, platform, host or checksum grammar above, the account's name and identifiers as osquery's `users` table reports them, or the project path. Each grammar is checked when the file is parsed and again when the row is reported.
+Every column has a value from a closed set, an integer, a value checked against the RubyGems name, version, platform, host or checksum grammar above, the account's name and identifiers as osquery's `users` table reports them, the project path, or a gem directory. Each grammar is checked when the file is parsed and again when the row is reported.
 
-- **The project path** is the one value with no grammar, because a user names their directories. It is checked as in every table of this family (see [js_packages](../js_packages/README.md#what-reaches-a-column)).
+- **The project path** and a gem directory in a home are the values with no grammar, because a user names their directories. A system gem directory is reported only when each component is letters, digits and `._@+-`. It is checked as in every table of this family (see [js_packages](../js_packages/README.md#what-reaches-a-column)).
 - **The grammars are not a guarantee against free text.** A gem name or a pre-release part can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
 - **The remote** is reported as a kind and a host only. Its user information, path, query and fragment never reach a column. A GEM section's remote often has a token as its user, such as `https://TOKEN@gems.example.com/`, which is counted in `values_dropped`, and the host is still reported.
+- **`.bundle/config`** can contain gem server credentials. Only `BUNDLE_PATH` is kept from it, and only to find a gem directory: it never reaches a column.
+- **A gem specification** is read only for its stub lines, and only the name, version and platform from them reach a column.
 - **The warning column** contains a fixed sentence, integers, values from closed sets, and the file-name prefix. No parser or filesystem error text reaches it.
 
 ## Containment and reads
 
 Each lockfile is read the way every file in this family of tables is: from the account's home down, one component at a time with symbolic links refused, with hard links and another account's files refused, with its size bounded, and without opening a file a cloud provider stores. [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads) describes each rule, and they apply here unchanged. A lockfile that is a symbolic link is followed one hop on macOS and Linux when its target is a regular file in the same home, and any other link is a `source_link_refused` row, reported even when no other lockfile is readable, because a project that keeps its lockfile behind a link would otherwise read as one with no gems.
+
+`.bundle/config` is read with the same rules, at most 8 MiB. A gem directory in a home or project, every directory listed to find one, and each gem specification in it are opened the same way, with symbolic links refused and reported in a `ruby_gem_dir_link_refused` or `source_link_refused` row, and the account's ownership required. A build marker is only opened to see whether it is a regular file, with symbolic links refused. A gem directory stored with a cloud provider or on another filesystem than its home is a warning row and not read. A system gem directory is read below its fixed path with symbolic links refused, hard links refused, and each gem specification owned by the directory's owner or root.
 
 `gems.rb` and `Gemfile` are opened only to see whether each is there, with the same checks, and never read. One that is a regular file, a link, or one a check refuses to open counts as there, and a directory, device or missing name does not.
 
@@ -194,6 +279,11 @@ Each lockfile is read the way every file in this family of tables is: from the a
 | declared names and checksums kept from one file | 40,000 of each | later ones are not kept, an `entries_truncated` row with `limit=40000` reports it, relationships that may depend on them are left empty, and later checksums are not compared |
 | sections in one file, and remotes in one section | 4,096 and 64 | the file is `ruby_lockfile_layout_unread` |
 | a gem name, a version, a platform, a host | 128, 128, 64 and 253 bytes | the spec, or the value, is dropped and counted |
+| each gem specification | 1 MiB | the file is not read, and a `source_too_large` row reports it |
+| gem specifications in one `specifications` directory | 10,000 | later ones are not read, and an `entries_truncated` row reports it |
+| directories in one listing made to find gem directories | 256 | later ones are not read, and an `entries_truncated` row reports it |
+| platform or API version directories in one listing of `extensions` | 64 | `extension_built` is NULL for every gem of that gem directory |
+| gem rows from the system directories in one query | 100,000 | later ones are not listed, and a `ruby_system_rows_truncated` row reports it |
 | gem rows in one query | 100,000 | the user being read stops, as in `js_packages`, reported as `row_limit_reached_during_home` and `row_limit_reached_before_home` |
 | bytes of gem rows in one query | 64 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 
@@ -201,7 +291,7 @@ The project list caps are the ones in [js_packages](../js_packages/README.md#siz
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative and does not interrupt a read already under way.
+One time budget covers every account and the system gem directories in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative and does not interrupt a read already under way.
 
 ## Accounts that share a home
 
@@ -209,11 +299,11 @@ As in [go_modules](../go_modules/README.md#accounts-that-share-a-home): a home i
 
 ## Narrowing by user
 
-`WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row.
+`WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read, without the system gem directories. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row.
 
 ## Narrowing by project
 
-`WHERE project_path = '/Users/alice/code/web'` reaches the table as an equality constraint, and only the named directory is read. No client's list is read, so a project opened only from a terminal is listed when it is named. The literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case. A named path no row matches gets a `project_path_without_rows` or `project_path_outside_scanned_homes` row, and one not in the reported form a `project_path_not_published_form` row, as in [js_packages](../js_packages/README.md#narrowing-by-project).
+`WHERE project_path = '/Users/alice/code/web'` reaches the table as an equality constraint, and only the named directory is read, as a project or, when it is a gem directory in a home, as that gem directory. No client's list and no system gem directory is read, so a project opened only from a terminal is listed when it is named. The literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case. A named path no row matches gets a `project_path_without_rows` or `project_path_outside_scanned_homes` row, and one not in the reported form a `project_path_not_published_form` row, as in [js_packages](../js_packages/README.md#narrowing-by-project).
 
 ## Joining with `users`
 
@@ -269,4 +359,19 @@ Lockfiles written by a Bundler older than 2.5, which records no checksums:
 ```sql
 SELECT DISTINCT user, project_path, source_file, bundler_version FROM ruby_packages
 WHERE package_name != '' AND checksum_recorded IS NULL;
+```
+
+Every installed copy of a gem an advisory names, with where it is and whether its native extension was built:
+
+```sql
+SELECT user, gem_dir, package_name, version, platform, extension_built, scan_complete
+FROM ruby_packages
+WHERE source = 'installed' AND package_name = 'nokogiri';
+```
+
+Gem directories with gems this table could not list because their specifications have no stub line:
+
+```sql
+SELECT user, gem_dir, warning FROM ruby_packages
+WHERE warning LIKE 'specifications%no stub line%';
 ```

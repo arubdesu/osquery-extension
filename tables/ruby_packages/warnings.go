@@ -21,6 +21,13 @@ const (
 	warnEntriesDropped       warnCode = "entries_dropped"
 	warnValuesDropped        warnCode = "values_dropped"
 	warnValuesUnchecked      warnCode = "values_unchecked"
+	warnGemspecStubMissing   warnCode = "ruby_gemspec_stub_missing"
+	warnGemspecStubMalformed warnCode = "ruby_gemspec_stub_malformed"
+	warnGemDirLinkRefused    warnCode = "ruby_gem_dir_link_refused"
+	warnBundleConfigUnread   warnCode = "ruby_bundle_config_unread"
+	warnBundlePathOutside    warnCode = "ruby_bundle_path_outside_project"
+	warnSystemRowsTruncated  warnCode = "ruby_system_rows_truncated"
+	warnSystemScanStopped    warnCode = "ruby_system_scan_stopped"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for gems, and this
@@ -29,10 +36,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Row:     "gem row",
 	Rows:    "gem rows",
 	Items:   "gems",
-	File:    "lockfile",
-	Files:   "lockfiles",
-	Sources: "Gemfile.lock or gems.locked",
-	Unread:  "its lockfiles list no gems or were not read",
+	File:    "lockfile, gem specification or gem directory",
+	Files:   "lockfiles, gem specifications and gem directories",
+	Sources: "Gemfile.lock, gems.locked or installed gem",
+	Unread:  "its lockfiles and gem directories list no gems or were not read",
 }, map[warnCode]string{
 	warnLockfileMalformed: "Bundler 4.1.2 raises an error reading this lockfile, for a merge " +
 		"conflict marker, a byte sequence that is not UTF-8, a version, requirement, checksum, " +
@@ -52,9 +59,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"root has a gems.rb, and Gemfile.lock when it has a Gemfile and no gems.rb, so it does " +
 		"not read this lockfile unless BUNDLE_GEMFILE or BUNDLE_LOCKFILE names it, and its gems " +
 		"are listed as the file states them",
-	warnEntriesDropped: "specs in this lockfile have a name, version or platform outside the " +
-		"RubyGems grammar or in a form Bundler never writes, longer than this table reports, " +
-		"containing a known credential format, or no version, and are not listed",
+	warnEntriesDropped: "gems in this lockfile or gem directory have a name, version or platform " +
+		"outside the RubyGems grammar or in a form Bundler and RubyGems never write, longer than " +
+		"this table reports, containing a known credential format, no version or one RubyGems " +
+		"reads as 0, or the current platform, and are not listed",
 	warnValuesDropped: "values in this lockfile, a gem server or git remote with user " +
 		"information other than git, a query or a known credential format, a checksum in a form " +
 		"other than sha256 in lowercase hexadecimal, or a BUNDLED WITH version in a form Bundler " +
@@ -64,8 +72,27 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"allowlist, are in a form Bundler's URI parser or git reads by rules this table does not " +
 		"port, so Bundler may refuse the file or fetch from another host, and its gems are listed " +
 		"without that host",
-	warnEntriesTruncated: "this lockfile lists more gems, declared names or checksums than this " +
-		"scan reads, so gems past the limit are not listed, checksums past it are not checked " +
-		"against each other, which Bundler refuses a file for when they differ, and relationships " +
-		"are left empty where the unread declarations may change them",
+	warnEntriesTruncated: "this lockfile or directory lists more gems, declared names, checksums or " +
+		"directories than this scan reads, so gems past the limit are not listed, checksums past " +
+		"it are not checked against each other, which Bundler refuses a file for when they " +
+		"differ, and relationships are left empty where the unread declarations may change them",
+	warnGemspecStubMissing: "gem specifications in this gem directory have no stub line, which " +
+		"RubyGems reads without running the file, so RubyGems runs their Ruby code to read them " +
+		"and this table, which never runs it, does not list their gems",
+	warnGemspecStubMalformed: "gem specifications in this gem directory have a stub line RubyGems " +
+		"4.1.2 raises an error reading, for a byte sequence that is not UTF-8 or no gem name, so " +
+		"their gems are not listed",
+	warnGemDirLinkRefused: "directories this scan reads to find gem directories, or in a gem " +
+		"directory, are symbolic links, which it does not follow, so gems installed through them " +
+		"are not listed",
+	warnBundleConfigUnread: "this project's .bundle/config is not in the form Bundler writes that " +
+		"this table reads, so a BUNDLE_PATH it may set is not read, and gems installed there are " +
+		"not listed",
+	warnBundlePathOutside: "the BUNDLE_PATH this project's .bundle/config sets is outside the " +
+		"project, which this table does not read for it, so gems installed there are not listed " +
+		"unless another gem directory this table reads is the same",
+	warnSystemRowsTruncated: "the system gem directories have more gem rows than this table " +
+		"returns, so gems past the limit are not listed",
+	warnSystemScanStopped: "the query budget ran out or the query was cancelled while the system " +
+		"gem directories were read, so the gems of the directories not read are not listed",
 })
