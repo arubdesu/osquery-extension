@@ -116,22 +116,6 @@ func TestParseConfigLists(t *testing.T) {
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"YAML directive then a comment", "%YAML 1.2#comment\n---\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		// libyaml gives an empty plain scalar with the tag `!` no implicit resolution, so
-		// CSafeLoader constructs "", a string, at the end of the file too.
-		{"empty scalars with the non-specific tag", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: &e !<!> # c\n    language: system\n    alias: !",
-			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
-		// A tag on a line after the anchor is the scalar's when it is not a mapping key's.
-		{"empty scalar tagged on the line after its anchor", "x: [&b # c\n  ! , y]\nrepos:\n- repo: local\n  hooks:\n  - id: check\n    name: &a\n      !\n    entry: *b\n    language: system\n",
-			[]hookSpot{{"check", kindLocal, "", "", "system", ""}}},
-		// An empty mapping key tagged `!` is the string "", which a repos item may have.
-		{"empty key with the non-specific tag", "repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n",
-			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
-		// In a flow collection no simple key can start after an anchor, so a tag on a later line
-		// is the anchored scalar's, whatever follows it.
-		{"flow key tagged on the line after its anchor", "repos:\n- {repo: local, ? &k\n  ! : 1, hooks: [{id: a, name: *k, entry: e, language: system}]}\n",
-			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
-		{"flow sequence key tagged after its anchor and a comment line", "x: [? &k # c\n  # c\n  ! : 1]\nrepos:\n- {repo: local, hooks: [{id: a, name: *k, entry: e, language: system}]}\n",
-			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
 		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
@@ -300,17 +284,14 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21%21str> a}]\n"},
 		{"half_escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!%21str> a}]\n"},
 		{"escaped_suffix_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !%21str a}]\n"},
-		// A quoted empty scalar with the tag `!` is resolved as null, and a `!` on the line after
-		// an anchor is the tag of the next key, so the anchored value is null.
+		// A quoted empty scalar with the tag `!` is resolved as null.
 		{"quoted_empty_non_specific", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: ! ''\n    entry: a\n    language: system\n"},
-		{"anchored_empty_then_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: &x\n    ! : 1\n    entry: a\n    language: system\n"},
 		// An empty scalar with no tag is null when yaml.v3 places it at the tag of the next
 		// key, or of the next flow item after its anchor.
 		{"empty_then_tagged_quoted_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! 'foo': 1\n"},
 		{"empty_then_tagged_plain_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! foo: 1\n"},
 		{"empty_then_anchored_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    &x ! 'foo': 1\n"},
 		{"anchored_empty_flow_item_then_tagged_item", "x: [&n, ! 'yes']\nrepos:\n- repo: local\n  hooks:\n  - id: a\n    name: *n\n    entry: e\n    language: system\n"},
-		{"empty_then_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: a\n    language: system\n    ? name\n    ! : 1\n"},
 		{"escaped_non_specific_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21> '123'}]\n"},
 		{"verbatim_local_tag_after_anchor", "x: &x # c\n  !<!!map> {}\nrepos: []\n"},
 		{"yaml_directive_twice", "%YAML 1.2\n%YAML 1.2\n---\nrepos: []\n"},
@@ -342,9 +323,6 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"value_mapping_timestamp", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!timestamp {=: 2024-01-01}\n"},
 		{"value_mapping_null_without_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!null {a: b}\n"},
 		{"value_mapping_cycle", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: &c !!str {=: *c}\n"},
-		{"non_specific_then_nel", "repos:\n- repo: https://example.com/a\n  rev: !\u0085    '123'\n  hooks: [{id: a}]\n"},
-		{"non_specific_then_ls", "repos:\n- repo: https://example.com/a\n  rev: !\u2028    '123'\n  hooks: [{id: a}]\n"},
-		{"non_specific_then_ps", "repos:\n- repo: https://example.com/a\n  rev: !\u2029    '123'\n  hooks: [{id: a}]\n"},
 		{"non_specific_after_anchor_nel", "repos:\n- repo: https://example.com/a\n  rev: &a\u0085    ! '123'\n  hooks: [{id: a}]\n"},
 		{"non_specific_after_comment_nel", "repos:\n- repo: https://example.com/a\n  rev: &a # c\u0085    ! '123'\n  hooks: [{id: a}]\n"},
 		{"float_text_naming_the_range_error", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 'value out of range'\n"},
@@ -916,18 +894,15 @@ func TestSecondByteOrderMark(t *testing.T) {
 	}
 }
 
-// TestEmptyHookID: pre-commit loads a hook whose id is the empty string, written quoted or as an
-// empty scalar tagged `!`, as cfgv.check_string accepts any str. The table drops the hook and
-// counts it, as for any id outside the grammar, so no row has an empty hook_id that could be read
-// as a withheld one.
+// TestEmptyHookID: pre-commit loads a hook whose id is the empty string, as cfgv.check_string
+// accepts any str. The table drops the hook and counts it, as for any id outside the grammar, so
+// no row has an empty hook_id that could be read as a withheld one. An id written as an empty
+// scalar tagged `!` is withheld with the file (TestUnreadableYAML).
 func TestEmptyHookID(t *testing.T) {
-	for _, id := range []string{"''", "!", "! #c"} {
-		data := "repos:\n- repo: local\n  hooks:\n  - id: " + id +
-			"\n    name: a\n    entry: e\n    language: system\n"
-		result := parseConfig([]byte(data))
-		if result.Malformed || len(result.Entries) != 0 || result.Dropped != 1 {
-			t.Errorf("id: %s: result %+v, want the hook dropped and counted", id, result)
-		}
+	data := "repos:\n- repo: local\n  hooks:\n  - id: ''\n    name: a\n    entry: e\n    language: system\n"
+	if result := parseConfig([]byte(data)); result.Malformed || len(result.Entries) != 0 ||
+		result.Dropped != 1 {
+		t.Errorf("result %+v, want the hook dropped and counted", result)
 	}
 }
 
@@ -1007,14 +982,26 @@ func TestUnreadableYAML(t *testing.T) {
 		"tag comma and apostrophe escape":        {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", want{1, 7}},
 		"two places":                             {"x: [!, !\t]\n" + hook("a"), want{2, 1}},
 		"any %TAG directive":                     {"%TAG !e! tag:yaml.org,2002:\n---\n" + hook("!e!str a"), want{1, 1}},
-		"%TAG after the document":                {hook("a") + "%TAG !e! !\n", want{1, 6}},
-		"%YAML 1.3":                              {"%YAML 1.3\n---\n" + hook("a"), want{1, 1}},
-		"%YAML 1.02":                             {"%YAML 1.02\n---\n" + hook("a"), want{1, 1}},
-		"%YAML 1.20":                             {"%YAML 1.20\n---\n" + hook("a"), want{1, 1}},
-		"%YAML 2.0 after a NEL comment":          {"# c\u0085%YAML 2.0\n---\n" + hook("a"), want{1, 2}},
-		"%YAML with no blank":                    {"%YAML1.2\n---\n" + hook("a"), want{1, 1}},
-		"%YAML with text after":                  {"%YAML 1.2 x\n---\n" + hook("a"), want{1, 1}},
-		"bad %YAML and %TAG":                     {"%YAML 1.0000000002\n%TAG ! !!\n---\n" + hook("!str a"), want{2, 1}},
+		"%TAG after the document":                {hook("a") + "%TAG !e! tag:x\n", want{1, 6}},
+		// An empty scalar tagged `!` is "" to CSafeLoader and null to the pure-Python loader.
+		"empty non-specific name":             {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: e\n    language: system\n", want{1, 5}},
+		"empty non-specific language_version": {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: a\n    entry: e\n    language: system\n    language_version: !\n", want{1, 8}},
+		"empty non-specific id":               {hook("!"), want{1, 5}},
+		"empty non-specific id and comment":   {hook("! #c"), want{1, 5}},
+		"empty scalars, end of file":          {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: &e !<!> # c\n    language: system\n    alias: !", want{3, 5}},
+		"empty scalar after its anchor":       {"repos:\n- repo: local\n  hooks:\n  - id: check\n    name: &a\n      !\n    entry: e\n    language: system\n", want{1, 6}},
+		"empty key":                           {"repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n", want{1, 3}},
+		"empty flow key after its anchor":     {"repos:\n- {repo: local, ? &k\n  ! : 1, hooks: [{id: a, name: *k, entry: e, language: system}]}\n", want{1, 3}},
+		"empty flow item":                     {"x: [! , y]\n" + hook("a"), want{1, 1}},
+		"empty escaped non-specific":          {hook("a") + "    name: !<%21> &n\n", want{1, 6}},
+		"non-specific then a NEL":             {"repos:\n- repo: https://example.com/a\n  rev: !\u0085    '123'\n  hooks: [{id: a}]\n", want{1, 3}},
+		"%YAML 1.3":                           {"%YAML 1.3\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 1.02":                          {"%YAML 1.02\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 1.20":                          {"%YAML 1.20\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 2.0 after a NEL comment":       {"# c\u0085%YAML 2.0\n---\n" + hook("a"), want{1, 2}},
+		"%YAML with no blank":                 {"%YAML1.2\n---\n" + hook("a"), want{1, 1}},
+		"%YAML with text after":               {"%YAML 1.2 x\n---\n" + hook("a"), want{1, 1}},
+		"bad %YAML and %TAG":                  {"%YAML 1.0000000002\n%TAG ! !!\n---\n" + hook("!str a"), want{2, 1}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -1038,11 +1025,12 @@ func TestUnreadableYAML(t *testing.T) {
 		"slash and apostrophe escapes": {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", false},
 		// A `!` that does not start a tag, a tag followed by a space, and the versions libyaml
 		// accepts are read.
-		"bang inside a word":        {hook("a") + "    entry: echo hi!,\n", true},
-		"non-specific then a space": {"x: [! , y]\n" + hook("a"), true},
-		"%YAML 1.1":                 {"%YAML 1.1\n---\n" + hook("a"), true},
-		"%YAML 1.2 with a comment":  {"%YAML 1.2\t# c\n---\n" + hook("a"), true},
-		"%YAML twice":               {"%YAML 1.2\n%YAML 1.2\n---\n" + hook("a"), false},
+		"bang inside a word":         {hook("a") + "    entry: echo hi!,\n", true},
+		"non-specific then a scalar": {"x: [! y]\n" + hook("a"), true},
+		"non-specific, a quoted key": {hook("a") + "    ! 'name': a\n", true},
+		"%YAML 1.1":                  {"%YAML 1.1\n---\n" + hook("a"), true},
+		"%YAML 1.2 with a comment":   {"%YAML 1.2\t# c\n---\n" + hook("a"), true},
+		"%YAML twice":                {"%YAML 1.2\n%YAML 1.2\n---\n" + hook("a"), false},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.UnreadableYAML != 0 ||

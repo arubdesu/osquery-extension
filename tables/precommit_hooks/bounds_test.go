@@ -175,26 +175,18 @@ func doublingMerges(count int) string {
 	return merges.String()
 }
 
-// TestEmptyTaggedScalarsUnderMergeKeysReadTheSourceOnce: an empty plain scalar tagged `!` with no
-// anchor of its own, in a mapping that merge keys visit tens of thousands of times, has its tag
-// read from the source once in each construction, so the spaces after the tag are not scanned
-// again for each visit.
-func TestEmptyTaggedScalarsUnderMergeKeysReadTheSourceOnce(t *testing.T) {
+// TestEmptyTaggedScalarsUnderMergeKeysAreWithheld: an empty plain scalar tagged `!`, in a mapping
+// that merge keys visit tens of thousands of times, withholds the file before it is parsed.
+func TestEmptyTaggedScalarsUnderMergeKeysAreWithheld(t *testing.T) {
 	data := "a: &a\n  k: !" + strings.Repeat(" ", 100000) + "\n" + doublingMerges(15) + "repos: []\n"
 	if len(data) > maxConfigFileSize {
 		t.Fatalf("%d bytes, over the %d-byte cap", len(data), maxConfigFileSize)
 	}
-	var builds []*construction
 	start := time.Now()
-	result := parseDocument([]byte(data), &builds)
+	result := parseConfig([]byte(data))
 	elapsed := time.Since(start)
-	reads := 0
-	for _, build := range builds {
-		reads += build.sourceReads
-	}
-	if result.Malformed || len(builds) == 0 || reads > len(builds) {
-		t.Errorf("result %+v, %d constructions read the source %d times, want once each", result,
-			len(builds), reads)
+	if result.Malformed || result.UnreadableYAML != 1 || result.UnreadableYAMLLine != 2 {
+		t.Errorf("result %+v, want the file withheld from line 2", result)
 	}
 	if !raceEnabled && elapsed > 2*time.Second {
 		t.Errorf("parse took %v", elapsed)

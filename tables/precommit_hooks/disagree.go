@@ -15,8 +15,8 @@ import (
 // one loader.
 //
 // Tag and directive edges are not modeled. Before a file is parsed, it is withheld when its text
-// has a tag followed by a tab, `,`, `]` or `}`, or any %TAG directive, or a %YAML directive other
-// than 1.1 or 1.2 (withheldSyntax). Some files that pre-commit loads, and some it refuses, are
+// has a tag followed by a tab, `,`, `]` or `}`, a non-specific tag that can be on an empty scalar,
+// any %TAG directive, or a %YAML directive other than 1.1 or 1.2 (withheldSyntax). Some files that pre-commit loads, and some it refuses, are
 // withheld with them.
 //
 // A file yaml.v3 refuses is then checked for `\/` in a double-quoted scalar, which libyaml reads
@@ -33,7 +33,8 @@ import (
 //     one loader and refused by the other.
 
 // withheldSyntax returns the number of places and the first line of the tag and directive text
-// this table does not read, or 0 and 0: a tag followed by a tab or by `,`, `]` or `}`, any line
+// this table does not read, or 0 and 0: a tag followed by a tab or by `,`, `]` or `}`, a
+// non-specific tag followed by what bareNonSpecific takes, any line
 // that starts with `%TAG`, and any line that starts with `%YAML` and is not `%YAML 1.1` or
 // `%YAML 1.2`, followed by blanks and an optional comment. A tag is a `!` at the start of the
 // file or after white space, a line break, `[`, `{`, `,` or `:`, and runs to the `>` of a
@@ -71,7 +72,8 @@ func withheldSyntax(data []byte) (count, line int) {
 				end++
 			}
 		}
-		if end < len(data) && strings.IndexByte("\t,]}", data[end]) >= 0 {
+		if end < len(data) && strings.IndexByte("\t,]}", data[end]) >= 0 ||
+			bareNonSpecific(data[offset:end], data[end:]) {
 			mark(offset)
 		}
 		// The characters a tag takes are not the start of another.
@@ -81,6 +83,23 @@ func withheldSyntax(data []byte) (count, line int) {
 		return 0, 0
 	}
 	return count, lineOf(data, first)
+}
+
+// bareNonSpecific reports whether tag is the non-specific tag `!`, written `!`, `!<!>` or
+// `!<%21>`, and after is spaces, optionally an anchor and spaces, and then a line break, the end
+// of the file, a comment, `:` or a flow indicator that ends a node. Such a tag can be on an empty
+// scalar, which CSafeLoader constructs as "" and PyYAML's pure-Python loader resolves as null
+// (parse_node in parser.py), so a string value is one loader's and refused by the other.
+func bareNonSpecific(tag, after []byte) bool {
+	if expandTag(tag) != "!" {
+		return false
+	}
+	after = bytes.TrimLeft(after, " \t")
+	if len(after) > 0 && after[0] == '&' {
+		after = bytes.TrimLeft(after[1+anchorLength(after[1:]):], " \t")
+	}
+	return len(after) == 0 || strings.IndexByte("#:,]}", after[0]) >= 0 ||
+		bytesUntil(after, lineBreaks) == 0
 }
 
 // readVersion reports whether the text after `%YAML` is blanks, the version 1.1 or 1.2, and

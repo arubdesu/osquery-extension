@@ -576,7 +576,9 @@ func (build *construction) nonSpecific(node *yaml.Node) bool {
 // emptyNonSpecific reports whether an empty plain scalar is written with the non-specific tag `!`.
 // libyaml gives such a scalar no implicit resolution (parse_node in parser.c: implicit is 0 when
 // the node has a tag and no text), so CSafeLoader constructs it as the string "", where a plain
-// empty scalar with no tag is null.
+// empty scalar with no tag is null. PyYAML's pure-Python loader resolves it as null, so
+// withheldSyntax withholds a file where a `!` can be on an empty scalar before it is constructed,
+// and this is kept for any it does not find.
 //
 // yaml.v3 places a node with an anchor or tag at its first one. It places an empty scalar with
 // neither at the token after it, which is a `!` only when that `!` starts a mapping key that
