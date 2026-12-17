@@ -771,14 +771,14 @@ func TestMavenURLWithoutAFileName(t *testing.T) {
 
 // TestMvndURLWithoutAFileName: a maven-mvnd- URL whose file name this table does not take as the
 // jar does is counted in values_dropped only, as nothing shows the readers choose different
-// tools.
+// tools, and its tool is empty, as nothing shows they choose the same one.
 func TestMvndURLWithoutAFileName(t *testing.T) {
 	for _, url := range []string{"https://[::1x]/maven-mvnd-1.0.2-bin.zip",
 		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		codes := findingCodes(parsedFile)
 		if entry := parsedFile.Value.entry; entry.Version != "" || codes[warnValuesDropped] != 1 ||
-			codes[warnReadersDiffer] != 0 {
+			codes[warnReadersDiffer] != 0 || publish(row{Entry: entry})["tool"] != "" {
 			t.Errorf("%s: got %+v, findings %v", url, entry, parsedFile.Findings)
 		}
 	}
@@ -786,14 +786,32 @@ func TestMvndURLWithoutAFileName(t *testing.T) {
 
 // TestMavenToolTheReadersChooseDifferently: the scripts choose mvnd by the URL's text past its
 // last /, and the jar by its decoded file name, so an escaped or trailing mvnd name lists no tool
-// version or name and is counted in maven_wrapper_readers_differ.
+// version or name and is counted in maven_wrapper_readers_differ. The row is still listed, with
+// the tool column empty, as either tool may run.
 func TestMavenToolTheReadersChooseDifferently(t *testing.T) {
 	for _, url := range []string{"https://h.example.com/%6Daven-mvnd-1.0.2-bin.zip",
 		"https://h.example.com/maven-mvnd-1.0.2-bin.zip/", "https://h.example.com/a.zip?x=/maven-mvnd-1.0.2-bin.zip"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
-		if entry := parsedFile.Value.entry; entry.Tool != toolMaven || entry.Version != "" ||
+		entry := parsedFile.Value.entry
+		if !entry.Listed() || entry.Version != "" ||
 			entry.DistributionName != "" || findingCodes(parsedFile)[warnReadersDiffer] != 1 {
 			t.Errorf("%s: got %+v, findings %v", url, entry, parsedFile.Findings)
+		}
+		if tool := publish(row{Entry: entry})["tool"]; tool != "" {
+			t.Errorf("%s: tool %q published", url, tool)
+		}
+	}
+	// A file Java refuses, or whose readers disagree on the URL, in which a script's URL names
+	// mvnd, has no tool either. One that cannot name mvnd keeps maven.
+	for data, tool := range map[string]string{
+		"distributionUrl=https://h.example.com/maven-mvnd-1.0.2-bin.zip\nbad=\\u00\n":                                                          "",
+		"distributionUrl=https://h.example.com/maven-mvnd-1.0.2-bin.zip\nDistributionUrl=https://h.example.com/maven-mvnd-1.0.3-bin.zip\n":     "",
+		"distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\nDistributionUrl=https://h.example.com/apache-maven-3.9.9-bin.zip\n": toolMaven,
+	} {
+		parsedFile := parseMaven([]byte(data))
+		if entry := parsedFile.Value.entry; !entry.Listed() || publish(row{Entry: entry})["tool"] != tool ||
+			findingCodes(parsedFile)[warnReadersDiffer] == 0 {
+			t.Errorf("%q: got %+v, findings %v", data, entry, parsedFile.Findings)
 		}
 	}
 }

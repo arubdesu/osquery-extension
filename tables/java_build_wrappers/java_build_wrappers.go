@@ -44,6 +44,9 @@ const (
 // fields for an INTEGER column are "1", "0" or empty, which osquery reports as NULL.
 type wrapperEntry struct {
 	Tool, Version, DistributionVersion string
+	// ToolUnknown is set on a Maven project row when the readers may choose different tools, maven
+	// or mvnd, so the tool column is empty while the row is still listed.
+	ToolUnknown                        bool
 	DistributionType, DistributionName string
 	Host, Hash                         string
 	URLCredential                      bool
@@ -70,7 +73,8 @@ func (entry wrapperEntry) Listed() bool { return entry.Tool != "" }
 // listing is complete.
 func JavaBuildWrappersColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
-		// gradle, maven or mvnd.
+		// gradle, maven or mvnd, empty on a Maven project row whose readers may choose different
+		// tools.
 		table.TextColumn("tool"),
 		// The version the distribution's file or directory name states, empty when the name does
 		// not follow the tool's naming rule.
@@ -159,7 +163,10 @@ var (
 func publish(r row) map[string]string {
 	columns := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
 	entry := r.Entry
-	columns["tool"] = projectscan.ClosedValue(entry.Tool, allowedTools)
+	columns["tool"] = ""
+	if !entry.ToolUnknown {
+		columns["tool"] = projectscan.ClosedValue(entry.Tool, allowedTools)
+	}
 	columns["version"] = ""
 	if validVersion(entry.Tool, entry.Version) {
 		columns["version"] = entry.Version

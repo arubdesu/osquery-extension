@@ -307,7 +307,8 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		// URL this table does not read, so no credential in the scripts' readings leaves the
 		// column NULL.
 		entry := wrapperEntry{Tool: toolMaven, Source: sourceProject, SourceFile: mavenPropertiesFile,
-			URLCredential: readingsCredential(data, "", false), URLCredentialUnknown: status == propertiesUndecided}
+			URLCredential: readingsCredential(data, "", false), URLCredentialUnknown: status == propertiesUndecided,
+			ToolUnknown: mayChooseMvnd(data)}
 		findings := refusedOrUndecided(status).Findings
 		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: len(mavenCheckedKeys)})
 		return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}
@@ -351,7 +352,10 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		jarMvnd := strings.HasPrefix(url.mavenSegment, mvndPrefix)
 		switch {
 		case !url.parsed || url.mavenSegment == "":
+			// The jar's file name is not known, so a URL that may name mvnd has no tool.
+			entry.ToolUnknown = mayChooseMvnd([]byte(rawURL))
 		case jarMvnd != strings.HasPrefix(rawURL[strings.LastIndex(rawURL, "/")+1:], mvndPrefix):
+			entry.ToolUnknown = true
 			differ++
 		default:
 			if jarMvnd {
@@ -366,6 +370,7 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		// The credential column describes the URL, so every reader's value counts.
 		javaURL, javaSet := values[keyDistributionURL]
 		entry.URLCredential = readingsCredential(data, javaURL, javaSet)
+		entry.ToolUnknown = mayChooseMvnd(data)
 	}
 	// Every Maven reader that runs on an empty checksum treats it as none and skips the check
 	// (Installer, only-mvnw, only-mvnw.cmd and mvnw), so an empty one is not recorded. The
@@ -394,6 +399,30 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: differ})
 	}
 	return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}
+}
+
+// mayChooseMvnd reports whether a Maven reader may choose mvnd from text, a distributionUrl or
+// a whole file whose readers disagree on it: text has mvnd in any case once NUL bytes,
+// backslashes and whitespace are removed, as a shell drops NUL bytes and trims whitespace, Java
+// drops the backslash of an escape such as \m and joins a continuation, or text has an escape
+// that can spell a letter, a percent escape, which the jar decodes, or a backslash before u, x
+// or an octal digit, which Java or PowerShell decode.
+func mayChooseMvnd(text []byte) bool {
+	plain := make([]byte, 0, len(text))
+	for index, char := range text {
+		switch {
+		case char == '%' && index+1 < len(text) && isHex(text[index+1]):
+			return true
+		case char == '\\' && index+1 < len(text) && strings.IndexByte("uUxX01234567", text[index+1]) >= 0:
+			return true
+		case char == 0 || char == '\\' || strings.IndexByte(" \t\n\r\v\f", char) >= 0:
+		case 'A' <= char && char <= 'Z':
+			plain = append(plain, char+'a'-'A')
+		default:
+			plain = append(plain, char)
+		}
+	}
+	return bytes.Contains(plain, []byte("mvnd"))
 }
 
 // mavenCheckedKeys are the keys parseMaven checks every reader for.
