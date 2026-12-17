@@ -236,7 +236,12 @@ func parsePlist(data []byte, found *release) bool {
 		return false
 	}
 	// XML allows a UTF-8 byte order mark before the document, which the decoder reads as text.
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	// With one, CoreFoundation reads the document as UTF-8 whatever it declares.
+	if bom := []byte("\xef\xbb\xbf"); bytes.HasPrefix(data, bom) {
+		data = data[len(bom):]
+	} else if declaresOtherEncoding(data) {
+		return false
+	}
 	values, invalid, err := topDictionary(&plistDecoder{
 		Decoder: xml.NewDecoder(bytes.NewReader(data)), data: data})
 	if err != nil {
@@ -255,6 +260,41 @@ func parsePlist(data []byte, found *release) bool {
 		*into = value
 	}
 	return true
+}
+
+// declaresOtherEncoding reports whether CoreFoundation reads data in an encoding other than UTF-8,
+// or refuses it, for its XML declaration. encodingForXMLData in CFPropertyList.c looks only at a
+// document that starts with "<?xml", including "<?xml-stylesheet", whose encoding an XML decoder
+// does not read, takes the first "encoding=" before the first "?" or ">", and refuses the document
+// when fewer than 9 bytes follow a byte it reads. A name other than UTF-8 converts the document,
+// so it is refused here rather than read as UTF-8.
+func declaresOtherEncoding(data []byte) bool {
+	if !bytes.HasPrefix(data, []byte("<?xml")) {
+		return false
+	}
+	at := 5
+	for {
+		if at >= len(data) || data[at] == '?' || data[at] == '>' {
+			return false
+		}
+		at++
+		if at+8 >= len(data) {
+			return true
+		}
+		if data[at-1] == 'e' && bytes.HasPrefix(data[at:], []byte("ncoding=")) {
+			at += 8
+			break
+		}
+	}
+	if at >= len(data) || data[at] != '\'' && data[at] != '"' {
+		return false
+	}
+	end := bytes.IndexByte(data[at+1:], data[at])
+	if end < 0 {
+		return false
+	}
+	name := data[at+1 : at+1+end]
+	return len(name) != 5 || !bytes.EqualFold(name, []byte("utf-8"))
 }
 
 // topDictionary reads the plist element and the dictionary at its top, keeping the string value
@@ -322,10 +362,15 @@ func topDictionary(decoder *plistDecoder) (values map[string]string, invalid map
 
 // nextElement returns the next start or end element, passing over comments, processing
 // instructions and white space, which CoreFoundation passes over too (getContentObject and
-// parseXMLPropertyList in CFPropertyList.c). A DOCTYPE declaration is passed over before the plist
-// element, where CoreFoundation's skipDTD reads one, and after its end, and refused inside it,
-// where CoreFoundation refuses one, and so is a CDATA section between elements. Other text
-// between elements is not a property list. A tag is refused unless CoreFoundation reads the same
+// parseXMLPropertyList in CFPropertyList.c). White space is checked in the source text, because
+// skipWhitespace passes over only a literal space, tab, CR or LF, never a character reference,
+// so a reference, a CDATA section or other text between elements, after the plist element's end
+// included, is not a property list. A DOCTYPE declaration is passed over before the plist element,
+// where CoreFoundation's skipDTD reads one, when it has no "[" and its first ">" ends it, and
+// after its end, and refused inside it, where CoreFoundation refuses one. skipDTD reads an
+// internal subset from the first "[", even inside a quoted literal, so any "[" is refused. Inside
+// the plist element a comment that starts "<!--->" is refused, because getContentObject looks for
+// its "-->" from the opener's second dash and ends it there, where an XML decoder does not. A tag is refused unless CoreFoundation reads the same
 // name from it: one with a prefix, such as <x:key>, which CoreFoundation does not know, and one
 // with a ">" inside an attribute value, where CoreFoundation ends the tag.
 func nextElement(decoder *plistDecoder, place int) (start xml.StartElement, isStart bool,
@@ -347,14 +392,16 @@ func nextElement(decoder *plistDecoder, place int) (start xml.StartElement, isSt
 			}
 			return xml.StartElement{}, false, nil
 		case xml.CharData:
-			// Only the white space CoreFoundation's skipWhitespace passes over, not Unicode's.
-			if len(bytes.Trim(token, " \t\r\n")) > 0 ||
-				place != afterPlist && bytes.HasPrefix(decoder.raw, []byte("<![CDATA[")) {
+			if len(bytes.Trim(decoder.raw, " \t\r\n")) > 0 {
+				return xml.StartElement{}, false, errPlistForm
+			}
+		case xml.Comment:
+			if place == inPlist && bytes.HasPrefix(decoder.raw, []byte("<!--->")) {
 				return xml.StartElement{}, false, errPlistForm
 			}
 		case xml.Directive:
 			if place == inPlist || place == beforePlist && (!bytes.HasPrefix(token, []byte("DOCTYPE")) ||
-				bytes.IndexByte(decoder.raw, '>') != len(decoder.raw)-1) {
+				bytes.IndexAny(decoder.raw, "[>") != len(decoder.raw)-1) {
 				return xml.StartElement{}, false, errPlistForm
 			}
 		}
@@ -479,10 +526,15 @@ func elementText(decoder *plistDecoder) (string, error) {
 }
 
 // readText reads the text of the element just started, up to its end, into text, or passes over
-// it when text is nil, with elementText's errors. A CDATA section is text, as CoreFoundation's
-// parseStringTag reads it.
+// it when text is nil, with elementText's errors. The element's source text must be text
+// CoreFoundation's parseStringTag reads (cfText), and text that is kept, a key or a reported
+// value, must be what an XML decoder reads too, so a reference CoreFoundation reads as another
+// character or a carriage return, which an XML decoder turns into a line feed, is refused.
 func readText(decoder *plistDecoder, text *strings.Builder) error {
+	start := decoder.InputOffset()
+	var decoded []byte
 	for {
+		end := decoder.InputOffset()
 		token, err := decoder.token()
 		if errors.Is(err, io.EOF) {
 			return errPlistForm
@@ -493,15 +545,99 @@ func readText(decoder *plistDecoder, text *strings.Builder) error {
 		switch token := token.(type) {
 		case xml.CharData:
 			if text != nil {
-				text.Write(token)
+				decoded = append(decoded, token...)
 			}
 		case xml.EndElement:
 			if len(decoder.raw) > 0 && !sameTag(decoder.raw, "</", token.Name.Local) {
 				return errPlistForm
+			}
+			read, ok := cfText(decoder.data[start:end], text != nil)
+			if !ok || text != nil && !bytes.Equal(read, decoded) {
+				return errPlistForm
+			}
+			if text != nil {
+				text.Write(read)
 			}
 			return nil
 		default:
 			return errPlistForm
 		}
 	}
+}
+
+// cfText reads raw, the source text of a key or string element's content, as CoreFoundation's
+// parseStringTag reads it: bytes as they are, a CDATA section's content up to its first "]]>",
+// and a reference to lt, gt, amp, apos or quot, or a decimal or "x" hexadecimal number, which
+// parseEntityReference_pl keeps in 16 bits and converts from UTF-16. It returns the text when keep
+// is set, and whether CoreFoundation reads it. A reference to a surrogate, which CoreFoundation
+// converts to nothing, is refused rather than modeled.
+func cfText(raw []byte, keep bool) (read []byte, ok bool) {
+	named := map[string]byte{"lt;": '<', "gt;": '>', "amp;": '&', "apos;": '\'', "quot;": '"'}
+	for at := 0; at < len(raw); {
+		switch raw[at] {
+		case '<':
+			const open, closing = "<![CDATA[", "]]>"
+			end := bytes.Index(raw[at:], []byte(closing))
+			if !bytes.HasPrefix(raw[at:], []byte(open)) || end < len(open) {
+				return nil, false
+			}
+			if keep {
+				read = append(read, raw[at+len(open):at+end]...)
+			}
+			at += end + len(closing)
+		case '&':
+			char, length := cfReference(raw[at+1:], named)
+			if length == 0 {
+				return nil, false
+			}
+			if keep {
+				read = utf8.AppendRune(read, char)
+			}
+			at += 1 + length
+		default:
+			if keep {
+				read = append(read, raw[at])
+			}
+			at++
+		}
+	}
+	return read, true
+}
+
+// cfReference reads the reference after an "&" in raw as parseEntityReference_pl does, and returns
+// its character and length, or a length of 0 when CoreFoundation refuses it or it is a surrogate.
+func cfReference(raw []byte, named map[string]byte) (char rune, length int) {
+	for name, value := range named {
+		if bytes.HasPrefix(raw, []byte(name)) {
+			return rune(value), len(name)
+		}
+	}
+	if len(raw) == 0 || raw[0] != '#' {
+		return 0, 0
+	}
+	at, base := 1, uint16(10)
+	if at < len(raw) && raw[at] == 'x' {
+		at, base = 2, 16
+	}
+	// CoreFoundation's num is a uint16, so the value wraps as it does here.
+	var num uint16
+	for ; at < len(raw); at++ {
+		digit := raw[at]
+		switch {
+		case digit == ';':
+			if num >= 0xD800 && num <= 0xDFFF {
+				return 0, 0
+			}
+			return rune(num), at + 1
+		case '0' <= digit && digit <= '9':
+			num = num*base + uint16(digit-'0')
+		case base == 16 && 'a' <= digit && digit <= 'f':
+			num = num*base + uint16(digit-'a'+10)
+		case base == 16 && 'A' <= digit && digit <= 'F':
+			num = num*base + uint16(digit-'A'+10)
+		default:
+			return 0, 0
+		}
+	}
+	return 0, 0
 }

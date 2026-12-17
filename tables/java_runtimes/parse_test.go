@@ -189,6 +189,74 @@ func TestInfoPlist(t *testing.T) {
 	}
 }
 
+// TestInfoPlistReadAsCoreFoundationReadsIt: a document CoreFoundation's XML property list parser
+// refuses, or reads with other keys or values than an XML decoder does, is refused, and one it
+// reads the same way is read (CFPropertyList.c in apple-oss-distributions/CF).
+func TestInfoPlistReadAsCoreFoundationReadsIt(t *testing.T) {
+	const dict = "<key>CFBundleVersion</key><string>13</string>"
+	for name, notPlist := range map[string]string{
+		// skipWhitespace passes over only literal space, tab, CR and LF, never a reference.
+		"a reference to a space between elements": "<plist><dict>&#32;" + dict + "</dict></plist>",
+		"a reference to a line feed before the plist element": "&#x0A;<plist><dict>" + dict +
+			"</dict></plist>",
+		"a reference to a tab in an array": "<plist><dict><key>A</key><array>&#9;</array>" + dict +
+			"</dict></plist>",
+		"a reference to a space after the plist element": "<plist><dict>" + dict +
+			"</dict></plist>&#32;",
+		"a CDATA section after the plist element": "<plist><dict>" + dict +
+			"</dict></plist><![CDATA[ ]]>",
+		// skipDTD parses an internal subset from the first "[", wherever it is.
+		"an internal subset with no declaration": "<!DOCTYPE plist [x]><plist><dict>" + dict +
+			"</dict></plist>",
+		"an empty internal subset": "<!DOCTYPE plist []><plist><dict>" + dict + "</dict></plist>",
+		"a [ in a DOCTYPE literal": "<!DOCTYPE plist PUBLIC \"a[b\" \"c\"><plist><dict>" + dict +
+			"</dict></plist>",
+		// getContentObject starts looking for "-->" at the opener's second dash, so "<!--->"
+		// is a whole comment to it, and the "-->" an XML decoder ends the comment at is text.
+		"a comment CoreFoundation ends at <!--->": "<plist><dict><!---><key>A</key><string>x" +
+			"</string>-->" + dict + "</dict></plist>",
+		// parseEntityReference_pl keeps a reference's value in 16 bits, so &#x1006E; is "n" and
+		// the second key is CFBundleVersion, which replaces the first.
+		"a key whose reference CoreFoundation reads as another character": "<plist><dict>" + dict +
+			"<key>CFBundleVersio&#x1006E;</key><string>99</string></dict></plist>",
+		"a value whose reference CoreFoundation reads as another character": "<plist><dict>" +
+			"<key>CFBundleVersion</key><string>1&#x10033;</string></dict></plist>",
+		"a surrogate reference in a skipped string": "<plist><dict><key>A</key>" +
+			"<string>&#xD800;</string>" + dict + "</dict></plist>",
+		// An XML decoder turns a CR in text into LF, and CoreFoundation keeps it.
+		"a carriage return in a key": "<plist><dict><key>A\rB</key><string>x</string>" + dict +
+			"</dict></plist>",
+		// encodingForXMLData reads an encoding from any document starting with "<?xml" and
+		// converts the document from it.
+		"an encoding in a declaration an XML decoder does not read": "<?xmlx encoding=\"IBM037\"?>" +
+			"<plist><dict>" + dict + "</dict></plist>",
+		"an encoding in a stylesheet instruction": "<?xml-stylesheet encoding='latin1'?><plist><dict>" +
+			dict + "</dict></plist>",
+	} {
+		if parsePlist([]byte(notPlist), &release{}) {
+			t.Errorf("%s: %q was parsed as a property list", name, notPlist)
+		}
+	}
+	for name, plist := range map[string]string{
+		"literal white space between elements": "\r\n<plist>\t<dict>\n" + dict + " </dict>\r</plist>\n",
+		"a DOCTYPE with no internal subset":    "<!DOCTYPE plist><plist><dict>" + dict + "</dict></plist>",
+		"a UTF-8 declaration":                  "<?xml version='1.0' encoding='utf-8'?><plist><dict>" + dict + "</dict></plist>",
+		"a declaration with no encoding":       "<?xml version=\"1.0\"?><plist><dict>" + dict + "</dict></plist>",
+		"a byte order mark before a declaration": "\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+			"<plist><dict>" + dict + "</dict></plist>",
+		"references and CDATA in skipped strings": "<plist><dict><key>A&amp;B</key><string>&#32;&lt;" +
+			"&gt;&apos;&quot;&#x10041;<![CDATA[<&]]></string>" + dict + "</dict></plist>",
+		"a comment that is not <!--->": "<plist><dict><!-- - -->" + dict + "</dict></plist>",
+		"a reference in the reported value": "<plist><dict><key>CFBundle&#86;ersion</key>" +
+			"<string>&#x31;3</string></dict></plist>",
+	} {
+		found := release{}
+		if !parsePlist([]byte(plist), &found) || found.bundleVersion != "13" || found.plistDropped != 0 {
+			t.Errorf("%s: %q parsed as %+v, want bundle version 13", name, plist, found)
+		}
+	}
+}
+
 // binaryPlist is `plutil -convert binary1` of a dictionary whose CFBundleIdentifier is a.b.
 var binaryPlist = []byte{
 	0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd1, 0x01, 0x02, 0x5f,
