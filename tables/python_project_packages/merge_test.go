@@ -3307,6 +3307,31 @@ func TestPipenvHashesString(t *testing.T) {
 	}
 }
 
+// TestPipenvOtherSpecBeforeSchema: a file with another pipfile-spec is unsupported even when
+// plette's spec 6 schema refuses its packages or `_meta`, as a uv.lock or poetry.lock version is
+// checked before its packages, while spec 6 and a `_meta` with no pipfile-spec keep the schema.
+func TestPipenvOtherSpecBeforeSchema(t *testing.T) {
+	for lock, want := range map[string]string{
+		`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 7, "sources": []}, "default": {"demo": {"version": "==1.0", "future": true}}}`: "unsupported",
+		`{"_meta": {"pipfile-spec": 4}, "default": {"demo": {"version": "==1.0"}}}`:                                                            "unsupported",
+		`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, "default": {"demo": {"version": "==1.0", "future": true}}}`: "malformed",
+		`{"_meta": {"pipfile-spec": 6}, "default": {"demo": {"version": "==1.0"}}}`:                                                            "malformed",
+		`{"_meta": {}, "default": {"demo": {"version": "==1.0"}}}`:                                                                             "malformed",
+	} {
+		result := parsePipenv([]byte(lock))
+		got := ""
+		switch {
+		case result.Unsupported:
+			got = "unsupported"
+		case result.Malformed:
+			got = "malformed"
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", lock, got, want)
+		}
+	}
+}
+
 // TestPipenvPletteEntrySchema: plette's `Package.validate` and `PackageSpecfiers.validate` accept
 // a package that is a string, or an object whose keys are all in `KNOWN_PACKAGE_KEYS`, with a
 // string `version`, list `extras` and `pip_args` and a boolean `editable`, so any other package

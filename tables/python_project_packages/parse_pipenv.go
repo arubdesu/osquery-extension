@@ -136,6 +136,11 @@ func parsePipenv(data []byte) parseResult {
 	}
 	// `Lockfile.validate` checks every top-level key other than `_meta` as a category, whether
 	// the Pipfile names it or not, so one plette refuses fails `pipenv sync`.
+	// A file whose pipfile-spec is another one is unsupported before plette's spec 6 schema is
+	// applied to it, as uv.lock and poetry.lock versions are.
+	if pipenvOtherSpec(meta) {
+		return parseResult{Unsupported: true}
+	}
 	for _, refusal := range refused {
 		if refusal {
 			return malformed
@@ -957,6 +962,38 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSour
 		}
 	}
 	return sources, supported, sourcesOK && hasHash && hasRequires && hasSources && requiresOK
+}
+
+// pipenvOtherSpec reports whether `_meta` is an object whose last `pipfile-spec` is present and
+// is not 6 as Python compares it. It reads `_meta` a token at a time.
+func pipenvOtherSpec(raw json.RawMessage) bool {
+	if jsonFirst(raw) != '{' {
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return false
+	}
+	other := false
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if token != "pipfile-spec" {
+			if !skipJSONValue(decoder, raw) {
+				return false
+			}
+			continue
+		}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			return false
+		}
+		var number float64
+		other = json.Unmarshal(value, &number) != nil || number != pipenvSpec
+	}
+	return other
 }
 
 // pletteRequiresOK reports whether plette's `Requires.validate` accepts `_meta.requires`. It
