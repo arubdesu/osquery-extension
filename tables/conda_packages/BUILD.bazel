@@ -22,7 +22,12 @@ go_library(
         "//pkg/redact",
         "//pkg/utils",
         "@com_github_osquery_osquery_go//plugin/table",
-    ],
+    ] + select({
+        "@io_bazel_rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -30,6 +35,7 @@ go_test(
     srcs = [
         "conda_packages_test.go",
         "discover_test.go",
+        "identity_windows_test.go",
         "norace_test.go",
         "parse_test.go",
         "race_test.go",

@@ -254,12 +254,12 @@ func (q *query) wantsChildOf(dir string) bool {
 // identities are the environment directories read, each compared by what the filesystem says it
 // is, so a prefix written in two ways, such as in another case on a case-insensitive volume, is
 // read once. A directory with a key, its device and inode, or on Windows its volume serial number
-// and file index, is found in keys in one lookup, and one without, see identityKey, is compared
+// and 128-bit file ID, is found in keys in one lookup, and one without, see identityKey, is compared
 // with os.SameFile against each directory recorded. The directories without a key, in others, are
 // at most the homes read as environments, so a directory with a key is compared against few.
 // shared, when not nil, also records each directory recorded here.
 type identities struct {
-	keys   map[[2]uint64]os.FileInfo
+	keys   map[[3]uint64]os.FileInfo
 	others []os.FileInfo
 	shared *identities
 }
@@ -268,7 +268,7 @@ type identities struct {
 // gives one, its key.
 type directory struct {
 	info  os.FileInfo
-	key   [2]uint64
+	key   [3]uint64
 	keyed bool
 }
 
@@ -306,7 +306,7 @@ func (ids *identities) record(dir directory) bool {
 		return true
 	}
 	if ids.keys == nil {
-		ids.keys = make(map[[2]uint64]os.FileInfo)
+		ids.keys = make(map[[3]uint64]os.FileInfo)
 	}
 	ids.keys[dir.key] = dir.info
 	return true
