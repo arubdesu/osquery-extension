@@ -512,6 +512,69 @@ func TestWhatIsBesideAGradleBundleIsReported(t *testing.T) {
 	}
 }
 
+// TestLinksAmongBundlesInAGradleSubdirectory: on macOS Gradle, in a directory one level below an
+// entry, each bundle whose release file is behind a link, and each linked *.jdk, is counted once
+// as a link not followed, beside a bundle with a runtime too, and the directory's own release
+// file is not read when a bundle was passed over for a link.
+func TestLinksAmongBundlesInAGradleSubdirectory(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	for name, testCase := range map[string]struct {
+		links  map[string]string
+		files  map[string]string
+		listed bool
+		want   int
+	}{
+		"a linked bundle beside one with a runtime": {listed: true, want: 1,
+			files: map[string]string{filepath.Join("a.jdk", bundleHome, releaseFile): zuluRelease},
+			links: map[string]string{filepath.Join("b.jdk", bundleHome, releaseFile): "/nonexistent/release"}},
+		"two linked bundles": {want: 2,
+			links: map[string]string{
+				filepath.Join("a.jdk", bundleHome, releaseFile): "/nonexistent/release",
+				filepath.Join("b.jdk", bundleHome, releaseFile): "/nonexistent/release"}},
+		"a linked bundle beside an empty wrapper release file": {want: 1,
+			files: map[string]string{releaseFile: ""},
+			links: map[string]string{filepath.Join("zulu-17.jdk", bundleHome, releaseFile): "/nonexistent/release"}},
+		"an outside release link beside an empty bundle": {want: 1,
+			files: map[string]string{filepath.Join("empty.jdk", "Contents", "MacOS"): ""},
+			links: map[string]string{releaseFile: "/nonexistent/release"}},
+		"a linked *.jdk with no bundle beside it": {want: 1,
+			links: map[string]string{"zulu-17.jdk": "/nonexistent/zulu-17.jdk"}},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		top := filepath.Join(home, gradle.folder, "azul-17", "zulu17-macosx_aarch64")
+		if err := os.MkdirAll(top, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for rel, content := range testCase.files {
+			testutil.WriteFile(t, filepath.Join(top, rel), content)
+		}
+		for rel, target := range testCase.links {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(top, rel)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(top, rel)); err != nil {
+				t.Skipf("symlinks unavailable here: %v", err)
+			}
+		}
+		listed, complete := 0, false
+		var findings []projectscan.Warning
+		for _, r := range readFolder(t, home, gradle) {
+			switch {
+			case r.Entry.Found:
+				listed++
+				complete = r.ScanComplete
+			case r.Entry.JavaHome == "":
+				findings = append(findings, r.Warning)
+			}
+		}
+		wantFindings := []projectscan.Warning{{Code: warnLinksNotFollowed, Count: testCase.want}}
+		if listed != btoi(testCase.listed) || complete || !slices.Equal(findings, wantFindings) {
+			t.Errorf("%s: %d listed, complete %v, folder findings %+v, want %d listed and %+v",
+				name, listed, complete, findings, btoi(testCase.listed), wantFindings)
+		}
+	}
+}
+
 // TestALinkBesideADroppedSubdirectoryIsCounted: in a nested location, an outside link beside a
 // subdirectory dropped for its name is counted, as it is beside one with a runtime.
 func TestALinkBesideADroppedSubdirectoryIsCounted(t *testing.T) {

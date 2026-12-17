@@ -472,8 +472,10 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		// runtime of its own, and last, the subdirectory itself, is tried only when no bundle had
 		// a release file and none was passed over.
 		first, each, last := loc.homes, []string(nil), []string(nil)
+		stray := 0
 		if loc.bundles && !isBundle(subdir) {
-			bundles, present, bundleFindings, bundleDropped, stray, halted := rd.bundleHomes(subRel)
+			bundles, present, bundleFindings, bundleDropped, outside, halted := rd.bundleHomes(subRel)
+			stray = outside
 			findings = append(findings, bundleFindings...)
 			dropped += bundleDropped
 			refused += stray
@@ -488,11 +490,18 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 				}
 			}
 		}
-		subLink, subDone := false, false
+		// subLink is a link refused in first or last, and passed the bundles in each whose
+		// release file is behind a link, each one a runtime of its own.
+		subLink, subDone, passed := false, false, 0
 		try := func(homes []string, untilFound bool) (halted bool) {
 			for _, home := range homes {
 				rows, link, done, halted := rd.runtime(loc, filepath.Join(subRel, home))
-				subLink = subLink || link
+				switch {
+				case link && untilFound:
+					subLink = true
+				case link:
+					passed++
+				}
 				subDone = subDone || done
 				if done || halted {
 					found = append(found, rows...)
@@ -507,13 +516,17 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		if !halted && !subDone {
 			halted = try(each, false)
 		}
-		if !halted && !subDone {
+		if !halted && !subDone && passed == 0 {
 			halted = try(last, true)
 		}
 		if halted {
 			return found, findings, sawLink, refused, dropped, true
 		}
-		if subLink && !subDone {
+		refused += passed
+		sawLink = sawLink || passed > 0
+		// A refused link already counted, as a bundle or beside the bundles, is not counted again
+		// for the subdirectory.
+		if subLink && !subDone && passed == 0 && stray == 0 {
 			refused++
 			sawLink = true
 		}
@@ -548,10 +561,10 @@ func isBundle(name string) bool {
 // bundleHomes returns the Contents/Home of each macOS bundle in subRel, a directory named *.jdk
 // whose name is reported, relative to subRel, for a location with bundles. present reports a
 // *.jdk directory in the listing, read or not. In a home each bundle is probed as a runtime
-// directory is. findings are a listing that failed or was truncated and
-// the bundles stored elsewhere or that could not be opened, dropped the bundles whose names are
-// not reported, and refused the links beside them that strayLinks counts. stopped reports that
-// the budget ran out first.
+// directory is. findings are a listing that failed or was truncated and the bundles stored
+// elsewhere or that could not be opened, dropped the bundles whose names are not reported, and
+// refused the links in subRel that strayLinks counts, a linked *.jdk among them, with or without a
+// bundle beside them. stopped reports that the budget ran out first.
 func (rd reader) bundleHomes(subRel string) (homes []string, present bool,
 	findings []projectscan.Warning, dropped, refused int, stopped bool) {
 	if !rd.proceed() {
@@ -587,7 +600,7 @@ func (rd reader) bundleHomes(subRel string) (homes []string, present bool,
 		}
 		homes = append(homes, filepath.Join(name, bundleHome))
 	}
-	if links > 0 && present {
+	if links > 0 {
 		refused, stopped = rd.strayLinks(subRel, subdirs, links)
 	}
 	return homes, present, findings, dropped, refused, stopped
