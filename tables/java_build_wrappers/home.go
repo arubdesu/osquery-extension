@@ -490,16 +490,27 @@ func mavenFileName(entry, name string) (string, bool) {
 // gradleMarker reports whether the URL directory has the `<file>.ok` marker Gradle opens, as a
 // regular file, and whether that is undecided. The marker's name is the URL's file name and
 // ".ok" (Install.createDist), and the lock Gradle takes is that name and ".lck"
-// (ExclusiveFileAccessManager), so when there is one lock its name decides the marker's. Without
-// one, any marker whose name the directory's name derives from counts.
+// (ExclusiveFileAccessManager), so when there is one lock its name decides the marker's. A lock
+// is opened by the path Gradle opens, so the filesystem decides whether a name in another case
+// is it, and counts only as a regular file. Without one, any marker whose name the directory's
+// name derives from counts.
 func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
 	var lock []string
 	markers, undecided := scan.fileNamed(hashRel, func(entries []string) {
 		for _, entry := range entries {
-			if base, found := cutSuffixFold(entry, ".lck"); found {
-				if file, named := gradleFileName(base, name); named {
-					lock = append(lock, file+".ok")
-				}
+			base, found := cutSuffixFold(entry, ".lck")
+			file, named := gradleFileName(base, name)
+			if !found || !named || slices.Contains(lock, file+".ok") {
+				continue
+			}
+			// A link in the directory leaves installed undecided through its listing, so only a
+			// regular file is a lock here.
+			regular, _ := scan.probeRegular(filepath.Join(hashRel, file+".lck"))
+			if scan.stopped {
+				return
+			}
+			if regular {
+				lock = append(lock, file+".ok")
 			}
 		}
 		if len(lock) != 1 {

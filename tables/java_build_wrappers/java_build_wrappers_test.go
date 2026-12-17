@@ -609,6 +609,9 @@ func TestGradleMarkerNamesTheArchive(t *testing.T) {
 		"ccc333": {"gradle-8.5-bin.zip.lck", "gradle-8.5-bin.zip.ok"},
 		// Without a lock, any file name the directory's name derives from counts.
 		"ddd444": {"gradle-8.5-bin.rar.ok"},
+		// The lock Gradle opens is named with a lowercase .lck, so on a case-sensitive
+		// filesystem another case is not a lock.
+		"eee555": {"gradle-8.5-bin.rar.LCK", "gradle-8.5-bin.zip.ok"},
 	} {
 		dir := ".gradle/wrapper/dists/gradle-8.5-bin/" + hash + "/"
 		for _, file := range files {
@@ -618,8 +621,14 @@ func TestGradleMarkerNamesTheArchive(t *testing.T) {
 	}
 	layout[".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6-bin"] = "no extension"
 	layout[".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6"] = "/"
-	got, _ := homeRows(t, layout, "distribution_hash", "installed")
-	if strings.Join(got, ",") != "1a1a1a1a 0,aaa111 0,bbb222 0,ccc333 1,ddd444 1" {
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, layout)
+	upperLock := "1"
+	if _, err := os.Stat(filepath.Join(home, ".gradle/wrapper/dists/gradle-8.5-bin/eee555/gradle-8.5-bin.rar.lck")); err == nil {
+		upperLock = "0"
+	}
+	got, _ := homeRowsIn(t, home, "distribution_hash", "installed")
+	if strings.Join(got, ",") != "1a1a1a1a 0,aaa111 0,bbb222 0,ccc333 1,ddd444 1,eee555 "+upperLock {
 		t.Errorf("rows = %v", got)
 	}
 }
