@@ -180,31 +180,50 @@ dependencies = { shared = { path = "shared", package = "shared-core" } }
 			t.Errorf("%s = %q, want %q", key, got[key], value)
 		}
 	}
+	// Cargo trims the package version before it parses it.
+	if manifest, verdict := parseManifest([]byte("[package]\nname = \"a\"\nversion = \" 1.0.0 \"\n")); verdict != manifestRead ||
+		manifest.version != "1.0.0" {
+		t.Errorf("a padded version = %+v, %d, want 1.0.0", manifest, verdict)
+	}
 	if manifest, verdict := parseManifest([]byte("[project]\nname = \"old\"\n")); verdict != manifestRead ||
 		manifest.name != "old" || manifest.version != defaultMemberValue {
 		t.Errorf("[project] = %+v, %d, want read as [package] with the default version", manifest, verdict)
 	}
 	for name, malformed := range map[string]string{
-		"not TOML":            "[package\n",
-		"neither table":       "[dependencies]\nserde = \"1\"\n",
-		"name missing":        "[package]\nversion = \"1.0.0\"\n",
-		"version not semver":  "[package]\nname = \"a\"\nversion = \"1.0\"\n",
-		"workspace false":     "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = false }\n",
-		"dependency a number": "[package]\nname = \"a\"\n[dependencies]\nb = 1\n",
-		"members not strings": "[workspace]\nmembers = [1]\n",
-		"package not string":  "[package]\nname = \"a\"\n[dependencies]\nb = { package = 1 }\n",
-		"target not a table":  "target = 1\n[package]\nname = \"a\"\n",
+		"not TOML":                      "[package\n",
+		"neither table":                 "[dependencies]\nserde = \"1\"\n",
+		"name missing":                  "[package]\nversion = \"1.0.0\"\n",
+		"version not semver":            "[package]\nname = \"a\"\nversion = \"1.0\"\n",
+		"workspace false":               "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = false }\n",
+		"dependency a number":           "[package]\nname = \"a\"\n[dependencies]\nb = 1\n",
+		"members not strings":           "[workspace]\nmembers = [1]\n",
+		"package not string":            "[package]\nname = \"a\"\n[dependencies]\nb = { package = 1 }\n",
+		"target not a table":            "target = 1\n[package]\nname = \"a\"\n",
+		"version not a string":          "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = { version = false }\n",
+		"features a string":             "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", features = \"x\" }\n",
+		"git a number":                  "[package]\nname = \"a\"\n[dependencies]\nb = { git = 1 }\n",
+		"builtin false":                 "[package]\nname = \"a\"\n[dependencies]\nb = { builtin = false }\n",
+		"inherited bad opt":             "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, optional = 1 }\n",
+		"inherited features":            "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, features = [1] }\n",
+		"inherited builtin":             "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, builtin = true }\n",
+		"underscored ignored a number":  "[package]\nname = \"a\"\n[dev-dependencies]\nb = \"1\"\n[dev_dependencies]\nc = 1\n",
+		"[project] beside [package]":    "[package]\nname = \"a\"\n[project]\nname = 1\n",
+		"virtual with dependencies":     "[workspace]\nmembers = [\"a\"]\n[dependencies]\nfoo = \"1.0\"\n",
+		"virtual with target":           "[workspace]\n[target.'cfg(unix)'.dependencies]\nfoo = \"1.0\"\n",
+		"optional workspace dependency": "[workspace]\n[workspace.dependencies]\nfoo = { version = \"1.0\", optional = true }\n",
+		"public workspace dependency":   "[workspace]\n[workspace.dependencies]\nfoo = { version = \"1.0\", public = true }\n",
+		"workspace key and table":       "[package]\nname = \"a\"\nversion = \"0.1.0\"\nworkspace = \"..\"\n[workspace]\n",
 	} {
 		if _, verdict := parseManifest([]byte(malformed)); verdict != manifestMalformed {
 			t.Errorf("%s: verdict = %d, want malformed", name, verdict)
 		}
 	}
 	for name, unresolved := range map[string]string{
-		"path base":         "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", base = \"x\" }\n",
-		"optional dev":      "[package]\nname = \"a\"\n[dev-dependencies]\nb = { version = \"1\", optional = true }\n",
-		"path and git":      "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", git = \"https://example.com/b\" }\n",
-		"artifact":          "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", artifact = \"bin\" }\n",
-		"inherited bad opt": "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, optional = 1 }\n",
+		"path base":          "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", base = \"x\" }\n",
+		"optional dev":       "[package]\nname = \"a\"\n[dev-dependencies]\nb = { version = \"1\", optional = true }\n",
+		"path and git":       "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", git = \"https://example.com/b\" }\n",
+		"artifact":           "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", artifact = \"bin\" }\n",
+		"workspace a string": "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = \"yes\" }\n",
 	} {
 		if _, verdict := parseManifest([]byte(unresolved)); verdict != manifestUnresolved {
 			t.Errorf("%s: verdict = %d, want unresolved", name, verdict)
@@ -403,6 +422,22 @@ func TestRelationshipEdgeCases(t *testing.T) {
 	if !lock.related || got["idna@1.0.3"] != "direct_root/prod" || len(lock.manifestFindings) != 0 {
 		t.Errorf("a replaced dependency: rows = %v, findings = %v, want its replacement direct_root/prod",
 			got, lock.manifestFindings)
+	}
+
+	// A manifest Cargo refuses establishes nothing: the root package is listed and no row has a
+	// relationship.
+	refused := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
+	lock, got = related(t, refused, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+		"name = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = { version = false }\n"}, nil, 100))
+	if lock.related || got["app@0.1.0"] != "/" || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnManifestMalformed {
+		t.Errorf("a manifest Cargo refuses: rows = %v, findings = %v, want it malformed", got, lock.manifestFindings)
+	}
+	// A root package that names its workspace root elsewhere is not resolved.
+	lock, _ = related(t, refused, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+		"name = \"app\"\nversion = \"0.1.0\"\nworkspace = \"..\"\n[dependencies]\nidna = \"1\"\n"}, nil, 100))
+	if lock.related || len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("a root package with package.workspace: findings = %v, want unresolved", lock.manifestFindings)
 	}
 
 	elapsed := func(count int) time.Duration {

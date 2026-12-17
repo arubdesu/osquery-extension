@@ -110,8 +110,11 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 	var manifest cargoManifest
 	verdict := manifestRead
 	packageValue, present := document["package"]
-	if !present {
-		packageValue, present = document["project"]
+	if project, both := document["project"]; present && both {
+		// Cargo deserializes both and reads [package], so [project] must have its types too.
+		verdict = worse(verdict, readPackageTable(project, &cargoManifest{}))
+	} else if !present {
+		packageValue, present = project, both
 	}
 	if present {
 		verdict = worse(verdict, readPackageTable(packageValue, &manifest))
@@ -119,8 +122,21 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 	if value, present := document["workspace"]; present {
 		verdict = worse(verdict, readWorkspaceTable(value, &manifest))
 	}
-	if !manifest.hasPackage && !manifest.hasWorkspace {
+	switch {
+	case !manifest.hasPackage && !manifest.hasWorkspace:
 		return manifest, manifestMalformed
+	// Cargo refuses `package.workspace` beside [workspace].
+	case manifest.hasWorkspace && manifest.workspaceKey:
+		return manifest, manifestMalformed
+	}
+	// A virtual manifest may not have dependency tables (requires_package).
+	if !manifest.hasPackage {
+		for _, name := range []string{"dependencies", "dev-dependencies", "dev_dependencies",
+			"build-dependencies", "build_dependencies", "target"} {
+			if _, present := document[name]; present {
+				return manifest, manifestMalformed
+			}
+		}
 	}
 	verdict = worse(verdict, readDependencyTables(document, &manifest.deps))
 	if targets, present := document["target"]; present {
@@ -154,6 +170,8 @@ func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 	switch version := table["version"].(type) {
 	case nil:
 	case string:
+		// Cargo trims the version before it parses it (InheritableSemverVersion).
+		version = strings.TrimSpace(version)
 		if !semverVersion(version) {
 			return manifestMalformed
 		}
@@ -217,6 +235,10 @@ func readWorkspaceTable(value any, manifest *cargoManifest) manifestVerdict {
 			dep.pkg = key
 		case map[string]any:
 			verdict = worse(verdict, readDetailedDep(typed, &dep))
+			// Cargo refuses an optional or public workspace dependency.
+			if typed["optional"] == true || typed["public"] == true {
+				return manifestMalformed
+			}
 		default:
 			return manifestMalformed
 		}
@@ -227,7 +249,8 @@ func readWorkspaceTable(value any, manifest *cargoManifest) manifestVerdict {
 
 // readDependencyTables reads the dependency tables of a manifest or of one [target] platform:
 // dependencies, dev-dependencies and build-dependencies, each read in place of its old
-// underscored name when both are present, as Cargo reads them.
+// underscored name when both are present, as Cargo reads them. Cargo deserializes both, so the
+// one it does not read must have the types it requires too.
 func readDependencyTables(tables map[string]any, into *[]manifestDep) manifestVerdict {
 	verdict := manifestRead
 	for _, kinds := range []struct {
@@ -238,13 +261,18 @@ func readDependencyTables(tables map[string]any, into *[]manifestDep) manifestVe
 		{[]string{"dev-dependencies", "dev_dependencies"}, dependencyTypeDev},
 		{[]string{"build-dependencies", "build_dependencies"}, dependencyTypeBuild},
 	} {
+		read := false
 		for _, name := range kinds.names {
 			value, present := tables[name]
 			if !present {
 				continue
 			}
-			verdict = worse(verdict, readDependencyTable(value, kinds.kind, into))
-			break
+			if read {
+				var ignored []manifestDep
+				verdict = worse(verdict, readDependencyTable(value, kinds.kind, &ignored))
+				continue
+			}
+			verdict, read = worse(verdict, readDependencyTable(value, kinds.kind, into)), true
 		}
 	}
 	return verdict
@@ -263,17 +291,24 @@ func readDependencyTable(value any, kind string, into *[]manifestDep) manifestVe
 		switch typed := entry.(type) {
 		case string:
 		case map[string]any:
-			inherit, isBool := typed["workspace"].(bool)
+			workspace, inheritsKey := typed["workspace"]
+			inherit, isBool := workspace.(bool)
 			switch {
+			case inheritsKey && !isBool:
+				// Cargo reads it as a detailed dependency whose source this table does not follow.
+				verdict = worse(verdict, manifestUnresolved)
+				if !fieldTypesOK(typed, detailedFields) {
+					return manifestMalformed
+				}
 			case isBool && !inherit:
 				return manifestMalformed
 			case isBool:
-				dep.inherited, dep.pkg = true, ""
-				optional, ok := optionalBool(typed["optional"])
-				if !ok {
-					verdict = worse(verdict, manifestUnresolved)
+				// Cargo refuses `builtin` beside `workspace = true`.
+				if _, builtin := typed["builtin"]; builtin || !fieldTypesOK(typed, inheritedFields) {
+					return manifestMalformed
 				}
-				dep.optional = optional
+				dep.inherited, dep.pkg = true, ""
+				dep.optional, _ = optionalBool(typed["optional"])
 			default:
 				verdict = worse(verdict, readDetailedDep(typed, &dep))
 			}
@@ -294,6 +329,9 @@ func readDependencyTable(value any, kind string, into *[]manifestDep) manifestVe
 func readDetailedDep(table map[string]any, dep *manifestDep) manifestVerdict {
 	dep.pkg = dep.key
 	verdict := manifestRead
+	if !fieldTypesOK(table, detailedFields) {
+		return manifestMalformed
+	}
 	if value, present := table["package"]; present {
 		name, isString := value.(string)
 		if !isString {
@@ -322,6 +360,65 @@ func readDetailedDep(table map[string]any, dep *manifestDep) manifestVerdict {
 		}
 	}
 	return verdict
+}
+
+// fieldType is the type Cargo's deserializer requires of a dependency key.
+type fieldType int
+
+const (
+	fieldString fieldType = iota
+	fieldBool
+	fieldStrings
+	fieldStringOrStrings
+	fieldTrue
+)
+
+// detailedFields and inheritedFields are the keys of TomlDetailedDependency and
+// TomlInheritedDependency in crates/cargo-util-schemas/src/manifest/mod.rs and their types. Other
+// keys are any value, as Cargo only warns about them.
+var (
+	detailedFields = map[string]fieldType{
+		"version": fieldString, "registry": fieldString, "registry-index": fieldString,
+		"path": fieldString, "base": fieldString, "git": fieldString, "branch": fieldString,
+		"tag": fieldString, "rev": fieldString, "builtin": fieldTrue, "features": fieldStrings,
+		"optional": fieldBool, "default-features": fieldBool, "default_features": fieldBool,
+		"package": fieldString, "public": fieldBool, "artifact": fieldStringOrStrings,
+		"lib": fieldBool, "target": fieldString,
+	}
+	inheritedFields = map[string]fieldType{
+		"workspace": fieldBool, "features": fieldStrings, "default-features": fieldBool,
+		"default_features": fieldBool, "optional": fieldBool, "public": fieldBool,
+	}
+)
+
+// fieldTypesOK reports whether each key of a dependency table that fields names has the type
+// Cargo requires.
+func fieldTypesOK(table map[string]any, fields map[string]fieldType) bool {
+	for key, value := range table {
+		want, known := fields[key]
+		if !known {
+			continue
+		}
+		ok := false
+		switch want {
+		case fieldString:
+			_, ok = value.(string)
+		case fieldBool:
+			_, ok = value.(bool)
+		case fieldTrue:
+			ok = value == true
+		case fieldStrings:
+			_, ok = stringList(value)
+		case fieldStringOrStrings:
+			_, isString := value.(string)
+			_, isList := stringList(value)
+			ok = isString || isList
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // optionalBool returns a value that is a boolean or absent, and reports whether it is one.
@@ -364,6 +461,10 @@ type workspaceResult struct {
 // skipping a path `exclude` covers that no `members` entry starts.
 func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 	if !root.hasWorkspace {
+		// A root package that names its workspace root elsewhere is that workspace's member.
+		if root.workspaceKey {
+			return workspaceResult{verdict: manifestUnresolved}
+		}
 		// An inherited dependency needs a workspace, and Cargo refuses one without.
 		for _, dep := range root.deps {
 			if dep.inherited {
