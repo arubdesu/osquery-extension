@@ -1585,3 +1585,39 @@ func TestProgramDataLocations(t *testing.T) {
 		}
 	}
 }
+
+// TestARecordNewerThanTheHistoryHasNoTool: conda writes a package's record before it appends the
+// revision that links it, and a forced reinstall writes the record again under the same name, so
+// a record modified later than the history may be one whose revision is not written yet. Its
+// linked_by is withheld and counted, and a record no newer than the history keeps its tool.
+func TestARecordNewerThanTheHistoryHasNoTool(t *testing.T) {
+	noSystem(t)
+	for _, recordLater := range []bool{true, false} {
+		home := filepath.Join(t.TempDir(), "alice")
+		env := filepath.Join(home, ".conda", "envs", "e")
+		writeRecord(t, env, "zlib", "1.3.1", "0")
+		history := filepath.Join(env, historyFile)
+		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n+zlib-1.3.1-0\n")
+		earlier, later := time.Now().Add(-time.Hour), time.Now()
+		recordTime, historyTime := earlier, later
+		if recordLater {
+			recordTime, historyTime = later, earlier
+		}
+		if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json"), recordTime, recordTime); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(history, historyTime, historyTime); err != nil {
+			t.Fatal(err)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+		want, counted := "zlib@1.3.1 home_location mamba 1", false
+		if recordLater {
+			want, counted = "zlib@1.3.1 home_location  0", true
+		}
+		if len(got) != 1 || got[0] != want || strings.Contains(warned, "modified later") != counted {
+			t.Errorf("record later %v: packages %q, warnings %q, want %q", recordLater, got, warned, want)
+		}
+	}
+}

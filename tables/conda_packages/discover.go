@@ -873,6 +873,21 @@ func readOf(data []byte, err error) metaRead {
 	return metaRead{failed: readFailure(err, 0)}
 }
 
+// modTime returns the modification time of the file at rel below root, opened with links refused
+// at every component, and whether it could be read.
+func modTime(root, rel string) (time.Time, bool) {
+	file, err := fsscan.OpenBeneath(root, rel)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
+}
+
 // equal reports whether two reads of one file gave the same result.
 func (read metaRead) equal(other metaRead) bool {
 	return read.absent == other.absent && read.failed == other.failed &&
@@ -1133,17 +1148,48 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			attributed++
 		}
 	}
+	// conda and libmamba write a package's record before they append the revision that links it
+	// (the record action group runs before the register group, which holds UpdateHistoryAction,
+	// in conda/core/link.py at 26.11.0), and a revision that relinks a package without changing
+	// its dist, such as `--force-reinstall`, writes the record again with the same file name. So
+	// a record modified later than the history is one whose revision may not be written yet, and
+	// the history does not establish who linked it. The history is stated before it is read
+	// again, so a revision appended after the second read is never taken for one that covers a
+	// record, and each attributed record is stated after that, its linked_by withheld and counted
+	// when it was modified later than the history, or when either time could not be read. A stop
+	// leaves the rest withheld, with the stop as the reason.
+	historyOlder := 0
 	if attributed > 0 {
-		unchanged, recheckStopped := historyUnchanged(root, metaRel, owner, historyFirst,
-			markerFirst, cont)
+		historyTime, historyStated := time.Time{}, false
+		if cont() {
+			historyTime, historyStated = modTime(root, filepath.Join(metaRel, filepath.Base(historyFile)))
+		} else {
+			stopped = true
+		}
+		unchanged, recheckStopped := false, true
+		if !stopped {
+			unchanged, recheckStopped = historyUnchanged(root, metaRel, owner, historyFirst,
+				markerFirst, cont)
+		}
 		if recheckStopped {
 			stopped = true
 		} else if !unchanged {
 			historyChanged = attributed
 		}
-		if !unchanged {
-			for index := range listed {
+		for index := range listed {
+			switch {
+			case listed[index].LinkedBy == "":
+			case !unchanged:
 				listed[index].LinkedBy = ""
+			case !cont():
+				stopped = true
+				listed[index].LinkedBy = ""
+			default:
+				recordTime, recordStated := modTime(root, filepath.Join(metaRel, listed[index].RecordFile))
+				if !historyStated || !recordStated || recordTime.After(historyTime) {
+					listed[index].LinkedBy = ""
+					historyOlder++
+				}
 			}
 		}
 	}
@@ -1178,7 +1224,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnHistoryVersionUnknown, versionUnknown, historyFile},
 		{warnHistorySubdirContradicted, subdirContradicted, historyFile},
 		{warnHistoryRelinkUnconfirmed, relinkUnconfirmed, historyFile},
-		{warnHistoryChanged, historyChanged, condaMetaDir}} {
+		{warnHistoryChanged, historyChanged, condaMetaDir},
+		{warnHistoryOlderThanRecord, historyOlder, condaMetaDir}} {
 		if counted.count > 0 {
 			findings = append(findings, diag(counted.source,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))

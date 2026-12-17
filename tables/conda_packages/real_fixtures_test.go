@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -42,6 +43,14 @@ func copyFixtureHome(t *testing.T) string {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Each tool writes its history after the records it links, which the copy order does not.
+	later := time.Now().Add(time.Minute)
+	for _, history := range []string{filepath.Join("miniforge3", "conda-meta", "history"),
+		filepath.Join("miniforge3", "envs", "ml", "conda-meta", "history")} {
+		if err := os.Chtimes(filepath.Join(home, history), later, later); err != nil {
+			t.Fatal(err)
+		}
 	}
 	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), strings.Join([]string{
 		filepath.Join(home, "miniforge3"), filepath.Join(home, "miniforge3", "envs", "ml"),
