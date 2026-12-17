@@ -186,6 +186,9 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	data = devclients.StripBOM(data)
 	data = textMode(data)
 	data = asYAML11(data)
+	if tagPrefixBytes(data) > maxTagPrefixBytes {
+		return configResult{Truncated: true, TruncatedLimit: maxTagPrefixBytes}
+	}
 	document, err := loadDocument(data)
 	if err == nil {
 		err = checkAnchors(document, map[string]struct{}{}, 0)

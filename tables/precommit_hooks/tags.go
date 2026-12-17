@@ -22,21 +22,68 @@ import (
 func tagPrefixes(data []byte) map[string]string {
 	prefixes := map[string]string{"!": "!", "!!": "tag:yaml.org,2002:"}
 	eachPrologueLine(data, func(_ int, line []byte) {
-		if len(line) <= 4 || !bytes.HasPrefix(line, []byte("%TAG")) ||
-			(line[4] != ' ' && line[4] != '\t') {
-			return
-		}
-		fields := bytes.FieldsFunc(line[4:], func(char rune) bool { return char == ' ' || char == '\t' })
-		if len(fields) >= 2 {
-			prefixes[string(fields[0])] = decodeTagURI(fields[1])
+		if handle, prefix, ok := tagDirective(line); ok {
+			prefixes[string(handle)] = decodeTagURI(prefix)
 		}
 	})
 	return prefixes
 }
 
+// tagDirective returns the handle and the prefix a %TAG directive line names.
+func tagDirective(line []byte) (handle, prefix []byte, ok bool) {
+	if len(line) <= 4 || !bytes.HasPrefix(line, []byte("%TAG")) ||
+		(line[4] != ' ' && line[4] != '\t') {
+		return nil, nil, false
+	}
+	fields := bytes.FieldsFunc(line[4:], func(char rune) bool { return char == ' ' || char == '\t' })
+	if len(fields) < 2 {
+		return nil, nil, false
+	}
+	return fields[0], fields[1], true
+}
+
+// maxTagPrefixBytes bounds the %TAG prefix bytes the tags of one file can expand to. yaml.v3
+// copies a handle's prefix into every tag that names the handle while it decodes, before any work
+// budget applies, so a long prefix that many tags name would otherwise cost the prefix's length
+// times the tags in memory.
+const maxTagPrefixBytes = 1 << 21
+
+// tagPrefixBytes returns at least the %TAG prefix bytes the tags of a file expand to: the longest
+// prefix of any line that starts with a %TAG directive, a later document's included, times the
+// `!` characters in the file, as every tag starts with one. It is 0 when there is no directive.
+func tagPrefixBytes(data []byte) int {
+	longest := 0
+	eachLine(data, func(_ int, line []byte) bool {
+		if _, prefix, ok := tagDirective(line); ok {
+			longest = max(longest, len(prefix))
+		}
+		return true
+	})
+	if longest == 0 {
+		return 0
+	}
+	return longest * bytes.Count(data, []byte("!"))
+}
+
 // eachPrologueLine calls visit with the offset and text of each line before the document: blank
-// lines, comments and directives, each ended by any of the line breaks libyaml and yaml.v3 count.
+// lines, comments and directives.
 func eachPrologueLine(data []byte, visit func(offset int, line []byte)) {
+	eachLine(data, func(offset int, line []byte) bool {
+		trimmed := bytes.TrimLeft(line, " \t\r")
+		if len(trimmed) == 0 || trimmed[0] == '#' {
+			return true
+		}
+		if line[0] != '%' {
+			return false
+		}
+		visit(offset, line)
+		return true
+	})
+}
+
+// eachLine calls visit with the offset and text of each line, each ended by any of the line
+// breaks libyaml and yaml.v3 count, until visit returns false.
+func eachLine(data []byte, visit func(offset int, line []byte) bool) {
 	for offset := 0; offset < len(data); {
 		end := bytes.IndexAny(data[offset:], lineBreaks)
 		breakSize := 1
@@ -45,13 +92,8 @@ func eachPrologueLine(data []byte, visit func(offset int, line []byte)) {
 		} else {
 			_, breakSize = utf8.DecodeRune(data[offset+end:])
 		}
-		line := data[offset : offset+end]
-		trimmed := bytes.TrimLeft(line, " \t\r")
-		if len(trimmed) != 0 && trimmed[0] != '#' {
-			if line[0] != '%' {
-				return
-			}
-			visit(offset, line)
+		if !visit(offset, data[offset:offset+end]) {
+			return
 		}
 		offset += end + breakSize
 	}

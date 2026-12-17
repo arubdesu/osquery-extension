@@ -41,9 +41,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 }, map[warnCode]string{
 	warnConfigMalformed: "this .pre-commit-config.yaml is not a configuration pre-commit " +
 		"loads, so none of its hooks are listed",
-	warnEntriesTruncated: "this configuration lists more hooks, or names its entries through " +
-		"more aliases or merge keys, than this scan reads, so hooks past the hook limit are not " +
-		"listed, and past a work limit none are",
+	warnEntriesTruncated: "this configuration lists more hooks, names its entries through " +
+		"more aliases or merge keys, or has more %TAG prefix text in its tags, than this scan " +
+		"reads, so hooks past the hook limit are not listed, and past a work limit none are",
 	warnEntriesDropped: "hooks in this configuration have an id or a revision outside the " +
 		"grammar this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",

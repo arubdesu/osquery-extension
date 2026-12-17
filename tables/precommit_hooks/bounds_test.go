@@ -63,6 +63,14 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		"scalar mappings naming one scalar": {"v: &v 0x" + strings.Repeat("1_", 30000) + "\nx: [" +
 			strings.TrimSuffix(strings.Repeat("!!int {=: *v}, ", 3000), ", ") + "]\nrepos: []\n",
 			listed},
+		// Tags that name a %TAG handle expand to its prefix while yaml.v3 decodes.
+		"tags naming a %TAG handle": {dense("%TAG !e! tag:yaml.org,2002:\n---\nx: [", "!e!str a,",
+			"!e!str a", "]\nrepos: []\n"), listed},
+		// A long prefix that many tags name is refused before yaml.v3 expands it into each.
+		"long %TAG prefix": {dense("%TAG !e! tag:"+strings.Repeat("a", 60000)+":\n---\nx: [",
+			"!e!a a,", "!e!a a", "]\nrepos: []\n"), func(result configResult) bool {
+			return result.Truncated && result.TruncatedLimit == maxTagPrefixBytes
+		}},
 		"aliases": {aliasBomb(), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == 0
 		}},
