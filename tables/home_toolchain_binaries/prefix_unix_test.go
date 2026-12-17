@@ -4,7 +4,9 @@ package home_toolchain_binaries
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,7 +163,7 @@ func TestHomebrewPrefixes(t *testing.T) {
 	}
 }
 
-// TestThePrefixBudgetStopNamesTheAccount: a time budget spent after the prefix is probed and
+// TestThePrefixBudgetStopNamesTheAccount: a time budget spent after the prefix is listed and
 // before an entry is reported under the account that owns the entry, not every account, with
 // the prefix's directory, so a `user =` query keeps it.
 func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
@@ -170,15 +172,13 @@ func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
 		t.Skip("root owns the fixture, and root's entries are not attributed")
 	}
 	deadline := time.Now().Add(500 * time.Millisecond)
-	seams := testSeams()
-	probe := seams.ProbeProject
-	// The deadline passes while the prefix is probed.
-	seams.ProbeProject = func(home, project string) error {
-		time.Sleep(time.Until(deadline) + time.Millisecond)
-		return probe(home, project)
-	}
-	state := newQueryState(nil, seams, "linux")
+	state := newQueryState(nil, testSeams(), "linux")
 	state.prefix = prefix
+	// The deadline passes while the prefix is listed.
+	state.listPrefix = func(root, rel string, limit int) ([]fsscan.ListedEntry, bool, error) {
+		time.Sleep(time.Until(deadline) + time.Millisecond)
+		return fsscan.ListEntriesUnder(root, rel, limit)
+	}
 	uid, _ := testutil.Account()
 	account := fsscan.UserHome{Name: "alice", UID: uid, ID: uid, Path: t.TempDir()}
 	other := fsscan.UserHome{Name: "bob", UID: "1" + uid, ID: "1" + uid, Path: t.TempDir()}
@@ -254,16 +254,11 @@ func TestNoPrefixGivesNoPrefixFinding(t *testing.T) {
 // and not under carol, who owns nothing in the prefix.
 func TestThePrefixBudgetStopNamesEveryUnreadOwner(t *testing.T) {
 	deadline := time.Now().Add(500 * time.Millisecond)
-	seams := testSeams()
-	probe := seams.ProbeProject
-	// The deadline passes while the prefix is probed.
-	seams.ProbeProject = func(home, project string) error {
-		time.Sleep(time.Until(deadline) + time.Millisecond)
-		return probe(home, project)
-	}
-	state := newQueryState(nil, seams, "linux")
+	state := newQueryState(nil, testSeams(), "linux")
 	state.prefix = homebrewFixture(t)
+	// The deadline passes while the prefix is listed.
 	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
+		time.Sleep(time.Until(deadline) + time.Millisecond)
 		return []fsscan.ListedEntry{{Name: "brew", Owner: "501"}, {Name: "jq", Owner: "501"},
 			{Name: "rg", Owner: "502"}}, false, nil
 	}
@@ -292,5 +287,72 @@ func TestASpentBudgetListsNothingInTheHome(t *testing.T) {
 	rows := state.homeRows(t.Context(), account, fsscan.ClassNone, time.Now().Add(-time.Second))
 	if len(rows) != 1 || rows[0].Warning.Code != projectscan.WarnBudgetExhaustedInHome {
 		t.Errorf("rows = %+v, want only the budget row", rows)
+	}
+}
+
+// TestABudgetSpentProbingThePrefixListsNothing: a time budget spent while the prefix is probed,
+// which can block on a network filesystem, gives each account the before-shared-directory
+// finding with the prefix's directory, and the prefix is not listed.
+func TestABudgetSpentProbingThePrefixListsNothing(t *testing.T) {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	seams := testSeams()
+	probe := seams.ProbeProject
+	seams.ProbeProject = func(home, project string) error {
+		time.Sleep(time.Until(deadline) + time.Millisecond)
+		return probe(home, project)
+	}
+	state := newQueryState(nil, seams, "linux")
+	state.prefix = homebrewFixture(t)
+	listed := false
+	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
+		listed = true
+		return nil, false, nil
+	}
+	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
+		{Name: "bob", UID: "502", ID: "502"}}
+	rows := state.prefixRows(t.Context(), accounts, deadline)
+	bin := filepath.ToSlash(filepath.Join(state.prefix, "bin"))
+	if listed || len(rows) != 2 || rows[0].User != "alice" || rows[1].User != "bob" {
+		t.Fatalf("listed %v, rows %+v, want no listing and a row for each account", listed, rows)
+	}
+	for _, r := range rows {
+		if r.Warning.Code != projectscan.WarnBudgetExhaustedPreShared || r.Entry.Directory != bin {
+			t.Errorf("row %+v, want budget_exhausted_before_shared_directory in %s", r, bin)
+		}
+	}
+}
+
+// TestPrefixDirectoryFindingsNameAccounts: entries with names outside the grammar are counted
+// under each account that owns one, and a listing cut at its cap, or a directory that cannot be
+// listed, is reported under every account, since the owners of what it leaves out are not known,
+// so a `user =` query keeps each finding.
+func TestPrefixDirectoryFindingsNameAccounts(t *testing.T) {
+	state := newQueryState(nil, testSeams(), "linux")
+	state.prefix = homebrewFixture(t)
+	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
+		return []fsscan.ListedEntry{{Name: "bad name", Owner: "501"}, {Name: "bad\tname", Owner: "501"},
+			{Name: "also bad", Owner: "502"}, {Name: "bad too", Owner: "0"}}, true, nil
+	}
+	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
+		{Name: "bob", UID: "502", ID: "502"}, {Name: "carol", UID: "503", ID: "503"}}
+	var got []string
+	for _, r := range state.prefixRows(t.Context(), accounts, farDeadline()) {
+		got = append(got, r.User+":"+string(r.Warning.Code)+":"+strconv.Itoa(r.Warning.Count))
+	}
+	want := "alice:entries_dropped:2,bob:entries_dropped:1,alice:directory_truncated:0," +
+		"bob:directory_truncated:0,carol:directory_truncated:0"
+	if strings.Join(got, ",") != want {
+		t.Errorf("rows %v, want %s", got, want)
+	}
+	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
+		return nil, false, os.ErrPermission
+	}
+	got = nil
+	for _, r := range state.prefixRows(t.Context(), accounts, farDeadline()) {
+		got = append(got, r.User+":"+string(r.Warning.Code))
+	}
+	want = "alice:directory_unreadable,bob:directory_unreadable,carol:directory_unreadable"
+	if strings.Join(got, ",") != want {
+		t.Errorf("unlistable: rows %v, want %s", got, want)
 	}
 }

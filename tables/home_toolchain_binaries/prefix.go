@@ -49,45 +49,56 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		return nil
 	}
 	dir := path.Join(query.prefix, prefixBinDir)
-	diagnostic := func(w projectscan.Warning) row {
-		return row{Entry: binaryEntry{Directory: dir}, Warning: w}
+	// A finding about the prefix's directory itself is reported under every account, since which
+	// accounts own the entries it leaves unlisted is not known, so a `user =` query keeps it.
+	everyAccount := func(w projectscan.Warning) []row {
+		out := make([]row, 0, len(accounts))
+		for _, account := range accounts {
+			diagnostic := row{Entry: binaryEntry{Directory: dir}, Warning: w}
+			diagnostic.User, diagnostic.UID, diagnostic.UserID = account.Name, account.UID, account.ID
+			out = append(out, diagnostic)
+		}
+		return out
 	}
-	// Under every account, since which own an entry is not known before the listing, and with
-	// the before-shared-directory codes, which say only that nothing of the prefix was listed.
-	// A cancellation reaches this when it lands after projectscan's own check, which returns
-	// before calling this.
-	if !fsscan.BudgetRemains(ctx, deadline) {
+	// With the before-shared-directory codes, which say only that nothing of the prefix was
+	// listed. A cancellation reaches the first check when it lands after projectscan's own check,
+	// which returns before calling this, and the second when the probe, which can block on a
+	// network filesystem, spends the budget.
+	beforeListing := func() []row {
 		code := projectscan.WarnBudgetExhaustedPreShared
 		if ctx.Err() != nil {
 			code = projectscan.WarnCancelledPreShared
 		}
-		var out []row
-		for _, account := range accounts {
-			stopped := row{Warning: projectscan.Warning{Code: code}}
-			stopped.Entry.Directory = dir
-			stopped.User, stopped.UID, stopped.UserID = account.Name, account.UID, account.ID
-			out = append(out, stopped)
-		}
-		return out
+		return everyAccount(projectscan.Warning{Code: code})
+	}
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return beforeListing()
 	}
 	// The prefix is probed as a home is: its storage decides what is cached and where a link may
 	// lead.
 	storage := fsscan.ClassifyError(query.seams.ProbeProject(query.prefix, "."))
-	switch storage {
-	case fsscan.ClassAbsent:
+	if storage == fsscan.ClassAbsent {
 		return nil
+	}
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return beforeListing()
+	}
+	switch storage {
 	case fsscan.ClassNone, fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
 	default:
-		return []row{diagnostic(projectscan.Warning{Code: warnDirectoryUnreadable, Class: storage})}
+		return everyAccount(projectscan.Warning{Code: warnDirectoryUnreadable, Class: storage})
 	}
 	entries, truncated, err := query.listPrefix(query.prefix, prefixBinDir, maxDirectoryEntries)
 	if err != nil {
-		return []row{diagnostic(projectscan.Warning{Code: warnDirectoryUnreadable,
-			Class: fsscan.ClassifyError(err)})}
+		return everyAccount(projectscan.Warning{Code: warnDirectoryUnreadable,
+			Class: fsscan.ClassifyError(err)})
 	}
 	owners := ownersByID(accounts)
 	var out []row
-	dropped := 0
+	// The entries with a name outside the grammar, counted under each account that owns one, in
+	// the order each first owns one.
+	dropped := map[fsscan.UserHome]int{}
+	var droppedOwners []fsscan.UserHome
 	// The entries to read and the accounts each is reported under, chosen before any is read, so
 	// a stop part way names every account with an entry left unread.
 	type candidate struct {
@@ -103,7 +114,12 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		case entry.Kind != 0 && entry.Kind != os.ModeSymlink:
 			continue
 		case !validName(entry.Name):
-			dropped++
+			for _, owner := range owned {
+				if dropped[owner] == 0 {
+					droppedOwners = append(droppedOwners, owner)
+				}
+				dropped[owner]++
+			}
 			continue
 		}
 		if _, wanted := query.names[entry.Name]; query.names != nil && !wanted {
@@ -144,12 +160,15 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 			out = append(out, inspected)
 		}
 	}
-	if dropped > 0 {
-		out = append(out, diagnostic(projectscan.Warning{Code: warnEntriesDropped, Count: dropped}))
+	for _, owner := range droppedOwners {
+		finding := row{Entry: binaryEntry{Directory: dir}, Warning: projectscan.Warning{
+			Code: warnEntriesDropped, Count: dropped[owner]}}
+		finding.User, finding.UID, finding.UserID = owner.Name, owner.UID, owner.ID
+		out = append(out, finding)
 	}
 	if truncated {
-		out = append(out, diagnostic(projectscan.Warning{Code: warnDirectoryTruncated,
-			Limit: maxDirectoryEntries}))
+		out = append(out, everyAccount(projectscan.Warning{Code: warnDirectoryTruncated,
+			Limit: maxDirectoryEntries})...)
 	}
 	return out
 }
