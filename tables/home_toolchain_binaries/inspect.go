@@ -114,6 +114,9 @@ type queryState struct {
 	maxRows int
 	// maxModuleInfo is maxModuleInfoBytes, lowered by tests.
 	maxModuleInfo int64
+	// readLink reads a link's text, fsscan.ReadLinkBeneath outside tests, which replace the
+	// link while it is read.
+	readLink func(base, relDir, name string) (string, error)
 }
 
 // newQueryState returns the state for one query on goos.
@@ -121,7 +124,7 @@ func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos stri
 	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
 		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes,
 		listPrefix: fsscan.ListEntriesUnder, fileStorage: fsscan.FileStorage, maxRows: maxRows,
-		maxModuleInfo: maxModuleInfoBytes}
+		maxModuleInfo: maxModuleInfoBytes, readLink: fsscan.ReadLinkBeneath}
 }
 
 // currentHost is this Mac's CPU, or where macOS does not report it, the Mac the extension's own
@@ -196,7 +199,9 @@ func withValuesChecked(result row) row {
 // link's identity is read before and after its text, and a link that is not the one read both
 // times, or whose owner is not listedOwner, the owner its listing gave, was replaced since the
 // listing: in the Homebrew prefix, where the listed owner decides whose row it is, a root-owned
-// replacement would otherwise be reported under that owner. Its row has no link columns.
+// replacement would otherwise be reported under that owner. The owner is checked before the text is
+// read, and a read that fails is checked against the identity again, so a link replaced while it
+// is read is reported as changed rather than unreadable. Its row has no link columns.
 func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, dir, name,
 	listedOwner string, entry *binaryEntry) (string, projectscan.Warning) {
 	if query.goos == "windows" {
@@ -205,9 +210,21 @@ func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, di
 		return "", projectscan.Warning{}
 	}
 	before, err := linkIdentity(home, dir, name)
+	if err == nil && before.owner != "" && before.owner != listedOwner {
+		return "", projectscan.Warning{Code: warnFileChanged}
+	}
 	var text string
 	if err == nil {
-		text, err = fsscan.ReadLinkBeneath(home, filepath.FromSlash(dir), name)
+		text, err = query.readLink(home, filepath.FromSlash(dir), name)
+		// A link replaced by another file after its identity was read fails readlinkat with
+		// EINVAL, so a failed read is checked against the identity again.
+		if err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent {
+			if after, afterErr := linkIdentity(home, dir, name); afterErr != nil {
+				err = afterErr
+			} else if after != before {
+				return "", projectscan.Warning{Code: warnFileChanged}
+			}
+		}
 	}
 	if errors.Is(err, errNotLink) {
 		return "", projectscan.Warning{Code: warnFileChanged}
@@ -216,8 +233,7 @@ func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, di
 		entry.LinkStatus = linkNotFollowed
 		return "", projectscan.Warning{Code: warnLinkUnreadable, Class: fsscan.ClassifyError(err)}
 	}
-	if after, err := linkIdentity(home, dir, name); err != nil || after != before ||
-		(before.owner != "" && before.owner != listedOwner) {
+	if after, err := linkIdentity(home, dir, name); err != nil || after != before {
 		return "", projectscan.Warning{Code: warnFileChanged}
 	}
 	entry.LinkTarget = text
