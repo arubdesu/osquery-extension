@@ -95,13 +95,25 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 const poetryMarkerDepth = 100
 
 // poetryLongNumber reports whether text has a run of more than 4,300 digits, which Python's
-// `int` refuses from 3.11 on, and reads on 3.10, which Poetry 2.5.3 also supports.
+// `int` refuses from 3.11 on, and reads on 3.10, which Poetry 2.5.3 also supports, or a run of
+// 4,300 nines, which poetry-core may add one to, for the bound of a range or a normalized marker
+// (`Release.next_major` and the like), and then fails to write as text (`Release.__post_init__`)
+// from 3.11 on.
 func poetryLongNumber(text string) bool {
-	run := 0
+	run, nines := 0, 0
 	for index := 0; index < len(text); index++ {
 		if text[index] < '0' || text[index] > '9' {
-			run = 0
-		} else if run++; run > 4300 {
+			run, nines = 0, 0
+			continue
+		}
+		run++
+		if text[index] == '9' && nines == run-1 {
+			nines++
+		}
+		if run > 4300 {
+			return true
+		}
+		if nines == 4300 && (index+1 == len(text) || text[index+1] < '0' || text[index+1] > '9') {
 			return true
 		}
 	}

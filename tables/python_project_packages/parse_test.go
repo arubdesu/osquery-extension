@@ -1936,15 +1936,29 @@ func TestPoetryOrderedWildcard(t *testing.T) {
 // `SingleMarker` reads as a version, where `int` reads it, and read in a string comparison.
 func TestPoetryLongNumberOnlyInVersions(t *testing.T) {
 	digits := strings.Repeat("1", 4301)
+	nines, ones := strings.Repeat("9", 4300), strings.Repeat("1", 4300)
 	for marker, wantUnchecked := range map[string]bool{
 		`os_name == "` + digits + `"`:          false,
 		`python_version == "3.` + digits + `"`: true,
 		`platform_release == "` + digits + `"`: true,
+		// poetry-core may add one to a release number, as for the upper bound of `~=` or `^`,
+		// and a number of 4,300 nines then has 4,301 digits, so it is flagged with any operator.
+		`python_version <= "3.` + nines + `"`: true,
+		`python_version <= "3.` + ones + `"`:  false,
+		`python_version ~= "` + nines + `.0"`: true,
 	} {
 		ok, unchecked := poetryMarker(marker)
 		if !ok || unchecked != wantUnchecked {
 			t.Errorf("%.40s: ok %v unchecked %v, want unchecked %v", marker, ok, unchecked,
 				wantUnchecked)
+		}
+	}
+	for constraint, wantUnchecked := range map[string]bool{"^" + nines: true, ">=" + ones: false} {
+		result := parsePoetry([]byte(poetryLock("2.1", strings.Replace(poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`), `">=3.9"`, `"`+constraint+`"`, 1))))
+		if result.Malformed || len(result.Entries) != 1 || (result.Unchecked == 1) != wantUnchecked {
+			t.Errorf("python-versions %.12s...: malformed %v unchecked %d, want unchecked %v",
+				constraint, result.Malformed, result.Unchecked, wantUnchecked)
 		}
 	}
 }
