@@ -167,17 +167,23 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			}
 			continue
 		}
-		if warning, refused := refusal[setting]; refused && file.SearchAll != nil &&
-			(pipenvSourcesDiffer(file.Entries, file.SearchAll.Entries) ||
-				file.DroppedValues != file.SearchAll.DroppedValues) {
-			notes = append(notes, row{SourceFile: pipfileFile, Warning: warning})
-		}
+		selected := file
 		switch {
 		case setting == pipfileOn && file.SearchAll != nil:
-			file = *file.SearchAll
+			selected = *file.SearchAll
 		case setting != pipfileOff && setting != pipfileOn && file.SearchUnknown != nil:
-			file = *file.SearchUnknown
+			selected = *file.SearchUnknown
 		}
+		// The Pipfile would give the listing with the setting off or on, so it is reported when
+		// either of those differs from the listing reported in its place.
+		if warning, refused := refusal[setting]; refused && file.SearchAll != nil &&
+			(pipenvSourcesDiffer(file.Entries, file.SearchAll.Entries) ||
+				file.DroppedValues != file.SearchAll.DroppedValues ||
+				pipenvSourcesDiffer(file.Entries, selected.Entries) ||
+				file.DroppedValues != selected.DroppedValues) {
+			notes = append(notes, row{SourceFile: pipfileFile, Warning: warning})
+		}
+		file = selected
 		findings := listingFindings(file)
 		for _, entry := range file.Entries {
 			rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,

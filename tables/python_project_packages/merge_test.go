@@ -3221,6 +3221,32 @@ func TestPipenvLocalSourcesWithheld(t *testing.T) {
 	}
 }
 
+// TestPipenvRefusedPipfileChangesUnknownListing: an unusable Pipfile is reported when the listing
+// reported in its place withholds more values than the listings with the setting off and on, even
+// when those two agree.
+func TestPipenvRefusedPipfileChangesUnknownListing(t *testing.T) {
+	lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+		`{"name": "a", "url": "file:///idx-a"}, {"name": "b", "url": "file://user:pass@/idx-b"}]}, ` +
+		`"default": {"demo": {"version": "==1.0", "index": "a"}}, ` +
+		`"develop": {"demo": {"version": "==1.0", "index": "b"}}}`))
+	if lock.SearchAll == nil || lock.SearchUnknown == nil || lock.DroppedValues != 1 ||
+		lock.SearchAll.DroppedValues != 1 || lock.SearchUnknown.DroppedValues != 2 {
+		t.Fatalf("%+v, want one value withheld off and on and two when the setting is not known", lock)
+	}
+	files := make([]parseResult, len(projectFiles))
+	files[slices.Index(projectFiles, pipenvLockFile)] = lock
+	files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
+	var got []string
+	for _, built := range buildRows(devclients.Project{}, files) {
+		if built.Warning.Code != "" {
+			got = append(got, string(built.Warning.Code))
+		}
+	}
+	if want := []string{string(projectscan.WarnSourceUnusable), string(warnValuesDropped)}; !slices.Equal(got, want) {
+		t.Errorf("warnings %v, want %v", got, want)
+	}
+}
+
 // TestPipenvHashesObject: pipenv joins an index package's `hashes` with Python's `join`, which
 // reads an object's names, so an object lists the package with its names as the hashes.
 func TestPipenvHashesObject(t *testing.T) {
