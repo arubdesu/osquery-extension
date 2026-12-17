@@ -12,6 +12,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
 // Discovery lists a fixed set of directories in each home, the ones toolchain installers and
@@ -75,8 +76,12 @@ const (
 	maxVersionEntries = 256
 )
 
-// nodeVersion is the form nvm names a version directory, such as v22.11.0.
-var nodeVersion = regexp.MustCompile(`^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
+// nodeVersion is the form nvm names a version directory, such as v22.11.0, or a prerelease such
+// as v24.0.0-rc.2, v27.0.0-alpha.1.0.0 or v25.0.0-nightly2025010151cb7f83f8: nvm v0.42.0 accepts
+// letters, digits, hyphens and dots after the hyphen, with only digits after a dot. The bounds
+// keep the longest version directory inside the directory column's 128 characters.
+var nodeVersion = regexp.MustCompile(
+	`^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z-]{1,40}(\.[0-9]{1,6}){0,4})?$`)
 
 // maxDirectoryEntries bounds the entries read from one directory. A crowded ~/bin or a version
 // manager's shims directory has a few hundred.
@@ -136,7 +141,7 @@ func nodeVersionDirs(home string) ([]string, projectscan.Warning) {
 	dropped, older := 0, 0
 	for _, name := range names {
 		switch {
-		case !nodeVersion.MatchString(name):
+		case !nodeVersion.MatchString(name) || redact.ContainsDistinctiveToken(name):
 			dropped++
 		case len(dirs) == maxNodeVersions:
 			older++

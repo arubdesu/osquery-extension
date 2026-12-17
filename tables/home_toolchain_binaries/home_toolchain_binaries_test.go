@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -429,6 +430,37 @@ func TestNodeVersionsAreKeptAfterTheGrammar(t *testing.T) {
 		finding.Count != maxNodeVersions+1 {
 		t.Errorf("dirs = %v, finding = %+v, want v1.2.3 and %d counted", dirs, finding,
 			maxNodeVersions+1)
+	}
+}
+
+// TestNodePrereleasesAreListed: nvm v0.42.0 installs prereleases, such as release candidates,
+// alphas and nightlies, beside the releases, so their bin directories are listed, and a name nvm
+// refuses, with a letter after a dot or a hyphen and nothing after it, is counted.
+func TestNodePrereleasesAreListed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("nvm-windows installs outside the profile, which is not read")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	versions := filepath.Join(home, ".nvm", "versions", "node")
+	listed := []string{"v22.11.0", "v24.0.0-rc.2", "v27.0.0-alpha.1.0.0",
+		"v25.0.0-nightly2025010151cb7f83f8", "v26.0.0-v8-canary2025010151cb7f83f8"}
+	for _, name := range append([]string{"v24.0.0-rc.1a", "v24.0.0-"}, listed...) {
+		testutil.WriteFile(t, filepath.Join(versions, name, "bin", "node"), "x")
+	}
+	dirs, finding := nodeVersionDirs(home)
+	slices.Sort(dirs)
+	var want []string
+	for _, name := range listed {
+		want = append(want, ".nvm/versions/node/"+name+"/bin")
+	}
+	slices.Sort(want)
+	if !slices.Equal(dirs, want) || finding.Count != 2 {
+		t.Errorf("dirs = %v, finding = %+v, want %v and 2 counted", dirs, finding, want)
+	}
+	for _, dir := range dirs {
+		if !directory.MatchString(dir) {
+			t.Errorf("%s does not pass the directory column's grammar", dir)
+		}
 	}
 }
 

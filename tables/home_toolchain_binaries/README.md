@@ -33,7 +33,7 @@ Each directory below is listed with one bounded directory read, relative to the 
 | `.pyenv/pyenv-win/shims` | pyenv-win | Windows |
 | `AppData/Local/Microsoft/WinGet/Links` | winget, for portable packages | Windows |
 
-The nvm versions are the one generated name: `.nvm/versions/node` is listed once, the 32 most recently modified directories whose names are a version such as `v22.11.0` are kept, and each one's `bin` directory is listed. A tool installed somewhere a setting chose, such as a `GOBIN`, a `CARGO_HOME`, an npm prefix or a `PNPM_HOME`, is not listed, and neither is a system directory such as `/usr/bin`, except for the Homebrew prefix's entries below.
+The nvm versions are the one generated name: `.nvm/versions/node` is listed once, the 32 most recently modified directories whose names are a version such as `v22.11.0`, or a prerelease nvm installs such as `v24.0.0-rc.2`, `v27.0.0-alpha.1.0.0` or a nightly, are kept, and each one's `bin` directory is listed. A tool installed somewhere a setting chose, such as a `GOBIN`, a `CARGO_HOME`, an npm prefix or a `PNPM_HOME`, is not listed, and neither is a system directory such as `/usr/bin`, except for the Homebrew prefix's entries below.
 
 ### The Homebrew prefix
 
@@ -175,7 +175,7 @@ The codes for the account roster, the home, the time budget and the output caps 
 Every column has a value from a closed set, an integer, a hash in lowercase hex, the account's name and identifiers as osquery's `users` table reports them, or a value checked against a grammar and the credential check. A value that fails is dropped and counted, never rewritten.
 
 - **`name`** is an ASCII letter, digit or underscore first, then those, dots, dashes, plus signs, at signs, commas, equals signs and tildes, at most 128 bytes. A name with a space, a non-ASCII character or a known credential format is counted in `entries_dropped` and its file is not read.
-- **`directory`** is one of the fixed paths above, an nvm version directory whose version matches `v` and three numbers, or the absolute path of the Homebrew prefix's `bin` directory, such as `/opt/homebrew/bin`.
+- **`directory`** is one of the fixed paths above, an nvm version directory whose version matches `v` and three numbers, optionally followed by a hyphen, up to 40 letters, digits or hyphens, and up to four dot-separated numbers, or the absolute path of the Homebrew prefix's `bin` directory, such as `/opt/homebrew/bin`.
 - **`link_target`** is printable ASCII, a space included, at most 1,024 bytes, with no known credential format and no credential-named assignment. It is the one value written by hand with no narrower grammar, because a user names their directories, so a directory a user names after an opaque secret still reaches the column.
 - **`signing_id`** is an ASCII letter or digit first, then those, dots, dashes, underscores and plus signs, at most 255 bytes, and `team_id` is ten uppercase letters or digits.
 - **`version`** is `(devel)`, or `v` and three numbers, optionally followed by `-` or `+` and up to 120 ASCII letters, digits, dots, dashes and plus signs, as a pre-release, pseudo-version, `+incompatible` or `+dirty` suffix, with no known credential format.
