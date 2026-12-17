@@ -643,18 +643,22 @@ func TestEscapedCredentials(t *testing.T) {
 }
 
 // TestMavenNamesAsTheJarTakesThem: the jar takes the file name of a file: URL and of a path with
-// a trailing slash, mvnd is the tool for any maven-mvnd- name, and mvnd has no .tar.gz rule.
+// a trailing slash, mvnd is the tool for any maven-mvnd- name, and an mvnd .tar.gz has a version
+// only with a platform, as mvnd publishes it.
 func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		url, tool, version, kind, distName string
 	}{
-		"file URL":              {"file:///tmp/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"trailing slash":        {"https://h.example.com/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"custom mvnd":           {"https://h.example.com/maven-mvnd-corp-linux-amd64.zip", toolMvnd, "", "", "maven-mvnd-corp-linux-amd64"},
-		"mvnd tar.gz":           {"https://h.example.com/maven-mvnd-1.0.2-bin.tar.gz", toolMvnd, "", "", "maven-mvnd-1.0.2-bin.tar"},
-		"file URL with a drive": {"file:///C:/m/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"path of segments":      {"https://h.example.com/repo/mirror/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"drive and two slashes": {"file:///C://apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"file URL":                  {"file:///tmp/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"trailing slash":            {"https://h.example.com/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"custom mvnd":               {"https://h.example.com/maven-mvnd-corp-linux-amd64.zip", toolMvnd, "", "", "maven-mvnd-corp-linux-amd64"},
+		"mvnd tar.gz":               {"https://h.example.com/maven-mvnd-1.0.2-bin.tar.gz", toolMvnd, "", "", "maven-mvnd-1.0.2-bin.tar"},
+		"mvnd platform tar.gz":      {"https://h.example.com/maven-mvnd-1.0.2-linux-amd64.tar.gz", toolMvnd, "1.0.2", "", "maven-mvnd-1.0.2-linux-amd64.tar"},
+		"Maven tar.gz":              {"https://h.example.com/apache-maven-3.9.6-bin.tar.gz", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin.tar"},
+		"Maven tar.gz without -bin": {"https://h.example.com/apache-maven-3.9.6.tar.gz", toolMaven, "", "", "apache-maven-3.9.6.tar"},
+		"file URL with a drive":     {"file:///C:/m/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"path of segments":          {"https://h.example.com/repo/mirror/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"drive and two slashes":     {"file:///C://apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 	} {
 		entry := parseMaven([]byte("distributionUrl=" + testCase.url + "\n")).Value.entry
 		if entry.Tool != testCase.tool || entry.Version != testCase.version ||

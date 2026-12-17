@@ -139,7 +139,8 @@ func mavenDistribution(name string) (distribution, bool) {
 
 // mavenURLDistribution reads the file name at the end of a Maven distributionUrl's path:
 // apache-maven-<version>-bin.zip or .tar.gz, maven-mvnd-<version>-bin.zip and
-// maven-mvnd-<version>-<platform>.zip. mvnd publishes no .tar.gz under these names.
+// maven-mvnd-<version>-<platform>.zip or .tar.gz. mvnd publishes no -bin archive, and the scripts
+// rewrite a -bin.zip name to the platform's .zip.
 func mavenURLDistribution(segment string) (distribution, bool) {
 	if name, found := strings.CutSuffix(segment, ".zip"); found {
 		found, ok := mavenDistribution(name)
@@ -150,7 +151,8 @@ func mavenURLDistribution(segment string) (distribution, bool) {
 		}
 	}
 	if name, found := strings.CutSuffix(segment, ".tar.gz"); found {
-		if found, ok := mavenDistribution(name); ok && found.tool == toolMaven && found.kind == typeBin {
+		// A Maven name with -bin, or an mvnd name with a platform.
+		if found, ok := mavenDistribution(name); ok && (found.tool == toolMaven) == (found.kind == typeBin) {
 			return found, true
 		}
 	}
