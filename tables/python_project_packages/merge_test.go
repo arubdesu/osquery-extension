@@ -1778,6 +1778,49 @@ func TestPipenvLocalLineAsPipReads(t *testing.T) {
 	}
 }
 
+// TestPipenvDependencyGroupsMarker: `_pip_marker` parses a `markers` string with
+// "dependency_groups" with packaging's `Marker`, which stops pipenv on a marker it refuses, and
+// drops the `markers` when an `or` branch has only group conditions, which leaves a true
+// `os_markers` that is not a string to be joined alone, which fails. A marker whose quoted
+// string `ast.literal_eval` reads by rules this table does not follow is listed and counted in
+// values_unchecked.
+func TestPipenvDependencyGroupsMarker(t *testing.T) {
+	deep := strings.Repeat("(", 101) + "'dev' in dependency_groups" + strings.Repeat(")", 101)
+	for fields, want := range map[string]string{
+		`"markers": "'dev' in dependency_groups", "os_markers": 123`:                                                   "dropped",
+		`"markers": "'dev' in dependency_groups or os_name == 'nt'", "os_markers": 123`:                                "dropped",
+		`"markers": "os_name == 'nt' and ('dev' in dependency_groups or 'a' in dependency_groups)", "os_markers": 123`: "listed",
+		`"markers": "(('dev' in dependency_groups)) or os_name == 'nt'", "os_markers": true`:                           "dropped",
+		`"markers": "not a marker dependency_groups"`:                                                                  "dropped",
+		`"markers": "dependency_groups"`:                                                                               "dropped",
+		`"markers": "'dev' in dependency_groups and"`:                                                                  "dropped",
+		`"markers": "'dev' not  in dependency_groups"`:                                                                 "listed",
+		`"markers": "'dev' in dependency_groups and python_version >= '3.10'", "os_markers": 123`:                      "listed",
+		`"markers": "'dev' in dependency_groups"`:                                                                      "listed",
+		`"markers": "'dev' in dependency_groups", "os_markers": "os_name == 'nt'"`:                                     "listed",
+		`"markers": "\t'dev'\tnot in\tdependency_groups ", "os_markers": 123`:                                          "dropped",
+		`"markers": "os_name == 'a\\\\b' and 'dev' in dependency_groups"`:                                              "unchecked",
+		`"markers": "os_name == 'a\\\\b' and 'dev' in dependency_groups and"`:                                          "dropped",
+		`"markers": "` + deep + `"`:                                                                                    "unchecked",
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
+			`{"version": "==1.0", ` + fields + `}}}`))
+		got := "listed"
+		switch {
+		case len(result.Entries) == 0 && result.Dropped == 1:
+			got = "dropped"
+		case len(result.Entries) == 1 && result.Unchecked == 1:
+			got = "unchecked"
+		case len(result.Entries) != 1 || result.Unchecked != 0 || result.Dropped != 0:
+			got = "other"
+		}
+		if got != want {
+			t.Errorf("%s: %+v, want %s", fields, result, want)
+		}
+	}
+}
+
 // TestPipenvMarkersBothTrue: `requirement_from_lockfile` writes each of a `markers` and an
 // `os_markers` that Python reads as true as `f"({part})"` before joining them, which reads any
 // type, so an entry with both is listed, while one alone that is not a string fails the join.

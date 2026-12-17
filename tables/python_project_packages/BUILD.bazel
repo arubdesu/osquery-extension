@@ -6,6 +6,7 @@ go_library(
         "discover.go",
         "parse.go",
         "parse_pipenv.go",
+        "parse_pipenv_marker.go",
         "parse_poetry.go",
         "parse_poetry_dependency.go",
         "parse_poetry_equality.go",

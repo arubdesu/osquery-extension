@@ -271,7 +271,7 @@ func parsePipenv(data []byte) parseResult {
 		unknown := list(pipenvListUnknown)
 		result.SearchUnknown = &unknown
 	}
-	result.Unchecked = jsonLongIntegers(data)
+	result.Unchecked += jsonLongIntegers(data)
 	result.SyncRefused = repaired
 	return result
 }
@@ -1480,10 +1480,13 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	case pathPresent:
 		selectedOK = pathOK
 	}
-	if !versionOK || !selectedOK || !hashesOK ||
-		!pipenvJoinedFields(entry.fields, vcs == "" && (filePresent || pathPresent)) {
+	joined, markerUnchecked := pipenvJoinedFields(entry.fields, vcs == "" && (filePresent || pathPresent))
+	if !versionOK || !selectedOK || !hashesOK || !joined {
 		gathered.drop()
 		return
+	}
+	if markerUnchecked {
+		gathered.result.Unchecked++
 	}
 	// `requirement_from_lockfile` joins a selected `file` or `path` into the requirement line,
 	// which raises for null, and splits a selected repository URL in `_vcs_url_with_ref`, where
@@ -1651,7 +1654,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 // `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is
 // text unless both are, a `markers` Python reads as true is one `_pip_marker` reads, and `extras`, when present, for a file or path when Python reads it as true, is a string,
 // an object, whose keys are strings, or a list of strings.
-func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
+func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unchecked bool) {
 	// The parts Python reads as true are joined with `' and '.join`, which fails on one that is
 	// not a string, while two are each first written as `f"({part})"`, which reads any type.
 	truthy, other := 0, false
@@ -1662,35 +1665,47 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
 		}
 	}
 	if truthy == 1 && other {
-		return false
+		return false, false
 	}
 	// `Lockfile.get_requirements` first passes a `markers` Python reads as true to `_pip_marker`,
 	// which asks whether "dependency_groups" is in it: a number or boolean fails that test, and
 	// a list with that item or an object with that key is then parsed with `Marker`, which
-	// fails on a value that is not a string.
+	// fails on a value that is not a string. A string with it is parsed too (pipMarkerGroups),
+	// and when only group conditions are left the `markers` is dropped, so a true `os_markers`
+	// that is not a string is then joined alone, which fails.
 	if raw, present := fields["markers"]; present && !jsonFalsy(raw) {
 		switch jsonFirst(raw) {
 		case '"':
+			var text string
+			if json.Unmarshal(raw, &text) == nil && strings.Contains(text, "dependency_groups") {
+				parsed, onlyGroups, decided := pipMarkerGroups(text)
+				switch {
+				case !decided:
+					unchecked = true
+				case !parsed || (onlyGroups && other):
+					return false, false
+				}
+			}
 		case '[', '{':
 			if pipenvNamesGroups(raw) {
-				return false
+				return false, false
 			}
 		default:
-			return false
+			return false, false
 		}
 	}
 	raw, present := fields["extras"]
 	if !present || (local && jsonFalsy(raw)) {
-		return true
+		return true, unchecked
 	}
 	// JSON object keys are strings, so only a list's items need a look.
 	switch jsonFirst(raw) {
 	case '"', '{':
-		return true
+		return true, unchecked
 	case '[':
-		return pipenvStringList(raw)
+		return pipenvStringList(raw), unchecked
 	}
-	return false
+	return false, false
 }
 
 // pipenvNamesGroups reports whether a JSON list has the string "dependency_groups" as an item, or
