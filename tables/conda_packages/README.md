@@ -127,7 +127,7 @@ Every column has a value from a closed set, an integer, a value checked against 
 | --- | --- |
 | `conda_records_ignored` | Records conda skips as malformed, with a count |
 | `conda_records_unparsed` | Records this table could not read as conda would, with a count |
-| `conda_records_unchecked` | Records listed with a field in a form conda may accept and this table does not model, such as a `channel` object, each listed incomplete without its channel, with a count |
+| `conda_records_unchecked` | Records listed with a field in a form conda may accept and this table does not model, such as a `channel` object, each listed incomplete, with a count. The channel is left out only when `channel` is the field in that form |
 | `conda_records_unsupported` | Records that state `NaN`, `Infinity` or `-Infinity`, which Python's JSON reader accepts and this table does not read, with a count |
 | `conda_records_same_name` | Records that state a package name another record states, each listed, with a count |
 | `conda_records_vanished` | Records listed and removed before they were read, with a count |

@@ -143,7 +143,8 @@ type parsedRecord struct {
 	channelMissing bool
 	// unchecked is a listed record with a field in a form conda may accept and this table does
 	// not model, see fieldUnchecked, or a channel that is an object or an array conda may build a
-	// channel from. It is listed incomplete, and its channel is not reported.
+	// channel from. It is listed incomplete, and its channel is not reported when the channel is
+	// the field in that form.
 	unchecked bool
 }
 

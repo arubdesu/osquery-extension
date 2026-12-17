@@ -63,8 +63,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"are not listed",
 	warnRecordsUnchecked: "package records in this environment's conda-meta state a field in " +
 		"a form conda may accept and this table does not model, such as a channel that is an " +
-		"object, so those packages are listed without their channel and their rows are not " +
-		"complete",
+		"object, so those packages are listed and their rows are not complete, and a channel " +
+		"is left out only when it is that field",
 	warnRecordsUnsupported: "package records in this environment's conda-meta state NaN, " +
 		"Infinity or -Infinity, which Python's JSON reader accepts and this table does not " +
 		"read, so they are not listed",
