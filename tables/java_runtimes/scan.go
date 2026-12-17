@@ -625,7 +625,7 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 // Contents/Home: one stored elsewhere or that could not be probed, one dropped for its name with
 // a Contents/Home or a *.jdk name, a counted outside link, which Gradle follows when it leads to
 // a directory, a link to a path below a directory in it whose Contents/Home may be there, which is
-// counted, and, beside a *.jdk, a truncated listing each leave it undecided, and it is not read. An entry with no *.jdk directory and nothing
+// counted, and a truncated listing each leave it undecided, and it is not read. An entry with no *.jdk directory and nothing
 // found by these steps is listed one level further by entry, because Gradle 8.8 and earlier keep
 // the archive's top directory below it, and then the directories that leave its release file
 // undecided are counted there, not here. refused is the outside links, counted whether or not a
@@ -723,8 +723,9 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 		return result(true, false)
 	}
 	// Gradle's listFiles(File::isDirectory) follows links, so an outside link, whatever its name,
-	// may be a directory whose Contents/Home Gradle takes, and leaves step 3 undecided too.
-	if len(undecided) > 0 || undecidedDropped > 0 || dir.outside > 0 || dir.bundled && dir.truncated {
+	// may be a directory whose Contents/Home Gradle takes, and so may a directory past the cap of a
+	// truncated listing. Each leaves step 3 undecided too.
+	if len(undecided) > 0 || undecidedDropped > 0 || dir.outside > 0 || dir.truncated {
 		return result(!later, false)
 	}
 	if deeper, halted := rd.deepForwards(dirRel, dir); halted {

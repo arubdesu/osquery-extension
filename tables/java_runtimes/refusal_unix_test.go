@@ -662,13 +662,31 @@ func TestGradleHomeOrder(t *testing.T) {
 			}
 			return want{homes: []string{entry}}
 		}},
-		"a shallow home past the bundle listing's cap": {func(t *testing.T, folder string) want {
+		// A directory past the cap may have the Contents/Home Gradle takes before the directory's
+		// own release file, at the entry and one level below it.
+		"a release file in a listing past the cap": {func(t *testing.T, folder string) want {
 			entry := filepath.Join(folder, "jdk-17")
 			testutil.WriteFile(t, filepath.Join(entry, releaseFile), zuluRelease)
 			for i := range maxNested {
 				testutil.WriteFile(t, filepath.Join(entry, fmt.Sprintf("f%03d", i)), "")
 			}
-			return want{homes: []string{entry},
+			return want{finding: projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested}}
+		}},
+		"a release file one level below an entry in a listing past the cap": {func(t *testing.T, folder string) want {
+			top := filepath.Join(folder, "download", "top")
+			testutil.WriteFile(t, filepath.Join(top, releaseFile), zuluRelease)
+			for i := range maxNested {
+				testutil.WriteFile(t, filepath.Join(top, fmt.Sprintf("f%03d", i)), "")
+			}
+			return want{finding: projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested}}
+		}},
+		"a Contents/Home in a listing past the cap": {func(t *testing.T, folder string) want {
+			entry := filepath.Join(folder, "jdk-17")
+			testutil.WriteFile(t, filepath.Join(entry, bundleHome, releaseFile), zuluRelease)
+			for i := range maxNested {
+				testutil.WriteFile(t, filepath.Join(entry, fmt.Sprintf("f%03d", i)), "")
+			}
+			return want{homes: []string{filepath.Join(entry, bundleHome)},
 				finding: projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested}}
 		}},
 		"a bundle on a network filesystem beside an empty wrapper": {func(t *testing.T, folder string) want {
