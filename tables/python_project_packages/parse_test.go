@@ -1041,7 +1041,7 @@ func TestPipenvVersions(t *testing.T) {
 		"a string":          {pipfileLock(`"pipfile-spec": "6", `, body), "unsupported"},
 		"none":              {pipfileLock("", body), "unsupported"},
 		"no _meta":          {`{"default": {"requests": {"version": "==2.32.3"}}}`, "read"},
-		"an empty _meta":    {`{"_meta": {}, "default": {"requests": {"version": "==2.32.3"}}}`, "malformed"},
+		"an empty _meta":    {`{"_meta": {}, "default": {"requests": {"version": "==2.32.3"}}}`, "read"},
 		"no hash":           {`{"_meta": {"requires": {}, "pipfile-spec": 6, "sources": []}` + body + `}`, "malformed"},
 		"no requires":       {`{"_meta": {"hash": null, "pipfile-spec": 6, "sources": []}` + body + `}`, "malformed"},
 		"no sources":        {`{"_meta": {"hash": 1, "requires": {}, "pipfile-spec": 6}` + body + `}`, "malformed"},

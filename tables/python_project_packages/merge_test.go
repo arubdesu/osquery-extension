@@ -342,13 +342,14 @@ func TestPipenvMetaIsStreamed(t *testing.T) {
 
 // TestPipenvCustomCategoryNotAnObject: plette's `Lockfile.validate` checks every top-level key
 // other than `_meta` as a category, so a custom category that is not an object, `null` included,
-// makes the file malformed, unless a later value of that key is an object.
+// makes the file malformed, unless a later value of that key is an object, while a null `default`
+// is one a plain `pipenv install` rewrites as empty.
 func TestPipenvCustomCategoryNotAnObject(t *testing.T) {
 	for categories, malformed := range map[string]bool{
 		`, "docs": "x"`:             false,
 		`, "lint": [1]`:             false,
 		`, "docs": null`:            false,
-		`, "default": null`:         false,
+		`, "default": null`:         true,
 		`, "docs": "x", "docs": {}`: true,
 		`, "docs": {}, "docs": 1`:   false,
 	} {
@@ -819,17 +820,64 @@ func TestPipenvVCSOrder(t *testing.T) {
 	}
 }
 
-// TestPipenvPaddedEmptyMeta: plette's `Meta.validate` reads `hash`, `requires` and `sources`
-// from a present `_meta`, so an empty object or array, however much whitespace it has, or any
-// other value Python reads as false, makes the file malformed.
+// TestPipenvPaddedEmptyMeta: pipenv's own `Lockfile.load`, which a plain `pipenv install` runs
+// before plette checks the file, rewrites a `_meta` Python reads as false, an empty object or array
+// however much whitespace it has included, from the Pipfile, as it does an absent one, while
+// `pipenv sync` refuses it, so the packages are listed as with no `_meta` and the file is noted.
+// A `_meta` Python reads as true that plette refuses stays malformed.
 func TestPipenvPaddedEmptyMeta(t *testing.T) {
-	for _, meta := range []string{"{" + strings.Repeat(" ", 100) + "}",
-		"[" + strings.Repeat(" ", 100) + "]", "null", "0", `""`, "false"} {
+	absent := parsePipenv([]byte(`{"default": {"requests": {"version": "==2.32.3"}}}`))
+	for meta, repaired := range map[string]bool{"{" + strings.Repeat(" ", 100) + "}": true,
+		"[" + strings.Repeat(" ", 100) + "]": true, "null": true, "0": true, "0.0": true, `""`: true,
+		"false": true, `{"hash": {}}`: false, "[1]": false, "1": false, `"x"`: false} {
 		result := parsePipenv([]byte(`{"_meta": ` + meta +
 			`, "default": {"requests": {"version": "==2.32.3"}}}`))
-		if !result.Malformed {
-			t.Errorf("%q: %+v, want malformed", meta, result)
+		listed := len(result.Entries) == 1 && !result.Malformed && result.SyncRefused
+		if repaired != listed || repaired == result.Malformed {
+			t.Errorf("%q: %+v, want listed and noted %v", meta, result, repaired)
 		}
+		// The rewritten file is listed as a file with no `_meta` is, which is not noted.
+		if repaired && (absent.SyncRefused || len(absent.Entries) != 1 ||
+			absent.DroppedValues != result.DroppedValues) {
+			t.Errorf("%q: %+v, want the listing of a file with no _meta, %+v", meta, result, absent)
+		}
+	}
+}
+
+// TestPipenvNullRequiredCategory: a plain `pipenv install` rewrites a null `default` or `develop`
+// as an empty category before plette checks the file, while `pipenv sync` refuses it, so the file
+// is listed and noted, a later object value of the key replaces the null, and a file plette refuses
+// for another reason stays malformed.
+func TestPipenvNullRequiredCategory(t *testing.T) {
+	pin := `{"demo": {"version": "==1.0"}}`
+	for categories, want := range map[string]struct {
+		entries             int
+		malformed, repaired bool
+	}{
+		`"default": null`:                                   {0, false, true},
+		`"develop": null, "default": ` + pin:                {1, false, true},
+		`"default": null, "default": ` + pin:                {1, false, false},
+		`"default": ` + pin + `, "default": null`:           {0, false, true},
+		`"default": null, "docs": null`:                     {0, true, false},
+		`"default": null, "develop": {"demo": {"x": 1}}`:    {0, true, false},
+		`"docs": null`:                                      {0, true, false},
+		`"default": null, "develop": ` + pin + `, "x": "y"`: {0, true, false},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, ` +
+			categories + `}`))
+		if len(result.Entries) != want.entries || result.Malformed != want.malformed ||
+			result.SyncRefused != want.repaired {
+			t.Errorf("%s: %+v, want %d entries, malformed %v, noted %v", categories, result,
+				want.entries, want.malformed, want.repaired)
+		}
+	}
+	// The note is a finding of its own, so the file's rows are incomplete.
+	parsed := parseFile(pipenvLockFile, []byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, `+
+		`"sources": []}, "default": null, "develop": `+pin+`}`))
+	if parsed.Unusable || !slices.ContainsFunc(parsed.Findings, func(finding projectscan.Warning) bool {
+		return finding.Code == warnLockfileSyncRefused
+	}) {
+		t.Errorf("%+v, want a %s finding", parsed, warnLockfileSyncRefused)
 	}
 }
 
@@ -1994,16 +2042,16 @@ func TestPipenvFieldTypes(t *testing.T) {
 	}
 }
 
-// TestPipenvRequiredCategoryPastCap: past the record cap, a category that is not an object, null
-// included, or has an entry plette refuses, still makes the file malformed, as plette validates
-// every category.
+// TestPipenvRequiredCategoryPastCap: past the record cap, a category that is not an object, or has
+// an entry plette refuses, still makes the file malformed, as plette validates every category,
+// while a null `default` is one a plain `pipenv install` rewrites as empty.
 func TestPipenvRequiredCategoryPastCap(t *testing.T) {
 	var built strings.Builder
 	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}`)
 	for index := range maxRecordsPerFile {
 		built.WriteString(`, "c` + strconv.Itoa(index) + `": {}`)
 	}
-	for value, wantMalformed := range map[string]bool{`[]`: true, `null`: true, `{}`: false,
+	for value, wantMalformed := range map[string]bool{`[]`: true, `null`: false, `{}`: false,
 		`{"a": {"version": 1}}`: true, `{"a": {"x": 1}}`: true, `{"a": "1.0"}`: false,
 		`{"a": 1, "a": {"version": "==1.0"}}`: false, `{"a": {}, "a": null}`: true} {
 		result := parsePipenv([]byte(built.String() + `, "default": ` + value + `}`))
@@ -3316,10 +3364,10 @@ func TestPipenvOtherSpecBeforeSchema(t *testing.T) {
 		`{"_meta": {"pipfile-spec": 4}, "default": {"demo": {"version": "==1.0"}}}`:                                                            "unsupported",
 		`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, "default": {"demo": {"version": "==1.0", "future": true}}}`: "malformed",
 		`{"_meta": {"pipfile-spec": 6}, "default": {"demo": {"version": "==1.0"}}}`:                                                            "malformed",
-		`{"_meta": {}, "default": {"demo": {"version": "==1.0"}}}`:                                                                             "malformed",
+		`{"_meta": {}, "default": {"demo": {"version": "==1.0"}}}`:                                                                             "read",
 	} {
 		result := parsePipenv([]byte(lock))
-		got := ""
+		got := "read"
 		switch {
 		case result.Unsupported:
 			got = "unsupported"

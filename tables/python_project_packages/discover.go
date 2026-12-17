@@ -108,6 +108,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if file != pipenvLockFile {
 		findings = listingFindings(result)
 	}
+	if result.SyncRefused {
+		findings = append(findings, projectscan.Warning{Code: warnLockfileSyncRefused})
+	}
 	if result.Unchecked > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnValuesUnchecked, Count: result.Unchecked})
 	}

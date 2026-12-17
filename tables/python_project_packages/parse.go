@@ -96,6 +96,10 @@ type parseResult struct {
 	SearchUnknown *parseResult
 	// Pipfile is what a Pipfile says of `install_search_all_sources`.
 	Pipfile pipfileSetting
+	// SyncRefused is true for a Pipfile.lock `pipenv sync` refuses and a plain `pipenv install`
+	// rewrites before it reads it: a `_meta` Python reads as false, or a null `default` or
+	// `develop`. Its packages are listed as the rewritten file has them.
+	SyncRefused bool
 	// Unchecked counts values the tool reads that this table does not check, a uv.lock
 	// `dependency-metadata` requirement with a URL and a poetry.lock 2.1 marker string, so the
 	// tool may refuse the file while its packages are listed.

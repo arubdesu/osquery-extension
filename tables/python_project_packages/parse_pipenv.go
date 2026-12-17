@@ -74,7 +74,8 @@ type pipenvEntry struct {
 }
 
 // parsePipenv parses a Pipfile.lock. A file that is not JSON, or that pipenv fails to read, is
-// malformed, and one whose pipfile-spec is not 6 is unsupported.
+// malformed, and one whose pipfile-spec is not 6 is unsupported. One that only `pipenv sync`
+// refuses, as a plain `pipenv install` rewrites it first, is listed with SyncRefused set.
 func parsePipenv(data []byte) parseResult {
 	data = bytes.TrimPrefix(data, utf8BOM)
 	// pipenv decodes the file as strict `utf-8-sig` (`Lockfile.load`), so a byte that is not
@@ -97,6 +98,8 @@ func parsePipenv(data []byte) parseResult {
 	// value plette refuses makes the file malformed only when it is the last value for that key.
 	categories := map[string][]pipenvEntry{}
 	refused := map[string]bool{}
+	// nulled holds whether the last value of `default` and `develop` is null.
+	nulled := map[string]bool{}
 	var order []string
 	for decoder.More() {
 		name, key, err := pipenvKeyToken(decoder, data)
@@ -112,6 +115,25 @@ func parsePipenv(data []byte) parseResult {
 			}
 			meta = bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:")
 			continue
+		}
+		// A plain `pipenv install` rewrites a `default` or `develop` of null as an empty category
+		// before plette checks the file (pipenvRepaired), so one is read as empty and noted.
+		if key == pipenvDefault || key == pipenvDevelop {
+			nulled[key] = jsonNext(decoder, data) == 'n'
+			if nulled[key] {
+				if !skipJSONValue(decoder, data) {
+					return malformed
+				}
+				_, seen := categories[key]
+				if !seen && budget.record() {
+					order = append(order, key)
+					categories[key] = nil
+				} else if seen {
+					categories[key] = nil
+				}
+				refused[key] = false
+				continue
+			}
 		}
 		// A category is a record of its own, so many empty categories reach the record cap. One
 		// past the cap is read past, and a later value of a kept category still replaces it.
@@ -136,6 +158,15 @@ func parsePipenv(data []byte) parseResult {
 	}
 	// `Lockfile.validate` checks every top-level key other than `_meta` as a category, whether
 	// the Pipfile names it or not, so one plette refuses fails `pipenv sync`.
+	// pipenv's own `Lockfile.load` (pipenv/utils/lockfile.py), which a plain `pipenv install`
+	// runs through `project.lockfile.hash()` in `handle_lockfile` before plette checks the file,
+	// rewrites a `_meta` Python reads as false from the Pipfile, which this table does not read,
+	// as it does an absent one. `pipenv sync` and `pipenv install --ignore-pipfile` skip that
+	// step and plette refuses the file, so a repaired file is listed and noted.
+	repaired := nulled[pipenvDefault] || nulled[pipenvDevelop]
+	if meta != nil && jsonFalsy(meta) {
+		meta, repaired = nil, true
+	}
 	// A file whose pipfile-spec is another one is unsupported before plette's spec 6 schema is
 	// applied to it, as uv.lock and poetry.lock versions are.
 	if pipenvOtherSpec(meta) {
@@ -241,6 +272,7 @@ func parsePipenv(data []byte) parseResult {
 		result.SearchUnknown = &unknown
 	}
 	result.Unchecked = jsonLongIntegers(data)
+	result.SyncRefused = repaired
 	return result
 }
 

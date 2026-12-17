@@ -488,7 +488,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		}
 	}
 	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
-		warnLockfileTooManyValues, warnLockfileNumberUnreadable, warnEntriesTruncated,
+		warnLockfileTooManyValues, warnLockfileNumberUnreadable, warnLockfileSyncRefused, warnEntriesTruncated,
 		warnEntriesDropped, warnValuesDropped} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
@@ -557,6 +557,25 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 	if len(unreadable) != 1 || !strings.HasPrefix(unreadable[0],
 		poetryLockFile+": "+warnSentences[warnLockfileNumberUnreadable]) || len(packages(rows)) != 0 {
 		t.Errorf("warnings = %v, want one python_lockfile_number_unreadable about poetry.lock", unreadable)
+	}
+
+	// A Pipfile.lock with a null develop, which pipenv sync refuses and pipenv install rewrites,
+	// lists its packages with a row of its own, and its rows are incomplete.
+	home, _ = projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10")),
+		pipenvLockFile: `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"requests": ` +
+			`{"version": "==2.32.3"}}, "develop": null}`})
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	refused := warnings(rows)
+	if len(refused) != 1 || !strings.HasPrefix(refused[0], pipenvLockFile+": "+warnSentences[warnLockfileSyncRefused]) ||
+		len(packages(rows)) != 2 {
+		t.Errorf("warnings = %v, packages = %v, want one python_lockfile_sync_refused about Pipfile.lock "+
+			"and both packages", refused, packages(rows))
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && (r["scan_complete"] == "1") != (r["source_file"] == uvLockFile) {
+			t.Errorf("row = %v, want only the Pipfile.lock row incomplete", r)
+		}
 	}
 
 	home, _ = projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10")),

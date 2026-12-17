@@ -18,6 +18,8 @@ const (
 	warnLockfileNumberUnreadable warnCode = "python_lockfile_number_unreadable"
 	// warnPipfileTooManyValues and warnPipfileNumberUnreadable are a Pipfile this scan refused
 	// for a limit or a number its decoder refuses, which pipenv may read.
+	// warnLockfileSyncRefused is a Pipfile.lock pipenv sync refuses and pipenv install rewrites.
+	warnLockfileSyncRefused     warnCode = "python_lockfile_sync_refused"
 	warnPipfileTooManyValues    warnCode = "python_pipfile_too_many_values"
 	warnPipfileNumberUnreadable warnCode = "python_pipfile_number_unreadable"
 	warnEntriesTruncated        warnCode = "entries_truncated"
@@ -48,6 +50,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileNumberUnreadable: "this lock file has a number this scan's decoder does not read, " +
 		"one past its range or a NaN or Infinity, which the tool that reads it may accept, so none " +
 		"of its packages are listed",
+	warnLockfileSyncRefused: "this Pipfile.lock has a _meta that reads as false, or a null " +
+		"default or develop, which pipenv sync refuses and pipenv install rewrites from the " +
+		"Pipfile before it installs, so its packages are listed as the rewritten file has them",
 	warnPipfileTooManyValues: "this Pipfile has more TOML keys, values and tables, more dots in " +
 		"a key, or deeper nesting than this scan decodes, or would take more memory to decode than " +
 		"this scan allows, so whether it sets install_search_all_sources is not known, and the " +
