@@ -297,6 +297,44 @@ func TestPluginAndWorkspacePassesObserveCancellation(t *testing.T) {
 	}
 }
 
+// cancelAfter reports cancellation from its (n+1)th Err call on, so a test can cancel a pass
+// at a chosen budget check.
+type cancelAfter struct {
+	context.Context
+	n int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.n <= 0 {
+		return context.Canceled
+	}
+	c.n--
+	return nil
+}
+
+// Cancellation that arrives once the versions of a plugin are listed stops the version loop
+// before it reads the enablement settings, the installation records, or any orphan marker.
+func TestPluginVersionLoopObservesCancellation(t *testing.T) {
+	home := t.TempDir()
+	for i := range maxPluginVersions + 1 {
+		testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "cache", "mp", "p",
+			"1.0."+itoaPad(i), ".mcp.json"), `{"mcpServers":{"s":{"command":"npx"}}}`)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{bad`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"),
+		`{bad`)
+
+	// Three checks pass: the cache, the marketplace, and the plugin.
+	refs, warnings, stopped := claudePluginRefs(&cancelAfter{context.Background(), 3}, home,
+		ownerID(), time.Now().Add(time.Minute))
+	if !stopped {
+		t.Error("cancellation during the version loop did not stop the plugin enumeration")
+	}
+	if len(refs) != 0 || len(warnings) != 0 {
+		t.Errorf("version loop continued after cancellation: refs %v, warnings %v", refs, warnings)
+	}
+}
+
 // Settings precedence for the one scalar key.
 //
 // enableAllProjectMcpServers is a scalar, and Claude resolves scalars by settings precedence:

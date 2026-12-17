@@ -484,6 +484,10 @@ func claudePluginRefs(ctx context.Context, home, owner string, deadline time.Tim
 					budgetReached = true
 					break
 				}
+				if !fsscan.BudgetRemains(ctx, deadline) {
+					stopped = true
+					break
+				}
 				probes++
 				if !evidenceRead {
 					var settingsWarnings, recordWarnings []warning
