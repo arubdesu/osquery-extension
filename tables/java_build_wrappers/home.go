@@ -500,9 +500,11 @@ func mavenFileName(entry, name string) (string, bool) {
 // (ExclusiveFileAccessManager), so when there is one lock its name decides the marker's. A lock
 // is opened by the path Gradle opens, so the filesystem decides whether a name in another case
 // is it, and counts only as a regular file. Without one, any marker whose name the directory's
-// name derives from counts.
+// name derives from counts. A lock that cannot be inspected may be the one that names the
+// marker, so a marker found without it leaves installed undecided.
 func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
 	var lock []string
+	lockUndecided := false
 	markers, undecided := scan.fileNamed(hashRel, func(entries []string) {
 		for _, entry := range entries {
 			base, found := cutSuffixFold(entry, ".lck")
@@ -510,17 +512,16 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 			if !found || !named || slices.Contains(lock, file+".ok") {
 				continue
 			}
-			// A link in the directory leaves installed undecided through its listing, so only a
-			// regular file is a lock here.
-			regular, _ := scan.probeRegular(filepath.Join(hashRel, file+".lck"))
+			regular, unsure := scan.probeRegular(filepath.Join(hashRel, file+".lck"))
 			if scan.stopped {
 				return
 			}
+			lockUndecided = lockUndecided || unsure
 			if regular {
 				lock = append(lock, file+".ok")
 			}
 		}
-		if len(lock) != 1 {
+		if len(lock) != 1 || lockUndecided {
 			lock = nil
 		}
 	}, func(entry string) (string, bool) {
@@ -534,6 +535,9 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 		}
 		return file + ".ok", named
 	})
+	if lockUndecided && markers > 0 {
+		return false, true
+	}
 	return markers > 0, undecided && markers == 0
 }
 

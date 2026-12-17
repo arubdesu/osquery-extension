@@ -804,3 +804,34 @@ func TestAnUnreadLibKeepsTheTopDirectoryVersion(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }
+
+// TestAnUnreadLockIsUndecided: a lock that is a regular file and cannot be opened may be the one
+// that names the marker, so a marker that counts only without it leaves installed NULL.
+func TestAnUnreadLockIsUndecided(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a mode of 0 does not stop this account opening a file")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{
+		g + "aaa111/gradle-8.5-bin.zip.lck": "", g + "aaa111/gradle-8.5-bin.rar.ok": "",
+		g + "bbb222/gradle-8.5-bin.zip.lck": "", g + "bbb222/gradle-8.5-bin.tar.lck": "",
+		g + "bbb222/gradle-8.5-bin.tar.ok": "",
+	}
+	for _, hash := range []string{"aaa111", "bbb222"} {
+		maps.Copy(layout, gradleLib(t, g+hash+"/gradle-8.5", "8.5", "8.5"))
+	}
+	homeLayout(t, home, layout)
+	for _, lock := range []string{"aaa111/gradle-8.5-bin.zip.lck", "bbb222/gradle-8.5-bin.tar.lck"} {
+		path := filepath.Join(home, filepath.FromSlash(g+lock))
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111  0,bbb222  0" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
