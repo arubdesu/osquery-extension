@@ -52,7 +52,8 @@ func copyFixtureHome(t *testing.T) string {
 }
 
 // TestRealFixtureEnvironments: the fixture home's conda, libmamba and pixi environments are listed
-// with the tool each history or marker establishes, the corp-tool channel's token is never
+// with the tool each history or marker establishes, a conda package followed by a libmamba
+// revision has its tool withheld, the corp-tool channel's token is never
 // reported and drops the channel, and its url's host is still reported. The channel conda writes,
 // its base URL and the record's subdir, is reported without the subdir.
 func TestRealFixtureEnvironments(t *testing.T) {
@@ -63,17 +64,21 @@ func TestRealFixtureEnvironments(t *testing.T) {
 		"corp-tool@1.0.2 home_location mamba 0",
 		"cuda-version@12.6 project pixi 1",
 		"libblas@3.9.0 home_location mamba 1",
-		"openssl@3.4.0 home_location conda 0",
-		"python@3.12.7 home_location conda 0",
+		"openssl@3.4.0 home_location  0",
+		"python@3.12.7 home_location  0",
 	}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("packages = %q, want %q", got, want)
 	}
-	if got := warnings(rows); len(got) != 2 ||
+	// openssl and python were linked by conda, and micromamba's later revision may have relinked
+	// them without a line, so their linked_by is withheld and counted.
+	if got := warnings(rows); len(got) != 3 ||
 		!strings.HasPrefix(got[0], ".conda/environments.txt: ") ||
-		!strings.HasPrefix(got[1], "conda-meta: values in this environment's package records") ||
-		!strings.HasSuffix(got[1], "[count=1]") {
-		t.Errorf("warnings = %q, want the outside prefix and corp-tool's channel", got)
+		!strings.HasPrefix(got[1], "conda-meta/history: packages in this environment were last linked by a history revision followed by") ||
+		!strings.HasSuffix(got[1], "[count=2]") ||
+		!strings.HasPrefix(got[2], "conda-meta: values in this environment's package records") ||
+		!strings.HasSuffix(got[2], "[count=1]") {
+		t.Errorf("warnings = %q, want the outside prefix, the relinks and corp-tool's channel", got)
 	}
 	for _, r := range rows {
 		for column, value := range r {

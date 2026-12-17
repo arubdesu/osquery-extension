@@ -657,6 +657,14 @@ type historyResult struct {
 	// subdir maps each dist in linkedBy to the subdir its last mention states, see historySubdir,
 	// or holds no entry when that mention states none.
 	subdir map[string]string
+	// localChannel holds each dist in linkedBy whose last mention's channel is a local path,
+	// see localChannel, whose last part names a directory rather than a subdir when the record
+	// states none.
+	localChannel map[string]bool
+	// relinkUnconfirmed holds each dist whose last mention is a `+` line of a revision that
+	// established a tool, followed by a revision another tool wrote, or one whose tool is not
+	// established. Its linkedBy is "".
+	relinkUnconfirmed map[string]bool
 }
 
 // pySpace is the whitespace Python's str.strip, str.split and a `\s` in a str pattern take, the
@@ -734,6 +742,8 @@ func parseHistory(data []byte) historyResult {
 		// subdir is the subdir the line states, see historySubdir, when subdirStated.
 		subdir       string
 		subdirStated bool
+		// local is a line whose channel is a local path, see localChannel.
+		local bool
 	}
 	type revision struct {
 		cmd, version string
@@ -772,9 +782,10 @@ func parseHistory(data []byte) historyResult {
 			if diff {
 				dist = text[1:]
 			}
-			subdir, subdirStated := "", false
+			subdir, subdirStated, local := "", false, false
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
 				subdir, subdirStated = historySubdir(dist[:cut])
+				local = subdirStated && localChannel(dist[:cut])
 				dist = dist[cut+2:]
 			}
 			if _, seen := mentions[dist]; !seen && len(mentions) == maxHistoryEntries {
@@ -782,7 +793,7 @@ func parseHistory(data []byte) historyResult {
 				return
 			}
 			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
-				subdir: subdir, subdirStated: subdirStated}
+				subdir: subdir, subdirStated: subdirStated, local: local}
 		}
 	})
 	// A command this table does not split leaves the whole history undecided, but only in a
@@ -804,8 +815,32 @@ func parseHistory(data []byte) historyResult {
 		unknown[index] = entry.hasVersion && entry.version != libmambaCondaVersion &&
 			!historyVersionKnown(entry.version)
 	}
+	// conda's history records only the difference between the dists installed before and after a
+	// revision (History.update and write_changes in conda/history.py at 26.11.0), so a revision
+	// that relinks a package without changing its dist writes no line for it, such as
+	// `--force-reinstall`, or conda relinking each noarch Python package when Python's minor
+	// version changes (conda/core/solve.py at 26.11.0). A later revision by the same tool keeps
+	// that tool as the one that last linked the package, whichever it was. A later revision by
+	// another tool, or one whose tool is not established, may have relinked it, so the package's
+	// tool is withheld. later[index] is the one tool every revision after index established,
+	// laterNone when there is none, and laterMixed when they differ or one established none.
+	const laterNone, laterMixed = "\x00none", "\x00mixed"
+	later := make([]string, len(revisions))
+	next := laterNone
+	for index := len(revisions) - 1; index >= 0; index-- {
+		later[index] = next
+		switch {
+		case tools[index] == "":
+			next = laterMixed
+		case next == laterNone || next == tools[index]:
+			next = tools[index]
+		default:
+			next = laterMixed
+		}
+	}
 	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
-		versionUnknown: make(map[string]bool), subdir: make(map[string]string)}
+		versionUnknown: make(map[string]bool), subdir: make(map[string]string),
+		localChannel: make(map[string]bool), relinkUnconfirmed: make(map[string]bool)}
 	for dist, last := range mentions {
 		if !last.linked {
 			continue
@@ -816,10 +851,17 @@ func parseHistory(data []byte) historyResult {
 			if unknown[last.revision] {
 				result.versionUnknown[dist] = true
 			}
+			if tool != "" && later[last.revision] != laterNone && later[last.revision] != tool {
+				result.relinkUnconfirmed[dist] = true
+				tool = ""
+			}
 		}
 		result.linkedBy[dist] = tool
 		if last.subdirStated {
 			result.subdir[dist] = last.subdir
+		}
+		if last.local {
+			result.localChannel[dist] = true
 		}
 	}
 	return result

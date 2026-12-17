@@ -985,7 +985,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// subdirContradicted counts those whose last history line states another subdir than the
 	// record, or states one for a record that states none, a line about a package built for
 	// another platform, which does not establish who linked this one.
-	versionUnknown, subdirContradicted := 0, 0
+	// relinkUnconfirmed counts those whose last `+` line is followed by a revision of another
+	// tool, or of none established, which may have relinked them without a line.
+	versionUnknown, subdirContradicted, relinkUnconfirmed := 0, 0, 0
 	linkedBy := func(entry condaEntry) string {
 		switch {
 		case pixiLinked:
@@ -995,10 +997,17 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			if history.versionUnknown[dist] {
 				versionUnknown++
 			}
+			if history.relinkUnconfirmed[dist] {
+				relinkUnconfirmed++
+			}
 			tool := history.linkedBy[dist]
 			// A record that states no subdir, absent, null or dropped, is contradicted by any line
-			// that states one, an empty one included, as a channel ending in `/` states.
+			// that states one, an empty one included, as a channel ending in `/` states. conda
+			// writes no subdir for a record with none (PackageRecord.dist_str in
+			// conda/models/records.py at 26.11.0), and a local channel's canonical name is its
+			// path, so for such a record a local path's last part is a directory, not a subdir.
 			if subdir, stated := history.subdir[dist]; tool != "" && stated &&
+				!(entry.Subdir == "" && history.localChannel[dist]) &&
 				(entry.Subdir == "" || subdir != entry.Subdir) {
 				subdirContradicted++
 				return ""
@@ -1153,6 +1162,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnChannelNotStated, channelMissing, condaMetaDir},
 		{warnHistoryVersionUnknown, versionUnknown, historyFile},
 		{warnHistorySubdirContradicted, subdirContradicted, historyFile},
+		{warnHistoryRelinkUnconfirmed, relinkUnconfirmed, historyFile},
 		{warnHistoryChanged, historyChanged, condaMetaDir},
 		{warnPixiLinkUnconfirmed, pixiUnconfirmed, condaMetaDir}} {
 		if counted.count > 0 {

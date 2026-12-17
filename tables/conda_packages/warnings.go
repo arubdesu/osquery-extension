@@ -26,6 +26,7 @@ const (
 	warnHistoryVersionUnknown     warnCode = "conda_history_version_unknown"
 	warnHistorySubdirContradicted warnCode = "conda_history_subdir_contradicted"
 	warnHistoryChanged            warnCode = "conda_history_changed"
+	warnHistoryRelinkUnconfirmed  warnCode = "conda_history_relink_unconfirmed"
 	warnEntriesDropped            warnCode = "entries_dropped"
 	warnValuesDropped             warnCode = "values_dropped"
 	warnEntriesTruncated          warnCode = "entries_truncated"
@@ -101,6 +102,11 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"line naming another subdir than their record states, or one when their record states " +
 		"none, which may be a package built for another platform, so which tool linked them is " +
 		"not established and their linked_by is empty",
+	warnHistoryRelinkUnconfirmed: "packages in this environment were last linked by a history " +
+		"revision followed by a revision another tool wrote, or one whose tool is not " +
+		"established, which may have relinked them without writing a line, such as a forced " +
+		"reinstall, so which tool last linked them is not established and their linked_by is " +
+		"empty",
 	warnHistoryChanged: "this environment's conda-meta/history or pixi marker changed, or the " +
 		"environment was replaced, while its package records were read, so which tool linked " +
 		"them is not established and their linked_by is empty",

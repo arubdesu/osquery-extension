@@ -483,16 +483,22 @@ func TestParseHistory(t *testing.T) {
 		"",
 	}, "\r\n")
 	got := parseHistory([]byte(history))
+	// zlib's conda revision is followed by micromamba's, and openssl's micromamba revision by one
+	// whose tool is not established, so each may have been relinked since. libzlib's conda
+	// revision is followed only by conda's.
 	want := map[string]string{
 		"numpy-1.10.4-py27_0":      "",
-		"zlib-1.3.1-h8359307_2":    linkedByConda,
-		"openssl-3.4.0-h39f12f2_0": linkedByMamba,
+		"zlib-1.3.1-h8359307_2":    "",
+		"openssl-3.4.0-h39f12f2_0": "",
 		"tk-8.6.13-h5083fa2_1":     "",
 		"libzlib-1.3.1-h2466b09_2": linkedByConda,
 		"pcre2-10.44-h297a79d_2":   linkedByConda,
 	}
-	if got.revisions != 6 || !reflect.DeepEqual(got.linkedBy, want) || len(got.versionUnknown) != 0 {
-		t.Errorf("got %d revisions and %v, want 6 and %v", got.revisions, got.linkedBy, want)
+	relinked := map[string]bool{"zlib-1.3.1-h8359307_2": true, "openssl-3.4.0-h39f12f2_0": true}
+	if got.revisions != 6 || !reflect.DeepEqual(got.linkedBy, want) || len(got.versionUnknown) != 0 ||
+		!reflect.DeepEqual(got.relinkUnconfirmed, relinked) {
+		t.Errorf("got %d revisions, %v and %v, want 6, %v and %v", got.revisions, got.linkedBy,
+			got.relinkUnconfirmed, want, relinked)
 	}
 	odd := parseHistory([]byte("==> 2026-12-01 16:40:02 <==\n# cmd: /opt/bin/conda install openssl\n" +
 		"# conda version: 1!!2\n+openssl-3.4.0-0\n==> 2026-12-02 16:40:02 <==\n" +
@@ -504,6 +510,42 @@ func TestParseHistory(t *testing.T) {
 	if got := parseHistory([]byte("// not relevant for pixi but for `conda run -p`")); got.revisions != 0 ||
 		len(got.linkedBy) != 0 {
 		t.Errorf("pixi's history: %+v, want no revision", got)
+	}
+}
+
+// TestALaterRevisionOfAnotherToolWithholdsTheTool: conda's history writes no line for a package
+// a revision relinks without changing its dist, such as `--force-reinstall`, so a package last
+// linked by one tool keeps it only while every later revision is that tool's, and a later `+`
+// line attributes it again.
+func TestALaterRevisionOfAnotherToolWithholdsTheTool(t *testing.T) {
+	head := func(cmd, version string) string {
+		return "==> 2026-12-01 10:00:00 <==\n# cmd: " + cmd + "\n# conda version: " + version + "\n"
+	}
+	for name, testCase := range map[string]struct {
+		history  string
+		want     string
+		relinked bool
+	}{
+		"a later conda revision after micromamba's": {head("/bin/micromamba create -p env demo", "3.8.0") +
+			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda install --force-reinstall demo", "26.11.0"),
+			"", true},
+		"a later revision with no tool": {head("/bin/conda install demo", "26.11.0") +
+			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda-env update", "26.11.0"), "", true},
+		"later revisions of the same tool": {head("/bin/conda install demo", "26.11.0") +
+			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda install zlib", "26.11.0") +
+			"+conda-forge/osx-arm64::zlib-1.3.1-0\n" + head("/opt/conda/bin/conda update --all", "25.1.1"),
+			linkedByConda, false},
+		"a later line attributes it again": {head("/bin/conda install demo", "26.11.0") +
+			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/mamba install --force-reinstall demo", "3.8.0") +
+			"-conda-forge/osx-arm64::demo-1.0-0\n+conda-forge/osx-arm64::demo-1.0-0\n", linkedByMamba, false},
+		"no later revision": {head("/bin/micromamba create -p env demo", "3.8.0") +
+			"+conda-forge/osx-arm64::demo-1.0-0\n", linkedByMamba, false},
+	} {
+		got := parseHistory([]byte(testCase.history))
+		if got.linkedBy["demo-1.0-0"] != testCase.want || got.relinkUnconfirmed["demo-1.0-0"] != testCase.relinked {
+			t.Errorf("%s: linked by %q, relink unconfirmed %v, want %q and %v", name,
+				got.linkedBy["demo-1.0-0"], got.relinkUnconfirmed["demo-1.0-0"], testCase.want, testCase.relinked)
+		}
 	}
 }
 
