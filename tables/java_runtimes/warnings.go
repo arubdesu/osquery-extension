@@ -61,9 +61,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"this account, so some of its runtimes may not be listed",
 	projectscan.WarnCancelledInHome: "the query was cancelled part way through this account, " +
 		"so some of its runtimes may not be listed",
-	projectscan.WarnSourceUnreadable:  "this file could not be read, " + fileUnread,
-	projectscan.WarnSourceLinkRefused: "this file is a symbolic link this scan did not follow, " + fileUnread,
-	projectscan.WarnSourceTooLarge:    "this file is larger than the limit this scan reads, " + fileUnread,
+	projectscan.WarnSourceUnreadable: "this file could not be read, " + fileUnread,
+	projectscan.WarnSourceLinkRefused: "this file, or a directory on its path, is a symbolic " +
+		"link or junction this scan did not follow, " + fileUnread,
+	projectscan.WarnSourceTooLarge: "this file is larger than the limit this scan reads, " + fileUnread,
 	projectscan.WarnSourceCloudPlaceholder: "the content of this file is stored by a cloud " +
 		"storage provider and was not read, " + fileUnread,
 	projectscan.WarnSourceUserspaceFS: "this file is on a filesystem implemented in userspace, " +

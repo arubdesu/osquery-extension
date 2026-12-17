@@ -510,6 +510,16 @@ func TestNoSentenceNamesAProject(t *testing.T) {
 	}
 }
 
+// TestARefusedLinkNamesThePath: fsscan refuses a link, or a Windows junction, at any element of
+// the path to a release file or Info.plist, so the finding does not say the file itself is the
+// link.
+func TestARefusedLinkNamesThePath(t *testing.T) {
+	sentence := warnSentences[projectscan.WarnSourceLinkRefused]
+	if !strings.Contains(sentence, "or a directory on its path") || !strings.Contains(sentence, "junction") {
+		t.Errorf("%q, want a sentence naming a link or junction on the file's path", sentence)
+	}
+}
+
 // TestValuesDroppedNamesItsFile: a value dropped from a release file, and one dropped from an
 // Info.plist, are each a finding prefixed with the file's name.
 func TestValuesDroppedNamesItsFile(t *testing.T) {
