@@ -353,8 +353,11 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		javaURL, javaSet := values[keyDistributionURL]
 		entry.URLCredential = readingsCredential(data, javaURL, javaSet)
 	}
-	// Every Maven reader treats an empty checksum as none and skips the check (Installer, only-mvnw,
-	// only-mvnw.cmd and mvnw), so an empty one is not recorded.
+	// Every Maven reader that runs on an empty checksum treats it as none and skips the check
+	// (Installer, only-mvnw, only-mvnw.cmd and mvnw), so an empty one is not recorded. The
+	// jar-based mvnw.cmd sets an empty wrapperSha256Sum with SET WRAPPER_SHA_256_SUM=, which
+	// removes the variable, so its unquoted IF NOT %WRAPPER_SHA_256_SUM%=="" is a syntax error and
+	// the script stops before it runs Maven.
 	if checksum, set, ok := agreed(keyDistributionSHA256); ok {
 		dropped += readChecksum(checksum, set && checksum != "", &entry.DistributionSHA256Recorded,
 			&entry.DistributionSHA256)
