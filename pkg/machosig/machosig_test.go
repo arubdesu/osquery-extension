@@ -1465,3 +1465,18 @@ func TestAConstraintFailureOnBothPathsIsMalformed(t *testing.T) {
 		t.Errorf("a scatter vector over the slot: Read = %+v %v, want ErrUndecided", got, err)
 	}
 }
+
+// TestLargeConstraintsAreNotRead: the constraint blobs, each hashed in full, are bounded
+// together by maxConstraintBytes, so one past it is ErrTooLarge before it is hashed.
+func TestLargeConstraintsAreNotRead(t *testing.T) {
+	constraint := make([]byte, maxConstraintBytes+8)
+	binary.BigEndian.PutUint32(constraint[0:], 0xfade8181)
+	binary.BigEndian.PutUint32(constraint[4:], uint32(len(constraint)))
+	hash := sha256.Sum256(constraint)
+	adhoc := withSpecialSlots(codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", ""), 8, 8, hash[:])
+	got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, adhoc},
+		slotBlob{8, constraint})), HostAppleSilicon)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Read = %+v %v, want ErrTooLarge", got, err)
+	}
+}

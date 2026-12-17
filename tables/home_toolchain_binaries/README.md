@@ -163,7 +163,7 @@ The warning column contains a fixed sentence for each code, integers and values 
 | `file_too_large_to_hash` | binary | the file is larger than the hash cap, with `limit=`, so `sha256` is empty |
 | `hash_budget_reached` | binary | the query read its byte budget for hashes, signatures and Go build information before this file, with `limit=` |
 | `signature_no_matching_slice` | binary | a universal binary with no slice this Mac runs |
-| `signature_not_read` | binary | load commands, slices, a signature index or a code directory past the parser's bounds |
+| `signature_not_read` | binary | load commands, slices, a signature index, a code directory or constraint blobs past the parser's bounds |
 | `signature_undecided` | binary | whether macOS accepts the signature depends on whether it treats the binary as a platform binary, which the file does not say, so `signing_status` and the other signing columns are empty |
 | `values_dropped` | binary | a link target, signing identifier, Team ID, version, module path or Go version outside its grammar, with `count=` |
 | `version_not_read` | binary | reading the Go build information went past the bytes read for it from one file, or a string in it was longer than 256 KiB, with `limit=`, or a read of the file failed, with `reason=`. The SHA-256 is still reported when its own read succeeds, and the row is not cached |
@@ -200,7 +200,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 | nvm version directories | 32 listed, the most recently modified, of at most 256 entries read | the rest are not listed, and a `node_versions_not_listed` row reports it |
 | a file hashed | 512 MiB | `sha256` is empty, and the row is `file_too_large_to_hash`, and the signature is still read, and the Go build information is not |
 | bytes read for hashes, signatures and Go build information in one query that the cache did not have | 4 GiB | a signature or build information read stops at what is left, and later files have no `sha256`, nor a signature or build information when it was not yet read, and are `hash_budget_reached`, and the next query, with the earlier files cached, hashes them. Where nothing is cached, on Windows and on a network filesystem, the same files are read first each time, and a `name =` constraint reads the others |
-| a Mach-O's load commands, its slices, its signature's blobs, a code directory and its code directories together | 1 MiB, 16 slices, 64 blobs, 32 MiB and 64 MiB | the signature is not read, and the row is `signature_not_read` |
+| a Mach-O's load commands, its slices, its signature's blobs, a code directory, its code directories together and its launch and library constraint blobs together | 1 MiB, 16 slices, 64 blobs, 32 MiB, 64 MiB and 1 MiB | the signature is not read, and the row is `signature_not_read` |
 | the signing identifier and Team ID read | 256 bytes | the value is dropped and counted in `values_dropped` |
 | bytes read from one binary for its Go build information | 32 MiB | the version columns are empty, and the row is `version_not_read` |
 | bytes of each string read from a binary's Go build information blob, the toolchain version and the module information | 256 KiB | the version columns are empty, and the row is `version_not_read` |

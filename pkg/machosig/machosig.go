@@ -107,6 +107,9 @@ const (
 	// that lists a SHA-256 hash for every 4 KiB page of a 4 GiB image, the largest an
 	// LC_CODE_SIGNATURE's 32-bit size can describe. Real ones are a few MiB.
 	maxCodeDirectoryBytes = 32 << 20
+	// maxConstraintBytes bounds the launch and library constraint blobs of one signature
+	// together, each hashed in full to check it. Real ones are a few hundred bytes of DER.
+	maxConstraintBytes = 1 << 20
 	// scanChunkBytes is the buffer a string's terminator is searched for in.
 	scanChunkBytes = 4 << 10
 )
@@ -717,7 +720,8 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		return Signature{}, err
 	}
 	var best *codeDirectory
-	primary, cms, wrapperSeen, directoryBytes := false, false, false, int64(0)
+	primary, cms, wrapperSeen := false, false, false
+	directoryBytes, constraintBytes := int64(0), int64(0)
 	seenAuxiliary := map[uint32]bool{}
 	constraints := map[uint32]blobRange{}
 	for entry := int64(0); entry < count; entry++ {
@@ -770,6 +774,9 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 			}
 			seenAuxiliary[slot] = true
 			if constraintSlot(slot) {
+				if constraintBytes += blobLength; constraintBytes > maxConstraintBytes {
+					return Signature{}, ErrTooLarge
+				}
 				constraints[slot] = blobRange{offset, blobLength}
 			}
 		case slot == slotSignature && magic == csMagicBlobWrapper && !wrapperSeen:
