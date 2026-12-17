@@ -97,6 +97,11 @@ func validDistributionName(name string) bool {
 // gradleContent reads the lib directory of the one directory in a Gradle URL directory.
 func (scan *folderScan) gradleContent(distRel, inner string) distributionContent {
 	var content distributionContent
+	// The top directory's name is known before lib is listed, so it is compared even when the
+	// listing fails.
+	if stated, named := strings.CutPrefix(inner, "gradle-"); named && gradleVersionRe.MatchString(stated) {
+		content.inner = stated
+	}
 	names, ok := scan.libNames(distRel)
 	if !ok {
 		content.launcherUndecided, content.undecided = true, true
@@ -113,9 +118,6 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		}
 	}
 	content.launcher = launchers == 1
-	if stated, named := strings.CutPrefix(inner, "gradle-"); named && gradleVersionRe.MatchString(stated) {
-		content.inner = stated
-	}
 	for _, prefix := range receiptJarPrefixes {
 		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-\d.+\.jar$`)
 		var jars []string
@@ -172,13 +174,13 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 	if strings.HasPrefix(inner, "maven-mvnd-") {
 		return content
 	}
+	if stated, named := strings.CutPrefix(inner, "apache-maven-"); named && mavenVersionRe.MatchString(stated) {
+		content.inner = stated
+	}
 	names, ok := scan.libNames(distRel)
 	if !ok {
 		content.undecided = true
 		return content
-	}
-	if stated, named := strings.CutPrefix(inner, "apache-maven-"); named && mavenVersionRe.MatchString(stated) {
-		content.inner = stated
 	}
 	var jars []string
 	for _, name := range names {

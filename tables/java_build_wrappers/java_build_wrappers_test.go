@@ -778,3 +778,29 @@ func TestAStopBeforeAListing(t *testing.T) {
 		}
 	}
 }
+
+// TestAnUnreadLibKeepsTheTopDirectoryVersion: when lib cannot be listed, the top directory's name
+// is still compared with the name's version, so gradle-8.4 under gradle-8.5-bin, or
+// apache-maven-3.9.5 under apache-maven-3.9.6-bin, lists neither version and is counted in
+// distribution_version_differs as well as distribution_install_undecided.
+func TestAnUnreadLibKeepsTheTopDirectoryVersion(t *testing.T) {
+	saved := listDirNames
+	t.Cleanup(func() { listDirNames = saved })
+	listDirNames = func(base, rel string, limit int) ([]string, bool, error) {
+		if filepath.Base(rel) == "lib" {
+			return nil, false, os.ErrPermission
+		}
+		return saved(base, rel, limit)
+	}
+	got, found := homeRows(t, map[string]string{
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.ok":            "",
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.4/lib":                   "/",
+		".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6-bin.zip": "zip",
+		".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.5/lib":     "/",
+	}, "distribution_hash", "version", "distribution_version", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a   0,aaa111   0" ||
+		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=1]") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
