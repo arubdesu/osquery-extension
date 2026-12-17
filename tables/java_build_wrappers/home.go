@@ -1,6 +1,7 @@
 package java_build_wrappers
 
 import (
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -421,7 +422,7 @@ const windowsHashLen = 64
 
 // mavenLayout decides which wrapper wrote a Maven URL directory, sets installed, and reads the
 // version its files state. It returns whether installed is undecided, and whether the directory
-// is in the jar's layout: listed in full, with one directory and one archive as a regular file.
+// is in the jar's layout: listed in full, with one directory and one archive.
 //
 //   - The only-script mvnw moves a directory whose bin has the command it runs to the URL
 //     directory, and runs it whenever the URL directory exists. A bin directory with the
@@ -433,8 +434,10 @@ const windowsHashLen = 64
 //   - The wrapper jar keeps the archive it downloaded, named by the URL's file name, beside the
 //     one directory it unpacks. It downloads the archive again, and replaces the directory, when
 //     the archive is gone, and fails when there is more than one directory
-//     (Installer.createDist). installed is 1 when there is exactly one directory and one archive
-//     as a regular file, and undecided when a <name>.part file, which is either the archive or
+//     (Installer.createDist). It checks only Files.notExists for the archive, so an archive of
+//     any type counts, a FIFO or device included, and one that is a directory is the one
+//     directory. installed is 1 when there is exactly one directory and one archive, and
+//     undecided when a <name>.part file, which is either the archive or
 //     an unfinished download, is one of the candidates.
 //
 // Anything else is 0: the script runs a directory without a command, and the jar downloads again
@@ -491,7 +494,7 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 		path, matched := mavenFileName(entry, name)
 		part = part || matched && strings.EqualFold(path[len(name):], ".part")
 		return path, matched
-	})
+	}, func(fs.FileMode) bool { return true })
 	if scan.stopped {
 		return false, content, false
 	}
@@ -581,7 +584,8 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 			return "", false
 		}
 		return file + ".ok", named
-	})
+		// Install.createDist reuses the directory only when markerFile.isFile().
+	}, fs.FileMode.IsRegular)
 	if undecided || (lockUndecided || len(lock) > 1 && markers < len(lock)) && markers > 0 {
 		return false, true
 	}
@@ -596,13 +600,13 @@ func cutSuffixFold(text, suffix string) (string, bool) {
 	return text[:len(text)-len(suffix)], true
 }
 
-// fileNamed lists dirRel and counts the distinct paths that match returns for its entries that
-// are regular files, opened by those paths, so the filesystem decides whether a name in another
+// fileNamed lists dirRel and counts the distinct paths that match returns for its entries whose
+// type wanted accepts, opened by those paths, so the filesystem decides whether a name in another
 // case is the one Java opens. look, when set, sees the listing first. undecided is set when a
 // match is a symbolic link, which Java's File.isFile and Files.exists follow and this scan does
 // not, or cannot be inspected, and when the listing fails or is cut short.
 func (scan *folderScan) fileNamed(dirRel string, look func([]string),
-	match func(string) (string, bool)) (count int, undecided bool) {
+	match func(string) (string, bool), wanted func(fs.FileMode) bool) (count int, undecided bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return 0, false
 	}
@@ -620,11 +624,11 @@ func (scan *folderScan) fileNamed(dirRel string, look func([]string),
 			continue
 		}
 		seen[path] = true
-		regular, unsure := scan.probeRegular(filepath.Join(dirRel, path))
+		mode, found, unsure := scan.probeEntry(filepath.Join(dirRel, path))
 		if scan.stopped {
 			return 0, false
 		}
-		if regular {
+		if found && wanted(mode) {
 			count++
 		}
 		undecided = undecided || unsure
@@ -636,20 +640,28 @@ func (scan *folderScan) fileNamed(dirRel string, look func([]string),
 // whether that is undecided: a link or an entry that cannot be inspected. An absent path is not
 // a file.
 func (scan *folderScan) probeRegular(rel string) (regular, undecided bool) {
+	mode, found, undecided := scan.probeEntry(rel)
+	return found && mode.IsRegular(), undecided
+}
+
+// probeEntry opens rel, refusing symbolic links, and reports its type and whether it exists, or
+// that this is undecided: a link or an entry that cannot be opened or inspected, such as a
+// socket, which open refuses. An absent path does not exist.
+func (scan *folderScan) probeEntry(rel string) (mode fs.FileMode, found, undecided bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
-		return false, false
+		return 0, false, false
 	}
 	file, err := fsscan.OpenBeneath(scan.scope.Home, rel)
 	if err != nil {
 		absent := fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err)
-		return false, !absent
+		return 0, false, !absent
 	}
 	info, err := file.Stat()
 	_ = file.Close()
 	if err != nil {
-		return false, true
+		return 0, false, true
 	}
-	return info.Mode().IsRegular(), false
+	return info.Mode(), true, false
 }
 
 // installedBit is the installed column for a condition.

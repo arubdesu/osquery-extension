@@ -497,6 +497,18 @@ func TestMavenPartFileIsUndecided(t *testing.T) {
 	}
 }
 
+// TestMavenArchiveDirectory: the jar checks only Files.notExists for its archive, so a directory
+// at the archive's name that is the URL directory's one directory is both the archive and the
+// distribution it runs: installed 1.
+func TestMavenArchiveDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{".m2/wrapper/dists/corp-maven/1a1a1a1a/corp-maven.zip/lib": "/"})
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a 1 1" {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestMavenLinksAreUndecided: a command or archive that is a symbolic link, which the script and
 // the jar follow and this scan does not, leaves installed NULL.
 func TestMavenLinksAreUndecided(t *testing.T) {
