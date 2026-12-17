@@ -745,13 +745,15 @@ func listDirectories(base, rel string, readLimit int) (dirs []datedName, links i
 }
 
 // ListedEntry is one entry ListEntriesUnder found: its name, its type as os.Lstat would report
-// it, its modification time and on POSIX its owner's uid in decimal, all read without following
-// a symlink. Owner is empty on Windows.
+// it, its modification time, on POSIX its owner's uid in decimal, and its permission bits, all
+// read without following a symlink. Owner is empty on Windows, and Perm there is what Go derives
+// from the read-only attribute, with no execute bits.
 type ListedEntry struct {
 	Name     string
 	Kind     os.FileMode
 	Modified time.Time
 	Owner    string
+	Perm     os.FileMode
 }
 
 // ListEntriesUnder reads at most readLimit entries directly inside rel, which is relative to base,
@@ -793,11 +795,11 @@ func ListEntriesUnder(base, rel string, readLimit int) (entries []ListedEntry, t
 	}
 	entries = make([]ListedEntry, 0, len(listed))
 	for _, entry := range listed {
-		modified, kind, owner, statErr := entryStat(dir, entry)
+		modified, kind, owner, perm, statErr := entryStat(dir, entry)
 		switch {
 		case statErr == nil:
 			entries = append(entries, ListedEntry{Name: entry.Name(), Kind: kind, Modified: modified,
-				Owner: owner})
+				Owner: owner, Perm: perm})
 		case ClassifyError(statErr) != ClassAbsent:
 			// A refusal, such as EACCES once the directory loses search permission, would
 			// otherwise read as an empty directory.

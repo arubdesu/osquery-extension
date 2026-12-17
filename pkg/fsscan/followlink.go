@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 )
 
 // LinkResult is what FollowLink decided about a symbolic link.
@@ -38,8 +39,11 @@ type LinkChecks struct {
 // checks a recorded project's directory passes, in the same order and before anything under it
 // is opened: the cloud-folder rule on the path, then one probe, which must open the directory as
 // local storage or as storage like base's, baseStorage. A directory the probe refuses through a
-// symlink, or cannot open, declines the link. A link to another link is refused when the caller
-// opens the result. Windows has no link reader in this package, so there every link is declined.
+// symlink, or cannot open, declines the link. A target written as a directory, ending in "/",
+// "/." or "/..", is never followed: it is dangling when the path names a regular file or nothing,
+// as the kernel's lookup fails with ENOTDIR or ENOENT, and declined otherwise. A link to another
+// link is refused when the caller opens the result. Windows has no link reader in this package,
+// so there every link is declined.
 func FollowLink(base string, baseStorage ErrClass, relDir, name string, checks LinkChecks) (string,
 	LinkResult) {
 	text, err := ReadLinkBeneath(base, relDir, name)
@@ -65,6 +69,16 @@ func FollowLinkText(base string, baseStorage ErrClass, relDir, text string,
 	if err != nil || underCloud(target) {
 		return "", LinkDeclined
 	}
+	if namesDirectory(text) {
+		// The kernel resolves a target ending in "/", "/." or "/.." only to a directory, which
+		// filepath.Clean forgets, so the target itself is probed: a regular file there, or nothing,
+		// makes the link a dangling one, and a directory is not a file to read.
+		probeErr := probe(base, target)
+		if ClassifyError(probeErr) == ClassAbsent || IsNotDirectory(probeErr) {
+			return "", LinkAbsent
+		}
+		return "", LinkDeclined
+	}
 	probeErr := probe(base, filepath.Dir(target))
 	switch storage := ClassifyError(probeErr); {
 	case storage == ClassNone, storage == baseStorage:
@@ -74,6 +88,13 @@ func FollowLinkText(base string, baseStorage ErrClass, relDir, text string,
 	default:
 		return "", LinkDeclined
 	}
+}
+
+// namesDirectory reports whether a link's text can name only a directory: it ends with a
+// separator, or its last component is "." or "..".
+func namesDirectory(text string) bool {
+	last := text[strings.LastIndexFunc(text, isPathSeparator)+1:]
+	return last == "" || last == "." || last == ".."
 }
 
 // ReadLinkTarget reads the file a symbolic link names, for a read of relDir/name that failed

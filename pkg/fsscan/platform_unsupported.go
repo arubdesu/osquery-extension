@@ -54,6 +54,6 @@ func readLinkAt(*os.File, string) (string, error) {
 	return "", errUnsupported
 }
 
-func entryStat(*os.File, os.DirEntry) (time.Time, os.FileMode, string, error) {
-	return time.Time{}, 0, "", errUnsupported
+func entryStat(*os.File, os.DirEntry) (time.Time, os.FileMode, string, os.FileMode, error) {
+	return time.Time{}, 0, "", 0, errUnsupported
 }

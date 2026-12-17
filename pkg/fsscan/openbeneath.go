@@ -364,6 +364,20 @@ func OpenGuardedUnder(baseDir, relPath string, opts ReadOpts) (*os.File, os.File
 	return f, info, nil
 }
 
+// FileStorage classifies the filesystem the open file is on, as ProbeProjectDir classifies a
+// directory's: ClassNetworkFilesystem, ClassUserspaceFilesystem, or ClassNone for local storage
+// and where the filesystem cannot be read. A file under a local home can still be on another
+// filesystem mounted inside it, so a caller that trusts a local file's times asks of the file.
+func FileStorage(file *os.File) ErrClass {
+	if onNetworkFilesystem(file) {
+		return ClassNetworkFilesystem
+	}
+	if fileOnUserspaceFilesystem(file) != nil {
+		return ClassUserspaceFilesystem
+	}
+	return ClassNone
+}
+
 // splitSafeComponents decomposes relPath into path components, rejecting
 // absolute paths and any ".." traversal.
 // isPathSeparator adapts os.IsPathSeparator, which takes a byte, for strings.FieldsFunc,
