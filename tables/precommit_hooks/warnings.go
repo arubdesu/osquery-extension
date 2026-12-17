@@ -18,6 +18,7 @@ const (
 	warnMergeOrder       warnCode = "precommit_merge_order_ambiguous"
 	warnPythonDependent  warnCode = "precommit_config_python_dependent"
 	warnByteOrderMark    warnCode = "precommit_config_byte_order_mark"
+	warnUnreadableYAML   warnCode = "precommit_config_unreadable_yaml"
 
 	warnCacheUnreadable   warnCode = "precommit_cache_unreadable"
 	warnCacheLinks        warnCode = "precommit_cache_links"
@@ -63,6 +64,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"release it runs on, so none of its hooks are listed",
 	warnByteOrderMark: "this configuration has a byte order mark after its first character, " +
 		"which this table does not read, so none of its hooks are listed",
+	warnUnreadableYAML: "this configuration uses YAML that this table's parser reads " +
+		"differently from pre-commit's, or that pre-commit reads differently depending on " +
+		"whether PyYAML has libyaml, so none of its hooks are listed",
 	warnCacheUnreadable: "pre-commit's cache directory could not be listed, or is in a cloud " +
 		"storage provider's folder or on a network or userspace filesystem this account's home " +
 		"is not on, so the hook repositories it contains are not listed",

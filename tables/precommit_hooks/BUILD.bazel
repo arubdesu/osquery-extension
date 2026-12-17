@@ -7,6 +7,7 @@ go_library(
         "cache.go",
         "construct.go",
         "construction.go",
+        "disagree.go",
         "discover.go",
         "parse.go",
         "precommit_hooks.go",

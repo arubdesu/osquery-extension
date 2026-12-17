@@ -925,8 +925,8 @@ func TestEmptyHookID(t *testing.T) {
 // TestDoubleQuotedEscapes: libyaml 0.2.5 refuses `\'` in a double-quoted scalar, which yaml.v3
 // reads as `'`, so such a file is refused wherever the scalar is, after any anchor, tag and
 // comments before its quote. A `\'` in a single-quoted or plain scalar, or after an escaped
-// backslash, is text. yaml.v3 refuses `\/`, which libyaml reads as `/`, the parser disagreement
-// the README describes.
+// backslash, is text. yaml.v3 refuses `\/`, which libyaml reads as `/`, so that file lists
+// nothing (TestUnreadableYAML).
 func TestDoubleQuotedEscapes(t *testing.T) {
 	local := "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: a\n    language: system\n    entry: "
 	for name, testCase := range map[string]struct {
@@ -949,29 +949,52 @@ func TestDoubleQuotedEscapes(t *testing.T) {
 	}
 }
 
-// TestTagEndsAtNUL: libyaml ends a decoded tag at a NUL, so `!!str%00suffix` is `!!str` and
-// `!%00x` the non-specific tag, as CSafeLoader reads them, and a tag with no NUL is unchanged.
-func TestTagEndsAtNUL(t *testing.T) {
+// TestUnreadableYAML: a file that uses YAML yaml.v3 reads differently from libyaml, or that
+// PyYAML's two loaders read differently, lists nothing and is counted, never refused, and a file
+// without such YAML is read as before.
+func TestUnreadableYAML(t *testing.T) {
 	hook := func(id string) string {
 		return "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: " + id + "\n"
+	}
+	type want struct{ count, line int }
+	for name, testCase := range map[string]struct {
+		data string
+		want want
+	}{
+		"escaped slash":            {hook(`a`) + "    files: \"^src\\/\"\n", want{1, 6}},
+		"escaped slashes":          {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), want{2, 1}},
+		"NUL in a standard tag":    {hook("!!str%00suffix a"), want{1, 5}},
+		"NUL in a verbatim tag":    {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
+		"NUL in a non-specific":    {hook("!%00x a"), want{1, 5}},
+		"NUL in a mapping tag":     {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
+		"comma after a tag":        {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
+		"brace after a tag":        {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
+		"comment in a %TAG prefix": {"%TAG !e! !!#c\n---\n" + hook("a"), want{1, 1}},
+	} {
+		result := parseConfig([]byte(testCase.data))
+		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
+			result.UnreadableYAMLLine != testCase.want.line {
+			t.Errorf("%s: result %+v, want %d places from line %d and nothing listed", name, result,
+				testCase.want.count, testCase.want.line)
+		}
 	}
 	for name, testCase := range map[string]struct {
 		data   string
 		listed bool
 	}{
-		"standard":                 {hook("!!str%00suffix a"), true},
-		"verbatim":                 {hook("!<tag:yaml.org,2002:str%00x> a"), true},
-		"non-specific plain":       {hook("!%00x a"), true},
-		"non-specific quoted":      {hook("!%00x 'yes'"), false},
-		"non-specific boolean":     {hook("!%00x yes"), false},
-		"suffix without NUL":       {hook("!!strsuffix a"), false},
-		"text that starts with !!": {"%TAG !e! !!\n---\n" + hook("!e!str%00x a"), false},
-		"integer before NUL":       {hook("!!int%00x a"), false},
-		"standard mapping":         {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", true},
+		"escaped backslash and a slash": {hook("a") + "    files: \"^src\\\\/\"\n", true},
+		"slash escape in plain text":    {hook("a") + "    files: ^src\\/\n", true},
+		"slash escape in single quotes": {hook("a") + "    files: '^src\\/'\n", true},
+		"another unknown escape":        {hook("a") + "    files: \"\\/\\q\"\n", false},
+		"tag with no NUL":               {hook("!!strsuffix a"), false},
+		"standard tag":                  {hook("!!str a"), true},
+		"verbatim tag":                  {hook("!<tag:yaml.org,2002:str> a"), true},
 	} {
 		result := parseConfig([]byte(testCase.data))
-		if listed := !result.Malformed && len(result.Entries) == 1; listed != testCase.listed {
-			t.Errorf("%s: result %+v, want listed %v", name, result, testCase.listed)
+		if result.UnreadableYAML != 0 ||
+			(!result.Malformed && len(result.Entries) == 1) != testCase.listed {
+			t.Errorf("%s: result %+v, want listed %v and nothing counted", name, result,
+				testCase.listed)
 		}
 	}
 }

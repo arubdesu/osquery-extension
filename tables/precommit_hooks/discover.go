@@ -93,6 +93,10 @@ func parseFile(_ string, data []byte) projectscan.Parsed[configResult] {
 		return projectscan.Parsed[configResult]{Unusable: true, Findings: []projectscan.Warning{
 			{Code: warnByteOrderMark, Count: result.ByteOrderMarks, Line: result.ByteOrderMarkLine}}}
 	}
+	if result.UnreadableYAML > 0 {
+		return projectscan.Parsed[configResult]{Unusable: true, Findings: []projectscan.Warning{
+			{Code: warnUnreadableYAML, Count: result.UnreadableYAML, Line: result.UnreadableYAMLLine}}}
+	}
 	if result.PythonDependent {
 		return projectscan.Parsed[configResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnPythonDependent}}}

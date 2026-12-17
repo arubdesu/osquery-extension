@@ -1,0 +1,124 @@
+package precommit_hooks
+
+import (
+	"bytes"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The YAML constructs yaml.v3 3.0.1 reads differently from libyaml 0.2.5, which PyYAML's
+// CSafeLoader uses, and those PyYAML's two loaders read differently from each other. A file with
+// one lists nothing and is reported with precommit_config_unreadable_yaml, the number of places
+// and the line of the first, never as malformed, because pre-commit loads it, or loads it with
+// one loader.
+//
+// Before a refusal is reported, a file yaml.v3 refuses is checked for:
+//   - `\/` in a double-quoted scalar, which libyaml reads as `/` and yaml.v3 refuses. Each `\/`
+//     whose backslash is not itself escaped is replaced by `\\`, the same length, which is a valid
+//     escape in a double-quoted scalar and plain text anywhere else, where neither character is
+//     an indicator, so every node keeps its place. When yaml.v3 then loads the file, the `\/` was
+//     what it refused.
+//   - a tag followed directly by `,`, `[`, `]`, `{` or `}`, such as `{id: !}`, which libyaml ends at
+//     the indicator in a flow collection and yaml.v3 reads as part of the tag.
+//   - a `%TAG` prefix with `#` in it, such as `%TAG !e! !!#c`, which libyaml accepts and yaml.v3
+//     refuses.
+//
+// A file yaml.v3 loads is checked for:
+//   - a node whose tag yaml.v3 reads differently from the source as libyaml reads it (sourceTag),
+//     such as `[!!str, ok]`, where yaml.v3 takes the comma into the tag.
+//   - a tag with a percent-decoded NUL, which libyaml ends at the NUL, as it joins the handle's
+//     prefix and the suffix with strlen (parse_node in parser.c), and PyYAML's pure-Python loader,
+//     which pre-commit uses when PyYAML has no libyaml, keeps whole, so `!!str%00x` is a string to
+//     one loader and refused by the other.
+
+// flowAfterTagRe finds a tag, at the start of a line or after white space or a flow indicator,
+// followed directly by a flow indicator. A verbatim tag, `!<...>`, may contain one.
+var flowAfterTagRe = regexp.MustCompile(`(?m)(?:^|[ \t\[{,])!(?:[0-9A-Za-z_-]*!)?[^ \t\n,\[\]{}<]*[,\[\]{}]`)
+
+// refusalDisagreement returns the number of places and the first line of a construct yaml.v3
+// refuses and libyaml accepts in data, which yaml.v3 refused, or 0 and 0.
+func refusalDisagreement(data []byte) (count, line int) {
+	if rewritten, places := unescapedSlashes(data); len(places) > 0 {
+		if _, err := loadDocument(rewritten); err == nil {
+			return len(places), lineOf(data, places[0])
+		}
+	}
+	if found := flowAfterTagRe.FindAllIndex(data, -1); len(found) > 0 {
+		return len(found), lineOf(data, found[0][0])
+	}
+	eachPrologueLine(data, func(offset int, text []byte) {
+		fields := bytes.Fields(text)
+		if len(fields) >= 3 && string(fields[0]) == "%TAG" && bytes.Contains(fields[2], []byte("#")) {
+			if count++; count == 1 {
+				line = lineOf(data, offset)
+			}
+		}
+	})
+	return count, line
+}
+
+// unescapedSlashes returns data with each `\/` whose backslash ends an odd run of backslashes
+// replaced by `\\`, and the offset of each, or data and nil when there is none.
+func unescapedSlashes(data []byte) ([]byte, []int) {
+	var places []int
+	run := 0
+	for offset, char := range data {
+		switch {
+		case char == '\\':
+			run++
+			continue
+		case char == '/' && run%2 == 1:
+			places = append(places, offset-1)
+		}
+		run = 0
+	}
+	if places == nil {
+		return data, nil
+	}
+	rewritten := bytes.Clone(data)
+	for _, offset := range places {
+		rewritten[offset+1] = '\\'
+	}
+	return rewritten, places
+}
+
+// lineOf returns the line, counted from 1, that offset is on.
+func lineOf(data []byte, offset int) int {
+	line := 1
+	for _, char := range string(data[:offset]) {
+		if strings.ContainsRune(lineBreaks, char) {
+			line++
+		}
+	}
+	return line
+}
+
+// loadedDisagreement returns the number of nodes under root whose tag yaml.v3 reads differently
+// from libyaml, or whose tag has a NUL, and the line of the first, or 0 and 0. Aliases are not
+// followed, so each node is read once. checkAnchors has bounded the depth.
+func (build *construction) loadedDisagreement(root *yaml.Node) (count, line int) {
+	stack := []*yaml.Node{root}
+	for len(stack) > 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if node.Kind == yaml.AliasNode {
+			continue
+		}
+		stack = append(stack, node.Content...)
+		if node.Style&yaml.TaggedStyle == 0 {
+			continue
+		}
+		differs := strings.IndexByte(node.Tag, 0) >= 0
+		if source := build.sourceTag(node); !differs && source != "" {
+			differs = shortTag(source) != node.Tag
+		}
+		if differs {
+			if count++; count == 1 || node.Line < line {
+				line = node.Line
+			}
+		}
+	}
+	return count, line
+}

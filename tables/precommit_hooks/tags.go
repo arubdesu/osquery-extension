@@ -3,7 +3,6 @@ package precommit_hooks
 import (
 	"bytes"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -113,7 +112,7 @@ func expandTag(text []byte, prefixes map[string]string) string {
 		if end < 0 {
 			return ""
 		}
-		return beforeNUL(decodeTagURI(text[2:end]))
+		return decodeTagURI(text[2:end])
 	}
 	handle, suffixStart := "!", 1
 	handleEnd := 1
@@ -128,7 +127,7 @@ func expandTag(text []byte, prefixes map[string]string) string {
 		bytes.IndexByte([]byte(tagURIMarks), text[suffixEnd]) >= 0) {
 		suffixEnd++
 	}
-	suffix := beforeNUL(decodeTagURI(text[suffixStart:suffixEnd]))
+	suffix := decodeTagURI(text[suffixStart:suffixEnd])
 	if handle == "!" && suffix == "" {
 		return "!"
 	}
@@ -136,16 +135,7 @@ func expandTag(text []byte, prefixes map[string]string) string {
 	if !named {
 		return ""
 	}
-	return beforeNUL(prefix) + suffix
-}
-
-// beforeNUL returns a decoded tag part up to its first NUL, as libyaml measures each part with
-// strlen when it joins them (parse_node in parser.c) and PyYAML reads the tag as a C string.
-func beforeNUL(text string) string {
-	if end := strings.IndexByte(text, 0); end >= 0 {
-		return text[:end]
-	}
-	return text
+	return prefix + suffix
 }
 
 // tagURIMarks are the characters other than letters, digits, `_` and `-` that libyaml reads in a

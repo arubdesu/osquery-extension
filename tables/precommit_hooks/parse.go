@@ -133,6 +133,10 @@ type configResult struct {
 	// ByteOrderMarks counts the byte order marks after a single leading one, and
 	// ByteOrderMarkLine is the line of the first, so the file lists nothing (bom.go).
 	ByteOrderMarks, ByteOrderMarkLine int
+	// UnreadableYAML counts the places that use YAML yaml.v3 reads differently from libyaml, or
+	// that PyYAML's two loaders read differently, and UnreadableYAMLLine is the first, so the file
+	// lists nothing (disagree.go).
+	UnreadableYAML, UnreadableYAMLLine int
 	// seen counts the hooks offered to the listing, those past maxEntriesPerFile included, and
 	// digest hashes each of them in turn, so two listings that differ only past the cap differ.
 	seen   int
@@ -195,11 +199,20 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		return configResult{Truncated: true, TruncatedLimit: maxTagPrefixBytes}
 	}
 	document, err := loadDocument(data)
+	if err != nil {
+		// A refusal caused by a construct libyaml accepts is not pre-commit's (disagree.go).
+		if count, line := refusalDisagreement(data); count > 0 {
+			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
+		}
+	}
 	if err == nil {
 		err = checkAnchors(document, map[string]struct{}{}, 0)
 	}
 	first := newConstruction(data)
 	if err == nil {
+		if count, line := first.loadedDisagreement(document); count > 0 {
+			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
+		}
 		err = first.checkEscapes(document)
 	}
 	if err != nil {
