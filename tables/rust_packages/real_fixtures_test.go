@@ -97,7 +97,8 @@ func TestRealLockfiles(t *testing.T) {
 				}
 				found = true
 				if entry.Kind != spot.kind || entry.Host != spot.host || entry.ChecksumRecorded != spot.recorded ||
-					!strings.HasPrefix(entry.Checksum, spot.checksumPrefix) {
+					!strings.HasPrefix(entry.Checksum, spot.checksumPrefix) ||
+					(spot.checksumPrefix == "") != (entry.Checksum == "") {
 					t.Errorf("%s: %+v, want %+v", fixture.dir, entry, spot)
 				}
 			}
