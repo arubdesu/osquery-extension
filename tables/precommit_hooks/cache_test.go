@@ -129,6 +129,24 @@ func TestInstallStateV1(t *testing.T) {
 	}
 }
 
+// TestAPythonEnvironmentWithOnlyFilesIsNotInstalled: a Python environment directory with no
+// install state, several files and no directory is not installed, and leaves the clone complete.
+func TestAPythonEnvironmentWithOnlyFilesIsNotInstalled(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	clone := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3.13")
+	for _, name := range []string{"pyvenv.cfg", ".install_state_v1staging", "other"} {
+		testutil.WriteFile(t, filepath.Join(clone, "py_env-python3.12", name), "")
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var got []string
+	for _, r := range rows {
+		got = append(got, r["language_version"]+" "+r["scan_complete"]+" "+r["warning"])
+	}
+	if want := []string{"python3.13 1 "}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
 // TestCloneStopsWhenTheBudgetRunsOut: a clone whose read the query budget or a cancellation
 // stops before an environment's install state is read lists what it read, incomplete, and
 // reports that it stopped, so no further clone is read. The scan reports the stop itself.

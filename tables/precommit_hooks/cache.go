@@ -361,9 +361,10 @@ func isPathEnvironment(name string) bool {
 // link, or could not be listed. A Python environment directory with no install state and such an
 // entry may be the first directory of one whose language_version is a path with `/` in it, such
 // as py_env-~/bin/python3, whose install state is further down than this scan looks, or an
-// install pre-commit did not finish. The two cannot be told apart from here.
+// install pre-commit did not finish. The two cannot be told apart from here. The listing reads
+// up to maxCloneEntries entries of any type, so a directory with more is undecided too.
 func hasSubdirectory(home, dirRel string) bool {
-	names, links, truncated, err := fsscan.ListSubdirNames(home, dirRel, 1)
+	names, links, truncated, err := fsscan.ListSubdirNames(home, dirRel, maxCloneEntries)
 	return err != nil || len(names) > 0 || links > 0 || truncated
 }
 
