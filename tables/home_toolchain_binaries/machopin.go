@@ -30,15 +30,21 @@ const (
 	// maxMachOCommandBytes is machosig's bound on sizeofcmds: a larger table is HasSection's
 	// ErrTooLarge.
 	maxMachOCommandBytes = 1 << 20
+	// maxMachOSegments bounds the segment commands of an image debug/buildinfo is given. Its
+	// search reads at most one segment per step and zeroes a 1 MiB buffer each time, so 14,000
+	// segments of one byte each at successive MiB addresses, which fit in maxMachOCommandBytes,
+	// would zero 14 GB while reading 14 KB. Go's linker writes about 5.
+	maxMachOSegments = 256
 )
 
 // pinMachO reads the thin little-endian Mach-O image's header and load commands, size bytes
 // long, once, and returns a reader serving them as read, for machosig.HasSection, and one serving
 // them with LC_SYMTAB and LC_DYSYMTAB renumbered so debug/macho does not parse them, and with
-// every section's reloff and nreloc zeroed, for debug/buildinfo. An image whose header or load commands do not fit, or are over
-// maxMachOCommandBytes, has no parsed reader, and checked is image
-// itself, so HasSection still gives it its finding. A read error, such as the byte budget's
-// refusal, is returned.
+// every section's reloff and nreloc zeroed, for debug/buildinfo. An image whose header or load
+// commands do not fit, or are over maxMachOCommandBytes, has no parsed reader, and checked is
+// image itself, so HasSection still gives it its finding. An image with more than
+// maxMachOSegments segment commands has no parsed reader either, and checked serves its pinned
+// header and load commands. A read error, such as the byte budget's refusal, is returned.
 func pinMachO(image io.ReaderAt, size int64) (checked, parsed io.ReaderAt, err error) {
 	var probe [32]byte
 	if size < int64(len(probe)) {
@@ -68,7 +74,7 @@ func pinMachO(image io.ReaderAt, size int64) (checked, parsed io.ReaderAt, err e
 	}
 	stripped := append([]byte(nil), block...)
 	commands := stripped[headerSize : headerSize+commandBytes]
-	offset := int64(0)
+	offset, segments := int64(0), 0
 	for index := uint32(0); index < commandCount && commandBytes-offset >= 8; index++ {
 		command := binary.LittleEndian.Uint32(commands[offset:])
 		commandSize := int64(binary.LittleEndian.Uint32(commands[offset+4:]))
@@ -79,11 +85,15 @@ func pinMachO(image io.ReaderAt, size int64) (checked, parsed io.ReaderAt, err e
 		case machoSymtab, machoDysymtab:
 			binary.LittleEndian.PutUint32(commands[offset:], machoUnparsed)
 		case machoSegment, machoSegment64:
+			segments++
 			clearRelocations(commands[offset:offset+commandSize], command == machoSegment64)
 		}
 		offset += commandSize
 	}
 	checked = pinnedReader{file: image, ranges: []pinnedRange{{0, block}}}
+	if segments > maxMachOSegments {
+		return checked, nil, nil
+	}
 	parsed = pinnedReader{file: image, ranges: []pinnedRange{{0, stripped}}}
 	return checked, parsed, nil
 }

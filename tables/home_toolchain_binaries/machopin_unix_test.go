@@ -5,6 +5,7 @@ package home_toolchain_binaries
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"testing"
 )
 
@@ -108,13 +109,13 @@ func TestMachORelocationsInThePinnedCommandsAreNotParsed(t *testing.T) {
 	}
 }
 
-// TestManyMachOSegmentsOverThePinnedCommandsStopTheSearch: a Mach-O whose 14,000 segments each
-// map the file's first MiB, all inside the load commands pinMachO serves from memory, under a
-// __go_buildinfo section spanning all of them, would have debug/buildinfo copy 14,000 MiB
-// searching for the build information without reading the file. The bytes it is given stop at
-// maxVersionBytes, and the row says the version was not read.
+// TestManyMachOSegmentsOverThePinnedCommandsStopTheSearch: a Mach-O whose 200 segments, under
+// maxMachOSegments, each map the file's first MiB, all inside the load commands pinMachO serves
+// from memory, under a __go_buildinfo section spanning all of them, would have debug/buildinfo
+// copy 200 MiB searching for the build information without reading the file. The bytes it is
+// given stop at maxVersionBytes, and the row says the version was not read.
 func TestManyMachOSegmentsOverThePinnedCommandsStopTheSearch(t *testing.T) {
-	const segments, base = 14_000, uint64(1) << 32
+	const segments, base = 200, uint64(1) << 32
 	commands := [][]byte{segmentCommand(true, base, 0, 0, 1, segments<<20, 0)}
 	for index := range segments {
 		mapped := segmentCommand(true, base+uint64(index)<<20, 0, 1<<20, 0, 0, 0)
@@ -129,5 +130,61 @@ func TestManyMachOSegmentsOverThePinnedCommandsStopTheSearch(t *testing.T) {
 		state.hashedBytes > state.maxVersionBytes {
 		t.Errorf("found %+v after reading %d bytes, want version_not_read within %d", found,
 			state.hashedBytes, state.maxVersionBytes)
+	}
+}
+
+// readCounter counts the reads made of a file.
+type readCounter struct {
+	file  io.ReaderAt
+	reads int
+}
+
+func (reader *readCounter) ReadAt(buffer []byte, offset int64) (int, error) {
+	reader.reads++
+	return reader.file.ReadAt(buffer, offset)
+}
+
+// TestManyOneByteMachOSegmentsAreNotParsed: a Mach-O whose 14,000 segments each map one byte of
+// the file at successive MiB addresses, under a __go_buildinfo section spanning all of them,
+// would have debug/buildinfo's search read one byte and zero a 1 MiB buffer per segment, 14 GB
+// zeroed for 14 KB read, which neither byte limit bounds. An image with more than
+// maxMachOSegments segment commands is not parsed, so the file is read a few times, not once per
+// segment, and the row has no version and no finding.
+func TestManyOneByteMachOSegmentsAreNotParsed(t *testing.T) {
+	const segments, base = 14_000, uint64(1) << 32
+	dataAt := uint64(32 + maxMachOCommandBytes) // just past the load commands
+	commands := [][]byte{segmentCommand(true, base, 0, 0, 1, segments<<20, 0)}
+	for index := range segments {
+		mapped := segmentCommand(true, base+uint64(index)<<20, dataAt, 1, 0, 0, 0)
+		copy(mapped[8:], "__SEG")
+		commands = append(commands, mapped)
+	}
+	image := append(thinMachO(true, maxMachOCommandBytes, commands...), make([]byte, 16)...)
+	reader := &readCounter{file: bytes.NewReader(image)}
+	state := newQueryState(nil, testSeams(), "darwin")
+	found := inspection{format: formatMachO, complete: true}
+	state.readVersion(reader, int64(len(image)), &found)
+	if reader.reads > 100 || found.version.source != "" || !found.finding.Empty() {
+		t.Errorf("read the file %d times, found %+v, want at most 100 reads, no version and no "+
+			"finding", reader.reads, found)
+	}
+}
+
+// TestPinMachOCapsSegmentCommands: pinMachO gives debug/buildinfo an image of maxMachOSegments
+// segment commands and none of one more, while HasSection still reads both.
+func TestPinMachOCapsSegmentCommands(t *testing.T) {
+	for _, wide := range []bool{true, false} {
+		for _, count := range []int{maxMachOSegments, maxMachOSegments + 1} {
+			var commands [][]byte
+			for index := range count {
+				commands = append(commands, segmentCommand(wide, uint64(index+1)<<20, 0, 0, 0, 0, 0))
+			}
+			image := thinMachO(wide, 64<<10, commands...)
+			checked, parsed, err := pinMachO(bytes.NewReader(image), int64(len(image)))
+			if err != nil || checked == nil || (parsed != nil) != (count <= maxMachOSegments) {
+				t.Errorf("64-bit %v, %d segments: checked %v, parsed %v, err %v", wide, count,
+					checked != nil, parsed != nil, err)
+			}
+		}
 	}
 }
