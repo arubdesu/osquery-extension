@@ -60,9 +60,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"version loads the file and the other refuses it, no hook is listed",
 	warnPythonDependent: "whether pre-commit loads this configuration depends on the Python " +
 		"release it runs on, so none of its hooks are listed",
-	warnByteOrderMark: "lines in this configuration start with a byte order mark this table " +
-		"cannot read as libyaml does, such as one in a block scalar or after a value the line " +
-		"could continue, so none of its hooks are listed",
+	warnByteOrderMark: "this configuration has a byte order mark after its first character, " +
+		"which this table does not read, so none of its hooks are listed",
 	warnCacheUnreadable: "pre-commit's cache directory could not be listed, or is in a cloud " +
 		"storage provider's folder or on a network or userspace filesystem this account's home " +
 		"is not on, so the hook repositories it contains are not listed",

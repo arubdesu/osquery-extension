@@ -2,7 +2,6 @@ package precommit_hooks
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 	"unicode"
@@ -881,34 +880,21 @@ func TestUnicodeVersion(t *testing.T) {
 	}
 }
 
-// TestSecondByteOrderMark: Python keeps both byte order marks when cfgv reads the file, libyaml's
-// reader drops the first, and its scanner skips the second as the start of a line and counts it
-// as a column, as a leading space is counted. So a quoted scalar tagged `!` after two marks is
-// typed from the source at the right place, a %TAG line after them is no directive, and a flow
-// document after them loads.
+// TestSecondByteOrderMark: a second byte order mark at the start is not dropped, so the file lists
+// nothing and is counted, never refused, before any of it is parsed.
 func TestSecondByteOrderMark(t *testing.T) {
 	const marks = "\xef\xbb\xbf\xef\xbb\xbf"
-	result := parseConfig([]byte(marks + "{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: ! 'yes'}]}]}"))
-	if !result.Malformed || len(result.Entries) != 0 {
-		t.Errorf("tagged boolean id: result %+v, want refused", result)
-	}
-	result = parseConfig([]byte(marks + "{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}"))
-	if result.Malformed || len(result.Entries) != 1 || result.Entries[0].HookID != "a" {
-		t.Errorf("flow document: result %+v, want one hook", result)
-	}
-	data := marks + "%TAG !e! tag:" + strings.Repeat("a", 60000) + ":\n---\nx: [" +
-		strings.TrimSuffix(strings.Repeat("!e!a a, ", 7000), ", ") + "]\nrepos: []\n"
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	result = parseConfig([]byte(data))
-	runtime.ReadMemStats(&after)
-	if !result.Malformed {
-		t.Errorf("%%TAG after two marks: result %+v, want refused", result)
-	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; !raceEnabled &&
-		allocated > uint64(len(data))*maxBytesPerInputByte {
-		t.Errorf("%%TAG after two marks: %d bytes allocated for %d bytes read", allocated, len(data))
+	for _, data := range []string{
+		marks + "{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: ! 'yes'}]}]}",
+		marks + "{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}",
+		marks + "%TAG !e! tag:" + strings.Repeat("a", 60000) + ":\n---\nx: [" +
+			strings.TrimSuffix(strings.Repeat("!e!a a, ", 7000), ", ") + "]\nrepos: []\n",
+	} {
+		result := parseConfig([]byte(data))
+		if result.Malformed || result.Truncated || len(result.Entries) != 0 ||
+			result.ByteOrderMarks != 1 || result.ByteOrderMarkLine != 1 {
+			t.Errorf("%.40q: result %+v, want one counted mark on line 1", data, result)
+		}
 	}
 }
 

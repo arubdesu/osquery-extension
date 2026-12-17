@@ -130,9 +130,9 @@ type configResult struct {
 	// PythonDependent is set when pre-commit loads the file on some CPython releases it supports
 	// and refuses it on others, so the file lists nothing.
 	PythonDependent bool
-	// UnreadMarks counts the lines starting with a byte order mark that this table cannot read as
-	// libyaml does, and UnreadMarkLine is the first, so the file lists nothing (bom.go).
-	UnreadMarks, UnreadMarkLine int
+	// ByteOrderMarks counts the byte order marks after a single leading one, and
+	// ByteOrderMarkLine is the line of the first, so the file lists nothing (bom.go).
+	ByteOrderMarks, ByteOrderMarkLine int
 	// seen counts the hooks offered to the listing, those past maxEntriesPerFile included, and
 	// digest hashes each of them in turn, so two listings that differ only past the cap differ.
 	seen   int
@@ -186,10 +186,15 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	if !utf8.Valid(data) {
 		return configResult{Malformed: true}
 	}
-	data, document, stop, err := loadConfig(textMode(devclients.StripBOM(data)))
-	if stop != nil {
-		return *stop
+	data = textMode(devclients.StripBOM(data))
+	if count, line := strayMarks(data); count > 0 {
+		return configResult{ByteOrderMarks: count, ByteOrderMarkLine: line}
 	}
+	data = asYAML11(data)
+	if tagPrefixBytes(data) > maxTagPrefixBytes {
+		return configResult{Truncated: true, TruncatedLimit: maxTagPrefixBytes}
+	}
+	document, err := loadDocument(data)
 	if err == nil {
 		err = checkAnchors(document, map[string]struct{}{}, 0)
 	}
