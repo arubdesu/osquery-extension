@@ -578,15 +578,22 @@ func TestADistributionStoredElsewhereIsDescriptive(t *testing.T) {
 }
 
 // TestScriptLayoutNameFromAQuery: the only-script mvnw names its directory from the text past the
-// URL's last /, so for https://h/a.zip?token=/private123-bin.zip it creates private123. A name in
-// that layout outside the official rule is not reported, and is counted in values_dropped.
+// URL's last /, so for https://h/a.zip?token=/private123-bin.zip it creates private123. A name
+// outside the official rule is reported only in the jar's layout, with its one directory and its
+// archive, and otherwise is not reported and is counted in values_dropped, including when the
+// script's command is gone.
 func TestScriptLayoutNameFromAQuery(t *testing.T) {
 	got, found := homeRows(t, map[string]string{
 		".m2/wrapper/dists/private123/d860c766/bin/mvn":         "#!/bin/sh",
+		".m2/wrapper/dists/private456/aabbccdd/bin/other":       "#!/bin/sh",
+		".m2/wrapper/dists/private456/aabbccdd/lib":             "/",
+		".m2/wrapper/dists/corp-maven/1b1b1b1b/corp-maven.zip":  "zip",
+		".m2/wrapper/dists/corp-maven/1b1b1b1b/corp-maven/lib":  "/",
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin/mvn": "#!/bin/sh",
 	}, "distribution_name", "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != " d860c766 1 0,apache-maven-3.9.6 1a1a1a1a 1 1" ||
-		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=1]") || strings.Contains(found, "private123") {
+	if strings.Join(got, ",") != " aabbccdd 0 0, d860c766 1 0,apache-maven-3.9.6 1a1a1a1a 1 1,corp-maven 1b1b1b1b 1 1" ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") ||
+		strings.Contains(found, "private123") || strings.Contains(found, "private456") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }

@@ -276,10 +276,12 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	undecided := !listed
 	// unsure is set when installed or the version the files state is not established, and
 	// differs when names or files state different versions. Each counts a distribution once.
-	unsure, differs, script := false, false, false
+	// pathName is set when the directory's name is the one a wrapper derives from the URL's path:
+	// every Gradle name, and a Maven name in the jar's layout.
+	unsure, differs, pathName := false, false, scan.folder.tool == toolGradle
 	var content distributionContent
 	if scan.folder.tool == toolMaven {
-		undecided, content, script = scan.mavenLayout(name, hashRel, dirs, listed, &entry)
+		undecided, content, pathName = scan.mavenLayout(name, hashRel, dirs, listed, &entry)
 	} else {
 		ok, markerUndecided := scan.gradleMarker(name, hashRel)
 		if scan.stopped {
@@ -307,9 +309,10 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		return
 	}
 	// The only-script mvnw and mvnw.cmd name the directory after the text past the URL's last /,
-	// its query and fragment included, so a name in that layout is reported only when it is in
-	// the naming rule of an official distribution, which no query value is private in.
-	if validDistributionName(name) && (known || !script) {
+	// its query and fragment included, so a Maven name is reported only when it is in the naming
+	// rule of an official distribution, which no query value is private in, or the directory is
+	// in the jar's layout, whose name comes from the URL's path.
+	if validDistributionName(name) && (known || pathName) {
 		entry.DistributionName = name
 	} else {
 		scan.dropped++
@@ -398,7 +401,7 @@ var (
 
 // mavenLayout decides which wrapper wrote a Maven URL directory, sets installed, and reads the
 // version its files state. It returns whether installed is undecided, and whether the directory
-// is the only-script layout.
+// is in the jar's layout: listed in full, with one directory and one archive as a regular file.
 //
 //   - The only-script mvnw moves a directory whose bin has the command it runs to the URL
 //     directory, and runs it whenever the URL directory exists. A bin directory with the
@@ -415,7 +418,7 @@ var (
 // or fails. A candidate command or archive that is a symbolic link, which Files.notExists and
 // `[ -f ]` follow and this scan does not, or that cannot be inspected, leaves installed undecided.
 func (scan *folderScan) mavenLayout(name, hashRel string, dirs []string, listed bool,
-	entry *wrapperEntry) (undecided bool, content distributionContent, script bool) {
+	entry *wrapperEntry) (undecided bool, content distributionContent, jar bool) {
 	undecided = !listed
 	mvnd := entry.Tool == toolMvnd
 	if listed && slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") }) {
@@ -438,7 +441,7 @@ func (scan *folderScan) mavenLayout(name, hashRel string, dirs []string, listed 
 			if !mvnd {
 				content = scan.mavenContent(hashRel, "")
 			}
-			return false, content, true
+			return false, content, false
 		}
 		if commandUndecided {
 			return true, content, false
@@ -459,7 +462,7 @@ func (scan *folderScan) mavenLayout(name, hashRel string, dirs []string, listed 
 	if listed && !mvnd {
 		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
 	}
-	return undecided, content, false
+	return undecided, content, listed && archives == 1 && !archiveUndecided
 }
 
 // gradleFileName reports whether entry, in any case, can be the URL's file name for a
