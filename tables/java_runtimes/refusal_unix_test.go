@@ -1529,3 +1529,34 @@ func TestAGradleDirectoryNotProbedLeavesItsReleaseUndecided(t *testing.T) {
 		})
 	}
 }
+
+// TestAGradleBudgetStopKeepsTheRowsAlreadyRead: on macOS Gradle, a stop for the budget at any
+// point after a directory's Contents/Home was read, before the next directory is listed too,
+// keeps that runtime, incomplete, so a row kept with fewer calls is kept with more.
+func TestAGradleBudgetStopKeepsTheRowsAlreadyRead(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	home := filepath.Join(t.TempDir(), "alice")
+	top := filepath.Join(home, gradle.folder, "download", "archive")
+	first := filepath.Join(top, "a.jdk", bundleHome)
+	testutil.WriteFile(t, filepath.Join(first, releaseFile), zuluRelease)
+	testutil.WriteFile(t, filepath.Join(top, "b.jdk", bundleHome, releaseFile), zuluRelease)
+	kept := false
+	for limit := 1; ; limit++ {
+		calls := 0
+		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
+		rows, stopped := rd.read(gradle)
+		found := slices.ContainsFunc(rows, func(r row) bool {
+			return r.Entry.Found && r.Entry.JavaHome == first
+		})
+		if kept && !found {
+			t.Errorf("limit %d: rows %+v, want %s kept as with fewer calls", limit, rows, first)
+		}
+		kept = kept || found
+		if !stopped {
+			break
+		}
+	}
+	if !kept {
+		t.Errorf("%s never listed", first)
+	}
+}

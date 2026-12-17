@@ -687,6 +687,8 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 		var subTally gradleTally
 		sub, err, halted := rd.survey(subRel)
 		if halted {
+			// The directories already read keep their rows, incomplete with the stop.
+			tally.merge(taken)
 			return result(true, true)
 		} else if err != nil {
 			subTally.findings = append(subTally.findings, projectscan.Warning{
