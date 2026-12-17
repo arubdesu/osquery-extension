@@ -199,17 +199,19 @@ func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
 		"project_path": table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		"uid":          table.BigIntColumn("uid", table.OptimizedColumn()),
 	}
-	found := 0
+	seen := map[string]int{}
 	for _, column := range PrecommitHooksColumns() {
 		if expected, ok := want[column.Name]; ok {
-			found++
+			seen[column.Name]++
 			if column != expected {
 				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
 			}
 		}
 	}
-	if found != len(want) {
-		t.Errorf("found %d of the user, project_path and uid columns, want %d", found, len(want))
+	for name := range want {
+		if seen[name] != 1 {
+			t.Errorf("%s column appears %d times, want once", name, seen[name])
+		}
 	}
 }
 
