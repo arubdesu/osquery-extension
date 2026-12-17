@@ -120,18 +120,57 @@ func readRecord(table map[string]any) (cargoRecord, bool) {
 }
 
 // cargoGraph counts a file's packages the way `lookup_id` in `into_resolve` finds them, so a
-// lookup can be decided for every reading of the packages with no source.
+// lookup can be decided for every reading of the packages with no source. Cargo keeps one package
+// for each PackageId, a name, a version and a SourceId, and SourceId compares a source's kind,
+// git reference and canonical URL and not a git commit (`SourceId::cmp`), so records whose sources
+// have the same source.Key are one package. A source outside the allowlist has no key, and may be
+// the same package as any other with its name and version, or a package of its own.
 type cargoGraph struct {
 	// byName counts, for each name, the packages Cargo always keeps (with a source) and all of
 	// them.
 	byName map[string][2]int
 	// byVersion counts, for each name and version, the packages with a source that is not a path,
 	// those with a `path+` source, and those with no source.
-	byVersion map[string][3]int
+	byVersion map[string]*versionCounts
+}
+
+// versionCounts counts the records of one name and version: those with a source that is not a
+// path, those with a `path+` source, each as the distinct keys and the records with no key, and
+// those with no source.
+type versionCounts struct {
+	remote, path keyCounts
+	absent       int
+}
+
+// keyCounts counts records by their sources' distinct keys, and the ones with no key.
+type keyCounts struct {
+	keys    map[string]bool
+	unkeyed int
+}
+
+func (counts *keyCounts) add(key string) {
+	if key == "" {
+		counts.unkeyed++
+		return
+	}
+	if counts.keys == nil {
+		counts.keys = map[string]bool{}
+	}
+	counts.keys[key] = true
+}
+
+// distinct returns the fewest and most distinct packages the records are, since a record with no
+// key may be the same package as another or one of its own.
+func (counts keyCounts) distinct() (fewest, most int) {
+	fewest, most = len(counts.keys), len(counts.keys)+counts.unkeyed
+	if fewest == 0 && counts.unkeyed > 0 {
+		fewest = 1
+	}
+	return fewest, most
 }
 
 func newCargoGraph(records []cargoRecord) cargoGraph {
-	graph := cargoGraph{byName: make(map[string][2]int), byVersion: make(map[string][3]int)}
+	graph := cargoGraph{byName: make(map[string][2]int), byVersion: make(map[string]*versionCounts)}
 	for _, record := range records {
 		counts := graph.byName[record.name]
 		if record.hasSource {
@@ -141,15 +180,18 @@ func newCargoGraph(records []cargoRecord) cargoGraph {
 		graph.byName[record.name] = counts
 		key := record.name + "\x00" + record.version
 		versions := graph.byVersion[key]
+		if versions == nil {
+			versions = &versionCounts{}
+			graph.byVersion[key] = versions
+		}
 		switch {
 		case !record.hasSource:
-			versions[2]++
+			versions.absent++
 		case record.source.Path:
-			versions[1]++
+			versions.path.add(record.source.Key)
 		default:
-			versions[0]++
+			versions.remote.add(record.source.Key)
 		}
-		graph.byVersion[key] = versions
 	}
 	return graph
 }
@@ -169,8 +211,13 @@ func (graph cargoGraph) marksFormat2(id packageID, fromKept bool) (certain, poss
 		return false, false
 	}
 	counts := graph.byVersion[id.name+"\x00"+id.version]
-	return fromKept && counts[0] == 1 && counts[1] == 0 && counts[2] == 0,
-		counts[0] == 1 && counts[1] == 0
+	if counts == nil {
+		return false, false
+	}
+	fewest, most := counts.remote.distinct()
+	paths := len(counts.path.keys) + counts.path.unkeyed
+	return fromKept && fewest == 1 && most == 1 && paths == 0 && counts.absent == 0,
+		fewest <= 1 && most >= 1 && paths == 0
 }
 
 // parseCargo parses a Cargo.lock.
@@ -275,10 +322,15 @@ func parseCargo(data []byte) parseResult {
 	}
 	lockfileVersion := declared
 	if declared == "" && !result.Truncated {
-		lockfileVersion = undeclaredVersion(data, records, certain, possible)
+		lockfileVersion = undeclaredVersion(data, graph, certain, possible)
 	}
 
 	checksums := assignChecksums(records, keys, certain, possible, result.Truncated, &result)
+	// Records Cargo reads as one PackageId are one package, which Cargo builds once, and listed
+	// once. Which record's checksum Cargo keeps for it depends on the order and form of the
+	// records, so none is reported.
+	identities := map[string]int{}
+	merged := map[int]bool{}
 	for index, record := range records {
 		if record.hasReplace || !validName(record.name) {
 			result.Dropped++
@@ -290,9 +342,23 @@ func parseCargo(data []byte) parseResult {
 			result.Dropped++
 			continue
 		}
+		identity := ""
+		if record.hasSource && record.source.Key != "" {
+			identity = record.name + "\x00" + record.version + "\x00" + record.source.Key
+			if at, seen := identities[identity]; seen {
+				merged[at] = true
+				if result.Entries[at].Host != record.source.Host {
+					result.Entries[at].Host = ""
+				}
+				continue
+			}
+		}
 		if len(result.Entries) >= maxEntriesPerFile {
 			result.Truncated = true
 			break
+		}
+		if identity != "" {
+			identities[identity] = len(result.Entries)
 		}
 		entry := lockEntry{Name: strings.Clone(record.name), Version: strings.Clone(record.version),
 			LockfileVersion: lockfileVersion, Kind: kindLocal, record: index}
@@ -321,6 +387,11 @@ func parseCargo(data []byte) parseResult {
 		}
 		result.Entries = append(result.Entries, entry)
 	}
+	for at := range merged {
+		entry := &result.Entries[at]
+		entry.ChecksumRecorded, entry.Checksum, entry.ChecksumUnknown = false, "", true
+		result.Unchecked++
+	}
 	result.records = records
 	return finish(result)
 }
@@ -329,8 +400,9 @@ func parseCargo(data []byte) parseResult {
 // of its packages with no source makes it format 2, "1" when none does, and "" when they differ.
 // Cargo also reads a format 1 file as format 2 when it ends with exactly one newline and it keeps
 // exactly one package, as a file Cargo writes for a project with no dependencies has nothing else
-// that says which format it is.
-func undeclaredVersion(data []byte, records []cargoRecord, certain, possible bool) string {
+// that says which format it is. Cargo applies that rule after it has read the `[metadata]`
+// checksums, so it does not discard them.
+func undeclaredVersion(data []byte, graph cargoGraph, certain, possible bool) string {
 	switch {
 	case certain:
 		return "2"
@@ -341,17 +413,20 @@ func undeclaredVersion(data []byte, records []cargoRecord, certain, possible boo
 	if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
 		return "1"
 	}
-	kept := 0
-	for _, record := range records {
-		if record.hasSource {
-			kept++
-		}
+	// Cargo counts the packages it keeps, one for each PackageId. Between fewest and most are
+	// kept, depending on the workspace, which may no longer have a package with no source, and on
+	// whether a source outside the allowlist is the same as another.
+	fewest, most := 0, 0
+	for _, counts := range graph.byVersion {
+		remoteFewest, remoteMost := counts.remote.distinct()
+		pathFewest, pathMost := counts.path.distinct()
+		fewest += remoteFewest + pathFewest
+		most += remoteMost + pathMost + counts.absent
 	}
-	// Between kept and len(records) packages are kept, depending on the workspace.
 	switch {
-	case kept == 1 && len(records) == 1:
+	case fewest == 1 && most == 1:
 		return "2"
-	case kept > 1 || len(records) < 1:
+	case fewest > 1 || most < 1:
 		return "1"
 	}
 	return ""
@@ -400,8 +475,8 @@ func readMetadataKeys(value any) ([]metadataKey, bool) {
 
 // readPatches checks the `[patch]` table's unused patches, which are not listed, as Cargo reads
 // them: `unused` must be an array of package records, and Cargo reads the version of each one with
-// a source. It reports false when Cargo refuses the table, and counts an unused patch with a
-// source outside the allowlist in result.Unchecked.
+// a source. It reports false when Cargo refuses the table, and counts each source outside the
+// allowlist in an unused patch, its dependency edges and its replacement in result.Unchecked.
 func readPatches(document map[string]any, result *parseResult) bool {
 	value, present := document["patch"]
 	if !present {
@@ -423,6 +498,12 @@ func readPatches(document map[string]any, result *parseResult) bool {
 		record, readable := readRecord(patch)
 		if !readable || (record.hasSource && !semverVersion(record.version)) {
 			return false
+		}
+		// rust-url reads every source of an unused patch, its edges' and replacement's too.
+		for _, id := range append(slices.Clone(record.dependencies), record.replace) {
+			if id.hasSource && id.source.Unchecked {
+				result.Unchecked++
+			}
 		}
 		if record.hasSource && record.source.Unchecked {
 			result.Unchecked++
@@ -479,6 +560,18 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			byKey[key] = append(byKey[key], index)
 		}
 	}
+	// A record with a source outside the allowlist may be the package a key with its name and
+	// version names, so whether Cargo keeps a checksum for it is not decided.
+	keyed := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		keyed[key.id.name+"\x00"+key.id.version] = true
+	}
+	for index, record := range records {
+		if record.hasSource && !record.source.Path && record.source.Unchecked &&
+			keyed[record.name+"\x00"+record.version] {
+			checksums[index].unknown = true
+		}
+	}
 	assigned := make(map[int]checksumFor)
 	for _, key := range keys {
 		id := key.id
@@ -500,7 +593,9 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 		}
 		assigned[matches[0]] = found
 	}
-	result.ChecksumsIgnored = false
+	result.ChecksumsIgnored = slices.ContainsFunc(checksums, func(checksum checksumFor) bool {
+		return checksum.unknown
+	})
 	for index, found := range assigned {
 		checksums[index] = found
 	}

@@ -205,6 +205,46 @@ func TestInstallDetailsMatchByPackageID(t *testing.T) {
 	}
 }
 
+// TestInstallKeysComparedAsCargoDoes: an install record key is compared with a .crates2.json key
+// as SourceId compares them, so a percent-encoded path is a different package from the decoded
+// one, a percent-encoded git query name is decoded, and github.com is canonical whatever its port.
+func TestInstallKeysComparedAsCargoDoes(t *testing.T) {
+	info := installInfo(`"tool"`, `"foreign"`, "debug")
+	for name, pair := range map[string]struct {
+		v1, v2 string
+		match  bool
+	}{
+		"an encoded separator": {"tool 1.0.0 (git+https://code.example/r%2Fx)", "tool 1.0.0 (git+https://code.example/r/x)", false},
+		"an encoded letter":    {"tool 1.0.0 (git+https://code.example/a%61)", "tool 1.0.0 (git+https://code.example/aa)", false},
+		"an encoded query name": {"tool 1.0.0 (git+https://code.example/r?%62ranch=dev)",
+			"tool 1.0.0 (git+https://code.example/r)", false},
+		"an encoded branch name": {"tool 1.0.0 (git+https://code.example/r?%62ranch=dev)",
+			"tool 1.0.0 (git+https://code.example/r?branch=dev)", true},
+		"github.com with a port": {"tool 1.0.0 (git+http://github.com:8080/Org/Repo)",
+			"tool 1.0.0 (git+https://github.com:8080/org/repo)", true},
+	} {
+		installs, result := parseInstallRecord([]byte("[v1]\n\"" + pair.v1 + "\" = [\"tool\"]\n"))
+		details := parseInstallDetails([]byte(`{"installs":{"` + pair.v2 + `":` + info + `}}`))
+		unmatched, _ := matchDetails(installs, details.Records)
+		if result.Unchecked != 0 || details.Malformed || len(installs) != 1 || unmatched != 0 ||
+			installs[0].entry.Details != pair.match {
+			t.Errorf("%s: installs = %+v, unmatched = %d, want details %v", name, installs, unmatched, pair.match)
+		}
+	}
+	// Two .crates.toml keys that are one package on github.com whatever the port are one row.
+	installs, result := parseInstallRecord([]byte("[v1]\n\"tool 1.0.0 (git+http://github.com:8080/Org/Repo)\" = [\"a\"]\n" +
+		"\"tool 1.0.0 (git+https://github.com:8080/org/repo)\" = [\"b\"]\n"))
+	if len(installs) != 1 || installs[0].entry.BinariesKnown || result.Unchecked != 1 {
+		t.Errorf("one package in two keys: installs = %+v, result = %+v, want one row with no executables", installs, result)
+	}
+	// Keys that differ by an encoded separator are two packages.
+	installs, result = parseInstallRecord([]byte("[v1]\n\"foo 1.0.0 (git+https://example.com/a/b)\" = [\"a\"]\n" +
+		"\"foo 1.0.0 (git+https://example.com/a%2Fb)\" = [\"b\"]\n"))
+	if len(installs) != 2 || result.Unchecked != 0 {
+		t.Errorf("two packages: installs = %+v, result = %+v, want two rows", installs, result)
+	}
+}
+
 // TestRealInstallRecords: each real install record lists its package with the executables,
 // profile, target and features it records.
 func TestRealInstallRecords(t *testing.T) {

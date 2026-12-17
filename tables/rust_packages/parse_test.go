@@ -370,28 +370,62 @@ func TestTOMLRefusals(t *testing.T) {
 }
 
 // TestGitReferences: a git source's reference is the last branch, ref, rev or tag pair in the
-// order written, and two sources Cargo compares as one have one key.
+// order written, each name and value decoded as form_urlencoded decodes them, and two sources Cargo
+// compares as one have one key, which keeps the path's escapes as written.
 func TestGitReferences(t *testing.T) {
 	for query, want := range map[string]string{
-		"": "", "branch=a": "branch=a", "ref=a": "branch=a", "tag=v1&branch=b": "branch=b",
-		"branch=b&tag=v1": "tag=v1", "rev=x&other=y": "rev=x", "branch=a%2Fb": "branch=a/b",
+		"": "", "branch=a": `branch "a"`, "ref=a": `branch "a"`, "tag=v1&branch=b": `branch "b"`,
+		"branch=b&tag=v1": `tag "v1"`, "rev=x&other=y": `rev "x"`, "branch=a%2Fb": `branch "a/b"`,
+		"%62ranch=main": `branch "main"`, "branch=a+b": `branch "a b"`, "&&branch=a&": `branch "a"`,
+		"branch": `branch ""`,
 	} {
-		if got := gitReference(query); got != want {
+		if got, ok := gitReference(query); !ok || got != want {
 			t.Errorf("%q: %q, want %q", query, got, want)
 		}
 	}
+	if _, ok := gitReference("branch=%ff"); ok {
+		t.Error("a reference that is not UTF-8 is decided")
+	}
+	commit := strings.Repeat("c", 40)
 	same := [][2]string{
 		{"git+https://github.com/O/R.git?branch=a#1", "git+https://github.com/o/r/?branch=a#2"},
 		{"registry+https://example.com/index/", "registry+https://example.com/index"},
+		{"git+https://github.com/o/r?%62ranch=main", "git+https://github.com/o/r?branch=main"},
+		{"git+http://github.com:8080/Org/Repo", "git+https://github.com:8080/org/repo"},
+		{"git+http://github.com:443/o/r", "git+https://github.com/o/r"},
+		{"git+ssh://git@github.com/O/R.git", "git+https://git@github.com/o/r"},
+		{"git+https://github.com/o/r%2Fx", "git+https://github.com/o/r%2fx"},
+		{"git+https://code.example/r#" + commit, "git+https://code.example/r.git#" + strings.Repeat("d", 40)},
 	}
 	for _, pair := range same {
 		if first, second := readSource(pair[0]), readSource(pair[1]); first.Key == "" || first.Key != second.Key {
 			t.Errorf("%q and %q: keys %q and %q, want one", pair[0], pair[1], first.Key, second.Key)
 		}
 	}
-	if readSource("git+https://github.com/o/r?branch=a").Key == readSource("git+https://github.com/o/r?tag=a").Key ||
-		readSource("sparse+https://example.com/index/").Key == readSource("registry+https://example.com/index/").Key {
-		t.Error("two sources Cargo tells apart have one key")
+	apart := [][2]string{
+		{"git+https://github.com/o/r?branch=a", "git+https://github.com/o/r?tag=a"},
+		{"sparse+https://example.com/index/", "registry+https://example.com/index/"},
+		{"git+https://code.example/r%2Fx", "git+https://code.example/r/x"},
+		{"git+https://code.example/a%61", "git+https://code.example/aa"},
+		{"git+https://code.example/r%2Fx", "git+https://code.example/r%2fx"},
+		{"git+https://code.example/r?%62ranch=dev", "git+https://code.example/r"},
+		{"git+https://github.com/o/r?branc%68=main", "git+https://github.com/o/r"},
+		{"git+https://code.example/O/R", "git+https://code.example/o/r"},
+		{"sparse+https://example.com/index.git", "sparse+https://example.com/index"},
+		{"git+https://git@github.com/o/r", "git+https://github.com/o/r"},
+	}
+	for _, pair := range apart {
+		if first, second := readSource(pair[0]), readSource(pair[1]); first.Key == "" || second.Key == "" ||
+			first.Key == second.Key {
+			t.Errorf("%q and %q: keys %q and %q, want two", pair[0], pair[1], first.Key, second.Key)
+		}
+	}
+	// A key this table does not decide withholds the host and is counted.
+	for _, undecided := range []string{"git+https://code.example/o/.git", "git+https://code.example/o/..git",
+		"git+https://code.example/o/%2e.git", "git+https://code.example/r?branch=%ff"} {
+		if read := readSource(undecided); read.Key != "" || !read.Unchecked || read.Host != "" {
+			t.Errorf("%q: %+v, want an unchecked source", undecided, read)
+		}
 	}
 }
 
@@ -478,5 +512,95 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 			t.Errorf("package records: %d entries, truncated %v, want the entry cap", len(result.Entries),
 				result.Truncated)
 		}
+	}
+}
+
+// TestRecordsCargoReadsAsOnePackage: records whose sources Cargo's SourceId compares as one, such
+// as one registry with and without a trailing `/` or one git repository at two commits, are one
+// package, listed once with no checksum and counted, and are counted as one when the format is
+// decided. A record with a source outside the allowlist may be one with another.
+func TestRecordsCargoReadsAsOnePackage(t *testing.T) {
+	plain := func(name, version, source string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\nsource = \"" + source + "\"\n\n"
+	}
+	for name, sources := range map[string][2]string{
+		"a trailing slash": {cratesIO, cratesIO + "/"},
+		"a .git suffix":    {"registry+https://registry.example/index", "registry+https://registry.example/index.git"},
+		"two commits": {"git+https://github.com/o/r?branch=main#" + strings.Repeat("1", 40),
+			"git+https://github.com/o/r?branch=main#" + strings.Repeat("2", 40)},
+		"case on github.com": {"git+https://github.com/org/repo", "git+https://github.com/Org/Repo"},
+		"http on github.com": {"git+http://github.com/org/repo", "git+https://github.com/org/repo"},
+	} {
+		first := strings.Replace(plain("idna", "1.0.3", sources[0]), "\n\n", "\nchecksum = \""+testChecksum+"\"\n\n", 1)
+		second := strings.Replace(plain("idna", "1.0.3", sources[1]), "\n\n", "\nchecksum = \""+strings.Repeat("b", 64)+"\"\n\n", 1)
+		result := parseText(cargoLock(first, second))
+		idna, _ := entryNamed(result, "idna")
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != 1 || idna.ChecksumRecorded ||
+			idna.Checksum != "" || !idna.ChecksumUnknown || idna.Host != "github.com" && !strings.Contains(sources[0], "registry.example") {
+			t.Errorf("%s: %+v, want one row with no checksum and one unchecked value", name, result)
+		}
+	}
+	// Two commits of one repository and branch are one package, so an edge with no source names it
+	// and makes the file format 2, which discards the [metadata] checksums.
+	commit := func(digit string) string {
+		return plain("foo", "1.0.0", "git+https://github.com/o/r?branch=main#"+strings.Repeat(digit, 40))
+	}
+	bar := strings.Replace(plain("bar", "1.0.0", cratesIO), "\n\n", "\ndependencies = [\"foo 1.0.0\"]\n\n", 1)
+	metadata := "[metadata]\n\"checksum bar 1.0.0 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n"
+	result := parseText(commit("1") + commit("2") + bar + metadata)
+	if entry, _ := entryNamed(result, "bar"); entry.LockfileVersion != "2" || entry.ChecksumRecorded ||
+		entry.ChecksumUnknown || !result.ChecksumsIgnored {
+		t.Errorf("two commits and a short edge: %+v, want format 2 with checksums discarded", result)
+	}
+	// A record outside the allowlist may be the same package, so the format is not decided.
+	result = parseText(commit("1") + plain("foo", "1.0.0", "git+https://github.com/o/r?branch=main&x=%zz") + bar + metadata)
+	if entry, _ := entryNamed(result, "bar"); entry.LockfileVersion != "" || !entry.ChecksumUnknown ||
+		!result.ChecksumsIgnored {
+		t.Errorf("a record that may be one with another: %+v, want the format and checksums undecided", result)
+	}
+	// Cargo applies the one-newline rule after it reads the [metadata] checksums, so it keeps them.
+	result = parseText("[metadata]\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n" +
+		strings.TrimSuffix(plain("idna", "1.0.3", cratesIO), "\n"))
+	if entry, _ := entryNamed(result, "idna"); entry.LockfileVersion != "2" || !entry.ChecksumRecorded ||
+		entry.Checksum != testChecksum || result.ChecksumsIgnored {
+		t.Errorf("one package and one newline: %+v, want format 2 and the [metadata] checksum", result)
+	}
+	// Two sources that are one package count as one for the one-newline rule.
+	result = parseText(plain("idna", "1.0.3", cratesIO) + strings.TrimSuffix(plain("idna", "1.0.3", cratesIO+"/"), "\n"))
+	if entry, _ := entryNamed(result, "idna"); entry.LockfileVersion != "2" {
+		t.Errorf("one package in two records and one newline: %+v, want format 2", result)
+	}
+}
+
+// TestUncheckedSourcesCargoReads: every source Cargo reads is checked, an unused patch's edges and
+// replacement included, and a format 1 record outside the allowlist that a [metadata] key with its
+// name and version may name has its checksum undecided.
+func TestUncheckedSourcesCargoReads(t *testing.T) {
+	for name, patch := range map[string]string{
+		"an edge":       "dependencies = [\"bad 0.1.0 (registry+http://bad host/)\"]\n",
+		"a replacement": "replace = \"bad 0.1.0 (registry+http://bad host/)\"\n",
+	} {
+		result := parseText(cargoLock(registryPackage("demo", "0.1.0"),
+			"[[patch.unused]]\nname = \"unused-pkg\"\nversion = \"0.1.0\"\n"+patch))
+		if result.Malformed || result.Unchecked != 1 {
+			t.Errorf("%s of an unused patch: %+v, want one unchecked value", name, result)
+		}
+	}
+	result := parseText("[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\nsource = \"registry+https://EXAMPLE.com/index\"\n\n" +
+		"[metadata]\n\"checksum idna 1.0.3 (registry+https://example.com/index)\" = \"" + testChecksum + "\"\n\n")
+	if entry, _ := entryNamed(result, "idna"); entry.ChecksumRecorded || !entry.ChecksumUnknown ||
+		!result.ChecksumsIgnored || entry.LockfileVersion != "1" {
+		t.Errorf("an unchecked record a key may name: %+v, want its checksum undecided", result)
+	}
+	// A registry on this disk is local, a Windows drive letter included.
+	for _, source := range []string{"registry+file:///C:/cargo/index", "registry+FILE:///srv/index"} {
+		result = parseText(cargoLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\nsource = " +
+			strconv.Quote(source) + "\n"))
+		if entry, _ := entryNamed(result, "demo"); entry.Kind != kindLocal || entry.Host != "" {
+			t.Errorf("%s: %+v, want a local package", source, result)
+		}
+	}
+	if result = parseText(cargoLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\nsource = \"registry+file:///C:/cargo/index\"\n")); result.Unchecked != 0 {
+		t.Errorf("a Windows file registry: %+v, want it in the allowlist", result)
 	}
 }

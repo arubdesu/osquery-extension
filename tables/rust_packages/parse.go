@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/redact"
@@ -79,9 +80,10 @@ type parseResult struct {
 	// DroppedValues counts, once for each listed entry, a source and a checksum that had a value
 	// fail its check, where the package is still listed.
 	DroppedValues int
-	// Unchecked counts the listed entries whose source is outside the URL allowlist, and the
-	// dependency edges and metadata keys with such a source, which Cargo may refuse or read
-	// differently.
+	// Unchecked counts the listed entries whose source is outside the URL allowlist, the
+	// dependency edges, replacements, unused patches and metadata keys with such a source, which
+	// Cargo may refuse or read differently, and each package several records name, whose checksum
+	// is not reported.
 	Unchecked int
 	// ChecksumsIgnored is true when the file records checksums in `[metadata]` and Cargo reads it
 	// as format 2 or later, or may, in which case Cargo discards every checksum the file records,
@@ -272,6 +274,12 @@ func plainURL(location string, extras bool) (scheme, host string, ok bool) {
 	if (hasQuery || hasFragment) && !extras {
 		return "", "", false
 	}
+	// A file URL may start its path with a Windows drive letter and a colon, which rust-url keeps
+	// as written.
+	if scheme == "file" && len(path) >= 4 && path[2] == ':' && path[3] == '/' &&
+		strings.ContainsRune(asciiLetters, rune(path[1])) {
+		path = path[3:]
+	}
 	if strings.Trim(path, plainPathChars) != "" || strings.Trim(query, plainExtraChars) != "" ||
 		strings.Trim(fragment, plainExtraChars) != "" || !plainPath(path) ||
 		!plainEscapes(query) || !plainEscapes(fragment) {
@@ -304,6 +312,9 @@ func plainURL(location string, extras bool) (scheme, host string, ok bool) {
 	}
 	return scheme, authority, true
 }
+
+// asciiLetters are the ASCII letters, which a Windows drive letter is one of.
+const asciiLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 // plainUserChars are the characters of a user or a password in the allowlist, which rust-url does
 // not percent-encode.
@@ -407,6 +418,11 @@ func readSource(raw string) source {
 	case sourcePath:
 		read.Kind, read.Path = kindLocal, true
 	}
+	// A registry on this disk is local whether or not its URL is in the allowlist, as rust-url
+	// reads the scheme case-insensitively.
+	if location, _, _ := strings.Cut(rest, ":"); kind != sourceGit && strings.EqualFold(location, "file") {
+		read.Kind = kindLocal
+	}
 	if len(raw) > maxLocationLen {
 		read.Unchecked, read.Clean = true, false
 		return read
@@ -431,13 +447,11 @@ func readSource(raw string) source {
 			read.Clean = false
 		}
 	}
-	reference := ""
 	if parsed.RawQuery != "" {
 		query, err := url.ParseQuery(parsed.RawQuery)
 		if err != nil || !secretFree(parsed.RawQuery) {
 			read.Clean = false
 		}
-		reference = gitReference(parsed.RawQuery)
 		for name := range query {
 			switch name {
 			case "branch", "ref", "rev", "tag":
@@ -449,52 +463,92 @@ func readSource(raw string) source {
 	if !secretFree(parsed.Fragment) {
 		read.Clean = false
 	}
-	read.Key = sourceKey(kind, reference, parsed)
+	key, decided := sourceKey(kind, rest)
+	if !decided {
+		read.Unchecked, read.Host = true, ""
+		return read
+	}
+	read.Key = key
 	return read
 }
 
-// gitReference returns a git source's reference as `GitReference::from_query` reads it: the last
-// `branch` or `ref` (both a branch), `rev` or `tag` pair in the order they are written, or "" for
-// the default branch. A pair that does not decode is kept as written, as it only tells two
-// sources apart.
-func gitReference(rawQuery string) string {
+// gitReference returns a git source's reference as `GitReference::from_query` reads it from
+// `query_pairs`: the last `branch` or `ref` (both a branch), `rev` or `tag` pair in the order
+// they are written, or "" for the default branch. Each name and value is decoded as
+// form_urlencoded decodes it, `+` as a space and then each `%` escape, so `%62ranch` names a
+// branch. It reports false when a decoded name or value is not UTF-8, which rust-url replaces
+// with U+FFFD by rules this table does not port.
+func gitReference(rawQuery string) (string, bool) {
+	decode := func(text string) (string, bool) {
+		decoded, err := url.QueryUnescape(text)
+		return decoded, err == nil && utf8.ValidString(decoded)
+	}
 	reference := ""
 	for pair := range strings.SplitSeq(rawQuery, "&") {
-		name, value, _ := strings.Cut(pair, "=")
-		if decoded, err := url.QueryUnescape(value); err == nil {
-			value = decoded
+		if pair == "" {
+			continue
+		}
+		rawName, rawValue, _ := strings.Cut(pair, "=")
+		name, nameOK := decode(rawName)
+		value, valueOK := decode(rawValue)
+		if !nameOK || !valueOK {
+			return "", false
 		}
 		switch name {
 		case "branch", "ref":
-			reference = "branch=" + value
+			reference = "branch " + strconv.Quote(value)
 		case "rev", "tag":
-			reference = name + "=" + value
+			reference = name + " " + strconv.Quote(value)
 		}
 	}
-	return reference
+	return reference, true
 }
 
-// sourceKey returns a source in the form Cargo's SourceId compares: its kind, a git source's
-// reference, and the canonical URL, which has no query or fragment for git, no trailing `/` on the
-// path, and, for a URL whose scheme has no `+`, no `.git` at the end of the path and, on
-// github.com, the https scheme and a lowercase path.
-func sourceKey(kind, reference string, parsed *url.URL) string {
-	canonical := *parsed
+// sourceKey returns a source in the allowlist in the form Cargo's SourceId compares
+// (`SourceId::cmp`): its kind, a git source's reference, and the canonical URL
+// (`CanonicalUrl::new`), which has no query or fragment for git, so not the commit, and no
+// trailing `/` on the path, and, for a URL whose scheme has no `+`, on github.com, whatever the
+// port, the https scheme, where 443 is the default port, and a lowercase path, and no `.git` at
+// the end of the path. The path is compared as written, its `%` escapes included, as rust-url
+// keeps them. It reports false when the result is not decided here: a git reference that does
+// not decode to UTF-8, or a `.git` whose removal leaves a last segment rust-url drops or reads as
+// a dot segment.
+func sourceKey(kind, location string) (string, bool) {
+	scheme, rest, _ := strings.Cut(location, "://")
+	authority, path, _ := strings.Cut(rest, "/")
+	path, _, _ = strings.Cut("/"+path, "#")
+	path, query, _ := strings.Cut(path, "?")
+	reference := ""
 	if kind == sourceGit {
-		canonical.RawQuery, canonical.Fragment, canonical.RawFragment = "", "", ""
+		var decoded bool
+		if reference, decoded = gitReference(query); !decoded {
+			return "", false
+		}
 	}
 	if kind == sourceSparse {
-		canonical.Scheme = "sparse+" + canonical.Scheme
+		scheme = "sparse+" + scheme
 	}
-	canonical.Path = strings.TrimSuffix(canonical.Path, "/")
-	canonical.RawPath = ""
-	if !strings.Contains(canonical.Scheme, "+") {
-		if canonical.Host == "github.com" {
-			canonical.Scheme, canonical.Path = "https", strings.ToLower(canonical.Path)
+	path = strings.TrimSuffix(path, "/")
+	if !strings.Contains(scheme, "+") {
+		hostPort := authority
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			hostPort = authority[at+1:]
 		}
-		canonical.Path = strings.TrimSuffix(canonical.Path, ".git")
+		if host, port, _ := strings.Cut(hostPort, ":"); host == "github.com" {
+			scheme, path = "https", strings.ToLower(path)
+			if port == "443" {
+				authority = strings.TrimSuffix(authority, ":443")
+			}
+		}
+		if trimmed, chopped := strings.CutSuffix(path, ".git"); chopped {
+			path = trimmed
+			switch strings.ToLower(path[strings.LastIndexByte(path, '/')+1:]) {
+			case "", ".", "..", "%2e", ".%2e", "%2e.", "%2e%2e":
+				return "", false
+			}
+		}
 	}
-	return kind + "\x00" + reference + "\x00" + canonical.String()
+	return kind + "\x00" + reference + "\x00" + scheme + "://" + authority + path, true
 }
 
 // finish returns the result with its entries sorted by name, version, kind and host, so the order
