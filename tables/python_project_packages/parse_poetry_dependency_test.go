@@ -37,6 +37,11 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 	decided, urls := 0, 0
 	for _, testCase := range append(cases.Requirement, cases.PEP508...) {
 		text, expected := testCase[0], testCase[1]
+		wanted, known := want[expected]
+		if !known {
+			t.Errorf("poetryRequirement(%q): unknown expected outcome %q", text, expected)
+			continue
+		}
 		got, unchecked := poetryRequirement(text, map[string]uint8{}, new(int64(poetryEmptinessBudget)))
 		// Each case with a direct reference, `name @ file:/.` too, which Poetry refuses, is
 		// unknown and unchecked.
@@ -46,8 +51,8 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 				unchecked)
 		case url:
 			urls++
-		case got != want[expected]:
-			t.Errorf("poetryRequirement(%q) = %d, want %d", text, got, want[expected])
+		case got != wanted:
+			t.Errorf("poetryRequirement(%q) = %d, want %d", text, got, wanted)
 		case !unchecked:
 			decided++
 		}

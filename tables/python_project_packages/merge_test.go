@@ -2094,14 +2094,17 @@ func TestPipenvNoBinaryDecodedOnce(t *testing.T) {
 			`"https://a.example/simple"}, {"name": "b", "url": "https://b.example/simple"}]}, ` +
 			`"default": {"demo": {"version": "==1.0", "` + key + `": [` + items + `]}}}`)
 	}
-	_, baseline := allocatedBy(parsePipenv, document("unread"))
+	// plette accepts `skip_resolver` and no check reads it, so the control lists demo too.
+	control, baseline := allocatedBy(parsePipenv, document("skip_resolver"))
 	result, allocated := allocatedBy(parsePipenv, document("no_binary"))
+	for name, listing := range map[string]parseResult{"control": control, "no_binary": result} {
+		if _, listed := byName(listing)["demo@1.0"]; !listed || len(listing.Entries) != 1 {
+			t.Fatalf("%s: %+v, want demo", name, listing)
+		}
+	}
 	t.Logf("%d MiB, %d MiB with the list unread", allocated>>20, baseline>>20)
 	if !raceEnabled && allocated > baseline*3/2 {
 		t.Errorf("%d MiB, %d MiB with the list unread", allocated>>20, baseline>>20)
-	}
-	if len(result.Entries) != 1 {
-		t.Errorf("%+v, want demo", result)
 	}
 }
 

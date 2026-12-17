@@ -915,10 +915,16 @@ func TestPoetryVersions(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		content, want string
 	}{
-		"2.1":             {poetryLock("2.1", body), "read"},
-		"2.0":             {poetryLock("2.0", body), "read"},
-		"2.2":             {poetryLock("2.2", body), "unsupported"},
-		"1.0":             {poetryLock("1.0", body), "read"},
+		"2.1": {poetryLock("2.1", body), "read"},
+		"2.0": {poetryLock("2.0", body), "read"},
+		"2.2": {poetryLock("2.2", body), "unsupported"},
+		"1.0": {poetryLock("1.0", body), "read"},
+		"1.0 shared files": {poetryLock("1.0", poetryPackage("requests", "2.32.3", `category = "main"`)) +
+			"[metadata.files]\nrequests = [{file = \"requests-2.32.3.tar.gz\", hash = \"" + sdistHash +
+			"\"}]\n", "read"},
+		"1.1 shared files": {poetryLock("1.1", poetryPackage("requests", "2.32.3", `category = "main"`)) +
+			"[metadata.files]\nrequests = [{file = \"requests-2.32.3.tar.gz\", hash = \"" + sdistHash +
+			"\"}]\n", "read"},
 		"0.9":             {poetryLock("0.9", body), "unsupported"},
 		"no lock-version": {body + "[metadata]\ncontent-hash = \"abc\"\n", "unsupported"},
 		"a number":        {body + "[metadata]\nlock-version = 2.1\n", "malformed"},
@@ -944,6 +950,21 @@ func TestPoetryVersions(t *testing.T) {
 		}
 		if got != testCase.want {
 			t.Errorf("%s: %s, want %s", name, got, testCase.want)
+			continue
+		}
+		if got != "read" {
+			continue
+		}
+		version, _, _ := strings.Cut(name, " ")
+		hashes := []string{sdistHash}
+		if name == "a hash not a string" {
+			version, hashes = "2.1", nil
+		}
+		entry, listed := byName(result)["requests@2.32.3"]
+		if !listed || len(result.Entries) != 1 || entry.LockfileVersion != version ||
+			!slices.Equal(entry.Hashes, hashes) {
+			t.Errorf("%s: %+v, want requests@2.32.3 from lock-version %s with its hash", name,
+				result, version)
 		}
 	}
 }
