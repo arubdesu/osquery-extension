@@ -659,7 +659,8 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 	// <subdirectory>/Contents/Home/release, a Zulu archive's release link or a Contents link to
 	// <subdirectory>/Contents, the home Gradle's getJavaHome takes through it. That home is read
 	// once at every depth: a bundle's by the bundle loop, any other subdirectory's when an entry
-	// with no bundle is listed one level further, and otherwise here. A link that leads anywhere
+	// with no bundle is listed one level further, which an entry that is its own home is not, and
+	// otherwise here. A link that leads anywhere
 	// else names a home this scan does not read, so it is not passed over.
 	passedOver := func(home string) (passed, halted bool) {
 		target, ok := dir.forwarding[firstElement(home)]
@@ -701,7 +702,11 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 				return true
 			}
 			// An undecided link blocks the directory and is counted, as any other is.
+			// The directory is its own home, so an entry is not listed one level further, and a
+			// release link passedOver takes to a subdirectory's Contents/Home has that home read
+			// here, unless the bundle loop reads it.
 			if itself, _ := rd.homeIsItself(dirRel); itself {
+				further = false
 				halted = own(".", false)
 				blocked = blocked || !done
 				return halted
