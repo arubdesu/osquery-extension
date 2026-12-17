@@ -57,7 +57,7 @@ func TestAnEnvironmentFoundTwiceIsReadOnce(t *testing.T) {
 }
 
 // TestPixiMarkerMustBePixis: a conda-meta/pixi that is a directory, or a file that is not pixi's
-// EnvironmentFile, does not establish pixi.
+// EnvironmentFile, does not establish pixi, and is a finding that leaves linked_by empty.
 func TestPixiMarkerMustBePixis(t *testing.T) {
 	noSystem(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -74,7 +74,7 @@ func TestPixiMarkerMustBePixis(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(marked, condaMetaDir, pixiMarker), pixiMarkerJSON)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got := packages(rows)
-	want := []string{"tk@8.6.13 home_location pixi 1", "zlib@1.3.1 home_location  1"}
+	want := []string{"tk@8.6.13 home_location pixi 1", "zlib@1.3.1 home_location  0"}
 	if len(got) != 3 || got[0] != "openssl@3.4.0 home_location  0" || !reflect.DeepEqual(got[1:], want) {
 		t.Errorf("packages = %q, want openssl undetermined and incomplete, then %q", got, want)
 	}
@@ -363,5 +363,61 @@ func TestAHomeEnvironmentsListRecordsIsRead(t *testing.T) {
 	rows = run(t, roster(map[string]string{"alice": home}), constrained("project_path", home))
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("project_path = home: packages = %q, want %q", got, want)
+	}
+}
+
+// TestAMarkerNotEstablishedLeavesLinkedByEmpty: a pixi marker that pixi's deserializer would
+// refuse, or that this table cannot establish it reads, or that was not read, leaves linked_by
+// empty with a finding, rather than pixi or the history's tool.
+func TestAMarkerNotEstablishedLeavesLinkedByEmpty(t *testing.T) {
+	noSystem(t)
+	history := "==> 2026-12-01 16:40:02 <==\n# cmd: /opt/bin/conda install openssl\n" +
+		"# conda version: 26.11.0\n+conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0\n"
+	for name, marker := range map[string]string{
+		"number hash": `{"manifest_path": "/a/pixi.toml", "environment_name": "default",
+			"pixi_version": "0.87.0", "environment_lock_file_hash": 17}`,
+		"object hash": `{"manifest_path": "/a/pixi.toml", "environment_name": "default",
+			"pixi_version": "0.87.0", "environment_lock_file_hash": {}}`,
+		"repeated field": `{"manifest_path": "/a/pixi.toml", "environment_name": "default",
+			"environment_name": "test", "pixi_version": "0.87.0",
+			"environment_lock_file_hash": "00"}`,
+		"unknown subdir": `{"manifest_path": "/a/pixi.toml", "environment_name": "default",
+			"pixi_version": "0.87.0", "environment_lock_file_hash": "00",
+			"resolved_platform": {"subdir": "osx-arm65", "virtual_packages": []}}`,
+		"detector values": `{"manifest_path": "/a/pixi.toml", "environment_name": "default",
+			"pixi_version": "0.87.0", "environment_lock_file_hash": "00",
+			"detector_virtual_packages": {"__cuda": "12.4"}}`,
+	} {
+		for _, withHistory := range []bool{false, true} {
+			home := filepath.Join(t.TempDir(), "alice")
+			env := filepath.Join(home, ".conda", "envs", "e")
+			writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
+			testutil.WriteFile(t, filepath.Join(env, condaMetaDir, pixiMarker), marker)
+			if withHistory {
+				testutil.WriteFile(t, filepath.Join(env, historyFile), history)
+			}
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			got, warned := packages(rows), warnings(rows)
+			if len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" || len(warned) != 1 ||
+				!strings.HasPrefix(warned[0], pixiMarkerFile+": ") {
+				t.Errorf("%s, history %v: packages %q, warnings %q, want openssl with no linked_by, "+
+					"incomplete, and the marker finding", name, withHistory, got, warned)
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "linked")
+	writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), history)
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "marker.txt"), pixiMarkerJSON)
+	if err := os.Symlink("marker.txt", filepath.Join(env, condaMetaDir, pixiMarker)); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" {
+		t.Errorf("refused marker: packages %q, want openssl with no linked_by and incomplete", got)
 	}
 }

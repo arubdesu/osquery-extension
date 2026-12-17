@@ -267,3 +267,32 @@ func TestParseRecordAllocationIsBounded(t *testing.T) {
 		t.Errorf("allocated %d bytes for a %d-byte record, want at most 1 MiB", allocated, len(data))
 	}
 }
+
+// TestPixiMarkerValid: the markers pixi v0.87.0 writes are accepted, and a marker its derived
+// deserializer refuses, or one this table cannot establish it reads, is not.
+func TestPixiMarkerValid(t *testing.T) {
+	base := `"manifest_path": "/a/pixi.toml", "environment_name": "default", "pixi_version": "0.87.0", "environment_lock_file_hash": "00"`
+	for marker, want := range map[string]bool{
+		`{` + base + `}`: true,
+		`{` + base + `, "resolved_platform": null, "minimum_supported_platform": null}`:                                                                            true,
+		`{` + base + `, "resolved_platform": {"name": "osx-arm64", "subdir": "osx-arm64", "virtual_packages": ["__osx=14.5=0", "__unix=0=0", "__archspec=1=m1"]}}`: true,
+		`{` + base + `, "minimum_supported_platform": {"subdir": "linux-64", "requirements": ["__glibc >=2.17", "not a spec"]}}`:                                   true,
+		`{` + base + `, "source_fingerprints": {"tool": 18446744073709551615}, "detector_virtual_packages": {}, "unknown": [1]}`:                                   true,
+		`{` + base + `, "source_fingerprints": {"tool": 18446744073709551616}}`:                                                                                    false,
+		`{` + base + `, "source_fingerprints": {"tool": 1.0}}`:                                                                                                     false,
+		`{` + base + `, "source_fingerprints": null}`:                                                                                                              false,
+		`{` + base + `, "resolved_platform": {"name": "osx", "subdir": "osx-arm64", "virtual_packages": []}}`:                                                      false,
+		`{` + base + `, "resolved_platform": {"subdir": "osx-arm64"}}`:                                                                                             false,
+		`{` + base + `, "resolved_platform": {"subdir": "osx-arm64", "virtual_packages": ["__osx=x"]}}`:                                                            false,
+		`{` + base + `, "minimum_supported_platform": {"subdir": "linux-64", "requirements": null}}`:                                                               false,
+		`{` + base + `, "environment_lock_file_hash": "01"}`:                                                                                                       false,
+		`{"manifest_path": "/a/pixi.toml", "environment_name": "default", "pixi_version": "0.87.0", "environment_lock_file_hash": null}`:                           false,
+		`{"manifest_path": "/a/pixi.toml", "environment_name": "\ud800", "pixi_version": "0.87.0", "environment_lock_file_hash": "00"}`:                            false,
+		`{"manifest_path": "/a/pixi.toml", "environment_name": "\ud83d\ude00", "pixi_version": "0.87.0", "environment_lock_file_hash": "00"}`:                      true,
+		`{"manifest_path": "/a/pixi.toml", "environment_name": "\\ud800", "pixi_version": "0.87.0", "environment_lock_file_hash": "00"}`:                           true,
+	} {
+		if got := pixiMarkerValid([]byte(marker)); got != want {
+			t.Errorf("pixiMarkerValid(%s) = %v, want %v", marker, got, want)
+		}
+	}
+}

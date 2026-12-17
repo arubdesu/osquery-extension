@@ -2,7 +2,6 @@ package conda_packages
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -621,14 +619,23 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	if !cont() {
 		return nil, true
 	}
-	pixi := false
+	// pixi is a marker that is pixi's EnvironmentFile. A marker that is there and was not read, or
+	// that pixiMarkerValid does not accept, is a finding, and leaves linked_by empty rather than
+	// taken from the history, which pixi's marker would have overruled.
+	pixi, markerUndecided := false, false
 	data, readErr = fsscan.ReadProjectFile(root, metaRel, pixiMarker,
 		seams.ReadOpts(maxMarkerSize, owner))
 	switch {
 	case readErr == nil:
 		pixi = pixiMarkerValid(data)
+		if !pixi {
+			markerUndecided = true
+			findings = append(findings, diag(pixiMarkerFile,
+				projectscan.Warning{Code: warnPixiMarkerUndecided}))
+		}
 	case absent(readErr):
 	default:
+		markerUndecided = true
 		findings = append(findings, diag(pixiMarkerFile, readFailure(readErr, maxMarkerSize)))
 	}
 	// pixi rewrites conda-meta/history with a line that is no revision each time it updates an
@@ -641,7 +648,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		switch {
 		case pixiLinked:
 			return linkedByPixi
-		case !pixi && historyRead:
+		case !pixi && !markerUndecided && historyRead:
 			return history.linkedBy[entry.Name+"-"+entry.Version+"-"+entry.Build]
 		}
 		return ""
@@ -737,35 +744,6 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		rows = append(rows, row{ProjectPath: env.abs, Entry: entry, ScanComplete: complete})
 	}
 	return append(rows, findings...), stopped
-}
-
-// pixiMarkerValid reports whether conda-meta/pixi is the EnvironmentFile pixi writes, a JSON
-// object with its manifest_path, environment_name, pixi_version and environment_lock_file_hash
-// (write_environment_file in crates/pixi_core/src/environment/mod.rs at pixi v0.87.0). pixi
-// itself reads a marker that does not parse as one as no marker and removes it.
-func pixiMarkerValid(data []byte) bool {
-	if !utf8.Valid(data) || jsonTooDeep(data) || !json.Valid(data) {
-		return false
-	}
-	fields := map[string][]byte{"manifest_path": nil, "environment_name": nil, "pixi_version": nil,
-		"environment_lock_file_hash": nil}
-	if !jsonMembers(data, func(key string, value []byte) bool {
-		if _, keep := fields[key]; keep {
-			fields[key] = value
-		}
-		return true
-	}) {
-		return false
-	}
-	for key, value := range fields {
-		if _, isString := jsonString(value); key != "environment_lock_file_hash" && !isString {
-			return false
-		}
-		if jsonNull(value) {
-			return false
-		}
-	}
-	return true
 }
 
 // systemRows lists the packages of the environments at the system locations, with no user, and
