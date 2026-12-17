@@ -680,3 +680,72 @@ func TestAGitSuffixBesideAnEscape(t *testing.T) {
 		t.Errorf("%%20 with and without .git: %+v, want two rows and a value counted", result)
 	}
 }
+
+// TestSourcesRustURLReadsAsOne: two records of one name and version whose sources rust-url parses
+// to one URL, by a default port, the case of the scheme or host, a dot segment, an empty path or
+// stripped white space, are one package ID to Cargo, which refuses the file. Sources it parses to
+// different URLs, or that this table does not decide, are not refused.
+func TestSourcesRustURLReadsAsOne(t *testing.T) {
+	record := func(source string) string {
+		return "[[package]]\nname = \"foo\"\nversion = \"1.0.0\"\nsource = " + strconv.Quote(source) + "\n\n"
+	}
+	const index = "registry+https://example.com/index"
+	for name, pair := range map[string][2]string{
+		"a default https port":  {"registry+https://example.com:443/index", index},
+		"a default http port":   {"registry+http://example.com:80/index", "registry+http://example.com/index"},
+		"a dot segment":         {"registry+https://example.com/a/../index", index},
+		"a single dot segment":  {"registry+https://example.com/./index", index},
+		"the scheme's case":     {"registry+HTTPS://example.com/index", index},
+		"the host's case":       {"registry+https://EXAMPLE.com/index", index},
+		"a trailing space":      {index + " ", index},
+		"a tab":                 {"registry+https://exam\tple.com/index", index},
+		"an empty path":         {"registry+https://example.com", "registry+https://example.com/"},
+		"a git port and commit": {"git+https://example.com:443/o/r?branch=main#abc", "git+https://example.com/o/r?branch=main#abc"},
+	} {
+		if result := parseText(cargoLock(record(pair[0]), record(pair[1]))); !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	for name, pair := range map[string][2]string{
+		"a sparse port, which is not special": {"sparse+https://example.com:443/index/", "sparse+https://example.com/index/"},
+		"an ssh host's case":                  {"git+ssh://git@EXAMPLE.com/o/r", "git+ssh://git@example.com/o/r"},
+		"an encoded dot segment":              {"registry+https://example.com/a/%2e%2e/index", index},
+		"another port":                        {"registry+https://example.com:8443/index", index},
+		"another commit":                      {"git+https://example.com:443/o/r#abc", "git+https://example.com/o/r#def"},
+	} {
+		if result := parseText(cargoLock(record(pair[0]), record(pair[1]))); result.Malformed || len(result.Entries) != 2 {
+			t.Errorf("%s: %+v, want two listed rows", name, result)
+		}
+	}
+}
+
+// TestRound4LockFileValues: an unused patch with no source and a version the semver crate
+// refuses is counted, as Cargo refuses the file when the workspace has its name, the count of
+// dropped checksums does not depend on which record of one package comes first, and a file past
+// the record cap reports no checksum.
+func TestRound4LockFileValues(t *testing.T) {
+	result := parseText(cargoLock(registryPackage("demo", "0.1.0"), "[[patch.unused]]\nname = \"app\"\nversion = \"not-semver\"\n"))
+	if result.Malformed || result.Unchecked != 1 {
+		t.Errorf("an unused patch with no source and a bad version: %+v, want one unchecked value", result)
+	}
+	withChecksum := func(source, checksum string) string {
+		return "[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\nsource = \"" + source + "\"\nchecksum = \"" + checksum + "\"\n\n"
+	}
+	good, bad := withChecksum(cratesIO, testChecksum), withChecksum(cratesIO+"/", "abc")
+	first, second := parseText(cargoLock(good, bad)), parseText(cargoLock(bad, good))
+	if first.DroppedValues != second.DroppedValues || first.DroppedValues != 0 || len(first.Entries) != 1 ||
+		!first.Entries[0].ChecksumUnknown || !second.Entries[0].ChecksumUnknown {
+		t.Errorf("dropped checksums by order: %d and %d, want 0 for both with the checksum unknown",
+			first.DroppedValues, second.DroppedValues)
+	}
+	var built strings.Builder
+	built.WriteString("version = 4\n" + registryPackage("idna", "1.0.3"))
+	for index := range maxRecordsPerFile {
+		built.WriteString("[[package]]\nname = \"p" + strconv.Itoa(index) + "\"\nversion = \"x\"\n")
+	}
+	result = parseText(built.String())
+	if idna, found := entryNamed(result, "idna"); !result.RecordCapReached || !found || !idna.ChecksumUnknown ||
+		idna.ChecksumRecorded || idna.Checksum != "" {
+		t.Errorf("a file past the record cap: %+v, want idna's checksum unknown", idna)
+	}
+}

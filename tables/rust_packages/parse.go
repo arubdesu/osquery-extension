@@ -560,6 +560,87 @@ func sourceKey(kind, location string) (string, bool) {
 	return kind + "\x00" + reference + "\x00" + scheme + "://" + authority + path, true
 }
 
+// urlIdentity returns a `registry+` or `git+` source with an http or https URL in a form two
+// sources share only when rust-url parses their URLs to one URL, which Cargo compares
+// (`PartialEq for TomlLockfileSourceId`), for the rewrites this table follows: rust-url strips
+// leading and trailing C0 controls and spaces and removes tabs and newlines, lowercases the
+// scheme and the host, drops the scheme's default port, an empty path is `/`, and it removes `.`
+// and `..` path segments. Each step is one rust-url takes for every such URL, so two sources with
+// one identity are one URL to Cargo, or one of them is refused, and Cargo refuses the file either
+// way. It reports false for a source it does not decide: another kind or scheme, a backslash, a
+// host that is not ASCII or has `%` or brackets, or a `%2e` in the path. Two sources rust-url
+// reads as one that it does not catch, such as an encoded and a plain byte, keep the rules for a
+// source outside the allowlist.
+func urlIdentity(raw string) (string, bool) {
+	kind, rest, found := strings.Cut(raw, "+")
+	if !found || (kind != sourceRegistry && kind != sourceGit) {
+		return "", false
+	}
+	text := strings.Map(func(char rune) rune {
+		if char == '\t' || char == '\n' || char == '\r' {
+			return -1
+		}
+		return char
+	}, strings.TrimFunc(rest, func(char rune) bool { return char <= ' ' }))
+	schemeText, after, found := strings.Cut(text, "://")
+	scheme := strings.ToLower(schemeText)
+	if !found || (scheme != "http" && scheme != "https") || strings.Contains(text, `\`) || !isASCII(text) {
+		return "", false
+	}
+	end := strings.IndexAny(after, "/?#")
+	if end < 0 {
+		end = len(after)
+	}
+	authority, tail := after[:end], after[end:]
+	userinfo, hostPort := "", authority
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		userinfo, hostPort = authority[:at+1], authority[at+1:]
+	}
+	host, port, hasPort := strings.Cut(hostPort, ":")
+	if host == "" || strings.ContainsAny(host, "%[]") {
+		return "", false
+	}
+	host = strings.ToLower(host)
+	if hasPort && (scheme == "https" && port == "443" || scheme == "http" && port == "80") {
+		hasPort = false
+	}
+	if hasPort {
+		host += ":" + port
+	}
+	pathEnd := strings.IndexAny(tail, "?#")
+	if pathEnd < 0 {
+		pathEnd = len(tail)
+	}
+	path, suffix := tail[:pathEnd], tail[pathEnd:]
+	if strings.Contains(strings.ToLower(path), "%2e") {
+		return "", false
+	}
+	if path == "" {
+		path = "/"
+	}
+	// A `..` segment removes the one before it, and a `.` or `..` last segment leaves a trailing
+	// `/`, as the URL standard's path state does.
+	segments := strings.Split(path[1:], "/")
+	kept := make([]string, 0, len(segments))
+	for index, segment := range segments {
+		last := index == len(segments)-1
+		switch segment {
+		case "..":
+			if len(kept) > 0 {
+				kept = kept[:len(kept)-1]
+			}
+			fallthrough
+		case ".":
+			if last {
+				kept = append(kept, "")
+			}
+		default:
+			kept = append(kept, segment)
+		}
+	}
+	return kind + "+" + scheme + "://" + userinfo + host + "/" + strings.Join(kept, "/") + suffix, true
+}
+
 // finish returns the result with its entries sorted by name, version, kind and host, so the order
 // depends on the file's content and not on the order of its records.
 func finish(result parseResult) parseResult {

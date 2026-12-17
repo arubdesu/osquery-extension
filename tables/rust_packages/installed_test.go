@@ -248,7 +248,7 @@ func TestInstallDetailsCargoDidNotRecord(t *testing.T) {
 	}
 	details = parseInstallDetails([]byte(`{"installs":{"` + ripgrepKey + `":` + installInfo(`"rg"`, "", "release") +
 		`,"stale 1.0.0 (registry+http://bad host/)":` + installInfo(`"s"`, "", "release") + `}}`))
-	if details.Malformed || details.Unchecked || uncheckedElsewhere(installs, details.Records) != 1 {
+	if details.Malformed || details.Unchecked || uncheckedDetails(details.Records) != 1 {
 		t.Errorf("an unchecked key no package has: %+v, want it counted", details)
 	}
 }
@@ -430,5 +430,37 @@ func TestInstalledRowsReachTheTable(t *testing.T) {
 	claudeList(t, empty)
 	if rows := run(t, roster(map[string]string{"bob": empty}), table.QueryContext{}); len(rows) != 0 {
 		t.Errorf("rows = %v, want nothing for a home with no .cargo", rows)
+	}
+}
+
+// TestRound4InstallRecords: two .crates.toml keys whose sources rust-url parses to one URL are one
+// row, and a .crates2.json with any key outside the URL allowlist gives no package build details,
+// whatever package the key names, as Cargo may refuse the whole file for it.
+func TestRound4InstallRecords(t *testing.T) {
+	installs, result := parseInstallRecord([]byte("[v1]\n\"tool 1.0.0 (registry+https://example.com:443/index)\" = [\"a\"]\n" +
+		"\"tool 1.0.0 (registry+https://example.com/index)\" = [\"b\"]\n" +
+		"\"tool 1.0.0 (registry+https://example.com/./index)\" = [\"c\"]\n"))
+	if len(installs) != 1 || installs[0].entry.BinariesKnown || result.Unchecked == 0 {
+		t.Errorf("one URL in three keys: installs = %+v, result = %+v, want one row with no executables", installs, result)
+	}
+	const bat = "bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)"
+	const badRipgrep = "ripgrep 14.1.1 (registry+https://:::/bad)"
+	for name, files := range map[string][2]string{
+		"an unchecked key of another listed package": {"[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n\"" + bat + "\" = [\"bat\"]\n",
+			`{"installs":{"` + bat + `":` + installInfo(`"bat"`, `"fast"`, "debug") + `,"` + badRipgrep + `":` +
+				installInfo(`"rg"`, "", "release") + `}}`},
+		"the same unchecked key in both files": {"[v1]\n\"" + badRipgrep + "\" = [\"rg\"]\n",
+			`{"installs":{"` + badRipgrep + `":` + installInfo(`"rg"`, "", "debug") + `}}`},
+	} {
+		rows := run(t, roster(map[string]string{"alice": cargoHome(t, files[0], files[1])}), table.QueryContext{})
+		warned := slices.ContainsFunc(warnings(rows), func(warning string) bool {
+			return strings.HasPrefix(warning, installDetailsFile+": "+warnSentences[warnValuesUnchecked])
+		})
+		for _, r := range rows {
+			if r["package_name"] != "" && (r["install_profile"] != "" || r["install_features"] != "") || !warned {
+				t.Errorf("%s: rows = %v, want no build details and an unchecked .crates2.json value", name, rows)
+				break
+			}
+		}
 	}
 }

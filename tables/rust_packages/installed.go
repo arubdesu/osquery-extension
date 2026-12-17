@@ -152,7 +152,7 @@ func installedRows(scope projectscan.HomeScope) []row {
 			default:
 				// A record Cargo may refuse the whole file for leaves every package without build
 				// details, as an unchecked file does.
-				unmatched, dropped := uncheckedElsewhere(installs, details.Records), 0
+				unmatched, dropped := uncheckedDetails(details.Records), 0
 				if unmatched == 0 {
 					unmatched, dropped = matchDetails(installs, details.Records)
 				}
@@ -301,9 +301,10 @@ func parseInstallRecord(data []byte) ([]installed, parseResult) {
 }
 
 // mergeInstalls lists keys Cargo reads as one PackageId once, with no host when their hosts
-// differ, and marks the executables of keys that may be one as not established. Keys are grouped by name and version, so the work is linear:
-// within a group, equal canonical sources are one PackageId, and a source this table does not
-// canonicalize may equal any other.
+// differ, and marks the executables of keys that may be one as not established. Keys are grouped
+// by name and version, so the work is linear: within a group, equal canonical sources are one
+// PackageId, and so are sources rust-url parses to one URL (urlIdentity), and a source this table
+// does not canonicalize may equal any other.
 func mergeInstalls(installs []installed, result *parseResult) []installed {
 	groups := map[string][]int{}
 	for index, install := range installs {
@@ -316,23 +317,33 @@ func mergeInstalls(installs []installed, result *parseResult) []installed {
 		if len(members) < 2 {
 			continue
 		}
-		firstByKey := map[string]int{}
+		// firstByKey maps each canonical source, and firstByURL each source as rust-url parses it
+		// (urlIdentity), to the first key of the group with it.
+		firstByKey, firstByURL := map[string]int{}, map[string]int{}
 		unknown := false
 		for _, index := range members {
 			key := installs[index].id.source.Key
-			if key == "" {
-				unknown = true
-				continue
+			parts := strings.SplitN(installs[index].key, " ", 3)
+			parsed, decided := urlIdentity(strings.TrimSuffix(strings.TrimPrefix(parts[len(parts)-1], "("), ")"))
+			unknown = unknown || key == ""
+			first, seen := firstByKey[key]
+			if byURL, sameURL := firstByURL[parsed]; !seen && decided && sameURL {
+				first, seen = byURL, true
 			}
-			if first, seen := firstByKey[key]; seen {
+			if seen {
 				removed[index], doubtful[first] = true, true
 				// Which key's host Cargo fetched from is not established.
 				if installs[first].entry.Host != installs[index].entry.Host {
 					installs[first].entry.Host = ""
 				}
-				continue
+				index = first
 			}
-			firstByKey[key] = index
+			if _, present := firstByKey[key]; key != "" && !present {
+				firstByKey[key] = index
+			}
+			if _, present := firstByURL[parsed]; decided && !present {
+				firstByURL[parsed] = index
+			}
 		}
 		for _, index := range members {
 			doubtful[index] = doubtful[index] || unknown
@@ -659,18 +670,13 @@ func readStrings(decoder *json.Decoder) ([]string, error) {
 	return values, err
 }
 
-// uncheckedElsewhere counts the .crates2.json records with a source outside the URL allowlist
-// whose name and version no installed package has. Cargo reads every key's source before sync_v1
-// removes the records .crates.toml does not list, so it may refuse the file for one, and
-// matchDetails counts the others.
-func uncheckedElsewhere(installs []installed, records map[string]detailRecord) int {
-	listed := make(map[string]bool, len(installs))
-	for _, install := range installs {
-		listed[install.id.name+" "+install.id.version] = true
-	}
+// uncheckedDetails counts the .crates2.json records with a source outside the URL allowlist.
+// Cargo reads every key's source before sync_v1 removes the records .crates.toml does not list, so
+// it may refuse the whole file for any one of them, whichever package it names.
+func uncheckedDetails(records map[string]detailRecord) int {
 	count := 0
 	for _, record := range records {
-		if record.id.source.Unchecked && !listed[record.id.name+" "+record.id.version] {
+		if record.id.source.Unchecked {
 			count++
 		}
 	}

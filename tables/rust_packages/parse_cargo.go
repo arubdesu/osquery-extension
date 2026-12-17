@@ -272,6 +272,15 @@ func parseCargo(data []byte) parseResult {
 			return parseResult{Malformed: true}
 		}
 		seen[identity] = struct{}{}
+		// rust-url reads some sources written differently as one URL, which Cargo compares, so a
+		// second record with one is the same package ID too.
+		if parsed, decided := urlIdentity(record.sourceText); record.hasSource && decided {
+			identity = record.name + "\x00" + record.version + "\x00url\x00" + parsed
+			if _, repeat := seen[identity]; repeat {
+				return parseResult{Malformed: true}
+			}
+			seen[identity] = struct{}{}
+		}
 		// Cargo reads the version of every package it keeps, and asserts that a replaced package
 		// has no dependencies.
 		if record.hasSource && (!semverVersion(record.version) ||
@@ -344,7 +353,7 @@ func parseCargo(data []byte) parseResult {
 		uncleanIdentities[identity] = uncleanIdentities[identity] || !record.source.Clean
 	}
 	identities := map[string]int{}
-	merged := map[int]bool{}
+	merged, checksumDroppedAt := map[int]bool{}, map[int]bool{}
 	for index, record := range records {
 		identity := recordIdentities[index]
 		if replaced(record, edges) || replacedIdentities[identity] || !validName(record.name) {
@@ -393,6 +402,7 @@ func parseCargo(data []byte) parseResult {
 				entry.Checksum = strings.Clone(checksum.value)
 			} else {
 				checksumDropped = true
+				checksumDroppedAt[len(result.Entries)] = true
 			}
 		}
 		for _, dropped := range []bool{sourceDropped, checksumDropped} {
@@ -402,10 +412,15 @@ func parseCargo(data []byte) parseResult {
 		}
 		result.Entries = append(result.Entries, entry)
 	}
+	// A merged package's checksum is withheld as unknown, whichever record came first, so a
+	// checksum the first record failed its check with is not also counted as dropped.
 	for at := range merged {
 		entry := &result.Entries[at]
 		entry.ChecksumRecorded, entry.Checksum, entry.ChecksumUnknown = false, "", true
 		result.Unchecked++
+		if checksumDroppedAt[at] {
+			result.DroppedValues--
+		}
 	}
 	result.records = records
 	return finish(result)
@@ -498,7 +513,8 @@ func readMetadataKeys(value any) ([]metadataKey, bool) {
 // readPatches checks the `[patch]` table's unused patches, which are not listed, as Cargo reads
 // them: `unused` must be an array of package records, and Cargo reads the version of each one with
 // a source. It reports false when Cargo refuses the table, and counts each source outside the
-// allowlist in an unused patch, its dependency edges and its replacement in result.Unchecked.
+// allowlist in an unused patch, its dependency edges and its replacement, and each unused patch
+// with no source and a version the semver crate refuses, in result.Unchecked.
 func readPatches(document map[string]any, result *parseResult) bool {
 	value, present := document["patch"]
 	if !present {
@@ -530,6 +546,12 @@ func readPatches(document map[string]any, result *parseResult) bool {
 		if record.hasSource && record.source.Unchecked {
 			result.Unchecked++
 		}
+		// Cargo reads the version of an unused patch with no source when the workspace has a path
+		// package of its name (`get_source_id`), and refuses the file if the semver crate refuses
+		// it, and skips the patch otherwise.
+		if !record.hasSource && !semverVersion(record.version) {
+			result.Unchecked++
+		}
 	}
 	return true
 }
@@ -553,7 +575,13 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	result *parseResult) []checksumFor {
 	checksums := make([]checksumFor, len(records))
 	if len(keys) == 0 {
+		// A record past the record cap may be another record of a listed package, which leaves
+		// its checksum to the order of the records, so a file not read to its end reports none.
 		for index, record := range records {
+			if truncated {
+				checksums[index] = checksumFor{unknown: true}
+				continue
+			}
 			checksums[index] = checksumFor{recorded: record.hasChecksum, value: record.checksum}
 		}
 		return checksums
