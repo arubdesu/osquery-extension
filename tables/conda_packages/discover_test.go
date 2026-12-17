@@ -100,7 +100,8 @@ func TestAnEnvironmentFoundTwiceIsReadOnce(t *testing.T) {
 }
 
 // TestPixiMarkerMustBePixis: a conda-meta/pixi that is a directory, or a file that is not pixi's
-// EnvironmentFile, does not establish pixi, and is a finding that leaves linked_by empty.
+// EnvironmentFile, is a finding that leaves linked_by empty. pixi's own marker leaves linked_by
+// empty too, without a finding.
 func TestPixiMarkerMustBePixis(t *testing.T) {
 	noSystem(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -118,7 +119,7 @@ func TestPixiMarkerMustBePixis(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(marked, condaMetaDir, pixiMarker), pixiMarkerJSON)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got := packages(rows)
-	want := []string{"tk@8.6.13 home_location pixi 1", "zlib@1.3.1 home_location  0"}
+	want := []string{"tk@8.6.13 home_location  1", "zlib@1.3.1 home_location  0"}
 	if len(got) != 3 || got[0] != "openssl@3.4.0 home_location  0" || !reflect.DeepEqual(got[1:], want) {
 		t.Errorf("packages = %q, want openssl undetermined and incomplete, then %q", got, want)
 	}
@@ -1258,28 +1259,27 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 
 // TestAStopBeforeTheHistoryIsReadAgainIsAStop: a stop before either of the second reads of the
 // history and pixi's marker opens nothing more, leaves the rows incomplete without linked_by, and
-// reports the stop rather than a changed history.
+// reports the stop rather than a changed history. The history establishes conda, so each case
+// reaches the recheck: the first stops before the history's second read, the second before the
+// marker's, where a missing check would leave the absent marker read as unchanged and keep conda.
 func TestAStopBeforeTheHistoryIsReadAgainIsAStop(t *testing.T) {
 	for _, stopAt := range []int{1, 2} {
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
 		writeRecord(t, env, "demo", "1.0", "0")
-		testutil.WriteFile(t, filepath.Join(env, historyFile), "// pixi wrote this\n")
-		testutil.WriteFile(t, filepath.Join(env, pixiMarkerFile), pixiMarkerJSON)
-		historyReads, markerReads, recordRead := 0, 0, false
+		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+		historyReads, recordRead := 0, false
 		saved := seams
 		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
 			switch filepath.Base(file.Name()) {
 			case filepath.Base(historyFile):
 				historyReads++
-			case filepath.Base(pixiMarkerFile):
-				markerReads++
 			case "demo-1.0-0.json":
 				recordRead = true
 			}
 			return false, nil
 		}
-		// The first stop comes before the history's second read, the second before the marker's.
 		cont := func() bool {
 			return !recordRead || (stopAt == 2 && historyReads < 2)
 		}
@@ -1287,12 +1287,11 @@ func TestAStopBeforeTheHistoryIsReadAgainIsAStop(t *testing.T) {
 			environment{rel: filepath.Join(".conda", "envs", "e"), abs: env, source: sourceHomeLocation},
 			cont, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
 		seams = saved
-		wantHistory := stopAt
 		if !stopped || len(rows) != 1 || rows[0].ScanComplete || rows[0].Entry.LinkedBy != "" ||
-			markerReads != 1 || historyReads != wantHistory {
-			t.Errorf("stop at %d: rows %+v, stopped %v, history read %d times, marker %d, want one "+
-				"incomplete row without linked_by, a stop, the history read %d times and the marker once",
-				stopAt, rows, stopped, historyReads, markerReads, wantHistory)
+			historyReads != stopAt {
+			t.Errorf("stop at %d: rows %+v, stopped %v, history read %d times, want one incomplete "+
+				"row without linked_by, a stop, and the history read %d times",
+				stopAt, rows, stopped, historyReads, stopAt)
 		}
 	}
 }
@@ -1415,44 +1414,28 @@ func TestARecordAddedWhileReadLeavesItsEnvironmentIncomplete(t *testing.T) {
 // (create_history_file in crates/pixi_core/src/environment/conda_metadata.rs).
 const pixiHistory = "// not relevant for pixi but for `conda run -p`"
 
-// TestAPixiRecordNewerThanTheHistoryIsNotPixis: in a pixi environment, a record modified after
-// pixi last rewrote the history, such as one conda wrote before appending its revision, does not
-// take pixi as its linked_by, and is counted, while a record older than the history does. With no
-// history, no record is established as pixi's.
-func TestAPixiRecordNewerThanTheHistoryIsNotPixis(t *testing.T) {
+// TestAPixiEnvironmentNeverClaimsPixi: pixi erases the history's revisions after each update and
+// keeps a record conda linked that matches its lock file, so nothing establishes pixi as the tool
+// that linked a package, whatever the records' and the history's modification times are. Its
+// rows have no linked_by, are complete, and nothing is counted.
+func TestAPixiEnvironmentNeverClaimsPixi(t *testing.T) {
 	noSystem(t)
 	for _, withHistory := range []bool{true, false} {
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
 		writeRecord(t, env, "tk", "8.6.13", "h5083fa2_1")
-		writeRecord(t, env, "zlib", "1.3.1", "h8359307_2")
 		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, pixiMarker), pixiMarkerJSON)
-		pixiTime := time.Now().Add(-time.Hour)
-		for _, name := range []string{"tk-8.6.13-h5083fa2_1.json", "zlib-1.3.1-h8359307_2.json"} {
-			if err := os.Chtimes(filepath.Join(env, condaMetaDir, name), pixiTime, pixiTime); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if withHistory {
-			history := filepath.Join(env, historyFile)
-			testutil.WriteFile(t, history, pixiHistory)
-			if err := os.Chtimes(history, pixiTime, pixiTime); err != nil {
-				t.Fatal(err)
-			}
-		}
-		later := pixiTime.Add(time.Minute)
-		if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-h8359307_2.json"), later, later); err != nil {
+		recordTime := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(env, condaMetaDir, "tk-8.6.13-h5083fa2_1.json"), recordTime, recordTime); err != nil {
 			t.Fatal(err)
 		}
-		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
-		want, count := []string{"tk@8.6.13 home_location pixi 0", "zlib@1.3.1 home_location  0"}, "[count=1]"
-		if !withHistory {
-			want, count = []string{"tk@8.6.13 home_location  0", "zlib@1.3.1 home_location  0"}, "[count=2]"
+		if withHistory {
+			testutil.WriteFile(t, filepath.Join(env, historyFile), pixiHistory)
 		}
-		if !reflect.DeepEqual(got, want) || !strings.Contains(warned, "after pixi last rewrote") ||
-			!strings.Contains(warned, count) {
-			t.Errorf("history %v: packages %q, warnings %q, want %q and %s", withHistory, got, warned, want, count)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got, warned := packages(rows), warnings(rows); !reflect.DeepEqual(got, []string{"tk@8.6.13 home_location  1"}) ||
+			len(warned) != 0 {
+			t.Errorf("history %v: packages %q, warnings %q, want tk complete without linked_by", withHistory, got, warned)
 		}
 	}
 }

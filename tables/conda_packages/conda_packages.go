@@ -64,9 +64,9 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		// disk.
 		table.TextColumn("md5"),
 		table.TextColumn("sha256"),
-		// conda, mamba (mamba or micromamba) or pixi when the environment's conda-meta/history,
-		// or pixi's marker, establishes which tool last linked this exact package, and empty
-		// when it does not. See the table README for the rule.
+		// conda or mamba (mamba or micromamba) when the environment's conda-meta/history
+		// establishes which tool last linked this exact package, and empty when it does not,
+		// which includes every package in a pixi environment. See the table README for the rule.
 		table.TextColumn("linked_by"),
 		// The environment's directory, its prefix.
 		table.TextColumn("environment_path"),
@@ -202,7 +202,7 @@ var (
 	allowedSources = map[string]struct{}{sourceEnvironmentsList: {}, sourceHomeLocation: {},
 		sourceProject: {}, sourceSystemLocation: {}}
 	allowedKinds    = map[string]struct{}{kindRemote: {}, kindLocal: {}}
-	allowedLinkedBy = map[string]struct{}{linkedByConda: {}, linkedByMamba: {}, linkedByPixi: {}}
+	allowedLinkedBy = map[string]struct{}{linkedByConda: {}, linkedByMamba: {}}
 )
 
 // publish converts a row to the strings osquery receives, applying each column's rule.

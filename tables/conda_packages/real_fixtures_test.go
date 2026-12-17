@@ -52,7 +52,7 @@ func copyFixtureHome(t *testing.T) string {
 }
 
 // TestRealFixtureEnvironments: the fixture home's conda, libmamba and pixi environments are listed
-// with the tool each history or marker establishes, a conda package followed by a libmamba
+// with the tool each history establishes, none for pixi's, a conda package followed by a libmamba
 // revision has its tool withheld, the corp-tool channel's token is never
 // reported and drops the channel, and its url's host is still reported. The channel conda writes,
 // its base URL and the record's subdir, is reported without the subdir.
@@ -62,7 +62,7 @@ func TestRealFixtureEnvironments(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{
 		"corp-tool@1.0.2 home_location mamba 0",
-		"cuda-version@12.6 project pixi 1",
+		"cuda-version@12.6 project  1",
 		"libblas@3.9.0 home_location mamba 1",
 		"openssl@3.4.0 home_location  0",
 		"python@3.12.7 home_location  0",

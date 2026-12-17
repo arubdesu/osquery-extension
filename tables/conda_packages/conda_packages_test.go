@@ -172,8 +172,8 @@ const pixiMarkerJSON = `{"manifest_path": "/Users/alice/app/pixi.toml", "environ
   "pixi_version": "0.87.0", "environment_lock_file_hash": "0000000000000000"}`
 
 // TestListsPixiEnvironmentsInProjects: a recorded project's .pixi/envs environments are listed
-// with the project as project_path, linked by pixi when pixi's marker is there and its history
-// has no revision, and undetermined once conda added a revision.
+// with the project as project_path, and pixi's marker leaves linked_by empty, whether or not
+// conda added a revision.
 func TestListsPixiEnvironmentsInProjects(t *testing.T) {
 	noSystem(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -189,7 +189,7 @@ func TestListsPixiEnvironmentsInProjects(t *testing.T) {
 		"# cmd: conda install -p . pytest\n# conda version: 26.11.0\n+conda-forge/noarch::pytest-8.3.4-pyhd8ed1ab_1\n")
 	writeClaudeProjects(t, home, project)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	want := []string{"cuda-version@12.6 project pixi 1", "pytest@8.3.4 project  1"}
+	want := []string{"cuda-version@12.6 project  1", "pytest@8.3.4 project  1"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("packages = %q, want %q", got, want)
 	}

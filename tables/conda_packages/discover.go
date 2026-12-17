@@ -935,7 +935,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		return findings, true
 	}
 	var history historyResult
-	hasHistory, historyRead := true, false
+	historyRead := false
 	data, readErr := fsscan.ReadProjectFile(root, metaRel, filepath.Base(historyFile),
 		seams.ReadOpts(maxHistorySize, owner))
 	historyFirst := readOf(data, readErr)
@@ -948,16 +948,16 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				projectscan.Warning{Code: warnHistoryUndecided}))
 		}
 	case absent(readErr):
-		hasHistory = false
 	default:
 		findings = append(findings, diag(historyFile, readFailure(readErr, maxHistorySize)))
 	}
 	if !cont() {
 		return findings, true
 	}
-	// pixi is a marker that is pixi's EnvironmentFile. A marker that is there and was not read, or
-	// that pixiMarkerValid does not accept, is a finding, and leaves linked_by empty rather than
-	// taken from the history, which pixi's marker would have overruled.
+	// pixi is a marker that is pixi's EnvironmentFile, which leaves linked_by empty, see below. A
+	// marker that is there and was not read, or that pixiMarkerValid does not accept, is a
+	// finding, and leaves linked_by empty rather than taken from the history, as the environment
+	// may be pixi's.
 	pixi, markerUndecided := false, false
 	data, readErr = fsscan.ReadProjectFile(root, metaRel, pixiMarker,
 		seams.ReadOpts(maxMarkerSize, owner))
@@ -975,11 +975,16 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		markerUndecided = true
 		findings = append(findings, diag(pixiMarkerFile, readFailure(readErr, maxMarkerSize)))
 	}
-	// pixi rewrites conda-meta/history with a line that is no revision each time it updates an
-	// environment, and makes the environment match its lock file, so a marked environment whose
-	// history has no revision is one pixi last changed. One with revisions was changed by conda or
-	// a mamba since, and which of its packages pixi linked is not established.
-	pixiLinked := pixi && (historyRead || !hasHistory) && history.revisions == 0
+	// pixi's marker never establishes pixi as the tool that linked a package. pixi rewrites
+	// conda-meta/history with a line that is no revision after each update, erasing the revisions
+	// conda or a mamba wrote, and rattler's installer keeps an installed record that matches the
+	// lock file (create_history_file after install_pixi_environment in update_prefix_conda,
+	// crates/pixi_core/src/environment/conda_prefix.rs and conda_metadata.rs at pixi v0.87.0).
+	// So a package conda linked into a pixi environment, such as with `--force-reinstall`, is
+	// kept by pixi's next update, and nothing in the environment, its records' or the history's
+	// modification times included, tells it from one pixi linked. A marked environment's
+	// linked_by is empty, as for any environment whose ledger does not establish the tool, and
+	// not counted.
 	// versionUnknown counts the listed packages whose linked_by the history would decide and
 	// leaves empty, as their revision states a conda version conda does not write.
 	// subdirContradicted counts those whose last history line states another subdir than the
@@ -990,8 +995,6 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	versionUnknown, subdirContradicted, relinkUnconfirmed := 0, 0, 0
 	linkedBy := func(entry condaEntry) string {
 		switch {
-		case pixiLinked:
-			return linkedByPixi
 		case !pixi && !markerUndecided && historyRead:
 			dist := entry.Name + "-" + entry.Version + "-" + entry.Build
 			if history.versionUnknown[dist] {
@@ -1069,42 +1072,6 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
 	}
-	// pixi rewrites the history after it links an environment's packages (create_history_file
-	// after install_pixi_environment in update_prefix_conda, crates/pixi_core/src/environment/
-	// conda_prefix.rs at pixi v0.87.0), and conda writes a package's record before it appends the
-	// revision that links it (the record action group runs before the register group, which
-	// holds UpdateHistoryAction, in conda/core/link.py at 26.11.0). So a record written after
-	// the history's last change is one pixi did not write, such as one conda is linking into a
-	// pixi environment whose revision is not written yet, and the marker does not establish who
-	// linked it. Each record pixi would be claimed for is therefore stated, after the history,
-	// and its linked_by is pixi only when it was last modified no later than the history. One
-	// modified later, or one whose time could not be read, and every one when the history could
-	// not be stated or is absent, has its linked_by withheld and counted. A stop leaves the rest
-	// withheld, with the stop as the reason.
-	pixiUnconfirmed := 0
-	if pixiLinked {
-		historyTime, historyStated := time.Time{}, false
-		if cont() {
-			historyTime, historyStated = modTime(root, filepath.Join(metaRel, filepath.Base(historyFile)))
-		} else {
-			stopped = true
-		}
-		for index := range listed {
-			if listed[index].LinkedBy != linkedByPixi {
-				continue
-			}
-			if stopped || !cont() {
-				stopped = true
-				listed[index].LinkedBy = ""
-				continue
-			}
-			recordTime, recordStated := modTime(root, filepath.Join(metaRel, listed[index].RecordFile))
-			if !historyStated || !recordStated || recordTime.After(historyTime) {
-				listed[index].LinkedBy = ""
-				pixiUnconfirmed++
-			}
-		}
-	}
 	// The history and the marker are read again once the records are, when a listed package has a
 	// linked_by, and when either read differs from the first, the history was appended to or the
 	// environment was replaced, such as removed and created again by another tool, meanwhile, so
@@ -1163,8 +1130,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnHistoryVersionUnknown, versionUnknown, historyFile},
 		{warnHistorySubdirContradicted, subdirContradicted, historyFile},
 		{warnHistoryRelinkUnconfirmed, relinkUnconfirmed, historyFile},
-		{warnHistoryChanged, historyChanged, condaMetaDir},
-		{warnPixiLinkUnconfirmed, pixiUnconfirmed, condaMetaDir}} {
+		{warnHistoryChanged, historyChanged, condaMetaDir}} {
 		if counted.count > 0 {
 			findings = append(findings, diag(counted.source,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))
@@ -1214,21 +1180,6 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			ScanComplete: complete && !unchecked[entry.RecordFile]})
 	}
 	return append(rows, findings...), stopped
-}
-
-// modTime returns the modification time of the file at rel below root, opened with links refused
-// at every component, and whether it could be read.
-func modTime(root, rel string) (time.Time, bool) {
-	file, err := fsscan.OpenBeneath(root, rel)
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return time.Time{}, false
-	}
-	return info.ModTime(), true
 }
 
 // recordNames returns the names in a conda-meta listing that conda reads as package records:

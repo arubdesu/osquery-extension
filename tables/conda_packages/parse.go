@@ -629,7 +629,6 @@ func localFileURL(location string) bool {
 const (
 	linkedByConda = "conda"
 	linkedByMamba = "mamba"
-	linkedByPixi  = "pixi"
 )
 
 // libmambaCondaVersion is the conda version libmamba writes in each history revision it adds,
