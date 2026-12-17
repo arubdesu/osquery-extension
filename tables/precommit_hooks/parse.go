@@ -428,6 +428,49 @@ type configReader struct {
 	// locations has what repoLocation reads from each distinct repository location, so a
 	// location named by many hooks, through aliases or a merge key, is read once.
 	locations map[string]readLocation
+	// verdicts has whether each distinct hook id, revision and language version can be reported,
+	// so a value named by many hooks, through aliases or a merge key, is checked once, and
+	// valueChecks counts the checks run.
+	verdicts    map[checkedValue]bool
+	valueChecks int
+}
+
+// checkedValue is a value and which of a hook's values it is.
+type checkedValue struct {
+	field hookField
+	value string
+}
+
+// hookField names the hook values slotOf checks.
+type hookField uint8
+
+const (
+	fieldHookID hookField = iota
+	fieldRev
+	fieldLanguageVersion
+)
+
+// hookFieldChecks has the check each hook value is given.
+var hookFieldChecks = [...]func(string) bool{
+	fieldHookID:          validHookID,
+	fieldRev:             validRev,
+	fieldLanguageVersion: validLanguageVersion,
+}
+
+// valid reports whether a hook value can be reported, running its check once for each distinct
+// value.
+func (reader *configReader) valid(field hookField, value string) bool {
+	key := checkedValue{field: field, value: value}
+	verdict, found := reader.verdicts[key]
+	if !found {
+		reader.valueChecks++
+		verdict = hookFieldChecks[field](value)
+		if reader.verdicts == nil {
+			reader.verdicts = map[checkedValue]bool{}
+		}
+		reader.verdicts[key] = verdict
+	}
+	return verdict
 }
 
 // readLocation is what repoLocation returns for one location.
@@ -880,7 +923,7 @@ func (slot hookSlot) hash(digest uint64) uint64 {
 // location that cannot be reported is left out.
 func (reader *configReader) slotOf(hook configHook) hookSlot {
 	special := hook.repo == repoLocal || hook.repo == repoMeta
-	if !validHookID(hook.hookID) || (!special && !validRev(hook.rev)) {
+	if !reader.valid(fieldHookID, hook.hookID) || (!special && !reader.valid(fieldRev, hook.rev)) {
 		return hookSlot{}
 	}
 	slot := hookSlot{listed: true, entry: hookEntry{Source: sourceConfig, HookID: hook.hookID,
@@ -896,7 +939,7 @@ func (reader *configReader) slotOf(hook configHook) hookSlot {
 	location, clean := read.location, read.clean
 	slot.entry.RepoKind, slot.entry.RepoHost, slot.locationLeft = location.Kind, location.Host, !clean
 	if hook.hasLanguageVersion {
-		if validLanguageVersion(hook.languageVersion) {
+		if reader.valid(fieldLanguageVersion, hook.languageVersion) {
 			slot.entry.LanguageVersion = hook.languageVersion
 		} else {
 			slot.versionLeft = true

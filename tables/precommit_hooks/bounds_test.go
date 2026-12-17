@@ -196,3 +196,49 @@ func TestEmptyTaggedScalarsUnderMergeKeysReadTheSourceOnce(t *testing.T) {
 		t.Errorf("parse took %v", elapsed)
 	}
 }
+
+// aliasedTokenLikeHooks is 500 repos items, each an alias to one item whose hooks are 500 aliases
+// to one hook, so 250,000 hooks name one id, revision and language version. Each value starts
+// with `eyJ`, which makes the credential check run its full pattern. With merge, the hook takes
+// its values through a merge key, so the file is read for both PyYAML versions.
+func aliasedTokenLikeHooks(merge bool) string {
+	aliases := func(name string) string {
+		return strings.TrimSuffix(strings.Repeat("*"+name+", ", 500), ", ")
+	}
+	hook, name := "d: &d {id: eyJ"+strings.Repeat("a", 125)+", language_version: eyJ"+
+		strings.Repeat("c", 61)+"}\n", "d"
+	if merge {
+		hook, name = hook+"h: &h {<<: *d}\n", "h"
+	}
+	return hook + "l: &l [" + aliases(name) + "]\nr: &r {repo: https://example.com/a, rev: eyJ" +
+		strings.Repeat("b", 125) + ", hooks: *l}\nrepos: [" + aliases("r") + "]\n"
+}
+
+// TestAliasedHookValuesAreCheckedOnce: a hook id, revision and language version that hundreds of
+// thousands of hooks name through aliases are each checked once, and the file parses in well under
+// the time checking each hook's values took.
+func TestAliasedHookValuesAreCheckedOnce(t *testing.T) {
+	data := aliasedTokenLikeHooks(false)
+	document, err := loadDocument([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := newConstruction([]byte(data))
+	reader := configReader{builds: []*construction{build}}
+	if err := build.run(document); err != nil {
+		t.Fatal(err)
+	}
+	// The three values, and the empty id of the hook the work limit stops reading.
+	if err := reader.read(document); limitOf(err) == 0 || reader.valueChecks > 4 {
+		t.Errorf("read = %v, %d value checks, want a work limit and at most 4", err,
+			reader.valueChecks)
+	}
+	for _, merge := range []bool{false, true} {
+		start := time.Now()
+		result := parseConfig([]byte(aliasedTokenLikeHooks(merge)))
+		if elapsed := time.Since(start); !result.Truncated || (!raceEnabled && elapsed > 2*time.Second) {
+			t.Errorf("merge %v: truncated %v after %v, want truncated within 2s", merge,
+				result.Truncated, elapsed)
+		}
+	}
+}
