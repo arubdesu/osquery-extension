@@ -322,8 +322,8 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		shellValue, shellSet, decided := shellReading(data, key, key == keyWrapperSHA256)
 		ok = decided && javaSet == shellSet && javaValue == shellValue && powerShellPlain(data, key, javaSet)
 		if key == keyWrapperSHA256 {
-			cmdValue, cmdSet := forFReading(data, key)
-			ok = ok && cmdSet == javaSet && cmdValue == javaValue
+			cmdValue, cmdSet, cmdDecided := forFReading(data, key)
+			ok = ok && cmdDecided && cmdSet == javaSet && cmdValue == javaValue
 		}
 		if !ok {
 			differ++
@@ -662,8 +662,33 @@ func shellReading(data []byte, key string, first bool) (value string, set, decid
 // to the second token, and the last one wins. A blank line, and one whose first token starts with
 // FOR's end-of-line character ;, are skipped. A second token of two double quotes leaves the value
 // unset: mvnw.cmd starts from SET WRAPPER_SHA_256_SUM="" and checks the jar only IF NOT
-// %WRAPPER_SHA_256_SUM%=="", so that value skips the check.
-func forFReading(data []byte, key string) (value string, set bool) {
+// %WRAPPER_SHA_256_SUM%=="", so that value skips the check. cmd.exe's handling of a NUL byte
+// in FOR /F input is not documented: it can end the file there, end the line there or drop it.
+// A file with a NUL byte is read each of those ways, and decided is false when they differ, as a
+// NUL byte on an earlier line can hide a later wrapperSha256Sum.
+func forFReading(data []byte, key string) (value string, set, decided bool) {
+	nul := bytes.IndexByte(data, 0)
+	if nul < 0 {
+		value, set = forFLines(data, key)
+		return value, set, true
+	}
+	value, set = forFLines(data[:nul], key)
+	cut := make([]byte, 0, len(data)+1)
+	for rest := data; len(rest) > 0; {
+		var line []byte
+		line, rest = nextLine(rest)
+		if end := bytes.IndexByte(line, 0); end >= 0 {
+			line = line[:end]
+		}
+		cut = append(append(cut, line...), '\n')
+	}
+	cutValue, cutSet := forFLines(cut, key)
+	droppedValue, droppedSet := forFLines(withoutNUL(data), key)
+	return value, set, cutValue == value && cutSet == set && droppedValue == value && droppedSet == set
+}
+
+// forFLines is the FOR /F loop forFReading describes over data without NUL bytes.
+func forFLines(data []byte, key string) (value string, set bool) {
 	for rest := data; len(rest) > 0; {
 		var line []byte
 		line, rest = nextLine(rest)

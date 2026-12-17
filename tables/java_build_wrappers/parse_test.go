@@ -493,6 +493,7 @@ func TestMavenChecksumReadersDisagree(t *testing.T) {
 		"= inside the value":                  "wrapperSha256Sum=" + zeros + "=extra\n",
 		"two double quotes mvnw.cmd skips":    "wrapperSha256Sum=\"\"\n",
 		"two double quotes after a sum":       "wrapperSha256Sum=" + zeros + "\nwrapperSha256Sum=\"\"\n",
+		"NUL in a comment FOR /F may stop at": "# \x00\nwrapperSha256Sum=" + zeros + "\n",
 	} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\n" + data))
 		entry := parsedFile.Value.entry
@@ -500,6 +501,10 @@ func TestMavenChecksumReadersDisagree(t *testing.T) {
 			findingCodes(parsedFile)[warnReadersDiffer] != 1 {
 			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
 		}
+	}
+	// A NUL byte after the last wrapperSha256Sum line changes no FOR /F reading.
+	if entry := parseMaven([]byte("distributionUrl=" + mavenURL + "\nwrapperSha256Sum=" + zeros + "\nother=\x00\n")).Value.entry; entry.WrapperSHA256Recorded != "1" || entry.WrapperSHA256 != zeros {
+		t.Errorf("NUL after the checksum: got %+v", entry)
 	}
 	parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\ndistributionSha256Sum=\nwrapperSha256Sum=\n"))
 	entry := parsedFile.Value.entry
