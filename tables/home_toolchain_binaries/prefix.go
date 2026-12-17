@@ -107,7 +107,25 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 			Class: fsscan.ClassifyError(err)})
 	}
 	owners := ownersByID(accounts)
-	var out []row
+	// The rows are collected by account, in the order each account first has one, as
+	// references to one copy of each inspection, and labeled when the output is built, so
+	// accounts that share a uid do not each hold a copy of every row.
+	var inspected, labeled []row
+	var order []fsscan.UserHome
+	refs := map[fsscan.UserHome][]prefixRef{}
+	add := func(account fsscan.UserHome, ref prefixRef) {
+		if _, seen := refs[account]; !seen {
+			order = append(order, account)
+		}
+		refs[account] = append(refs[account], ref)
+	}
+	addLabeled := func(diagnostics ...row) {
+		for _, diagnostic := range diagnostics {
+			labeled = append(labeled, diagnostic)
+			add(fsscan.UserHome{Name: diagnostic.User, UID: diagnostic.UID, ID: diagnostic.UserID},
+				prefixRef{index: len(labeled) - 1, labeled: true})
+		}
+	}
 	// The entries with a name outside the grammar, counted under each account that owns one, in
 	// the order each first owns one.
 	dropped := map[fsscan.UserHome]int{}
@@ -151,7 +169,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 					if !told[owner] {
 						told[owner] = true
 						stopped.User, stopped.UID, stopped.UserID = owner.Name, owner.UID, owner.ID
-						out = append(out, stopped)
+						addLabeled(stopped)
 					}
 				}
 			}
@@ -161,27 +179,66 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		// the owner's or root's.
 		account := next.owned[0]
 		account.Path = query.prefix
-		inspected, listed := query.inspectEntry(account, storage, prefixBinDir, next.entry)
+		result, listed := query.inspectEntry(account, storage, prefixBinDir, next.entry)
 		if !listed {
 			continue
 		}
-		inspected.Entry.Directory = dir
-		inspected.Home = query.prefix
+		result.Entry.Directory = dir
+		result.Home = query.prefix
+		inspected = append(inspected, result)
 		// Accounts that share a uid each get the row, as accounts that share a home do.
 		for _, owner := range next.owned {
-			inspected.User, inspected.UID, inspected.UserID = owner.Name, owner.UID, owner.ID
-			out = append(out, inspected)
+			add(owner, prefixRef{index: len(inspected) - 1})
 		}
 	}
 	for _, owner := range droppedOwners {
 		finding := row{Entry: binaryEntry{Directory: dir}, Warning: projectscan.Warning{
 			Code: warnEntriesDropped, Count: dropped[owner]}}
 		finding.User, finding.UID, finding.UserID = owner.Name, owner.UID, owner.ID
-		out = append(out, finding)
+		addLabeled(finding)
 	}
 	if truncated {
-		out = append(out, everyAccount(projectscan.Warning{Code: warnDirectoryTruncated,
+		addLabeled(everyAccount(projectscan.Warning{Code: warnDirectoryTruncated,
 			Limit: maxDirectoryEntries})...)
+	}
+	return query.expandPrefixRows(order, refs, inspected, labeled)
+}
+
+// prefixRef is one row of an account's prefix rows: an inspection, reported under the account,
+// or a diagnostic already labeled with it.
+type prefixRef struct {
+	index   int
+	labeled bool
+}
+
+// expandPrefixRows builds the prefix's rows account by account, in the order each account first
+// has a row, and each account's in the order it has them, which is how projectscan groups them
+// before it applies the output caps. The caps keep at most maxRows binary rows across the
+// accounts, stopping at the first that does not fit, and an account after that stop needs only
+// its first binary row for projectscan to report which cap stopped it. So once maxRows+1 binary
+// rows are built, a later account gets only its first, beside its diagnostics, which the caps
+// always keep. The rows kept and the cap findings are the ones every row would give, and accounts
+// that share a uid cannot multiply the rows built past the caps.
+func (query *queryState) expandPrefixRows(order []fsscan.UserHome,
+	refs map[fsscan.UserHome][]prefixRef, inspected, labeled []row) []row {
+	var out []row
+	built := 0
+	for _, account := range order {
+		first := true
+		for _, ref := range refs[account] {
+			if ref.labeled {
+				out = append(out, labeled[ref.index])
+				continue
+			}
+			if built > query.maxRows && !first {
+				continue
+			}
+			first = false
+			built++
+			result := inspected[ref.index]
+			result.User, result.UID, result.UserID = account.Name, account.UID, account.ID
+			out = append(out, result)
+		}
 	}
 	return out
 }

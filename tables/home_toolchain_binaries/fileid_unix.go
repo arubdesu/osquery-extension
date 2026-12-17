@@ -4,6 +4,7 @@ package home_toolchain_binaries
 
 import (
 	"os"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -25,6 +26,16 @@ func fileIdentity(info os.FileInfo) (fileID, bool) {
 	modified, changed := statTimes(stat)
 	return fileID{device: int64(stat.Dev), inode: int64(stat.Ino), size: stat.Size,
 		modified: modified, changed: changed}, true
+}
+
+// fileOwner is the owner's uid in decimal that fstat reported for a file's descriptor, as
+// fsscan.ListedEntry.Owner gives it.
+func fileOwner(info os.FileInfo) (string, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", false
+	}
+	return strconv.FormatUint(uint64(stat.Uid), 10), true
 }
 
 // settledBefore reports whether both of the file's times are more than settleWindow before

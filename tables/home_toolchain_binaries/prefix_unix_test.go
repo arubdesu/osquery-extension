@@ -339,7 +339,8 @@ func TestPrefixDirectoryFindingsNameAccounts(t *testing.T) {
 	for _, r := range state.prefixRows(t.Context(), accounts, farDeadline()) {
 		got = append(got, r.User+":"+string(r.Warning.Code)+":"+strconv.Itoa(r.Warning.Count))
 	}
-	want := "alice:entries_dropped:2,bob:entries_dropped:1,alice:directory_truncated:0," +
+	// Grouped by account, in the order each first has a row, as projectscan groups them.
+	want := "alice:entries_dropped:2,alice:directory_truncated:0,bob:entries_dropped:1," +
 		"bob:directory_truncated:0,carol:directory_truncated:0"
 	if strings.Join(got, ",") != want {
 		t.Errorf("rows %v, want %s", got, want)

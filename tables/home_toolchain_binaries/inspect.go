@@ -1,6 +1,7 @@
 package home_toolchain_binaries
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/hex"
@@ -33,14 +34,28 @@ const maxHashSize = 512 << 20
 
 // maxHashBytesPerQuery bounds the bytes one query reads for hashes and signatures that the cache
 // did not already have, so a first query on a computer with many large binaries cannot take
-// minutes. A file past it is listed without a sha256, and a later query, with the files before
-// it cached, hashes it.
+// minutes. A file past it is listed without a sha256. Where the files before it are cached, a
+// later query hashes it. Where nothing is cached, on Windows and on a network or userspace
+// filesystem, the same files come first in every query, so only a query with a name constraint
+// for fewer binaries hashes it.
 const maxHashBytesPerQuery = 4 << 30
 
 // maxVersionBytes bounds the bytes read from one binary for its Go build information, which
 // debug/buildinfo finds by parsing the executable's headers, and for a Mach-O its symbol table.
 // The largest measured, a 24 MB Go binary, read 1.5 MB.
 const maxVersionBytes = 32 << 20
+
+// maxModuleInfoBytes bounds each string debug/buildinfo reads from a binary's build information
+// once it has found it: the toolchain version and the module information.
+// runtime/debug.ParseBuildInfo splits the module information into a string for each line and
+// each tab-separated field before it checks a line's field count, about 16 bytes of headers
+// for each byte at worst, so 2 MiB of tabs in one module record allocates 37 MiB. The largest
+// measured on the development Mac, of go-test-coverage, is under 3 KB.
+const maxModuleInfoBytes = 256 << 10
+
+// buildInfoMagic starts the build information blob debug/buildinfo reads, and the read of its
+// header.
+var buildInfoMagic = []byte("\xff Go buildinf:")
 
 // goBuildInfoSection is the section the Go linker writes its build information into in a
 // Mach-O. A Mach-O without it is not parsed, so a large non-Go binary's symbol table is not read.
@@ -92,13 +107,21 @@ type queryState struct {
 	// listPrefix lists the prefix's bin directory, fsscan.ListEntriesUnder outside tests, which
 	// give entries owners other than the account running them.
 	listPrefix func(root, rel string, limit int) ([]fsscan.ListedEntry, bool, error)
+	// fileStorage classifies the filesystem of an open file, fsscan.FileStorage outside tests,
+	// which cannot mount a network filesystem.
+	fileStorage func(*os.File) fsscan.ErrClass
+	// maxRows is the scan's row cap, maxRows outside tests.
+	maxRows int
+	// maxModuleInfo is maxModuleInfoBytes, lowered by tests.
+	maxModuleInfo int64
 }
 
 // newQueryState returns the state for one query on goos.
 func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos string) *queryState {
 	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
 		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes,
-		listPrefix: fsscan.ListEntriesUnder}
+		listPrefix: fsscan.ListEntriesUnder, fileStorage: fsscan.FileStorage, maxRows: maxRows,
+		maxModuleInfo: maxModuleInfoBytes}
 }
 
 // currentHost is this Mac's CPU, or where macOS does not report it, the Mac the extension's own
@@ -114,9 +137,14 @@ func currentHost() machosig.Host {
 }
 
 // inspectEntry describes one listed entry, a regular file or a symbolic link, and reports false
-// for a regular file that is not executable, which is not listed.
+// for a regular file that is not executable, which is not listed. A regular file whose listing
+// has no execute bit is skipped before it is opened, so a data file another account owns gives no
+// owner_mismatch row, and the open file's own mode is checked again after the open.
 func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fsscan.ErrClass,
 	dir string, entry fsscan.ListedEntry) (row, bool) {
+	if entry.Kind == 0 && query.goos != "windows" && entry.Perm&0o111 == 0 {
+		return row{}, false
+	}
 	result := row{Entry: binaryEntry{Directory: dir, Name: entry.Name, Type: typeFile}}
 	rel := path.Join(dir, entry.Name)
 	if entry.Kind == os.ModeSymlink {
@@ -132,7 +160,11 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 		}
 		rel = target
 	}
-	result, listed := query.inspectFile(account, homeStorage, rel, result)
+	listedOwner := ""
+	if entry.Kind == 0 {
+		listedOwner = entry.Owner
+	}
+	result, listed := query.inspectFile(account, homeStorage, rel, listedOwner, result)
 	return withValuesChecked(result), listed
 }
 
@@ -182,9 +214,12 @@ func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, di
 }
 
 // inspectFile opens rel, relative to the home, and fills in the file columns of result. A
-// regular file with no execute bit is not listed unless it is a link's target.
+// regular file with no execute bit is not listed unless it is a link's target. listedOwner is the
+// owner the listing gave a regular file entry, or "": a file opened with another owner was
+// replaced since the listing, and in the Homebrew prefix, where the listed owner decides whose
+// row it is, a root-owned replacement passes the owner check, so it is reported as changed.
 func (query *queryState) inspectFile(account fsscan.UserHome, homeStorage fsscan.ErrClass,
-	rel string, result row) (row, bool) {
+	rel, listedOwner string, result row) (row, bool) {
 	opts := query.seams.ReadOpts(0, account.OwnerID())
 	// Hard links are ordinary in a bin directory: rustup links cargo, rustc and the other proxies
 	// to one file. The owner check still refuses a file another account owns, and only a file with
@@ -216,9 +251,19 @@ func (query *queryState) inspectFile(account fsscan.UserHome, homeStorage fsscan
 	if query.goos != "windows" && info.Mode().Perm()&0o111 == 0 && result.Entry.Type == typeFile {
 		return row{}, false
 	}
+	if owner, known := fileOwner(info); listedOwner != "" && known && owner != listedOwner {
+		result.Warning = projectscan.Warning{Code: warnFileChanged}
+		return result, true
+	}
 	before, identified := fileIdentity(info)
 	result.Entry.Size, result.Entry.Modified, result.Entry.Stat = info.Size(), info.ModTime().Unix(), true
-	if cached, hit := lookup(before, identified); hit {
+	// A home on a network or userspace filesystem reports times from another clock, so a
+	// settled time there proves nothing about a later write, and nothing read there is cached or
+	// taken from the cache. The same holds for a file on such a filesystem mounted inside a
+	// local home, such as ~/go/bin over NFS, so the open file's own filesystem is asked too.
+	cacheable := identified && homeStorage == fsscan.ClassNone &&
+		query.fileStorage(file) == fsscan.ClassNone
+	if cached, hit := lookup(before, cacheable); hit {
 		result.Entry.applyInspection(cached)
 		result.ScanComplete = cached.complete
 		result.Warning = cached.finding
@@ -237,10 +282,8 @@ func (query *queryState) inspectFile(account fsscan.UserHome, homeStorage fsscan
 		result.Warning = projectscan.Warning{Code: warnFileChanged}
 		return result, true
 	}
-	// A home on a network or userspace filesystem reports times from another clock, so a
-	// settled time there proves nothing about a later write, and nothing read there is cached.
-	if inspection.cacheable && homeStorage == fsscan.ClassNone && before.settledBefore(start) {
-		store(before, identified, inspection)
+	if inspection.cacheable && before.settledBefore(start) {
+		store(before, cacheable, inspection)
 	}
 	result.Entry.applyInspection(inspection)
 	result.ScanComplete = inspection.complete
@@ -302,10 +345,22 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	if query.goos == "darwin" && found.format == formatMachO {
 		// The signature's reads count toward the query's byte budget, as the hash's do, and stop
 		// at what the budget has left.
-		counted := &countingReader{file: file, limit: query.maxHashBytes - query.hashedBytes}
+		var failure error
+		counted := &countingReader{file: file, limit: query.maxHashBytes - query.hashedBytes,
+			failed: &failure}
 		signature, err := machosig.Read(counted, info.Size(), query.host)
 		query.hashedBytes += counted.read
 		switch {
+		case counted.refused:
+			// The budget's refusal, which the parser can report as another failure.
+			found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
+			found.cacheable = false
+			return found
+		case failure != nil:
+			// A read the file failed, which the parser can report as a malformed or undecided
+			// signature, or not at all.
+			return inspection{format: found.format, finding: projectscan.Warning{
+				Code: warnFileUnreadable, Class: fsscan.ClassifyError(failure)}}
 		case err == nil:
 			found.signature, found.signed = signature, true
 		case errors.Is(err, machosig.ErrNoSlice):
@@ -362,15 +417,31 @@ type goVersion struct {
 // readVersion reads the Go build information of the open file, size bytes long, into found: for
 // a Mach-O from the slice the signature is read from, and only when it has the Go linker's
 // section, and for an ELF or PE file only when pinELF or pinPE admits its headers. A binary with
-// none, or that debug/buildinfo cannot parse, gets no version and no finding. The reads count
-// toward the query's byte budget and stop at maxVersionBytes. The bytes debug/buildinfo is given,
+// none, or that debug/buildinfo cannot parse, gets no version and no finding. A read the file
+// fails, which a parser can report as a file with no build information, gives version_not_read
+// with its reason and leaves the inspection uncached, so the hash read after it is still
+// reported. The reads count toward the query's byte budget and stop at maxVersionBytes. The bytes debug/buildinfo is given,
 // from the file or from the headers pinned in memory, stop at maxVersionBytes too, since a
 // pinned header's bytes are not read from the file again, and many segments mapping them would
 // otherwise let its search copy gigabytes without reading the file. It returns false when the
 // budget stopped it, so the hash is not read either.
 func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspection) bool {
+	var failure error
+	proceed := query.readVersionRecording(file, size, found, &failure)
+	if failure != nil {
+		found.version = goVersion{}
+		found.note(projectscan.Warning{Code: warnVersionNotRead, Class: fsscan.ClassifyError(failure)})
+		found.cacheable = false
+	}
+	return proceed
+}
+
+// readVersionRecording is readVersion, recording in failure the first read the file failed.
+func (query *queryState) readVersionRecording(file io.ReaderAt, size int64, found *inspection,
+	failure *error) bool {
 	budget := query.maxHashBytes - query.hashedBytes
-	counted := &countingReader{file: file, limit: min(query.maxVersionBytes, budget)}
+	counted := &countingReader{file: file, limit: min(query.maxVersionBytes, budget),
+		failed: failure}
 	defer func() { query.hashedBytes += counted.read }()
 	// The section reader ends every read at the file's end, so a header claiming more than the
 	// file has is not charged for bytes that are not there.
@@ -414,9 +485,10 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 	}
 	var build *buildinfo.BuildInfo
 	err := errBudgetReached
-	parsed := &countingReader{file: image, limit: query.maxVersionBytes}
+	parsed := &countingReader{file: image, limit: query.maxVersionBytes, failed: failure}
+	blob := &buildInfoReader{file: parsed, limit: query.maxModuleInfo}
 	if !counted.refused {
-		build, err = buildinfo.Read(parsed)
+		build, err = buildinfo.Read(blob)
 	}
 	switch {
 	case counted.refused && budget <= query.maxVersionBytes:
@@ -425,6 +497,8 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 		return false
 	case counted.refused, parsed.refused:
 		found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxVersionBytes})
+	case blob.refused:
+		found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxModuleInfo})
 	case err == nil:
 		found.version = goVersion{version: detached(build.Main.Version),
 			modulePath: detached(build.Main.Path), goVersion: detached(build.GoVersion),
@@ -448,11 +522,14 @@ func detached(value string) string {
 var errBudgetReached = errors.New("the query's byte budget is spent")
 
 // countingReader counts the bytes read through it, and refuses a read past limit of them, which
-// it records in refused, since a parser can report the refusal as a malformed file.
+// it records in refused, since a parser can report the refusal as a malformed file. For the same
+// reason, when failed is set, it records there the first error a read returned other than the
+// end of the file or a refusal.
 type countingReader struct {
 	file        io.ReaderAt
 	read, limit int64
 	refused     bool
+	failed      *error
 }
 
 func (reader *countingReader) ReadAt(buffer []byte, offset int64) (int, error) {
@@ -462,6 +539,35 @@ func (reader *countingReader) ReadAt(buffer []byte, offset int64) (int, error) {
 	}
 	count, err := reader.file.ReadAt(buffer, offset)
 	reader.read += int64(count)
+	if err != nil && reader.failed != nil && *reader.failed == nil && !errors.Is(err, io.EOF) &&
+		!errors.Is(err, errBudgetReached) {
+		*reader.failed = err
+	}
+	return count, err
+}
+
+// buildInfoReader refuses, once a read has returned the start of the build information blob, any
+// later read longer than limit, and records that in refused. debug/buildinfo reads the blob's
+// header and then each of its strings in one read of the string's length, or in 10 MiB chunks
+// for a longer one, so this bounds the module information runtime/debug.ParseBuildInfo splits
+// before it is parsed. A read before the blob is found, such as the search for it in 1 MiB
+// chunks, is not limited.
+type buildInfoReader struct {
+	file    io.ReaderAt
+	limit   int64
+	found   bool
+	refused bool
+}
+
+func (reader *buildInfoReader) ReadAt(buffer []byte, offset int64) (int, error) {
+	if reader.found && int64(len(buffer)) > reader.limit {
+		reader.refused = true
+		return 0, errBudgetReached
+	}
+	count, err := reader.file.ReadAt(buffer, offset)
+	if bytes.HasPrefix(buffer[:count], buildInfoMagic) {
+		reader.found = true
+	}
 	return count, err
 }
 
@@ -483,9 +589,11 @@ func formatOf(prefix []byte) string {
 // The inspection cache, keyed by a file's identity: the device, inode, size and the
 // modification and status change times. A rewrite or an atomic replacement changes at least one,
 // so a file that self-updates is read again on the next query, and an unchanged one is not. A
-// file is stored only when its times settled before the read, see settleWindow, and only from a
-// home on a local filesystem. It is bounded, and emptied when full, so a home whose binaries are
-// replaced constantly cannot grow it. Where a file has no identity, on Windows, nothing is
+// file is stored only when its times settled before the read, see settleWindow, and only when
+// the home and the file are on local filesystems. It is bounded: when full, one entry, chosen at
+// random by Go's map iteration, makes room for each new one, so a home whose binaries are replaced
+// constantly cannot grow it, and a query visiting more files than it holds still finds most of
+// them on the next query. Where a file has no identity, on Windows, nothing is
 // cached.
 const maxCachedInspections = 4096
 
@@ -510,8 +618,11 @@ func store(id fileID, identified bool, found inspection) {
 	}
 	cacheMutex.Lock()
 	defer cacheMutex.Unlock()
-	if len(cache) >= maxCachedInspections {
-		clear(cache)
+	if _, present := cache[id]; !present && len(cache) >= maxCachedInspections {
+		for evicted := range cache {
+			delete(cache, evicted)
+			break
+		}
 	}
 	cache[id] = found
 }

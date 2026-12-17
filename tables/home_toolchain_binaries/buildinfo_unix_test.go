@@ -45,7 +45,11 @@ func buildGo(t *testing.T, modulePath, goarch, output string, extra ...string) s
 	if message, err := build.CombinedOutput(); err != nil {
 		t.Skipf("go build: %v %s", err, message)
 	}
-	version, err := exec.Command(goCommand, "env", "GOVERSION").Output()
+	// The same environment and directory as the build, so a GOTOOLCHAIN the build sees selects
+	// the same toolchain here.
+	versionCommand := exec.Command(goCommand, "env", "GOVERSION")
+	versionCommand.Dir, versionCommand.Env = build.Dir, build.Env
+	version, err := versionCommand.Output()
 	if err != nil {
 		t.Fatalf("go env GOVERSION: %v", err)
 	}

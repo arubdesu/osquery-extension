@@ -42,7 +42,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	projectscan.WarnRosterUnreachable: "osquery could not be reached to list user accounts, so " +
 		"no account's directories were inspected",
 	projectscan.WarnHomeUnreadable: "this account's home directory could not be opened, so none " +
-		"of its binaries are listed",
+		"of the binaries in it are listed",
 	projectscan.WarnBudgetExhaustedPreHome: "the query budget was exhausted before this account " +
 		"was scanned, so none of its binaries are listed",
 	projectscan.WarnCancelledPreHome: "the query was cancelled before this account was scanned, " +
@@ -96,5 +96,5 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"Go build information, are outside their grammar or contain a known credential format, " +
 		"so they are not reported",
 	warnVersionNotRead: "this binary's Go build information is past the bytes this table reads " +
-		"from one binary for it, so its version is not reported",
+		"from one binary for it, or a read of it failed, so its version is not reported",
 })

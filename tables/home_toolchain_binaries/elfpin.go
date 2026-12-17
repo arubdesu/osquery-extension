@@ -153,17 +153,24 @@ func pinELF(image io.ReaderAt, size int64) (io.ReaderAt, bool, error) {
 	if err := readAll(image, names, int64(offset)); err != nil {
 		return nil, false, err
 	}
+	// Each name is searched for its NUL only as far as the allowance left, so many sections
+	// naming one long string stop at the first that passes the total, and a name past the table
+	// or with no NUL, which debug/elf refuses, stops the check too.
 	total := uint64(0)
 	for index := uint64(0); index < sectionCount; index++ {
 		name, _, _, _, _ := field(index)
-		if name < length {
-			if end := bytes.IndexByte(names[name:], 0); end >= 0 {
-				total += uint64(end)
-			}
+		if name >= length {
+			return nil, false, nil
 		}
-	}
-	if total > maxELFNameBytes {
-		return nil, false, nil
+		window := names[name:]
+		if left := maxELFNameBytes - total; uint64(len(window)) > left+1 {
+			window = window[:left+1]
+		}
+		end := bytes.IndexByte(window, 0)
+		if end < 0 {
+			return nil, false, nil
+		}
+		total += uint64(end)
 	}
 	pinned.ranges = append(pinned.ranges, pinnedRange{int64(offset), names})
 	return pinned, !overlapping(pinned.ranges), nil

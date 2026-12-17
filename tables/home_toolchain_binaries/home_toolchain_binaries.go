@@ -127,7 +127,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 func (query *queryState) scanner() projectscan.Scanner[binaryEntry, struct{}, struct{}] {
 	seams := query.seams
 	scanner := projectscan.Scanner[binaryEntry, struct{}, struct{}]{
-		MaxRows:        maxRows,
+		MaxRows:        query.maxRows,
 		MaxOutputBytes: maxOutputBytes,
 		Seams:          func() projectscan.Seams { return seams },
 		Publish:        publish,
