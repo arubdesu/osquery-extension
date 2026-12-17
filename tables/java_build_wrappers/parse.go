@@ -446,9 +446,9 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 	return false
 }
 
-// unescape applies the backslash escapes of Regex.Unescape that can form URL characters,
-// \uXXXX, \xXX, an octal escape of one to three digits, and a backslash before another
-// character, for the credential check only.
+// unescape applies the backslash escapes of Regex.Unescape, \uXXXX, \xXX, an octal escape of one
+// to three digits, the control escapes such as \n and \cJ, and a backslash before another
+// character, for the credential check only. A control character can end a URL parameter.
 func unescape(value []byte) string {
 	var out strings.Builder
 	out.Grow(len(value))
@@ -458,6 +458,15 @@ func unescape(value []byte) string {
 			continue
 		}
 		index++
+		if control, found := regexControlEscapes[value[index]]; found {
+			out.WriteByte(control)
+			continue
+		}
+		if value[index] == 'c' && index+1 < len(value) && isLetter(value[index+1]) {
+			index++
+			out.WriteByte(value[index]&^0x20 - '@')
+			continue
+		}
 		digits := 0
 		switch value[index] {
 		case 'u':
@@ -484,6 +493,10 @@ func unescape(value []byte) string {
 	}
 	return out.String()
 }
+
+// regexControlEscapes are Regex.Unescape's escapes of one letter for a control character.
+var regexControlEscapes = map[byte]byte{'a': 0x07, 'b': '\b', 'e': 0x1b, 'f': '\f', 'n': '\n', 'r': '\r',
+	't': '\t', 'v': '\v'}
 
 // withoutNUL is line without its NUL bytes, which a shell's read drops, and line itself when it
 // has none.

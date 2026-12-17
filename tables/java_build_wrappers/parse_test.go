@@ -505,6 +505,8 @@ func TestEscapedCredentials(t *testing.T) {
 		"space before the authority":      "distributionUrl=https: //alice:hunter2@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 		"PowerShell \\x escape":           "distributionUrl=https://example.com/a?\\x74oken=x\n",
 		"PowerShell octal escape":         "DistributionUrl=https://alice:hunter2\\100corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"PowerShell \\n escape":           "DistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=1\\ntoken=secret\n",
+		"PowerShell \\cJ escape":          "DistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=1\\cJtoken=secret\n",
 		"NUL after a second key":          "distributionUrl=" + mavenURL + "\ndistributionUrl\x00=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 	} {
 		if parsedFile := parseMaven([]byte(data)); !parsedFile.Value.entry.URLCredential {
