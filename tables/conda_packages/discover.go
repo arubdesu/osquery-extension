@@ -253,44 +253,62 @@ func (q *query) wantsChildOf(dir string) bool {
 
 // identities are the environment directories read, each compared by what the filesystem says it
 // is, so a prefix written in two ways, such as in another case on a case-insensitive volume, is
-// read once. A directory is found by its device and inode in keys, and where identityKey has none,
-// on Windows, by os.SameFile against each of others. shared, when not nil, also records each
-// directory recorded here.
+// read once. A directory with a key, its device and inode, or on Windows its volume serial number
+// and file index, is found in keys in one lookup, and one without, see identityKey, is compared
+// with os.SameFile against each directory recorded. The directories without a key, in others, are
+// at most the homes read as environments, so a directory with a key is compared against few.
+// shared, when not nil, also records each directory recorded here.
 type identities struct {
-	keys   map[[2]uint64]struct{}
+	keys   map[[2]uint64]os.FileInfo
 	others []os.FileInfo
 	shared *identities
 }
 
-// first reports whether info is a directory not read before, and records it, in shared as well.
-func (ids *identities) first(info os.FileInfo) bool {
-	if !ids.record(info) {
+// directory is what identities compares of one directory: its information and, when identityKey
+// gives one, its key.
+type directory struct {
+	info  os.FileInfo
+	key   [2]uint64
+	keyed bool
+}
+
+// first reports whether dir is a directory not read before, and records it, in shared as well.
+func (ids *identities) first(dir directory) bool {
+	if !ids.record(dir) {
 		return false
 	}
 	if ids.shared != nil {
-		ids.shared.record(info)
+		ids.shared.record(dir)
 	}
 	return true
 }
 
 // record is first without shared.
-func (ids *identities) record(info os.FileInfo) bool {
-	if key, ok := identityKey(info); ok {
-		if _, seen := ids.keys[key]; seen {
+func (ids *identities) record(dir directory) bool {
+	if dir.keyed {
+		if _, seen := ids.keys[dir.key]; seen {
 			return false
 		}
-		if ids.keys == nil {
-			ids.keys = make(map[[2]uint64]struct{})
+	} else {
+		for _, seen := range ids.keys {
+			if os.SameFile(seen, dir.info) {
+				return false
+			}
 		}
-		ids.keys[key] = struct{}{}
-		return true
 	}
 	for _, seen := range ids.others {
-		if os.SameFile(seen, info) {
+		if os.SameFile(seen, dir.info) {
 			return false
 		}
 	}
-	ids.others = append(ids.others, info)
+	if !dir.keyed {
+		ids.others = append(ids.others, dir.info)
+		return true
+	}
+	if ids.keys == nil {
+		ids.keys = make(map[[2]uint64]os.FileInfo)
+	}
+	ids.keys[dir.key] = dir.info
 	return true
 }
 
@@ -672,20 +690,29 @@ func absent(err error) bool {
 // a home environments.txt records, which has no component to open beneath root. probeDir opened
 // root then with its symbolic link refused, and root is stated without following a link, so one
 // replaced by a link or a file since is refused.
-func directoryIdentity(root, rel string) (os.FileInfo, error) {
+func directoryIdentity(root, rel string) (directory, error) {
 	if filepath.Clean(rel) == "." {
 		info, err := os.Lstat(root)
 		if err == nil && !info.IsDir() {
-			return nil, &os.PathError{Op: "lstat", Path: root, Err: fsscan.ErrNotRegular}
+			return directory{}, &os.PathError{Op: "lstat", Path: root, Err: fsscan.ErrNotRegular}
 		}
-		return info, err
+		if err != nil {
+			return directory{}, err
+		}
+		key, keyed := identityKey(nil, info)
+		return directory{info: info, key: key, keyed: keyed}, nil
 	}
 	dir, err := fsscan.OpenBeneath(root, rel)
 	if err != nil {
-		return nil, err
+		return directory{}, err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.Stat()
+	info, err := dir.Stat()
+	if err != nil {
+		return directory{}, err
+	}
+	key, keyed := identityKey(dir, info)
+	return directory{info: info, key: key, keyed: keyed}, nil
 }
 
 // environmentRows lists the packages of one environment, root being the home or system root its

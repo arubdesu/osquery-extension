@@ -1023,3 +1023,38 @@ func TestANamedHomeEnvironmentPastTheCapGetsTheCap(t *testing.T) {
 		t.Errorf("unconstrained: cap rows at %q, want one at %s", capped, home)
 	}
 }
+
+// TestAnOpenedEnvironmentHasAKey: an environment directory opened beneath its root has a key, on
+// Windows its volume serial number and file index, so identities finds it in one lookup. The same
+// directory has the same key, another directory another, and the same directory recorded once
+// with a key and once without, as a home read as an environment is, is read once.
+func TestAnOpenedEnvironmentHasAKey(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := directoryIdentity(root, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := directoryIdentity(root, "a")
+	other, _ := directoryIdentity(root, "b")
+	if !first.keyed || !again.keyed || !other.keyed || first.key != again.key || first.key == other.key {
+		t.Fatalf("keys %+v, %+v, %+v, want a, a again and b keyed, a's two equal and b's different",
+			first, again, other)
+	}
+	var read identities
+	if !read.first(first) || read.first(again) || !read.first(other) {
+		t.Errorf("a, a again, b: want a and b read once each")
+	}
+	unkeyed := directory{info: first.info}
+	if read.first(unkeyed) {
+		t.Errorf("a without a key was read again, want it found by os.SameFile")
+	}
+	var reversed identities
+	if !reversed.first(unkeyed) || reversed.first(first) {
+		t.Errorf("a without a key, then with one: want it read once")
+	}
+}
