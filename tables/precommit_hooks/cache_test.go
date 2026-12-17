@@ -183,19 +183,18 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	scope := func(proceed func() bool) projectscan.HomeScope {
 		return projectscan.HomeScope{Home: home, Continue: proceed}
 	}
-	rows, stopped := cloneRows(scope(func() bool { return false }), "", cloneRel, maxRows+1)
-	if !stopped || len(rows) != 0 {
-		t.Errorf("rows = %+v, stopped %v, want no rows before FETCH_HEAD is read", rows, stopped)
+	allowed := 0
+	budget := func(reads int) func() bool {
+		allowed = reads
+		return func() bool { allowed--; return allowed >= 0 }
 	}
-	allowed := 1
-	rows, stopped = cloneRows(scope(func() bool { allowed--; return allowed >= 0 }), "", cloneRel,
-		maxRows+1)
-	if !stopped || len(rows) != 0 {
-		t.Errorf("rows = %+v, stopped %v, want no rows before HEAD is read", rows, stopped)
+	for reads, stage := range []string{".git is opened", "FETCH_HEAD is read", "HEAD is read"} {
+		if rows, stopped := cloneRows(scope(budget(reads)), "", cloneRel, maxRows+1); !stopped ||
+			len(rows) != 0 {
+			t.Errorf("rows = %+v, stopped %v, want no rows before %s", rows, stopped, stage)
+		}
 	}
-	allowed = 2
-	rows, stopped = cloneRows(scope(func() bool { allowed--; return allowed >= 0 }), "", cloneRel,
-		maxRows+1)
+	rows, stopped := cloneRows(scope(budget(3)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
@@ -203,11 +202,14 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, cloneRel, "py_env-python3.9", "lib"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	reads := 0
-	rows, stopped = cloneRows(scope(func() bool { reads++; return reads <= 6 }), "", cloneRel,
-		maxRows+1)
+	rows, stopped = cloneRows(scope(budget(8)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the listing", rows, stopped)
+	}
+	// .install_state_v1 is read only when Continue allows it after the .install_state_v2 probe.
+	rows, stopped = cloneRows(scope(budget(7)), "", cloneRel, maxRows+1)
+	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
+		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the v1 read", rows, stopped)
 	}
 	if err := os.RemoveAll(filepath.Join(home, cloneRel, "py_env-python3.9")); err != nil {
 		t.Fatal(err)
@@ -215,6 +217,13 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	rows, stopped = cloneRows(scope(func() bool { return true }), "", cloneRel, maxRows+1)
 	if stopped || len(rows) != 1 || rows[0].Entry.Language != "python" || !rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the environment listed in full", rows, stopped)
+	}
+	// A directory with no .git is checked for setup.py only when Continue allows it.
+	local := writeClone(t, home, "repobbbbbbbb", "", "", "node_env-system")
+	localRel := filepath.Join(cacheRel, filepath.Base(local))
+	if rows, stopped := cloneRows(scope(budget(1)), "", localRel, maxRows+1); !stopped ||
+		len(rows) != 0 {
+		t.Errorf("rows = %+v, stopped %v, want no rows before setup.py is opened", rows, stopped)
 	}
 }
 
@@ -234,8 +243,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 8 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 8 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 9 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 9 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -256,9 +265,9 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		Continue: always}); len(rows) != 2 || !rows[0].ScanComplete || !rows[1].ScanComplete {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
-	// The store's probe and listing, the first clone's probe, listing, FETCH_HEAD and HEAD, and its
-	// one environment's probe and install state are allowed.
-	allowed := 8
+	// The store's probe and listing, the first clone's probe, listing, .git, FETCH_HEAD and HEAD,
+	// and its one environment's probe and install state are allowed.
+	allowed := 9
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -721,13 +730,41 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 	if got := describe(rows); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("cap 1: rows = %q, want %q", got, want)
 	}
-	// The store's probe and listing, and for each clone its probe, its listing, FETCH_HEAD, HEAD
-	// and its environments' probes and install states: the first clone's one, and the second
+	// The store's probe and listing, and for each clone its probe, its listing, .git, FETCH_HEAD,
+	// HEAD and its environments' probes and install states: the first clone's one, and the second
 	// clone's first.
-	if reads != 14 {
-		t.Errorf("cap 1: %d reads, want 14", reads)
+	if reads != 16 {
+		t.Errorf("cap 1: %d reads, want 16", reads)
 	}
 
+}
+
+// TestAPreCommit2LocalRepository: pre-commit 2.x made the directory for local hooks a git
+// repository with no fetch, so a clone with a .git, no FETCH_HEAD and setup.py is local and its
+// environments are listed, and one without setup.py is a clone whose FETCH_HEAD is missing.
+func TestAPreCommit2LocalRepository(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	local := writeClone(t, home, "repoaaaaaaaa", "", "", "py_env-python3")
+	testutil.WriteFile(t, filepath.Join(local, ".git", "HEAD"), "ref: refs/heads/master\n")
+	testutil.WriteFile(t, filepath.Join(local, "py_env-python3", installStateV1File),
+		`{"additional_dependencies": []}`)
+	if err := os.Remove(filepath.Join(local, "py_env-python3", installStateV2File)); err != nil {
+		t.Fatal(err)
+	}
+	fetching := writeClone(t, home, "repobbbbbbbb", "", "ref: refs/heads/master\n")
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["project_path"]] = append(byPath[r["project_path"]], r["repo_kind"]+" "+
+			r["language"]+" "+r["scan_complete"]+" "+r["warning"])
+	}
+	for path, want := range map[string][]string{
+		local:    {"local python 1 "},
+		fetching: {"  0 " + fetchHeadFile + ": " + warnSentences[warnGitFileMissing]},
+	} {
+		if got := byPath[path]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)
+		}
+	}
 }
 
 // TestAnUninitializedCloneIsNotLocal: a clone directory with no .git and none of the files

@@ -185,11 +185,13 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // cloneRows lists one clone. Every row has the clone's directory as its ProjectPath and its
 // CachePath. A finding about one of its files is a row too, and the clone's rows read
 // scan_complete = 0. A clone whose git files pre-commit and git would not have written lists
-// nothing. scope.Continue is called before FETCH_HEAD, .git/shallow and HEAD are read, and a clone it stops
-// there has no rows. It is called again before each environment directory's storage check, its
-// install state and the listing of a Python environment with no install state, and stopped is set
-// when it returned false, with the environments read so far, incomplete. room is the most listed rows it returns: once it has
-// that many it reads no more environments, and its rows are incomplete.
+// nothing. scope.Continue is called before .git is opened and before FETCH_HEAD, .git/shallow,
+// setup.py and HEAD are read, and a clone it stops there has no rows. It is called again before
+// each environment directory's storage check, its install state, its .install_state_v1 after no
+// .install_state_v2 was found, and the listing of a Python environment with no install state,
+// and stopped is set when it returned false, with the environments read so far, incomplete. room
+// is the most listed rows it returns: once it has that many it reads no more environments, and
+// its rows are incomplete.
 func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (rows []row,
 	stopped bool) {
 	home := scope.Home
@@ -215,30 +217,43 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 	// link, a file and an entry past its cap. Anything but an absent .git is read as a clone, so
 	// a .git this scan refuses is a finding about its FETCH_HEAD. A directory with no .git is the
 	// one Store.make_local created only when it has the files _make_local_repo writes, setup.py
-	// among them in every version since 3.0.0, which stopped making it a git repository. Without
-	// them it can be a clone pre-commit created and has not yet run `git init` in, so it is a
-	// clone whose FETCH_HEAD is missing.
+	// among them in every version, and so is one with a .git and no FETCH_HEAD: pre-commit 2.x
+	// made that directory a git repository with `git init`, `git add` and `git commit` and no
+	// fetch, and 4.7.0 still uses it, as its LOCAL_REPO_VERSION is unchanged. Without setup.py it
+	// can be a clone pre-commit created and has not yet run `git init` or `git fetch` in, so it is
+	// a clone whose FETCH_HEAD is missing. The fetch writes FETCH_HEAD before the checkout writes
+	// any file of the hook repository.
+	if !scope.Continue() {
+		return nil, true
+	}
 	gitDir, gitErr := fsscan.OpenBeneath(home, filepath.Join(cloneRel, ".git"))
 	if gitErr == nil {
 		_ = gitDir.Close()
 	}
 	hasGit := gitErr == nil || fsscan.ClassifyError(gitErr) != fsscan.ClassAbsent
 	entry := hookEntry{Source: sourceCache, CachePath: cachePath}
-	if !hasGit && !isLocalRepo(home, cloneRel) {
-		return append(findings, note(fetchHeadFile,
-			projectscan.Warning{Code: warnGitFileMissing})...), false
-	}
-	if !hasGit {
-		entry.RepoKind = kindLocal
-	}
+	var fetched fetchRecord
+	var finding *projectscan.Warning
 	if hasGit {
 		if !scope.Continue() {
 			return nil, true
 		}
-		fetched, finding := readFetchHead(home, owner, cloneRel)
-		if finding != nil {
-			return append(findings, note(fetchHeadFile, *finding)...), false
+		fetched, finding = readFetchHead(home, owner, cloneRel)
+	}
+	if !hasGit || (finding != nil && finding.Code == warnGitFileMissing) {
+		if !scope.Continue() {
+			return nil, true
 		}
+		if !isLocalRepo(home, cloneRel) {
+			return append(findings, note(fetchHeadFile,
+				projectscan.Warning{Code: warnGitFileMissing})...), false
+		}
+		entry.RepoKind, finding = kindLocal, nil
+	}
+	if finding != nil {
+		return append(findings, note(fetchHeadFile, *finding)...), false
+	}
+	if entry.RepoKind != kindLocal {
 		if fetched.shallowOnly && fetched.rev != "" {
 			if !scope.Continue() {
 				return nil, true
@@ -299,7 +314,11 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 			stopped = true
 			break
 		}
-		isInstalled, known := installed(home, owner, envRel)
+		isInstalled, known, halted := installed(home, owner, envRel, scope.Continue)
+		if halted {
+			stopped = true
+			break
+		}
 		unread = unread || !known
 		if !isInstalled && known && language == "python" && !unread {
 			if !scope.Continue() {
@@ -402,29 +421,33 @@ func hasSubdirectory(home, dirRel string) bool {
 // cache does not record. JSON of another form is never installed. A marker this scan refuses to
 // open, such as a symbolic link, or cannot read, and a v1 marker that is not UTF-8 or not JSON, on
 // which pre-commit's read raises, are ones it cannot decide. A v1 marker that is installed decides
-// the environment whatever .install_state_v2 is, as either one is enough.
-func installed(home, owner, envRel string) (isInstalled, known bool) {
+// the environment whatever .install_state_v2 is, as either one is enough. proceed is called
+// before .install_state_v1 is read, and stopped is set when it returned false.
+func installed(home, owner, envRel string, proceed func() bool) (isInstalled, known, stopped bool) {
 	file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, installStateV2File))
 	if err == nil {
 		_ = file.Close()
-		return true, true
+		return true, true, false
 	}
 	known = fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	if !proceed() {
+		return false, false, true
+	}
 	opts := seams.ReadOpts(maxInstallStateSize, owner)
 	data, err := fsscan.ReadProjectFile(home, envRel, installStateV1File, opts)
 	if err != nil {
-		return false, known && fsscan.ClassifyError(err) == fsscan.ClassAbsent
+		return false, known && fsscan.ClassifyError(err) == fsscan.ClassAbsent, false
 	}
 	// pre-commit reads the file as UTF-8 text, which raises on bytes that are not UTF-8, while
 	// Go's json replaces them.
 	if !utf8.Valid(data) {
-		return false, false
+		return false, false, false
 	}
 	var state map[string]json.RawMessage
 	if json.Unmarshal(data, &state) != nil {
 		// Valid JSON that is not an object is never installed. Python's json also reads NaN and
 		// Infinity, which Go's does not, so anything else is undecided.
-		return false, known && json.Valid(data)
+		return false, known && json.Valid(data), false
 	}
 	// A null item decodes as a nil pointer. hook.additional_dependencies is a list of strings,
 	// so a list with None in it, or with any other item that is not a string, is never equal.
@@ -432,9 +455,9 @@ func installed(home, owner, envRel string) (isInstalled, known bool) {
 	listed, found := state["additional_dependencies"]
 	if len(state) == 1 && found && json.Unmarshal(listed, &dependencies) == nil &&
 		dependencies != nil && !slices.Contains(dependencies, nil) {
-		return true, true
+		return true, true, false
 	}
-	return false, known
+	return false, known, false
 }
 
 // fetchRecord is what one clone's FETCH_HEAD records.
