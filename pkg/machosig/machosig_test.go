@@ -1700,3 +1700,83 @@ func TestTheMultilevelRebuildIsModeledByTheBytesItWrites(t *testing.T) {
 		}
 	}
 }
+
+// TestAnEmptyRangeTheRebuildCouldFillIsUndecided: ubc_cs_blob_add in xnu-12377.121.6
+// bsd/kern/ubc_subr.c checks the signed range after setup_multilevel_hashing, from the rebuilt
+// directory's codeLimit and first scatter base, and ubc_cs_convert_to_multilevel_hash writes new
+// hashes from hashOffset. Where codeLimit or the first scatter base lies at or after hashOffset,
+// the rebuilt range is not known, so an original range that is empty is malformed only without
+// the rebuild, and Read reports ErrUndecided. Where both lie before hashOffset, the rebuilt range
+// is empty too and the signature is malformed.
+func TestAnEmptyRangeTheRebuildCouldFillIsUndecided(t *testing.T) {
+	base := []byte{0x00, 0x0f, 0xff, 0xff} // pages from 0xfffff000, past codeLimit
+	tests := map[string]struct {
+		directory multilevelDirectory
+		undecided bool
+	}{
+		// codeLimit 0, at 32 to 36, is the first hash's bytes once rebuilt.
+		"codeLimit after hashOffset": {directory: multilevelDirectory{version: 0x20400,
+			slots: 4, hashOffset: 32, identOffset: 112, identifier: "tool"}, undecided: true},
+		// The terminator's base, at 124 to 128, is the first hash's bytes once rebuilt.
+		"scatter base after hashOffset": {directory: multilevelDirectory{version: 0x20400,
+			slots: 4, codeLimit: 0xffffc000, scatterOffset: 120, hashOffset: 124,
+			identOffset: 112, identifier: "tool", bytes: map[int][]byte{124: base}},
+			undecided: true},
+		// The same base before hashOffset: the rebuild keeps it, and its range is empty too.
+		"scatter base before hashOffset": {directory: multilevelDirectory{version: 0x20400,
+			slots: 4, codeLimit: 0xffffc000, scatterOffset: 120, hashOffset: 128,
+			identOffset: 112, identifier: "tool", bytes: map[int][]byte{124: base}}},
+	}
+	for name, test := range tests {
+		image := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+			test.directory.build()}))
+		got, err := read(t, image, HostAppleSilicon)
+		if test.undecided && (!errors.Is(err, ErrUndecided) || got != (Signature{})) {
+			t.Errorf("%s: Read = %+v %v, want ErrUndecided", name, got, err)
+		}
+		if !test.undecided && (err != nil || got.Status != StatusMalformed) {
+			t.Errorf("%s: Read = %+v %v, want malformed", name, got, err)
+		}
+	}
+}
+
+// TestATerminatorOnlyScatterInTheFixedFieldsIsDecided: ubc_cs_convert_to_multilevel_hash in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c writes only bytes 4 to 7, 28 to 31 and 39 before it walks
+// the scatter vector, and stops at a zero count, so a vector at 40 whose first count, spare2, is
+// zero scales nothing and the rebuilt directory measures its base, the scatter offset 40, in
+// 16 KiB pages. With codeLimit 16 KiB both ranges are empty and the signature is malformed, with
+// 1 MiB both cover it and it is adhoc. A vector at 40 with a count to scale stays undecided.
+func TestATerminatorOnlyScatterInTheFixedFieldsIsDecided(t *testing.T) {
+	tests := map[string]struct {
+		directory multilevelDirectory
+		status    Status
+		undecided bool
+	}{
+		"terminator only, empty both ways": {directory: multilevelDirectory{version: 0x20400,
+			slots: 4, codeLimit: 1 << 14, scatterOffset: 40, hashOffset: 128, identOffset: 112,
+			identifier: "a"}, status: StatusMalformed},
+		"terminator only, covered both ways": {directory: multilevelDirectory{version: 0x20400,
+			slots: 4, codeLimit: 1 << 20, scatterOffset: 40, hashOffset: 128, identOffset: 112,
+			identifier: "a"}, status: StatusAdhoc},
+		"a count to scale": {directory: multilevelDirectory{version: 0x20400, slots: 4,
+			codeLimit: 1 << 20, scatterOffset: 40, hashOffset: 128, identOffset: 112,
+			identifier: "a", bytes: map[int][]byte{40: {0, 0, 0, 4}}}, undecided: true},
+	}
+	for name, test := range tests {
+		image := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+			test.directory.build()}))
+		got, err := read(t, image, HostAppleSilicon)
+		if test.undecided {
+			if !errors.Is(err, ErrUndecided) || got != (Signature{}) {
+				t.Errorf("%s: Read = %+v %v, want ErrUndecided", name, got, err)
+			}
+			continue
+		}
+		if err != nil || got.Status != test.status {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, test.status)
+		}
+		if test.status == StatusAdhoc && (got.Identifier != "a" || got.CDHash == "") {
+			t.Errorf("%s: Read = %+v, want identifier a and a CDHash", name, got)
+		}
+	}
+}
