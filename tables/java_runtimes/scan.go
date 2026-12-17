@@ -460,7 +460,10 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		}
 		homes := loc.homes
 		if loc.bundles && !isBundle(subdir) {
-			bundles, halted := rd.bundleHomes(subRel)
+			bundles, bundleFindings, bundleDropped, stray, halted := rd.bundleHomes(subRel)
+			findings = append(findings, bundleFindings...)
+			dropped += bundleDropped
+			refused += stray
 			if halted {
 				return found, findings, sawLink, refused, dropped, true
 			}
@@ -502,22 +505,49 @@ func isBundle(name string) bool {
 }
 
 // bundleHomes returns the Contents/Home of each macOS bundle in subRel, a directory named *.jdk
-// whose name is reported, relative to subRel, for a location with bundles. stopped reports that
+// whose name is reported, relative to subRel, for a location with bundles. In a home each bundle
+// is probed as a runtime directory is. findings are a listing that failed or was truncated and
+// the bundles stored elsewhere or that could not be opened, dropped the bundles whose names are
+// not reported, and refused the links beside them that strayLinks counts. stopped reports that
 // the budget ran out first.
-func (rd reader) bundleHomes(subRel string) (homes []string, stopped bool) {
+func (rd reader) bundleHomes(subRel string) (homes []string, findings []projectscan.Warning,
+	dropped, refused int, stopped bool) {
 	if !rd.proceed() {
-		return nil, true
+		return nil, nil, 0, 0, true
 	}
-	subdirs, _, _, err := fsscan.ListSubdirNames(rd.base, subRel, maxNested)
+	subdirs, links, truncated, err := fsscan.ListSubdirNames(rd.base, subRel, maxNested)
 	if err != nil {
-		return nil, false
+		return nil, []projectscan.Warning{{Code: warnFolderUnreadable,
+			Class: fsscan.ClassifyError(err)}}, 0, 0, false
+	}
+	if truncated {
+		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
 	}
 	for _, name := range subdirs {
-		if isBundle(name) && validName(name) {
-			homes = append(homes, filepath.Join(name, bundleHome))
+		if !isBundle(name) {
+			continue
 		}
+		if !validName(name) {
+			dropped++
+			continue
+		}
+		if rd.home {
+			if !rd.proceed() {
+				return homes, findings, dropped, 0, true
+			}
+			if finding, absent := rd.probe(filepath.Join(subRel, name), false); absent {
+				continue
+			} else if finding != nil {
+				findings = append(findings, *finding)
+				continue
+			}
+		}
+		homes = append(homes, filepath.Join(name, bundleHome))
 	}
-	return homes, false
+	if links > 0 && len(homes) > 0 {
+		refused, stopped = rd.strayLinks(subRel, subdirs, links)
+	}
+	return homes, findings, dropped, refused, stopped
 }
 
 // strayLinks counts the links, of the given number, beside subdirs in entryRel that do not name a

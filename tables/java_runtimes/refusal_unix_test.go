@@ -438,3 +438,75 @@ func TestGradleZuluBundle(t *testing.T) {
 		}
 	}
 }
+
+// TestWhatIsBesideAGradleBundleIsReported: on macOS Gradle, a directory one level below an entry
+// is listed for its bundles as the entry is listed for its subdirectories. A bundle on a network
+// filesystem the home is not on is not read, and a listing past the cap, a bundle whose name is
+// not reported and an outside link beside a bundle are each a finding that marks the folder's
+// runtime incomplete.
+func TestWhatIsBesideAGradleBundleIsReported(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	for name, testCase := range map[string]struct {
+		setup  func(t *testing.T, top string)
+		listed bool
+		want   projectscan.Warning
+	}{
+		"a bundle on a network filesystem": {
+			want: projectscan.Warning{Code: warnFolderElsewhere, Class: fsscan.ClassNetworkFilesystem,
+				Count: 1}},
+		"more entries than the cap": {listed: true,
+			setup: func(t *testing.T, top string) {
+				for i := range maxNested {
+					testutil.WriteFile(t, filepath.Join(top, fmt.Sprintf("f%03d", i)), "")
+				}
+			},
+			want: projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested}},
+		"a bundle name outside the grammar": {listed: true,
+			setup: func(t *testing.T, top string) {
+				testutil.WriteFile(t, filepath.Join(top, ".hidden.jdk", bundleHome, releaseFile),
+					zuluRelease)
+			},
+			want: projectscan.Warning{Code: warnEntriesDropped, Count: 1}},
+		"an outside link beside the bundle": {listed: true,
+			setup: func(t *testing.T, top string) {
+				if err := os.Symlink("/nonexistent/outside.jdk", filepath.Join(top, "linked.jdk")); err != nil {
+					t.Skipf("symlinks unavailable here: %v", err)
+				}
+				if err := os.Symlink(filepath.Join("zulu-17.jdk", bundleHome, releaseFile),
+					filepath.Join(top, releaseFile)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: projectscan.Warning{Code: warnLinksNotFollowed, Count: 1}},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		top := filepath.Join(home, gradle.folder, "download", "zulu17-macosx_aarch64")
+		bundle := filepath.Join(top, "zulu-17.jdk")
+		testutil.WriteFile(t, filepath.Join(bundle, bundleHome, releaseFile), zuluRelease)
+		saved := seams
+		if testCase.setup != nil {
+			testCase.setup(t, top)
+		} else {
+			mounted, err := filepath.Rel(home, bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seams.ProbeProject = func(base, rel string) error {
+				if rel == mounted {
+					return fsscan.ErrNetworkFilesystem
+				}
+				return saved.ProbeProject(base, rel)
+			}
+		}
+		rows := readFolder(t, home, gradle)
+		seams = saved
+		want := 1 + btoi(testCase.listed)
+		if len(rows) != want || rows[want-1].Warning != testCase.want ||
+			(testCase.listed && (rows[0].Entry.JavaHome != filepath.Join(bundle, bundleHome) ||
+				rows[0].ScanComplete)) {
+			t.Errorf("%s: rows %+v, want %s the finding %+v", name, rows,
+				map[bool]string{true: "the runtime incomplete and", false: "only"}[testCase.listed],
+				testCase.want)
+		}
+	}
+}

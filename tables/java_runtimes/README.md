@@ -59,7 +59,7 @@ Each tool's folder can be moved by an environment variable, such as `GRADLE_USER
 
 A link is read, never followed. A link in a folder that names a directory beside it, by a relative or an absolute path, is an alias for a runtime listed in its own right and is passed over: mise's `17 -> ./17.0.2` and `latest`, SDKMAN's `current`, jabba's `default` and a Linux package's alternative name beside its directory in `/usr/lib/jvm`. A link's text names a directory beside it when, cleaned, it is one name, so `17.0.2/` and `./17.0.2/.` do and `17.0.2/Contents/Home` does not. Text with a `..` element, such as `other/../17.0.2`, names none, because the system resolves `..` from where `other` leads, which can be a link elsewhere. A link can name another link beside it, as Debian's `default-java` names `java-1.21.0-openjdk-amd64`, itself a link to `java-21-openjdk-amd64`. Each link's text is read in turn, up to 4 links, and the chain is an alias when it ends at a directory beside them. A longer chain, or one that comes back to a link it passed, is not. The folder is listed once, and the links compared with its directories are the ones in that listing, so a link past the 1000-entry cap is neither listed nor counted. Any other link, such as SDKMAN's `sdk install java <name> <path>` for a runtime elsewhere, jabba's `system@` links, or a link through `/etc/alternatives`, is counted in a `java_runtime_links_not_followed` row and marks the folder's rows incomplete. On Windows, fsscan has no link reader, so every junction in a folder, mise's version aliases included, is counted.
 
-A release file, or a directory on the way to it, that is a link is not read. An entry whose only release file is behind a link is counted the same way, and so is a subdirectory one level below an entry, in a location listed one level further, whose release file is behind a link, even when another subdirectory of the entry has a runtime. Where a subdirectory of the entry has a runtime or a finding, a link beside the subdirectories is counted too, unless its text names a path in one of them, as a Zulu macOS archive's `bin -> zulu-8.jdk/Contents/Home/bin` and its other top-level links do. Where none has, the entry is counted once, or once for each subdirectory whose release file is behind a link.
+A release file, or a directory on the way to it, that is a link is not read. An entry whose only release file is behind a link is counted the same way, and so is a subdirectory one level below an entry, in a location listed one level further, whose release file is behind a link, even when another subdirectory of the entry has a runtime. Where a subdirectory of the entry has a runtime or a finding, a link beside the subdirectories is counted too, unless its text names a path in one of them, as a Zulu macOS archive's `bin -> zulu-8.jdk/Contents/Home/bin` and its other top-level links do. Where none has, the entry is counted once, or once for each subdirectory whose release file is behind a link. On macOS a Gradle directory with a bundle in it is treated the same way: a link beside the bundle is counted unless its text names a path in a directory beside it, a bundle whose name is outside the grammar is counted in `entries_dropped`, and a listing past the cap is reported.
 
 ## Columns
 
@@ -119,7 +119,7 @@ The `Info.plist` format: the JDK build writes it as XML text from a template (`m
 | `java_home_not_found` | folder | Directories with no release file at the paths this table reads, with a count. Microsoft's Program Files folder and the app folders are shared with other software, so they are not counted there |
 | `java_runtime_links_not_followed` | folder | Links that do not name a directory beside them, with a count |
 | `entries_dropped` | folder | Directory names outside the grammar, with a count |
-| `entries_truncated` | folder | The folder has more than 1000 entries, or a runtime directory listed one level further has more than 64 |
+| `entries_truncated` | folder | The folder has more than 1000 entries, or a runtime directory listed one level further, or a directory listed for its bundles, has more than 64 |
 | `java_folder_stored_elsewhere` | folder | The home folder, with the reason, or runtime directories in it, with the reason and their count, are stored with a cloud provider, or on a network or userspace filesystem the home is not on, and were not read |
 | `java_folder_unreadable` | folder | The folder could not be opened, with the reason, or runtime directories in it could not be opened, with the reason and their count |
 | `java_system_root_undetermined` | system | The Program Files folder could not be determined |
@@ -130,7 +130,7 @@ The findings about one runtime's file, this table's own and those `pkg/projectsc
 
 ## Containment and reads
 
-Every read goes through `pkg/fsscan`: each path component is opened with symbolic links refused, a file with more than one hard link is refused, and a file in a home must be owned by that account or a privileged owner. A file in a system location belongs to no account, so the owner check does not apply there, and the hard link refusal does. A home folder, each runtime directory in it, and each subdirectory one level below a runtime directory in a location listed one level further, is probed before it is listed, so one stored with a cloud provider or on a network or userspace filesystem the home is not on is reported and not read. Each entry of a system folder is opened the same way before it is read, so a link is told from a directory, and a runtime directory that cannot be opened is counted, but a system folder's directories are read wherever they are stored.
+Every read goes through `pkg/fsscan`: each path component is opened with symbolic links refused, a file with more than one hard link is refused, and a file in a home must be owned by that account or a privileged owner. A file in a system location belongs to no account, so the owner check does not apply there, and the hard link refusal does. A home folder, each runtime directory in it, each subdirectory one level below a runtime directory in a location listed one level further, and on macOS each Gradle bundle, is probed before it is listed or read, so one stored with a cloud provider or on a network or userspace filesystem the home is not on is reported and not read. Each entry of a system folder is opened the same way before it is read, so a link is told from a directory, and a runtime directory that cannot be opened is counted, but a system folder's directories are read wherever they are stored.
 
 On Windows, Program Files is the folder the shell reports for `FOLDERID_ProgramFiles`, not an environment variable.
 
@@ -142,7 +142,7 @@ On Windows, Program Files is the folder the shell reports for `FOLDERID_ProgramF
 | `Info.plist` | 256 KiB |
 | Lines in a `release` file | 1000 |
 | Entries listed in one folder | 1000 |
-| Entries listed one level below a runtime directory | 64 |
+| Entries listed one level below a runtime directory, or in a directory listed for its bundles | 64 |
 | Runtime rows per query | 10000 |
 | Bytes of runtime rows per query | 16 MiB |
 
