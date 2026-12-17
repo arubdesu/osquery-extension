@@ -560,3 +560,62 @@ func TestANamedSystemPathAlwaysHasARow(t *testing.T) {
 			env, at2, warnings(result))
 	}
 }
+
+// TestACondaMetaThatIsAFileIsAFinding: a conda-meta that is a regular file is a prefix conda
+// reads and fails to list, so it is a finding rather than no environment.
+func TestACondaMetaThatIsAFileIsAFinding(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, "miniforge3", condaMetaDir), "not a directory")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || !strings.HasPrefix(got[0], condaMetaDir+": ") {
+		t.Errorf("warnings = %q, want one finding about conda-meta", got)
+	}
+}
+
+// TestARefusedBaseInTheEnvironmentsListIsReportedOnce: a base location that is a refused link,
+// which environments.txt also records, has one finding.
+func TestARefusedBaseInTheEnvironmentsListIsReportedOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	real := filepath.Join(home, "real")
+	writeRecord(t, real, "openssl", "3.4.0", "h39f12f2_0")
+	base := filepath.Join(home, "miniforge3")
+	if err := os.Symlink(real, base); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), base+"\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "symbolic link") {
+		t.Errorf("warnings = %q, want one refused link", got)
+	}
+}
+
+// TestADirectoryWithNoCondaMetaIsNotKept: a directory with no conda-meta is no environment, and is
+// not kept among the directories read, and an environment found again is read once.
+func TestADirectoryWithNoCondaMetaIsNotKept(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(filepath.Join(home, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeRecord(t, filepath.Join(home, "env"), "zlib", "1.3.1", "h8359307_2")
+	var ids identities
+	read := func(rel string) []row {
+		rows, _ := environmentRows(home, "", fsscan.ClassNone, environment{rel: rel,
+			abs: filepath.Join(home, rel), source: sourceHomeLocation}, func() bool { return true },
+			&ids, &budget{rows: maxRows, bytes: maxOutputBytes})
+		return rows
+	}
+	if rows := read("empty"); len(rows) != 0 || len(ids.keys)+len(ids.others) != 0 {
+		t.Errorf("empty: rows %+v, identities %+v, want none kept", rows, ids)
+	}
+	if rows := read("env"); len(rows) != 1 {
+		t.Errorf("env: rows %+v, want one", rows)
+	}
+	if rows := read(filepath.Join("env", ".", "")); len(rows) != 0 || len(ids.keys)+len(ids.others) != 1 {
+		t.Errorf("env again: rows %+v, identities %+v, want it read once", rows, ids)
+	}
+}

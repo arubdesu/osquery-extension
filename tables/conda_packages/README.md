@@ -36,11 +36,11 @@ The table never walks a directory tree. An environment is a directory with a `co
 
 The home locations are the single-user defaults of the shell installers, `~/<name>`, of the macOS package installers built with `default_location_pkg: opt`, `~/opt/<name>`, and of the Windows installers for a domain account, `%LOCALAPPDATA%\<name>` (`default_prefix` and `default_prefix_domain_user` in `CONSTRUCT.md` in conda/constructor at 3.18.0). conda adds `%LOCALAPPDATA%\conda\conda\envs` to its default `envs_dirs` on Windows (`mockable_context_envs_dirs` in `conda/base/context.py` at 26.11.0). `%LOCALAPPDATA%` is read at its default place in the profile.
 
-An environment found more than once for an account, in a project and in `environments.txt` or at two spellings of one path, is read once, under the first way it was found, in the order of the table above. The environments are compared by what the filesystem says each directory is, not by their paths' text, so a prefix `environments.txt` writes in another case than a base location on a case-insensitive volume is one environment. A prefix `environments.txt` records outside the home is counted in `conda_environments_outside_home` and not read for the account, so its packages are not listed for it. One at a system location is listed by the system rows.
+An environment found more than once for an account, in a project and in `environments.txt` or at two spellings of one path, is read once, under the first way it was found, in the order of the table above. The environments are compared by what the filesystem says each directory is, its device and inode, or on Windows what `os.SameFile` compares, not by their paths' text, and a directory is recorded only once its `conda-meta` is there, so a prefix `environments.txt` writes in another case than a base location on a case-insensitive volume is one environment. A prefix `environments.txt` records outside the home is counted in `conda_environments_outside_home` and not read for the account, so its packages are not listed for it. One at a system location is listed by the system rows.
 
 A query with a `project_path` constraint does not open a location none of whose environments the constraint names, and an environment the constraint does not name is not counted against the cap on environments, so unrelated environments cannot crowd out the one the query asks about.
 
-Every directory passes the storage checks before it is listed or read: the location, its `envs` directory, each environment, its `conda-meta` and the `.conda` directory `environments.txt` is in. A directory a cloud storage provider stores, or on a network or userspace filesystem unlike the home, is reported in `conda_environment_stored_elsewhere` and not opened.
+Every directory passes the storage checks before it is listed or read: the location, its `envs` directory, each environment, its `conda-meta` and the `.conda` directory `environments.txt` is in. A directory a cloud storage provider stores, or on a network or userspace filesystem unlike the home, is reported in `conda_environment_stored_elsewhere` and not opened. A `conda-meta` that is there and is not a directory is a finding, as conda reads a prefix whose `conda-meta` exists (`os.path.lexists` in `PrefixData.load`) and then fails to list it. A base location that is a finding is not read again, or reported again, when `environments.txt` records it.
 
 A system location's rows have no user, and `project_path` is the environment. Each file must belong to the owner of the location's directory or to root, as only root, or an administrator through Homebrew, can create one. On Windows each file must belong to LocalSystem, Administrators or TrustedInstaller. A location whose owner could not be read, for a reason other than its absence, is a finding and not read. A query a `user` constraint narrows does not read the system locations. A query whose `project_path` names a system location, or a directory in its `envs` directory, gets the system rows and findings for it, without the warning that the path is in no scanned home, and always gets at least one row carrying the path as the query wrote it. An environment the constraint names is read even when the `envs` listing left it out, so a link there is refused as itself. A named path with no row of its own gets the findings about its base location and `envs` directory, such as a base that is a refused link, or else the cap, time budget or cancellation finding that left it unread, or else `system_path_without_rows` when the directory is absent, has no `conda-meta` or lists no packages.
 
@@ -63,15 +63,18 @@ The history adds this and the user's requested specs to what the records state. 
 
 ## With core osquery's `python_packages`
 
-`python_packages` (at osquery commit 6120b19) reads `site-packages` under `/opt/conda`, `/opt/miniconda3` and `/opt/anaconda3`, and on macOS and Linux under `miniforge3`, `miniconda3`, `anaconda3` and `mambaforge` in each home, with the environments in their `envs` directories. A Python package in such an environment is a row in both tables, and the table does not suppress either. A conda package name is often the PyPI name, but not always, such as `pytorch` for `torch`. To compare them:
+`python_packages` (at osquery commit 6120b19) reads `site-packages` under `/opt/conda`, `/opt/miniconda3` and `/opt/anaconda3`, and on macOS and Linux under `miniforge3`, `miniconda3`, `anaconda3` and `mambaforge` in each home, with the environments in their `envs` directories. A Python package in such an environment is a row in both tables, and the table does not suppress either. A conda package name is often the PyPI name, but not always, such as `pytorch` for `torch`. On macOS and Linux `python_packages` reads another account's home only when the query constrains its `uid` (`usersFromContext` in `python_packages.cpp`), so the join passes each row's `uid`. To compare them:
 
 ```sql
-SELECT c.environment_path, c.package_name, c.version AS conda_version, p.version AS dist_info_version
+SELECT c.user, c.environment_path, c.package_name, c.version AS conda_version, p.version AS dist_info_version
 FROM conda_packages c
 JOIN python_packages p
-  ON p.directory LIKE c.environment_path || '/lib/python%/site-packages'
+  ON p.uid = c.uid
+ AND p.directory LIKE c.environment_path || '/lib/python%/site-packages'
  AND lower(p.name) = c.package_name;
 ```
+
+The system locations' rows have no `uid`, so they are compared with the same query with `WHERE c.user = ''` and without `p.uid = c.uid`.
 
 ## Columns
 

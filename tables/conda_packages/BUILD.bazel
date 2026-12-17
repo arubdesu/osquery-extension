@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "conda_packages.go",
         "discover.go",
+        "identity_unix.go",
+        "identity_windows.go",
         "owner_unix.go",
         "owner_windows.go",
         "parse.go",

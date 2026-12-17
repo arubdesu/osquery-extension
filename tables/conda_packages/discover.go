@@ -188,7 +188,7 @@ func newQuery(pathFilter map[string]struct{}) *query {
 // when the scan moved on to another account.
 func (q *query) identities(scope projectscan.HomeScope) *identities {
 	if key := scope.Home + "\x00" + scope.Owner; key != q.account {
-		q.account, q.read = key, nil
+		q.account, q.read = key, identities{}
 	}
 	return &q.read
 }
@@ -214,17 +214,31 @@ func (q *query) wantsChildOf(dir string) bool {
 
 // identities are the environment directories read, each compared by what the filesystem says it
 // is, so a prefix written in two ways, such as in another case on a case-insensitive volume, is
-// read once.
-type identities []os.FileInfo
+// read once. A directory is found by its device and inode in keys, and where identityKey has none,
+// on Windows, by os.SameFile against each of others.
+type identities struct {
+	keys   map[[2]uint64]struct{}
+	others []os.FileInfo
+}
 
 // first reports whether info is a directory not read before, and records it.
 func (ids *identities) first(info os.FileInfo) bool {
-	for _, seen := range *ids {
+	if key, ok := identityKey(info); ok {
+		if _, seen := ids.keys[key]; seen {
+			return false
+		}
+		if ids.keys == nil {
+			ids.keys = make(map[[2]uint64]struct{})
+		}
+		ids.keys[key] = struct{}{}
+		return true
+	}
+	for _, seen := range ids.others {
 		if os.SameFile(seen, info) {
 			return false
 		}
 	}
-	*ids = append(*ids, info)
+	ids.others = append(ids.others, info)
 	return true
 }
 
@@ -262,7 +276,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	home := scope.Home
 	read := q.identities(scope)
 	// The scan moves on to another account after its home, so the next account starts afresh.
-	defer func() { q.account, q.read = "", nil }()
+	defer func() { q.account, q.read = "", identities{} }()
 	var rows []row
 	note := func(dir, sourceFile string, w projectscan.Warning) {
 		rows = append(rows, row{ProjectPath: filepath.Join(home, dir), SourceFile: sourceFile,
@@ -280,7 +294,9 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		}
 		readable, finding := probeDir(home, base, scope.Storage)
 		if finding != nil {
+			// Reported here, so the same prefix in environments.txt is not reported again.
 			note(base, "", *finding)
+			found.skip(base)
 		}
 		if !readable {
 			continue
@@ -431,6 +447,12 @@ func (set *environmentSet) add(rel, source string) {
 	set.environments = append(set.environments, environment{rel: rel, abs: abs, source: source})
 }
 
+// skip records rel, below the set's root, as found, without listing it, for a directory a finding
+// was already reported about.
+func (set *environmentSet) skip(rel string) {
+	set.seen[fsscan.SamePathKey(rel)] = struct{}{}
+}
+
 // listEnvironments adds each directory in dir, relative to root, as an environment, once dir
 // passed probeDir's storage checks. An entry that is a symbolic link, a directory stored
 // elsewhere, a listing that failed and one longer than maxEnvironmentDirs are each a finding about
@@ -466,22 +488,32 @@ func listEnvironments(root, dir, source string, storage fsscan.ErrClass, found *
 // on, is a finding and not read, so nothing is downloaded or read over the network, and so is a
 // symbolic link, which is refused, and one that could not be opened.
 func probeDir(root, rel string, storage fsscan.ErrClass) (bool, *projectscan.Warning) {
+	readable, _, finding := probeDirKind(root, rel, storage)
+	return readable, finding
+}
+
+// probeDirKind is probeDir, and also reports whether rel, or a component on the way to it, is
+// there and not a directory.
+func probeDirKind(root, rel string, storage fsscan.ErrClass) (readable, notDirectory bool,
+	finding *projectscan.Warning) {
 	if seams.UnderCloudStorage(rel) {
-		return false, &projectscan.Warning{Code: warnEnvironmentElsewhere,
+		return false, false, &projectscan.Warning{Code: warnEnvironmentElsewhere,
 			Class: fsscan.ClassCloudPlaceholder}
 	}
 	probe := seams.ProbeProject(root, rel)
 	switch class := fsscan.ClassifyError(probe); {
-	case class == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe):
-		return false, nil
+	case fsscan.IsNotDirectory(probe):
+		return false, true, nil
+	case class == fsscan.ClassAbsent:
+		return false, false, nil
 	case class == fsscan.ClassNone, class == storage:
-		return true, nil
+		return true, false, nil
 	case class == fsscan.ClassCloudPlaceholder, class == fsscan.ClassNetworkFilesystem,
 		class == fsscan.ClassUserspaceFilesystem:
-		return false, &projectscan.Warning{Code: warnEnvironmentElsewhere, Class: class}
+		return false, false, &projectscan.Warning{Code: warnEnvironmentElsewhere, Class: class}
 	}
 	failure := readFailure(probe, 0)
-	return false, &failure
+	return false, false, &failure
 }
 
 // readFailure is the finding for a directory or file that exists and was not read: a symbolic
@@ -559,18 +591,26 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		return nil, false
 	case err != nil:
 		return []row{diag("", readFailure(err, 0))}, false
-	case !read.first(identity):
-		return nil, false
 	}
 	metaRel := filepath.Join(env.rel, condaMetaDir)
 	if !cont() {
 		return nil, true
 	}
-	readable, finding = probeDir(root, metaRel, storage)
-	if finding != nil {
+	// conda reads a prefix whose conda-meta lexists, and os.scandir then raises for one that is
+	// not a directory (PrefixData.load in conda/core/prefix_data.py at 26.11.0), so a conda-meta
+	// that is a file is a finding rather than no environment.
+	readable, notDirectory, finding := probeDirKind(root, metaRel, storage)
+	switch {
+	case finding != nil:
 		return []row{diag(condaMetaDir, *finding)}, false
+	case notDirectory:
+		return []row{diag(condaMetaDir, projectscan.Warning{Code: projectscan.WarnSourceUnreadable,
+			Class: fsscan.ClassNotRegular})}, false
+	case !readable:
+		return nil, false
 	}
-	if !readable {
+	// Recorded only once conda-meta is there, so a directory that is no environment is not kept.
+	if !read.first(identity) {
 		return nil, false
 	}
 	if !cont() {
