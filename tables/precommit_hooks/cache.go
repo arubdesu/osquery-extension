@@ -479,7 +479,9 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		found.Kind == "" {
 		found, clean = location{}, false
 	}
-	record.kind, record.host = found.Kind, found.Host
+	// The host and revision are copied, so the row does not keep the whole file in memory.
+	record.kind, record.host, record.rev = found.Kind, strings.Clone(found.Host),
+		strings.Clone(record.rev)
 	if !clean {
 		record.dropped++
 	}

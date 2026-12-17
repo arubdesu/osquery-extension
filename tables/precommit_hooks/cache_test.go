@@ -453,6 +453,34 @@ func TestParseFetchHead(t *testing.T) {
 	}
 }
 
+// TestAFetchRecordKeepsOnlyItsValues: the host and revision a FETCH_HEAD gives do not keep the
+// file in memory, so 16 records of a 450 KB file retain less than one copy of it.
+func TestAFetchRecordKeepsOnlyItsValues(t *testing.T) {
+	var text strings.Builder
+	text.WriteString(commitA + "\t\ttag 'v0' of https://example.com/a\n")
+	for index := 1; index < 5000; index++ {
+		text.WriteString(commitA + "\tnot-for-merge\ttag 'v" + strconv.Itoa(index) +
+			"' of https://example.com/a\n")
+	}
+	data := []byte(text.String())
+	records := make([]fetchRecord, 16)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for index := range records {
+		records[index], _ = parseFetchHead(data)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if records[0].host != "example.com" {
+		t.Fatalf("record = %+v, want host example.com", records[0])
+	}
+	if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > int64(len(data)) {
+		t.Errorf("16 records retain %d bytes, want under %d", retained, len(data))
+	}
+	runtime.KeepAlive(records)
+}
+
 // TestCacheStorageChecks: the store, a clone and an environment directory in a cloud storage
 // provider's folder, or on a network or userspace filesystem the home is not on, are reported
 // with where they are and not read, and on the home's own storage they are read.
