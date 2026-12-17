@@ -51,15 +51,29 @@ var (
 	// gradleJarVersionRe is a jar whose name states the distribution's base version: the
 	// launcher and the receipt jars.
 	gradleJarVersionRe = regexp.MustCompile(`^gradle-(?:launcher|base-services|version-info|core)-(\d.*)\.jar$`)
-	// receiptJarPrefixes are WrapperDistributionCleanupAction's, in its order.
-	receiptJarPrefixes = []string{"gradle-base-services", "gradle-version-info", "gradle-core"}
-	mavenCoreJarRe     = regexp.MustCompile(`^maven-core-(.+)\.jar$`)
+	// receiptJars are WrapperDistributionCleanupAction's prefixes, in its order, each with its
+	// pattern, `-\d.+.jar$` after the prefix, matched over the whole name (RegexFileFilter), where
+	// Java's . matches any character but a line terminator, including the one before jar.
+	receiptJars = []receiptJar{receiptJarFor("gradle-base-services"), receiptJarFor("gradle-version-info"),
+		receiptJarFor("gradle-core")}
+	mavenCoreJarRe = regexp.MustCompile(`^maven-core-(.+)\.jar$`)
 	// distributionNameRe is the form of a distribution name this table reports.
 	distributionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	// jwtHeadRe is a JWT's header and payload, which a name is when removing the extension cut
 	// off the signature.
 	jwtHeadRe = regexp.MustCompile(`eyJ[A-Za-z0-9_-]*\.eyJ`)
 )
+
+// receiptJar is a prefix of a jar that may hold Gradle's build receipt, and the names it matches.
+type receiptJar struct {
+	prefix  string
+	pattern *regexp.Regexp
+}
+
+func receiptJarFor(prefix string) receiptJar {
+	return receiptJar{prefix, regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) +
+		`-[0-9][^\n\r\x{85}\x{2028}\x{2029}]+[^\n\r\x{85}\x{2028}\x{2029}]jar$`)}
+}
 
 // distributionContent is what a distribution's files say: whether Gradle finds its launcher jar,
 // and the version they state.
@@ -118,15 +132,11 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		}
 	}
 	content.launcher = launchers == 1
-	for _, prefix := range receiptJarPrefixes {
-		// WrapperDistributionCleanupAction's pattern, `-\d.+.jar$` after the prefix, matched over the
-		// whole name (RegexFileFilter), where Java's . matches any character but a line
-		// terminator, including the one before jar.
-		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) +
-			`-[0-9][^\n\r\x{85}\x{2028}\x{2029}]+[^\n\r\x{85}\x{2028}\x{2029}]jar$`)
+	for _, candidate := range receiptJars {
+		prefix := candidate.prefix
 		var jars []string
 		for _, name := range names {
-			if pattern.MatchString(name) {
+			if candidate.pattern.MatchString(name) {
 				jars = append(jars, name)
 			}
 		}
