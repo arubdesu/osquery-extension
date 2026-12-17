@@ -162,19 +162,15 @@ func parsePipenv(data []byte) parseResult {
 	for name, location := range sources.byName {
 		indexes[name] = newPipenvIndex(location)
 	}
-	// A package that names no index installs from the first source, whose `name` pipenv reads.
-	var first, null *pipenvIndex
-	if sources.count > 0 && sources.firstKeyed {
+	// A package that names no index installs from the first source.
+	var first *pipenvIndex
+	if sources.count > 0 {
 		index := newPipenvIndex(sources.first)
 		first = &index
 	}
 	// With `install_search_all_sources` pipenv passes every source to pip without its lookup, so
 	// with one source every index package installs from it.
 	sole := newPipenvIndex(sources.first)
-	if sources.hasNullName {
-		index := newPipenvIndex(sources.nullName)
-		null = &index
-	}
 	switch {
 	case !ok:
 		return malformed
@@ -225,7 +221,7 @@ func parsePipenv(data []byte) parseResult {
 				if !entry.replaced {
 					key := pep503Name(entry.name)
 					listPipenvEntry(gathered, entry, fact, pipenvIndexes{named: indexes,
-						first: first, null: null, sole: &sole, count: sources.count,
+						first: first, sole: &sole, count: sources.count,
 						anyKind: anyKind}, mode, binaryless[key], names == nil || names[key])
 				}
 			}
@@ -626,10 +622,10 @@ const (
 // source whatever its name, the number of sources and the kind every source has, or empty when
 // they differ.
 type pipenvIndexes struct {
-	named             map[string]pipenvIndex
-	first, null, sole *pipenvIndex
-	count             int
-	anyKind           string
+	named       map[string]pipenvIndex
+	first, sole *pipenvIndex
+	count       int
+	anyKind     string
 }
 
 // pipenvCategoryFacts is what each entry of a category reads from the category's name, checked
@@ -857,14 +853,6 @@ type pipenvSources struct {
 	count  int
 	// local and remote report whether any source is a `file:` index on this disk, and any other.
 	local, remote bool
-	// firstKeyed reports whether the first source has a `name` key, which pipenv reads for a
-	// package that names no index, and keyless whether a source before the one a name finds has
-	// none, where pipenv's lookup fails (`source["name"]` in `do_install_dependencies`).
-	firstKeyed, keyless bool
-	// nullName is the URL of the first source whose `name` is null, which an `index` of null
-	// finds, when no source before it has no `name`, and hasNullName whether there is one.
-	nullName    string
-	hasNullName bool
 }
 
 // pipenvIndex is a source's location, read once for every package from it, and its identity, a
@@ -876,7 +864,7 @@ type pipenvIndex struct {
 }
 
 // newPipenvIndex reads a source URL as an index: remote, unless it is a `file:` location on this
-// disk. pipenv stops an install from a source with an empty or null URL
+// disk. pipenv stops an install from a source with an empty URL
 // (`prepare_pip_source_args` in pipenv/utils/indexes.py), so such a source has no kind and is
 // counted, as is one whose kind depends on an environment variable (pipenvKind).
 func newPipenvIndex(location string) pipenvIndex {
@@ -907,10 +895,12 @@ func pipenvKind(location string) string {
 }
 
 // readPipenvSources reads `_meta.sources` into sources, keeping the first URL of each name wanted
-// has, and reports whether pipenv expands it and whether it was read at all. pipenv iterates the
-// value and reads each item's `url`, so null, a non-empty object or string, an item that is not
-// an object, or an item with no `url` or one that is a true value other than a string fails,
-// while an empty object, list or string is no sources.
+// has, and reports whether pipenv reads it and whether it was read at all. pipenv's
+// `Lockfile.load` (pipenv/utils/locking.py) validates the file with the plette it vendors, which
+// iterates the value and checks each item against `Source.__SCHEMA__`
+// (plette/models/sources.py), so null, a non-empty object or string, an item that is not an
+// object, or an item whose `name` or `url` is missing or not a string, or whose `verify_ssl` is
+// present and not a boolean, fails, while an empty object, list or string is no sources.
 func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]struct{},
 	sources *pipenvSources) (bool, bool) {
 	switch jsonNext(decoder, raw) {
@@ -951,7 +941,7 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			return false, false
 		}
 		name, location = "", ""
-		named, hasURL, keyed, nullName := false, false, false, false
+		named, hasURL, verifyOK := false, false, true
 		for decoder.More() {
 			key, err := decoder.Token()
 			if err != nil {
@@ -962,23 +952,22 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 				return false, false
 			}
 			switch key {
+			// JSON keeps the last of a repeated key, and decoding null leaves a string as it was.
 			case "url":
-				// pipenv returns a URL Python treats as false unchanged (`expand_url_credentials`),
-				// and reads it as no URL, as it reads null.
 				location = ""
-				hasURL = json.Unmarshal(value, &location) == nil || jsonFalsy(value)
+				hasURL = jsonFirst(value) == '"' && json.Unmarshal(value, &location) == nil
 			case "name":
-				// JSON keeps the last of a repeated key, and decoding null leaves a string as it was.
-				name, keyed = "", true
-				nullName = jsonNull(value)
-				named = !nullName && json.Unmarshal(value, &name) == nil
+				name = ""
+				named = jsonFirst(value) == '"' && json.Unmarshal(value, &name) == nil
+			case "verify_ssl":
+				verifyOK = bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false"))
 			}
 		}
 		if _, err := decoder.Token(); err != nil {
 			return false, false
 		}
-		valid = valid && hasURL
-		// pip is never given a source with an empty or null URL (`prepare_pip_source_args` and
+		valid = valid && hasURL && named && verifyOK
+		// pip is never given a source with an empty URL (`prepare_pip_source_args` and
 		// `prefetch_wheels`), so it does not count toward the kind pip may take a package from.
 		switch kind := pipenvKind(location); {
 		case location == "":
@@ -991,17 +980,13 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			sources.remote = true
 		}
 		if sources.count++; sources.count == 1 {
-			sources.first, sources.firstKeyed = strings.Clone(location), keyed
+			sources.first = strings.Clone(location)
 		}
-		if _, keep := wanted[name]; keep && named && hasURL && !sources.keyless {
+		if _, keep := wanted[name]; keep && named {
 			if _, seen := sources.byName[name]; !seen {
 				sources.byName[strings.Clone(name)] = strings.Clone(location)
 			}
 		}
-		if nullName && keyed && hasURL && !sources.keyless && !sources.hasNullName {
-			sources.nullName, sources.hasNullName = strings.Clone(location), true
-		}
-		sources.keyless = sources.keyless || !keyed
 	}
 	_, err := decoder.Token()
 	return valid, err == nil
@@ -1077,8 +1062,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	if !filePresent {
 		local = localPath
 	}
+	// Every source's name is a string, so only a string `index` can name one.
 	indexValue, indexPresent := entry.fields["index"]
-	indexNull := indexPresent && jsonNull(indexValue)
+	indexString := jsonFirst(indexValue) == '"'
 	// `requirement_from_lockfile` returns for a repository, file or path package before it reads
 	// `hashes`, and joins an index package's hashes whenever the key is present, so a value that
 	// is not a list of strings, null or a list with null in it included, fails its requirement.
@@ -1183,7 +1169,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		// With no sources in the lock file pipenv reads the Pipfile's, and a name its lookup
 		// does not reach stops the install, so neither has a kind. A named index still tells
 		// apart two packages with no hash that passes.
-		// An `index` key, an empty string or null included, is the name pipenv looks up.
+		// An `index` key, an empty string included, is the name pipenv looks up.
 		// Before pip runs, pipenv fetches each package with a version and a `sha256:` hash
 		// from the first source whose cached index page lists a wheel with that hash, whatever
 		// source the package names, and keeps the wheel when its lowercase SHA-256 digest is the
@@ -1200,9 +1186,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		switch {
 		case !indexPresent:
 			resolved = indexes.first
-		case indexNull:
-			resolved = indexes.null
-		case named && !pipenvLossy(index):
+		case named && indexString && !pipenvLossy(index):
 			// A name with U+FFFD may be another source's name in Python.
 			resolved = &source
 		}

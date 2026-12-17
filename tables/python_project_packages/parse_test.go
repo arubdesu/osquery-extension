@@ -1054,7 +1054,7 @@ func TestPipenvVersions(t *testing.T) {
 		"sources null":            {`{"_meta": {"pipfile-spec": 6, "sources": null}` + body + `}`, "malformed"},
 		"sources an empty object": {`{"_meta": {"pipfile-spec": 6, "sources": {}}` + body + `}`, "read"},
 		"a url null": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": null}]}` + body + `}`,
-			"read"},
+			"malformed"},
 		"a url a number": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": 1}]}` + body + `}`,
 			"malformed"},
 		"a source not an object": {`{"_meta": {"pipfile-spec": 6, "sources": [[1], {"url": "x"}]}` + body + `}`,

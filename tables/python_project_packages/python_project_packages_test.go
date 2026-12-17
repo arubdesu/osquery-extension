@@ -592,7 +592,7 @@ func TestPipfileSearchAllSources(t *testing.T) {
 	one := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}`)
 	userinfo := lock(`{"name": "pypi", "url": "https://user@pypi.org/simple"}, ` +
 		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`)
-	unnamed := lock(`{"url": "https://pypi.org/simple"}`)
+	misnamed := lock(`{"name": "other", "url": "https://pypi.org/simple"}`)
 	off := "[pipenv]\ninstall_search_all_sources = false\n"
 	for name, testCase := range map[string]struct {
 		lock, pipfile string
@@ -601,21 +601,21 @@ func TestPipfileSearchAllSources(t *testing.T) {
 	}{
 		// The userinfo dropped with the setting off counts as many values as the host withheld
 		// with it on.
-		"userinfo, setting off":          {userinfo, off, "pypi.org", []string{"values"}},
-		"userinfo, malformed":            {userinfo, "[pipenv\n", "", []string{"unusable", "values"}},
-		"setting off":                    {two, off, "pypi.org", nil},
-		"no pipenv table":                {two, "[packages]\nrequests = \"*\"\n", "pypi.org", nil},
-		"setting on":                     {two, "[pipenv]\ninstall_search_all_sources = true\n", "", []string{"values"}},
-		"setting a string":               {two, "[pipenv]\ninstall_search_all_sources = \"false\"\n", "", []string{"values"}},
-		"no Pipfile":                     {two, "", "", []string{"values"}},
-		"malformed":                      {two, "[pipenv\n", "", []string{"unusable", "values"}},
-		"one source":                     {one, "", "pypi.org", nil},
-		"too large":                      {two, strings.Repeat("#", maxLockfileSize+1), "", []string{"values", "large"}},
-		"one source, on":                 {one, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
-		"one unnamed source, on":         {unnamed, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
-		"one unnamed source, off":        {unnamed, off, "", []string{"values"}},
-		"one unnamed source, no Pipfile": {unnamed, "", "", []string{"values"}},
-		"one unnamed source, malformed":  {unnamed, "[pipenv\n", "", []string{"unusable", "values"}},
+		"userinfo, setting off":           {userinfo, off, "pypi.org", []string{"values"}},
+		"userinfo, malformed":             {userinfo, "[pipenv\n", "", []string{"unusable", "values"}},
+		"setting off":                     {two, off, "pypi.org", nil},
+		"no pipenv table":                 {two, "[packages]\nrequests = \"*\"\n", "pypi.org", nil},
+		"setting on":                      {two, "[pipenv]\ninstall_search_all_sources = true\n", "", []string{"values"}},
+		"setting a string":                {two, "[pipenv]\ninstall_search_all_sources = \"false\"\n", "", []string{"values"}},
+		"no Pipfile":                      {two, "", "", []string{"values"}},
+		"malformed":                       {two, "[pipenv\n", "", []string{"unusable", "values"}},
+		"one source":                      {one, "", "pypi.org", nil},
+		"too large":                       {two, strings.Repeat("#", maxLockfileSize+1), "", []string{"values", "large"}},
+		"one source, on":                  {one, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
+		"one misnamed source, on":         {misnamed, "[pipenv]\ninstall_search_all_sources = true\n", "pypi.org", nil},
+		"one misnamed source, off":        {misnamed, off, "", []string{"values"}},
+		"one misnamed source, no Pipfile": {misnamed, "", "", []string{"values"}},
+		"one misnamed source, malformed":  {misnamed, "[pipenv\n", "", []string{"unusable", "values"}},
 	} {
 		files := map[string]string{pipenvLockFile: testCase.lock, uvLockFile: uvLock(
 			"[[package]]\nname = \"six\"\nversion = \"1.16.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")}
@@ -655,7 +655,7 @@ func TestPipfileSearchAllSources(t *testing.T) {
 			case "requests":
 				// A package pipenv's lookup does not reach has no kind.
 				kind := kindRemote
-				if testCase.lock == unnamed && testCase.host == "" {
+				if testCase.lock == misnamed && testCase.host == "" {
 					kind = ""
 				}
 				if r["resolved_host"] != testCase.host || r["resolved_kind"] != kind ||

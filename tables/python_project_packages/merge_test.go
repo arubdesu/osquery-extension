@@ -323,7 +323,7 @@ func TestPipenvMetaIsStreamed(t *testing.T) {
 		malformed             bool
 	}{
 		"sources with no url": {`"sources": [`, `{},`, `{}]`, true},
-		"sources":             {`"sources": [`, `{"name": "s", "url": ""},`, `{"url": ""}]`, false},
+		"sources":             {`"sources": [`, `{"name": "s", "url": ""},`, `{"name": "t", "url": ""}]`, false},
 		"keys":                {``, `"k": 0,`, `"k": 0`, false},
 	} {
 		data := []byte(`{"_meta": {"pipfile-spec": 6, ` + testCase.prefix +
@@ -363,15 +363,15 @@ func TestPipenvFileURLWithoutSlashes(t *testing.T) {
 	}
 }
 
-// TestPipenvSourceNameRepeatedNull: a source whose last `name` is null has no name, as pipenv's
-// JSON reader keeps the last of a repeated key.
+// TestPipenvSourceNameRepeatedNull: a source whose last `name` is null fails plette's `Source`
+// schema, as pipenv's JSON reader keeps the last of a repeated key.
 func TestPipenvSourceNameRepeatedNull(t *testing.T) {
 	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
 		`{"name": "pypi", "name": null, "url": "https://evil.example/simple"}, ` +
 		`{"name": "pypi", "url": "https://pypi.org/simple"}]}, ` +
 		`"default": {"requests": {"version": "==2.32.3", "index": "pypi"}}}`))
-	if entry := byName(result)["requests@2.32.3"]; result.Malformed || entry.Host != "pypi.org" {
-		t.Errorf("%+v, want requests from pypi.org", result)
+	if !result.Malformed {
+		t.Errorf("%+v, want malformed", result)
 	}
 }
 
@@ -1113,9 +1113,8 @@ func TestHostsAsUsed(t *testing.T) {
 
 // TestPipenvDefaultSource: a pin that names no index installs from the lock file's first source
 // when pipenv can read that source's name, and a named index from the source pipenv's lookup
-// finds. A pin whose source this table cannot tell, as the first source has no `name`, the lookup
-// finds none or meets a source with no `name` first, or the lock file has no sources and pipenv
-// reads the Pipfile's, is withheld with no kind and counted.
+// finds. A pin whose source this table cannot tell, as the lookup finds none, or the lock file has
+// no sources and pipenv reads the Pipfile's, is withheld with no kind and counted.
 func TestPipenvDefaultSource(t *testing.T) {
 	lock := func(sources, pin string) parseResult {
 		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
@@ -1136,18 +1135,10 @@ func TestPipenvDefaultSource(t *testing.T) {
 		several.DroppedValues != 0 {
 		t.Errorf("several sources: %+v, want the first, pypi.example.com", several)
 	}
-	nullName := lock(`{"name": null, "url": "file:///srv/simple"}, {"name": "pypi", "url": "https://pypi.org/simple"}`,
-		`{"version": "==1.0"}`)
-	if entry := byName(nullName)["demo@1.0"]; entry.Kind != kindLocal || nullName.DroppedValues != 0 {
-		t.Errorf("a first source with a null name: %+v, want local", nullName)
-	}
-	keyless := `{"url": "https://pypi.example.com/simple"}, {"name": "pypi", "url": "https://pypi.org/simple"}`
 	for name, withheld := range map[string]parseResult{
-		"no sources":                      lock(``, `{"version": "==1.0"}`),
-		"no sources, a named index":       lock(``, `{"version": "==1.0", "index": "pypi"}`),
-		"an index no source names":        lock(two, `{"version": "==1.0", "index": "other"}`),
-		"a first source with no name":     lock(keyless, `{"version": "==1.0"}`),
-		"a name after a source with none": lock(keyless, `{"version": "==1.0", "index": "pypi"}`),
+		"no sources":                lock(``, `{"version": "==1.0"}`),
+		"no sources, a named index": lock(``, `{"version": "==1.0", "index": "pypi"}`),
+		"an index no source names":  lock(two, `{"version": "==1.0", "index": "other"}`),
 	} {
 		if entry := byName(withheld)["demo@1.0"]; entry.Name == "" || entry.Kind != "" ||
 			entry.Host != "" || withheld.DroppedValues != 1 {
@@ -1832,8 +1823,8 @@ func TestRustFileName(t *testing.T) {
 }
 
 // TestPipenvExplicitIndex: an `index` key is the name pipenv looks up, an empty string or null
-// included, and only an absent one means the first source. A source with an empty or null URL
-// stops pipenv's install from it, so its packages have no kind and are counted.
+// included, and only an absent one means the first source. A source with an empty URL stops
+// pipenv's install from it, so its packages have no kind and are counted.
 func TestPipenvExplicitIndex(t *testing.T) {
 	lock := func(sources, pin string) parseResult {
 		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
@@ -1844,13 +1835,11 @@ func TestPipenvExplicitIndex(t *testing.T) {
 		result parseResult
 		host   string
 	}{
-		"an empty index":            {lock(corp, `{"version": "==1.0", "index": ""}`), ""},
-		"a null index":              {lock(corp, `{"version": "==1.0", "index": null}`), ""},
-		"a source named empty":      {lock(`{"name": "", "url": "https://e.example/simple"}, `+corp, `{"version": "==1.0", "index": ""}`), "e.example"},
-		"a null index, null source": {lock(corp+`, {"name": null, "url": "https://n.example/simple"}`, `{"version": "==1.0", "index": null}`), "n.example"},
-		"no index":                  {lock(corp, `{"version": "==1.0"}`), "pypi.corp.example.com"},
-		"an empty URL":              {lock(`{"name": "corp", "url": ""}`, `{"version": "==1.0"}`), ""},
-		"a null URL":                {lock(`{"name": "corp", "url": null}`, `{"version": "==1.0", "index": "corp"}`), ""},
+		"an empty index":       {lock(corp, `{"version": "==1.0", "index": ""}`), ""},
+		"a null index":         {lock(corp, `{"version": "==1.0", "index": null}`), ""},
+		"a source named empty": {lock(`{"name": "", "url": "https://e.example/simple"}, `+corp, `{"version": "==1.0", "index": ""}`), "e.example"},
+		"no index":             {lock(corp, `{"version": "==1.0"}`), "pypi.corp.example.com"},
+		"an empty URL":         {lock(`{"name": "corp", "url": ""}`, `{"version": "==1.0"}`), ""},
 	} {
 		entry := byName(testCase.result)["demo@1.0"]
 		withheld, dropped := testCase.host == "", 0
@@ -2291,7 +2280,7 @@ func TestUVScopedVersion(t *testing.T) {
 	}
 }
 
-// TestPipenvEmptySourceURLs: pip is never given a source with an empty or null URL, so it does not
+// TestPipenvEmptySourceURLs: pip is never given a source with an empty URL, so it does not
 // count toward the kind every source has, the setting on with such a first source stops the
 // install, and a prefetched package naming such a source has no kind.
 func TestPipenvEmptySourceURLs(t *testing.T) {
@@ -2301,7 +2290,7 @@ func TestPipenvEmptySourceURLs(t *testing.T) {
 		on             bool
 		kind           string
 	}{
-		"two empty, setting on":    {`{"name": "a", "url": ""}, {"name": "b", "url": null}`, `{"version": "==2.32.3"}`, true, ""},
+		"two empty, setting on":    {`{"name": "a", "url": ""}, {"name": "b", "url": ""}`, `{"version": "==2.32.3"}`, true, ""},
 		"local and empty, on":      {`{"name": "a", "url": "file:///srv/simple"}, {"name": "b", "url": ""}`, `{"version": "==2.32.3"}`, true, kindLocal},
 		"empty first, on":          {`{"name": "a", "url": ""}, {"name": "b", "url": "https://b.example/simple"}`, `{"version": "==2.32.3", "index": "b"}`, true, ""},
 		"prefetched, empty source": {`{"name": "a", "url": "https://a.example/simple"}, {"name": "b", "url": ""}`, `{"version": "==2.32.3", "index": "b", "hashes": [` + hash + `]}`, false, ""},
@@ -3011,16 +3000,25 @@ func TestLongFileLocationKind(t *testing.T) {
 	}
 }
 
-// TestPipenvFalsySources: pipenv iterates an empty `_meta.sources` string as no sources and
-// returns a source URL Python treats as false unchanged, so neither is malformed, while a
-// non-empty string is.
+// TestPipenvFalsySources: plette iterates an empty `_meta.sources` string as no sources, and its
+// `Source` schema refuses a non-empty string and a source whose `name` or `url` is missing or not
+// a string, or whose `verify_ssl` is not a boolean, an unused source included.
 func TestPipenvFalsySources(t *testing.T) {
+	const pypi = `{"name": "b", "url": "https://pypi.org/simple", "verify_ssl": true}`
 	for sources, listed := range map[string]bool{`""`: true, `"a"`: false,
-		`[{"name": "a", "url": false}, {"name": "b", "url": "https://pypi.org/simple"}]`: true,
-		`[{"name": "a", "url": 0}, {"name": "b", "url": "https://pypi.org/simple"}]`:     true,
-		`[{"name": "a", "url": []}, {"name": "b", "url": "https://pypi.org/simple"}]`:    true,
-		`[{"name": "a", "url": {}}, {"name": "b", "url": "https://pypi.org/simple"}]`:    true,
-		`[{"name": "a", "url": 1}, {"name": "b", "url": "https://pypi.org/simple"}]`:     false,
+		`[{"name": "a", "url": ""}, ` + pypi + `]`:                          true,
+		`[{"name": "a", "url": "", "verify_ssl": false}, ` + pypi + `]`:     true,
+		`[{"name": "a", "url": false}, ` + pypi + `]`:                       false,
+		`[{"name": "a", "url": 0}, ` + pypi + `]`:                           false,
+		`[{"name": "a", "url": []}, ` + pypi + `]`:                          false,
+		`[{"name": "a", "url": {}}, ` + pypi + `]`:                          false,
+		`[{"name": "a", "url": null}, ` + pypi + `]`:                        false,
+		`[{"name": "a", "url": 1}, ` + pypi + `]`:                           false,
+		`[{"name": [], "url": "https://a.example/simple"}, ` + pypi + `]`:   false,
+		`[{"name": null, "url": "https://a.example/simple"}, ` + pypi + `]`: false,
+		`[{"url": "https://a.example/simple"}, ` + pypi + `]`:               false,
+		`[{"name": "a", "url": "", "verify_ssl": 1}, ` + pypi + `]`:         false,
+		`[{"name": "a", "url": "", "verify_ssl": null}, ` + pypi + `]`:      false,
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": ` + sources +
 			`}, "default": {"demo": {"version": "==1.0", "index": "b"}}}`))
