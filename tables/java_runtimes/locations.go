@@ -23,8 +23,9 @@ const (
 // is shared with other software, so an entry with no release file, and a link, is passed over.
 // With bundles, homes is not used: an entry or a subdirectory is read in Gradle's order, its own
 // Contents/Home, then, with a macOS bundle in it, a directory named *.jdk or a link named *.jdk
-// that is not followed, each bundle's Contents/Home, then the directory itself. The directory
-// itself is not read when its own Contents/Home is behind a link, and in a bundled directory
+// that is not followed, each bundle's Contents/Home, then the directory itself. A Contents/Home
+// link to the directory or a path in it is read where it leads. The directory itself is not read
+// when its own Contents/Home is behind any other link, and in a bundled directory
 // only when no bundle has a release file, none was passed over and no link in it is counted.
 type location struct {
 	kind    string

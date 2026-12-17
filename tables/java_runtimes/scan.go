@@ -586,7 +586,8 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 // survey, in Gradle's order: its own Contents/Home, then, in a bundled directory, each bundle's
 // Contents/Home, each one a runtime of its own, then the directory itself. A refused home of the
 // directory's own blocks the directory unless it is behind a link into a directory beside it,
-// which is that directory's and read with it: the directory itself is then not read and an entry
+// which is that directory's and read with it, or is a Contents/Home link to a path in the
+// directory, which is read where it leads: the directory itself is then not read and an entry
 // is not listed one level further, because Gradle would follow that link. The link is counted
 // unless it is an outside link the survey already counted. In a bundled directory the directory
 // itself is read only when nothing in it was passed over: no bundle had a release file, was
@@ -603,10 +604,26 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 	}
 	// link reports a refused home that blocks the directory and is not already counted.
 	link := false
-	// own tries one home of the directory's own.
-	own := func(home string) (halted bool) {
+	// own tries one home of the directory's own. With follow, a refused Contents/Home whose link
+	// names the directory or a path in it is tried where the link leads, as Gradle follows it,
+	// unless that is in a bundle, which is read with the bundle.
+	var own func(home string, follow bool) (halted bool)
+	own = func(home string, follow bool) (halted bool) {
 		rows, refusedHome, homeDone, halted := rd.runtime(loc, filepath.Join(dirRel, home))
 		first := firstElement(home)
+		if refusedHome && !slices.Contains(dir.forwarding, first) &&
+			!slices.Contains(dir.outsideNames, first) && follow && home == bundleHome {
+			if !rd.proceed() {
+				return true
+			}
+			if target, inside := rd.homeTarget(dirRel); inside {
+				if targetFirst := firstElement(target); slices.Contains(dir.subdirs, targetFirst) &&
+					isBundle(targetFirst) {
+					return false
+				}
+				return own(target, false)
+			}
+		}
 		if refusedHome && !slices.Contains(dir.forwarding, first) {
 			blocked = true
 			link = link || !slices.Contains(dir.outsideNames, first)
@@ -616,7 +633,7 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 		}
 		return halted
 	}
-	if stopped = own(bundleHome); stopped || done {
+	if stopped = own(bundleHome, true); stopped || done {
 		return found, findings, refused, 0, false, done, stopped
 	}
 	passed := 0
@@ -652,9 +669,57 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 	refused += passed
 	if !blocked && (!dir.bundled || len(found) == 0 && passed == 0 && dropped == 0 &&
 		len(findings) == 0 && dir.outside == 0) {
-		stopped = own(".")
+		stopped = own(".", false)
 	}
 	return found, findings, refused + btoi(link), dropped, blocked, done, stopped
+}
+
+// homeTarget is the path, relative to dirRel, that a link at the directory's own Contents/Home
+// names when that path is the directory itself or a path in it, such as the link mise writes,
+// whose text is the directory's absolute path (handle_macos_integration in java.rs in jdx/mise at
+// v2026.12.9). inside is false for any other text, and where the text cannot be read, as on
+// Windows.
+func (rd reader) homeTarget(dirRel string) (target string, inside bool) {
+	text, err := fsscan.ReadLinkBeneath(rd.base, filepath.Join(dirRel, "Contents"), "Home")
+	if err != nil {
+		return "", false
+	}
+	return insidePath(filepath.Join(rd.base, dirRel), "Contents", text)
+}
+
+// insidePath is the path, relative to dirPath, that a link's text names, for a link in the
+// directory linkDir of dirPath, when that path is dirPath itself or a path in it. Leading ".."
+// elements climb from linkDir, a directory opened with links refused, so they resolve as written.
+// A ".." after any other element names no path: the system resolves it from where the element
+// before it leads, which can be a link elsewhere. Absolute text with a ".." element names none
+// either, as for besideName.
+func insidePath(dirPath, linkDir, text string) (rel string, inside bool) {
+	elements := strings.FieldsFunc(text, isSeparator)
+	if filepath.IsAbs(text) {
+		if slices.Contains(elements, "..") {
+			return "", false
+		}
+		rel, err := filepath.Rel(dirPath, filepath.Clean(text))
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", false
+		}
+		return rel, true
+	}
+	path := []string{linkDir}
+	climbing := true
+	for _, element := range elements {
+		switch {
+		case element == ".":
+		case element == ".." && (!climbing || len(path) == 0):
+			return "", false
+		case element == "..":
+			path = path[:len(path)-1]
+		default:
+			climbing = false
+			path = append(path, element)
+		}
+	}
+	return filepath.Join(append([]string{"."}, path...)...), true
 }
 
 // strayLinks counts the links, of the given number, beside subdirs in entryRel that do not name a
