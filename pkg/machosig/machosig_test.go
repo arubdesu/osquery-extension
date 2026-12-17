@@ -1780,3 +1780,82 @@ func TestATerminatorOnlyScatterInTheFixedFieldsIsDecided(t *testing.T) {
 		}
 	}
 }
+
+// TestHasSectionChecksTheFirstSignaturesRange: load_code_signature in xnu-12377.121.6
+// bsd/kern/mach_loader.c refuses a first LC_CODE_SIGNATURE whose data ends past the image, as
+// Read does, so HasSection reports no section in that image, and finds one when the range fits.
+func TestHasSectionChecksTheFirstSignaturesRange(t *testing.T) {
+	withSignature := func(dataOffset, dataSize uint32) []byte {
+		command := make([]byte, linkeditCmdSize)
+		binary.LittleEndian.PutUint32(command[0:], loadCodeSig)
+		binary.LittleEndian.PutUint32(command[4:], linkeditCmdSize)
+		binary.LittleEndian.PutUint32(command[8:], dataOffset)
+		binary.LittleEndian.PutUint32(command[12:], dataSize)
+		image := append(segmentImage(1, "__go_buildinfo"), command...)
+		binary.LittleEndian.PutUint32(image[16:], 2)
+		binary.LittleEndian.PutUint32(image[20:],
+			binary.LittleEndian.Uint32(image[20:])+linkeditCmdSize)
+		return image
+	}
+	for name, test := range map[string]struct {
+		dataOffset, dataSize uint32
+		want                 bool
+	}{
+		"inside the image":      {0, 16, true},
+		"past the image":        {16, 1 << 20, false},
+		"an end that overflows": {0xffffff00, 0x200, false},
+	} {
+		image := withSignature(test.dataOffset, test.dataSize)
+		got, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo")
+		if err != nil || got != test.want {
+			t.Errorf("%s: HasSection = %v %v, want %v", name, got, err, test.want)
+		}
+	}
+}
+
+// TestAConstraintSlotBeforeTheScatterVectorIsKept: ubc_cs_convert_to_multilevel_hash in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c walks the scatter vector forward from scatterOffset, so it
+// writes nothing before it, even when the vector runs to or past hashOffset. A constraint slot
+// before the vector that is not zeros and has no blob fails validate_auxiliary_signed_blobs on
+// both paths, and Read reports malformed rather than ErrUndecided.
+func TestAConstraintSlotBeforeTheScatterVectorIsKept(t *testing.T) {
+	// Slot 8, from 144 to 176, with another hash and no blob, and the identifier before it.
+	for name, scatterOffset := range map[string]uint32{
+		"terminator crossing hashOffset": 390,
+		"vector at hashOffset":           400,
+	} {
+		directory := multilevelDirectory{version: 0x20400, special: 8, slots: 4,
+			codeLimit: 1 << 14, scatterOffset: scatterOffset, hashOffset: 400, identOffset: 112,
+			identifier: "a", bytes: map[int][]byte{150: {0xaa}}}
+		got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+			directory.build()})), HostAppleSilicon)
+		if err != nil || got.Status != StatusMalformed {
+			t.Errorf("%s: Read = %+v %v, want malformed", name, got, err)
+		}
+	}
+}
+
+// TestOnlyAScatterEntrysCountAndBaseAreRewritten: ubc_cs_convert_to_multilevel_hash in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c scales each scatter entry's count and base, its first 8
+// bytes, and leaves its targetOffset and spare as they are. An identifier in an entry's
+// targetOffset reads the same once rebuilt, so Read reports it. One that starts in the entry's
+// base can change, so Read reports ErrUndecided.
+func TestOnlyAScatterEntrysCountAndBaseAreRewritten(t *testing.T) {
+	// One entry of four 4 KiB pages from page 0, at 120 to 144, then the terminator at 144.
+	entry := map[int][]byte{120: {0, 0, 0, 4}}
+	inTarget := multilevelDirectory{version: 0x20400, slots: 4, codeLimit: 1 << 14,
+		scatterOffset: 120, hashOffset: 176, identOffset: 128, identifier: "abcdefg",
+		bytes: entry}
+	got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+		inTarget.build()})), HostAppleSilicon)
+	if err != nil || got.Status != StatusAdhoc || got.Identifier != "abcdefg" {
+		t.Errorf("identifier in targetOffset: Read = %+v %v, want adhoc abcdefg", got, err)
+	}
+	inBase := inTarget
+	inBase.identOffset, inBase.identifier = 126, ""
+	got, err = read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+		inBase.build()})), HostAppleSilicon)
+	if !errors.Is(err, ErrUndecided) || got != (Signature{}) {
+		t.Errorf("identifier in base: Read = %+v %v, want ErrUndecided", got, err)
+	}
+}

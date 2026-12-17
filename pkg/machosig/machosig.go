@@ -6,8 +6,11 @@
 // It does not verify a signature. A CMS signature is detected, not checked against a certificate
 // chain, and the code pages are not compared with the hashes the code directory lists. So the
 // Team ID and identifier are what the code directory states: a file can state any. `codesign
-// --verify` confirms them, and the CDHash, which is a digest of the code directory itself, is
-// what a CDHASH rule in Santa or a code requirement names.
+// --verify` alone does not confirm them either: it checks that the signature is valid against
+// the requirement the signature states for itself, which an ad hoc signer chooses. A caller that
+// needs a publisher confirms it with a requirement naming that signer, passed by `-R`. The
+// CDHash, which is a digest of the code directory itself, is what a CDHASH rule in Santa or a
+// code requirement names.
 //
 // The layout and the checks follow the kernel's own reader in Apple's xnu, at tag
 // xnu-12377.121.6: the structures and constants in osfmk/kern/cs_blobs.h, the slice table
@@ -348,6 +351,16 @@ func signatureRefused(command, commandSize uint32, signed bool) bool {
 	return command == loadCodeSig && !signed && commandSize != linkeditCmdSize
 }
 
+// signatureRangeRefused reports whether load_code_signature refuses the first LC_CODE_SIGNATURE,
+// a linkedit_data_command signatureRefused has checked the size of, in an image of size bytes:
+// a signature that ends past the image, or whose end overflows the uint32_t it is summed in,
+// even in an image longer than 4 GiB.
+func signatureRangeRefused(command []byte, size int64) bool {
+	dataOffset := int64(binary.LittleEndian.Uint32(command[8:12]))
+	dataSize := int64(binary.LittleEndian.Uint32(command[12:16]))
+	return dataOffset+dataSize > math.MaxUint32 || dataOffset+dataSize > size
+}
+
 // versionCommand reports whether the load command is LC_BUILD_VERSION or an LC_VERSION_MIN
 // command. parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c refuses a second of these,
 // counted together, whatever their sizes.
@@ -387,7 +400,8 @@ const (
 
 // HasSection reports whether the thin Mach-O image, size bytes long, has a section named name in
 // one of its segments, from its header and load commands alone. An image that is not a thin
-// Mach-O, or whose load commands do not fit in it, has none. A load command table larger than
+// Mach-O, whose load commands do not fit in it, or whose load commands Read refuses, the first
+// LC_CODE_SIGNATURE's data range included, has none. A load command table larger than
 // Read reads is ErrTooLarge.
 func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 	var header [32]byte
@@ -431,6 +445,10 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 		}
 		if commandRefused(commands[offset:offset+commandSize], abi64(header[:]), size) ||
 			signatureRefused(command, commandSize, signed) || (versioned && versionCommand(command)) {
+			return false, nil
+		}
+		if command == loadCodeSig && !signed &&
+			signatureRangeRefused(commands[offset:offset+commandSize], size) {
 			return false, nil
 		}
 		signed = signed || command == loadCodeSig
@@ -652,13 +670,11 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 	if signature == nil {
 		return Signature{Status: StatusUnsigned}, nil
 	}
-	dataOffset := int64(binary.LittleEndian.Uint32(signature[8:12]))
-	dataSize := int64(binary.LittleEndian.Uint32(signature[12:16]))
-	// load_code_signature refuses a signature that ends past the image, or whose end overflows
-	// the uint32_t it is summed in, even in an image longer than 4 GiB.
-	if dataOffset+dataSize > math.MaxUint32 || dataOffset+dataSize > size {
+	if signatureRangeRefused(signature, size) {
 		return Signature{Status: StatusMalformed}, nil
 	}
+	dataOffset := int64(binary.LittleEndian.Uint32(signature[8:12]))
+	dataSize := int64(binary.LittleEndian.Uint32(signature[12:16]))
 	// The kernel checks the signature of an image it runs, with its own page size. It never
 	// checks a thin image of a CPU type it cannot run, such as arm64 on an Intel Mac, so that
 	// image is read as the kernel of its own CPU type would read it, with that CPU's page size.
@@ -1039,28 +1055,29 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 // keptBeforeHashes reports whether everything cs_validate_codedirectory reads in the code
 // directory, its fixed fields, scatter vector, identifier, Team ID and linkage, lies before
 // hashOffset, the bytes ubc_cs_convert_to_multilevel_hash copies into the rebuilt directory, that
-// the scatter vector is not fieldsScattered, and that the identifier and Team ID start after the
-// fixed fields the rebuild writes.
+// the scatter vector is not fieldsScattered, that the identifier and Team ID start after the
+// fixed fields the rebuild writes, and that no scatter entry's count or base, which the rebuild
+// scales, overlaps the special slots, the identifier, the Team ID or the linkage.
 func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 	hashOffset int64, scattered bool, scatterOffset int64) (bool, error) {
 	if hashOffset < codeDirectoryMinimum || directory.fieldsScattered {
 		return false, nil
 	}
 	// The rebuild scales each scatter entry's count and base in place in the copied bytes, after
-	// it writes the length, the code slot count and the page size, so entries over the fixed
-	// fields, the special slots' hashes, the identifier, the Team ID or the linkage change what
-	// the rebuilt directory is checked with. rewritten is the range of those entries, empty for a
-	// vector that is only its terminator, which the rebuild leaves as it is.
-	rewrittenStart, rewrittenEnd := int64(0), int64(0)
+	// it writes the length, the code slot count and the page size, so a count or base over the
+	// fixed fields, the special slots' hashes, the identifier, the Team ID or the linkage changes
+	// what the rebuilt directory is checked with. An entry's targetOffset and spare are left as
+	// they are, and so is a vector that is only its terminator.
+	terminator := scatterOffset
 	if scattered {
-		valid, _, terminator, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
+		valid, _, end, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
 		if err != nil || !valid {
 			return false, err
 		}
-		rewrittenStart, rewrittenEnd = scatterOffset, terminator
+		terminator = end
 	}
 	rewrites := func(start, end int64) bool {
-		return rewrittenStart < rewrittenEnd && rewrittenStart < end && start < rewrittenEnd
+		return scaledFieldsOverlap(scatterOffset, terminator, start, end)
 	}
 	if rewrites(hashOffset-directory.specialSlots*int64(directory.hashSize), hashOffset) {
 		return false, nil
@@ -1096,8 +1113,9 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 
 // constraintSlotsKept reports whether ubc_cs_convert_to_multilevel_hash leaves the hashes in the
 // code directory's launch and library constraint slots as they are: they lie after the fixed
-// fields it writes, and outside the scatter entries it scales in place, which a fieldsScattered
-// vector is not known to be.
+// fields it writes, and outside the scatter entries' counts and bases it scales in place, which
+// they are when they end before the vector starts, and which a fieldsScattered vector is not
+// known to be.
 func constraintSlotsKept(blob io.ReaderAt, directory codeDirectory, hashOffset int64,
 	scattered bool, scatterOffset int64) (bool, error) {
 	last := min(directory.specialSlots, slotConstraintLast)
@@ -1115,12 +1133,34 @@ func constraintSlotsKept(blob io.ReaderAt, directory codeDirectory, hashOffset i
 	if directory.fieldsScattered {
 		return false, nil
 	}
+	// The rebuild walks the vector forward from scatterOffset, so it writes nothing before it,
+	// wherever the vector ends, even past hashOffset.
+	if end <= scatterOffset {
+		return true, nil
+	}
 	valid, _, terminator, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
 	if err != nil || !valid {
 		return false, err
 	}
-	// A vector that is only its terminator scales nothing.
-	return terminator == scatterOffset || terminator <= start || end <= scatterOffset, nil
+	return !scaledFieldsOverlap(scatterOffset, terminator, start, end), nil
+}
+
+// scaledFieldsOverlap reports whether ubc_cs_convert_to_multilevel_hash, scaling the count and
+// base of each scatter entry from scatterOffset up to the terminator at terminator in place,
+// writes any byte from start to end. Each entry is 24 bytes, of which the count and base are the
+// first 8, and the rebuild leaves the targetOffset and spare after them as they are.
+func scaledFieldsOverlap(scatterOffset, terminator, start, end int64) bool {
+	const scaledBytes = 8
+	if terminator <= scatterOffset || end <= start {
+		return false
+	}
+	// The first entry whose count and base end after start.
+	first := int64(0)
+	if past := start - scatterOffset - scaledBytes; past >= 0 {
+		first = past/scatterEntryBytes + 1
+	}
+	entry := scatterOffset + first*scatterEntryBytes
+	return entry < terminator && entry < end
 }
 
 // scatterWithin reports whether the scatter vector at scatterOffset in the code directory at
