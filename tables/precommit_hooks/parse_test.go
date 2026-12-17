@@ -657,6 +657,17 @@ func TestRepoLocation(t *testing.T) {
 		{"https://github.com/org/hooks?token=abc", kindRemote, "github.com", false},
 		{"https://GitHub.com/org/hooks", kindRemote, "", false},
 		{"https://[::1]/hooks", kindRemote, "", false},
+		// curl and inet_aton read a host whose labels are all numbers as an IPv4 address, so only
+		// the dotted-decimal form is reported as written: 10.0.0.010 connects to 10.0.0.8.
+		{"https://192.168.1.20:8443/hooks", kindRemote, "192.168.1.20:8443", true},
+		{"https://0.0.0.0/hooks", kindRemote, "0.0.0.0", true},
+		{"https://127.1/hooks", kindRemote, "", false},
+		{"https://0x7f.1/hooks", kindRemote, "", false},
+		{"git@10.0.0.010:org/hooks", kindGit, "", false},
+		{"ssh://git@2130706433/hooks", kindGit, "", false},
+		{"https://1.2.3.256/hooks", kindRemote, "", false},
+		{"https://1.2.3.4.5/hooks", kindRemote, "", false},
+		{"https://hooks.1.example/hooks", kindRemote, "hooks.1.example", true},
 		{"file:///srv/hooks", kindFile, "", true},
 		{"file://alice:hunter2@localhost/srv/hooks", kindFile, "", false},
 		{"file:///srv/hooks?x", kindFile, "", false},

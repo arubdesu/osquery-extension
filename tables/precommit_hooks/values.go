@@ -80,7 +80,8 @@ func validLanguageVersion(version string) bool {
 
 // validHost reports whether a repository host can be reported: hostRe's characters, each
 // dot-separated label 1 to 63 characters with a letter or digit at both ends, as a DNS name has,
-// and a port, when there is one, from 1 to 65535.
+// and a port, when there is one, from 1 to 65535. A host whose labels are all numbers is reported
+// only as a dotted-decimal IPv4 address (canonicalIPv4).
 func validHost(host string) bool {
 	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
 		return false
@@ -89,16 +90,52 @@ func validHost(host string) bool {
 	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
 		return false
 	}
+	numeric := true
 	for rest := name; ; {
 		var label string
 		label, rest, _ = strings.Cut(rest, ".")
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
+		numeric = numeric && numberLabel(label)
 		if rest == "" {
-			return true
+			return !numeric || canonicalIPv4(name)
 		}
 	}
+}
+
+// numberLabel reports whether a host label is a number as inet_aton and curl's ipv4_normalize
+// read one: decimal digits, octal with a leading 0, or hexadecimal after 0x.
+func numberLabel(label string) bool {
+	digits := strings.TrimPrefix(label, "0x")
+	if digits == "" {
+		return label == "0x"
+	}
+	for index := range len(digits) {
+		char := digits[index]
+		if !(char >= '0' && char <= '9' || len(digits) != len(label) && char >= 'a' && char <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalIPv4 reports whether an address is four decimal parts from 0 to 255 with no leading
+// zero. git hands a host to curl or ssh as written, and both read one with fewer parts, an octal
+// or hexadecimal part or a single number as an IPv4 address too, so 127.1 is 127.0.0.1 and
+// 10.0.0.010 is 10.0.0.8. Only the dotted-decimal text names the address it connects to.
+func canonicalIPv4(address string) bool {
+	parts := strings.Split(address, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	for _, part := range parts {
+		number, err := strconv.Atoi(part)
+		if err != nil || number > 255 || strconv.Itoa(number) != part {
+			return false
+		}
+	}
+	return true
 }
 
 // location is what a repository location says: how pre-commit fetches it and the host it is
