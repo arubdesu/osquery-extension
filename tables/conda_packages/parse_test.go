@@ -715,21 +715,28 @@ func TestParseRecordAllocationIsBounded(t *testing.T) {
 		t.Skip("the race detector inflates allocation, so the run without it checks this")
 	}
 	entry := `"lib/python3.12/site-packages/package/module_0000.py",`
-	files := strings.Repeat(entry, (maxRecordSize-1024)/len(entry))
-	data := []byte(record(map[string]string{"files": "[" + strings.TrimSuffix(files, ",") + "]"}))
-	if len(data) > maxRecordSize {
-		t.Fatalf("fixture is %d bytes, over the cap", len(data))
-	}
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	result := parseRecord(opensslFile, data)
-	runtime.ReadMemStats(&after)
-	if result.outcome != recordListed {
-		t.Fatalf("outcome %d, want listed", result.outcome)
-	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
-		t.Errorf("allocated %d bytes for a %d-byte record, want at most 1 MiB", allocated, len(data))
+	path := `{"_path": "lib/python3.12/site-packages/package/module_0000.py", "path_type": "hardlink", ` +
+		`"sha256": "00", "size_in_bytes": 7},`
+	for key, item := range map[string]string{"files": entry, "paths_data": path} {
+		items := "[" + strings.TrimSuffix(strings.Repeat(item, (maxRecordSize-1024)/len(item)), ",") + "]"
+		if key == "paths_data" {
+			items = `{"paths_version": 1, "paths": ` + items + "}"
+		}
+		data := []byte(record(map[string]string{key: items}))
+		if len(data) > maxRecordSize {
+			t.Fatalf("%s fixture is %d bytes, over the cap", key, len(data))
+		}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		result := parseRecord(opensslFile, data)
+		runtime.ReadMemStats(&after)
+		if result.outcome != recordListed {
+			t.Fatalf("%s: outcome %d, want listed", key, result.outcome)
+		}
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+			t.Errorf("%s: allocated %d bytes for a %d-byte record, want at most 1 MiB", key, allocated, len(data))
+		}
 	}
 }
 
@@ -833,78 +840,97 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		key, value string
 		want       recordOutcome
 	}{
-		"a string size":                  {"size", `"10"`, recordUnparsed},
-		"a float size":                   {"size", `10.5`, recordUnparsed},
-		"an integer size":                {"size", `10`, recordListed},
-		"a null size":                    {"size", `null`, recordListed},
-		"a boolean size":                 {"size", `true`, recordListed},
-		"a string legacy_bz2_size":       {"legacy_bz2_size", `"1"`, recordUnparsed},
-		"a string timestamp":             {"timestamp", `"2024-01-01"`, recordUnparsed},
-		"an empty string timestamp":      {"timestamp", `""`, recordUnparsed},
-		"a float timestamp":              {"timestamp", `1729853117.5`, recordListed},
-		"a millisecond timestamp":        {"timestamp", `1729853117000`, recordListed},
-		"a 311-digit timestamp":          {"timestamp", strings.Repeat("9", 311), recordListed},
-		"a 312-digit timestamp":          {"timestamp", "1" + strings.Repeat("0", 311), outcomeUnchecked},
-		"a 313-digit timestamp":          {"timestamp", "1" + strings.Repeat("0", 312), recordUnparsed},
-		"1 and 400 zeros indexed":        {"indexed_timestamp", "1" + strings.Repeat("0", 400), recordUnparsed},
-		"a negative 400-digit timestamp": {"timestamp", "-1" + strings.Repeat("0", 400), recordListed},
-		"a float past the largest":       {"timestamp", `1e400`, recordListed},
-		"a long float timestamp":         {"timestamp", "1" + strings.Repeat("0", 400) + ".0", recordListed},
-		"a null timestamp":               {"timestamp", `null`, recordListed},
-		"an array indexed_timestamp":     {"indexed_timestamp", `[1]`, recordUnparsed},
-		"a noarch conda does not know":   {"noarch", `"java"`, outcomeUnchecked},
-		"a noarch boolify reads":         {"noarch", `"yes"`, outcomeUnchecked},
-		"a noarch that is not ASCII":     {"noarch", `"pyth\u00f6n"`, outcomeUnchecked},
-		"noarch Python, lowercased":      {"noarch", `"Python"`, recordListed},
-		"a noarch object":                {"noarch", `{"type": "python"}`, recordUnparsed},
-		"a noarch number":                {"noarch", `1`, recordUnparsed},
-		"noarch python":                  {"noarch", `"python"`, recordListed},
-		"noarch true":                    {"noarch", `true`, recordListed},
-		"a package_type conda lacks":     {"package_type", `"wheel"`, recordUnparsed},
-		"package_type noarch_python":     {"package_type", `"noarch_python"`, recordListed},
-		"package_type NOARCH_PYTHON":     {"package_type", `"NOARCH_PYTHON"`, recordListed},
-		"an escaped package_type":        {"package_type", escapedJSON("noarch_python"), recordListed},
-		"the longest escaped one":        {"package_type", escapedJSON("VIRTUAL_PYTHON_EGG_UNMANAGEABLE"), recordListed},
-		"an escaped one with a space":    {"package_type", escapedJSON("VIRTUAL_PYTHON_EGG_UNMANAGEABLE "), recordUnparsed},
-		"an escaped platform":            {"platform", escapedJSON("emscripten"), recordListed},
-		"a platform conda lacks":         {"platform", `"plan9"`, recordUnparsed},
-		"platform osx":                   {"platform", `"osx"`, recordListed},
-		"platform darwin":                {"platform", `"darwin"`, recordListed},
-		"a depends string":               {"depends", `"python >=3.12"`, recordUnparsed},
-		"a depends number item":          {"depends", `["python", 3]`, recordUnparsed},
-		"a null depends":                 {"depends", `null`, recordUnparsed},
-		"a depends object":               {"depends", `{"python >=3.12": 1}`, recordListed},
-		"an empty depends object":        {"depends", `{}`, recordListed},
-		"a constrains object":            {"constrains", `{"zlib <2": null}`, recordListed},
-		"a flags object":                 {"flags", `{"a": 1}`, recordListed},
-		"a requested_specs object":       {"requested_specs", `{"openssl": 1}`, recordListed},
-		"a features object":              {"features", `{"mkl": 1}`, recordListed},
-		"a track_features object":        {"track_features", `{"mkl": 1}`, recordListed},
-		"a depends of strings":           {"depends", `["python >=3.12", "zlib"]`, recordListed},
-		"an empty constrains":            {"constrains", `[ ]`, recordListed},
-		"a null constrains":              {"constrains", `null`, recordUnparsed},
-		"a null flags":                   {"flags", `null`, recordListed},
-		"a string track_features":        {"track_features", `"mkl blas"`, recordListed},
-		"a null features":                {"features", `null`, recordUnparsed},
-		"a features number item":         {"features", `[1]`, recordUnparsed},
-		"an object license":              {"license", `{"spdx": "MIT"}`, recordUnparsed},
-		"an array auth":                  {"auth", `["alice"]`, recordUnparsed},
-		"a number license":               {"license", `7`, recordListed},
-		"a string extra_depends":         {"extra_depends", `"x"`, recordUnparsed},
-		"an object extra_depends":        {"extra_depends", `{"a": ["b"]}`, recordListed},
-		"a requested_specs string":       {"requested_specs", `"openssl"`, recordUnparsed},
-		"a null requested_specs":         {"requested_specs", `null`, recordListed},
-		"a requested_spec array":         {"requested_spec", `["openssl"]`, recordUnparsed},
-		"a null filename alias":          {"filename", `null`, recordUnparsed},
-		"a null fn":                      {"fn", `null`, recordListed},
-		"a files object":                 {"files", `{"bin/openssl": 1}`, recordListed},
-		"a files number item":            {"files", `["bin/openssl", 7]`, recordUnparsed},
-		"a paths_data array":             {"paths_data", `[]`, recordUnparsed},
-		"a link string":                  {"link", `"hardlink"`, recordUnparsed},
-		"a null link":                    {"link", `null`, recordListed},
-		"a member named self":            {"self", `1`, recordUnparsed},
-		"a key conda does not read":      {"purls", `{"a": 1}`, recordListed},
-		"an object package_tarball path": {"package_tarball_full_path", `{}`, recordUnparsed},
+		"a string size":                   {"size", `"10"`, recordUnparsed},
+		"a float size":                    {"size", `10.5`, recordUnparsed},
+		"an integer size":                 {"size", `10`, recordListed},
+		"a null size":                     {"size", `null`, recordListed},
+		"a boolean size":                  {"size", `true`, recordListed},
+		"a string legacy_bz2_size":        {"legacy_bz2_size", `"1"`, recordUnparsed},
+		"a string timestamp":              {"timestamp", `"2024-01-01"`, recordUnparsed},
+		"an empty string timestamp":       {"timestamp", `""`, recordUnparsed},
+		"a float timestamp":               {"timestamp", `1729853117.5`, recordListed},
+		"a millisecond timestamp":         {"timestamp", `1729853117000`, recordListed},
+		"a 311-digit timestamp":           {"timestamp", strings.Repeat("9", 311), recordListed},
+		"a 312-digit timestamp":           {"timestamp", "1" + strings.Repeat("0", 311), outcomeUnchecked},
+		"a 313-digit timestamp":           {"timestamp", "1" + strings.Repeat("0", 312), recordUnparsed},
+		"1 and 400 zeros indexed":         {"indexed_timestamp", "1" + strings.Repeat("0", 400), recordUnparsed},
+		"a negative 400-digit timestamp":  {"timestamp", "-1" + strings.Repeat("0", 400), recordListed},
+		"a float past the largest":        {"timestamp", `1e400`, recordListed},
+		"a long float timestamp":          {"timestamp", "1" + strings.Repeat("0", 400) + ".0", recordListed},
+		"a null timestamp":                {"timestamp", `null`, recordListed},
+		"an array indexed_timestamp":      {"indexed_timestamp", `[1]`, recordUnparsed},
+		"a noarch conda does not know":    {"noarch", `"java"`, outcomeUnchecked},
+		"a noarch boolify reads":          {"noarch", `"yes"`, outcomeUnchecked},
+		"a noarch that is not ASCII":      {"noarch", `"pyth\u00f6n"`, outcomeUnchecked},
+		"noarch Python, lowercased":       {"noarch", `"Python"`, recordListed},
+		"a noarch object":                 {"noarch", `{"type": "python"}`, recordUnparsed},
+		"a noarch number":                 {"noarch", `1`, recordUnparsed},
+		"noarch python":                   {"noarch", `"python"`, recordListed},
+		"noarch true":                     {"noarch", `true`, recordListed},
+		"a package_type conda lacks":      {"package_type", `"wheel"`, recordUnparsed},
+		"package_type noarch_python":      {"package_type", `"noarch_python"`, recordListed},
+		"package_type NOARCH_PYTHON":      {"package_type", `"NOARCH_PYTHON"`, recordListed},
+		"an escaped package_type":         {"package_type", escapedJSON("noarch_python"), recordListed},
+		"the longest escaped one":         {"package_type", escapedJSON("VIRTUAL_PYTHON_EGG_UNMANAGEABLE"), recordListed},
+		"an escaped one with a space":     {"package_type", escapedJSON("VIRTUAL_PYTHON_EGG_UNMANAGEABLE "), recordUnparsed},
+		"an escaped platform":             {"platform", escapedJSON("emscripten"), recordListed},
+		"a platform conda lacks":          {"platform", `"plan9"`, recordUnparsed},
+		"platform osx":                    {"platform", `"osx"`, recordListed},
+		"platform darwin":                 {"platform", `"darwin"`, recordListed},
+		"a depends string":                {"depends", `"python >=3.12"`, recordUnparsed},
+		"a depends number item":           {"depends", `["python", 3]`, recordUnparsed},
+		"a null depends":                  {"depends", `null`, recordUnparsed},
+		"a depends object":                {"depends", `{"python >=3.12": 1}`, recordListed},
+		"an empty depends object":         {"depends", `{}`, recordListed},
+		"a constrains object":             {"constrains", `{"zlib <2": null}`, recordListed},
+		"a flags object":                  {"flags", `{"a": 1}`, recordListed},
+		"a requested_specs object":        {"requested_specs", `{"openssl": 1}`, recordListed},
+		"a features object":               {"features", `{"mkl": 1}`, recordListed},
+		"a track_features object":         {"track_features", `{"mkl": 1}`, recordListed},
+		"a depends of strings":            {"depends", `["python >=3.12", "zlib"]`, recordListed},
+		"an empty constrains":             {"constrains", `[ ]`, recordListed},
+		"a null constrains":               {"constrains", `null`, recordUnparsed},
+		"a null flags":                    {"flags", `null`, recordListed},
+		"a string track_features":         {"track_features", `"mkl blas"`, recordListed},
+		"a null features":                 {"features", `null`, recordUnparsed},
+		"a features number item":          {"features", `[1]`, recordUnparsed},
+		"an object license":               {"license", `{"spdx": "MIT"}`, recordUnparsed},
+		"an array auth":                   {"auth", `["alice"]`, recordUnparsed},
+		"a number license":                {"license", `7`, recordListed},
+		"a string extra_depends":          {"extra_depends", `"x"`, recordUnparsed},
+		"an object extra_depends":         {"extra_depends", `{"a": ["b"]}`, recordListed},
+		"a requested_specs string":        {"requested_specs", `"openssl"`, recordUnparsed},
+		"a null requested_specs":          {"requested_specs", `null`, recordListed},
+		"a requested_spec array":          {"requested_spec", `["openssl"]`, recordUnparsed},
+		"a null filename alias":           {"filename", `null`, recordUnparsed},
+		"a null fn":                       {"fn", `null`, recordListed},
+		"a files object":                  {"files", `{"bin/openssl": 1}`, recordListed},
+		"a files number item":             {"files", `["bin/openssl", 7]`, recordUnparsed},
+		"a paths_data array":              {"paths_data", `[]`, recordUnparsed},
+		"a link string":                   {"link", `"hardlink"`, recordUnparsed},
+		"a null link":                     {"link", `null`, recordListed},
+		"an empty link":                   {"link", `{}`, recordUnparsed},
+		"a link with a null source":       {"link", `{"source": null}`, recordUnparsed},
+		"a link conda writes":             {"link", `{"source": "/opt/pkgs/x", "type": 1}`, recordListed},
+		"a link type name":                {"link", `{"source": "/opt/pkgs/x", "type": "Hard-Link"}`, recordListed},
+		"a link type not modeled":         {"link", `{"source": "/opt/pkgs/x", "type": true}`, outcomeUnchecked},
+		"a link with an object source":    {"link", `{"source": {}}`, recordUnparsed},
+		"an empty paths_data":             {"paths_data", `{}`, recordUnparsed},
+		"paths_data with no paths":        {"paths_data", `{"paths_version": 1}`, recordUnparsed},
+		"paths_data with a string paths":  {"paths_data", `{"paths_version": 1, "paths": "x"}`, recordUnparsed},
+		"paths_data with an object paths": {"paths_data", `{"paths_version": 1, "paths": {}}`, outcomeUnchecked},
+		"a path with no path_type":        {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x"}]}`, recordUnparsed},
+		"a path that is a string":         {"paths_data", `{"paths_version": 1, "paths": ["bin/x"]}`, recordUnparsed},
+		"a path with a member named self": {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink", "self": 1}]}`, recordUnparsed},
+		"a path type not modeled":         {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hard"}]}`, outcomeUnchecked},
+		"a string size_in_bytes":          {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink", "size_in_bytes": "1"}]}`, recordUnparsed},
+		"paths conda writes": {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink",
+			"sha256": "00", "sha256_in_prefix": "00", "size_in_bytes": 7, "file_mode": "text", "prefix_placeholder": "/opt",
+			"no_link": false, "inode_paths": ["bin/y"], "original_path": 1}, {"_path": "lib", "path_type": "directory"}]}`, recordListed},
+		"a paths_data with a member named self": {"paths_data", `{"paths_version": 1, "paths": [], "self": 1}`, recordListed},
+		"a member named self":                   {"self", `1`, recordUnparsed},
+		"a key conda does not read":             {"purls", `{"a": 1}`, recordListed},
+		"an object package_tarball path":        {"package_tarball_full_path", `{}`, recordUnparsed},
 	} {
 		data := strings.TrimSuffix(record(nil), "}") + `, "` + testCase.key + `": ` + testCase.value + "}"
 		if got := parseRecord(opensslFile, []byte(data)); outcomeOf(got) != testCase.want {

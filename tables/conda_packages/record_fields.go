@@ -56,10 +56,10 @@ const (
 	fieldFeatures
 	// fieldMap is a MapField, which accepts an object, and boxes a null as an empty map.
 	fieldMap
-	// fieldEntity is a ComposableField of an Entity, paths_data or link, which builds the Entity
-	// from an object's members. This table does not decode them, so only an object is accepted,
-	// and its members are not checked.
-	fieldEntity
+	// fieldPathsData and fieldLink are a ComposableField of an Entity, PathsData or Link, which
+	// builds the Entity from an object's members, see entityVerdict.
+	fieldPathsData
+	fieldLink
 	// fieldNoarch is a NoarchField: NoarchType.coerce (conda/models/enums.py at 26.11.0) reads a
 	// boolean as generic or none, and "python" and "generic" as themselves.
 	fieldNoarch
@@ -118,8 +118,8 @@ var recordFields = []recordField{
 	{key: "package_tarball_full_path", kind: fieldString},
 	{key: "extracted_package_dir", kind: fieldString},
 	{key: "files", kind: fieldStringList},
-	{key: "paths_data", kind: fieldEntity, nullable: true},
-	{key: "link", kind: fieldEntity},
+	{key: "paths_data", kind: fieldPathsData, nullable: true},
+	{key: "link", kind: fieldLink},
 	{key: "auth", kind: fieldString, nullable: true},
 }
 
@@ -224,8 +224,12 @@ func fieldValueVerdict(kind fieldKind, raw []byte) fieldVerdict {
 		return verdictOf(raw[0] == '{' || (raw[0] == '[' && jsonAllStrings(raw)))
 	case fieldFeatures:
 		return verdictOf(raw[0] == '"' || raw[0] == '{' || (raw[0] == '[' && jsonAllStrings(raw)))
-	case fieldMap, fieldEntity:
+	case fieldMap:
 		return verdictOf(raw[0] == '{')
+	case fieldPathsData:
+		return entityVerdict(raw, pathsDataFields, false)
+	case fieldLink:
+		return entityVerdict(raw, linkFields, false)
 	case fieldNoarch:
 		return noarchVerdict(raw, isBool)
 	case fieldPackageType:
@@ -303,6 +307,10 @@ func noarchVerdict(raw []byte, isBool bool) fieldVerdict {
 func enumValue(raw []byte, values map[string]bool) bool {
 	if len(raw) > maxEnumRawLen(values) {
 		return false
+	}
+	if len(raw) >= 2 && raw[0] == '"' && bytes.IndexByte(raw, '\\') < 0 {
+		// A valid JSON string without an escape is its own text, looked up without a copy.
+		return values[string(raw[1:len(raw)-1])]
 	}
 	value, isString := jsonString(raw)
 	return isString && values[value]

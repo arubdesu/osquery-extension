@@ -11,6 +11,7 @@ go_library(
         "owner_windows.go",
         "parse.go",
         "pixi_marker.go",
+        "record_entities.go",
         "record_fields.go",
         "warnings.go",
     ],
