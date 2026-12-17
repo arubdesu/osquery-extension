@@ -270,9 +270,9 @@ func poetryPlainParts(constraint string) bool {
 		var or string
 		or, rest, more = poetryCutOr(rest)
 		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
-		for _, part := range poetryAndSplit(or) {
+		for part := range poetryAndParts(or) {
 			part = strings.TrimFunc(part, pyIsSpace)
-			if part != "*" && !poetryPlainConstraintRe.MatchString(part) {
+			if _, _, _, plain := poetryPlainConstraint(part); part != "*" && !plain {
 				return false
 			}
 		}
@@ -404,7 +404,10 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 		}
 		return text[start:pos]
 	}
-	var specifiers []string
+	// The specifiers are written to the constraint as they are read, joined with commas, so
+	// many of them are never kept in a slice.
+	var specifiers strings.Builder
+	specified := false
 	// specifier matches LEGACY_VERSION_CONSTRAINT, `(~=|==|!=|<=|>=|<|>)\s*[^,;\s)]*`, at pos.
 	specifier := func() bool {
 		rest := text[pos:]
@@ -427,7 +430,13 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 		} else {
 			end = len(rest)
 		}
-		specifiers = append(specifiers, rest[:end])
+		if specified {
+			specifiers.WriteByte(',')
+		} else {
+			specifiers.Grow(len(text))
+			specified = true
+		}
+		specifiers.WriteString(rest[:end])
 		pos += end
 		return true
 	}
@@ -508,33 +517,44 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 		return poetryRequirementInvalid, false
 	}
 	markerOK, markerUnchecked := true, false
+	// The marker's forms are kept only once `Requirement` builds it, after the constraint check.
+	var staged map[string]uint8
 	if hasMarker {
 		// lark parses `*` and `<empty>`, which `parse_marker` takes without parsing, as text.
 		if strings.TrimLeft(marker, " \t") == "" || marker == "*" || marker == "<empty>" {
 			return poetryRequirementInvalid, false
 		}
 		var markerSyntax bool
-		markerSyntax, markerOK, markerUnchecked = poetryMarkerRead(marker, forms, true)
+		markerSyntax, markerOK, markerUnchecked, staged = poetryMarkerStage(marker, forms, true)
 		if !markerSyntax {
-			return poetryRequirementInvalid, markerUnchecked
+			return poetryRequirementInvalid, false
 		}
 	}
 	constraint := "*"
-	if len(specifiers) > 0 {
-		constraint = strings.Join(specifiers, ",")
+	if specified {
+		constraint = specifiers.String()
 	}
 	constraintOK, constraintUnchecked := poetryPythonConstraint(constraint, budget, false)
-	xError, xUnsure := poetryXValueError(constraint)
+	// The ValueError check reads the constraint again, so it runs only for one refused.
+	xError, xUnsure := false, false
+	if !constraintOK {
+		xError, xUnsure = poetryXValueError(constraint)
+	}
 	switch {
 	case !constraintOK && xError && xUnsure:
 		// A part before it that only some Python or packaging releases read may raise
-		// ParseConstraintError first.
+		// ParseConstraintError first, so the marker may be built, and its forms are kept.
+		poetryKeepForms(forms, staged)
 		return poetryRequirementUnknown, true
 	case !constraintOK && xError:
 		return poetryRequirementError, constraintUnchecked
 	case !constraintOK:
+		// `Requirement` raises before it builds the marker, and Poetry reads the requirement
+		// without one, so the marker's forms are not kept.
 		return poetryRequirementInvalid, constraintUnchecked
 	}
+	// A constraint this table does not decide may still pass, so the marker may be built.
+	poetryKeepForms(forms, staged)
 	// `Requirement` refuses an empty constraint with InvalidRequirementError before it builds the
 	// marker, so a refused marker beside a constraint this table does not decide may not be
 	// reached.

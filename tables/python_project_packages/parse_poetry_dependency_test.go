@@ -2,7 +2,9 @@ package python_project_packages
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -216,4 +218,86 @@ func TestPoetryDependenciesAreBounded(t *testing.T) {
 		t.Errorf("allocated %d MiB past decoding, want at most 32", (allocated-decoding)>>20)
 	}
 	t.Logf("%d MiB past decoding", (allocated-decoding)>>20)
+}
+
+// TestPoetryRefusedExtraKeepsNoMarker: poetry-core 2.5.0's `Requirement` refuses an empty
+// constraint before it builds the marker, and a text lark refuses before either, and Poetry then
+// reads the extra without a marker, so neither the marker's forms nor what it leaves unchecked
+// count. A later package's marker with the other form of the same `in` comparison is read, and
+// the file is complete.
+func TestPoetryRefusedExtraKeepsNoMarker(t *testing.T) {
+	for _, requirement := range []string{
+		`dep>=2,<1 ; os_name in "a"`,
+		`dep ; python_version in "3" and`,
+	} {
+		lock := poetryLock("2.1",
+			poetryPackage("first", "1.0", `groups = ["main"]`, "extras = {test = ['"+requirement+"']}", "files = []"),
+			poetryPackage("second", "1.0", `groups = ["main"]`, `markers = '"a" in os_name'`, "files = []"))
+		result := parsePoetry([]byte(lock))
+		if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 2 {
+			t.Errorf("%s: %+v, want both packages listed and the file complete", requirement, result)
+		}
+	}
+}
+
+// TestPoetryLongConstraintAllocation: a constraint of millions of parts, in a dependency's
+// `python`, a package's `python-versions` or an extra's requirement, is read a part at a time, so
+// parsing allocates at most the decode and the file's size again. Splitting it into slices
+// several times, with a regular expression match per part, allocated about 25 to 40 times the
+// decode estimate.
+func TestPoetryLongConstraintAllocation(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	lock := func(versions string, extra ...string) []byte {
+		table := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
+			"python-versions = \"" + versions + "\"\ngroups = [\"main\"]\nfiles = []\n" + strings.Join(extra, "\n") + "\n\n"
+		return []byte(table + "[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n")
+	}
+	parts := strings.TrimSuffix(strings.Repeat("1,", 3_000_000), ",")
+	for name, data := range map[string][]byte{
+		"python":          lock("*", "[package.dependencies]", `b = { version = "*", python = "`+parts+`" }`),
+		"python-versions": lock(parts),
+		"extras":          lock("*", "[package.extras]", `e = ["b `+strings.TrimSuffix(strings.Repeat("==1,", 1_500_000), ",")+`"]`),
+	} {
+		if len(data) > maxLockfileSize || tomlLimits(data) != 0 {
+			t.Fatalf("%s: past a limit", name)
+		}
+		_, decoding := allocatedBy(func(data []byte) parseResult {
+			decodeTOML(data)
+			return parseResult{}
+		}, data)
+		result, allocated := allocatedBy(parsePoetry, data)
+		t.Logf("%s: %d bytes, %d MiB to decode, %d MiB to parse, %+v", name, len(data), decoding>>20,
+			allocated>>20, result.Malformed)
+		if len(result.Entries) != 1 {
+			t.Errorf("%s: %+v, want the package listed", name, result)
+		}
+		if allocated > decoding+uint64(2*len(data)) {
+			t.Errorf("%s: %d MiB past decoding, want at most %d", name, (allocated-decoding)>>20,
+				2*len(data)>>20)
+		}
+	}
+}
+
+// TestPoetryPlainConstraintMatchesPattern: poetryPlainConstraint reads a constraint as the
+// pattern it replaces does.
+func TestPoetryPlainConstraintMatchesPattern(t *testing.T) {
+	pattern := regexp.MustCompile(`^(<>|!=|>=?|<=?|==?|~=|\^|~)?[` + pySpace +
+		`]*([0-9]{1,9}(?:\.[0-9]{1,9})*)(\.\*)?$`)
+	pieces := []string{"", "<>", "!=", ">=", ">", "<=", "<", "==", "=", "~=", "^", "~", " ", "\t",
+		"　", "1", "0", "123456789", "1234567890", ".", ".*", "*", "a", "-", "\n"}
+	random := rand.New(rand.NewPCG(1, 2))
+	for range 200000 {
+		var built strings.Builder
+		for range random.IntN(6) {
+			built.WriteString(pieces[random.IntN(len(pieces))])
+		}
+		text := built.String()
+		operator, numbers, suffix, ok := poetryPlainConstraint(text)
+		match := pattern.FindStringSubmatch(text)
+		if ok != (match != nil) || (ok && (operator != match[1] || numbers != match[2] || suffix != match[3])) {
+			t.Fatalf("%q: %q %q %q %v, want %q", text, operator, numbers, suffix, ok, match)
+		}
+	}
 }

@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"cmp"
+	"iter"
 	"maps"
 	"regexp"
 	"slices"
@@ -45,20 +46,33 @@ func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bo
 // which merge with the marker's comparisons of the class as two of its own do.
 func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
 	nested ...string) (syntax, ok, unchecked bool) {
+	syntax, ok, unchecked, staged := poetryMarkerStage(marker, forms, dependency, nested...)
+	poetryKeepForms(forms, staged)
+	return syntax, ok, unchecked
+}
+
+// poetryKeepForms adds a marker's staged forms to the file's.
+func poetryKeepForms(forms, staged map[string]uint8) {
+	for key, form := range staged {
+		forms[key] |= form
+	}
+}
+
+// poetryMarkerStage is poetryMarkerRead that returns the marker's forms instead of adding them
+// to forms, for a caller that adds them only once Poetry builds the marker (poetryKeepForms).
+// Poetry builds no comparison from a text lark refuses, so such a text has no forms, and what
+// building its comparisons would leave unchecked does not count.
+func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
+	nested ...string) (syntax, ok, unchecked bool, staged map[string]uint8) {
 	if marker == "<empty>" || marker == "" || marker == "*" {
-		return true, true, false
+		return true, true, false, nil
 	}
 	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]int{}, forms: forms,
 		dependency: dependency}
-	syntax = parser.marker()
-	// Poetry builds no comparison from a text lark refuses, so its forms are kept only when lark
-	// parses it.
-	if syntax {
-		for key, form := range parser.staged {
-			forms[key] |= form
-		}
+	if syntax = parser.marker(); !syntax {
+		return false, false, false, nil
 	}
-	ok = syntax && !parser.invalid
+	ok = !parser.invalid
 	for class, items := range parser.merges {
 		if len(items) < 2 && !slices.Contains(nested, class) {
 			continue
@@ -73,7 +87,7 @@ func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
 			parser.unchecked = parser.unchecked || most > poetryMergeCompound
 		}
 	}
-	return syntax, ok, parser.unchecked
+	return syntax, ok, parser.unchecked, parser.staged
 }
 
 // poetryMarkerDepth is the parenthesis depth past which Python's recursion limit, reached in
@@ -744,11 +758,7 @@ func poetryRefusedPart(constraint string, pep440 bool) (refused bool, part strin
 		var or string
 		or, rest, more = poetryCutOr(rest)
 		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
-		parts := []string{or}
-		if strings.ContainsAny(or, " ,") {
-			parts = poetryAndSplit(or)
-		}
-		for _, part := range parts {
+		for part := range poetryAndParts(or) {
 			ok, flagged := poetrySingleVersion(part, pep440)
 			if !ok {
 				return true, part, unchecked
@@ -817,7 +827,7 @@ func poetryPythonConstraint(constraint string, budget *int64, marker bool) (ok, 
 		var or string
 		or, rest, more = poetryCutOr(rest)
 		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
-		switch poetryBranchEmpty(poetryAndSplit(or), budget, marker) {
+		switch poetryBranchEmpty(poetryAndParts(or), budget, marker) {
 		case poetryNotEmpty:
 			return true, unchecked
 		case poetryUndecided:
@@ -835,7 +845,9 @@ const (
 )
 
 // poetryBranchEmpty reports whether the intersection of a branch's constraints is empty.
-func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
+// The parts are read one at a time, and a release is read into a scratch slice that is copied
+// only when it is kept, so a branch of many parts allocates nothing for each.
+func poetryBranchEmpty(parts iter.Seq[string], budget *int64, marker bool) int {
 	type bound struct {
 		release   []int
 		inclusive bool
@@ -849,9 +861,10 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 	// upper bound on a version that is not a release of numbers only.
 	other, looseLower, looseUpper := false, false, false
 	ranged := 0
-	for _, part := range parts {
-		match := poetryPlainConstraintRe.FindStringSubmatch(part)
-		if match == nil {
+	var scratch []int
+	for part := range parts {
+		operator, numbers, suffix, plain := poetryPlainConstraint(part)
+		if !plain {
 			// `parse_single_constraint` reads `(?i)^v?[xX*](\.[xX*])*$` as any version.
 			lowered := strings.Map(func(char rune) rune {
 				if char >= 'A' && char <= 'Z' {
@@ -870,7 +883,7 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 			}
 			continue
 		}
-		operator, wildcard := match[1], match[3] != ""
+		wildcard := suffix != ""
 		// BASIC_CONSTRAINT's branch returns an ordered bound before it reads the wildcard, so
 		// `>=3.8.*` is `>=3.8`.
 		if strings.ContainsAny(operator, "<>") && operator != "<>" {
@@ -878,22 +891,23 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 		}
 		if operator == "!=" {
 			// A repeated exclusion excludes nothing more.
-			if key := match[2] + match[3]; seen[key] {
+			if key := part[len(part)-len(numbers)-len(suffix):]; seen[key] {
 				continue
 			} else {
 				seen[key] = true
 			}
 		}
-		release := poetryRelease(match[2])
+		scratch = poetryRelease(scratch[:0], numbers)
+		release := scratch
 		switch {
 		case wildcard && operator == "!=":
-			excludedPrefixes = append(excludedPrefixes, poetryNumbers(match[2]))
+			excludedPrefixes = append(excludedPrefixes, poetryNumbers(nil, numbers))
 		case wildcard || operator == "~=" || operator == "^" || operator == "~":
 			// A range of its own, which is never empty, decided here only when nothing else
 			// bounds or excludes, as two ranges can be disjoint, such as `~2.7, ~3.8`.
 			ranged++
 		case operator == "!=":
-			excluded = append(excluded, release)
+			excluded = append(excluded, slices.Clone(release))
 		// `parse_single_constraint` reads `<>` as equality, as it is none of the operators it
 		// checks for.
 		case operator == ">" || operator == ">=" || operator == "" || operator == "==" ||
@@ -901,7 +915,7 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 			inclusive := operator != ">"
 			if order := poetryCompare(release, lower.release); !lower.set || order > 0 ||
 				(order == 0 && !inclusive) {
-				lower = bound{release, inclusive, true}
+				lower = bound{slices.Clone(release), inclusive, true}
 			}
 			if operator == ">" || operator == ">=" {
 				continue
@@ -911,7 +925,7 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 			inclusive := operator != "<"
 			if order := poetryCompare(release, upper.release); !upper.set || order < 0 ||
 				(order == 0 && !inclusive) {
-				upper = bound{release, inclusive, true}
+				upper = bound{slices.Clone(release), inclusive, true}
 			}
 		}
 	}
@@ -1012,13 +1026,37 @@ func poetryBranchEmpty(parts []string, budget *int64, marker bool) int {
 // for the candidates after each lower bound before it leaves a branch undecided.
 const poetryEmptinessBudget = 1 << 26
 
-// poetryPlainConstraintRe is one constraint on a release of numbers only.
-var poetryPlainConstraintRe = regexp.MustCompile(`^(<>|!=|>=?|<=?|==?|~=|\^|~)?[` + pySpace +
-	`]*([0-9]{1,9}(?:\.[0-9]{1,9})*)(\.\*)?$`)
+// poetryPlainConstraint reads one constraint on a release of numbers only,
+// `^(<>|!=|>=?|<=?|==?|~=|\^|~)?[\s]*([0-9]{1,9}(?:\.[0-9]{1,9})*)(\.\*)?$` with Python's white
+// space, and returns its operator, its numbers and its `.*`, without a regular expression, so a
+// constraint of many parts allocates nothing for each. No operator is a prefix of another that
+// could still match, so the longest one that is a prefix is the one the expression takes.
+func poetryPlainConstraint(part string) (operator, numbers, suffix string, ok bool) {
+	for _, candidate := range []string{"<>", "!=", ">=", ">", "<=", "<", "==", "=", "~=", "^", "~"} {
+		if strings.HasPrefix(part, candidate) {
+			operator = candidate
+			break
+		}
+	}
+	rest := strings.TrimLeftFunc(part[len(operator):], pyIsSpace)
+	suffix = ""
+	if trimmed, found := strings.CutSuffix(rest, ".*"); found {
+		rest, suffix = trimmed, ".*"
+	}
+	if rest == "" {
+		return "", "", "", false
+	}
+	for segment := range strings.SplitSeq(rest, ".") {
+		if len(segment) < 1 || len(segment) > 9 || !asciiDigits(segment) {
+			return "", "", "", false
+		}
+	}
+	return operator, rest, suffix, true
+}
 
-// poetryNumbers returns a release's numbers as written, as `!=1.0.*` excludes less than `!=1.*`.
-func poetryNumbers(text string) []int {
-	var release []int
+// poetryNumbers appends a release's numbers as written to release, as `!=1.0.*` excludes less
+// than `!=1.*`.
+func poetryNumbers(release []int, text string) []int {
 	for part := range strings.SplitSeq(text, ".") {
 		number, _ := strconv.Atoi(part)
 		release = append(release, number)
@@ -1026,9 +1064,10 @@ func poetryNumbers(text string) []int {
 	return release
 }
 
-// poetryRelease returns a release's numbers without trailing zeros, as Poetry compares two.
-func poetryRelease(text string) []int {
-	release := poetryNumbers(text)
+// poetryRelease appends a release's numbers without trailing zeros to release, as Poetry
+// compares two.
+func poetryRelease(release []int, text string) []int {
+	release = poetryNumbers(release, text)
 	for len(release) > 0 && release[len(release)-1] == 0 {
 		release = release[:len(release)-1]
 	}
@@ -1061,9 +1100,18 @@ func poetryHasPrefix(release, prefix []int) bool {
 	return true
 }
 
-// poetryAndSplit is `re.split(r"(?<!^)(?<![\^~=>< ,]) *(?<!-)[, ](?!-) *(?!,|$)", text)`.
-func poetryAndSplit(text string) []string {
-	var parts []string
+// poetryAndParts yields the parts of
+// `re.split(r"(?<!^)(?<![\^~=>< ,]) *(?<!-)[, ](?!-) *(?!,|$)", text)` one at a time, so a text of
+// many parts is never split into a slice.
+func poetryAndParts(text string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		poetryAndSplitEach(text, yield)
+	}
+}
+
+// poetryAndSplitEach calls yield with each part of text poetryAndParts reads, until yield returns
+// false.
+func poetryAndSplitEach(text string, yield func(string) bool) {
 	start := 0
 	// separatorEnd returns the end of a separator starting at index, or -1.
 	separatorEnd := func(index int) int {
@@ -1090,11 +1138,13 @@ func poetryAndSplit(text string) []string {
 	}
 	for index := 0; index < len(text); index++ {
 		if end := separatorEnd(index); end >= 0 {
-			parts = append(parts, text[start:index])
+			if !yield(text[start:index]) {
+				return
+			}
 			start, index = end, end-1
 		}
 	}
-	return append(parts, text[start:])
+	yield(text[start:])
 }
 
 // poetrySingleVersion reports whether `parse_single_constraint` reads one constraint, and whether
