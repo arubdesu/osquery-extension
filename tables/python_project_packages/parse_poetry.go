@@ -178,18 +178,37 @@ func readPoetryPackage(table map[string]any, version string,
 	if !ok {
 		return found, nil, false
 	}
+	if sourceTable, isTable := table["source"].(map[string]any); isTable {
+		// With no `files` of its own, `_get_locked_package` looks the source type up in a set,
+		// which fails for a list or table. `PackageSpecification.__hash__` hashes the type, url
+		// and subdirectory of a source whose type Python reads as true, which fails for a list or
+		// table too: lock-version 2.1's `locked_packages` hashes every package, and an earlier
+		// lock-version's re-resolution may hash it, which this table does not follow.
+		if _, hasFiles := table["files"]; !hasFiles && poetryUnhashable(sourceTable["type"]) {
+			return found, nil, false
+		}
+		if pythonTrue(sourceTable["type"]) && (poetryUnhashable(sourceTable["type"]) ||
+			poetryUnhashable(sourceTable["url"]) || poetryUnhashable(sourceTable["subdirectory"])) {
+			if version == poetryGroupsVersion {
+				return found, nil, false
+			}
+			found.unchecked = true
+		}
+	}
 	found.location, found.locationOK, found.identity = poetryLocation(source)
 	if !typed {
 		// A type or url of another type is kept by Poetry, which may then fetch the package from
 		// anywhere or fail to, so the kind and host are withheld and counted.
 		found.location, found.locationOK = resolution{}, false
-		found.identity = "\x01" + fmt.Sprint(table["source"])
+		found.identity = source.identity
 	}
 	// `PackageSpecification` parses a git source's URL with `ParsedUrl.parse` and keeps the URL
 	// `ParsedUrl.url` writes, and Poetry fetches an index or an archive at its URL, so a URL
 	// outside the allowlist, whose host may differ or which Poetry may refuse, has its host
-	// withheld and is counted as unchecked.
-	if typed && source.url != "" && source.kind != "file" && source.kind != "directory" {
+	// withheld and is counted as unchecked. Poetry fetches a package whose source type is empty
+	// from its default source and does not read the URL.
+	if typed && source.url != "" && source.kind != "" && source.kind != "file" &&
+		source.kind != "directory" {
 		plain := false
 		if source.kind == "git" {
 			_, plain = poetryPlainGit(source.url)
@@ -484,9 +503,34 @@ func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (ch
 }
 
 // poetryPackageSource is a package's [package.source] table, with reference the commit a git
-// source resolved.
+// source resolved, and identity every field Poetry compares, each as written.
 type poetryPackageSource struct {
-	kind, url, reference, subdirectory string
+	kind, url, reference, subdirectory, identity string
+}
+
+// poetryUnhashable reports whether Python fails to hash a TOML value: an array or a table.
+func poetryUnhashable(value any) bool {
+	switch value.(type) {
+	case []any, []map[string]any, map[string]any:
+		return true
+	}
+	return false
+}
+
+// poetryIdentityText writes a source field as written, so two fields that differ give two texts:
+// a string as itself, after one more U+0001 when it starts with one, and another value as U+0001
+// and its Go syntax, which tells a string in a list from a number.
+func poetryIdentityText(value any) string {
+	if text, isText := value.(string); isText {
+		if strings.HasPrefix(text, "\x01") {
+			return "\x01" + text
+		}
+		return text
+	}
+	if value == nil {
+		return ""
+	}
+	return "\x01" + fmt.Sprintf("%#v", value)
 }
 
 // poetrySource reads a package's [package.source] table, which Poetry reads with `.get`, so it must
@@ -511,13 +555,22 @@ func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
 		"subdirectory": &source.subdirectory} {
 		text, isText := optionalString(table[key])
 		if !isText {
-			text = "\x01" + fmt.Sprint(table[key])
+			text = poetryIdentityText(table[key])
 			if key == "type" || key == "url" {
 				typed, text = false, ""
 			}
+		} else if key != "type" && key != "url" {
+			text = poetryIdentityText(text)
 		}
 		*field = text
 	}
+	referenceKey := "reference"
+	if _, resolved := table["resolved_reference"]; resolved {
+		referenceKey = "resolved_reference"
+	}
+	source.identity = "\x01" + strings.Join([]string{poetryIdentityText(table["type"]),
+		poetryIdentityText(table["url"]), poetryIdentityText(table["subdirectory"]),
+		poetryIdentityText(table[referenceKey])}, "\x00")
 	_, urlIsText := table["url"].(string)
 	switch source.kind {
 	case "file", "directory":
@@ -548,9 +601,9 @@ func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
 	}
 	switch source.kind {
 	case "":
-		if source.url == "" {
-			return resolution{Kind: kindRemote}, true, ""
-		}
+		// `Chooser._get_repository` fetches a package whose source type is empty from PyPI or
+		// the first source, and `PackageSpecification` compares no other field of its source.
+		return resolution{Kind: kindRemote}, true, ""
 	case "git":
 		location, ok := remoteLocation(source.url, nil)
 		location.Kind = kindGit

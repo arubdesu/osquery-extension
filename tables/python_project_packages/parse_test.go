@@ -2407,11 +2407,47 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 		host      string
 		hashes    []string
 		dropped   int
+		unchecked int
 	}
+	urlSource := "[package.source]\ntype = \"url\"\nurl = \"https://example.com/foo-1.0.tar.gz\"\n"
 	for name, testCase := range map[string]struct {
 		lock string
 		want want
 	}{
+		"subdirectory list in 2.1": {poetryLock("2.1", poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`, urlSource+"subdirectory = []")), want{malformed: true}},
+		"subdirectory table in 2.1": {poetryLock("2.1", poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`, urlSource+"subdirectory = {}")), want{malformed: true}},
+		"type list in 2.1": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\ntype = [1]\nurl = \"https://example.com/x\"")),
+			want{malformed: true}},
+		"legacy url list in 2.1": {poetryLock("2.1", poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`, "[package.source]\ntype = \"legacy\"\nurl = []")),
+			want{malformed: true}},
+		"empty type list with files in 2.1": {poetryLock("2.1", poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`, "[package.source]\ntype = []\nurl = []")),
+			want{groups: []string{"main"}, depType: dependencyTypeProd, dropped: 1}},
+		"subdirectory list with no type in 2.1": {poetryLock("2.1", poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`, "[package.source]\nurl = \"https://example.com/x\"\n"+
+				"subdirectory = []")), want{groups: []string{"main"}, depType: dependencyTypeProd,
+			kind: kindRemote}},
+		"type list with shared files in 1.1": {poetryLock("1.1", poetryPackage("foo", "1.0",
+			`category = "main"`, "[package.source]\ntype = [1]\nurl = \"https://example.com/x\"")) +
+			"[metadata.files]\nfoo = []\n", want{malformed: true}},
+		"empty type list with shared files in 1.1": {poetryLock("1.1", poetryPackage("foo", "1.0",
+			`category = "main"`, "[package.source]\ntype = []")) + "[metadata.files]\nfoo = []\n",
+			want{malformed: true}},
+		"subdirectory list in 2.0": {poetryLock("2.0", poetryPackage("foo", "1.0",
+			`category = "main"`, `files = []`, urlSource+"subdirectory = []")),
+			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote,
+				host: "example.com", unchecked: 1}},
+		"url with no type": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\nurl = \"https://example.com/foo-1.0.tar.gz\"")),
+			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote}},
+		"url with an empty type": {poetryLock("2.1", poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`, "[package.source]\ntype = \"\"\n"+
+				"url = \"ftp://user:secret@example.com/foo-1.0.tar.gz\"")),
+			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote}},
 		"optional 0": {poetryLock("2.1", strings.Replace(poetryPackage("foo", "1.0",
 			`groups = ["main"]`, `files = []`), "optional = false", "optional = 0", 1)),
 			want{groups: []string{"main"}, kind: kindRemote, dropped: 1}},
@@ -2482,7 +2518,7 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 		if !listed || !slices.Equal(found.Groups, testCase.want.groups) ||
 			found.DependencyType != testCase.want.depType || found.Kind != testCase.want.kind ||
 			found.Host != testCase.want.host || !slices.Equal(found.Hashes, testCase.want.hashes) ||
-			result.DroppedValues != testCase.want.dropped {
+			result.DroppedValues != testCase.want.dropped || result.Unchecked != testCase.want.unchecked {
 			t.Errorf("%s: %+v, want %+v", name, result, testCase.want)
 		}
 	}

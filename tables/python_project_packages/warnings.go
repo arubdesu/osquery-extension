@@ -87,7 +87,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"differently, with an in or not in comparison on a version-like name, or with a " +
 		"comparison another marker in the file has with the string on the other side, or a " +
 		"Pipfile.lock integer of more than 4300 digits, or a poetry.lock source URL outside " +
-		"the URL allowlist, or a dependency or extra requirement " +
+		"the URL allowlist or a source field Poetry's re-resolution may fail to hash, or a dependency or extra requirement " +
 		"read from a git URL outside the URL allowlist, from the disk or in a form this table " +
 		"does not follow, are in a form the tool reads and this table does not check, so the " +
 		"tool may refuse the file, and its packages are listed, without the host of a URL " +

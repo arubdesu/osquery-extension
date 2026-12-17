@@ -271,6 +271,31 @@ func TestPoetrySubdirectoryIsIdentity(t *testing.T) {
 	}
 }
 
+// TestPoetrySourceFieldsByType: a source field of another type tells packages apart from a
+// string that prints the same, as Poetry compares them as written.
+func TestPoetrySourceFieldsByType(t *testing.T) {
+	urlSource := "[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\"\n"
+	gitSource := "[package.source]\ntype = \"git\"\nurl = \"https://github.com/o/r.git\"\n"
+	for name, sources := range map[string][2]string{
+		"subdirectory": {urlSource + "subdirectory = 1", urlSource + `subdirectory = "\u00011"`},
+		"untyped url":  {"[package.source]\ntype = 123\nurl = 1", "[package.source]\ntype = 123\nurl = \"1\""},
+		"git commit":   {gitSource + "resolved_reference = 1", gitSource + `resolved_reference = "\u00011"`},
+	} {
+		result := parsePoetry([]byte(poetryLock("2.1",
+			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`, sources[0]),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, `files = []`, sources[1]))))
+		if result.Malformed || len(result.Entries) != 2 {
+			t.Errorf("%s: %+v, want one entry for each source", name, result)
+			continue
+		}
+		for _, entry := range result.Entries {
+			if len(entry.Groups) != 1 {
+				t.Errorf("%s: entry %+v, want one group", name, entry)
+			}
+		}
+	}
+}
+
 // TestPoetrySharedFilesAreReadOnce: lock-version 1.1 records that share a name read its
 // [metadata.files] list once, so the list's length and the record count do not multiply.
 func TestPoetrySharedFilesAreReadOnce(t *testing.T) {
