@@ -1028,6 +1028,28 @@ func TestMavenCoreJarNameOutsideTheGrammar(t *testing.T) {
 	}
 }
 
+// TestMavenTimestampedSnapshotHome: a snapshot archive named by its timestamped build has
+// 4.1.0-SNAPSHOT inside it, which agrees with the name, and another snapshot version does not.
+func TestMavenTimestampedSnapshotHome(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	snapshot := "apache-maven-4.1.0-20250710.120440-1"
+	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
+	got, found := homeRows(t, map[string]string{
+		m + snapshot + "/1a1a1a1a/bin/mvn":                                                           "#!/bin/sh",
+		m + snapshot + "/1a1a1a1a/lib/maven-core-4.1.0-SNAPSHOT.jar":                                 core("4.1.0-SNAPSHOT"),
+		m + snapshot + "-bin/2b2b2b2b/" + snapshot + "-bin.zip":                                      "zip",
+		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-SNAPSHOT.jar": core("4.1.0-SNAPSHOT"),
+		m + snapshot + "/3c3c3c3c/bin/mvn":                                                           "#!/bin/sh",
+		m + snapshot + "/3c3c3c3c/lib/maven-core-4.0.0-SNAPSHOT.jar":                                 core("4.0.0-SNAPSHOT"),
+	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
+	want := []string{"1a1a1a1a 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1",
+		"2b2b2b2b 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1", "3c3c3c3c   1 0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
+		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=1]") {
+		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
+	}
+}
+
 // TestAnUnreadMarkerBesideARegularOneIsUndecided: without a lock, the URL's file name is not
 // known, so a marker that cannot be opened beside a regular one may be the one Gradle opens.
 func TestAnUnreadMarkerBesideARegularOneIsUndecided(t *testing.T) {

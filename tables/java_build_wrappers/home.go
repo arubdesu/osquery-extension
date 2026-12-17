@@ -397,11 +397,16 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 // versionsAgree reports whether the full versions that are set are one version, and every jar
 // version is that version or, for Gradle, whose jars are named by the base version, its base:
 // the text before its first hyphen. Without a full version the jars must state one base version,
-// and the jar versions that are full versions must be one version.
+// and the jar versions that are full versions must be one version. A Maven timestamped snapshot
+// version is compared as -SNAPSHOT.
 func versionsAgree(tool string, full, jars []string) bool {
 	if tool == toolMaven {
-		full = append(full, jars...)
-		jars = nil
+		// A snapshot archive named 4.1.0-20250710.120440-1 has 4.1.0-SNAPSHOT inside it.
+		stated := make([]string, 0, len(full)+len(jars))
+		for _, version := range append(full, jars...) {
+			stated = append(stated, mavenSnapshotBuildRe.ReplaceAllString(version, "-SNAPSHOT"))
+		}
+		full, jars = stated, nil
 	}
 	stated := ""
 	for _, version := range full {

@@ -179,15 +179,17 @@ func TestDistributionNames(t *testing.T) {
 		t.Errorf("removeExtension of a name with no extension: got %q, want gradle-8", got)
 	}
 	for name, want := range map[string]distribution{
-		"apache-maven-3.9.6-bin":            {toolMaven, "3.9.6", typeBin},
-		"apache-maven-3.9.6":                {toolMaven, "3.9.6", ""},
-		"apache-maven-4.0.0-rc-4":           {toolMaven, "4.0.0-rc-4", ""},
-		"apache-maven-3.9.6-src":            {},
-		"maven-mvnd-1.0.2-darwin-aarch64":   {toolMvnd, "1.0.2", ""},
-		"maven-mvnd-1.0.2-bin":              {toolMvnd, "1.0.2", typeBin},
-		"maven-mvnd-1.0-m8-m39-linux-amd64": {toolMvnd, "1.0-m8-m39", ""},
-		"maven-mvnd-1.0.2-plan9-amd64":      {},
-		"corp-maven-3.9.6-bin":              {},
+		"apache-maven-3.9.6-bin":                   {toolMaven, "3.9.6", typeBin},
+		"apache-maven-3.9.6":                       {toolMaven, "3.9.6", ""},
+		"apache-maven-4.0.0-rc-4":                  {toolMaven, "4.0.0-rc-4", ""},
+		"apache-maven-4.1.0-20250710.120440-1-bin": {toolMaven, "4.1.0-20250710.120440-1", typeBin},
+		"apache-maven-4.1.0-20250710.12044-1-bin":  {},
+		"apache-maven-3.9.6-src":                   {},
+		"maven-mvnd-1.0.2-darwin-aarch64":          {toolMvnd, "1.0.2", ""},
+		"maven-mvnd-1.0.2-bin":                     {toolMvnd, "1.0.2", typeBin},
+		"maven-mvnd-1.0-m8-m39-linux-amd64":        {toolMvnd, "1.0-m8-m39", ""},
+		"maven-mvnd-1.0.2-plan9-amd64":             {},
+		"corp-maven-3.9.6-bin":                     {},
 	} {
 		got, ok := mavenDistribution(name)
 		if ok != (want != distribution{}) || got != want {
@@ -941,5 +943,16 @@ func TestBareURLStartingAsCommentMayNameMvnd(t *testing.T) {
 	}
 	if parsedFile := parseMaven([]byte("distributionUrl=#/apache-maven-3.9.6-bin.zip\n")); parsedFile.Value.entry.ToolUnknown {
 		t.Errorf("no mvnd: got %+v, want tool maven", parsedFile.Value.entry)
+	}
+}
+
+// TestMavenTimestampedSnapshotURL: a snapshot archive's timestamped name, which the only-script
+// mvnw supports at maven-wrapper-3.3.4, gives a version and distribution type.
+func TestMavenTimestampedSnapshotURL(t *testing.T) {
+	parsedFile := parseMaven([]byte("distributionUrl=https://repository.apache.org/snapshots/org/apache/maven/apache-maven/4.1.0-SNAPSHOT/apache-maven-4.1.0-20250710.120440-1-bin.zip\n"))
+	entry := parsedFile.Value.entry
+	if len(parsedFile.Findings) != 0 || entry.Tool != toolMaven || entry.Version != "4.1.0-20250710.120440-1" ||
+		entry.DistributionType != typeBin || entry.DistributionName != "apache-maven-4.1.0-20250710.120440-1-bin" {
+		t.Errorf("got %+v, findings %v", entry, parsedFile.Findings)
 	}
 }
