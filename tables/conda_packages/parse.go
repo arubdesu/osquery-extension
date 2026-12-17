@@ -141,6 +141,10 @@ type parsedRecord struct {
 	subdirMissing bool
 	// channelMissing is a record whose channel conda derives from its download URL.
 	channelMissing bool
+	// unchecked is a listed record with a field in a form conda may accept and this table does
+	// not model, see fieldUnchecked, or a channel that is an object or an array conda may build a
+	// channel from. It is listed incomplete, and its channel is not reported.
+	unchecked bool
 }
 
 // utf8BOM is the byte order mark json.loads skips at the start of a UTF-8 document it is given as
@@ -215,8 +219,10 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	}
 	// conda list builds a PrefixRecord from every record of the environment, so a record with a
 	// field PrefixRecord cannot box, such as a subdir that is an object or a size that is a
-	// string, is one conda cannot list, and this table does not list it, see recordFieldsBoxable.
-	if !recordFieldsBoxable(wanted) {
+	// string, is one conda cannot list, and this table does not list it, see recordFieldsVerdict.
+	// A record with a field in a form this table does not model is listed and unchecked.
+	verdict := recordFieldsVerdict(wanted)
+	if verdict == fieldRefused {
 		return parsedRecord{outcome: recordUnparsed}
 	}
 	// Entity.__init__ reads the channel field's alias, schannel, only when channel is absent, and a
@@ -233,10 +239,17 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// Channel.from_value then raises TypeError in has_scheme's re.match (ComposableField.box in
 	// conda/auxlib/entity.py, conda/models/channel.py and conda/common/url.py at 26.11.0), which
 	// Entity.__init__ does not catch, so conda cannot build the record. An object or an array is
-	// unpacked into Channel's arguments, which raises for most of them and otherwise builds a
-	// channel this table does not report, so it is not listed either.
+	// unpacked into Channel's arguments, `Channel(**value)` or `Channel(*value)`
+	// (ComposableField.box), and Channel.__init__ takes seven, so an array of more than seven
+	// items raises TypeError. Any other object or array may build a channel, such as
+	// `{"name": "conda-forge"}` or `["conda-forge"]`, which this table does not model, so the
+	// record is listed unchecked, without its channel.
+	channelUnchecked := false
 	if channelStated && !jsonNull(channelRaw) && channelRaw[0] != '"' {
-		return parsedRecord{outcome: recordUnparsed}
+		if channelRaw[0] != '{' && (channelRaw[0] != '[' || jsonArrayLen(channelRaw) > 7) {
+			return parsedRecord{outcome: recordUnparsed}
+		}
+		channelUnchecked = true
 	}
 	name, version, build := stated[0], stated[1], stated[2]
 	// The name, version and build are reported in their own columns and joined as source_file, so
@@ -246,7 +259,7 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		return parsedRecord{outcome: recordDropped}
 	}
 	result := parsedRecord{entry: condaEntry{Name: name, Version: version, Build: build,
-		RecordFile: fileName}}
+		RecordFile: fileName}, unchecked: verdict == fieldUnchecked || channelUnchecked}
 	drop := func() { result.droppedValues++ }
 	// An int is its digits, with `-0` as `0`. A negative one, one longer than the column holds, and
 	// a bool, which conda reads as an int, are not reported.
@@ -263,7 +276,9 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// aliases and custom channels conda is configured with. Without a URL it is Channel(None), the
 	// unknown channel, reported as no channel. With one it is not reported, and the record is
 	// counted, so its environment is not complete.
-	if !channelStated || jsonNull(channelRaw) {
+	if channelUnchecked {
+		// Not reported, and the record is unchecked.
+	} else if !channelStated || jsonNull(channelRaw) {
 		result.channelMissing = !jsonNull(wanted["url"])
 	} else if len(channelRaw) > maxLocationLen {
 		// A channel longer than any conda writes is not decoded, see maxLocationLen.
@@ -1172,6 +1187,18 @@ func jsonString(raw []byte) (string, bool) {
 	var value string
 	err := json.Unmarshal(raw, &value)
 	return value, err == nil
+}
+
+// jsonArrayLen returns the number of items of the valid JSON array array.
+func jsonArrayLen(array []byte) int {
+	count := 0
+	for index := jsonSpace(array, 1); index < len(array) && array[index] != ']'; count++ {
+		index = jsonSpace(array, jsonSkip(array, index))
+		if index < len(array) && array[index] == ',' {
+			index = jsonSpace(array, index+1)
+		}
+	}
+	return count
 }
 
 // jsonNull reports whether a raw JSON value is absent or null.

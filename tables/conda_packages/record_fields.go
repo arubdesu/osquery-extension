@@ -1,18 +1,34 @@
 package conda_packages
 
-import "bytes"
+import (
+	"bytes"
+	"strings"
+	"unicode/utf8"
+)
 
 // conda lists an environment by building a PrefixRecord from each record it read:
 // PrefixData.iter_records returns the values of a PrefixRecordDict, whose __getitem__ calls
 // PrefixRecord(**record) (conda/core/prefix_data.py at 26.11.0), and conda list sorts them all
 // (conda/cli/main_list.py). Entity.__init__ boxes and validates each field the record states
 // (conda/auxlib/entity.py), so a field whose value conda's field type cannot box raises, and conda
-// lists nothing in that environment. recordFieldsBoxable checks every field PrefixRecord and its
-// parents declare that parseRecord does not decide itself, an allowlist of the JSON forms each
-// field type is known to accept. A form conda may accept that is not listed, such as a depends
-// object, whose keys a ListField takes as its items, or a noarch string boolify reads, such as
-// "yes", makes the record unparsed too. A key PrefixRecord does not declare is ignored, as
-// Entity.__init__ reads only its fields.
+// lists nothing in that environment. recordFieldsVerdict checks every field PrefixRecord and its
+// parents declare that parseRecord does not decide itself, and sorts each value into one of three
+// verdicts: a form conda is known to accept, one it is known to refuse, and one this table does
+// not model, such as a noarch string conda's boolify reads, which is left unchecked. A key
+// PrefixRecord does not declare is ignored, as Entity.__init__ reads only its fields.
+
+// fieldVerdict is what recordFieldsVerdict and fieldValueVerdict made of a record's fields.
+type fieldVerdict int
+
+const (
+	// fieldAccepted is a form conda's field type is known to box and validate.
+	fieldAccepted fieldVerdict = iota
+	// fieldUnchecked is a form conda may accept that this table does not model. The record is
+	// listed, incomplete, and its siblings are not affected.
+	fieldUnchecked
+	// fieldRefused is a form conda is known to raise for, so conda cannot list the environment.
+	fieldRefused
+)
 
 // fieldKind is the conda field type a record field is, as declared in PackageRecord, SolvedRecord
 // and PrefixRecord (conda/models/records.py at 26.11.0), and so the JSON forms it accepts.
@@ -27,15 +43,16 @@ const (
 	fieldInteger
 	// fieldNumber is a TimestampField, a NumberField, which accepts an int or a float, a boolean
 	// included. Its box compares any other truthy value with an int, which raises TypeError, and
-	// validation raises for a falsy one.
+	// validation raises for a falsy one. Its box also divides an int over 253402300799 by 1000,
+	// which raises OverflowError when the quotient is past the largest float, see timestampVerdict.
 	fieldNumber
-	// fieldStringList is a ListField of str, which accepts an array whose items are all strings.
+	// fieldStringList is a ListField of str. Its box makes a tuple of any iterable that is not a
+	// string, so it accepts an array whose items are all strings, and an object, whose keys, all
+	// strings in JSON, are the items. Its validation raises for any other item.
 	fieldStringList
-	// fieldList is PrefixRecord's files, a ListField of str whose items this table does not read,
-	// so only an array is accepted, and its items are not checked.
-	fieldList
 	// fieldFeatures is a _FeaturesField, whose box splits a string, and otherwise calls strip on
-	// each item, so a null, a number or an item that is not a string raises.
+	// each item of an iterable, an array's items or an object's keys, so a null, a number or an
+	// item that is not a string raises.
 	fieldFeatures
 	// fieldMap is a MapField, which accepts an object, and boxes a null as an empty map.
 	fieldMap
@@ -52,7 +69,7 @@ const (
 	fieldPlatform
 )
 
-// recordField is one field of PrefixRecord that recordFieldsBoxable checks.
+// recordField is one field of PrefixRecord that recordFieldsVerdict checks.
 type recordField struct {
 	key string
 	// alias is the key Entity.__init__ reads when key is absent, or "".
@@ -100,7 +117,7 @@ var recordFields = []recordField{
 	{key: "_requested_specs", alias: "requested_specs", kind: fieldStringList, nullable: true},
 	{key: "package_tarball_full_path", kind: fieldString},
 	{key: "extracted_package_dir", kind: fieldString},
-	{key: "files", kind: fieldList},
+	{key: "files", kind: fieldStringList},
 	{key: "paths_data", kind: fieldEntity, nullable: true},
 	{key: "link", kind: fieldEntity},
 	{key: "auth", kind: fieldString, nullable: true},
@@ -111,7 +128,7 @@ var recordFields = []recordField{
 // parameter, and Python raises TypeError.
 const selfKey = "self"
 
-// recordFieldKeys are the keys parseRecord keeps the value of for recordFieldsBoxable.
+// recordFieldKeys are the keys parseRecord keeps the value of for recordFieldsVerdict.
 var recordFieldKeys = func() map[string]bool {
 	keys := map[string]bool{selfKey: true}
 	for _, field := range recordFields {
@@ -123,16 +140,21 @@ var recordFieldKeys = func() map[string]bool {
 	return keys
 }()
 
-// The enum values the enum fields accept. A noarch is also accepted as a boolean, and NoarchType
-// lowercases a string first, which this table does not, so `Python` is not accepted.
+// The enum values the enum fields accept. A noarch is also accepted as a boolean.
 var (
+	// noarchValues are the strings NoarchType.coerce reads as a NoarchType after str.lower
+	// (conda/models/enums.py at 26.11.0). fieldValueVerdict lowercases an ASCII string first.
 	noarchValues = map[string]bool{"python": true, "generic": true}
-	// packageTypeValues are PackageType's values (conda/models/enums.py at 26.11.0). EnumField
-	// also reads a member's name, such as NOARCH_PYTHON, which this table does not accept.
+	// packageTypeValues are PackageType's values and names (conda/models/enums.py at 26.11.0),
+	// as EnumField.box reads either.
 	packageTypeValues = map[string]bool{"noarch_generic": true, "noarch_python": true,
 		"virtual_private_env": true, "virtual_python_wheel": true,
 		"virtual_python_egg_manageable": true, "virtual_python_egg_unmanageable": true,
-		"virtual_python_egg_link": true, "virtual_system": true}
+		"virtual_python_egg_link": true, "virtual_system": true,
+		"NOARCH_GENERIC": true, "NOARCH_PYTHON": true, "VIRTUAL_PRIVATE_ENV": true,
+		"VIRTUAL_PYTHON_WHEEL": true, "VIRTUAL_PYTHON_EGG_MANAGEABLE": true,
+		"VIRTUAL_PYTHON_EGG_UNMANAGEABLE": true, "VIRTUAL_PYTHON_EGG_LINK": true,
+		"VIRTUAL_SYSTEM": true}
 	// platformValues are Platform's values and names (conda/models/enums.py at 26.11.0), as
 	// EnumField reads either.
 	platformValues = map[string]bool{"freebsd": true, "linux": true, "win32": true, "win": true,
@@ -140,12 +162,15 @@ var (
 		"emscripten": true, "wasi": true}
 )
 
-// recordFieldsBoxable reports whether PrefixRecord can box each field of recordFields a record
-// states, values holding the raw JSON of each key in recordFieldKeys, absent keys holding nil.
-func recordFieldsBoxable(values map[string][]byte) bool {
+// recordFieldsVerdict reports whether PrefixRecord can box each field of recordFields a record
+// states, values holding the raw JSON of each key in recordFieldKeys, absent keys holding nil. One
+// refused field refuses the record, as conda raises for it whatever the other fields hold, and
+// otherwise one unchecked field leaves the record unchecked.
+func recordFieldsVerdict(values map[string][]byte) fieldVerdict {
 	if values[selfKey] != nil {
-		return false
+		return fieldRefused
 	}
+	verdict := fieldAccepted
 	for _, field := range recordFields {
 		raw, viaAlias := values[field.key], false
 		if raw == nil && field.alias != "" {
@@ -160,43 +185,115 @@ func recordFieldsBoxable(values map[string][]byte) bool {
 				continue
 			}
 			if field.required || viaAlias || field.kind == fieldFeatures {
-				return false
+				return fieldRefused
 			}
 			continue
 		}
-		if !fieldValueBoxable(field.kind, raw) {
-			return false
+		switch fieldValueVerdict(field.kind, raw) {
+		case fieldRefused:
+			return fieldRefused
+		case fieldUnchecked:
+			verdict = fieldUnchecked
 		}
 	}
-	return true
+	return verdict
 }
 
-// fieldValueBoxable reports whether a field of kind accepts raw, a JSON value that is not null.
-func fieldValueBoxable(kind fieldKind, raw []byte) bool {
+// verdictOf is fieldAccepted when accepted, and fieldRefused otherwise.
+func verdictOf(accepted bool) fieldVerdict {
+	if accepted {
+		return fieldAccepted
+	}
+	return fieldRefused
+}
+
+// fieldValueVerdict reports whether a field of kind accepts raw, a JSON value that is not null.
+func fieldValueVerdict(kind fieldKind, raw []byte) fieldVerdict {
 	isBool := bytes.Equal(raw, []byte("true")) || bytes.Equal(raw, []byte("false"))
 	switch kind {
 	case fieldString:
-		return raw[0] != '{' && raw[0] != '['
+		return verdictOf(raw[0] != '{' && raw[0] != '[')
 	case fieldInteger:
-		return isBool || jsonIntegerRe.Match(raw)
+		return verdictOf(isBool || jsonIntegerRe.Match(raw))
 	case fieldNumber:
-		return isBool || raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9')
+		if isBool {
+			return fieldAccepted
+		}
+		return timestampVerdict(raw)
 	case fieldStringList:
-		return raw[0] == '[' && jsonAllStrings(raw)
-	case fieldList:
-		return raw[0] == '['
+		return verdictOf(raw[0] == '{' || (raw[0] == '[' && jsonAllStrings(raw)))
 	case fieldFeatures:
-		return raw[0] == '"' || (raw[0] == '[' && jsonAllStrings(raw))
+		return verdictOf(raw[0] == '"' || raw[0] == '{' || (raw[0] == '[' && jsonAllStrings(raw)))
 	case fieldMap, fieldEntity:
-		return raw[0] == '{'
+		return verdictOf(raw[0] == '{')
 	case fieldNoarch:
-		return isBool || enumValue(raw, noarchValues)
+		return noarchVerdict(raw, isBool)
 	case fieldPackageType:
-		return enumValue(raw, packageTypeValues)
+		return verdictOf(enumValue(raw, packageTypeValues))
 	case fieldPlatform:
-		return enumValue(raw, platformValues)
+		return verdictOf(enumValue(raw, platformValues))
 	}
-	return false
+	return fieldRefused
+}
+
+// Integer timestamps: TimestampField._make_seconds divides an int over 253402300799 by 1000 with
+// Python's true division (conda/models/records.py at 26.11.0), which raises OverflowError when the
+// quotient is past the largest float, about 1.7977e308, and Entity.__init__ does not catch it. So
+// a positive int of at most maxSafeTimestampDigits digits, under 1e311, is boxed, one of
+// minRefusedTimestampDigits digits or more, at least 1e312, raises, and one between, whose result
+// depends on where the float rounding falls, is left unchecked.
+const (
+	maxSafeTimestampDigits    = 311
+	minRefusedTimestampDigits = 313
+)
+
+// timestampVerdict reports whether a TimestampField boxes raw, a JSON value that is not null or a
+// boolean. A float, which json.loads reads as a float, inf for one past the largest, is boxed, as
+// dividing a float never raises. A negative int is not divided. Any other value, a string, an
+// object or an array, raises: a truthy one is compared with an int, which raises TypeError, and a
+// falsy one fails validation.
+func timestampVerdict(raw []byte) fieldVerdict {
+	if raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+		return fieldRefused
+	}
+	if !jsonIntegerRe.Match(raw) || raw[0] == '-' {
+		return fieldAccepted
+	}
+	switch {
+	case len(raw) <= maxSafeTimestampDigits:
+		return fieldAccepted
+	case len(raw) >= minRefusedTimestampDigits:
+		return fieldRefused
+	}
+	return fieldUnchecked
+}
+
+// noarchVerdict reports whether a NoarchField boxes raw, a JSON value that is not null.
+// NoarchType.coerce reads a boolean as generic or none, and lowercases a string, reading `python`
+// and `generic` as themselves and any other string with boolify (conda/models/enums.py at
+// 26.11.0), which this table does not model, so such a string, or one that is not ASCII, whose
+// lowercase form Go and Python may differ on, is left unchecked. A number, an object or an array
+// is passed to EnumField.box, which raises for each.
+func noarchVerdict(raw []byte, isBool bool) fieldVerdict {
+	if isBool {
+		return fieldAccepted
+	}
+	if raw[0] != '"' {
+		return fieldRefused
+	}
+	if len(raw) > 64 {
+		return fieldUnchecked
+	}
+	value, _ := jsonString(raw)
+	for index := 0; index < len(value); index++ {
+		if value[index] >= utf8.RuneSelf {
+			return fieldUnchecked
+		}
+	}
+	if noarchValues[strings.ToLower(value)] {
+		return fieldAccepted
+	}
+	return fieldUnchecked
 }
 
 // enumValue reports whether raw is a JSON string that is one of values. The longest value is 31

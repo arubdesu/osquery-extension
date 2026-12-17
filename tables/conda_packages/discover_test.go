@@ -1456,3 +1456,33 @@ func TestAPixiRecordNewerThanTheHistoryIsNotPixis(t *testing.T) {
 		}
 	}
 }
+
+// TestAnUncheckedRecordLeavesOnlyItsOwnRowIncomplete: a record with a form conda may accept that
+// this table does not model, a channel object, is listed incomplete without its channel and
+// counted, and the other rows of its environment stay complete. A depends object, which conda
+// reads as its keys, is listed complete.
+func TestAnUncheckedRecordLeavesOnlyItsOwnRowIncomplete(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
+		`{"name":"demo","version":"1.0","build":"0","build_number":0,"subdir":"osx-arm64",
+		  "depends":{"python >=3.12":1}}`)
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "openssl-3.4.0-h0_0.json"),
+		`{"name":"openssl","version":"3.4.0","build":"h0_0","build_number":0,"subdir":"osx-arm64",
+		  "channel":{"name":"conda-forge"}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), warnings(rows)
+	want := []string{"demo@1.0 home_location  1", "openssl@3.4.0 home_location  0",
+		"zlib@1.3.1 home_location  1"}
+	if !reflect.DeepEqual(got, want) || len(warned) != 1 ||
+		!strings.Contains(warned[0], "may accept") || !strings.HasSuffix(warned[0], "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want %q and openssl counted as unchecked", got, warned, want)
+	}
+	for _, r := range rows {
+		if r["package_name"] == "openssl" && r["channel"] != "" {
+			t.Errorf("openssl channel = %q, want none", r["channel"])
+		}
+	}
+}

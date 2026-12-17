@@ -96,7 +96,9 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"a negative build number":                {opensslFile, record(map[string]string{"build_number": `-1`}), recordListed},
 		"a channel that is a number":             {opensslFile, record(map[string]string{"channel": `5`}), recordUnparsed},
 		"a channel that is a boolean":            {opensslFile, record(map[string]string{"channel": `true`}), recordUnparsed},
-		"a channel that is an object":            {opensslFile, record(map[string]string{"channel": `{"bad": 1}`}), recordUnparsed},
+		"a channel that is an object":            {opensslFile, record(map[string]string{"channel": `{"bad": 1}`}), outcomeUnchecked},
+		"a channel array of seven items":         {opensslFile, record(map[string]string{"channel": `[1, 2, 3, 4, 5, 6, 7]`}), outcomeUnchecked},
+		"a schannel that is an object":           {opensslFile, record(map[string]string{"channel": "", "schannel": `{"name": "conda-forge"}`}), outcomeUnchecked},
 		"a channel that is an array":             {opensslFile, record(map[string]string{"channel": `[1, 2, 3, 4, 5, 6, 7, 8]`}), recordUnparsed},
 		"a schannel that is a number":            {opensslFile, record(map[string]string{"channel": "", "schannel": `5`}), recordUnparsed},
 		"a number schannel under a channel":      {opensslFile, record(map[string]string{"schannel": `5`}), recordListed},
@@ -125,10 +127,21 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"a long number with an exponent":         {opensslFile, record(map[string]string{"extra": strings.Repeat("1", 4301) + "E+2"}), recordListed},
 		"long digits inside a string":            {opensslFile, record(map[string]string{"extra": `"` + strings.Repeat("1", 4301) + `"`}), recordListed},
 	} {
-		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
-			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)
+		if got := parseRecord(testCase.file, []byte(testCase.data)); outcomeOf(got) != testCase.want {
+			t.Errorf("%s: outcome %d, want %d (%+v)", name, outcomeOf(got), testCase.want, got)
 		}
 	}
+}
+
+// outcomeUnchecked stands in the tests for a record parseRecord lists unchecked.
+const outcomeUnchecked recordOutcome = 100
+
+// outcomeOf is parsed's outcome, or outcomeUnchecked for a listed record left unchecked.
+func outcomeOf(parsed parsedRecord) recordOutcome {
+	if parsed.outcome == recordListed && parsed.unchecked {
+		return outcomeUnchecked
+	}
+	return parsed.outcome
 }
 
 // TestParseRecordDropsValues: a value outside its grammar, or one that could contain a credential,
@@ -761,8 +774,9 @@ func TestALongChannelOrURLIsWithheld(t *testing.T) {
 }
 
 // TestParseRecordFieldsCondaCannotBox: a record whose field PrefixRecord cannot box is one conda
-// list refuses, so it is unparsed, and a form each field type accepts is listed. A key
-// PrefixRecord does not declare is ignored.
+// list refuses, so it is unparsed, a form each field type accepts is listed, and a form conda may
+// accept that this table does not model is listed unchecked. A key PrefixRecord does not declare
+// is ignored.
 func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		key, value string
@@ -777,21 +791,40 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		"a string timestamp":             {"timestamp", `"2024-01-01"`, recordUnparsed},
 		"an empty string timestamp":      {"timestamp", `""`, recordUnparsed},
 		"a float timestamp":              {"timestamp", `1729853117.5`, recordListed},
+		"a millisecond timestamp":        {"timestamp", `1729853117000`, recordListed},
+		"a 311-digit timestamp":          {"timestamp", strings.Repeat("9", 311), recordListed},
+		"a 312-digit timestamp":          {"timestamp", "1" + strings.Repeat("0", 311), outcomeUnchecked},
+		"a 313-digit timestamp":          {"timestamp", "1" + strings.Repeat("0", 312), recordUnparsed},
+		"1 and 400 zeros indexed":        {"indexed_timestamp", "1" + strings.Repeat("0", 400), recordUnparsed},
+		"a negative 400-digit timestamp": {"timestamp", "-1" + strings.Repeat("0", 400), recordListed},
+		"a float past the largest":       {"timestamp", `1e400`, recordListed},
+		"a long float timestamp":         {"timestamp", "1" + strings.Repeat("0", 400) + ".0", recordListed},
 		"a null timestamp":               {"timestamp", `null`, recordListed},
 		"an array indexed_timestamp":     {"indexed_timestamp", `[1]`, recordUnparsed},
-		"a noarch conda does not know":   {"noarch", `"java"`, recordUnparsed},
+		"a noarch conda does not know":   {"noarch", `"java"`, outcomeUnchecked},
+		"a noarch boolify reads":         {"noarch", `"yes"`, outcomeUnchecked},
+		"a noarch that is not ASCII":     {"noarch", `"pyth\u00f6n"`, outcomeUnchecked},
+		"noarch Python, lowercased":      {"noarch", `"Python"`, recordListed},
+		"a noarch object":                {"noarch", `{"type": "python"}`, recordUnparsed},
 		"a noarch number":                {"noarch", `1`, recordUnparsed},
 		"noarch python":                  {"noarch", `"python"`, recordListed},
 		"noarch true":                    {"noarch", `true`, recordListed},
 		"a package_type conda lacks":     {"package_type", `"wheel"`, recordUnparsed},
 		"package_type noarch_python":     {"package_type", `"noarch_python"`, recordListed},
+		"package_type NOARCH_PYTHON":     {"package_type", `"NOARCH_PYTHON"`, recordListed},
 		"a platform conda lacks":         {"platform", `"plan9"`, recordUnparsed},
 		"platform osx":                   {"platform", `"osx"`, recordListed},
 		"platform darwin":                {"platform", `"darwin"`, recordListed},
 		"a depends string":               {"depends", `"python >=3.12"`, recordUnparsed},
 		"a depends number item":          {"depends", `["python", 3]`, recordUnparsed},
 		"a null depends":                 {"depends", `null`, recordUnparsed},
-		"a depends object":               {"depends", `{"python": 1}`, recordUnparsed},
+		"a depends object":               {"depends", `{"python >=3.12": 1}`, recordListed},
+		"an empty depends object":        {"depends", `{}`, recordListed},
+		"a constrains object":            {"constrains", `{"zlib <2": null}`, recordListed},
+		"a flags object":                 {"flags", `{"a": 1}`, recordListed},
+		"a requested_specs object":       {"requested_specs", `{"openssl": 1}`, recordListed},
+		"a features object":              {"features", `{"mkl": 1}`, recordListed},
+		"a track_features object":        {"track_features", `{"mkl": 1}`, recordListed},
 		"a depends of strings":           {"depends", `["python >=3.12", "zlib"]`, recordListed},
 		"an empty constrains":            {"constrains", `[ ]`, recordListed},
 		"a null constrains":              {"constrains", `null`, recordUnparsed},
@@ -809,7 +842,8 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		"a requested_spec array":         {"requested_spec", `["openssl"]`, recordUnparsed},
 		"a null filename alias":          {"filename", `null`, recordUnparsed},
 		"a null fn":                      {"fn", `null`, recordListed},
-		"a files object":                 {"files", `{"bin/openssl": 1}`, recordUnparsed},
+		"a files object":                 {"files", `{"bin/openssl": 1}`, recordListed},
+		"a files number item":            {"files", `["bin/openssl", 7]`, recordUnparsed},
 		"a paths_data array":             {"paths_data", `[]`, recordUnparsed},
 		"a link string":                  {"link", `"hardlink"`, recordUnparsed},
 		"a null link":                    {"link", `null`, recordListed},
@@ -818,8 +852,8 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		"an object package_tarball path": {"package_tarball_full_path", `{}`, recordUnparsed},
 	} {
 		data := strings.TrimSuffix(record(nil), "}") + `, "` + testCase.key + `": ` + testCase.value + "}"
-		if got := parseRecord(opensslFile, []byte(data)); got.outcome != testCase.want {
-			t.Errorf("%s: outcome %d, want %d", name, got.outcome, testCase.want)
+		if got := parseRecord(opensslFile, []byte(data)); outcomeOf(got) != testCase.want {
+			t.Errorf("%s: outcome %d, want %d", name, outcomeOf(got), testCase.want)
 		}
 	}
 }
