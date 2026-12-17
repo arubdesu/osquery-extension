@@ -103,8 +103,8 @@ func JavaBuildWrappersColumns() []table.ColumnDefinition {
 		table.IntegerColumn("installed"),
 		// project or home.
 		table.TextColumn("source"),
-		// The properties file of a project row, or the distribution folder of a home row,
-		// relative to the project or the home.
+		// The properties file of a project row, or the dists folder of a home row, relative to
+		// the project or the home.
 		table.TextColumn("source_file"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),

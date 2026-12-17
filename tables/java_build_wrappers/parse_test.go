@@ -121,6 +121,7 @@ func TestDistributionNames(t *testing.T) {
 		"gradle-8.6-rc-1-bin":                {toolGradle, "8.6-rc-1", typeBin},
 		"gradle-8.6-20231120230000+0000-bin": {toolGradle, "8.6-20231120230000+0000", typeBin},
 		"gradle-1.0-milestone-8a-bin":        {toolGradle, "1.0-milestone-8a", typeBin},
+		"gradle-1.0-milestone-2a-all":        {toolGradle, "1.0-milestone-2a", typeAll},
 		"gradle-1.0-milestone-9a-bin":        {},
 		"gradle-8.5-corp-bin":                {},
 		"gradle-8":                           {},
