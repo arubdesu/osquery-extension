@@ -524,3 +524,21 @@ func TestInstallKeysMergeTransitively(t *testing.T) {
 		t.Errorf("installs = %+v, result = %+v, want one row with no executables", installs, result)
 	}
 }
+
+// TestAnUndecidedInstallKeyWithholdsTheGroupsHosts: a .crates.toml key with a source this table
+// does not canonicalize, such as a backslash rust-url rewrites, may be one PackageId with another
+// key of its name and version, whose entry Cargo's map may have written over, so no key of the
+// group has a host or executables.
+func TestAnUndecidedInstallKeyWithholdsTheGroupsHosts(t *testing.T) {
+	installs, result := parseInstallRecord([]byte("[v1]\n" +
+		"\"tool 1.0.0 (registry+https://example.com/a\\\\b)\" = [\"a\"]\n" +
+		"\"tool 1.0.0 (registry+https://example.com/a/b)\" = [\"b\"]\n"))
+	if len(installs) != 2 || result.Unchecked < 2 {
+		t.Fatalf("installs = %+v, result = %+v, want two rows, both counted", installs, result)
+	}
+	for _, install := range installs {
+		if install.entry.Host != "" || install.entry.BinariesKnown {
+			t.Errorf("install = %+v, want no host and no executables", install)
+		}
+	}
+}

@@ -363,6 +363,11 @@ func mergeInstalls(installs []installed, result *parseResult) []installed {
 		}
 		for _, index := range members {
 			doubtful[index] = doubtful[index] || unknown
+			// A key that may be one PackageId with another may have been written over by it, so
+			// which host Cargo fetched from is not established.
+			if unknown {
+				installs[index].entry.Host = ""
+			}
 			root := find(index)
 			if root == index {
 				continue

@@ -259,6 +259,10 @@ func parseCargo(data []byte) parseResult {
 
 	records := make([]cargoRecord, 0, len(tables))
 	seen := make(map[string]struct{}, len(tables))
+	// sameKind counts, for each name, version and source kind, the records with a source, and
+	// undecided marks the ones that have a source neither in the allowlist nor decided by
+	// urlIdentity, which may be one URL with another record's.
+	sameKind, undecided := map[string]int{}, map[string]bool{}
 	for _, table := range tables {
 		record, readable := readRecord(table)
 		if !readable {
@@ -274,12 +278,18 @@ func parseCargo(data []byte) parseResult {
 		seen[identity] = struct{}{}
 		// rust-url reads some sources written differently as one URL, which Cargo compares, so a
 		// second record with one is the same package ID too.
-		if parsed, decided := urlIdentity(record.sourceText); record.hasSource && decided {
+		parsed, decided := urlIdentity(record.sourceText)
+		if record.hasSource && decided {
 			identity = record.name + "\x00" + record.version + "\x00url\x00" + parsed
 			if _, repeat := seen[identity]; repeat {
 				return parseResult{Malformed: true}
 			}
 			seen[identity] = struct{}{}
+		}
+		if record.hasSource {
+			group := sourceGroup(record)
+			sameKind[group]++
+			undecided[group] = undecided[group] || (record.source.Key == "" && !decided)
 		}
 		// Cargo reads the version of every package it keeps, and asserts that a replaced package
 		// has no dependencies.
@@ -390,7 +400,11 @@ func parseCargo(data []byte) parseResult {
 		if record.hasSource {
 			entry.Kind, entry.Host = record.source.Kind, strings.Clone(record.source.Host)
 			sourceDropped = !record.source.Clean || uncleanIdentities[identity]
-			if record.source.Unchecked {
+			// A record beside one of its name, version and kind whose source is not decided may be
+			// the same package ID, which Cargo refuses, so its source is not checked either.
+			group := sourceGroup(record)
+			if record.source.Unchecked || (sameKind[group] > 1 && undecided[group]) {
+				entry.Host = ""
 				result.Unchecked++
 			}
 		}
@@ -424,6 +438,14 @@ func parseCargo(data []byte) parseResult {
 	}
 	result.records = records
 	return finish(result)
+}
+
+// sourceGroup returns a record's name, version and source kind, the text before the first `+`,
+// which Cargo compares with the URL (`PartialEq for TomlLockfileSourceId`), so only records of one
+// group can be one package ID.
+func sourceGroup(record cargoRecord) string {
+	kind, _, _ := strings.Cut(record.sourceText, "+")
+	return record.name + "\x00" + record.version + "\x00" + kind
 }
 
 // replaced reports whether Cargo builds another package in a record's place: the record has a

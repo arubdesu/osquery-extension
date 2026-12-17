@@ -564,13 +564,13 @@ func sourceKey(kind, location string) (string, bool) {
 // sources share only when rust-url parses their URLs to one URL, which Cargo compares
 // (`PartialEq for TomlLockfileSourceId`), for the rewrites this table follows: rust-url strips
 // leading and trailing C0 controls and spaces and removes tabs and newlines, lowercases the
-// scheme and the host, drops the scheme's default port, an empty path is `/`, and it removes `.`
-// and `..` path segments. Each step is one rust-url takes for every such URL, so two sources with
-// one identity are one URL to Cargo, or one of them is refused, and Cargo refuses the file either
-// way. It reports false for a source it does not decide: another kind or scheme, a backslash, a
-// host that is not ASCII or has `%` or brackets, or a `%2e` in the path. Two sources rust-url
-// reads as one that it does not catch, such as an encoded and a plain byte, keep the rules for a
-// source outside the allowlist.
+// scheme and the host, reads the port as a number and drops an empty port or the scheme's default
+// one, an empty path is `/`, and it removes `.` and `..` path segments. Each step is one rust-url
+// takes for every such URL, so two sources with one identity are one URL to Cargo, or one of them
+// is refused, and Cargo refuses the file either way. It reports false for a source it does not decide: another kind or scheme, a backslash, a
+// host that is not ASCII or has `%` or brackets, a port that is not a number up to 65535, or a
+// `%2e` in the path. A record beside another of its name, version and kind with a source neither
+// this nor the allowlist decides may be one package ID with it, so both sources are unchecked.
 func urlIdentity(raw string) (string, bool) {
 	kind, rest, found := strings.Cut(raw, "+")
 	if !found || (kind != sourceRegistry && kind != sourceGit) {
@@ -601,11 +601,26 @@ func urlIdentity(raw string) (string, bool) {
 		return "", false
 	}
 	host = strings.ToLower(host)
-	if hasPort && (scheme == "https" && port == "443" || scheme == "http" && port == "80") {
-		hasPort = false
-	}
-	if hasPort {
-		host += ":" + port
+	// rust-url reads the port as a number, so leading zeros go, refuses one that is not digits or
+	// is past 65535, and drops an empty port and the scheme's default one (`parse_port`).
+	if hasPort && port != "" {
+		if strings.Trim(port, "0123456789") != "" {
+			return "", false
+		}
+		digits := strings.TrimLeft(port, "0")
+		if len(digits) > 5 {
+			return "", false
+		}
+		number := 0
+		if digits != "" {
+			number, _ = strconv.Atoi(digits)
+		}
+		if number > 65535 {
+			return "", false
+		}
+		if !(scheme == "https" && number == 443 || scheme == "http" && number == 80) {
+			host += ":" + strconv.Itoa(number)
+		}
 	}
 	pathEnd := strings.IndexAny(tail, "?#")
 	if pathEnd < 0 {

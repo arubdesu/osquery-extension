@@ -2,6 +2,7 @@ package rust_packages
 
 import (
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -700,16 +701,19 @@ func TestSourcesRustURLReadsAsOne(t *testing.T) {
 	}
 	const index = "registry+https://example.com/index"
 	for name, pair := range map[string][2]string{
-		"a default https port":  {"registry+https://example.com:443/index", index},
-		"a default http port":   {"registry+http://example.com:80/index", "registry+http://example.com/index"},
-		"a dot segment":         {"registry+https://example.com/a/../index", index},
-		"a single dot segment":  {"registry+https://example.com/./index", index},
-		"the scheme's case":     {"registry+HTTPS://example.com/index", index},
-		"the host's case":       {"registry+https://EXAMPLE.com/index", index},
-		"a trailing space":      {index + " ", index},
-		"a tab":                 {"registry+https://exam\tple.com/index", index},
-		"an empty path":         {"registry+https://example.com", "registry+https://example.com/"},
-		"a git port and commit": {"git+https://example.com:443/o/r?branch=main#abc", "git+https://example.com/o/r?branch=main#abc"},
+		"a default https port":              {"registry+https://example.com:443/index", index},
+		"a default http port":               {"registry+http://example.com:80/index", "registry+http://example.com/index"},
+		"a dot segment":                     {"registry+https://example.com/a/../index", index},
+		"a single dot segment":              {"registry+https://example.com/./index", index},
+		"the scheme's case":                 {"registry+HTTPS://example.com/index", index},
+		"the host's case":                   {"registry+https://EXAMPLE.com/index", index},
+		"a trailing space":                  {index + " ", index},
+		"a tab":                             {"registry+https://exam\tple.com/index", index},
+		"an empty path":                     {"registry+https://example.com", "registry+https://example.com/"},
+		"a git port and commit":             {"git+https://example.com:443/o/r?branch=main#abc", "git+https://example.com/o/r?branch=main#abc"},
+		"an empty port":                     {"registry+https://example.com:/index", index},
+		"a default port with leading zeros": {"registry+https://example.com:0443/index", index},
+		"another port with leading zeros":   {"registry+https://example.com:08443/index", "registry+https://example.com:8443/index"},
 	} {
 		if result := parseText(cargoLock(record(pair[0]), record(pair[1]))); !result.Malformed {
 			t.Errorf("%s: %+v, want malformed", name, result)
@@ -793,5 +797,40 @@ func TestAReplaceTargetPastTheRecordCap(t *testing.T) {
 	if _, listed := entryNamed(result, "idna"); listed || !result.RecordCapReached || result.Dropped != maxRecordsPerFile {
 		t.Errorf("a replace target past the cap: idna listed %v, dropped %d, record cap %v, want idna dropped",
 			listed, result.Dropped, result.RecordCapReached)
+	}
+}
+
+// TestUndecidedSourcesBesideAnother: two records of one name, version and kind, one with a source
+// neither the allowlist nor urlIdentity decides, such as a backslash or a `%2e` segment rust-url
+// rewrites, may be one package ID, which Cargo refuses, so neither row has a host and both are
+// counted. A record alone with such a source, or beside one of another kind, keeps the other's host.
+func TestUndecidedSourcesBesideAnother(t *testing.T) {
+	record := func(name, source, checksum string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nsource = " + strconv.Quote(source) +
+			"\nchecksum = \"" + checksum + "\"\n\n"
+	}
+	other := strings.Repeat("b", 64)
+	for name, undecided := range map[string]string{
+		"a backslash":           `registry+https://example.com/a\b`,
+		"an encoded dot":        "registry+https://example.com/a/%2e/b",
+		"an encoded dot, upper": "registry+https://example.com/a/%2E/b",
+	} {
+		result := parseText(cargoLock(record("foo", undecided, testChecksum),
+			record("foo", "registry+https://example.com/a/b", other)))
+		if result.Malformed || len(result.Entries) != 2 || result.Unchecked != 2 {
+			t.Errorf("%s: %+v, want two rows, both counted", name, result)
+			continue
+		}
+		for _, entry := range result.Entries {
+			if entry.Host != "" {
+				t.Errorf("%s: %+v, want no host on either row", name, entry)
+			}
+		}
+	}
+	result := parseText(cargoLock(record("foo", `registry+https://example.com/a\b`, testChecksum),
+		record("foo", "git+https://example.com/a/b", other)))
+	if result.Unchecked != 1 || len(result.Entries) != 2 ||
+		!slices.ContainsFunc(result.Entries, func(entry lockEntry) bool { return entry.Host == "example.com" }) {
+		t.Errorf("another kind: %+v, want the git row's host and one value counted", result)
 	}
 }
