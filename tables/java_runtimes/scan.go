@@ -392,9 +392,9 @@ func isSeparator(r rune) bool {
 // Contents/Home is the runtime and a release file beside the bundle is only a link into it.
 // sawLink reports a link refused on the way, refused the subdirectories with no runtime whose
 // release file, or a directory on the way to it, is a link the read refused, and, where a
-// subdirectory has a runtime or a finding, the links beside the subdirectories that strayLinks
-// counts. dropped is the subdirectories whose names are not reported, and stopped a stop for
-// the budget.
+// subdirectory has a runtime or a finding or is dropped, the links beside the subdirectories
+// that strayLinks counts. dropped is the subdirectories whose names are not reported, and
+// stopped a stop for the budget.
 func (rd reader) entry(loc location, entryRel string) (found []row, findings []projectscan.Warning,
 	sawLink bool, refused, dropped int, stopped bool) {
 	var subdirs []string
@@ -489,7 +489,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		}
 		sawLink = sawLink || subLink
 	}
-	if links > 0 && (len(found) > 0 || len(findings) > 0) {
+	if links > 0 && (len(found) > 0 || len(findings) > 0 || dropped > 0) {
 		stray, halted := rd.strayLinks(entryRel, subdirs, links)
 		refused += stray
 		if halted {

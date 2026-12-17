@@ -510,3 +510,23 @@ func TestWhatIsBesideAGradleBundleIsReported(t *testing.T) {
 		}
 	}
 }
+
+// TestALinkBesideADroppedSubdirectoryIsCounted: in a nested location, an outside link beside a
+// subdirectory dropped for its name is counted, as it is beside one with a runtime.
+func TestALinkBesideADroppedSubdirectoryIsCounted(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gradle := location{kind: locationGradle, folder: filepath.Join(".gradle", "jdks"),
+		homes: toolHomes, nested: true}
+	entry := filepath.Join(home, gradle.folder, "jdk-17")
+	if err := os.MkdirAll(filepath.Join(entry, ".hidden"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/nonexistent/jdk", filepath.Join(entry, "escape")); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	rows := readFolder(t, home, gradle)
+	if len(rows) != 2 || rows[0].Warning != (projectscan.Warning{Code: warnEntriesDropped, Count: 1}) ||
+		rows[1].Warning != (projectscan.Warning{Code: warnLinksNotFollowed, Count: 1}) {
+		t.Errorf("rows %+v, want entries_dropped and java_runtime_links_not_followed, each 1", rows)
+	}
+}
