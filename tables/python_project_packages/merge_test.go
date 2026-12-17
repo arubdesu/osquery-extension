@@ -1553,14 +1553,22 @@ func TestPipenvSearchAllEmptyExtraSource(t *testing.T) {
 // TestPipenvMarkersBothTrue: `requirement_from_lockfile` writes each of a `markers` and an
 // `os_markers` that Python reads as true as `f"({part})"` before joining them, which reads any
 // type, so an entry with both is listed, while one alone that is not a string fails the join.
+// `_pip_marker` reads a true `markers` first, and fails on a number or boolean, and on a list or
+// object that names "dependency_groups".
 func TestPipenvMarkersBothTrue(t *testing.T) {
 	for fields, listed := range map[string]bool{
-		`"markers": "sys_platform == 'linux'", "os_markers": 1`: true,
-		`"markers": 1, "os_markers": "sys_platform == 'linux'"`: true,
-		`"markers": 1, "os_markers": 1`:                         true,
-		`"markers": 1`:                                          false,
-		`"markers": 1, "os_markers": ""`:                        false,
-		`"os_markers": [1]`:                                     false,
+		`"markers": "sys_platform == 'linux'", "os_markers": 1`:                 true,
+		`"markers": 1, "os_markers": "sys_platform == 'linux'"`:                 false,
+		`"markers": 1, "os_markers": 1`:                                         false,
+		`"markers": true, "os_markers": 1`:                                      false,
+		`"markers": ["os_name"], "os_markers": 1`:                               true,
+		`"markers": {"a": 1}, "os_markers": 1`:                                  true,
+		`"markers": ["dependency_groups"], "os_markers": 1`:                     false,
+		`"markers": {"dependency_groups": 1}, "os_markers": 1`:                  false,
+		`"markers": "os_name == 'nt'", "os_markers": "sys_platform == 'linux'"`: true,
+		`"markers": 1`:                   false,
+		`"markers": 1, "os_markers": ""`: false,
+		`"os_markers": [1]`:              false,
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": []}, "default": {"foo": {"version": "==1.0.0", "git": ` +

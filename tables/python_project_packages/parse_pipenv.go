@@ -1530,7 +1530,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 
 // pipenvJoinedFields reports whether `requirement_from_lockfile` joins an entry's `markers`,
 // `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is
-// text unless both are, and `extras`, when present, for a file or path when Python reads it as true, is a string,
+// text unless both are, a `markers` Python reads as true is one `_pip_marker` reads, and `extras`, when present, for a file or path when Python reads it as true, is a string,
 // an object, whose keys are strings, or a list of strings.
 func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
 	// The parts Python reads as true are joined with `' and '.join`, which fails on one that is
@@ -1545,6 +1545,21 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
 	if truthy == 1 && other {
 		return false
 	}
+	// `Lockfile.get_requirements` first passes a `markers` Python reads as true to `_pip_marker`,
+	// which asks whether "dependency_groups" is in it: a number or boolean fails that test, and
+	// a list with that item or an object with that key is then parsed with `Marker`, which
+	// fails on a value that is not a string.
+	if raw, present := fields["markers"]; present && !jsonFalsy(raw) {
+		switch jsonFirst(raw) {
+		case '"':
+		case '[', '{':
+			if pipenvNamesGroups(raw) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
 	raw, present := fields["extras"]
 	if !present || (local && jsonFalsy(raw)) {
 		return true
@@ -1555,6 +1570,37 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
 		return true
 	case '[':
 		return pipenvStringList(raw)
+	}
+	return false
+}
+
+// pipenvNamesGroups reports whether a JSON list has the string "dependency_groups" as an item, or
+// a JSON object has it as a key, as Python's `in` asks. It reads the value a token at a time, as
+// pipenvStringList does.
+func pipenvNamesGroups(raw []byte) bool {
+	decoder := pipenvTokens(raw)
+	open, err := decoder.ReadToken()
+	if err != nil {
+		return false
+	}
+	object := open.Kind() == '{'
+	for kind := decoder.PeekKind(); kind != ']' && kind != '}'; kind = decoder.PeekKind() {
+		if kind != '"' {
+			if decoder.SkipValue() != nil {
+				return false
+			}
+			continue
+		}
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		if token.String() == "dependency_groups" {
+			return true
+		}
+		if object && decoder.SkipValue() != nil {
+			return false
+		}
 	}
 	return false
 }
