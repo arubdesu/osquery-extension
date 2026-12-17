@@ -74,7 +74,7 @@ var (
 	versionRe = regexp.MustCompile(`^[A-Za-z0-9_.+!]+$`)
 	buildRe   = regexp.MustCompile(`^[A-Za-z0-9_.+]+$`)
 	subdirRe  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9_]+)?$`)
-	segmentRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	segmentRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	hostRe    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
 	hexRe     = regexp.MustCompile(`^[0-9a-f]+$`)
 	numberRe  = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
@@ -370,43 +370,38 @@ func validRecordFile(name string) bool {
 		validVersion(stem[cutVersion+1:cut]) && validBuild(stem[cut+1:])
 }
 
-// validChannel reports whether a record's channel can be reported as written: a name of path
-// segments, such as `conda-forge` or `pkgs/main`, or an http or https URL with a host and such a
-// path, an optional trailing slash included, as rattler writes one. A channel that could carry an
-// anaconda.org token under any reading is not reported, and is counted as a dropped value,
-// because removing the credential would report a channel the record does not state: one
-// containing `/t/` anywhere, which is where conda's split_anaconda_token finds a token
+// validChannel reports whether a record's channel can be reported as written. Only two forms are
+// reported, an allowlist rather than a model of how conda reads a channel: a name of `/`-separated
+// segments of ASCII letters, digits, `_` and `-`, such as `conda-forge` or `pkgs/main`, and a
+// lowercase `http://` or `https://` URL with a host validHost accepts and a path of such segments,
+// an optional trailing slash included, as rattler writes one. No `.` is admitted in a name or a
+// path segment, so a package file or repodata name conda would strip from the channel
+// (strip_pkg_extension in conda/common/path/__init__.py and split_conda_url_easy_parts in
+// conda/common/url.py at 26.11.0), a relative path is_path reads, such as `..local` or `./x`, and
+// any other form whose reading depends on conda's parser are not reported, and are counted as a
+// dropped value. A host containing `.conda`, `.tar.bz2`, `.json` or `.msgpack.zst`, in any case,
+// is not reported either, as conda strips such a name after it splits off a trailing subdir.
+//
+// A channel that could carry an anaconda.org token under any reading is not reported, because
+// removing the credential would report a channel the record does not state: one containing `/t/`
+// anywhere, which is where conda's split_anaconda_token finds a token
 // (re.search(r"/t/([a-zA-Z0-9-]*)", url) in conda/common/url.py at 26.11.0), a host named `t`
 // included, and one with a `t` path segment, which the channel alias and the subdir conda joins
 // to a name or URL would turn into `/t/`. libmamba (token_prefix in libmamba/src/specs/conda_url.cpp
 // at mamba 2.10.0) and rattler (rattler_redaction) also match `t` case-sensitively, so `T` is a
-// path segment. A host is compared without case, as conda lowercases it. A URL with user information, a query or a fragment is not reported either.
-//
-// A channel conda does not read as a name or URL of the channel as written is not reported
-// either: one without `://` that starts with `..`, which is_path reads as a relative path
-// (PATH_MATCH_REGEX in conda/common/path/__init__.py at 26.11.0 matches `..` with no separator
-// after it, so `..local` is a path), and one with `.conda` or `.tar.bz2` anywhere in it, in any
-// case, host included. Channel.from_value reads a channel ending so as a package file
-// (has_package_extension in conda/plugins/manager.py and the conda package extractor in
-// conda/plugins/package_extractors/conda.py), and conda strips a trailing slash and a trailing
-// subdir from a URL before it looks for a package file name (split_anaconda_token, split_platform
-// and strip_pkg_extension, which split_conda_url_easy_parts calls in conda/common/url.py at
-// 26.11.0), so `https://example.com/pkg-1.0-0.conda/linux-64` and `https://foo.conda/linux-64`
-// are package files too. A channel with either text anywhere is not reported, rather than
-// modeling which positions conda reads as one. The other path forms is_path reads, `./`, `~`,
-// `/`, `//`, `\\` and a drive letter, are not a name of segments.
+// path segment. A host is compared without case, as conda lowercases it. A URL with user
+// information, a query or a fragment is not reported either.
 func validChannel(channel string) bool {
 	if len(channel) > maxChannelLen || !credentialFree(channel) || strings.Contains(channel, "/t/") {
 		return false
 	}
 	lower := strings.ToLower(channel)
-	if strings.Contains(lower, ".conda") || strings.Contains(lower, ".tar.bz2") {
-		return false
+	for _, extension := range []string{".conda", ".tar.bz2", ".json", ".msgpack.zst"} {
+		if strings.Contains(lower, extension) {
+			return false
+		}
 	}
 	path := channel
-	if !strings.Contains(channel, "://") && strings.HasPrefix(channel, "..") {
-		return false
-	}
 	if scheme, rest, isURL := strings.Cut(channel, "://"); isURL {
 		if scheme != "http" && scheme != "https" {
 			return false
@@ -421,14 +416,12 @@ func validChannel(channel string) bool {
 		if below == "" {
 			return true
 		}
-		path = below
-	}
-	path = strings.TrimSuffix(path, "/")
-	if path == "" {
-		return false
+		if path = strings.TrimSuffix(below, "/"); path == "" {
+			return false
+		}
 	}
 	for _, segment := range strings.Split(path, "/") {
-		if segment == "t" || segment == "." || segment == ".." || !segmentRe.MatchString(segment) {
+		if segment == "t" || !segmentRe.MatchString(segment) {
 			return false
 		}
 	}
@@ -436,24 +429,57 @@ func validChannel(channel string) bool {
 }
 
 // localChannel reports whether a channel is a local one, which conda writes for a package from a
-// channel on this computer's disk: a `file://` URL, or a path starting with `/` or an ASCII drive
-// letter, a colon and a separator with no `://` in it (Channel.from_value in
-// conda/models/channel.py, has_scheme in conda/common/url.py and is_path in
-// conda/common/path/__init__.py at 26.11.0). Its path is not reported, because it names a
-// directory of the user's, and url_kind is then `local`. conda reads `file:x` and `1:/x` as
-// channel names, and `c://x` as a URL of the scheme c, so they are not local channels. The other
-// relative forms is_path accepts, such as `./x` and `~/x`, are not reported and are counted.
+// channel on this computer's disk: `file:///` followed by a path localFileURL accepts, or a path
+// starting with exactly one `/` that localPath accepts, or one starting with an ASCII drive letter,
+// a colon and `/`. Its path is not reported, because it names a directory of the user's, and
+// url_kind is then `local`. Any other form is not reported and is counted, an allowlist rather
+// than a model of conda's is_path and url_to_path (conda/common/path/__init__.py at 26.11.0): an
+// empty `file://`, a `file://` URL with any host, which url_to_path reads as a Windows UNC share
+// for a host other than localhost, a UNC path starting with `//` or `\\`, a backslash, a
+// drive-relative form such as `C:foo` or `file:///C:foo`, and a relative path such as `./x` or
+// `~/x`.
 func localChannel(channel string) bool {
-	if strings.HasPrefix(channel, "file://") {
-		return true
+	if strings.HasPrefix(channel, "file:") {
+		return localFileURL(channel)
 	}
 	if strings.Contains(channel, "://") {
 		return false
 	}
-	driveLetter := len(channel) > 2 && ((channel[0] >= 'A' && channel[0] <= 'Z') ||
-		(channel[0] >= 'a' && channel[0] <= 'z')) && channel[1] == ':' &&
-		(channel[2] == '\\' || channel[2] == '/')
-	return strings.HasPrefix(channel, "/") || driveLetter
+	if rest, rooted := strings.CutPrefix(channel, "/"); rooted {
+		return localPath(rest)
+	}
+	return windowsDrive(channel) && localPath(channel)
+}
+
+// windowsDrive reports whether a path starts with an ASCII drive letter and a colon.
+func windowsDrive(path string) bool {
+	return len(path) >= 2 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+		path[1] == ':'
+}
+
+// localPath reports whether an absolute path with its leading `/` removed, as a local channel or a
+// `file:///` URL states it, names a directory on this computer's disk the same way on every
+// reading: not empty, no other `/` at its start, no `//` anywhere, no backslash, no `|`, and no
+// percent-encoded `/`, `\`, `:` or `|`, which conda's url_to_path decodes and maps (percent_decode
+// in conda/common/url.py at 26.11.0), and a first segment with a colon only when it is a drive
+// letter and a colon followed by `/`, so `C:pkgs`, a path relative to drive C's current directory,
+// is not one.
+func localPath(path string) bool {
+	lower := strings.ToLower(path)
+	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, "//") ||
+		strings.ContainsAny(path, `\|`) {
+		return false
+	}
+	for _, encoded := range []string{"%2f", "%5c", "%3a", "%7c"} {
+		if strings.Contains(lower, encoded) {
+			return false
+		}
+	}
+	first, _, below := strings.Cut(path, "/")
+	if !strings.Contains(first, ":") {
+		return true
+	}
+	return len(first) == 2 && windowsDrive(first) && below
 }
 
 // validHost reports whether a host, with an optional port, can be reported: DNS labels of letters,
@@ -529,18 +555,15 @@ func locationParts(location string) (kind, host string, ok bool) {
 	return "", "", false
 }
 
-// localFileURL reports whether a download URL is `file:///` followed by a path with no host in
-// it: no other `/` right after the three slashes, no `//` anywhere after them, no backslash and no
-// percent-encoded slash or backslash. conda's url_to_path percent-decodes the path and keeps a
-// leading `//` or `\\` (conda/common/path/__init__.py and percent_decode in conda/common/url.py at
-// 26.11.0), so `file:////fileserver/share/x.conda`, `file:///%2ffileserver/share/x.conda` and
-// `file:///\\fileserver\share\x.conda` name a Windows UNC share, not this computer's disk.
+// localFileURL reports whether a location is `file:///` followed by a path localPath accepts, so a
+// path with no host in it: conda's url_to_path percent-decodes the path and keeps a leading `//`
+// or `\\` (conda/common/path/__init__.py and percent_decode in conda/common/url.py at 26.11.0), so
+// `file:////fileserver/share/x.conda`, `file:///%2ffileserver/share/x.conda` and
+// `file:///\\fileserver\share\x.conda` name a Windows UNC share, not this computer's disk, and
+// `file:///C:pkgs/x.conda` names a path relative to drive C's current directory.
 func localFileURL(location string) bool {
 	path, isFile := strings.CutPrefix(location, "file:///")
-	lower := strings.ToLower(path)
-	return isFile && path != "" && !strings.HasPrefix(path, "/") && !strings.Contains(path, "//") &&
-		!strings.Contains(path, `\`) && !strings.Contains(lower, "%2f") &&
-		!strings.Contains(lower, "%5c")
+	return isFile && localPath(path)
 }
 
 // The tools conda-meta/history can name as linking a package, the linked_by column's values.
