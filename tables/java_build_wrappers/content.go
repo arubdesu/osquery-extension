@@ -132,6 +132,11 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		}
 	}
 	content.launcher = launchers == 1
+	// The first jar whose receipt is found sets the version, as Gradle's cleanup reads it. Gradle
+	// itself loads the receipt as a class path resource (DefaultGradleVersion), so with receipts
+	// in two jars the class path order decides, and every later candidate's receipt must state
+	// the same versionNumber.
+	found := false
 	for _, candidate := range receiptJars {
 		prefix := candidate.prefix
 		var jars []string
@@ -144,23 +149,30 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 			continue
 		}
 		if len(jars) > 1 {
-			content.undecided = true
+			content.undecided, content.version = true, ""
 			return content
 		}
-		receipt, found, read := scan.jarEntry(filepath.Join(distRel, "lib"), jars[0], gradleReceiptEntry)
+		receipt, receiptFound, read := scan.jarEntry(filepath.Join(distRel, "lib"), jars[0], gradleReceiptEntry)
 		if !read {
-			content.undecided = true
+			content.undecided, content.version = true, ""
 			return content
 		}
-		if !found {
+		if !receiptFound {
 			continue
 		}
 		values, status := readProperties(receipt, map[string]struct{}{"versionNumber": {}, "baseVersion": {}})
 		version := values["versionNumber"]
 		if status != propertiesRead || !gradleVersionRe.MatchString(version) {
-			content.undecided = true
+			content.undecided, content.version = true, ""
 			return content
 		}
+		if found {
+			if version != content.version && !content.differs {
+				content.differs, content.version = true, ""
+			}
+			continue
+		}
+		found = true
 		// Gradle's baseVersion is versionNumber without the text from its first hyphen, such as
 		// 8.6 for 8.6-rc-1, and the jar's name has the base version. A receipt without
 		// baseVersion is checked against the jar's name, which may have either.
@@ -176,7 +188,6 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		if !content.differs {
 			content.version = version
 		}
-		return content
 	}
 	return content
 }
