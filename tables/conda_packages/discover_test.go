@@ -83,7 +83,7 @@ func TestAnEnvironmentFoundTwiceIsReadOnce(t *testing.T) {
 	project := filepath.Join(home, "app")
 	env := filepath.Join(project, ".pixi", "envs", "default")
 	writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
-	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	writeClaudeProjects(t, home, project)
 	base := filepath.Join(home, "miniforge3")
 	writeRecord(t, base, "zlib", "1.3.1", "h8359307_2")
 	listed := []string{env}
@@ -794,7 +794,7 @@ func TestAnUnreadableEnvironmentFoundTwiceIsReportedOnce(t *testing.T) {
 	project := filepath.Join(home, "app")
 	env := filepath.Join(project, ".pixi", "envs", "default")
 	testutil.WriteFile(t, filepath.Join(env, condaMetaDir), "not a directory")
-	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	writeClaudeProjects(t, home, project)
 	testutil.WriteFile(t, filepath.Join(home, environmentsListFile), env+"\n")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var found []string
@@ -1006,7 +1006,8 @@ func TestANamedHomeEnvironmentPastTheCapGetsTheCap(t *testing.T) {
 	}
 	if len(atLast) != 1 || !strings.Contains(atLast[0], "more conda environments") {
 		t.Errorf("rows at %s = %q, want only the environments cap", last, atLast)
-	} // Without a constraint the cap is one row at the home.
+	}
+	// Without a constraint the cap is one row at the home.
 	for _, path := range named {
 		if err := os.MkdirAll(filepath.Join(path, condaMetaDir), 0o755); err != nil {
 			t.Fatal(err)

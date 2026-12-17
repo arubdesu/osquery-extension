@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -48,7 +47,7 @@ func copyFixtureHome(t *testing.T) string {
 		filepath.Join(home, "miniforge3"), filepath.Join(home, "miniforge3", "envs", "ml"),
 		filepath.Join(filepath.Dir(home), "shared", "env"), ""}, "\n"))
 	project := filepath.Join(home, "work", "app")
-	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	writeClaudeProjects(t, home, project)
 	return home
 }
 

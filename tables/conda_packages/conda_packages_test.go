@@ -2,6 +2,7 @@ package conda_packages
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -61,6 +62,21 @@ func constrained(column string, values ...string) table.QueryContext {
 		constraints = append(constraints, table.Constraint{Operator: table.OperatorEquals, Expression: value})
 	}
 	return table.QueryContext{Constraints: map[string]table.ConstraintList{column: {Constraints: constraints}}}
+}
+
+// writeClaudeProjects writes a Claude Code configuration in home that records each project,
+// encoded as JSON, so a path that needs escaping stays valid.
+func writeClaudeProjects(t *testing.T, home string, projects ...string) {
+	t.Helper()
+	recorded := make(map[string]struct{}, len(projects))
+	for _, project := range projects {
+		recorded[project] = struct{}{}
+	}
+	data, err := json.Marshal(map[string]any{"projects": recorded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), string(data))
 }
 
 // writeRecord writes a package record conda would read into an environment's conda-meta.
@@ -165,7 +181,7 @@ func TestListsPixiEnvironmentsInProjects(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(changed, condaMetaDir, pixiMarker), pixiMarkerJSON)
 	testutil.WriteFile(t, filepath.Join(changed, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
 		"# cmd: conda install -p . pytest\n# conda version: 26.11.0\n+conda-forge/noarch::pytest-8.3.4-pyhd8ed1ab_1\n")
-	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	writeClaudeProjects(t, home, project)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{"cuda-version@12.6 project pixi 1", "pytest@8.3.4 project  1"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
