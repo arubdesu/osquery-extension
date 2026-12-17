@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -518,7 +519,7 @@ func TestValuesDroppedNamesItsFile(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(bundle, bundleHome, releaseFile),
 		"JAVA_VERSION=\"17\"\nOS_ARCH=\"x86 64\"\n")
 	testutil.WriteFile(t, filepath.Join(bundle, "Contents", plistFile),
-		`<plist><dict><key>CFBundleVersion</key><string>1 2</string></dict></plist>`)
+		`<plist version="1.0"><dict><key>CFBundleVersion</key><string>1 2</string></dict></plist>`)
 	var dropped []string
 	for _, w := range warnings(run(t, roster(map[string]string{"alice": home}), table.QueryContext{})) {
 		if strings.Contains(w, warnSentences[warnValuesDropped]) {
@@ -528,6 +529,36 @@ func TestValuesDroppedNamesItsFile(t *testing.T) {
 	if len(dropped) != 2 || !strings.HasPrefix(dropped[0], plistFile+": ") ||
 		!strings.HasPrefix(dropped[1], releaseFile+": ") {
 		t.Errorf("values_dropped warnings %q, want one prefixed Info.plist: and one release:", dropped)
+	}
+}
+
+// TestInfoPlistFindings: an Info.plist outside the form this table reads, and one macOS reads as
+// no property list, each leave the bundle columns empty and the row incomplete, with a finding
+// prefixed with the file's name.
+func TestInfoPlistFindings(t *testing.T) {
+	for code, plist := range map[warnCode]string{
+		warnPlistUnsupported: plistStart + "<dict><key>A</key><data>\u00e9</data>" +
+			"<key>CFBundleVersion</key><string>13</string></dict></plist>",
+		warnPlistMalformed: plistStart + "<dict><key>CFBundleVersion</key><string>13</key></dict></plist>",
+	} {
+		withSystemRoot(t, t.TempDir())
+		home := filepath.Join(t.TempDir(), "alice")
+		bundle := filepath.Join(home, ".jabba", "jdk", "zulu@1.17.0")
+		testutil.WriteFile(t, filepath.Join(bundle, bundleHome, releaseFile), "JAVA_VERSION=\"17\"\n")
+		testutil.WriteFile(t, filepath.Join(bundle, "Contents", plistFile), plist)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		var listed []map[string]string
+		for _, r := range rows {
+			if r["java_home"] != "" && r["warning"] == "" {
+				listed = append(listed, r)
+			}
+		}
+		want := plistFile + ": " + warnSentences[code]
+		if len(listed) != 1 || listed[0]["bundle_version"] != "" || listed[0]["scan_complete"] != "0" ||
+			!slices.ContainsFunc(warnings(rows), func(w string) bool { return strings.HasPrefix(w, want) }) {
+			t.Errorf("%s: rows %v, want the runtime incomplete with no bundle version and %q", code,
+				rows, want)
+		}
 	}
 }
 

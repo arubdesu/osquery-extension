@@ -16,6 +16,7 @@ const (
 	warnReleaseLegacy          warnCode = "java_release_jdk8_format"
 	warnReleaseNoVersion       warnCode = "java_release_version_missing"
 	warnPlistMalformed         warnCode = "java_info_plist_malformed"
+	warnPlistUnsupported       warnCode = "java_info_plist_unsupported"
 	warnHomeNotFound           warnCode = "java_home_not_found"
 	warnLinksNotFollowed       warnCode = "java_runtime_links_not_followed"
 	warnFolderElsewhere        warnCode = "java_folder_stored_elsewhere"
@@ -79,9 +80,12 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnReleaseNoVersion: "this release file has no JAVA_VERSION, which every JDK 9 and later " +
 		"image and the OpenJDK 8 build write, so which Java version the runtime is cannot be " +
 		"established from it",
-	warnPlistMalformed: "this Info.plist is not an XML property list with a dictionary at its " +
-		"top, the form the JDK build writes, so the runtime is listed without its bundle " +
+	warnPlistMalformed: "this Info.plist is cut short or has tags that do not match, which " +
+		"macOS reads as no property list, so the runtime is listed without its bundle " +
 		"identifier and version",
+	warnPlistUnsupported: "this Info.plist uses a form this table does not read, so the " +
+		"runtime is listed without its bundle identifier and version, which macOS may read " +
+		"from it",
 	warnHomeNotFound: "directories in this folder have no release file at the paths this table " +
 		"reads, so whether they contain a runtime is not established and they are not listed",
 	warnLinksNotFollowed: "entries in this folder, or in runtime directories in it, are " +

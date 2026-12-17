@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "java_runtimes.go",
         "locations.go",
+        "plist.go",
         "programfiles_other.go",
         "programfiles_windows.go",
         "release.go",
@@ -33,6 +34,7 @@ go_test(
         "java_runtimes_test.go",
         "norace_test.go",
         "parse_test.go",
+        "plist_test.go",
         "race_test.go",
         "refusal_unix_test.go",
         "refusal_windows_test.go",

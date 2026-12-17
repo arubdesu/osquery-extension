@@ -307,7 +307,7 @@ func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 	}
 	testutil.WriteFile(t, filepath.Join(folder, "zulu", bundleHome, releaseFile), zuluRelease)
 	testutil.WriteFile(t, filepath.Join(folder, "zulu", "Contents", plistFile),
-		`<plist><dict><key>CFBundleVersion</key><string>1</string></dict></plist>`)
+		`<plist version="1.0"><dict><key>CFBundleVersion</key><string>1</string></dict></plist>`)
 	// The calls: the folder, its listing, then one before each entry: 17, 17.0.2, with one before
 	// its release file and one before its Contents/Home lookup, and zulu, with one before each of
 	// its two release files and one before its Info.plist. The links are read after them.
@@ -1303,7 +1303,7 @@ func TestAContentsThatCannotBeOpenedLeavesTheInfoPlistUndecided(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, filepath.Join(top, "Contents", plistFile),
-		`<plist><dict><key>CFBundleVersion</key><string>13</string></dict></plist>`)
+		`<plist version="1.0"><dict><key>CFBundleVersion</key><string>13</string></dict></plist>`)
 	if err := os.Symlink(top, filepath.Join(top, bundleHome)); err != nil {
 		t.Skipf("symlinks unavailable here: %v", err)
 	}

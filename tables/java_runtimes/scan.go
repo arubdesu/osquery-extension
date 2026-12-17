@@ -940,8 +940,11 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, 
 			seams.ReadOpts(maxPlistSize, rd.owner))
 		switch class := fsscan.ClassifyError(err); {
 		case err == nil:
-			if !parsePlist(plistData, &parsed) {
+			switch parsePlist(plistData, &parsed) {
+			case plistMalformed:
 				findings = append(findings, about(plistFile, projectscan.Warning{Code: warnPlistMalformed}))
+			case plistUnsupported:
+				findings = append(findings, about(plistFile, projectscan.Warning{Code: warnPlistUnsupported}))
 			}
 		case class == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
 		default:
