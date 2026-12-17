@@ -86,7 +86,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"outside the conda package grammar, longer than this table reports, or containing a " +
 		"known credential format, or a file name containing one, and are not listed",
 	warnValuesDropped: "values in this environment's package records, a channel, subdir, " +
-		"build number, download host, md5 or sha256, are outside their grammar, longer than " +
+		"build number, download URL, md5 or sha256, are outside their grammar, longer than " +
 		"this table reports, or contain a known credential format, a channel token or user " +
 		"information, so they are not reported, and the packages are listed without them",
 	warnEntriesTruncated: "this environment's conda-meta has more entries or package records " +

@@ -80,8 +80,8 @@ var (
 // It is reported as no channel, and is not a dropped value.
 const unknownChannel = "<unknown>"
 
-// The url_kind column's values: a package fetched over http, https, ftp or from an S3 bucket, and
-// one from a local file channel, such as a package the user built.
+// The url_kind column's values: a package fetched over http or https, and one from a local file
+// channel, such as a package the user built.
 const (
 	kindRemote = "remote"
 	kindLocal  = "local"
@@ -508,23 +508,24 @@ var (
 )
 
 // locationParts returns the kind and host of a record's url, and whether both were reported as
-// the record states them. An http, https, ftp or s3 URL is remote, with its host, which for S3 is
-// the bucket, and a file URL is local, with no host. The URL's user information, path, query and
-// fragment are never reported, so an anaconda.org token or a password in it never reaches a
-// column. A host outside validHost is not reported, and a location with no scheme this table
-// knows has no kind.
+// the record states them. Only two forms are reported: a lowercase `http://` or `https://` URL
+// with a host validHost accepts is remote, with that host, and a `file:///` URL, whose host is
+// empty, is local, with no host. Any other location has no kind and no host, and is counted: an
+// http or https URL whose host is not reported, an uppercase scheme, which conda's has_scheme
+// does not read as one (conda/common/url.py at 26.11.0), a file URL with a host, which conda's
+// url_to_path reads as a Windows UNC share for any host but localhost and the loopback addresses
+// (conda/common/path/__init__.py at 26.11.0), an opaque `file:` path, which url_to_path refuses,
+// and any other scheme, such as ftp or s3. The URL's user information, path, query and fragment
+// are never reported, so an anaconda.org token or a password in it never reaches a column.
 func locationParts(location string) (kind, host string, ok bool) {
 	parsed, err := url.Parse(location)
-	if err != nil {
+	switch {
+	case err != nil:
 		return "", "", false
-	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "file":
+	case strings.HasPrefix(location, "file:///") && parsed.Host == "":
 		return kindLocal, "", true
-	case "http", "https", "ftp", "s3":
-		if !validHost(parsed.Host) {
-			return kindRemote, "", false
-		}
+	case (strings.HasPrefix(location, "http://") || strings.HasPrefix(location, "https://")) &&
+		validHost(parsed.Host):
 		return kindRemote, parsed.Host, true
 	}
 	return "", "", false

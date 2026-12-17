@@ -55,8 +55,8 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		// channel, or a local channel, and the subdir, such as `osx-arm64` or `noarch`.
 		table.TextColumn("channel"),
 		table.TextColumn("subdir"),
-		// remote for an http, https, ftp or s3 download URL, local for a file URL, and the host
-		// of a remote one. The URL itself is never reported.
+		// remote for a lowercase http or https download URL with a host this table reports, local
+		// for a file:/// URL, and the host of a remote one. The URL itself is never reported.
 		table.TextColumn("url_kind"),
 		table.TextColumn("url_host"),
 		// The digests the record states for the package file, as lowercase hexadecimal, empty
