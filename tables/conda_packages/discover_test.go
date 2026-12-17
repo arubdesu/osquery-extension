@@ -484,6 +484,24 @@ func TestAHistoryNotUTF8LeavesLinkedByEmpty(t *testing.T) {
 	}
 }
 
+// TestAHistoryVersionCondaDoesNotWriteIsCounted: a revision whose conda version is not one conda
+// writes, such as `1!!2`, does not establish linked_by, and the package it linked is counted.
+func TestAHistoryVersionCondaDoesNotWriteIsCounted(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "openssl", "3.4.0", "0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: conda install openssl\n# conda version: 1!!2\n+openssl-3.4.0-0\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), warnings(rows)
+	if len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" || len(warned) != 1 ||
+		!strings.Contains(warned[0], "not one conda writes") || !strings.HasSuffix(warned[0], "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want openssl with no linked_by, incomplete and counted",
+			got, warned)
+	}
+}
+
 // TestAChannelCondaDerivesIsCounted: a record with a null channel, whose channel conda derives
 // from its download URL, is listed without a channel and leaves its environment incomplete, and a
 // legacy record's schannel is its channel.

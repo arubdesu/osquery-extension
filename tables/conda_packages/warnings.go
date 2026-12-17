@@ -19,6 +19,7 @@ const (
 	warnChannelNotStated        warnCode = "channel_not_stated"
 	warnPixiMarkerUndecided     warnCode = "pixi_marker_undecided"
 	warnHistoryUndecided        warnCode = "conda_history_undecided"
+	warnHistoryVersionUnknown   warnCode = "conda_history_version_unknown"
 	warnEntriesDropped          warnCode = "entries_dropped"
 	warnValuesDropped           warnCode = "values_dropped"
 	warnEntriesTruncated        warnCode = "entries_truncated"
@@ -50,8 +51,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnRecordsUnparsed: "package records in this environment's conda-meta are not UTF-8 JSON " +
 		"objects this table parses, are nested deeper than it reads, have a file name without " +
 		"a version and a build, have no name, version or build, have no integer build number, " +
-		"or state a subdir, url or digest as an object or array, which conda cannot read, so " +
-		"they are not listed",
+		"state a subdir, url or digest as an object or array, or state a channel that is not " +
+		"a string, which conda cannot read or this table does not read as conda does, so they " +
+		"are not listed",
 	warnRecordsSameName: "package records in this environment's conda-meta state the same " +
 		"package name, and conda keeps the one it reads last, in an order this table cannot " +
 		"know, so each is listed and which one conda reports is not established",
@@ -69,6 +71,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"established and linked_by is empty",
 	warnHistoryUndecided: "this environment's history is not UTF-8 text, which conda cannot " +
 		"read, so which tool linked its packages is not established and linked_by is empty",
+	warnHistoryVersionUnknown: "packages in this environment were last linked by a history " +
+		"revision whose conda version is not one conda writes, so which tool linked them is not " +
+		"established and their linked_by is empty",
 	warnEntriesDropped: "package records in this environment have a name, version or build " +
 		"outside the conda package grammar, longer than this table reports, or containing a " +
 		"known credential format, or a file name containing one, and are not listed",

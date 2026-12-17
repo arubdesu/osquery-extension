@@ -98,8 +98,9 @@ const (
 	recordIgnored
 	// recordUnparsed is one this table cannot read as conda would: not a JSON object it parses,
 	// nested deeper than maxJSONDepth, a file name without two hyphens, no name, version or
-	// build key, a build_number that is absent, null or not an integer, or a subdir, url, md5 or
-	// sha256 that is an object or an array.
+	// build key, a build_number that is absent, null or not an integer, a subdir, url, md5 or
+	// sha256 that is an object or an array, or a channel, or schannel in its place, that is
+	// stated and neither null nor a string.
 	recordUnparsed
 	// recordDropped is one whose name, version or build is outside the grammar, longer than this
 	// table reports, or contains a known credential format, or whose file name contains one.
@@ -196,6 +197,17 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		}
 		channelRaw, channelStated = wanted["schannel"], true
 	}
+	// The channel is a ChannelField, whose box passes a number or a boolean to Channel, and
+	// Channel.from_value then raises TypeError in has_scheme's re.match (ComposableField.box in
+	// conda/auxlib/entity.py, conda/models/channel.py and conda/common/url.py at 26.11.0), which
+	// Entity.__init__ does not catch, so conda cannot build the record. An object or an array is
+	// unpacked into Channel's arguments, which raises for most of them and otherwise builds a
+	// channel this table does not report, so it is not listed either.
+	if channelStated && !jsonNull(channelRaw) {
+		if _, isString := jsonString(channelRaw); !isString {
+			return parsedRecord{outcome: recordUnparsed}
+		}
+	}
 	name, version, build := stated[0], stated[1], stated[2]
 	// The name, version and build are reported in their own columns and joined as source_file, so
 	// a credential format that only their joined form spells, such as `sk-proj-<key>`, is checked
@@ -224,15 +236,15 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	if !channelStated || jsonNull(channelRaw) {
 		result.channelMissing = !jsonNull(wanted["url"])
 	} else {
-		channel, isString := jsonString(channelRaw)
+		// parseRecord returned already for a channel that is not a string.
+		channel, _ := jsonString(channelRaw)
 		switch {
-		case isString && (channel == unknownChannel || channel == "None:///<unknown>" ||
-			channel == "None"):
+		case channel == unknownChannel || channel == "None:///<unknown>" || channel == "None":
 			// Channel.from_value reads each of these as the unknown channel
 			// (conda/models/channel.py at 26.11.0).
-		case isString && validChannel(channel):
+		case validChannel(channel):
 			result.entry.Channel = channel
-		case isString && localChannel(channel):
+		case localChannel(channel):
 		default:
 			drop()
 		}
@@ -501,6 +513,10 @@ type historyResult struct {
 	// linkedBy maps each `<name>-<version>-<build>` whose last mention is a `+` line to the tool
 	// that wrote that revision, or "" when the revision does not establish one.
 	linkedBy map[string]string
+	// versionUnknown holds each dist in linkedBy whose revision states a conda version that is
+	// neither libmamba's nor one historyVersionKnown accepts, so its tool is withheld rather than
+	// not established.
+	versionUnknown map[string]bool
 }
 
 // pySpace is the whitespace Python's str.strip, str.split and a `\s` in a str pattern take, the
@@ -558,7 +574,7 @@ func pyLines(text string, visit func(line string)) {
 // state, which names no tool that linked it.
 //
 // A revision's tool is mamba when its conda version is libmambaCondaVersion, which only libmamba
-// writes, so mamba 2 or micromamba. Otherwise, when the version is in conda's version grammar,
+// writes, so mamba 2 or micromamba. Otherwise, when the version is one historyVersionKnown accepts,
 // release candidates and development builds included, conda's History class wrote it, which conda and
 // mamba 1 both use, and the tool is the one the program, argv[0], names: its last path component,
 // without `.exe` or `-script.py`, when that is conda, mamba or micromamba. The command is argv
@@ -567,7 +583,8 @@ func pyLines(text string, visit func(line string)) {
 // guessed, as is one whose first word names neither, such as conda-env or conda-build.
 func parseHistory(data []byte) historyResult {
 	if !utf8.Valid(data) {
-		return historyResult{undecided: true, linkedBy: map[string]string{}}
+		return historyResult{undecided: true, linkedBy: map[string]string{},
+			versionUnknown: map[string]bool{}}
 	}
 	type mention struct {
 		revision int
@@ -575,7 +592,10 @@ func parseHistory(data []byte) historyResult {
 		// state is a dist a revision lists as part of the environment's whole state.
 		state bool
 	}
-	type revision struct{ cmd, version string }
+	type revision struct {
+		cmd, version string
+		hasVersion   bool
+	}
 	var revisions []revision
 	mentions := make(map[string]mention)
 	pyLines(string(data), func(line string) {
@@ -593,6 +613,7 @@ func parseHistory(data []byte) historyResult {
 			}
 			if match := historyVersionRe.FindStringSubmatch(text); match != nil {
 				revisions[current].version = strings.TrimFunc(match[1], pyIsSpace)
+				revisions[current].hasVersion = true
 			}
 		default:
 			dist, diff := text, text[0] == '+' || text[0] == '-'
@@ -606,10 +627,14 @@ func parseHistory(data []byte) historyResult {
 		}
 	})
 	tools := make([]string, len(revisions))
+	unknown := make([]bool, len(revisions))
 	for index, entry := range revisions {
 		tools[index] = revisionTool(entry.cmd, entry.version)
+		unknown[index] = entry.hasVersion && entry.version != libmambaCondaVersion &&
+			!historyVersionKnown(entry.version)
 	}
-	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string)}
+	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
+		versionUnknown: make(map[string]bool)}
 	for dist, last := range mentions {
 		if !last.linked {
 			continue
@@ -617,10 +642,27 @@ func parseHistory(data []byte) historyResult {
 		tool := ""
 		if !last.state {
 			tool = tools[last.revision]
+			if unknown[last.revision] {
+				result.versionUnknown[dist] = true
+			}
 		}
 		result.linkedBy[dist] = tool
 	}
 	return result
+}
+
+// condaVersionRe is the conda versions a history revision's `# conda version:` line is accepted
+// with: dot-separated numbers, with an optional `rc<N>`, `a<N>` or `b<N>`, or `.dev<N>` or
+// `.post<N>`. conda writes the first three dot-separated parts of its own version (write_head in
+// conda/history.py at 26.11.0), which is such a form for each release, release candidate and
+// development build, such as `26.11.0`, `4.8.0rc0`, or `0.0.0` for a source checkout without
+// version metadata (conda/__init__.py). Any other text, even one conda's version grammar reads,
+// such as `1!2`, is not a version conda writes there.
+var condaVersionRe = regexp.MustCompile(`^[0-9]{1,9}(\.[0-9]{1,9})*((rc|a|b)[0-9]{1,9}|\.(dev|post)[0-9]{1,9})?$`)
+
+// historyVersionKnown reports whether a revision's conda version is one conda writes.
+func historyVersionKnown(version string) bool {
+	return len(version) <= maxVersionLen && condaVersionRe.MatchString(version)
 }
 
 // revisionTool is the tool a history revision establishes, or "", as parseHistory describes.
@@ -628,11 +670,9 @@ func revisionTool(cmd, version string) string {
 	if version == libmambaCondaVersion {
 		return linkedByMamba
 	}
-	// conda writes the first three dot-separated parts of its own version, which for a release
-	// candidate or a development build is not only digits, such as `4.8.0rc0`
-	// (write_head in conda/history.py at 26.11.0 and 4.8.0rc0). A revision with no version, or one
-	// outside conda's version grammar, was not written by conda 4.4.0 or later.
-	if len(version) > maxVersionLen || !versionRe.MatchString(version) {
+	// A revision with no version was not written by conda 4.4.0 or later, and one with a version
+	// historyVersionKnown does not accept is not established as conda's.
+	if !historyVersionKnown(version) {
 		return ""
 	}
 	cmd = strings.TrimSpace(cmd)

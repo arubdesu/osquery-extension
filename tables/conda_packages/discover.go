@@ -721,12 +721,19 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// a mamba since, and which of its packages pixi linked is not established. Decided before the
 	// records are read, so each row is charged to out with the linked_by it is published with.
 	pixiLinked := pixi && (historyRead || !hasHistory) && history.revisions == 0
+	// versionUnknown counts the listed packages whose linked_by the history would decide and
+	// leaves empty, as their revision states a conda version conda does not write.
+	versionUnknown := 0
 	linkedBy := func(entry condaEntry) string {
 		switch {
 		case pixiLinked:
 			return linkedByPixi
 		case !pixi && !markerUndecided && historyRead:
-			return history.linkedBy[entry.Name+"-"+entry.Version+"-"+entry.Build]
+			dist := entry.Name + "-" + entry.Version + "-" + entry.Build
+			if history.versionUnknown[dist] {
+				versionUnknown++
+			}
+			return history.linkedBy[dist]
 		}
 		return ""
 	}
@@ -797,7 +804,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	}{{warnRecordsIgnored, outcomes[recordIgnored]}, {warnRecordsUnparsed, outcomes[recordUnparsed]},
 		{warnEntriesDropped, outcomes[recordDropped]}, {warnRecordsSameName, sameName},
 		{warnRecordsVanished, vanished}, {warnValuesDropped, droppedValues},
-		{warnSubdirNotStated, subdirMissing}, {warnChannelNotStated, channelMissing}} {
+		{warnSubdirNotStated, subdirMissing}, {warnChannelNotStated, channelMissing},
+		{warnHistoryVersionUnknown, versionUnknown}} {
 		if counted.count > 0 {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))

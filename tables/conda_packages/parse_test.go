@@ -92,6 +92,12 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"an object build number":                 {opensslFile, record(map[string]string{"build_number": `{}`}), recordUnparsed},
 		"a boolean build number":                 {opensslFile, record(map[string]string{"build_number": `true`}), recordListed},
 		"a negative build number":                {opensslFile, record(map[string]string{"build_number": `-1`}), recordListed},
+		"a channel that is a number":             {opensslFile, record(map[string]string{"channel": `5`}), recordUnparsed},
+		"a channel that is a boolean":            {opensslFile, record(map[string]string{"channel": `true`}), recordUnparsed},
+		"a channel that is an object":            {opensslFile, record(map[string]string{"channel": `{"bad": 1}`}), recordUnparsed},
+		"a channel that is an array":             {opensslFile, record(map[string]string{"channel": `[1, 2, 3, 4, 5, 6, 7, 8]`}), recordUnparsed},
+		"a schannel that is a number":            {opensslFile, record(map[string]string{"channel": "", "schannel": `5`}), recordUnparsed},
+		"a number schannel under a channel":      {opensslFile, record(map[string]string{"schannel": `5`}), recordListed},
 	} {
 		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
 			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)
@@ -175,8 +181,6 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool {
 				return entry.Channel == "" && entry.URLKind == kindLocal && entry.URLHost == ""
 			}, 0},
-		"a channel that is a number": {map[string]string{"channel": `5`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a host named t without a path": {map[string]string{"channel": `"https://t"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a host named t with a trailing slash": {map[string]string{"channel": `"https://t/"`},
@@ -286,8 +290,15 @@ func TestParseHistory(t *testing.T) {
 		"libzlib-1.3.1-h2466b09_2": linkedByConda,
 		"pcre2-10.44-h297a79d_2":   linkedByConda,
 	}
-	if got.revisions != 6 || !reflect.DeepEqual(got.linkedBy, want) {
+	if got.revisions != 6 || !reflect.DeepEqual(got.linkedBy, want) || len(got.versionUnknown) != 0 {
 		t.Errorf("got %d revisions and %v, want 6 and %v", got.revisions, got.linkedBy, want)
+	}
+	odd := parseHistory([]byte("==> 2026-12-01 16:40:02 <==\n# cmd: /opt/bin/conda install openssl\n" +
+		"# conda version: 1!!2\n+openssl-3.4.0-0\n==> 2026-12-02 16:40:02 <==\n" +
+		"# cmd: /opt/bin/conda install zlib\n+zlib-1.3.1-0\n"))
+	if odd.linkedBy["openssl-3.4.0-0"] != "" || !odd.versionUnknown["openssl-3.4.0-0"] ||
+		odd.linkedBy["zlib-1.3.1-0"] != "" || odd.versionUnknown["zlib-1.3.1-0"] {
+		t.Errorf("a version conda does not write: %+v, want openssl withheld and counted, zlib only empty", odd)
 	}
 	if got := parseHistory([]byte("// not relevant for pixi but for `conda run -p`")); got.revisions != 0 ||
 		len(got.linkedBy) != 0 {
@@ -367,8 +378,15 @@ func TestRevisionTool(t *testing.T) {
 		{`C:\Miniconda3\Lib\site-packages\conda\__main__.py install numpy`, "26.11.0", linkedByConda},
 		{"/opt/x/__main__.py install numpy", "26.11.0", ""},
 		{"/opt/miniconda3/bin/conda install openssl", "4.8.0rc0", linkedByConda},
-		{"/opt/miniconda3/bin/conda install openssl", "24.1.0.dev45+g1a2b3c4", linkedByConda},
-		{"/opt/miniconda3/bin/conda install openssl", "0+unknown", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "24.1.0.dev45+g1a2b3c4", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "0+unknown", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "1!!2", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "1!2.0", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "4.6.0a1", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "4.6.0b2", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "24.1.dev45", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "4.3.post12", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "0.0.0", linkedByConda},
 	} {
 		if got := revisionTool(testCase.cmd, testCase.version); got != testCase.want {
 			t.Errorf("revisionTool(%q, %q) = %q, want %q", testCase.cmd, testCase.version, got,
