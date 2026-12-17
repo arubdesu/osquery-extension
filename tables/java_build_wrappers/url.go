@@ -375,8 +375,9 @@ func javaPort(port string) (string, bool) {
 // whose labels are letters, digits and inner hyphens and whose last label starts with a letter
 // when there are several, with one trailing dot allowed (parseHostname). getHost returns either
 // as written. java.net.URI reads the port with Integer.parseInt, so leading zeros are dropped, a
-// port up to 2147483647 is read, and an empty port is no port, as safeUri writes them. A host
-// name of one numeric label is not read.
+// port up to 2147483647 is read, and an empty port is no port, as safeUri writes them. A name of
+// digits and dots that is not an IPv4 address is read as a host name, so one numeric label, such
+// as 123, is a host.
 func javaServerHost(authority string) (string, bool) {
 	name, port, hasPort := strings.Cut(authority, ":")
 	hostPort := name
@@ -390,10 +391,7 @@ func javaServerHost(authority string) (string, bool) {
 	if name == "" || len(name) > maxHostLen || redact.Secret(name) != name {
 		return "", false
 	}
-	if onlyChars(name, "0123456789.") {
-		if !javaIPv4(name) {
-			return "", false
-		}
+	if onlyChars(name, "0123456789.") && javaIPv4(name) {
 		return hostPort, true
 	}
 	labels := strings.Split(strings.TrimSuffix(name, "."), ".")
@@ -410,9 +408,8 @@ func javaServerHost(authority string) (string, bool) {
 }
 
 // javaIPv4 reports whether name, of digits and dots, is an IPv4 address scanIPv4Address reads:
-// four runs of digits separated by dots, each at most 255 as Integer.parseInt reads it. Any other
-// name of digits and dots is not a host name parseHostname reads either, apart from one numeric
-// label, which is not read.
+// four runs of digits separated by dots, each at most 255 as Integer.parseInt reads it.
+// parseServer reads any other name with parseHostname.
 func javaIPv4(name string) bool {
 	parts := strings.Split(name, ".")
 	if len(parts) != 4 {
