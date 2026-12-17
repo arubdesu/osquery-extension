@@ -875,10 +875,13 @@ func (rd reader) own(loc location, dirRel string, dir gradleDir, tally *gradleTa
 }
 
 // forwarded reads the Contents/Home of subRel, a subdirectory a link of the directory's own leads
-// to, after probing subRel for its storage. exists reports a Contents/Home that is there, or may
+// to, after a budget check and probing subRel for its storage. exists reports a Contents/Home that is there, or may
 // be: its release file is the runtime, one that is not there is counted in java_home_not_found,
 // and one behind a link is counted. A subdirectory stored elsewhere is counted, and exists.
 func (rd reader) forwarded(loc location, subRel string, tally *gradleTally) (exists, stopped bool) {
+	if !rd.proceed() {
+		return false, true
+	}
 	if rd.home {
 		if finding, absent := rd.probe(subRel, false); absent {
 			return false, false
@@ -886,9 +889,6 @@ func (rd reader) forwarded(loc location, subRel string, tally *gradleTally) (exi
 			tally.findings = append(tally.findings, *finding)
 			return true, false
 		}
-	}
-	if !rd.proceed() {
-		return false, true
 	}
 	if !rd.hasHome(subRel) {
 		return false, false

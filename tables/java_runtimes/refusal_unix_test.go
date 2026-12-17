@@ -331,6 +331,37 @@ func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 	}
 }
 
+// TestTheBudgetIsCheckedBeforeAForwardedHomeIsProbed: a Contents link to a subdirectory's
+// Contents is read at that subdirectory, and a stop before it starts no probe of the subdirectory
+// and is reported, whatever the probe would find.
+func TestTheBudgetIsCheckedBeforeAForwardedHomeIsProbed(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	home := filepath.Join(t.TempDir(), "alice")
+	top := filepath.Join(home, gradle.folder, "jdk-21")
+	testutil.WriteFile(t, filepath.Join(top, "archive", bundleHome, releaseFile), zuluRelease)
+	if err := os.Symlink(filepath.Join("archive", "Contents"), filepath.Join(top, "Contents")); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	archive := filepath.Join(gradle.folder, "jdk-21", "archive")
+	saved := seams
+	defer func() { seams = saved }()
+	probed := false
+	seams.ProbeProject = func(base, rel string) error {
+		probed = probed || rel == archive
+		return saved.ProbeProject(base, rel)
+	}
+	// The seventh call is the one before the entry's own Contents/Home release file is read and
+	// refused, so the next one is the stop.
+	const limit = 7
+	calls := 0
+	rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
+	rows, stopped := rd.read(gradle)
+	if probed || !stopped || len(rows) != 0 {
+		t.Errorf("probed %v, stopped %v, rows %+v, want a stop with no probe of archive and no rows",
+			probed, stopped, rows)
+	}
+}
+
 // TestASocketIsNotADirectory: a socket in a folder cannot be opened, and is passed over as a
 // file is, not counted as a runtime directory that could not be opened.
 func TestASocketIsNotADirectory(t *testing.T) {
