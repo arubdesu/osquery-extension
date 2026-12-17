@@ -233,7 +233,9 @@ func TestNestedHomesAndBundles(t *testing.T) {
 func TestReleaseFindingsAreAboutTheirRuntime(t *testing.T) {
 	withSystemRoot(t, t.TempDir())
 	home := filepath.Join(t.TempDir(), "alice")
-	folder := filepath.Join(home, ".jdks")
+	// IntelliJ IDEA's folder on this platform, so the table's own scan publishes these rows too.
+	loc := homeLocations(runtime.GOOS)[0]
+	folder := filepath.Join(home, loc.folder)
 	jdk8, err := os.ReadFile(filepath.Join("testdata", "synthetic", "openjdk-8-linux", releaseFile))
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +245,6 @@ func TestReleaseFindingsAreAboutTheirRuntime(t *testing.T) {
 		"binary": "JAVA_VERSION=\"17\"\x00"} {
 		testutil.WriteFile(t, filepath.Join(folder, name, releaseFile), content)
 	}
-	loc := location{kind: locationIntelliJ, folder: ".jdks", homes: toolHomes}
 	rd := reader{base: home, home: true, proceed: func() bool { return true }}
 	rows, _ := rd.read(loc)
 	complete := map[string]bool{}
@@ -273,11 +274,18 @@ func TestReleaseFindingsAreAboutTheirRuntime(t *testing.T) {
 		}
 	}
 	published := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	legacy := 0
 	for _, r := range published {
-		if strings.HasSuffix(r["java_home"], "jdk8") && r["warning"] != "" &&
-			!strings.HasPrefix(r["warning"], releaseFile+": "+warnSentences[warnReleaseLegacy]) {
+		if !strings.HasSuffix(r["java_home"], "jdk8") || r["warning"] == "" {
+			continue
+		}
+		if !strings.HasPrefix(r["warning"], releaseFile+": "+warnSentences[warnReleaseLegacy]) {
 			t.Errorf("jdk8 warning %q, want the release file prefix and the JDK 8 sentence", r["warning"])
 		}
+		legacy++
+	}
+	if legacy != 1 {
+		t.Errorf("%d published JDK 8 findings, want 1", legacy)
 	}
 }
 
