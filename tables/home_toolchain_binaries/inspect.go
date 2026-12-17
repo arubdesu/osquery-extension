@@ -361,7 +361,7 @@ type goVersion struct {
 
 // readVersion reads the Go build information of the open file, size bytes long, into found: for
 // a Mach-O from the slice the signature is read from, and only when it has the Go linker's
-// section. A binary with none, or that debug/buildinfo cannot parse, gets no version and no
+// section, and for an ELF or PE file only when pinELF or pinPE admits its headers. A binary with none, or that debug/buildinfo cannot parse, gets no version and no
 // finding. The reads count toward the query's byte budget and stop at maxVersionBytes. It
 // returns false when the budget stopped it, so the hash is not read either.
 func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspection) bool {
@@ -393,8 +393,12 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 			return true
 		}
 	}
-	if found.format == formatELF && !counted.refused {
-		pinned, parse, err := pinELF(image, size)
+	if (found.format == formatELF || found.format == formatPE) && !counted.refused {
+		pin := pinELF
+		if found.format == formatPE {
+			pin = pinPE
+		}
+		pinned, parse, err := pin(image, size)
 		switch {
 		case counted.refused:
 			// The budget's refusal is reported below.
