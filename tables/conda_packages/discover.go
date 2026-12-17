@@ -121,9 +121,11 @@ func homeEnvsDirsFor(goos string) []string {
 	return dirs
 }
 
-// systemLocations returns the system locations read. Tests replace it, as they cannot write
-// below /opt.
-var systemLocations = defaultSystemLocations
+// systemLocations returns the system locations read, and an error when they could not be
+// determined. Tests replace it, as they cannot write below /opt.
+var systemLocations = func() (root string, rels []string, err error) {
+	return defaultSystemLocations(runtime.GOOS, programDataDir)
+}
 
 // defaultSystemLocations are the base installations read outside every home, a root and a path
 // below it for each: the installers' all-users defaults, `/opt/<name>` (CONSTRUCT.md in
@@ -131,22 +133,26 @@ var systemLocations = defaultSystemLocations
 // Homebrew casks', `<prefix>/Caskroom/miniconda/base`, `<prefix>/Caskroom/miniforge/base` and
 // `<prefix>/anaconda3` (Casks/m/miniconda.rb, Casks/m/miniforge.rb and Casks/a/anaconda.rb in
 // Homebrew/homebrew-cask), for both Homebrew prefixes. On Windows they are the all-users
-// defaults in the ProgramData known folder, see programDataLocations.
-func defaultSystemLocations() (root string, rels []string) {
-	switch runtime.GOOS {
+// defaults in the ProgramData known folder, see programDataLocations, which programData
+// resolves. When it cannot, no location is read and the error is returned, so the system rows
+// say the all-users installations were not read rather than list none.
+func defaultSystemLocations(goos string, programData func() (string, error)) (root string,
+	rels []string, err error) {
+	switch goos {
 	case "windows":
-		dir, err := programDataDir()
+		dir, err := programData()
 		if err != nil {
-			return "", nil
+			return "", nil, err
 		}
-		return programDataLocations(dir)
+		root, rels := programDataLocations(dir)
+		return root, rels, nil
 	case "darwin":
 		return "/", []string{"opt/anaconda3", "opt/miniconda3", "opt/miniforge3",
 			"opt/homebrew/Caskroom/miniconda/base", "opt/homebrew/Caskroom/miniforge/base",
 			"opt/homebrew/anaconda3", "usr/local/Caskroom/miniconda/base",
-			"usr/local/Caskroom/miniforge/base", "usr/local/anaconda3"}
+			"usr/local/Caskroom/miniforge/base", "usr/local/anaconda3"}, nil
 	}
-	return "/", []string{"opt/anaconda3", "opt/conda", "opt/miniconda3", "opt/miniforge3"}
+	return "/", []string{"opt/anaconda3", "opt/conda", "opt/miniconda3", "opt/miniforge3"}, nil
 }
 
 // programDataLocations splits the ProgramData known folder, such as `C:\ProgramData` or
@@ -1358,7 +1364,11 @@ func namesChanged(first, second []string) int {
 // warnSystemPathNoRows, each carrying the path as the query wrote it.
 func (q *query) systemRows(ctx context.Context, deadline time.Time,
 	remaining projectscan.Limits) (rows []row, answered map[string]struct{}) {
-	root, rels := systemLocations()
+	root, rels, locationsErr := systemLocations()
+	if locationsErr != nil {
+		// The all-users installations were not looked for, which is a finding, not an absence.
+		rows = append(rows, row{Warning: projectscan.Warning{Code: warnSystemLocationsUnresolved}})
+	}
 	out := budget{rows: remaining.Rows, bytes: remaining.Bytes}
 	// Seeded with every environment the accounts read, which is listed for its account.
 	ids := &q.accountsRead
@@ -1602,7 +1612,7 @@ func keepWithin(rows []row, remaining projectscan.Limits) (kept []row, trimmed m
 			kept[index].ScanComplete = false
 		}
 	}
-	root, _ := systemLocations()
+	root, _, _ := systemLocations()
 	if byRows {
 		kept = append(kept, row{Home: root,
 			Warning: projectscan.Warning{Code: warnSystemRowLimit, Limit: int64(scanner.MaxRows)}})

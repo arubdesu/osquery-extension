@@ -2,6 +2,7 @@ package conda_packages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 func systemAt(t *testing.T, root string, rels ...string) {
 	t.Helper()
 	saved := systemLocations
-	systemLocations = func() (string, []string) { return root, rels }
+	systemLocations = func() (string, []string, error) { return root, rels, nil }
 	t.Cleanup(func() { systemLocations = saved })
 	ownedByTest(t)
 }
@@ -1623,6 +1624,31 @@ func TestProgramDataLocations(t *testing.T) {
 		if got := append([]string{root}, rels...); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %q, want %q", dir, got, want)
 		}
+	}
+}
+
+// TestAnUnresolvedProgramDataFolderIsAFinding: on Windows the system locations are below the
+// ProgramData known folder, and when it cannot be resolved nothing is read and the system rows
+// say so, rather than list no package as a computer with no all-users installation does.
+func TestAnUnresolvedProgramDataFolderIsAFinding(t *testing.T) {
+	failed := func() (string, error) { return "", errors.New("no known folder") }
+	if root, rels, err := defaultSystemLocations("windows", failed); err == nil || root != "" || rels != nil {
+		t.Errorf("unresolved: %q, %q, %v, want no location and the error", root, rels, err)
+	}
+	resolved := func() (string, error) { return `D:\ProgramData`, nil }
+	if root, rels, err := defaultSystemLocations("windows", resolved); err != nil || root != `D:\` || len(rels) != 3 {
+		t.Errorf("resolved: %q, %q, %v, want three locations on D:", root, rels, err)
+	}
+	if _, rels, err := defaultSystemLocations("linux", failed); err != nil || len(rels) == 0 {
+		t.Errorf("linux: %q, %v, want the /opt locations, ProgramData not asked", rels, err)
+	}
+	saved := systemLocations
+	t.Cleanup(func() { systemLocations = saved })
+	systemLocations = func() (string, []string, error) { return defaultSystemLocations("windows", failed) }
+	rows, _ := newQuery(nil).systemRows(context.Background(), time.Now().Add(time.Minute),
+		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
+	if len(rows) != 1 || rows[0].Warning.Code != warnSystemLocationsUnresolved {
+		t.Errorf("rows %+v, want one system_locations_unresolved finding", rows)
 	}
 }
 

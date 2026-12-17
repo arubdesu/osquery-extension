@@ -39,6 +39,7 @@ const (
 	warnSystemBudgetExhausted     warnCode = "system_budget_exhausted"
 	warnSystemCancelled           warnCode = "system_cancelled"
 	warnSystemPathNoRows          warnCode = "system_path_without_rows"
+	warnSystemLocationsUnresolved warnCode = "system_locations_unresolved"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for conda
@@ -139,6 +140,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"locations were read, so some of their environments may not be listed",
 	warnSystemCancelled: "the query was cancelled before or while the system locations were " +
 		"read, so some of their environments may not be listed",
+	warnSystemLocationsUnresolved: "the folder the system locations are in, the ProgramData " +
+		"known folder on Windows, could not be resolved, so the all-users installations were " +
+		"not read and their packages are not listed",
 	warnSystemPathNoRows: "no package row matches the project_path this query names, which is " +
 		"a system location this table reads or a directory in its envs directory: the " +
 		"directory is absent, has no conda-meta, or its environment lists no packages",

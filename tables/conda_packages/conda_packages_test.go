@@ -44,7 +44,7 @@ func noSystem(t *testing.T) {
 	t.Helper()
 	empty := t.TempDir()
 	saved := systemLocations
-	systemLocations = func() (string, []string) { return empty, []string{"opt/miniconda3"} }
+	systemLocations = func() (string, []string, error) { return empty, []string{"opt/miniconda3"}, nil }
 	t.Cleanup(func() { systemLocations = saved })
 }
 
@@ -263,7 +263,9 @@ func TestEnvironmentFindingsMarkItIncomplete(t *testing.T) {
 func TestSystemLocations(t *testing.T) {
 	root := t.TempDir()
 	saved := systemLocations
-	systemLocations = func() (string, []string) { return root, []string{filepath.Join("opt", "miniconda3")} }
+	systemLocations = func() (string, []string, error) {
+		return root, []string{filepath.Join("opt", "miniconda3")}, nil
+	}
 	t.Cleanup(func() { systemLocations = saved })
 	ownedByTest(t)
 	base := filepath.Join(root, "opt", "miniconda3")
