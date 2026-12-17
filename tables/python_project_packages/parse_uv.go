@@ -1689,8 +1689,9 @@ var uvWildcardRe = regexp.MustCompile(`^(?i)v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*$`)
 // space comes `@` and a URL, a parenthesized list of version specifiers, a list of them starting
 // with an operator character and ending at `;` or the end, or nothing. A list may end in a comma.
 // After white space, `;` starts a marker that runs to the end, read as a dependency's, and after a
-// parenthesized list a `#` starts text uv ignores. With nothing after the name, a name that looks
-// like an archive (`.whl`, `.zip`, `.tgz`, `.tar` or `.tar.gz`) is refused.
+// parenthesized list a `#` starts text uv ignores. An `@` with no URL after it is refused. With
+// nothing after the name, a name that looks like an archive (`.whl`, `.zip`, `.tgz`, `.tar` or
+// `.tar.gz`) is refused.
 func pep508Requirement(requirement string) (url, ok bool) {
 	name, rest, ok := pep508NameEnd(requirement)
 	if !ok {
@@ -1713,6 +1714,10 @@ func pep508Requirement(requirement string) (url, ok bool) {
 	parenthesized := false
 	switch {
 	case strings.HasPrefix(rest, "@"):
+		// `parse_url` skips white space, line breaks included, and refuses an empty URL.
+		if strings.TrimLeftFunc(rest[1:], unicode.IsSpace) == "" {
+			return false, false
+		}
 		return true, true
 	case strings.HasPrefix(rest, "("):
 		list, after, closed := strings.Cut(strings.TrimLeftFunc(rest[1:], unicode.IsSpace), ")")

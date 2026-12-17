@@ -100,8 +100,8 @@ func TestUVManifestGroupKeysWithInlinePackages(t *testing.T) {
 // TestUVGroupKeysOrderUnknown: packages written as an inline array have no `[[package]]` headers
 // to tell them apart in the decoder's key list, so which of two keys that normalize to one name uv
 // keeps is not known. Both lists are kept as ones that may declare nothing: the file is unchecked
-// and not malformed when the package only one names is missing, and neither package is called
-// direct.
+// and not malformed when the package only one names is missing, and neither package's
+// relationship is reported.
 func TestUVGroupKeysOrderUnknown(t *testing.T) {
 	for _, withA := range []bool{true, false} {
 		packages := `{ name = "b", version = "1.0", source = { registry = "https://pypi.org/simple" } }, `
@@ -113,12 +113,14 @@ func TestUVGroupKeysOrderUnknown(t *testing.T) {
 			`dev-dependencies = { Dev = [{ name = "a" }], dev = [{ name = "b" }] } }]` + "\n")
 		result := parseUV(data)
 		entries := byName(result)
-		if result.Malformed || result.Unchecked == 0 ||
-			entries["b@1.0"].Relationship == relationshipDirectRoot ||
-			entries["a@1.0"].Relationship == relationshipDirectRoot || len(result.Entries) != len(entries) ||
+		if result.Malformed || result.Unchecked == 0 || len(result.Entries) != len(entries) ||
 			entries["b@1.0"].Name == "" || (entries["a@1.0"].Name != "") != withA {
-			t.Errorf("a locked %v: %+v, want b listed, a listed only when locked, nothing direct, "+
-				"and the file unchecked", withA, result)
+			t.Errorf("a locked %v: %+v, want b listed, a listed only when locked, and the file "+
+				"unchecked", withA, result)
+		}
+		// Whether each is declared is not known, so its relationship is withheld, not indirect.
+		if entries["b@1.0"].Relationship != "" || (withA && entries["a@1.0"].Relationship != "") {
+			t.Errorf("a locked %v: %+v, want the relationships withheld", withA, result)
 		}
 	}
 }

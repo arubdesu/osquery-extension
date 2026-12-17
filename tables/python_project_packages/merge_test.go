@@ -471,8 +471,10 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 			for key, expected := range testCase.want {
 				keyName, tag, _ := strings.Cut(key, "@")
 				version, versioned := strings.CutPrefix(tag, "=")
-				hashOK := (expected.hash == "") == (len(entry.Hashes) == 0) &&
-					(expected.hash == "" || strings.HasSuffix(entry.Hashes[0], expected.hash))
+				// The whole list is compared, so a later record's hash appended to the first
+				// record's fails.
+				hashOK := (expected.hash == "" && len(entry.Hashes) == 0) ||
+					(len(entry.Hashes) == 1 && strings.HasSuffix(entry.Hashes[0], expected.hash))
 				if keyName == entry.Name && !used[key] && (!versioned ||
 					entry.Version == version) &&
 					strings.Join(entry.Groups, ",") == expected.groups &&
@@ -1872,6 +1874,11 @@ func TestPipenvDependencyGroupsMarker(t *testing.T) {
 		`"markers": "os_name == 'a\\\\b' and 'dev' in dependency_groups"`:                                              "unchecked",
 		`"markers": "os_name == 'a\\\\b' and 'dev' in dependency_groups and"`:                                          "dropped",
 		`"markers": "` + deep + `"`:                                                                                    "unchecked",
+		// `ast.literal_eval` refuses a raw line break or NUL inside a quoted string (CodeRabbit).
+		`"markers": "'de\nv' in dependency_groups"`:     "dropped",
+		`"markers": "'de\rv' in dependency_groups"`:     "dropped",
+		`"markers": "'de\u0000v' in dependency_groups"`: "dropped",
+		`"markers": "'de\u000bv' in dependency_groups"`: "unchecked",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
@@ -2621,6 +2628,8 @@ func TestPEP508Requirement(t *testing.T) {
 		"idna @ https://example.com/idna.whl": {true, true},
 		"idna[a]@file:///srv/idna":            {true, true},
 		"idna,":                               {false, false},
+		"idna @":                              {false, false},
+		"idna @ \n\t":                         {false, false},
 		"idna (,)":                            {false, false},
 		"idna (>=1":                           {false, false},
 		"idna >=1 # comment":                  {false, false},
@@ -2989,7 +2998,9 @@ func TestUVMarkedRequirementOnOnePackage(t *testing.T) {
 
 // TestPipenvPipArgsFromAnEarlierLine: `_pip_args_for_dependency` also takes `pip_args` from an
 // earlier entry of the category whose requirement line is the package's, which this table does
-// not build, so a package after an entry with `pip_args` pipenv uses has neither kind nor host.
+// not build, so a package after a `file` or `path` entry with `pip_args` pipenv uses has neither
+// kind nor host. An index or repository entry's line starts with its own name, so a package after
+// one keeps its host (CodeRabbit).
 func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 	args := `"pip_args": ["--index-url", "https://other.example/simple"]`
 	foo := `"foo": {"version": "==1.0"}`
@@ -2998,8 +3009,11 @@ func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 		dropped       int
 	}{
 		"path alias before":  {`"alias": {"path": "foo==1.0", ` + args + `}, ` + foo, "", 1},
-		"index entry before": {`"bar": {"version": "==2.0", ` + args + `}, ` + foo, "", 2},
-		"alias after":        {foo + `, "alias": {"path": "foo==1.0", ` + args + `}`, "pypi.org", 0},
+		"index entry before": {`"bar": {"version": "==2.0", ` + args + `}, ` + foo, "pypi.org", 1},
+		"repository entry before": {`"bar": {"version": "==2.0", "git": "https://x.example/r", ` + args + `}, ` + foo,
+			"pypi.org", 0},
+		"file entry before": {`"alias": {"file": "foo==1.0", ` + args + `}, ` + foo, "", 1},
+		"alias after":       {foo + `, "alias": {"path": "foo==1.0", ` + args + `}`, "pypi.org", 0},
 		"ignored pip_args": {`"alias": {"path": "foo==1.0", "pip_args": [1]}, ` + foo,
 			"pypi.org", 0},
 	} {
@@ -4119,6 +4133,33 @@ func TestPipenvCategoryLineSplit(t *testing.T) {
 		if splits && result.DroppedValues < 3 {
 			t.Errorf("%s: %d dropped values, want each withheld location counted", splitter,
 				result.DroppedValues)
+		}
+	}
+}
+
+// TestPipenvLineArchiveTail: pipenv reads an index package's requirement line as a file when the
+// whole line ends in one of INSTALLABLE_EXTENSIONS, so only the text the line ends with is
+// checked: a name `demo.whl` followed by a version keeps its host, and one the line ends with
+// withholds it.
+func TestPipenvLineArchiveTail(t *testing.T) {
+	for fields, host := range map[string]string{
+		`"demo.whl": {"version": "==1.0"}`:                                            "pypi.org",
+		`"demo.whl": {"version": "==1.0", "extras": []}`:                              "pypi.org",
+		`"demo": {"version": "==1.0", "markers": "os_name == 'a.whl'", "hashes": []}`: "pypi.org",
+		`"demo": {"version": "==1.0", "hashes": ["x.tgz"]}`:                           "",
+		`"demo": {"version": "==1.0", "hashes": ["x.tgz", "y"]}`:                      "pypi.org",
+		`"demo": {"version": "==1.0", "hashes": {"x.tgz": 1}}`:                        "",
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
+			`"default": {` + fields + `}}`))
+		for _, entry := range result.Entries {
+			if entry.Host != host {
+				t.Errorf("%s: %+v, want host %q", fields, entry, host)
+			}
+		}
+		if len(result.Entries) != 1 {
+			t.Errorf("%s: %+v, want one row", fields, result)
 		}
 	}
 }

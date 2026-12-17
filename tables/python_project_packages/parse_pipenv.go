@@ -732,14 +732,92 @@ func pipenvLineRenamed(entry pipenvEntry) bool {
 			return true
 		}
 	}
+	archive := func(text string) bool {
+		return slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
+			return strings.HasSuffix(text, extension)
+		})
+	}
+	// Only the end of the whole line is read for an extension, so only the text the line ends
+	// with is checked, or every text when that is not known.
+	tail, tailKnown := pipenvLineTail(entry)
+	if tailKnown && archive(tail) {
+		return true
+	}
 	found, ok := pipenvLineTexts(entry, func(text string) bool {
 		return strings.Contains(text, "--index") || strings.Contains(text, " -i ") ||
-			strings.Contains(text, "@") || strings.Contains(text, "${") ||
-			slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
-				return strings.HasSuffix(text, extension)
-			})
+			strings.Contains(text, "@") || strings.Contains(text, "${") || (!tailKnown && archive(text))
 	})
 	return !ok || found
+}
+
+// pipenvLineTail returns the text an index package's requirement line ends with, as
+// `requirement_from_lockfile` joins `name[extras]version; markers --hash=...`: the last hash of a
+// `hashes` list, or `--hash=` for an empty one, else the marker, or `)` when `markers` and
+// `os_markers` are both true, else a version other than `*`, else `]` for `extras`, else the
+// name. It reports false for a value of another type, whose text is not followed here.
+func pipenvLineTail(entry pipenvEntry) (string, bool) {
+	// text decodes a string value, the common one with no escape without a decoder, as this runs
+	// for every index entry. A value that is not a string is not followed.
+	text := func(raw []byte) (string, bool) {
+		raw = bytes.TrimSpace(raw)
+		if len(raw) >= 2 && raw[0] == '"' && bytes.IndexByte(raw, '\\') < 0 {
+			return string(raw[1 : len(raw)-1]), true
+		}
+		var value string
+		return value, jsonFirst(raw) == '"' && json.Unmarshal(raw, &value) == nil
+	}
+	if raw, present := entry.fields["hashes"]; present {
+		if jsonFirst(raw) != '[' {
+			return "", false
+		}
+		last := "--hash="
+		decoder := pipenvTokens(raw)
+		if _, err := decoder.ReadToken(); err != nil {
+			return "", false
+		}
+		for kind := decoder.PeekKind(); kind != ']'; kind = decoder.PeekKind() {
+			token, err := decoder.ReadToken()
+			if err != nil || kind != '"' {
+				return "", false
+			}
+			last = token.String()
+		}
+		return last, true
+	}
+	var markers []string
+	for _, key := range []string{"os_markers", "markers"} {
+		raw, present := entry.fields[key]
+		if !present {
+			continue
+		}
+		value, ok := text(raw)
+		switch {
+		case ok && value == "":
+		case ok:
+			markers = append(markers, value)
+		case !jsonFalsy(raw):
+			return "", false
+		}
+	}
+	switch len(markers) {
+	case 2:
+		return ")", true
+	case 1:
+		return markers[0], true
+	}
+	if raw, present := entry.fields["version"]; present {
+		version, ok := text(raw)
+		switch {
+		case ok && version != "" && version != "*":
+			return version, true
+		case !ok && !jsonFalsy(raw):
+			return "", false
+		}
+	}
+	if _, present := entry.fields["extras"]; present {
+		return "]", true
+	}
+	return entry.name, true
 }
 
 // pipenvKeyToken reads an object key and returns it decoded and as the key Python compares. Go's
@@ -1132,10 +1210,12 @@ func pletteCategory(decoder *json.Decoder, data []byte) (bool, bool) {
 
 // pipenvPipArgs sets each entry's pipArgs as `_pip_args_for_dependency` (pipenv/routines/
 // install.py) finds them: from the first entry of the category whose name, in lowercase with `-`
-// and `.` as `_`, is the entry's, or whose requirement line (`requirement_from_lockfile`) is the
-// entry's, with none when that entry is not an object. This table does not build requirement
-// lines, so an entry whose first spelling comes after an entry with `pip_args` pipenv uses, or one
-// replaced past the budget, may take them too. Each entry's value is read once.
+// and `.` as `_`, is the entry's, or whose requirement line (`requirement_from_lockfile`, with no
+// hashes or markers) is the entry's, with none when that entry is not an object. A repository or
+// index entry's line starts with its own name, so only a `file` or `path` entry's line, which is
+// its location, can be another entry's line. This table does not build requirement lines, so an
+// entry whose first spelling comes after a `file` or `path` entry with `pip_args` pipenv uses, or
+// after one replaced past the budget, may take them too. Each entry's value is read once.
 func pipenvPipArgs(entries []pipenvEntry) {
 	first := make(map[string]bool, len(entries))
 	earlier := false
@@ -1156,7 +1236,9 @@ func pipenvPipArgs(entries []pipenvEntry) {
 			first[key] = answer
 		}
 		entries[index].pipArgs = answer
-		earlier = earlier || used
+		local := !pipenvHasAnyKey(entries[index].fields, pipenvVCSKeys...) &&
+			pipenvHasAnyKey(entries[index].fields, "file", "path")
+		earlier = earlier || entries[index].replaced || (used && local)
 	}
 }
 

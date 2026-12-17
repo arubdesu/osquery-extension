@@ -243,6 +243,20 @@ func TestPoetryMarkerSharedForms(t *testing.T) {
 			t.Errorf("after %q: unchecked %v, want %v", first, unchecked, want)
 		}
 	}
+	// `SingleMarker._key` holds `os_name in " a"` with its leading white space removed and
+	// `" a" in os_name` as written, so only values read alike share a key (CodeRabbit).
+	for pair, want := range map[[2]string]bool{
+		{`os_name in " a"`, `"a" in os_name`}:  true,
+		{`os_name in "a "`, `"a " in os_name`}: true,
+		{`os_name in "a"`, `" a" in os_name`}:  false,
+		{`os_name in "a"`, `"a " in os_name`}:  false,
+	} {
+		forms := map[string]uint8{}
+		poetryMarkerShared(pair[0], forms)
+		if _, unchecked := poetryMarkerShared(pair[1], forms); unchecked != want {
+			t.Errorf("%q after %q: unchecked %v, want %v", pair[1], pair[0], unchecked, want)
+		}
+	}
 }
 
 // TestPoetryDependencyMarkersFirst: Poetry 2.5.3's installer builds `locked_repository`, which

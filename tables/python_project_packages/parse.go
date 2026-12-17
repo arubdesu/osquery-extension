@@ -1307,6 +1307,13 @@ func decodeTOMLKeys(data []byte) (map[string]any, toml.MetaData, parseResult, bo
 		var parseErr toml.ParseError
 		if errors.As(err, &parseErr) {
 			result.ErrorLine = parseErr.Position.Line
+			// At the end of the input the lexer reports the last byte as the error's start and,
+			// for an error such as an escape cut short, the line before the one it is on
+			// (`errorPrevLine`), so the line is taken from that byte, which the decoder counts
+			// from past the byte order mark.
+			if start := parseErr.Position.Start; start == len(scanned)-1 {
+				result.ErrorLine = 1 + bytes.Count(scanned[:start], []byte("\n"))
+			}
 			// The decoder stops at the first error, so the file up to the number is TOML.
 			if strings.HasSuffix(parseErr.Message, " is out of range for int64") ||
 				strings.HasSuffix(parseErr.Message, " is out of range for float64") {

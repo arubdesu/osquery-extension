@@ -2597,3 +2597,22 @@ func TestTOMLBareCarriageReturn(t *testing.T) {
 		}
 	}
 }
+
+// TestTOMLErrorLineAtEnd: the decoder reports an error at the end of the input, such as an escape
+// cut short, on the line before the one it is on when the file has no final line feed, so the
+// line is taken from the last byte (CodeRabbit). An error after a final line feed keeps its line.
+func TestTOMLErrorLineAtEnd(t *testing.T) {
+	for data, line := range map[string]int{
+		"a = 1\nb = \"x\\":             2,
+		"a = \"x\\":                    1,
+		"\xef\xbb\xbfa = 1\nb = \"x\\": 2,
+		"a = 1\nb = \"x":               2,
+		"a = 1\nb =\n":                 2,
+		"a = 1\n\nb = \"x\\u00\"\n":    3,
+	} {
+		_, result, ok := decodeTOML([]byte(data))
+		if ok || !result.Malformed || result.ErrorLine != line {
+			t.Errorf("%q: %+v, want malformed at line %d", data, result, line)
+		}
+	}
+}

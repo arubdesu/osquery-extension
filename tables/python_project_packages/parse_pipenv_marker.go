@@ -35,8 +35,9 @@ var (
 const pipMarkerDepth = 100
 
 // pipMarkerParser reads one marker. quotedUndecided is set for a quoted string with a `\` or a
-// control character other than a tab, which `ast.literal_eval` reads by rules this table does
-// not follow, and deep for nesting past pipMarkerDepth.
+// control character other than a tab, a line feed, a carriage return or NUL, which
+// `ast.literal_eval` reads by rules this table does not follow, and deep for nesting past
+// pipMarkerDepth.
 type pipMarkerParser struct {
 	source                string
 	position              int
@@ -149,6 +150,12 @@ func (parser *pipMarkerParser) variable() (string, bool) {
 	}
 	quoted, found := parser.match(pipMarkerQuoted)
 	if !found {
+		return "", false
+	}
+	// packaging passes the quoted string to `ast.literal_eval` (`process_python_str`), which
+	// refuses a line feed or carriage return, which ends a Python string literal, and a NUL
+	// byte, so such a string fails the parse whatever else it has.
+	if strings.ContainsAny(quoted, "\n\r\x00") {
 		return "", false
 	}
 	if strings.ContainsFunc(quoted, func(char rune) bool {
