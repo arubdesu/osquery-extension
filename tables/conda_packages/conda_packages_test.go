@@ -122,7 +122,7 @@ func TestListsHomeEnvironments(t *testing.T) {
 	base := filepath.Join(home, "miniforge3")
 	writeRecord(t, base, "openssl", "3.4.0", "h39f12f2_0")
 	testutil.WriteFile(t, filepath.Join(base, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: "+filepath.Join(base, "bin", "conda")+" install openssl\n# conda version: 26.11.0\n"+
+		"# cmd: /opt/miniforge3/bin/conda install openssl\n# conda version: 26.11.0\n"+
 		"+conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0\n")
 	writeRecord(t, filepath.Join(base, envsDir, "ml"), "libblas", "3.9.0", "26_osxarm64_openblas")
 	writeRecord(t, filepath.Join(home, ".conda", "envs", "tools"), "ripgrep", "14.1.1", "h0716509_0")
