@@ -602,13 +602,8 @@ func pipenvVCSLocation(entry pipenvEntry, vcs, value string, prefixRequired bool
 			}
 		}
 	}
-	if raw, present := entry.fields["extras"]; present {
-		var extras []string
-		if json.Unmarshal(raw, &extras) != nil || slices.ContainsFunc(extras, func(extra string) bool {
-			return !nameRe.MatchString(extra)
-		}) {
-			return withheld, false
-		}
+	if raw, present := entry.fields["extras"]; present && !pipenvNameList(raw) {
+		return withheld, false
 	}
 	for _, key := range []string{"markers", "os_markers"} {
 		raw, present := entry.fields[key]
@@ -626,6 +621,36 @@ func pipenvVCSLocation(entry pipenvEntry, vcs, value string, prefixRequired bool
 		found.Kind = kindGit
 	}
 	return found, clean
+}
+
+// pipenvNameList reports whether a JSON value is a list whose items are all strings PEP 508 reads
+// as names. It reads the list a token at a time, so a long list is never decoded into a slice.
+func pipenvNameList(raw []byte) bool {
+	decoder := pipenvTokens(raw)
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != '[' {
+		return false
+	}
+	for kind := decoder.PeekKind(); kind != ']'; kind = decoder.PeekKind() {
+		if kind != '"' {
+			return false
+		}
+		// The value is read in place, and only one with an escape is decoded, so an item costs
+		// no allocation.
+		value, err := decoder.ReadValue()
+		if err != nil {
+			return false
+		}
+		text := []byte(value[1 : len(value)-1])
+		if bytes.IndexByte(text, '\\') >= 0 {
+			if text, err = jsontext.AppendUnquote(nil, value); err != nil {
+				return false
+			}
+		}
+		if !nameRe.Match(text) {
+			return false
+		}
+	}
+	return true
 }
 
 // pipenvVCSMarkerKeeps reports whether pip's requirements file reading keeps a marker string as

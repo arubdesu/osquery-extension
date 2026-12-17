@@ -171,3 +171,50 @@ func TestPipenvPastCapAllocation(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvVCSExtrasAllocation: a long `extras` list of a repository pin, or of a `file` with a
+// `{vcs}+` prefix, in a file with two sources, is checked as PEP 508 names a token at a time for
+// each listing, so the parse allocates at most eight times the file's size and the package keeps
+// its host. Decoding the list into a slice of strings for each listing allocated about 70 times
+// it (Sol).
+func TestPipenvVCSExtrasAllocation(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	head := `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "a", "url": "https://a.example/simple"}, ` +
+		`{"name": "b", "url": "https://b.example/simple"}]}, "default": {"demo": {"version": "==1", `
+	extras := `"extras": ["a"` + strings.Repeat(`,"a"`, 1_000_000) + `]}}}`
+	for name, data := range map[string][]byte{
+		"git":         []byte(head + `"git": "https://github.com/o/r.git", ` + extras),
+		"file prefix": []byte(head + `"file": "git+https://github.com/o/r.git", ` + extras),
+	} {
+		result, allocated := allocatedBy(parsePipenv, data)
+		t.Logf("%s: %d-byte file, %d bytes allocated", name, len(data), allocated)
+		if entry := byName(result)["demo@1"]; entry.Host != "github.com" || result.DroppedValues != 0 {
+			t.Fatalf("%s: %+v, want demo from github.com with nothing dropped", name, result)
+		}
+		if limit := uint64(8 * len(data)); allocated > limit {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, limit)
+		}
+	}
+}
+
+// TestPipenvNameList: an `extras` list of a repository is a list of PEP 508 names, escaped ones
+// included.
+func TestPipenvNameList(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`[]`:               true,
+		`["a", "b.c-d_e"]`: true,
+		`["a"]`:            true,
+		`["a", ""]`:        false,
+		`["-a"]`:           false,
+		`["a b"]`:          false,
+		`["\ud800"]`:       false,
+		`[1]`:              false,
+		`"a"`:              false,
+	} {
+		if got := pipenvNameList([]byte(raw)); got != want {
+			t.Errorf("%s: %v, want %v", raw, got, want)
+		}
+	}
+}
