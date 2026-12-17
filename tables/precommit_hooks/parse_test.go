@@ -683,6 +683,21 @@ func TestRepoLocation(t *testing.T) {
 		{"[::1]:org/repo", kindGit, "", false},
 		{"[git@example.com:2222]", kindGit, "", false},
 		{"[example.com:org/repo", kindGit, "", false},
+		// git reads an ssh or git URL with a bracketed host the same way (parse_connect_url and
+		// get_host_and_port in connect.c), and connects to a git URL's host as it is.
+		{"git://[example.com]:9418/org/hooks", kindGit, "example.com:9418", true},
+		{"git://[example.com]/org/hooks", kindGit, "example.com", true},
+		{"ssh://git@[example.com]:22/org/hooks", kindGit, "example.com:22", true},
+		{"ssh://[git@example.com]:22/org/hooks", kindGit, "example.com:22", true},
+		{"ssh://[git@example.com:22]/org/hooks", kindGit, "example.com:22", true},
+		{"ssh://alice@[example.com]/org/hooks", kindGit, "example.com", false},
+		{"ssh://[example.com]/org/hooks?x", kindGit, "example.com", false},
+		{"git://[example.com:9418]/org/hooks", kindGit, "", false},
+		{"git://git@[example.com]/org/hooks", kindGit, "", false},
+		{"ssh://[::1]/org/hooks", kindGit, "", false},
+		{"ssh://[git%40example.com]/org/hooks", kindGit, "", false},
+		{"ssh://[example.com]", kindGit, "", false},
+		{"https://[example.com]/org/hooks", kindRemote, "", false},
 		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
 		// 0 there), and a host in uppercase is left out.
 		{`C:\hooks`, kindGit, "", false},

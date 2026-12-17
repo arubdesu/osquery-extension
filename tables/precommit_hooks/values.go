@@ -165,6 +165,10 @@ func repoLocation(raw string) (location, bool) {
 	default:
 		return location{}, false
 	}
+	if hostText := rest[2:]; kind == kindGit &&
+		(strings.HasPrefix(hostText, "[") || strings.Contains(hostText, "@[")) {
+		return bracketedURLLocation(scheme, hostText, clean)
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return location{Kind: kind}, false
@@ -184,40 +188,105 @@ func repoLocation(raw string) (location, bool) {
 // scpLocation reads an scp-like address, which git reads as ssh (parse_connect_url in
 // connect.c). git refuses one with `://` in it, as it reads the text before that as a scheme. The
 // host ends at the first colon, or at the first colon after a `]` that closes a `[` at the start
-// or after the first `@[`, and git removes those brackets and anything between the `]` and the
-// colon (host_end). A port follows the first colon left in the host when the rest is a number
-// below 65536 (get_port), and ssh splits what remains into a user and a host at its last `@`. So
-// `[git@example.com:2222]:org/repo` has the host `example.com:2222`, and the host of
-// `[git@2001:db8::1]:org/repo`, an IPv6 address, is not reported.
+// or after the first `@[` (unbracket).
 func scpLocation(raw string, clean bool) (location, bool) {
 	if strings.Contains(raw, "://") {
 		return location{}, false
 	}
+	userHost, after, bracketed := unbracket(raw)
+	if !bracketed {
+		userHost, after = raw[:strings.IndexByte(raw, ':')], ""
+	} else if pathStart := strings.IndexByte(after, ':'); pathStart >= 0 {
+		after = after[:pathStart]
+	} else {
+		// git finds no path.
+		return location{Kind: kindGit}, false
+	}
+	return sshLocation(userHost, after, clean)
+}
+
+// bracketedURLLocation reads the host of an ssh or git URL whose host and port, the text after
+// the `://`, start with a `[` or have an `@[`. git reads such a URL itself, not as a URL parser
+// does: it removes the brackets (unbracket), and the host and port end at the first `/` after the
+// `]` (parse_connect_url in connect.c). ssh then splits a user from the host (sshLocation), and git
+// connects to a git URL's host as it is, so a git URL with a user or with a colon left in the host
+// has no host this table reports. A `?` anywhere in the text is read as a query. git decodes `%` escapes before it reads the URL, so a host and
+// port with a `%` in it is not reported.
+func bracketedURLLocation(scheme, hostText string, clean bool) (location, bool) {
+	userHost, after, bracketed := unbracket(hostText)
+	pathStart := strings.IndexByte(after, '/')
+	if !bracketed || pathStart < 0 {
+		// git finds no path.
+		return location{Kind: kindGit}, false
+	}
+	after = after[:pathStart]
+	clean = clean && !strings.Contains(hostText, "?")
+	if strings.Contains(userHost+after, "%") {
+		return location{Kind: kindGit}, false
+	}
+	if scheme != "git" {
+		return sshLocation(userHost, after, clean)
+	}
+	if strings.ContainsAny(userHost, "@:") {
+		return location{Kind: kindGit}, false
+	}
+	if port, found := portAfter(after); found {
+		return locate(kindGit, userHost+":"+port, clean)
+	}
+	return locate(kindGit, userHost, clean)
+}
+
+// unbracket removes the `[` at the start of text, or after its first `@[`, and the first `]`
+// after it, as git does before it reads a host (host_end in connect.c). git reads the text from
+// the `[` on, so the text before the `@` and the brackets is kept as a user, and returns what is
+// after the `]` separately, as after. bracketed is false when text has no such `[` and `]`.
+func unbracket(text string) (userHost, after string, bracketed bool) {
 	start := 0
-	if at := strings.Index(raw, "@["); at >= 0 {
+	if at := strings.Index(text, "@["); at >= 0 {
 		start = at + 1
 	}
-	userHost := raw[:strings.IndexByte(raw, ':')]
-	if strings.HasPrefix(raw[start:], "[") {
-		if end := strings.IndexByte(raw[start:], ']'); end > 0 {
-			end += start
-			if !strings.Contains(raw[end:], ":") {
-				// git finds no path.
-				return location{Kind: kindGit}, false
-			}
-			userHost = raw[:start] + raw[start+1:end]
-		}
+	if !strings.HasPrefix(text[start:], "[") {
+		return text, "", false
 	}
-	port := ""
-	if before, after, found := strings.Cut(userHost, ":"); found && isPort(after) {
-		userHost, port = before, ":"+after
+	end := strings.IndexByte(text[start:], ']')
+	if end < 0 {
+		return text, "", false
+	}
+	end += start
+	return text[:start] + text[start+1:end], text[end+1:], true
+}
+
+// portAfter returns the port in the text after a `]`: a number below 65536 after its first colon
+// (get_host_and_port in connect.c). git keeps none of the rest of that text as the host.
+func portAfter(after string) (string, bool) {
+	if _, port, found := strings.Cut(after, ":"); found && isPort(port) {
+		return port, true
+	}
+	return "", false
+}
+
+// sshLocation reads the host ssh connects to from the user and host git passes it, with the text
+// that came after a `]` git removed. A port follows the first colon of that text, and otherwise
+// the first colon in the host when the rest is a number below 65536 (get_port in connect.c), and
+// ssh splits what remains into a user and a host at its last `@`. So
+// `[git@example.com:2222]:org/repo` has the host `example.com:2222`, and the host of
+// `[git@2001:db8::1]:org/repo`, an IPv6 address, is not reported.
+func sshLocation(userHost, after string, clean bool) (location, bool) {
+	port, found := portAfter(after)
+	if !found {
+		if before, rest, hasColon := strings.Cut(userHost, ":"); hasColon && isPort(rest) {
+			userHost, port, found = before, rest, true
+		}
 	}
 	at := strings.LastIndexByte(userHost, '@')
 	user, host := userHost[:max(at, 0)], userHost[at+1:]
 	if strings.Contains(host, ":") {
 		return location{Kind: kindGit}, false
 	}
-	return locate(kindGit, host+port, clean && (at < 0 || user == "git"))
+	if found {
+		host += ":" + port
+	}
+	return locate(kindGit, host, clean && (at < 0 || user == "git"))
 }
 
 // isPort reports whether text is a port number as git's get_port reads one, in ASCII digits.
