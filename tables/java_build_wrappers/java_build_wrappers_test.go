@@ -499,12 +499,18 @@ func TestMavenPartFileIsUndecided(t *testing.T) {
 
 // TestMavenArchiveDirectory: the jar checks only Files.notExists for its archive, so a directory
 // at the archive's name that is the URL directory's one directory is both the archive and the
-// distribution it runs: installed 1.
+// distribution it runs: installed 1. A directory named corp-maven alone is the archive of the
+// extensionless URL corp-maven, which the jar reuses, and the top directory corp-maven.zip
+// unpacks to, which it downloads again once the zip is gone: installed NULL.
 func TestMavenArchiveDirectory(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
-	homeLayout(t, home, map[string]string{".m2/wrapper/dists/corp-maven/1a1a1a1a/corp-maven.zip/lib": "/"})
+	homeLayout(t, home, map[string]string{
+		".m2/wrapper/dists/corp-maven/1a1a1a1a/corp-maven.zip/lib": "/",
+		".m2/wrapper/dists/corp-maven/2b2b2b2b/corp-maven/lib":     "/",
+	})
 	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != "1a1a1a1a 1 1" {
+	if strings.Join(got, ",") != "1a1a1a1a 1 1,2b2b2b2b  0" ||
+		strings.Count(found, warnSentences[warnInstallUndecided]) != 1 {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }

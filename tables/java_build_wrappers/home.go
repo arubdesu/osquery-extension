@@ -435,8 +435,9 @@ const windowsHashLen = 64
 //     one directory it unpacks. It downloads the archive again, and replaces the directory, when
 //     the archive is gone, and fails when there is more than one directory
 //     (Installer.createDist). It checks only Files.notExists for the archive, so an archive of
-//     any type counts, a FIFO or device included, and one that is a directory is the one
-//     directory. installed is 1 when there is exactly one directory and one archive, and
+//     any type counts, a FIFO or device included. The one directory counts as the archive when
+//     nothing else does and its name has an extension, and leaves installed undecided when it is
+//     named <name> alone, the name an archive with an extension also unpacks to. installed is 1 when there is exactly one directory and one archive, and
 //     undecided when a <name>.part file, which is either the archive or
 //     an unfinished download, is one of the candidates.
 //
@@ -494,9 +495,20 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 		path, matched := mavenFileName(entry, name)
 		part = part || matched && strings.EqualFold(path[len(name):], ".part")
 		return path, matched
-	}, func(fs.FileMode) bool { return true })
+	}, func(mode fs.FileMode) bool { return !mode.IsDir() })
 	if scan.stopped {
 		return false, content, false
+	}
+	// With no other candidate, the one directory can be the archive: one named <name> and an
+	// extension is, as the jar opens it by that path. One named <name> alone is also the top
+	// directory an archive with an extension unpacks to, so it is the archive only for an
+	// extensionless URL, and installed is undecided.
+	if dirArchive, matched := mavenFileName(dirs[0], name); archives == 0 && !archiveUndecided && listed && matched {
+		if dirArchive == name {
+			undecided = true
+		} else {
+			archives = 1
+		}
 	}
 	entry.Installed = installedBit(archives == 1)
 	undecided = undecided || archiveUndecided || archives > 1 || part && archives == 1
