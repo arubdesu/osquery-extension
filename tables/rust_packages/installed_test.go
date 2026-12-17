@@ -270,6 +270,8 @@ func TestInstallKeysComparedAsCargoDoes(t *testing.T) {
 			"tool 1.0.0 (git+https://code.example/r?branch=dev)", true},
 		"github.com with a port": {"tool 1.0.0 (git+http://github.com:8080/Org/Repo)",
 			"tool 1.0.0 (git+https://github.com:8080/org/repo)", true},
+		"escape case on github.com": {"tool 1.0.0 (git+https://github.com/foo/bar%2Egit)",
+			"tool 1.0.0 (git+https://github.com/foo/bar%2egit)", true},
 	} {
 		installs, result := parseInstallRecord([]byte("[v1]\n\"" + pair.v1 + "\" = [\"tool\"]\n"))
 		details := parseInstallDetails([]byte(`{"installs":{"` + pair.v2 + `":` + info + `}}`))
@@ -284,6 +286,12 @@ func TestInstallKeysComparedAsCargoDoes(t *testing.T) {
 		"\"tool 1.0.0 (git+https://github.com:8080/org/repo)\" = [\"b\"]\n"))
 	if len(installs) != 1 || installs[0].entry.BinariesKnown || result.Unchecked != 1 {
 		t.Errorf("one package in two keys: installs = %+v, result = %+v, want one row with no executables", installs, result)
+	}
+	// Two keys whose github.com paths differ only in an escape's case are one row.
+	installs, result = parseInstallRecord([]byte("[v1]\n\"demo 1.0.0 (git+https://github.com/foo/bar%2Egit)\" = [\"a\"]\n" +
+		"\"demo 1.0.0 (git+https://github.com/foo/bar%2egit)\" = [\"b\"]\n"))
+	if len(installs) != 1 || installs[0].entry.BinariesKnown || result.Unchecked != 1 {
+		t.Errorf("escape case on github.com: installs = %+v, result = %+v, want one row with no executables", installs, result)
 	}
 	// Two keys that are one package with different hosts have no host.
 	installs, result = parseInstallRecord([]byte("[v1]\n\"foo 1.0.0 (git+http://github.com:443/org/foo)\" = [\"foo\"]\n" +

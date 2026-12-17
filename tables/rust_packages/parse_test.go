@@ -530,21 +530,30 @@ func TestRecordsCargoReadsAsOnePackage(t *testing.T) {
 	plain := func(name, version, source string) string {
 		return "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\nsource = \"" + source + "\"\n\n"
 	}
-	for name, sources := range map[string][2]string{
-		"a trailing slash": {cratesIO, cratesIO + "/"},
-		"a .git suffix":    {"registry+https://registry.example/index", "registry+https://registry.example/index.git"},
-		"two commits": {"git+https://github.com/o/r?branch=main#" + strings.Repeat("1", 40),
-			"git+https://github.com/o/r?branch=main#" + strings.Repeat("2", 40)},
-		"case on github.com": {"git+https://github.com/org/repo", "git+https://github.com/Org/Repo"},
-		"http on github.com": {"git+http://github.com/org/repo", "git+https://github.com/org/repo"},
+	for name, test := range map[string]struct {
+		sources [2]string
+		host    string
+	}{
+		"a trailing slash": {[2]string{cratesIO, cratesIO + "/"}, "github.com"},
+		"a .git suffix": {[2]string{"registry+https://registry.example/index",
+			"registry+https://registry.example/index.git"}, "registry.example"},
+		"two commits": {[2]string{"git+https://github.com/o/r?branch=main#" + strings.Repeat("1", 40),
+			"git+https://github.com/o/r?branch=main#" + strings.Repeat("2", 40)}, "github.com"},
+		"case on github.com": {[2]string{"git+https://github.com/org/repo", "git+https://github.com/Org/Repo"}, "github.com"},
+		"http on github.com": {[2]string{"git+http://github.com/org/repo", "git+https://github.com/org/repo"}, "github.com"},
+		// CanonicalUrl lowercases a github.com path before it looks for `.git`, so escapes that
+		// differ only in case are one source, and `%2e` is not a `.`.
+		"escape case on github.com": {[2]string{"git+https://github.com/foo/bar%2Egit",
+			"git+https://github.com/foo/bar%2egit"}, "github.com"},
 	} {
+		sources := test.sources
 		first := strings.Replace(plain("idna", "1.0.3", sources[0]), "\n\n", "\nchecksum = \""+testChecksum+"\"\n\n", 1)
 		second := strings.Replace(plain("idna", "1.0.3", sources[1]), "\n\n", "\nchecksum = \""+strings.Repeat("b", 64)+"\"\n\n", 1)
 		result := parseText(cargoLock(first, second))
 		idna, _ := entryNamed(result, "idna")
 		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != 1 || idna.ChecksumRecorded ||
-			idna.Checksum != "" || !idna.ChecksumUnknown || idna.Host != "github.com" && !strings.Contains(sources[0], "registry.example") {
-			t.Errorf("%s: %+v, want one row with no checksum and one unchecked value", name, result)
+			idna.Checksum != "" || !idna.ChecksumUnknown || idna.Host != test.host {
+			t.Errorf("%s: %+v, want one row from %s with no checksum and one unchecked value", name, result, test.host)
 		}
 	}
 	// Two commits of one repository and branch are one package, so an edge with no source names it

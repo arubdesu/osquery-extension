@@ -1254,3 +1254,32 @@ func TestDeclarationsMatchTheLockFile(t *testing.T) {
 		}
 	}
 }
+
+// TestAnExcludeCoversTheDirectoriesUnderIt: Cargo's is_excluded compares by Path::starts_with, so
+// an exclude entry covers every directory under it, and a members entry as written that starts a
+// directory keeps it a member.
+func TestAnExcludeCoversTheDirectoriesUnderIt(t *testing.T) {
+	member := func(name string) string {
+		return "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\n"
+	}
+	files := map[string]string{
+		"crates/keep/pkg/Cargo.toml":    member("pkg"),
+		"crates/skip/nested/Cargo.toml": member("nested"),
+		"crates/skipper/x/Cargo.toml":   member("x"),
+	}
+	for members, want := range map[string]string{
+		`"crates/*/*"`:                       "crates/keep/pkg,crates/skipper/x",
+		`"crates/*/*", "crates/skip/nested"`: "crates/keep/pkg,crates/skip/nested,crates/skipper/x",
+	} {
+		root, _ := parseManifest([]byte("[workspace]\nmembers = [" + members + "]\nexclude = [\"crates/skip\"]\n"))
+		found := findMembers(root, memoryReader(files, nil, 100))
+		var dirs []string
+		for _, workspaceMember := range found.members {
+			dirs = append(dirs, workspaceMember.dir)
+		}
+		sort.Strings(dirs)
+		if found.verdict != manifestRead || strings.Join(dirs, ",") != want {
+			t.Errorf("members %s: %v, verdict %d, want %s", members, dirs, found.verdict, want)
+		}
+	}
+}
