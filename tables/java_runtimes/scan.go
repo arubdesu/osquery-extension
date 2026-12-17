@@ -620,12 +620,13 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 // For step 2 every directory in it is probed for its storage before anything in it is opened. The
 // listing order is not established here, so one directory with a Contents/Home is the home, and
 // with more than one each is read and the directory is counted in java_gradle_home_undecided. A
-// directory whose Contents/Home has no release file is counted in java_home_not_found. The
-// directory's own release file (step 3) is read only when no directory in it could have a
-// Contents/Home: one stored elsewhere or that could not be probed, one dropped for its name with
-// a Contents/Home or a *.jdk name, a counted outside link, which Gradle follows when it leads to
-// a directory, a link to a path below a directory in it whose Contents/Home may be there, which is
-// counted, and a truncated listing each leave it undecided, and it is not read. An entry with no *.jdk directory and nothing
+// directory whose Contents/Home has no release file is counted in java_home_not_found. Gradle's
+// listFiles(File::isDirectory) follows links, so each link in it that may lead to a Contents/Home,
+// an outside link or one linkedHomes counts, is counted once and leaves the rows of steps 2 and 3
+// incomplete. The directory's own release file (step 3) is read only when no directory in it could
+// have a Contents/Home: one stored elsewhere or that could not be probed, one dropped for its name
+// with a Contents/Home or a *.jdk name, a counted link and a truncated listing each leave it
+// undecided, and it is not read. An entry with no *.jdk directory and nothing
 // found by these steps is listed one level further by entry, because Gradle 8.8 and earlier keep
 // the archive's top directory below it, and then the directories that leave its release file
 // undecided are counted there, not here. refused is the outside links, counted whether or not a
@@ -651,6 +652,8 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 	var homes []string
 	var undecided []projectscan.Warning
 	undecidedDropped := 0
+	// local is the directories probed here whose name is reported, which linkedHomes may open.
+	local := map[string]bool{}
 	for _, name := range dir.subdirs {
 		if !rd.proceed() {
 			return result(true, true)
@@ -675,6 +678,7 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 			undecidedDropped += btoi(isBundle(name) || rd.hasHome(subRel))
 			continue
 		}
+		local[name] = true
 		if rd.hasHome(subRel) {
 			homes = append(homes, name)
 		}
@@ -711,6 +715,15 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 			return result(true, true)
 		}
 	}
+	// Gradle's listFiles(File::isDirectory) follows links, so a link in the directory whose path
+	// may have a Contents/Home may be the home Gradle takes, in a listing order this scan does not
+	// establish, and it is counted, beside a home found in step 2 too.
+	linked, halted := rd.linkedHomes(dirRel, dir, local)
+	if halted {
+		tally.merge(taken)
+		return result(true, true)
+	}
+	tally.refused += linked
 	if len(taken) > 0 || !later {
 		tally.findings = append(tally.findings, undecided...)
 		tally.dropped += undecidedDropped
@@ -722,16 +735,10 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 		tally.merge(taken)
 		return result(true, false)
 	}
-	// Gradle's listFiles(File::isDirectory) follows links, so an outside link, whatever its name,
-	// may be a directory whose Contents/Home Gradle takes, and so may a directory past the cap of a
-	// truncated listing. Each leaves step 3 undecided too.
-	if len(undecided) > 0 || undecidedDropped > 0 || dir.outside > 0 || dir.truncated {
-		return result(!later, false)
-	}
-	if deeper, halted := rd.deepForwards(dirRel, dir); halted {
-		return result(true, true)
-	} else if deeper > 0 {
-		tally.refused += deeper
+	// An outside link, whatever its name, may be a directory whose Contents/Home Gradle takes, and
+	// so may a directory past the cap of a truncated listing. Each leaves step 3 undecided too.
+	if len(undecided) > 0 || undecidedDropped > 0 || dir.outside > 0 || dir.truncated ||
+		linked > 0 {
 		return result(!later, false)
 	}
 	rows, refusedHome, done, halted := rd.runtime(loc, dirRel)
@@ -755,16 +762,21 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 	return result(true, false)
 }
 
-// deepForwards counts the links the survey found naming a path below a subdirectory, such as
-// current -> a/jdk-21, whose Contents/Home may be there. Gradle follows a link to a directory, so
-// that Contents/Home would be its home, which this scan does not read through the link. A link
-// naming a subdirectory itself names one step 2 already looked in. stopped reports that the budget
-// ran out first.
-func (rd reader) deepForwards(dirRel string, dir gradleDir) (count int, stopped bool) {
+// linkedHomes counts the links the survey found naming a path in a directory beside them whose
+// Contents/Home may be there, such as current -> a/jdk-21 or current -> jdk-17. The link itself
+// is not followed: the path its text names is opened with links refused, and only when its first
+// element is in local, so a link into a directory stored elsewhere, not probed or dropped for its
+// name is counted without opening anything. A link whose path has no Contents/Home, such as a
+// Zulu archive's bin -> zulu-17.jdk/Contents/Home/bin or its release link, is not one Gradle
+// takes. stopped reports that the budget ran out first.
+func (rd reader) linkedHomes(dirRel string, dir gradleDir, local map[string]bool) (count int,
+	stopped bool) {
 	dirPath := filepath.Join(rd.base, dirRel)
-	for _, target := range dir.forwarding {
-		rel := linkedRelease(dirPath, ".", target)
-		if !strings.Contains(rel, "/") || strings.HasPrefix(rel, "..") {
+	names := slices.Sorted(maps.Keys(dir.forwarding))
+	for _, name := range names {
+		rel := linkedRelease(dirPath, ".", dir.forwarding[name])
+		if first, _, _ := strings.Cut(rel, "/"); !local[first] {
+			count++
 			continue
 		}
 		if !rd.proceed() {

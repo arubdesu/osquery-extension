@@ -1339,6 +1339,41 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			dirs:     []string{"zulu-17.jdk"},
 			links:    map[string]string{"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin")},
 			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		// Gradle follows a link to a directory in an order this scan does not establish, so a link
+		// whose path has a Contents/Home leaves a home found in step 2 incomplete.
+		"8.9: a link below a directory with a Contents/Home beside a directory with one": {
+			loc: gradle, top: "mixed",
+			files: map[string]string{filepath.Join("jdk-17", contentsRelease): `JAVA_VERSION="17.0.6"`,
+				filepath.Join("a", "jdk-21", contentsRelease): `JAVA_VERSION="21.0.2"`},
+			links:    map[string]string{"current": filepath.Join("a", "jdk-21")},
+			homes:    []string{filepath.Join("jdk-17", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.8: a link below a directory with a Contents/Home beside a directory with one": {
+			loc: gradle, top: filepath.Join("download", "mixed"),
+			files: map[string]string{filepath.Join("jdk-17", contentsRelease): `JAVA_VERSION="17.0.6"`,
+				filepath.Join("a", "jdk-21", contentsRelease): `JAVA_VERSION="21.0.2"`},
+			links:    map[string]string{"current": filepath.Join("a", "jdk-21")},
+			homes:    []string{filepath.Join("jdk-17", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a link to a directory with a Contents/Home beside it": {loc: gradle, top: "jdk-17",
+			files:    map[string]string{filepath.Join("jdk-17.0.6", contentsRelease): zuluRelease},
+			links:    map[string]string{"current": "jdk-17.0.6"},
+			homes:    []string{filepath.Join("jdk-17.0.6", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: an outside link and a link below a directory with a Contents/Home": {loc: gradle,
+			top: "jdk-17",
+			files: map[string]string{releaseFile: zuluRelease,
+				filepath.Join("a", "jdk-21", contentsRelease): zuluRelease},
+			links: map[string]string{"current": filepath.Join("a", "jdk-21"),
+				"escape": "/nonexistent/jdk"},
+			homes:    []string{filepath.Join("a", "jdk-21", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 2}}},
+		"8.9: a Zulu archive's links into its bundle": {loc: gradle, top: "azul-17",
+			files: map[string]string{filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease},
+			dirs:  []string{filepath.Join("zulu-17.jdk", bundleHome, "bin")},
+			links: map[string]string{"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin"),
+				releaseFile: filepath.Join("zulu-17.jdk", contentsRelease)},
+			homes: []string{filepath.Join("zulu-17.jdk", bundleHome)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := filepath.Join(t.TempDir(), "alice")

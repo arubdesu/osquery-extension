@@ -94,8 +94,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"establish, so which runtime Gradle uses for them is not established",
 	warnLinksNotFollowed: "entries in this folder, or in runtime directories in it, are " +
 		"symbolic links this scan did not follow and could not establish as names of a directory " +
-		"beside them, so the runtimes they name are listed only where they are installed in a " +
-		"location this table reads",
+		"beside them, or that Gradle could take for a runtime's home, so the runtimes they name " +
+		"are listed only where they are installed in a location this table reads",
 	warnFolderElsewhere: "this folder, or runtime directories in it, are stored with a cloud " +
 		"storage provider, or on a network or userspace filesystem unlike this account's home, " +
 		"and were not read, so the runtimes in them are not listed",
