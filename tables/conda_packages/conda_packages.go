@@ -115,6 +115,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	deadline := time.Now().Add(fsscan.WalkTimeout())
 	userFilter, pathFilter := projectscan.Filters(queryContext)
 	q := newQuery(pathFilter)
+	q.ctx = ctx
 	scan := scanner
 	scan.ProjectRows, scan.HomeRows = q.projectRows, q.homeRows
 	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)

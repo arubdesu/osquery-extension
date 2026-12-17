@@ -1260,3 +1260,52 @@ func TestAStopBeforeTheHistoryIsReadAgainIsAStop(t *testing.T) {
 		}
 	}
 }
+
+// TestANamedHomeEnvironmentAStopLeftUnreadGetsTheStop: a project_path constraint naming two home
+// environments, when the query is cancelled after the first is read and before the second is
+// opened, answers the second with the cancellation at its own path, not with the warning that it
+// has no rows, and the first, whose history was not read again, with its rows and the stop.
+func TestANamedHomeEnvironmentAStopLeftUnreadGetsTheStop(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	first := filepath.Join(home, ".conda", "envs", "aaa")
+	second := filepath.Join(home, ".conda", "envs", "zzz")
+	absent := filepath.Join(home, ".conda", "envs", "000")
+	writeRecord(t, first, "demo", "1.0", "0")
+	writeRecord(t, second, "other", "1.0", "0")
+	testutil.WriteFile(t, filepath.Join(first, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if filepath.Base(file.Name()) == "demo-1.0-0.json" {
+			cancel()
+		}
+		return false, nil
+	}
+	rows, err := generate(ctx, constrained("project_path", first, second, absent),
+		roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := make(map[string][]string)
+	for _, r := range rows {
+		value := r["package_name"]
+		if value == "" {
+			value = r["warning"]
+		}
+		at[r["project_path"]] = append(at[r["project_path"]], value)
+	}
+	cancelled := "the query was cancelled part way through this account"
+	if got := at[second]; len(got) != 1 || !strings.HasPrefix(got[0], cancelled) {
+		t.Errorf("rows at %s = %q, want only the cancellation", second, got)
+	}
+	if got := at[first]; len(got) != 2 || got[0] != "demo" || !strings.HasPrefix(got[1], cancelled) {
+		t.Errorf("rows at %s = %q, want demo and the cancellation", first, got)
+	}
+	if got := at[absent]; len(got) != 1 || !strings.HasPrefix(got[0], "no package row matches") {
+		t.Errorf("rows at %s = %q, want the warning that it has no rows, as it was found absent", absent, got)
+	}
+}

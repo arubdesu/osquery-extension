@@ -188,6 +188,12 @@ type query struct {
 	// accounts answered is not also answered as having no rows.
 	accountsRead identities
 	accountPaths map[string]struct{}
+	// accountNoRows is each named path pkg/projectscan answered for an account with
+	// project_path_without_rows, which the system scan does not answer again with
+	// system_path_without_rows.
+	accountNoRows map[string]struct{}
+	// ctx is the query's context, which tells a cancellation from the time budget running out.
+	ctx context.Context
 	// out is what the rows collected so far left of the output caps.
 	out budget
 }
@@ -344,13 +350,30 @@ func (b *budget) charge(r row, owner string) {
 // the account's projects, is read once, under the first way it was found. A directory or file
 // that could not be read is a finding row with the directory as project_path. A location none of
 // whose environments a project_path constraint names is not opened, and an environment the
-// constraint does not name is not counted against maxEnvironmentsPerHome.
+// constraint does not name is not counted against maxEnvironmentsPerHome. A stop for the time
+// budget or a cancellation is reported at each named path it left unread, see namedStops.
 func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	home := scope.Home
 	read := q.identities(scope)
 	// The scan moves on to another account after its home, so the next account starts afresh.
 	defer func() { q.account, q.read = "", identities{} }()
 	var rows []row
+	stopped := false
+	cont := func() bool {
+		stopped = stopped || !scope.Continue()
+		return !stopped
+	}
+	// checked are the named paths found absent, or read in full with no row, before any stop, and
+	// short the named environments a stop left incomplete. listRead is set once environments.txt
+	// was read, or found absent or refused, so a named path it does not record is not an
+	// environment this home has.
+	checked, short := make(map[string]struct{}), make(map[string]struct{})
+	listRead := false
+	check := func(paths ...string) {
+		for _, path := range paths {
+			checked[path] = struct{}{}
+		}
+	}
 	note := func(dir, sourceFile string, w projectscan.Warning) {
 		rows = append(rows, row{ProjectPath: filepath.Join(home, dir), SourceFile: sourceFile,
 			Warning: w})
@@ -362,6 +385,12 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		wanted = scope.Wanted
 	}
 	found := newEnvironmentSet(home, wanted)
+	finish := func() []row {
+		if !stopped {
+			return rows
+		}
+		return append(rows, q.namedStops(home, rows, found, checked, short, listRead)...)
+	}
 	// unread notes a finding that left the directory envs unopened at each environment the
 	// constraint names in it, as a row at envs is one the constraint does not keep, and records
 	// each as found, so environments.txt does not open it either.
@@ -378,8 +407,8 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		if !q.wants(filepath.Join(home, base)) && !listEnvs {
 			continue
 		}
-		if !scope.Continue() {
-			return rows
+		if !cont() {
+			return finish()
 		}
 		readable, finding := probeDir(home, base, scope.Storage)
 		if finding != nil {
@@ -387,6 +416,8 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			note(base, "", *finding)
 			found.skip(base)
 			unread(envs, *finding)
+		} else if !readable {
+			check(append(q.namedIn(home, envs), filepath.Join(home, base))...)
 		}
 		if !readable {
 			continue
@@ -395,35 +426,41 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		if !listEnvs {
 			continue
 		}
-		if !scope.Continue() {
-			return rows
+		if !cont() {
+			return finish()
 		}
-		if _, finding := q.environmentsIn(home, envs, sourceHomeLocation, scope.Storage, found,
-			note); finding != nil {
+		readable, finding = q.environmentsIn(home, envs, sourceHomeLocation, scope.Storage, found,
+			note)
+		if finding != nil {
 			unread(envs, *finding)
+		} else if !readable {
+			check(q.namedIn(home, envs)...)
 		}
 	}
 	for _, dir := range homeEnvsDirs() {
 		if !q.wantsChildOf(filepath.Join(home, dir)) {
 			continue
 		}
-		if !scope.Continue() {
-			return rows
+		if !cont() {
+			return finish()
 		}
-		if _, finding := q.environmentsIn(home, dir, sourceHomeLocation, scope.Storage, found,
-			note); finding != nil {
+		readable, finding := q.environmentsIn(home, dir, sourceHomeLocation, scope.Storage, found,
+			note)
+		if finding != nil {
 			unread(dir, *finding)
+		} else if !readable {
+			check(q.namedIn(home, dir)...)
 		}
 	}
-	if !scope.Continue() {
-		return rows
+	if !cont() {
+		return finish()
 	}
 	listed := filepath.Dir(environmentsListFile)
 	readable, finding := probeDir(home, listed, scope.Storage)
 	if finding != nil {
 		note(listed, environmentsListFile, *finding)
 	}
-	if readable && scope.Continue() {
+	if readable && cont() {
 		data, err := fsscan.ReadProjectFile(home, listed, filepath.Base(environmentsListFile),
 			seams.ReadOpts(projectscan.MaxListSize, scope.Owner))
 		switch {
@@ -453,6 +490,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			note(listed, environmentsListFile, readFailure(err, projectscan.MaxListSize))
 		}
 	}
+	listRead = !stopped
 	if found.truncated {
 		capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}
 		if found.wanted == nil {
@@ -470,14 +508,64 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			break
 		}
 		env.account = scope.Owner
-		environment, stopped := environmentRows(home, scope.Owner, scope.Storage, env,
-			scope.Continue, read, &q.out)
+		environment, envStopped := environmentRows(home, scope.Owner, scope.Storage, env, cont,
+			read, &q.out)
 		rows = append(rows, environment...)
-		if stopped {
+		if envStopped {
+			short[env.abs] = struct{}{}
 			break
 		}
+		if len(environment) == 0 {
+			check(env.abs)
+		}
 	}
-	return rows
+	return finish()
+}
+
+// namedStops returns a row with the stop finding, budget_exhausted_during_home or
+// cancelled_during_home, at each path the constraint names in home that the stop left unread, as
+// pkg/projectscan reports the stop with no project_path, which the constraint does not keep, and
+// would otherwise answer such a path with project_path_without_rows. A path is unread unless it has
+// a row, was found absent or read in full with no row, or is known to be no environment of the
+// home, as environments.txt was read and no location found it. A named project root that
+// pkg/projectscan read gets the finding too when the stop came before environments.txt was read,
+// as that list could record it as an environment.
+// A named environment the stop left incomplete gets the finding beside its rows, as at the system
+// locations.
+func (q *query) namedStops(home string, rows []row, found *environmentSet, checked,
+	short map[string]struct{}, listRead bool) []row {
+	if q.pathFilter == nil {
+		return nil
+	}
+	code := projectscan.WarnBudgetExhaustedInHome
+	if q.ctx != nil && q.ctx.Err() != nil {
+		code = projectscan.WarnCancelledInHome
+	}
+	answered := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		answered[r.ProjectPath] = struct{}{}
+	}
+	paths := make([]string, 0, len(q.pathFilter))
+	for path := range q.pathFilter {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	var stops []row
+	for _, path := range paths {
+		rel, err := fsscan.ContainProjectPath(home, path, false)
+		if err != nil || filepath.Join(home, rel) != path {
+			continue
+		}
+		_, cut := short[path]
+		_, has := answered[path]
+		_, done := checked[path]
+		_, listed := found.seen[rel]
+		if !cut && (has || done || (listRead && !listed)) {
+			continue
+		}
+		stops = append(stops, row{ProjectPath: path, Warning: projectscan.Warning{Code: code}})
+	}
+	return stops
 }
 
 // projectRows lists the packages of the environments pixi keeps in a project's .pixi/envs, one
