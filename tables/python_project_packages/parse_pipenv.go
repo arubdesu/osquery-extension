@@ -908,9 +908,9 @@ func pipenvKind(location string) string {
 
 // readPipenvSources reads `_meta.sources` into sources, keeping the first URL of each name wanted
 // has, and reports whether pipenv expands it and whether it was read at all. pipenv iterates the
-// value and reads each item's `url`, so null, a non-empty object, an item that is not an object,
-// or an item with no `url` or one that is not a string or null fails, while an empty object or
-// list is no sources.
+// value and reads each item's `url`, so null, a non-empty object or string, an item that is not
+// an object, or an item with no `url` or one that is a true value other than a string fails,
+// while an empty object, list or string is no sources.
 func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]struct{},
 	sources *pipenvSources) (bool, bool) {
 	switch jsonNext(decoder, raw) {
@@ -923,6 +923,11 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			return true, err == nil
 		}
 		return false, skipJSONRest(decoder, raw, '{')
+	case '"':
+		// pipenv iterates a string by its characters, so an empty one is no sources.
+		var text string
+		err := decoder.Decode(&text)
+		return err == nil && text == "", err == nil
 	case '[':
 		if _, err := decoder.Token(); err != nil {
 			return false, false
@@ -958,8 +963,10 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			}
 			switch key {
 			case "url":
+				// pipenv returns a URL Python treats as false unchanged (`expand_url_credentials`),
+				// and reads it as no URL, as it reads null.
 				location = ""
-				hasURL = json.Unmarshal(value, &location) == nil
+				hasURL = json.Unmarshal(value, &location) == nil || jsonFalsy(value)
 			case "name":
 				// JSON keeps the last of a repeated key, and decoding null leaves a string as it was.
 				name, keyed = "", true

@@ -3004,3 +3004,26 @@ func TestLongFileLocationKind(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvFalsySources: pipenv iterates an empty `_meta.sources` string as no sources and
+// returns a source URL Python treats as false unchanged, so neither is malformed, while a
+// non-empty string is.
+func TestPipenvFalsySources(t *testing.T) {
+	for sources, listed := range map[string]bool{`""`: true, `"a"`: false,
+		`[{"name": "a", "url": false}, {"name": "b", "url": "https://pypi.org/simple"}]`: true,
+		`[{"name": "a", "url": 0}, {"name": "b", "url": "https://pypi.org/simple"}]`:     true,
+		`[{"name": "a", "url": []}, {"name": "b", "url": "https://pypi.org/simple"}]`:    true,
+		`[{"name": "a", "url": {}}, {"name": "b", "url": "https://pypi.org/simple"}]`:    true,
+		`[{"name": "a", "url": 1}, {"name": "b", "url": "https://pypi.org/simple"}]`:     false,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": ` + sources +
+			`}, "default": {"demo": {"version": "==1.0", "index": "b"}}}`))
+		if got := !result.Malformed && len(result.Entries) == 1; got != listed {
+			t.Errorf("%s: %+v, want listed %v", sources, result, listed)
+		}
+		if entry := byName(result)["demo@1.0"]; listed && sources != `""` &&
+			(entry.Kind != kindRemote || entry.Host != "pypi.org") {
+			t.Errorf("%s: %+v, want demo from pypi.org", sources, entry)
+		}
+	}
+}
