@@ -85,6 +85,14 @@ var (
 	numberRe        = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
 )
 
+// knownSubdirs are conda's KNOWN_SUBDIRS, noarch and the PLATFORMS in conda/base/constants.py at
+// 26.11.0, the subdirs split_platform (conda/common/url.py) reads as a channel's platform.
+var knownSubdirs = map[string]bool{"noarch": true, "emscripten-wasm32": true, "wasi-wasm32": true,
+	"freebsd-64": true, "linux-32": true, "linux-64": true, "linux-aarch64": true,
+	"linux-armv6l": true, "linux-armv7l": true, "linux-ppc64": true, "linux-ppc64le": true,
+	"linux-riscv64": true, "linux-s390x": true, "osx-64": true, "osx-arm64": true, "win-32": true,
+	"win-64": true, "win-arm64": true, "zos-z": true}
+
 // unknownChannel is what conda writes as the channel of a package whose channel it does not know.
 // It is reported as no channel, and is not a dropped value.
 const unknownChannel = "<unknown>"
@@ -261,20 +269,28 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		channel, _ := jsonString(channelRaw)
 		// conda writes a record's channel as str(Channel), its base_url joined with its platform,
 		// the record's subdir (ChannelField.dump in conda/models/records.py and Channel.__str__ in
-		// conda/models/channel.py at 26.11.0), so a last segment that is exactly the subdir the
-		// record states is not part of the channel, and the channel is reported without it. Any
+		// conda/models/channel.py at 26.11.0), and reads a channel's platform back only when its
+		// last segment is one of KNOWN_SUBDIRS (split_platform in conda/common/url.py). So a last
+		// segment that is exactly the subdir the record states, when that subdir is one conda
+		// knows, is not part of the channel, and the channel is reported without it. A subdir
+		// conda does not know, such as `main` or `t`, is part of the channel, which validChannel
+		// then decides on as written. A base that ends in `/`, from a `//` before the subdir, is
+		// not the base_url conda joins, which join_url strips of slashes, and is withheld. Any
 		// other subdir segment is withheld by validChannel.
 		reported := channel
-		if subdir, isString := jsonStringField(wanted["subdir"]); isString && validSubdir(subdir) {
+		if subdir, isString := jsonStringField(wanted["subdir"]); isString && knownSubdirs[subdir] {
 			if base, cut := strings.CutSuffix(channel, "/"+subdir); cut {
 				reported = base
+				if strings.HasSuffix(base, "/") {
+					reported = ""
+				}
 			}
 		}
 		switch {
 		case channel == unknownChannel || channel == "None:///<unknown>" || channel == "None":
 			// Channel.from_value reads each of these as the unknown channel
 			// (conda/models/channel.py at 26.11.0).
-		case validChannel(reported):
+		case reported != "" && validChannel(reported):
 			result.entry.Channel = reported
 		case localChannel(channel):
 		default:
