@@ -1,6 +1,7 @@
 package conda_packages
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -715,6 +716,43 @@ func directoryIdentity(root, rel string) (directory, error) {
 	return directory{info: info, key: key, keyed: keyed}, nil
 }
 
+// metaRead is what one read of a file in conda-meta gave: its bytes, that it is absent, or the
+// reason it failed.
+type metaRead struct {
+	data   []byte
+	absent bool
+	failed projectscan.Warning
+}
+
+// readOf is the metaRead of a read that returned data and err.
+func readOf(data []byte, err error) metaRead {
+	switch {
+	case err == nil:
+		return metaRead{data: data}
+	case absent(err):
+		return metaRead{absent: true}
+	}
+	return metaRead{failed: readFailure(err, 0)}
+}
+
+// equal reports whether two reads of one file gave the same result.
+func (read metaRead) equal(other metaRead) bool {
+	return read.absent == other.absent && read.failed == other.failed &&
+		bytes.Equal(read.data, other.data)
+}
+
+// historyUnchanged reports whether the history and pixi's marker in metaRel read as they first
+// did, history and marker.
+func historyUnchanged(root, metaRel, owner string, history, marker metaRead) bool {
+	data, err := fsscan.ReadProjectFile(root, metaRel, filepath.Base(historyFile),
+		seams.ReadOpts(maxHistorySize, owner))
+	if !history.equal(readOf(data, err)) {
+		return false
+	}
+	data, err = fsscan.ReadProjectFile(root, metaRel, pixiMarker, seams.ReadOpts(maxMarkerSize, owner))
+	return marker.equal(readOf(data, err))
+}
+
 // environmentRows lists the packages of one environment, root being the home or system root its
 // path is relative to and owner the account each file must belong to. A directory with no
 // conda-meta is no environment and lists nothing, and one read already, which read records, lists
@@ -807,6 +845,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	hasHistory, historyRead := true, false
 	data, readErr := fsscan.ReadProjectFile(root, metaRel, filepath.Base(historyFile),
 		seams.ReadOpts(maxHistorySize, owner))
+	historyFirst := readOf(data, readErr)
 	switch {
 	case readErr == nil:
 		history = parseHistory(data)
@@ -829,6 +868,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	pixi, markerUndecided := false, false
 	data, readErr = fsscan.ReadProjectFile(root, metaRel, pixiMarker,
 		seams.ReadOpts(maxMarkerSize, owner))
+	markerFirst := readOf(data, readErr)
 	switch {
 	case readErr == nil:
 		pixi = pixiMarkerValid(data)
@@ -919,6 +959,26 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
 	}
+	// The history and the marker are read again once the records are, when a listed package has a
+	// linked_by, and when either read differs from the first, the history was appended to or the
+	// environment was replaced, such as removed and created again by another tool, meanwhile, so
+	// the records may not be the ones the first reads were about. Each linked_by is then withheld
+	// and counted rather than taken from another state of the environment. A stop before the
+	// second reads leaves the rows incomplete.
+	historyChanged, attributed := 0, 0
+	for _, entry := range listed {
+		if entry.LinkedBy != "" {
+			attributed++
+		}
+	}
+	if attributed > 0 && !cont() {
+		stopped = true
+	} else if attributed > 0 && !historyUnchanged(root, metaRel, owner, historyFirst, markerFirst) {
+		for index := range listed {
+			listed[index].LinkedBy = ""
+		}
+		historyChanged = attributed
+	}
 	// conda keeps one record per package name, the one PrefixData.load reads last in the order
 	// os.scandir returns the directory's entries (conda/core/prefix_data.py at 26.11.0), which
 	// this table cannot know, so each record of a name stated twice is listed and none is
@@ -942,7 +1002,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnRecordsVanished, vanished}, {warnValuesDropped, droppedValues},
 		{warnSubdirNotStated, subdirMissing}, {warnChannelNotStated, channelMissing},
 		{warnHistoryVersionUnknown, versionUnknown},
-		{warnHistorySubdirContradicted, subdirContradicted}} {
+		{warnHistorySubdirContradicted, subdirContradicted},
+		{warnHistoryChanged, historyChanged}} {
 		if counted.count > 0 {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))

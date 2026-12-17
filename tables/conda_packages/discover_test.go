@@ -1022,6 +1022,42 @@ func TestAHistorySubdirForARecordWithNoneIsCounted(t *testing.T) {
 	}
 }
 
+// TestAnEnvironmentReplacedWhileReadWithholdsLinkedBy: when the history read first is gone once
+// the records are read, as when another tool removed the environment and created it again, the
+// records are not attributed to the history's tool, and the packages are counted. With the
+// history unchanged, the same environment establishes linked_by.
+func TestAnEnvironmentReplacedWhileReadWithholdsLinkedBy(t *testing.T) {
+	noSystem(t)
+	for _, replace := range []bool{false, true} {
+		home := filepath.Join(t.TempDir(), "alice")
+		env := filepath.Join(home, ".conda", "envs", "e")
+		writeRecord(t, env, "demo", "1.0", "0")
+		history := filepath.Join(env, historyFile)
+		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+		saved := seams
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			if replace && filepath.Base(file.Name()) == "demo-1.0-0.json" {
+				if err := os.Remove(history); err != nil && !os.IsNotExist(err) {
+					t.Error(err)
+				}
+			}
+			return false, nil
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		seams = saved
+		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+		want, wantWarned := "demo@1.0 home_location conda 1", ""
+		if replace {
+			want = "demo@1.0 home_location  0"
+		}
+		if len(got) != 1 || got[0] != want || (replace != strings.Contains(warned, "was replaced")) ||
+			(!replace && warned != wantWarned) {
+			t.Errorf("replaced %v: packages %q, warnings %q, want %q", replace, got, warned, want)
+		}
+	}
+}
+
 // TestARecordWithNaNIsUnsupported: a record json.loads reads only because it states NaN is not
 // listed, is counted in conda_records_unsupported rather than as one conda cannot read, and leaves
 // its environment incomplete.
