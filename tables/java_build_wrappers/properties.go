@@ -18,6 +18,8 @@ import (
 //     a backslash at its end does not continue it.
 //   - An odd number of backslashes at the end of a line joins the next natural line to it, without
 //     that line's leading whitespace. At the end of the file a trailing backslash is dropped.
+//     Java 8 to 12 drop a backslash with len -= 1, so when nothing is appended after it, it stays
+//     in their line buffer right after the line.
 //   - The key ends at the first unescaped =, :, space, tab or form feed. Whitespace after it, and
 //     one = or : within that whitespace, are skipped, and the rest of the line is the value.
 //   - In the key and the value, \uXXXX is the UTF-16 unit XXXX, \t, \r, \n and \f are those
@@ -84,9 +86,9 @@ func readProperties(data []byte, wanted map[string]struct{}) (map[string]string,
 			return nil, propertiesUndecided
 		}
 		keyEnd, valueStart := splitLogicalLine(line)
-		// A backslash LineReader dropped at the end of the file is still in Java 8's line buffer
-		// right after the line, where its loadConvert reads a short \u escape on. It is in this
-		// buffer too.
+		// A backslash LineReader dropped with nothing appended after it is still in the line
+		// buffer of Java 8 to 12 right after the line, where their loadConvert reads a short \u
+		// escape on. It is in this buffer too.
 		end := len(line)
 		if reader.droppedBackslash {
 			end++
@@ -117,14 +119,18 @@ type lineReader struct {
 	offset    int
 	buffer    []byte
 	undecided bool
-	// droppedBackslash is set when the line next returned ends the file with a backslash it
-	// dropped, which stays in buffer right after the line.
+	// droppedBackslash is set when the line next returned ends with a backslash it dropped,
+	// which stays in buffer right after the line: a trailing backslash at the end of the file,
+	// or a continuation's backslash with nothing appended after it, as before a blank line or a
+	// final line break. The LineReader of Java 8 to 12 drops it with len -= 1 and leaves it in
+	// lineBuf the same way.
 	droppedBackslash bool
 }
 
 // next returns the next logical line, its bytes as ISO-8859-1 characters, or false at the end.
 func (reader *lineReader) next() ([]byte, bool) {
 	line := reader.buffer[:0]
+	reader.droppedBackslash = false
 	skipWhiteSpace, appendedLineBegin, precedingBackslash := true, false, false
 	// continued is set once a continuation has joined a line, which Java 8 tracks as "not a new
 	// line" and Java 9 as the length read.
@@ -215,6 +221,7 @@ func (reader *lineReader) next() ([]byte, bool) {
 			}
 			onlyBackslashes = onlyBackslashes && char == '\\'
 			line = append(line, char)
+			reader.droppedBackslash = false
 			precedingBackslash = char == '\\' && !precedingBackslash
 			continue
 		}
@@ -239,6 +246,7 @@ func (reader *lineReader) next() ([]byte, bool) {
 			return line, true
 		}
 		line = line[:len(line)-1]
+		reader.droppedBackslash = true
 		skipWhiteSpace, appendedLineBegin, precedingBackslash, continued = true, true, false, true
 		if char == '\r' && data[reader.offset] == '\n' {
 			reader.offset++
