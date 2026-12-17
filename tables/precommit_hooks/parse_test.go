@@ -459,6 +459,17 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 	if err := build.run(document); err != nil || build.longChecks != 1 {
 		t.Errorf("run = %v, long scalars checked %d times, want once", err, build.longChecks)
 	}
+	// A long scalar that alternating tags reach is checked once for each tag.
+	alternating := "long: &n '0x" + strings.Repeat("f", 60000) + "'\nx: [" +
+		strings.Repeat("!!int {=: *n}, *n, ", 1000) + "*n]\nrepos: []\n"
+	document, err = loadDocument([]byte(alternating))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build = newConstruction([]byte(alternating))
+	if err := build.run(document); err != nil || build.longChecks != 2 {
+		t.Errorf("run = %v, long scalars checked %d times, want twice", err, build.longChecks)
+	}
 	merged := "sources: &s [" + strings.Repeat("{},", 16000) + "{}]\nmerged: [" +
 		strings.Repeat("{<<: *s},", 9000) + "{}]\nrepos: []\n"
 	if result := parseConfig([]byte(merged)); !result.Truncated || result.TruncatedLimit != maxKeysScanned {

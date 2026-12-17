@@ -50,11 +50,12 @@ type construction struct {
 	constructed map[*yaml.Node]bool
 	// tags has the resolved tag of each long scalar typed so far, and of each anchored quoted or
 	// block scalar, whose typing reads the source after its anchor, comments included. constructs
-	// has the tag each long scalar was checked against, its own or that of a mapping that leads
-	// to it. So a scalar that aliases or merge keys reach many times is typed and checked once,
-	// as PyYAML constructs an anchored node once. Any other short scalar costs no more to type
-	// and check again.
-	tags, constructs map[*yaml.Node]string
+	// has each long scalar and tag it was checked against, its own tag or that of a mapping that
+	// leads to it. So a scalar that aliases or merge keys reach many times is typed once and
+	// checked once for each tag, as PyYAML constructs an anchored node once. Any other short
+	// scalar costs no more to type and check again.
+	tags       map[*yaml.Node]string
+	constructs map[checkedScalar]bool
 	// scalarValues has the text of each mapping with a scalar tag constructed so far: the value
 	// of its `=` key when it was constructed. PyYAML keeps the object construct_object made for a
 	// node and returns it for every alias, so a `=` key a later merge retags does not change it.
@@ -69,6 +70,12 @@ type construction struct {
 	// scalars whose source was read for a non-specific tag, which tests read to show each is typed
 	// and checked once.
 	longTypings, longChecks, sourceReads int
+}
+
+// checkedScalar is a long scalar and the tag it was checked against.
+type checkedScalar struct {
+	node *yaml.Node
+	tag  string
 }
 
 // pairList is one Python list of (key, value) pairs, written as key and value nodes in turn.
@@ -130,7 +137,7 @@ const longScalar = 32
 func newConstruction(data []byte) *construction {
 	return &construction{data: data, pairs: map[*yaml.Node]*pairList{},
 		retagged: map[*yaml.Node]bool{}, constructed: map[*yaml.Node]bool{},
-		tags: map[*yaml.Node]string{}, constructs: map[*yaml.Node]string{},
+		tags: map[*yaml.Node]string{}, constructs: map[checkedScalar]bool{},
 		scalarValues: map[*yaml.Node]string{}}
 }
 
@@ -172,14 +179,14 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 	tag := build.tagOf(node)
 	switch node.Kind {
 	case yaml.ScalarNode:
-		if checked, seen := build.constructs[node]; seen && checked == tag {
+		if build.constructs[checkedScalar{node, tag}] {
 			return nil
 		}
 		if !build.scalarConstructs(node.Value, tag) {
 			return malformedAt(node)
 		}
 		if len(node.Value) > longScalar {
-			build.constructs[node] = tag
+			build.constructs[checkedScalar{node, tag}] = true
 			build.longChecks++
 		}
 		return nil
@@ -200,12 +207,12 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 			if tag == "!!timestamp" {
 				return malformedAt(node)
 			}
-			if checked, seen := build.constructs[value]; !seen || checked != tag {
+			if !build.constructs[checkedScalar{value, tag}] {
 				if !build.scalarConstructs(value.Value, tag) {
 					return malformedAt(node)
 				}
 				if len(value.Value) > longScalar {
-					build.constructs[value] = tag
+					build.constructs[checkedScalar{value, tag}] = true
 					build.longChecks++
 				}
 			}
