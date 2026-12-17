@@ -342,3 +342,26 @@ func TestACapAtAnEnvironmentBoundaryIsReported(t *testing.T) {
 		t.Errorf("warnings = %q, want the row cap", got)
 	}
 }
+
+// TestAHomeEnvironmentsListRecordsIsRead: a prefix environments.txt records that is the home
+// itself is read as conda reads it, and a home with no conda-meta lists nothing and warns of
+// nothing.
+func TestAHomeEnvironmentsListRecordsIsRead(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), home+"\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if len(packages(rows)) != 0 || len(warnings(rows)) != 0 {
+		t.Errorf("no conda-meta: packages %q, warnings %q, want neither", packages(rows), warnings(rows))
+	}
+	writeRecord(t, home, "openssl", "3.4.0", "h39f12f2_0")
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"openssl@3.4.0 environments_list  1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("packages = %q, warnings %q, want %q and no warning", got, warnings(rows), want)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), constrained("project_path", home))
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("project_path = home: packages = %q, want %q", got, want)
+	}
+}

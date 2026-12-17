@@ -509,8 +509,18 @@ func absent(err error) bool {
 }
 
 // directoryIdentity returns what the filesystem says the directory at rel, below root, is, opened
-// with symbolic links refused.
+// with symbolic links refused. rel is "." for an environment whose prefix is root itself, such as
+// a home environments.txt records, which has no component to open beneath root. probeDir opened
+// root then with its symbolic link refused, and root is stated without following a link, so one
+// replaced by a link or a file since is refused.
 func directoryIdentity(root, rel string) (os.FileInfo, error) {
+	if filepath.Clean(rel) == "." {
+		info, err := os.Lstat(root)
+		if err == nil && !info.IsDir() {
+			return nil, &os.PathError{Op: "lstat", Path: root, Err: fsscan.ErrNotRegular}
+		}
+		return info, err
+	}
 	dir, err := fsscan.OpenBeneath(root, rel)
 	if err != nil {
 		return nil, err
