@@ -820,3 +820,116 @@ func TestEnvironmentsWhoseNamesDifferInCaseAreEachKept(t *testing.T) {
 		t.Errorf("environments = %+v, want ml and ML", found.environments)
 	}
 }
+
+// TestANamedHomeEnvironmentPastTheListingCapIsRead: a project_path constraint naming a home
+// environment that the 1,000-entry envs listing leaves out reads it by name.
+func TestANamedHomeEnvironmentPastTheListingCapIsRead(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	envs := filepath.Join(home, ".pixi", "envs")
+	for index := range maxEnvironmentDirs + 5 {
+		if err := os.MkdirAll(filepath.Join(envs, fmt.Sprintf("env%04d", index)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, _, truncated, err := fsscan.ListSubdirNames(home, filepath.Join(".pixi", "envs"),
+		maxEnvironmentDirs)
+	if err != nil || !truncated {
+		t.Fatalf("listing: truncated %v, err %v, want it cut", truncated, err)
+	}
+	kept := make(map[string]struct{}, len(listed))
+	for _, name := range listed {
+		kept[name] = struct{}{}
+	}
+	target := ""
+	for index := range maxEnvironmentDirs + 5 {
+		if name := fmt.Sprintf("env%04d", index); target == "" {
+			if _, in := kept[name]; !in {
+				target = filepath.Join(envs, name)
+			}
+		}
+	}
+	writeRecord(t, target, "openssl", "3.4.0", "h39f12f2_0")
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", target))
+	want := []string{"openssl@3.4.0 home_location  1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("packages %q, warnings %q, want %q and no warning", got, warnings(rows), want)
+	}
+}
+
+// TestANamedEnvironmentInARefusedEnvsDirectoryIsNotOpened: a project_path constraint naming an
+// environment in an envs directory on a network filesystem gets that finding, and nothing in the
+// envs directory is opened, at a system location and in a home.
+func TestANamedEnvironmentInARefusedEnvsDirectoryIsNotOpened(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join("opt", "miniconda3")
+	systemAt(t, root, base)
+	writeRecord(t, filepath.Join(root, base), "conda", "26.11.0", "py312hca03da5_0")
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(filepath.Join(home, "miniforge3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refused := []string{filepath.Join(base, envsDir), filepath.Join("miniforge3", envsDir)}
+	var inside []string
+	probeWith(t, func(probeRoot, rel string) error {
+		for _, dir := range refused {
+			if rel == dir {
+				return fsscan.ErrNetworkFilesystem
+			}
+			if strings.HasPrefix(rel, dir+string(filepath.Separator)) {
+				inside = append(inside, rel)
+			}
+		}
+		return fsscan.ProbeProjectDir(probeRoot, rel)
+	})
+	// pkg/projectscan probes a named path inside a home itself, which is not this table's read.
+	for _, testCase := range []struct {
+		named  string
+		probes int
+	}{{filepath.Join(root, base, envsDir, "ml"), 0}, {filepath.Join(home, "miniforge3", envsDir, "ml"), 1}} {
+		named := testCase.named
+		inside = nil
+		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", named))
+		var at []string
+		for _, r := range rows {
+			if r["project_path"] == named {
+				at = append(at, r["warning"])
+			}
+		}
+		if len(inside) != testCase.probes || len(at) != 1 ||
+			!strings.Contains(at[0], "network or userspace filesystem") {
+			t.Errorf("%s: opened %q, rows at it %q, want nothing opened and the stored-elsewhere finding",
+				named, inside, at)
+		}
+	}
+}
+
+// TestACheckedNamedSystemPathIsNotAnsweredByALaterCap: a named system location found absent, and a
+// named environment read with no rows, before the row cap stopped another named environment, are
+// answered as having no rows, not with the cap.
+func TestACheckedNamedSystemPathIsNotAnsweredByALaterCap(t *testing.T) {
+	root := t.TempDir()
+	absent, present := filepath.Join("opt", "anaconda3"), filepath.Join("opt", "miniconda3")
+	systemAt(t, root, absent, present)
+	full := filepath.Join(root, present, envsDir, "full")
+	writeRecord(t, full, "aaa", "1.0", "0")
+	writeRecord(t, full, "bbb", "1.0", "0")
+	empty := filepath.Join(root, present, envsDir, "empty")
+	if err := os.MkdirAll(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]struct{}{filepath.Join(root, absent): {}, empty: {}, full: {}}
+	rows, _ := newQuery(named).systemRows(context.Background(), time.Now().Add(time.Minute),
+		projectscan.Limits{Rows: 1, Bytes: maxOutputBytes})
+	got := make(map[string][]warnCode)
+	for _, r := range rows {
+		if r.NamedPath {
+			got[r.ProjectPath] = append(got[r.ProjectPath], r.Warning.Code)
+		}
+	}
+	want := map[string][]warnCode{filepath.Join(root, absent): {warnSystemPathNoRows},
+		empty: {warnSystemPathNoRows}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("named path rows = %v, want %v", got, want)
+	}
+}

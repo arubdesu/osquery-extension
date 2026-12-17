@@ -335,6 +335,16 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			Warning: w})
 	}
 	found := newEnvironmentSet(home, scope.Wanted)
+	// unread notes a finding that left the directory envs unopened at each environment the
+	// constraint names in it, as a row at envs is one the constraint does not keep, and records
+	// each as found, so environments.txt does not open it either.
+	unread := func(envs string, w projectscan.Warning) {
+		for _, path := range q.namedIn(home, envs) {
+			rel := filepath.Join(envs, filepath.Base(path))
+			note(rel, "", w)
+			found.skip(rel)
+		}
+	}
 	for _, base := range homeBases() {
 		envs := filepath.Join(base, envsDir)
 		listEnvs := q.wantsChildOf(filepath.Join(home, envs))
@@ -349,6 +359,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			// Reported here, so the same prefix in environments.txt is not reported again.
 			note(base, "", *finding)
 			found.skip(base)
+			unread(envs, *finding)
 		}
 		if !readable {
 			continue
@@ -360,7 +371,10 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		if !scope.Continue() {
 			return rows
 		}
-		listEnvironments(home, envs, sourceHomeLocation, scope.Storage, found, note)
+		if _, finding := q.environmentsIn(home, envs, sourceHomeLocation, scope.Storage, found,
+			note); finding != nil {
+			unread(envs, *finding)
+		}
 	}
 	for _, dir := range homeEnvsDirs() {
 		if !q.wantsChildOf(filepath.Join(home, dir)) {
@@ -369,7 +383,10 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		if !scope.Continue() {
 			return rows
 		}
-		listEnvironments(home, dir, sourceHomeLocation, scope.Storage, found, note)
+		if _, finding := q.environmentsIn(home, dir, sourceHomeLocation, scope.Storage, found,
+			note); finding != nil {
+			unread(dir, *finding)
+		}
 	}
 	if !scope.Continue() {
 		return rows
@@ -505,6 +522,43 @@ func (set *environmentSet) add(rel, source string) {
 // was already reported about.
 func (set *environmentSet) skip(rel string) {
 	set.seen[rel] = struct{}{}
+}
+
+// namedIn returns the paths the query's constraint names in dir, relative to root, sorted, so the
+// environment cap leaves out the same ones on every run.
+func (q *query) namedIn(root, dir string) []string {
+	var named []string
+	for path := range q.pathFilter {
+		if filepath.Dir(path) == filepath.Join(root, dir) {
+			named = append(named, path)
+		}
+	}
+	sort.Strings(named)
+	return named
+}
+
+// environmentsIn adds the environments in dir, relative to root, to found. A query without a
+// project_path constraint lists dir, see listEnvironments. One with a constraint adds each
+// environment the constraint names in dir by name, once dir passed probeDir's storage checks,
+// without listing it, so an environment past maxEnvironmentDirs is read, and one that is a link,
+// which the listing leaves out, is refused as itself. readable reports whether dir was opened,
+// and finding is what stopped it from being opened, which the caller reports at each named
+// environment, as the constraint does not keep a row at dir.
+func (q *query) environmentsIn(root, dir, source string, storage fsscan.ErrClass,
+	found *environmentSet, note func(dir, sourceFile string, w projectscan.Warning)) (
+	readable bool, finding *projectscan.Warning) {
+	if q.pathFilter == nil {
+		listEnvironments(root, dir, source, storage, found, note)
+		return true, nil
+	}
+	readable, finding = probeDir(root, dir, storage)
+	if !readable {
+		return false, finding
+	}
+	for _, path := range q.namedIn(root, dir) {
+		found.add(filepath.Join(dir, filepath.Base(path)), source)
+	}
+	return true, nil
 }
 
 // listEnvironments adds each directory in dir, relative to root, as an environment, once dir
@@ -896,6 +950,17 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 			note(base, "", w)
 		}
 	}
+	// checked are the named paths the scan found absent, or read in full with no row, so a stop or
+	// a cap reached later is not their answer: a base location that is absent, and each named
+	// environment in its envs directory, each named environment in an absent envs directory, and
+	// each environment that listed nothing and was not stopped.
+	checked := make(map[string]struct{})
+	checkBase := func(base string) {
+		checked[filepath.Join(root, base)] = struct{}{}
+		for _, path := range q.namedIn(root, filepath.Join(base, envsDir)) {
+			checked[path] = struct{}{}
+		}
+	}
 	for _, base := range rels {
 		envs := filepath.Join(base, envsDir)
 		listEnvs := q.wantsChildOf(filepath.Join(root, envs))
@@ -908,6 +973,8 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		readable, finding := probeDir(root, base, fsscan.ClassNone)
 		if finding != nil {
 			noteBase(base, *finding)
+		} else if !readable {
+			checkBase(base)
 		}
 		if !readable || !cont() {
 			continue
@@ -915,6 +982,8 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		owner, present, err := systemOwnerOf(root, base)
 		if err != nil {
 			noteBase(base, readFailure(err, 0))
+		} else if !present {
+			checkBase(base)
 		}
 		if !present {
 			continue
@@ -922,25 +991,17 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		found := newEnvironmentSet(root, q.wants)
 		found.add(base, sourceSystemLocation)
 		if listEnvs && cont() {
-			listEnvironments(root, envs, sourceSystemLocation, fsscan.ClassNone, found,
-				func(dir, sourceFile string, w projectscan.Warning) {
-					if q.wants(filepath.Join(root, dir)) {
-						note(dir, sourceFile, w)
-					}
-				})
-			// An environment the constraint names is read though the listing did not name it,
-			// so a link, which the listing counts and leaves out, is refused as itself. The
-			// paths are added in order, so the environment cap leaves out the same ones on every
-			// run.
-			named := make([]string, 0, len(q.pathFilter))
-			for path := range q.pathFilter {
-				if filepath.Dir(path) == filepath.Join(root, envs) {
-					named = append(named, path)
+			// A finding that left envs unopened is the answer for each environment the constraint
+			// names in it, which is not opened, and an absent envs leaves each of them checked.
+			readable, finding := q.environmentsIn(root, envs, sourceSystemLocation,
+				fsscan.ClassNone, found, note)
+			for _, path := range q.namedIn(root, envs) {
+				switch {
+				case finding != nil:
+					reasons[path] = append(reasons[path], row{Home: root, Warning: *finding})
+				case !readable:
+					checked[path] = struct{}{}
 				}
-			}
-			sort.Strings(named)
-			for _, path := range named {
-				found.add(filepath.Join(envs, filepath.Base(path)), sourceSystemLocation)
 			}
 		}
 		if found.truncated {
@@ -963,6 +1024,9 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 			}
 			environment, envStopped := environmentRows(root, owner, fsscan.ClassNone, env, cont,
 				ids, &out)
+			if len(environment) == 0 && !envStopped {
+				checked[env.abs] = struct{}{}
+			}
 			for index := range environment {
 				environment[index].Home = root
 			}
@@ -980,16 +1044,16 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		rows = append(rows, row{Home: root, Warning: projectscan.Warning{Code: code}})
 	}
 	kept := keepWithin(rows, remaining)
-	return q.answerNamedSystemPaths(kept, root, rels, reasons)
+	return q.answerNamedSystemPaths(kept, root, rels, reasons, checked)
 }
 
 // answerNamedSystemPaths returns rows with a row for each path the constraint names at a system
 // location that no row has as its project_path, and the named paths at a system location, which
 // the system rows answer instead of the warning that a path is in no scanned home. Such a path
-// gets the findings in reasons that left it or its base location unread, or else the stop and cap
-// findings that left it unread, or else warnSystemPathNoRows.
+// gets the findings in reasons that left it or its base location unread, or else, unless it is in
+// checked, the stop and cap findings that left it unread, or else warnSystemPathNoRows.
 func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
-	reasons map[string][]row) ([]row, map[string]struct{}) {
+	reasons map[string][]row, checked map[string]struct{}) ([]row, map[string]struct{}) {
 	answered := make(map[string]struct{})
 	if q.pathFilter == nil {
 		return rows, answered
@@ -1031,7 +1095,7 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 		if path != base {
 			unread = append(unread, reasons[base]...)
 		}
-		if len(unread) == 0 {
+		if _, done := checked[path]; len(unread) == 0 && !done {
 			unread = stops
 		}
 		if len(unread) == 0 {
