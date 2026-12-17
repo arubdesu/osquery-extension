@@ -118,13 +118,14 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 	verdict := manifestRead
 	packageValue, present := document["package"]
 	if project, both := document["project"]; present && both {
-		// Cargo deserializes both and reads [package], so [project] must have its types too.
-		verdict = worse(verdict, readPackageTable(project, &cargoManifest{}))
+		// Cargo deserializes both and reads [package], so [project] must have its types too, though
+		// only the table Cargo reads needs a name.
+		verdict = worse(verdict, readPackageTable(project, &cargoManifest{}, false))
 	} else if !present {
 		packageValue, present = project, both
 	}
 	if present {
-		verdict = worse(verdict, readPackageTable(packageValue, &manifest))
+		verdict = worse(verdict, readPackageTable(packageValue, &manifest, true))
 	}
 	if value, present := document["workspace"]; present {
 		verdict = worse(verdict, readWorkspaceTable(value, &manifest))
@@ -159,19 +160,26 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 			verdict = worse(verdict, readDependencyTables(tables, &manifest.deps))
 		}
 	}
-	return manifest, verdict
+	return manifest, worse(verdict, checkManifest(document, manifest.deps))
 }
 
-// readPackageTable reads [package]: a string name, and a version that is a semantic version,
-// `{ workspace = true }` or absent.
-func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
+// readPackageTable reads [package]: a name in the package name grammar, required when
+// requireName is set, and a version that is a semantic version, `{ workspace = true }` or absent.
+func readPackageTable(value any, manifest *cargoManifest, requireName bool) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
 		return manifestMalformed
 	}
-	name, isString := table["name"].(string)
-	if !isString {
+	verdict := manifestRead
+	nameValue, named := table["name"]
+	name, isString := nameValue.(string)
+	switch {
+	case named && !isString, !named && requireName:
 		return manifestMalformed
+	case named:
+		if verdict = checkName(name); verdict == manifestMalformed {
+			return verdict
+		}
 	}
 	manifest.hasPackage, manifest.name, manifest.version = true, name, defaultMemberValue
 	switch version := table["version"].(type) {
@@ -192,7 +200,7 @@ func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 		return manifestMalformed
 	}
 	_, manifest.workspaceKey = table["workspace"]
-	return manifestRead
+	return verdict
 }
 
 // readWorkspaceTable reads [workspace]: members and exclude as arrays of strings, the inherited
@@ -237,9 +245,13 @@ func readWorkspaceTable(value any, manifest *cargoManifest) manifestVerdict {
 	verdict := manifestRead
 	for key, entry := range entries {
 		dep := manifestDep{key: key}
+		verdict = worse(verdict, checkName(key))
 		switch typed := entry.(type) {
 		case string:
 			dep.pkg = key
+			if !versionRequirement(typed) {
+				verdict = worse(verdict, manifestUnresolved)
+			}
 		case map[string]any:
 			verdict = worse(verdict, readDetailedDep(typed, &dep))
 			// Cargo refuses an optional or public workspace dependency.
@@ -295,8 +307,12 @@ func readDependencyTable(value any, kind string, into *[]manifestDep) manifestVe
 	verdict := manifestRead
 	for key, entry := range entries {
 		dep := manifestDep{key: key, pkg: key, kind: kind}
+		verdict = worse(verdict, checkName(key))
 		switch typed := entry.(type) {
 		case string:
+			if !versionRequirement(typed) {
+				verdict = worse(verdict, manifestUnresolved)
+			}
 		case map[string]any:
 			workspace, inheritsKey := typed["workspace"]
 			inherit, isBool := workspace.(bool)
@@ -339,6 +355,10 @@ func readDetailedDep(table map[string]any, dep *manifestDep) manifestVerdict {
 	if !fieldTypesOK(table, detailedFields) {
 		return manifestMalformed
 	}
+	verdict = worse(verdict, checkDetailedValues(table))
+	if verdict == manifestMalformed {
+		return verdict
+	}
 	if value, present := table["package"]; present {
 		name, isString := value.(string)
 		if !isString {
@@ -358,12 +378,12 @@ func readDetailedDep(table map[string]any, dep *manifestDep) manifestVerdict {
 		}
 		dep.path, dep.hasPath = path, true
 		if _, git := table["git"]; git {
-			verdict = manifestUnresolved
+			verdict = worse(verdict, manifestUnresolved)
 		}
 	}
 	for _, unresolved := range []string{"base", "builtin", "artifact"} {
 		if _, present := table[unresolved]; present {
-			verdict = manifestUnresolved
+			verdict = worse(verdict, manifestUnresolved)
 		}
 	}
 	return verdict
