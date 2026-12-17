@@ -935,25 +935,35 @@ func TestEmptyHookID(t *testing.T) {
 // reads as `'`, so such a file is refused wherever the scalar is, after any anchor, tag and
 // comments before its quote. A `\'` in a single-quoted or plain scalar, or after an escaped
 // backslash, is text. yaml.v3 refuses `\/`, which libyaml reads as `/`, so that file lists
-// nothing (TestUnreadableYAML).
+// nothing and is counted under UnreadableYAML.
 func TestDoubleQuotedEscapes(t *testing.T) {
 	local := "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: a\n    language: system\n    entry: "
+	const listed, malformed, unreadable = "listed", "malformed", "unreadable"
 	for name, testCase := range map[string]struct {
-		data   string
-		listed bool
+		data, want string
 	}{
-		"escaped quote":          {local + `"a\'b"` + "\n", false},
-		"after anchor and tag":   {local + "&e !!str # c\n      \"a\\'b\"\n", false},
-		"in an unread key":       {local + "x\n    args: [\"\\'\"]\n", false},
-		"escaped backslash":      {local + `"a\\'b"` + "\n", true},
-		"single-quoted":          {local + `'a\'` + "\n", true},
-		"plain":                  {local + `a\'b` + "\n", true},
-		"escaped slash":          {local + `"a\/b"` + "\n", false},
-		"quote after the scalar": {local + `"a\\" # \'` + "\n", true},
+		"escaped quote":          {local + `"a\'b"` + "\n", malformed},
+		"after anchor and tag":   {local + "&e !!str # c\n      \"a\\'b\"\n", malformed},
+		"in an unread key":       {local + "x\n    args: [\"\\'\"]\n", malformed},
+		"escaped backslash":      {local + `"a\\'b"` + "\n", listed},
+		"single-quoted":          {local + `'a\'` + "\n", listed},
+		"plain":                  {local + `a\'b` + "\n", listed},
+		"escaped slash":          {local + `"a\/b"` + "\n", unreadable},
+		"quote after the scalar": {local + `"a\\" # \'` + "\n", listed},
 	} {
 		result := parseConfig([]byte(testCase.data))
-		if listed := !result.Malformed && len(result.Entries) == 1; listed != testCase.listed {
-			t.Errorf("%s: result %+v, want listed %v", name, result, testCase.listed)
+		var ok bool
+		switch testCase.want {
+		case listed:
+			ok = !result.Malformed && result.UnreadableYAML == 0 && len(result.Entries) == 1
+		case malformed:
+			ok = result.Malformed && result.UnreadableYAML == 0 && len(result.Entries) == 0
+		case unreadable:
+			ok = !result.Malformed && result.UnreadableYAML == 1 && result.UnreadableYAMLLine == 7 &&
+				len(result.Entries) == 0
+		}
+		if !ok {
+			t.Errorf("%s: result %+v, want %s", name, result, testCase.want)
 		}
 	}
 }
