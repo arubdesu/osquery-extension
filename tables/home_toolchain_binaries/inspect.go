@@ -361,9 +361,13 @@ type goVersion struct {
 
 // readVersion reads the Go build information of the open file, size bytes long, into found: for
 // a Mach-O from the slice the signature is read from, and only when it has the Go linker's
-// section, and for an ELF or PE file only when pinELF or pinPE admits its headers. A binary with none, or that debug/buildinfo cannot parse, gets no version and no
-// finding. The reads count toward the query's byte budget and stop at maxVersionBytes. It
-// returns false when the budget stopped it, so the hash is not read either.
+// section, and for an ELF or PE file only when pinELF or pinPE admits its headers. A binary with
+// none, or that debug/buildinfo cannot parse, gets no version and no finding. The reads count
+// toward the query's byte budget and stop at maxVersionBytes. The bytes debug/buildinfo is given,
+// from the file or from the headers pinned in memory, stop at maxVersionBytes too, since a
+// pinned header's bytes are not read from the file again, and many segments mapping them would
+// otherwise let its search copy gigabytes without reading the file. It returns false when the
+// budget stopped it, so the hash is not read either.
 func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspection) bool {
 	budget := query.maxHashBytes - query.hashedBytes
 	counted := &countingReader{file: file, limit: min(query.maxVersionBytes, budget)}
@@ -410,15 +414,16 @@ func (query *queryState) readVersion(file io.ReaderAt, size int64, found *inspec
 	}
 	var build *buildinfo.BuildInfo
 	err := errBudgetReached
+	parsed := &countingReader{file: image, limit: query.maxVersionBytes}
 	if !counted.refused {
-		build, err = buildinfo.Read(image)
+		build, err = buildinfo.Read(parsed)
 	}
 	switch {
 	case counted.refused && budget <= query.maxVersionBytes:
 		found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
 		found.cacheable = false
 		return false
-	case counted.refused:
+	case counted.refused, parsed.refused:
 		found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxVersionBytes})
 	case err == nil:
 		found.version = goVersion{version: detached(build.Main.Version),

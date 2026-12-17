@@ -37,6 +37,7 @@ go_test(
         "helpers_test.go",
         "home_toolchain_binaries_test.go",
         "links_unix_test.go",
+        "machopin_unix_test.go",
         "norace_test.go",
         "pepin_unix_test.go",
         "prefix_unix_test.go",
