@@ -156,8 +156,8 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 	rel := path.Join(dir, entry.Name)
 	if entry.Kind == os.ModeSymlink {
 		result.Entry.Type = typeSymlink
-		target, finding := query.followLink(account.Path, homeStorage, dir, entry.Name, entry.Owner,
-			&result.Entry)
+		target, link, finding := query.followLink(account.Path, homeStorage, dir, entry.Name,
+			entry.Owner, &result.Entry)
 		if finding.Code == warnLinkUnreadable && finding.Class == fsscan.ClassAbsent {
 			return row{}, false // removed since the listing, as a file is
 		}
@@ -166,7 +166,16 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 			result.ScanComplete = finding.Empty()
 			return withValuesChecked(result), true
 		}
-		rel = target
+		// The target is opened by the path the link's text gave, so a link repointed after it
+		// was read, and its old target rewritten, would pair the old text with new content.
+		// The link is checked again once the target is read.
+		inspected, listed := query.inspectFile(account, homeStorage, target, "", result)
+		if listed && !query.linkUnchanged(account.Path, dir, entry.Name, link,
+			result.Entry.LinkTarget) {
+			inspected = row{Entry: binaryEntry{Directory: dir, Name: entry.Name, Type: typeSymlink},
+				Warning: projectscan.Warning{Code: warnFileChanged}}
+		}
+		return withValuesChecked(inspected), listed
 	}
 	listedOwner := ""
 	if entry.Kind == 0 {
@@ -174,6 +183,17 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 	}
 	result, listed := query.inspectFile(account, homeStorage, rel, listedOwner, result)
 	return withValuesChecked(result), listed
+}
+
+// linkUnchanged reports whether the link name in dir still has the identity before and the text
+// text, as followLink read them.
+func (query *queryState) linkUnchanged(home, dir, name string, before linkID, text string) bool {
+	after, err := linkIdentity(home, dir, name)
+	if err != nil || after != before {
+		return false
+	}
+	again, err := query.readLink(home, filepath.FromSlash(dir), name)
+	return err == nil && again == text
 }
 
 // notExecutable reports whether a listed entry is a regular file whose listing has no execute
@@ -205,17 +225,18 @@ func withValuesChecked(result row) row {
 // listing: in the Homebrew prefix, where the listed owner decides whose row it is, a root-owned
 // replacement would otherwise be reported under that owner. The owner is checked before the text is
 // read, and a read that fails is checked against the identity again, so a link replaced while it
-// is read is reported as changed rather than unreadable. Its row has no link columns.
+// is read is reported as changed rather than unreadable. Its row has no link columns. It also
+// returns the link's identity, for linkUnchanged once a followed target is read.
 func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, dir, name,
-	listedOwner string, entry *binaryEntry) (string, projectscan.Warning) {
+	listedOwner string, entry *binaryEntry) (string, linkID, projectscan.Warning) {
 	if query.goos == "windows" {
 		// pkg/fsscan has no link reader on Windows, so a link is listed and not followed.
 		entry.LinkStatus = linkNotFollowed
-		return "", projectscan.Warning{}
+		return "", linkID{}, projectscan.Warning{}
 	}
 	before, err := linkIdentity(home, dir, name)
 	if err == nil && before.owner != "" && before.owner != listedOwner {
-		return "", projectscan.Warning{Code: warnFileChanged}
+		return "", linkID{}, projectscan.Warning{Code: warnFileChanged}
 	}
 	var text string
 	if err == nil {
@@ -226,19 +247,19 @@ func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, di
 			if after, afterErr := linkIdentity(home, dir, name); afterErr != nil {
 				err = afterErr
 			} else if after != before {
-				return "", projectscan.Warning{Code: warnFileChanged}
+				return "", linkID{}, projectscan.Warning{Code: warnFileChanged}
 			}
 		}
 	}
 	if errors.Is(err, errNotLink) {
-		return "", projectscan.Warning{Code: warnFileChanged}
+		return "", linkID{}, projectscan.Warning{Code: warnFileChanged}
 	}
 	if err != nil {
 		entry.LinkStatus = linkNotFollowed
-		return "", projectscan.Warning{Code: warnLinkUnreadable, Class: fsscan.ClassifyError(err)}
+		return "", linkID{}, projectscan.Warning{Code: warnLinkUnreadable, Class: fsscan.ClassifyError(err)}
 	}
 	if after, err := linkIdentity(home, dir, name); err != nil || after != before {
-		return "", projectscan.Warning{Code: warnFileChanged}
+		return "", linkID{}, projectscan.Warning{Code: warnFileChanged}
 	}
 	entry.LinkTarget = text
 	target, result := fsscan.FollowLinkText(home, homeStorage, filepath.FromSlash(dir), text,
@@ -246,13 +267,13 @@ func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, di
 	switch result {
 	case fsscan.LinkFollowed:
 		entry.LinkStatus = linkFollowed
-		return target, projectscan.Warning{}
+		return target, before, projectscan.Warning{}
 	case fsscan.LinkAbsent:
 		entry.LinkStatus = linkDangling
 	default:
 		entry.LinkStatus = linkNotFollowed
 	}
-	return "", projectscan.Warning{}
+	return "", linkID{}, projectscan.Warning{}
 }
 
 // inspectFile opens rel, relative to the home, and fills in the file columns of result. A

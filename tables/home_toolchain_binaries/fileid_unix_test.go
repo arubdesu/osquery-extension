@@ -70,7 +70,7 @@ func TestALinkReplacedWhileItIsReadIsReportedChanged(t *testing.T) {
 			return "", syscall.EINVAL
 		}
 		entry := binaryEntry{}
-		target, warning := state.followLink(home, fsscan.ClassNone, "go/bin", "tool", test.owner,
+		target, _, warning := state.followLink(home, fsscan.ClassNone, "go/bin", "tool", test.owner,
 			&entry)
 		if target != "" || warning.Code != warnFileChanged || entry.LinkStatus != "" ||
 			entry.LinkTarget != "" {

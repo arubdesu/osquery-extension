@@ -168,3 +168,53 @@ func TestALinkRemovedSinceTheListingIsSkipped(t *testing.T) {
 		t.Errorf("row = %+v, want the removed link skipped", found)
 	}
 }
+
+// TestALinkRepointedWhileItsTargetIsReadIsReportedChanged: a link repointed after its text is
+// read, while the target its old text names is open, would pair the old text with that target's
+// content. The link is checked again after the target is read, so the row is
+// file_changed_during_read with no link or file columns. A link left alone is followed.
+func TestALinkRepointedWhileItsTargetIsReadIsReportedChanged(t *testing.T) {
+	for _, repoint := range []bool{true, false} {
+		home := filepath.Join(t.TempDir(), "alice")
+		link := filepath.Join(home, ".local", "bin", "tool")
+		testutil.WriteFile(t, filepath.Join(home, ".local", "share", "a"), "#!/bin/sh\necho a\n")
+		testutil.WriteFile(t, filepath.Join(home, ".local", "share", "b"), "#!/bin/sh\necho b\n")
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, "../share/a", link)
+		seams := testSeams()
+		opened := 0
+		seams.CloudPlaceholder = func(*os.File) (bool, error) {
+			opened++
+			if repoint && opened == 1 {
+				if err := os.Remove(link); err != nil {
+					return false, err
+				}
+				if err := os.Symlink("../share/b", link); err != nil {
+					return false, err
+				}
+			}
+			return false, nil
+		}
+		rows, err := generate(t.Context(), emptyQuery(), roster(home, "", ""), seams, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		published := byName(rows)[".local/bin/tool"]
+		if published == nil {
+			t.Fatalf("repoint %v: no row for tool, rows = %v", repoint, rows)
+		}
+		want := map[string]string{"link_status": linkFollowed, "link_target": "../share/a",
+			"sha256": sha256Of("#!/bin/sh\necho a\n"), "scan_complete": "1", "warning": ""}
+		if repoint {
+			want = map[string]string{"link_status": "", "link_target": "", "sha256": "",
+				"format": "", "scan_complete": "0", "warning": warnSentences[warnFileChanged]}
+		}
+		for column, value := range want {
+			if published[column] != value {
+				t.Errorf("repoint %v: %s = %q, want %q", repoint, column, published[column], value)
+			}
+		}
+	}
+}

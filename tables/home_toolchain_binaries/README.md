@@ -190,6 +190,7 @@ Every column has a value from a closed set, an integer, a hash in lowercase hex,
 - Hard links are read, unlike the configuration files the other tables read, because rustup links `cargo`, `rustc` and its other proxies to one file. A file is read only when it has an execute bit or is a followed link's target, and the owner check applies, so a hard link to another account's file is refused.
 - A file whose content a cloud storage provider stores is not read, so a read never makes a provider download a file.
 - The format, the SHA-256 and the signature are read from one open descriptor, which is checked again afterwards, and a file whose identity, size or modification time changed meanwhile is `file_changed_during_read` with nothing read from it reported.
+- A followed link's target is opened by the path its text gives, so after the target is read the link is checked again, its identity without following it and its text, and a link repointed or replaced meanwhile is `file_changed_during_read` with no link columns and nothing read from the target reported. Without this, a link repointed after its text was read, whose old target was then rewritten, would pair the old text with the new content.
 - A home on a network filesystem is read, as the other tables read it, so every query hashes its binaries over the network.
 
 ## Size caps
