@@ -1073,10 +1073,22 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	hashesOK := vcs != "" || filePresent || pathPresent || entry.hashes.strictOK()
 	// It reads `ref` and `subdirectory` only for a repository, and `file` and `path` only when
 	// it selects them, so a value of another type in a key it does not read is not checked.
-	selectedOK := true
+	// A repository's `ref` and `subdirectory` are joined into the line with Python's `str`
+	// when Python reads them as true (`_vcs_url_with_ref` and `_vcs_url_with_subdirectory`),
+	// and left out otherwise, so a value of another type does not drop the entry either: a
+	// false one is empty, and another is kept as its JSON text for the identity. That is not the
+	// text pipenv joins, so a true `ref` of another type, which may hold a credential, is counted
+	// as a withheld location value, as a string `ref` with a credential is.
+	selectedOK, referenceJoined := true, true
+	if raw := entry.fields["ref"]; vcs != "" && !referenceOK && !jsonFalsy(raw) {
+		reference, referenceJoined = string(bytes.TrimSpace(raw)), false
+	}
+	if raw := entry.fields["subdirectory"]; vcs != "" && !subdirectoryOK && !jsonFalsy(raw) {
+		subdirectory = string(bytes.TrimSpace(raw))
+	}
 	switch {
 	case vcs != "":
-		selectedOK = vcsOK && referenceOK && subdirectoryOK
+		selectedOK = vcsOK
 	case filePresent:
 		selectedOK = fileOK
 	case pathPresent:
@@ -1156,7 +1168,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		case found.location.Kind != kindLocal:
 			found.location.Kind = kindRemote
 		}
-		found.locationOK = found.locationOK && credentialFree(reference)
+		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
 		found.identity = vcs + "+" + repository + "#" + reference + "\x00" + subdirectory
 	case (filePresent || pathPresent) && urlSchemeRe.MatchString(local):
 		// pipenv gives pip a `file` or `path` the same way, so a URL in either is fetched.

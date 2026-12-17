@@ -3053,7 +3053,7 @@ func TestPipenvUnselectedFields(t *testing.T) {
 		`{"version": "==1.0", "hg": "https://hg.example.com/r", "svn": 42}`:  false,
 		`{"version": "==1.0", "svn": "https://svn.example.com/r", "hg": 42}`: true,
 		`{"version": "==1.0", "git": "https://github.com/o/r", "file": 42}`:  true,
-		`{"version": "==1.0", "git": "https://github.com/o/r", "ref": 42}`:   false,
+		`{"version": "==1.0", "git": "https://github.com/o/r", "ref": [42]}`: true,
 		`{"version": "==1.0", "file": "./demo.whl", "path": 42}`:             true,
 		`{"version": "==1.0", "file": 42, "path": "./demo"}`:                 false,
 	} {
@@ -3106,5 +3106,46 @@ func TestPipenvNonStringIndex(t *testing.T) {
 			result.DroppedValues != dropped {
 			t.Errorf("%s: %+v, want demo with host %q", entry, result, want.host)
 		}
+	}
+}
+
+// TestPipenvNonStringRepositoryFields: pipenv joins a repository's `ref` and `subdirectory` with
+// Python's `str` when Python reads them as true, and leaves them out otherwise, so neither drops
+// the entry: a false one is empty, a true one is part of the identity, and a true `ref` of another
+// type is counted as a withheld location value, while the host still comes from the URL.
+func TestPipenvNonStringRepositoryFields(t *testing.T) {
+	for fields, withheld := range map[string]bool{
+		`"ref": 1`:                     true,
+		`"ref": ["a"]`:                 true,
+		`"ref": true`:                  true,
+		`"ref": 0`:                     false,
+		`"ref": false`:                 false,
+		`"subdirectory": 1`:            false,
+		`"subdirectory": []`:           false,
+		`"ref": "v1"`:                  false,
+		`"ref": {}, "subdirectory": 0`: false,
+	} {
+		for _, vcs := range []string{"git", "svn", "hg", "bzr"} {
+			result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+				`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
+				`{"version": "==1.0", "` + vcs + `": "https://example.com/r", ` + fields + `}}}`))
+			found := byName(result)["demo@1.0"]
+			dropped := 0
+			if withheld {
+				dropped = 1
+			}
+			if result.Malformed || result.Dropped != 0 || found.Host != "example.com" ||
+				result.DroppedValues != dropped {
+				t.Errorf("%s %s: %+v, want demo from example.com, %d dropped", vcs, fields, result,
+					dropped)
+			}
+		}
+	}
+	// A `ref` that is part of the identity tells two entries apart.
+	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": []}, ` +
+		`"default": {"demo": {"version": "==1.0", "git": "https://example.com/r", "ref": 1}}, ` +
+		`"develop": {"demo": {"version": "==1.0", "git": "https://example.com/r", "ref": 2}}}`))
+	if len(result.Entries) != 2 {
+		t.Errorf("%+v, want two rows", result)
 	}
 }
