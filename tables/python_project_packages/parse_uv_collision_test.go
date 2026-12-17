@@ -104,3 +104,17 @@ func TestUVGroupKeysOrderUnknown(t *testing.T) {
 		}
 	}
 }
+
+// TestUVReplacedGroupKeepsUncheckedCount: uv reads a replaced key's list before dropping it, so
+// a value there that uv may refuse, such as a git URL outside the allowlist, still makes the file
+// unchecked, while the list's declarations are not kept.
+func TestUVReplacedGroupKeepsUncheckedCount(t *testing.T) {
+	result := parseUV(uvCollisionLock(true, "dev-dependencies",
+		`Dev = [{ name = "unused", source = { git = "https://[bad/repo#0123456789012345678901234567890123456789" } }]`,
+		`dev = [{ name = "a" }]`))
+	entries := byName(result)
+	if result.Malformed || result.Unchecked == 0 ||
+		entries["a@1.0"].Relationship != relationshipDirectRoot || entries["unused@"].Name != "" {
+		t.Errorf("%+v, want a direct and the file unchecked", result)
+	}
+}

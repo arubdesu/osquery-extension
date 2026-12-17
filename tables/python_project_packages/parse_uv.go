@@ -2031,8 +2031,8 @@ func appendUVHash(hashes []string, value any) ([]string, bool) {
 // lists, or the manifest's requirement lists. A group's name is kept as the section's group, and
 // an extra's is not. uv reads the keys into a map keyed by the normalized name, in document
 // order, so of two keys that normalize to one name the later one replaces the earlier, whose list
-// uv still reads and then drops (checked with uv 0.13.14). Such an earlier list is read for its
-// structure only and not kept. When the document order is not known (uvKeyOrder), every list of
+// uv still reads and then drops (checked with uv 0.13.14). Such an earlier list is checked as uv
+// reads it, values uv may refuse included, and not kept. When the document order is not known (uvKeyOrder), every list of
 // such a name is kept as contested and the file is counted as unchecked.
 func readUVSections(value any, dependencyType string, named, requirements bool,
 	position func(string) (int, bool), budget *recordBudget, unchecked *int) ([]uvSection, bool) {
@@ -2056,8 +2056,7 @@ func readUVSections(value any, dependencyType string, named, requirements bool,
 			return nil, false
 		}
 		if dropped[name] {
-			var ignored int
-			if _, ok := readUVDependencies(table[name], requirements, nil, &ignored); !ok {
+			if _, ok := readUVDependencies(table[name], requirements, nil, unchecked); !ok {
 				return nil, false
 			}
 			continue
