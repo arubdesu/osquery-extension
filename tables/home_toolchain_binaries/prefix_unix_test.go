@@ -237,10 +237,8 @@ func TestNoPrefixGivesNoPrefixFinding(t *testing.T) {
 	state := newQueryState(nil, testSeams(), "linux")
 	found := state.scanner().DiscoverWithin(t.Context(), roster(home, "", ""), nil, nil,
 		projectscan.Limits{Rows: 1, Bytes: 1 << 20})
-	for _, r := range found {
-		if r.Warning.Code != "" {
-			t.Errorf("row %+v, want only the tool", r)
-		}
+	if len(found) != 1 || found[0].Entry.Name != "tool" || found[0].Warning.Code != "" {
+		t.Errorf("rows %+v, want only the tool", found)
 	}
 	windows := newQueryState(nil, testSeams(), "windows")
 	windows.prefix = "/opt/homebrew"
