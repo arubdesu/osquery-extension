@@ -196,13 +196,18 @@ func TestATruncatedListingComparesItsOwnLinks(t *testing.T) {
 		t.Skipf("symlinks unavailable here: %v", err)
 	}
 	var codes []warnCode
-	for _, r := range readFolder(t, home, intellij) {
+	rows := readFolder(t, home, intellij)
+	for _, r := range rows {
 		if !r.Warning.Empty() {
 			codes = append(codes, r.Warning.Code)
 		}
 	}
 	if len(codes) != 1 || codes[0] != warnEntriesTruncated {
 		t.Errorf("findings %v, want only entries_truncated", codes)
+	}
+	if !rows[0].Entry.Found || filepath.Base(rows[0].Entry.JavaHome) != "a-jdk" ||
+		rows[0].ScanComplete {
+		t.Errorf("first row %+v, want a-jdk listed, incomplete", rows[0])
 	}
 }
 
