@@ -43,9 +43,19 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 	if head != "" {
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "HEAD"), head)
 	}
-	// `git checkout FETCH_HEAD` in pre-commit's shallow clone logs one entry in HEAD's log.
+	// `git checkout FETCH_HEAD` in pre-commit's shallow clone logs one entry in HEAD's log, the
+	// fetch with --depth=1 writes .git/shallow, and the fetch of a branch logs its
+	// remote-tracking ref.
 	if commit := strings.TrimSuffix(head, "\n"); fetchHead != "" && commitRe.MatchString(commit) {
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "logs", "HEAD"), checkoutEntry(commit))
+		testutil.WriteFile(t, filepath.Join(clone, ".git", "shallow"), commit+"\n")
+		for _, line := range strings.Split(fetchHead, "\n") {
+			object, rest, _ := strings.Cut(line, "\t\tbranch '")
+			if branch, _, found := strings.Cut(rest, "' of "); found && commitRe.MatchString(object) {
+				testutil.WriteFile(t, filepath.Join(clone, ".git", "logs", "refs", "remotes", "origin",
+					branch), trackingEntry(object, branch))
+			}
+		}
 	}
 	for _, environment := range environments {
 		testutil.WriteFile(t, filepath.Join(clone, environment, installStateV2File), "")
@@ -57,6 +67,14 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 func checkoutEntry(commit string) string {
 	return strings.Repeat("0", len(commit)) + " " + commit +
 		" A U Thor <author@example.com> 1700000000 +0000\tcheckout: moving from main to FETCH_HEAD\n"
+}
+
+// trackingEntry is the entry pre-commit's shallow fetch of a branch writes in the log of its
+// remote-tracking ref.
+func trackingEntry(object, rev string) string {
+	return strings.Repeat("0", len(object)) + " " + object +
+		" A U Thor <author@example.com> 1700000000 +0000\tfetch origin " + rev +
+		" --depth=1: storing head\n"
 }
 
 // TestCacheRows: each installed environment in each clone is a row with what git recorded, a
@@ -199,13 +217,13 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 		return func() bool { allowed--; return allowed >= 0 }
 	}
 	for reads, stage := range []string{".git is opened", "FETCH_HEAD is read",
-		".gitmodules is looked for", "HEAD's log is read", "HEAD is read"} {
+		".gitmodules is looked for", "HEAD's log is read", ".git/shallow is read", "HEAD is read"} {
 		if rows, stopped := cloneRows(scope(budget(reads)), "", cloneRel, maxRows+1); !stopped ||
 			len(rows) != 0 {
 			t.Errorf("rows = %+v, stopped %v, want no rows before %s", rows, stopped, stage)
 		}
 	}
-	rows, stopped := cloneRows(scope(budget(5)), "", cloneRel, maxRows+1)
+	rows, stopped := cloneRows(scope(budget(6)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
@@ -213,12 +231,12 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, cloneRel, "py_env-python3.9", "lib"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rows, stopped = cloneRows(scope(budget(10)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(11)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the listing", rows, stopped)
 	}
 	// .install_state_v1 is read only when Continue allows it after the .install_state_v2 probe.
-	rows, stopped = cloneRows(scope(budget(9)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(10)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the v1 read", rows, stopped)
 	}
@@ -254,8 +272,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 11 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 11 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 12 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 12 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -277,9 +295,9 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
 	// The store's probe and listing, the first clone's probe, listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log and HEAD, and its one environment's probe and install state are
-	// allowed.
-	allowed := 11
+	// .gitmodules, HEAD's log, .git/shallow and HEAD, and its one environment's probe and install
+	// state are allowed.
+	allowed := 12
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -666,6 +684,74 @@ func TestTheForMergeLine(t *testing.T) {
 	}
 }
 
+// TestOnlyTheShallowCloneLayoutGivesARevision: a revision is reported only when the clone also
+// has the .git/shallow a fetch with --depth=1 writes, at the commit checked out, and the ref logs
+// that fetch writes: for a branch, its remote-tracking ref's one entry from that fetch, and for
+// anything else, none. pre-commit's fetch of every ref after a failed shallow fetch, as for `rev:
+// FETCH_HEAD`, writes neither, and its checkout of FETCH_HEAD logs the same entry as the shallow
+// clone's. A tab in the committer's name is part of the identity, not the start of the message.
+func TestOnlyTheShallowCloneLayoutGivesARevision(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	branchHead := commitA + "\t\tbranch 'main' of https://example.com/x\n"
+	logFile := filepath.Join(".git", "logs", "HEAD")
+	shallowFile := filepath.Join(".git", "shallow")
+	trackingLog := filepath.Join(".git", "logs", "refs", "remotes", "origin", "main")
+	remove := func(path string) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	branch := writeClone(t, home, "repoaaaaaaaa", branchHead, commitA+"\n")
+	fullName := writeClone(t, home, "repobbbbbbbb", branchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(fullName, trackingLog), trackingEntry(commitA,
+		"refs/heads/main"))
+	// The fallback fetch for `rev: FETCH_HEAD` with branch.main.merge configured: no
+	// .git/shallow, and main logged by the fetch of every ref.
+	fallback := writeClone(t, home, "repocccccccc", branchHead, commitA+"\n")
+	remove(filepath.Join(fallback, shallowFile))
+	testutil.WriteFile(t, filepath.Join(fallback, trackingLog), strings.Replace(
+		trackingEntry(commitA, "main"), "origin main --depth=1", "origin --tags", 1))
+	noShallow := writeClone(t, home, "repodddddddd", shallowFetchHead, commitA+"\n")
+	remove(filepath.Join(noShallow, shallowFile))
+	otherShallow := writeClone(t, home, "repoeeeeeeee", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(otherShallow, shallowFile), commitB+"\n")
+	// A shallow fetch, then a fetch of every ref whose branch.main.merge names main.
+	trackedByFallback := writeClone(t, home, "repoffffffff", branchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(trackedByFallback, trackingLog), strings.Replace(
+		trackingEntry(commitA, "main"), "origin main --depth=1", "origin --tags", 1))
+	tagWithBranchLog := writeClone(t, home, "repogggggggg", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(tagWithBranchLog, trackingLog), trackingEntry(commitA, "main"))
+	otherBranch := writeClone(t, home, "repohhhhhhhh", branchHead+
+		commitB+"\tnot-for-merge\tbranch 'dev' of https://example.com/x\n", commitA+"\n")
+	tabbedName := writeClone(t, home, "repoiiiiiiii", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(tabbedName, logFile), strings.Replace(
+		checkoutEntry(commitA), "A U Thor", "A\tU Thor", 1))
+	searched := writeClone(t, home, "repojjjjjjjj", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(searched, logFile), strings.Replace(
+		checkoutEntry(commitA), "from main to", "from main to :/ to", 1))
+	movedBefore := writeClone(t, home, "repokkkkkkkk", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(movedBefore, logFile), commitB+
+		checkoutEntry(commitA)[len(commitB):])
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
+			" "+r["warning"])
+	}
+	withheld := []string{" 0 ", " 0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
+		" [count=1]"}
+	for clone, want := range map[string][]string{
+		branch: {"main 1 "}, fullName: {"main 1 "}, tabbedName: {"v1.25.1 1 "},
+		fallback: withheld, noShallow: withheld, otherShallow: withheld,
+		trackedByFallback: withheld, tagWithBranchLog: withheld, otherBranch: withheld,
+		searched: withheld, movedBefore: withheld,
+	} {
+		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
 // TestAFetchRecordKeepsOnlyItsValues: the host and revision a FETCH_HEAD gives do not keep the
 // file in memory, so 16 records of a 450 KB file retain less than one copy of it.
 func TestAFetchRecordKeepsOnlyItsValues(t *testing.T) {
@@ -807,10 +893,10 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 		t.Errorf("cap 1: rows = %q, want %q", got, want)
 	}
 	// The store's probe and listing, and for each clone its probe, its listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, HEAD and its environments' probes and install states: the first
-	// clone's one, and the second clone's first.
-	if reads != 20 {
-		t.Errorf("cap 1: %d reads, want 20", reads)
+	// .gitmodules, HEAD's log, .git/shallow, HEAD and its environments' probes and install
+	// states: the first clone's one, and the second clone's first.
+	if reads != 22 {
+		t.Errorf("cap 1: %d reads, want 22", reads)
 	}
 
 }
