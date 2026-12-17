@@ -278,20 +278,32 @@ func parsePipenv(data []byte) parseResult {
 
 // pipenvNoBinary returns the names of a category pip installs from no wheel: `batch_install`
 // passes `--no-binary` with the names of the entries whose `no_binary` Python reads as true,
-// joined with commas, and pip reads `:all:` and `:none:` in that list as values that change the
-// names before them, so none is returned when one of them is not a name pip reads as one, or a
-// record past the budget is not known. pip compares the names by `canonicalize_name`, so each is
-// kept and looked up as PEP 503 normalizes it.
+// joined with commas, and pip splits that list at commas and reads `:all:` and `:none:` in it as
+// values that change the names before them (`FormatControl.handle_mutual_excludes`), so none is
+// returned when a part is one of them, when a record past the budget is not known, or when the
+// list starts with `-`, which pip refuses. pip compares the other parts by `canonicalize_name`,
+// so each part that is a name is kept as PEP 503 normalizes it. A part that is not a name matches
+// no package this table lists and is skipped, unless it has a character outside ASCII, which
+// Python's `lower` may turn into a letter of one, as it turns U+212A KELVIN SIGN into `k`.
 func pipenvNoBinary(entries []pipenvEntry, recordsSpent bool) map[string]bool {
 	names := map[string]bool{}
 	for _, entry := range entries {
 		if entry.replaced || jsonFalsy(entry.fields["no_binary"]) {
 			continue
 		}
-		if recordsSpent || !nameRe.MatchString(entry.name) {
+		if recordsSpent || strings.HasPrefix(entry.name, "-") {
 			return nil
 		}
-		names[pep503Name(entry.name)] = true
+		for part := range strings.SplitSeq(entry.name, ",") {
+			switch {
+			case part == ":all:" || part == ":none:":
+				return nil
+			case nameRe.MatchString(part):
+				names[pep503Name(part)] = true
+			case strings.ContainsFunc(part, func(char rune) bool { return char > unicode.MaxASCII }):
+				return nil
+			}
+		}
 	}
 	return names
 }

@@ -1,6 +1,8 @@
 package python_project_packages
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -2368,6 +2370,11 @@ func TestPipenvNoBinaryPrefetch(t *testing.T) {
 		"no_binary tiny":                 {`, "no_binary": 1e-999`, ``, ""},
 		"no_binary on another spelling": {``, `, "DEMO": {"version": "==2.0", "no_binary": true}`,
 			"pypi.corp.example.com"},
+		// A name that is not one matches no package and is skipped (Grok), while a part pip
+		// splits off at a comma is read as pip reads it.
+		"no_binary, not a name":     {`, "no_binary": true`, `, "demo-": {"version": "==1.0", "no_binary": true}`, "pypi.corp.example.com"},
+		"no_binary, name list":      {``, `, "x,demo": {"version": "==1.0", "no_binary": true}`, "pypi.corp.example.com"},
+		"no_binary, :none: in list": {`, "no_binary": true`, `, "x,:none:": {"version": "==1.0", "no_binary": true}`, ""},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": ["` +
@@ -2375,6 +2382,32 @@ func TestPipenvNoBinaryPrefetch(t *testing.T) {
 		entry := byName(result)["demo@1.0"]
 		if entry.Host != testCase.host || entry.Kind != kindRemote {
 			t.Errorf("%s: %+v, want host %q", name, result, testCase.host)
+		}
+	}
+}
+
+// TestPipenvNoBinaryNames: a `no_binary` list that starts with `-`, which pip refuses, or has a
+// part outside ASCII, which Python's `lower` may turn into a listed name, is not known. A line
+// split withholds those categories' hosts anyway, so they are checked here directly.
+func TestPipenvNoBinaryNames(t *testing.T) {
+	entry := func(name string) pipenvEntry {
+		return pipenvEntry{name: name, fields: map[string]json.RawMessage{"no_binary": json.RawMessage("true")}}
+	}
+	for name, want := range map[string]string{
+		"demo":   "demo",
+		"demo-":  "",
+		"a,Demo": "a,demo",
+		"-x":     "unknown",
+		"Kemo":   "unknown",
+		":all:":  "unknown",
+	} {
+		names := pipenvNoBinary([]pipenvEntry{entry(name)}, false)
+		got := "unknown"
+		if names != nil {
+			got = strings.Join(slices.Sorted(maps.Keys(names)), ",")
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
 		}
 	}
 }
