@@ -484,6 +484,13 @@ func TestRevisionTool(t *testing.T) {
 		{"/opt/miniconda3/bin/conda install openssl", "24.1.dev45", linkedByConda},
 		{"/opt/miniconda3/bin/conda install openssl", "4.3.post12", linkedByConda},
 		{"/opt/miniconda3/bin/conda install openssl", "0.0.0", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "26.11.0+dirty", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "24.1.2+gf", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "26.11.0rc1+dirty", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "24.1.2+gf.123", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "24.1+dirty", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "26.11.0+", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "26.11.0+dir-ty", ""},
 	} {
 		if got := revisionTool(testCase.cmd, testCase.version); got != testCase.want {
 			t.Errorf("revisionTool(%q, %q) = %q, want %q", testCase.cmd, testCase.version, got,

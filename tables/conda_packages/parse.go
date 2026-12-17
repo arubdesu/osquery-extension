@@ -770,9 +770,18 @@ func historySubdir(channel string) string {
 // such as `1!2`, is not a version conda writes there.
 var condaVersionRe = regexp.MustCompile(`^[0-9]{1,9}(\.[0-9]{1,9})*((rc|a|b)[0-9]{1,9}|\.(dev|post)[0-9]{1,9})?$`)
 
+// condaLocalVersionRe is a conda version with a PEP 440 local label, which a conda built from a
+// worktree with changes has: hatch-vcs's `dirty-tag` local scheme (pyproject.toml in conda at
+// 26.11.0) makes it `26.11.0+dirty`. write_head keeps the first three dot-separated parts, so the
+// label is kept only after three numbers, with an optional `rc<N>`, `a<N>` or `b<N>`, and only up
+// to its first dot, as in `24.1.2+gf` for `24.1.2+gf.123`. A development build's `.dev<N>` is
+// the fourth part, so its label is never written.
+var condaLocalVersionRe = regexp.MustCompile(`^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}((rc|a|b)[0-9]{1,9})?\+[0-9A-Za-z]{1,64}$`)
+
 // historyVersionKnown reports whether a revision's conda version is one conda writes.
 func historyVersionKnown(version string) bool {
-	return len(version) <= maxVersionLen && condaVersionRe.MatchString(version)
+	return len(version) <= maxVersionLen &&
+		(condaVersionRe.MatchString(version) || condaLocalVersionRe.MatchString(version))
 }
 
 // revisionTool is the tool a history revision establishes, or "", as parseHistory describes.
