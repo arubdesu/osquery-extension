@@ -21,9 +21,10 @@ const (
 // own top directory can be kept below the entry. With names, only those entries are read and the
 // folder is not listed. With suffix, only entries with that name suffix are read. A quiet folder
 // is shared with other software, so an entry with no release file, and a link, is passed over.
-// With bundles, an entry or a subdirectory with a macOS bundle in it, a directory named *.jdk, is
-// read in Gradle's order: its own Contents/Home, then each bundle's Contents/Home, then the
-// directory itself when no bundle has a release file and none was passed over.
+// With bundles, an entry or a subdirectory with a macOS bundle in it, a directory named *.jdk or
+// a link named *.jdk that is not followed, is read in Gradle's order: its own Contents/Home, then
+// each bundle's Contents/Home, then the directory itself when no bundle has a release file, none
+// was passed over and no link in it is counted.
 type location struct {
 	kind    string
 	folder  string

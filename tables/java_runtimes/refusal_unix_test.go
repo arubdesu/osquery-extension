@@ -400,14 +400,6 @@ func TestNestedLinksBesideARuntime(t *testing.T) {
 	}
 }
 
-// btoi is 1 for true and 0 for false.
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 // TestGradleZuluBundle: Gradle 8.8 and earlier keep a Zulu macOS archive's top directory below
 // the entry, and Gradle 8.9 and later make that directory the entry itself. Either way zulu-8.jdk
 // is in it beside a release link, or an empty release file where the tar reader wrote the link as
@@ -787,6 +779,116 @@ func TestEveryOutsideLinkInAGradleEntryIsCounted(t *testing.T) {
 			}
 			if !slices.Equal(findings, testCase.want) {
 				t.Errorf("findings %+v, want %+v", findings, testCase.want)
+			}
+		})
+	}
+}
+
+// TestOneRuleForEachGradleDirectory: a macOS Gradle directory, an entry or a directory one level
+// below one, is read by one rule. A *.jdk directory or an outside link named *.jdk makes it a
+// bundled directory, read in Gradle's order, whose own release file is read only when nothing in
+// it was passed over, an outside link included. Every outside link in it is counted, beside a
+// runtime too, and a refused home of its own is counted unless that link is one of them. Links
+// that only point into its directories are not counted, so an entry with no runtime and only
+// those links is a directory with no release file.
+func TestOneRuleForEachGradleDirectory(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	asdf := homeLocations("darwin")[3]
+	contentsRelease := filepath.Join(bundleHome, releaseFile)
+	for name, testCase := range map[string]struct {
+		loc   location
+		top   string
+		files map[string]string
+		dirs  []string
+		links map[string]string
+		// homes are the listed runtimes relative to top, each incomplete when findings is set.
+		homes    []string
+		findings []projectscan.Warning
+	}{
+		"8.9: a linked bundle beside an empty wrapper release file": {loc: gradle, top: "azul-17",
+			files:    map[string]string{releaseFile: ""},
+			links:    map[string]string{"zulu-17.jdk": "/nonexistent/zulu-17.jdk"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.8: a linked bundle beside an empty wrapper release file": {loc: gradle,
+			top:      filepath.Join("azul-17", "archive"),
+			files:    map[string]string{releaseFile: ""},
+			links:    map[string]string{"zulu-17.jdk": "/nonexistent/zulu-17.jdk"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a linked bundle beside an empty bundle and a wrapper": {loc: gradle, top: "azul-17",
+			files: map[string]string{releaseFile: ""}, dirs: []string{"empty.jdk"},
+			links:    map[string]string{"zulu-17.jdk": "/nonexistent/zulu-17.jdk"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.8: a linked bundle beside an empty bundle and a wrapper": {loc: gradle,
+			top:   filepath.Join("download", "zulu17"),
+			files: map[string]string{releaseFile: ""}, dirs: []string{"empty.jdk"},
+			links:    map[string]string{"zulu-17.jdk": "/nonexistent/zulu-17.jdk"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: an outside link beside the entry's own Contents/Home": {loc: gradle, top: "azul-17",
+			files: map[string]string{contentsRelease: zuluRelease,
+				filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease},
+			links:    map[string]string{"linked.jdk": "/nonexistent/outside.jdk"},
+			homes:    []string{bundleHome},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: an outside link beside the entry's own release file": {loc: gradle, top: "jdk-17",
+			files:    map[string]string{releaseFile: zuluRelease},
+			links:    map[string]string{"escape": "/nonexistent/jdk"},
+			homes:    []string{"."},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.8: an outside link beside a refused Contents/Home release": {loc: gradle,
+			top:      filepath.Join("download", "top"),
+			links:    map[string]string{"other": "/nonexistent/other", contentsRelease: "/nonexistent/release"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 2}}},
+		"asdf: only forwarding links into an empty bundle": {loc: asdf, top: "broken-zulu",
+			dirs:     []string{"zulu-17.jdk"},
+			links:    map[string]string{"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin")},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"gradle: only forwarding links into an empty bundle": {loc: gradle,
+			top:      filepath.Join("download", "zulu17"),
+			dirs:     []string{"zulu-17.jdk"},
+			links:    map[string]string{"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin")},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			top := filepath.Join(home, testCase.loc.folder, testCase.top)
+			for _, dir := range append([]string{"."}, testCase.dirs...) {
+				if err := os.MkdirAll(filepath.Join(top, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for rel, content := range testCase.files {
+				testutil.WriteFile(t, filepath.Join(top, rel), content)
+			}
+			for rel, target := range testCase.links {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(top, rel)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, filepath.Join(top, rel)); err != nil {
+					t.Skipf("symlinks unavailable here: %v", err)
+				}
+			}
+			var homes []string
+			var findings []projectscan.Warning
+			for _, r := range readFolder(t, home, testCase.loc) {
+				switch {
+				case r.Entry.Found:
+					rel, err := filepath.Rel(top, r.Entry.JavaHome)
+					if err != nil {
+						t.Fatal(err)
+					}
+					homes = append(homes, rel)
+					if r.ScanComplete != (len(testCase.findings) == 0) {
+						t.Errorf("row %+v complete %v beside %+v", r, r.ScanComplete, testCase.findings)
+					}
+				case r.Entry.JavaHome == "":
+					findings = append(findings, r.Warning)
+				default:
+					t.Errorf("runtime finding %+v, want none", r)
+				}
+			}
+			if !slices.Equal(homes, testCase.homes) || !slices.Equal(findings, testCase.findings) {
+				t.Errorf("homes %v findings %+v, want %v and %+v", homes, findings, testCase.homes,
+					testCase.findings)
 			}
 		})
 	}
