@@ -796,9 +796,21 @@ func pipenvLineTexts(entry pipenvEntry, match func(string) bool) (found, ok bool
 // starts with `-` is an option line, and a line starts with the name, or with the `file` or `path`
 // of a local package (`_location_with_extras`), or with the version when the name is blank, so
 // a blank name and a string of the line that starts with `-` are checked with the rest.
+//
+// A string `markers` with "dependency_groups" in it is written as `_pip_marker` writes it back,
+// `str(Marker)`, where each quoted string is the value `ast.literal_eval` decoded, so an escape
+// such as `\n`, `\x24{` or `\u2028` writes the character it names, and such a `markers` with a
+// `\` is read as splitting the line.
 func pipenvLineSplits(entry pipenvEntry) bool {
 	if strings.TrimSpace(entry.name) == "" {
 		return true
+	}
+	if raw, present := entry.fields["markers"]; present && jsonFirst(raw) == '"' {
+		var text string
+		if json.Unmarshal(raw, &text) != nil || (strings.Contains(text, "dependency_groups") &&
+			strings.Contains(text, "\\")) {
+			return true
+		}
 	}
 	found, ok := pipenvLineTexts(entry, func(text string) bool {
 		return strings.HasPrefix(strings.TrimSpace(text), "-") || strings.HasSuffix(text, "\\") || strings.Contains(text, "${") ||
@@ -1745,12 +1757,15 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 		case '"':
 			var text string
 			if json.Unmarshal(raw, &text) == nil && strings.Contains(text, "dependency_groups") {
+				// onlyGroups is decided by the marker's structure, which `ast.literal_eval` does not
+				// change, and a quoted string it refuses stops pipenv too, so a marker of only group
+				// conditions beside a true `os_markers` that is not a string fails either way.
 				parsed, onlyGroups, decided := pipMarkerGroups(text)
 				switch {
+				case (!parsed && decided) || (onlyGroups && other):
+					return false, false
 				case !decided:
 					unchecked = true
-				case !parsed || (onlyGroups && other):
-					return false, false
 				}
 			}
 		case '[', '{':

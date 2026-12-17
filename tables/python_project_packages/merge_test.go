@@ -3512,6 +3512,34 @@ func TestPipenvVersionControlSchemes(t *testing.T) {
 	}
 }
 
+// TestPipenvGroupMarkerEscapes: `_pip_marker` writes a `markers` with "dependency_groups" in it
+// back with each quoted string as `ast.literal_eval` decoded it, so a `\` escape may add a line
+// or `${` to the category's requirements file and every index host there is withheld, and a
+// marker of only group conditions with a `\` beside a true `os_markers` that is not a string fails
+// whatever the escape reads as, so the entry is dropped.
+func TestPipenvGroupMarkerEscapes(t *testing.T) {
+	lock := func(packages string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
+			`"default": {` + packages + `}}`))
+	}
+	for _, marker := range []string{
+		`os_name == 'a\\x24{EVIL}' and 'dev' in dependency_groups`,
+		`os_name == 'a\\n-i https://evil.example/simple\\n# ' and 'dev' in dependency_groups`,
+	} {
+		result := lock(`"inject": {"version": "==1.0", "markers": "` + marker + `"}, ` +
+			`"victim": {"version": "==1.0"}`)
+		victim, listed := byName(result)["victim@1.0"]
+		if !listed || victim.Kind != "" || victim.Host != "" {
+			t.Errorf("%s: %+v, want the victim's location withheld", marker, result)
+		}
+	}
+	dropped := lock(`"demo": {"version": "==1.0", "markers": "'a\\b' in dependency_groups", "os_markers": 123}`)
+	if len(dropped.Entries) != 0 || dropped.Dropped != 1 || dropped.Unchecked != 0 {
+		t.Errorf("only group conditions with a backslash and a number os_markers: %+v, want dropped", dropped)
+	}
+}
+
 // TestPipenvFalsySources: plette iterates an empty `_meta.sources` string as no sources, and its
 // `Source` schema refuses a non-empty string and a source whose `name` or `url` is missing or not
 // a string, or whose `verify_ssl` is not a boolean, an unused source included.
