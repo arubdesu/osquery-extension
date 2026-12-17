@@ -1,6 +1,7 @@
 package rust_packages
 
 import (
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -220,12 +221,18 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 	if packageResolver && workspaceResolver || hasProject && !legacy {
 		verdict = manifestUnresolved
 	}
+	// Cargo compares the SourceIds, and a path dependency's has its path normalized
+	// (paths::normalize_path), so `tmp/../foo` and `foo` are one source.
 	sources := map[string]string{}
 	for _, dep := range manifest.deps {
-		if source, seen := sources[dep.key]; seen && source != dep.source {
+		source := dep.source
+		if dep.hasPath && relativePath(dep.path, true) {
+			source = "path " + path.Clean(dep.path)
+		}
+		if seen, found := sources[dep.key]; found && seen != source {
 			verdict = manifestUnresolved
 		}
-		sources[dep.key] = dep.source
+		sources[dep.key] = source
 	}
 	features, present := document["features"]
 	if !present {

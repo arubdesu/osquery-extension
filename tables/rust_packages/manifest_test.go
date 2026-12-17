@@ -1317,3 +1317,19 @@ func TestAnEdgeWithNoSourceNamesThePathPackage(t *testing.T) {
 		t.Errorf("two path packages: rows = %v, want unresolved", got)
 	}
 }
+
+// TestOneDependencyInSeveralTablesComparesNormalizedPaths: Cargo compares a name's SourceIds across
+// its dependency tables, and a path dependency's path is normalized first, so `tmp/../sub` and
+// `sub` are one source, and `other` is another.
+func TestOneDependencyInSeveralTablesComparesNormalizedPaths(t *testing.T) {
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nsub = { path = \"sub\" }\n"
+	for second, want := range map[string]manifestVerdict{
+		"tmp/../sub": manifestRead,
+		"sub":        manifestRead,
+		"other":      manifestUnresolved,
+	} {
+		if _, verdict := parseManifest([]byte(pkg + "[build-dependencies]\nsub = { path = \"" + second + "\" }\n")); verdict != want {
+			t.Errorf("sub and %s: verdict %v, want %v", second, verdict, want)
+		}
+	}
+}
