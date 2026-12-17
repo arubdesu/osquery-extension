@@ -357,6 +357,10 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done b
 	if parsed.legacy {
 		findings = append(findings, about(releaseFile, projectscan.Warning{Code: warnReleaseLegacy}))
 	}
+	if parsed.dropped > 0 {
+		findings = append(findings, about(releaseFile, projectscan.Warning{Code: warnValuesDropped,
+			Count: parsed.dropped}))
+	}
 	// A bundle's Info.plist is beside its Contents/Home. One that is not there leaves the bundle
 	// columns empty, which is what the bundle states.
 	if filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents" {
@@ -371,10 +375,10 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done b
 		default:
 			findings = append(findings, about(plistFile, fileFailure(err, maxPlistSize)))
 		}
-	}
-	if parsed.dropped > 0 {
-		findings = append(findings, about("", projectscan.Warning{Code: warnValuesDropped,
-			Count: parsed.dropped}))
+		if parsed.plistDropped > 0 {
+			findings = append(findings, about(plistFile, projectscan.Warning{Code: warnValuesDropped,
+				Count: parsed.plistDropped}))
+		}
 	}
 	listed := row{ProjectPath: folderPath, SourceFile: releaseFile, ScanComplete: len(findings) == 0,
 		Entry: runtimeEntry{Found: true, Location: loc.kind, JavaHome: javaHome,

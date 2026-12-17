@@ -2,11 +2,12 @@ package java_runtimes
 
 import (
 	"bytes"
+	"encoding/xml"
+	"errors"
+	"io"
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/micromdm/plist"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
 )
@@ -22,7 +23,9 @@ import (
 // be unquoted (ReleaseInfoPlugin.java). The OpenJDK 8 build writes only JAVA_VERSION, as
 // 1.8.0_<update>, OS_NAME, OS_VERSION, OS_ARCH, with the legacy architecture names, SOURCE and,
 // on some platforms, SUN_ARCH_ABI (create-info-file in jdk/make/Images.gmk in openjdk/jdk8u at
-// jdk8u522-b03). Vendors add keys of their own to both.
+// jdk8u522-b03). Vendors add keys of their own to both, such as GraalVM's COMMIT_INFO, whose
+// value is unquoted JSON (_get_metadata in sdk/mx.sdk/mx_sdk_vm_impl.py in oracle/graal), and
+// lower-case ones, such as component_catalog.
 
 // releaseFile is the file a runtime's home has, and the source_file of a finding about it.
 const releaseFile = "release"
@@ -37,24 +40,34 @@ const maxReleaseSize = 64 << 10
 // maxPlistSize bounds the read of one bundle's Info.plist, a few kilobytes.
 const maxPlistSize = 256 << 10
 
-// maxReleaseLines bounds the lines read in one release file.
+// maxReleaseLines bounds the lines read in one release file. The line feed that ends the last
+// line starts no line of its own.
 const maxReleaseLines = 1000
 
 // release is what this table keeps of a release file and an Info.plist.
 type release struct {
 	vendor, vendorVersion, javaVersion, runtimeVersion, osName, osArch string
 	bundleID, bundleVersion                                            string
-	// unread counts lines not in the KEY=value form, and dropped values the reported keys had
-	// that fail their grammar, appear twice with different values, or contain a credential.
-	unread, dropped int
-	// legacy is a JAVA_VERSION in the JDK 8 form, 1.<feature>..., and noVersion a file with none.
+	// unread counts lines not in the KEY=value form, and dropped values the release file's
+	// reported keys had that fail their grammar, appear twice with different values, or contain
+	// a credential. plistDropped counts the same for the Info.plist's two keys, and a value of
+	// either that is not a string.
+	unread, dropped, plistDropped int
+	// legacy is a JAVA_VERSION in the JDK 8 form, 1.<feature>..., kept or dropped, and noVersion
+	// a file with none.
 	legacy, noVersion bool
 }
 
-// releaseLine is the form of one line: a key in the build's upper-case form, and a value quoted
-// with no quote inside, as the build writes it, or unquoted with no quote, as jlink writes a
-// --release-info value it was given unquoted.
-var releaseLine = regexp.MustCompile(`^([A-Z][A-Z0-9_]{0,63})=(?:"([^"]*)"|([^"]*))$`)
+// releaseKey is the form of a key before the first `=` of a line: the build's upper-case keys and
+// the ones vendors add, which can be lower case or contain a dot or a hyphen, as jlink's
+// --release-info writes any key it is given. A line with no `=` or another key is not read.
+var releaseKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
+
+// reportedValue is the form of a reported key's value: quoted with no quote inside, as the build
+// writes it, or unquoted with no quote, as jlink writes a --release-info value it was given
+// unquoted. Another key's value, such as GraalVM's unquoted JSON, is not read, so its form is not
+// checked.
+var reportedValue = regexp.MustCompile(`^(?:"([^"]*)"|([^"]*))$`)
 
 // The grammars of the reported values. Each is checked when the file is parsed and again when the
 // row is reported. IMPLEMENTOR is free text a vendor configures, such as "Azul Systems, Inc.", so
@@ -91,15 +104,16 @@ func validValue(value string, grammar *regexp.Regexp) bool {
 
 // parseRelease reads a release file. ok is false for content that is not text, invalid UTF-8 or
 // a NUL byte, or has more lines than this table reads, which is not a release file the build
-// wrote, and nothing of it is used. A blank line is passed over. A line in neither of the two
-// forms is counted in unread, and a reported key's value that fails its grammar, or a key that
-// appears twice with different values, which a reader could take either way, is counted in
-// dropped and not reported.
+// wrote, and nothing of it is used. A blank line is passed over, and so is a line whose key is
+// not reported. A line with no key, or a reported key whose value is in neither form, is counted
+// in unread, and a reported key's value that fails its grammar, or a key that appears twice with
+// different values, which a reader could take either way, is counted in dropped and not
+// reported.
 func parseRelease(data []byte) (found release, ok bool) {
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return release{}, false
 	}
-	lines := strings.Split(string(data), "\n")
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	if len(lines) > maxReleaseLines {
 		return release{}, false
 	}
@@ -111,14 +125,24 @@ func parseRelease(data []byte) (found release, ok bool) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		match := releaseLine.FindStringSubmatch(line)
+		key, raw, hasValue := strings.Cut(line, "=")
+		if !hasValue || !releaseKey.MatchString(key) {
+			found.unread++
+			continue
+		}
+		if _, reported := reportedKeys[key]; !reported {
+			continue
+		}
+		match := reportedValue.FindStringSubmatch(raw)
 		if match == nil {
 			found.unread++
 			continue
 		}
-		key, value := match[1], match[2]+match[3]
-		if _, reported := reportedKeys[key]; !reported {
-			continue
+		value := match[1] + match[2]
+		// A JDK 8 version is flagged even when the value is dropped, so the empty columns of the
+		// row are not taken as complete.
+		if key == "JAVA_VERSION" && strings.HasPrefix(value, "1.") {
+			found.legacy = true
 		}
 		if previous, seen := values[key]; seen && previous != value {
 			conflicting[key] = true
@@ -142,40 +166,138 @@ func parseRelease(data []byte) (found release, ok bool) {
 	}
 	_, hasVersion := values["JAVA_VERSION"]
 	found.noVersion = !hasVersion
-	found.legacy = strings.HasPrefix(found.javaVersion, "1.")
 	return found, true
 }
 
-// bundleInfo is the part of an Info.plist this table reads.
-type bundleInfo struct {
-	Identifier any `plist:"CFBundleIdentifier"`
-	Version    any `plist:"CFBundleVersion"`
+// plistKeys maps each Info.plist key this table reports to the grammar its value must match.
+var plistKeys = map[string]*regexp.Regexp{
+	"CFBundleIdentifier": bundleIDGrammar,
+	"CFBundleVersion":    bundleVersionGrammar,
 }
 
+// errPlistForm is a property list that is not an XML plist element with a dictionary at its top.
+var errPlistForm = errors.New("not an XML property list with a top-level dictionary")
+
 // parsePlist reads a bundle's identifier and version into found, and reports whether the data is
-// a property list. A value that is not a string, or fails its grammar, is counted in dropped.
+// an XML property list with a dictionary at its top. The JDK build writes Info.plist as XML text
+// from a template (make/MacBundles.gmk in openjdk/jdk). A binary property list is not read: its
+// objects can be shared, so a few kilobytes can describe a tree many megabytes large. Only the
+// top dictionary's two reported keys are kept. Every other value is skipped, element by element,
+// and nothing of it is kept. A reported value that is not a string or fails its grammar, or a key
+// that appears twice with different values, is counted in plistDropped.
 func parsePlist(data []byte, found *release) bool {
-	var info bundleInfo
-	if err := plist.Unmarshal(data, &info); err != nil {
+	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("bplist")) {
 		return false
 	}
-	for _, field := range []struct {
-		raw     any
-		grammar *regexp.Regexp
-		into    *string
-	}{
-		{info.Identifier, bundleIDGrammar, &found.bundleID},
-		{info.Version, bundleVersionGrammar, &found.bundleVersion},
-	} {
-		if field.raw == nil {
+	values, invalid, err := topDictionary(xml.NewDecoder(bytes.NewReader(data)))
+	if err != nil {
+		return false
+	}
+	for key, into := range map[string]*string{"CFBundleIdentifier": &found.bundleID,
+		"CFBundleVersion": &found.bundleVersion} {
+		value, present := values[key]
+		if !present && !invalid[key] {
 			continue
 		}
-		text, isString := field.raw.(string)
-		if !isString || !validValue(text, field.grammar) {
-			found.dropped++
+		if invalid[key] || !validValue(value, plistKeys[key]) {
+			found.plistDropped++
 			continue
 		}
-		*field.into = text
+		*into = value
 	}
 	return true
+}
+
+// topDictionary reads the plist element and the dictionary at its top, keeping the string value
+// of each reported key. invalid is a reported key whose value is not a string, or that appears
+// twice with different values.
+func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[string]bool,
+	err error) {
+	for _, name := range []string{"plist", "dict"} {
+		start, isStart, err := nextElement(decoder)
+		if err != nil || !isStart || start.Name.Local != name {
+			return nil, nil, errPlistForm
+		}
+	}
+	values, invalid = map[string]string{}, map[string]bool{}
+	for {
+		keyStart, isStart, err := nextElement(decoder)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !isStart {
+			return values, invalid, nil
+		}
+		if keyStart.Name.Local != "key" {
+			return nil, nil, errPlistForm
+		}
+		key, err := elementText(decoder)
+		if err != nil {
+			return nil, nil, err
+		}
+		valueStart, isStart, err := nextElement(decoder)
+		if err != nil || !isStart {
+			return nil, nil, errPlistForm
+		}
+		_, reported := plistKeys[key]
+		if !reported || valueStart.Name.Local != "string" {
+			if err := decoder.Skip(); err != nil {
+				return nil, nil, err
+			}
+			invalid[key] = invalid[key] || reported
+			continue
+		}
+		value, err := elementText(decoder)
+		if err != nil {
+			return nil, nil, err
+		}
+		if previous, seen := values[key]; seen && previous != value {
+			invalid[key] = true
+		}
+		values[key] = value
+	}
+}
+
+// nextElement returns the next start or end element, passing over the XML declaration, a
+// DOCTYPE, comments and white space. Other text between elements is not a property list.
+func nextElement(decoder *xml.Decoder) (start xml.StartElement, isStart bool, err error) {
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return xml.StartElement{}, false, err
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			return token, true, nil
+		case xml.EndElement:
+			return xml.StartElement{}, false, nil
+		case xml.CharData:
+			if len(bytes.TrimSpace(token)) > 0 {
+				return xml.StartElement{}, false, errPlistForm
+			}
+		}
+	}
+}
+
+// elementText returns the text of the element just started, up to its end, and an error for an
+// element inside it.
+func elementText(decoder *xml.Decoder) (string, error) {
+	var text strings.Builder
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return "", errPlistForm
+		}
+		if err != nil {
+			return "", err
+		}
+		switch token := token.(type) {
+		case xml.CharData:
+			text.Write(token)
+		case xml.EndElement:
+			return text.String(), nil
+		case xml.StartElement:
+			return "", errPlistForm
+		}
+	}
 }

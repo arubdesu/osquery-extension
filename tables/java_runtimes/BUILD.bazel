@@ -18,7 +18,6 @@ go_library(
         "//pkg/projectscan",
         "//pkg/redact",
         "//pkg/utils",
-        "@com_github_micromdm_plist//:plist",
         "@com_github_osquery_osquery_go//plugin/table",
     ] + select({
         "@io_bazel_rules_go//go/platform:windows": [

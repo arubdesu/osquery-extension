@@ -3,6 +3,7 @@ package java_runtimes
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -61,7 +62,18 @@ func TestReleaseLines(t *testing.T) {
 		"no JAVA_VERSION": {`IMPLEMENTOR="Example"`, release{vendor: "Example", noVersion: true}, true},
 		"a NUL byte":      {"JAVA_VERSION=\"21\"\x00", release{}, false},
 		"invalid UTF-8":   {"JAVA_VERSION=\"21\xff\"", release{}, false},
-		"too many lines":  {strings.Repeat("A=\"b\"\n", maxReleaseLines), release{}, false},
+		"too many lines":  {strings.Repeat("A=\"b\"\n", maxReleaseLines+1), release{}, false},
+		"as many lines as the cap, the last ended by a line feed": {"JAVA_VERSION=\"21\"\n" +
+			strings.Repeat("A=\"b\"\n", maxReleaseLines-1), release{javaVersion: "21"}, true},
+		"a vendor's unquoted JSON and lower-case key": {"JAVA_VERSION=\"21\"\n" +
+			`COMMIT_INFO={"compiler":{"commit.rev":"abc"}}` + "\ncomponent_catalog=\"https://x\"\n",
+			release{javaVersion: "21"}, true},
+		"a reported key whose value is in neither form": {"JAVA_VERSION=\"21\"\nOS_ARCH=\"a\"b\"\n",
+			release{javaVersion: "21", unread: 1}, true},
+		"a JDK 8 version written again as another": {"JAVA_VERSION=\"1.8.0_402\"\nJAVA_VERSION=\"17.0.6\"\n",
+			release{dropped: 1, legacy: true}, true},
+		"a JDK 8 version outside its grammar": {`JAVA_VERSION="1.8.0_402 extra"`,
+			release{dropped: 1, legacy: true}, true},
 	} {
 		got, ok := parseRelease([]byte(testCase.content))
 		if ok != testCase.ok || got != testCase.want {
@@ -87,11 +99,73 @@ func TestInfoPlist(t *testing.T) {
 		`<key>CFBundleIdentifier</key><integer>4</integer>` +
 		`<key>CFBundleVersion</key><string>1 2</string></dict></plist>`
 	found = release{}
-	if !parsePlist([]byte(odd), &found) || found.dropped != 2 || found.bundleID != "" {
+	if !parsePlist([]byte(odd), &found) || found.plistDropped != 2 || found.bundleID != "" {
 		t.Errorf("parsed %+v, want both values dropped", found)
 	}
-	if parsePlist([]byte("not a plist"), &release{}) {
-		t.Errorf("text that is not a property list was parsed")
+	for _, notPlist := range []string{"not a plist", "<plist><array/></plist>",
+		"<plist><dict><key>CFBundleIdentifier</key></dict></plist>", string(binaryPlist)} {
+		if parsePlist([]byte(notPlist), &release{}) {
+			t.Errorf("%q was parsed as a property list", notPlist)
+		}
+	}
+}
+
+// binaryPlist is `plutil -convert binary1` of a dictionary whose CFBundleIdentifier is a.b.
+var binaryPlist = []byte{
+	0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd1, 0x01, 0x02, 0x5f,
+	0x10, 0x12, 0x43, 0x46, 0x42, 0x75, 0x6e, 0x64, 0x6c, 0x65, 0x49, 0x64,
+	0x65, 0x6e, 0x74, 0x69, 0x66, 0x69, 0x65, 0x72, 0x53, 0x61, 0x2e, 0x62,
+	0x08, 0x0b, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x24,
+}
+
+// TestInfoPlistKeys: only the top dictionary's keys are read, a key recorded twice with
+// different values is dropped, and recorded twice with one value is kept, as in a release file.
+func TestInfoPlistKeys(t *testing.T) {
+	const head = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>`
+	for name, testCase := range map[string]struct {
+		dict string
+		want release
+	}{
+		"twice with different values": {`<key>CFBundleIdentifier</key><string>com.first.jdk</string>` +
+			`<key>CFBundleIdentifier</key><string>com.second.jdk</string>`,
+			release{plistDropped: 1}},
+		"twice with one value": {`<key>CFBundleVersion</key><string>13</string>` +
+			`<key>CFBundleVersion</key><string>13</string>`, release{bundleVersion: "13"}},
+		"a key in a nested dictionary": {`<key>JavaVM</key><dict><key>CFBundleIdentifier</key>` +
+			`<string>com.nested</string></dict><!-- a comment --><key>CFBundleVersion</key>` +
+			`<string>1&#46;2</string>`, release{bundleVersion: "1.2"}},
+	} {
+		var found release
+		if !parsePlist([]byte(head+testCase.dict+"</dict></plist>"), &found) || found != testCase.want {
+			t.Errorf("%s: parsed %+v, want %+v", name, found, testCase.want)
+		}
+	}
+}
+
+// TestParsePlistBoundsItsMemory: an Info.plist at the size cap, every byte of it values this
+// table does not report, is parsed in memory a small multiple of the file. The race detector
+// inflates what each allocation costs, so the bound applies without it.
+func TestParsePlistBoundsItsMemory(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector changes allocation sizes")
+	}
+	entry := "<key>K</key><array><string>" + strings.Repeat("v", 40) + "</string><dict/></array>"
+	data := []byte(`<plist version="1.0"><dict>` + strings.Repeat(entry, (maxPlistSize-64)/len(entry)) +
+		`</dict></plist>`)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if !parsePlist(data, &release{}) {
+		t.Fatal("the property list was not parsed")
+	}
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 32*maxPlistSize {
+		t.Errorf("%d bytes allocated parsing a %d byte Info.plist, want at most %d", allocated,
+			len(data), 32*maxPlistSize)
 	}
 }
 
