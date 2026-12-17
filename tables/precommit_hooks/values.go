@@ -150,11 +150,7 @@ func repoLocation(raw string) (location, bool) {
 			// A relative path, which git.init_repo makes absolute when it is a directory.
 			return location{Kind: kindFile}, clean
 		}
-		// An scp-like address, which git reads as ssh with the text before the colon as the host
-		// (parse_connect_url in connect.c), and ssh splits into a user and a host at its last `@`.
-		at := strings.LastIndexByte(scheme, '@')
-		user, host := scheme[:max(at, 0)], scheme[at+1:]
-		return locate(kindGit, host, clean && (at < 0 || user == "git"))
+		return scpLocation(raw, clean)
 	}
 	// git matches the scheme as written and hands any other spelling, such as `HTTPS`, to the
 	// remote helper of that name (transport_get in transport.c).
@@ -183,6 +179,51 @@ func repoLocation(raw string) (location, bool) {
 		return location{Kind: kindFile}, clean
 	}
 	return locate(kind, parsed.Host, clean)
+}
+
+// scpLocation reads an scp-like address, which git reads as ssh (parse_connect_url in
+// connect.c). git refuses one with `://` in it, as it reads the text before that as a scheme. The
+// host ends at the first colon, or at the first colon after a `]` that closes a `[` at the start
+// or after the first `@[`, and git removes those brackets and anything between the `]` and the
+// colon (host_end). A port follows the first colon left in the host when the rest is a number
+// below 65536 (get_port), and ssh splits what remains into a user and a host at its last `@`. So
+// `[git@example.com:2222]:org/repo` has the host `example.com:2222`, and the host of
+// `[git@2001:db8::1]:org/repo`, an IPv6 address, is not reported.
+func scpLocation(raw string, clean bool) (location, bool) {
+	if strings.Contains(raw, "://") {
+		return location{}, false
+	}
+	start := 0
+	if at := strings.Index(raw, "@["); at >= 0 {
+		start = at + 1
+	}
+	userHost := raw[:strings.IndexByte(raw, ':')]
+	if strings.HasPrefix(raw[start:], "[") {
+		if end := strings.IndexByte(raw[start:], ']'); end > 0 {
+			end += start
+			if !strings.Contains(raw[end:], ":") {
+				// git finds no path.
+				return location{Kind: kindGit}, false
+			}
+			userHost = raw[:start] + raw[start+1:end]
+		}
+	}
+	port := ""
+	if before, after, found := strings.Cut(userHost, ":"); found && isPort(after) {
+		userHost, port = before, ":"+after
+	}
+	at := strings.LastIndexByte(userHost, '@')
+	user, host := userHost[:max(at, 0)], userHost[at+1:]
+	if strings.Contains(host, ":") {
+		return location{Kind: kindGit}, false
+	}
+	return locate(kindGit, host+port, clean && (at < 0 || user == "git"))
+}
+
+// isPort reports whether text is a port number as git's get_port reads one, in ASCII digits.
+func isPort(text string) bool {
+	number, err := strconv.Atoi(text)
+	return err == nil && text[0] >= '0' && text[0] <= '9' && number < 65536
 }
 
 // locate builds the location for a host. A host that fails its check, an uppercase one or an

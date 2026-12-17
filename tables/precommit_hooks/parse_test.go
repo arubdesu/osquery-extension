@@ -669,6 +669,20 @@ func TestRepoLocation(t *testing.T) {
 		{"@example.com:org/repo", kindGit, "example.com", false},
 		{":org/repo", kindGit, "", false},
 		{"git@:org/repo", kindGit, "", false},
+		// git removes the brackets of `[host]`, `user@[host]` and `[user@host]` before the
+		// colon that ends the host (host_end in connect.c), and reads a port after the first
+		// colon left (get_port). An IPv6 address is not reported.
+		{"[example.com]:org/repo", kindGit, "example.com", true},
+		{"git@[example.com]:org/repo", kindGit, "example.com", true},
+		{"[git@example.com]:org/repo", kindGit, "example.com", true},
+		{"[example.com:2222]:org/repo", kindGit, "example.com:2222", true},
+		{"git@[example.com:2222]:org/repo", kindGit, "example.com:2222", true},
+		{"[git@example.com:2222]:org/repo", kindGit, "example.com:2222", true},
+		{"[alice@example.com]x:org/repo", kindGit, "example.com", false},
+		{"[git@2001:db8::1]:org/repo", kindGit, "", false},
+		{"[::1]:org/repo", kindGit, "", false},
+		{"[git@example.com:2222]", kindGit, "", false},
+		{"[example.com:org/repo", kindGit, "", false},
 		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
 		// 0 there), and a host in uppercase is left out.
 		{`C:\hooks`, kindGit, "", false},
@@ -681,7 +695,8 @@ func TestRepoLocation(t *testing.T) {
 		// git reads `://` as a URL only after a scheme of a letter or digit, then letters,
 		// digits, `+`, `.` and `-`, ended by the first colon (is_url in url.c).
 		{"vendor/hooks://repo", kindFile, "", true},
-		{"host:path://x", kindGit, "host", true},
+		// git reads the text before `://` as a scheme, and refuses it.
+		{"host:path://x", "", "", false},
 		{"1abc://x", "", "", false},
 		// git hands `scheme::` to the remote helper of that name (transport_get in transport.c).
 		{"https::https://git.example.com/org/hooks", kindRemote, "git.example.com", true},
