@@ -582,36 +582,35 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 	return dir, nil, stopped
 }
 
-// classified reports whether a refused home of the directory's own is behind a link the survey
-// classified: the first element of the path to its release file, such as Contents for
-// Contents/Home, is an outside link, already counted, or a link into a subdirectory, which is
-// read in its own right.
-func (dir gradleDir) classified(home string) bool {
-	first := firstElement(home)
-	return slices.Contains(dir.outsideNames, first) || slices.Contains(dir.forwarding, first)
-}
-
 // gradle reads a macOS Gradle directory, an entry or a directory one level below one, from its
 // survey, in Gradle's order: its own Contents/Home, then, in a bundled directory, each bundle's
 // Contents/Home, each one a runtime of its own, then the directory itself. A refused home of the
-// directory's own, behind a link the survey did not classify, is counted, and the directory itself
-// is then not read, because Gradle would follow that link. In a bundled directory the directory
+// directory's own blocks the directory unless it is behind a link into a directory beside it,
+// which is that directory's and read with it: the directory itself is then not read and an entry
+// is not listed one level further, because Gradle would follow that link. The link is counted
+// unless it is an outside link the survey already counted. In a bundled directory the directory
 // itself is read only when nothing in it was passed over: no bundle had a release file, was
 // dropped for its name, was stored elsewhere or had its release file behind a link, the listing
 // was complete and no outside link was counted. refused is the outside links, counted whether or
 // not a runtime is found, the bundles whose release file is behind a link and the refused home.
-// link reports that refused home, done a release file at the directory's own home, read or not,
-// and dropped the bundles whose names are not reported.
+// blocked reports the blocking refused home, done a release file at the directory's own home,
+// read or not, and dropped the bundles whose names are not reported.
 func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row,
-	findings []projectscan.Warning, refused, dropped int, link, done, stopped bool) {
+	findings []projectscan.Warning, refused, dropped int, blocked, done, stopped bool) {
 	refused = dir.outside
 	if dir.truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
 	}
+	// link reports a refused home that blocks the directory and is not already counted.
+	link := false
 	// own tries one home of the directory's own.
 	own := func(home string) (halted bool) {
 		rows, refusedHome, homeDone, halted := rd.runtime(loc, filepath.Join(dirRel, home))
-		link = refusedHome && !dir.classified(home)
+		first := firstElement(home)
+		if refusedHome && !slices.Contains(dir.forwarding, first) {
+			blocked = true
+			link = link || !slices.Contains(dir.outsideNames, first)
+		}
 		if homeDone || halted {
 			found, done = append(found, rows...), homeDone
 		}
@@ -630,7 +629,7 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 			continue
 		}
 		if !rd.proceed() {
-			return found, findings, refused + passed + btoi(link), dropped, link, false, true
+			return found, findings, refused + passed + btoi(link), dropped, blocked, false, true
 		}
 		bundleRel := filepath.Join(dirRel, name)
 		if rd.home {
@@ -647,15 +646,15 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 			found = append(found, rows...)
 		}
 		if halted {
-			return found, findings, refused + passed + btoi(link), dropped, link, false, true
+			return found, findings, refused + passed + btoi(link), dropped, blocked, false, true
 		}
 	}
 	refused += passed
-	if !link && (!dir.bundled || len(found) == 0 && passed == 0 && dropped == 0 &&
+	if !blocked && (!dir.bundled || len(found) == 0 && passed == 0 && dropped == 0 &&
 		len(findings) == 0 && dir.outside == 0) {
 		stopped = own(".")
 	}
-	return found, findings, refused + btoi(link), dropped, link, done, stopped
+	return found, findings, refused + btoi(link), dropped, blocked, done, stopped
 }
 
 // strayLinks counts the links, of the given number, beside subdirs in entryRel that do not name a
