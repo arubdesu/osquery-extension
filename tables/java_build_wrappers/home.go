@@ -280,7 +280,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	// unsure is set when installed or the version the files state is not established, and
 	// differs when names or files state different versions. Each counts a distribution once.
 	// pathName is set when the directory's name is the one a wrapper derives from the URL's path:
-	// every Gradle name, and a Maven name in the jar's layout.
+	// every Gradle name, and a Maven name only the jar can run against.
 	unsure, differs, pathName := false, false, scan.folder.tool == toolGradle
 	var content distributionContent
 	if scan.folder.tool == toolMaven {
@@ -337,7 +337,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	// The only-script mvnw and mvnw.cmd name the directory after the text past the URL's last /,
 	// its query and fragment included, so a Maven name is reported only when it is in the naming
 	// rule of an official distribution, which no query value is private in, or the directory is
-	// in the jar's layout, whose name comes from the URL's path.
+	// one only the jar can run against, whose name comes from the URL's path.
 	if validDistributionName(name) && (known || pathName) {
 		entry.DistributionName = name
 	} else {
