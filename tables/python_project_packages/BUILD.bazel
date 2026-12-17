@@ -8,6 +8,7 @@ go_library(
         "parse_pipenv.go",
         "parse_poetry.go",
         "parse_poetry_dependency.go",
+        "parse_poetry_equality.go",
         "parse_poetry_marker.go",
         "parse_uv.go",
         "python_project_packages.go",

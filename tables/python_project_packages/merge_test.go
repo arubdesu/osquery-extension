@@ -307,7 +307,8 @@ func TestPoetrySourceFieldsByType(t *testing.T) {
 	for name, sources := range map[string][2]string{
 		"subdirectory": {urlSource + "subdirectory = 1", urlSource + `subdirectory = "\u00011"`},
 		"untyped url":  {"[package.source]\ntype = 123\nurl = 1", "[package.source]\ntype = 123\nurl = \"1\""},
-		"git commit":   {gitSource + "resolved_reference = 1", gitSource + `resolved_reference = "\u00011"`},
+		"git commit": {gitSource + "resolved_reference = 1\nreference = \"a\"",
+			gitSource + `resolved_reference = "\u00011"` + "\nreference = \"b\""},
 	} {
 		result := parsePoetry([]byte(poetryLock("2.1",
 			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`, sources[0]),
@@ -324,23 +325,120 @@ func TestPoetrySourceFieldsByType(t *testing.T) {
 	}
 }
 
+// TestPoetryLockedPackagesReplace: lock-version 2.1 is read by `Locker.locked_packages`, a dict
+// keyed by `Package`, so a later record equal to an earlier one by `Package.__eq__` replaces the
+// earlier one's groups and keeps its source, files and `optional`, and a record whose equality
+// this table cannot decide withholds the groups and dependency type it may change.
+func TestPoetryLockedPackagesReplace(t *testing.T) {
+	git := func(url, fields string) string {
+		return "[package.source]\ntype = \"git\"\nurl = \"" + url + "\"\n" + fields
+	}
+	optional := func(record string) string {
+		return strings.Replace(record, "optional = false", "optional = true", 1)
+	}
+	hash := func(digit string) string {
+		return `files = [{file = "demo-1.0.tar.gz", hash = "sha256:` + strings.Repeat(digit, 64) + `"}]`
+	}
+	type want struct {
+		groups, dependencyType, hash string
+	}
+	for name, testCase := range map[string]struct {
+		packages []string
+		want     map[string]want
+		dropped  int
+	}{
+		"later group replaces": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`)},
+			map[string]want{"demo": {"test", dependencyTypeDev, ""}}, 0},
+		"canonical name and equal version": {[]string{
+			poetryPackage("Foo_Bar", "1", `groups = ["main"]`, `files = []`),
+			poetryPackage("foo.bar", "1.0.0", `groups = ["dev"]`, `files = []`)},
+			map[string]want{"Foo_Bar": {"dev", dependencyTypeDev, ""}}, 0},
+		"first files and optional": {[]string{
+			optional(poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("a"))),
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("b"))},
+			map[string]want{"demo": {"main", dependencyTypeOptional, "a"}}, 0},
+		"git commit decides": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
+				git("https://github.com/o/r.git", `reference = "main"`+"\nresolved_reference = \"abc\"")),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, `files = []`,
+				git("https://github.com/o/r.git", `reference = "v1"`+"\nresolved_reference = \"abc\""))},
+			map[string]want{"demo": {"dev", dependencyTypeDev, ""}}, 0},
+		"first equal key in order": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
+				git("https://github.com/o/r.git", `reference = "abc"`)),
+			poetryPackage("other", "1.0", `groups = ["main"]`, `files = []`),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, `files = []`,
+				git("https://github.com/o/r.git", `reference = "abd"`)),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
+				git("https://github.com/o/r.git", `reference = "ab"`))},
+			map[string]want{"demo@abc": {"test", dependencyTypeDev, ""}, "demo@abd": {"dev", dependencyTypeDev, ""},
+				"other": {"main", dependencyTypeProd, ""}}, 0},
+		"empty and missing subdirectory": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
+				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\""),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
+				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\"\nsubdirectory = \"\"")},
+			map[string]want{"demo": {"main,test", dependencyTypeProd, ""}}, 0},
+		"git urls written differently": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
+				git("https://github.com/o/r.git", `resolved_reference = "abc"`)),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
+				git("https://github.com//o/r.git", `resolved_reference = "abc"`))},
+			map[string]want{"demo@1": {"", "", ""}, "demo@2": {"", "", ""}}, 4},
+		"directory urls written differently": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`,
+				"[package.source]\ntype = \"directory\"\nurl = \"demo\""),
+			poetryPackage("demo", "1.0", `groups = ["test"]`,
+				"[package.source]\ntype = \"directory\"\nurl = \"./demo\"")},
+			map[string]want{"demo@1": {"", "", ""}, "demo@2": {"", "", ""}}, 4},
+	} {
+		result := parsePoetry([]byte(poetryLock("2.1", testCase.packages...)))
+		if result.Malformed || len(result.Entries) != len(testCase.want) ||
+			result.DroppedValues != testCase.dropped {
+			t.Errorf("%s: %+v, want %d entries and %d dropped values", name, result,
+				len(testCase.want), testCase.dropped)
+			continue
+		}
+		for _, entry := range result.Entries {
+			matched := false
+			for key, expected := range testCase.want {
+				if !strings.HasPrefix(key, entry.Name) {
+					continue
+				}
+				hashOK := (expected.hash == "") == (len(entry.Hashes) == 0) &&
+					(expected.hash == "" || strings.HasSuffix(entry.Hashes[0], expected.hash))
+				if strings.Join(entry.Groups, ",") == expected.groups &&
+					entry.DependencyType == expected.dependencyType && hashOK {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Errorf("%s: entry %+v, want one of %+v", name, entry, testCase.want)
+			}
+		}
+	}
+}
+
 // TestMergeKeepsWithheldType: a record whose dependency type is withheld may be prod, so an entry
 // it merges into reports a narrower type from another record as withheld, and prod as prod.
+// lock-version 2.0 is read by `locked_repository`, which keeps both records.
 func TestMergeKeepsWithheldType(t *testing.T) {
-	withheld := strings.Replace(poetryPackage("foo", "1.0", `groups = ["main"]`, `files = []`),
+	withheld := strings.Replace(poetryPackage("foo", "1.0", `category = "main"`, `files = []`),
 		"optional = false", "optional = 0", 1)
 	for name, testCase := range map[string]struct {
 		packages []string
 		want     string
 	}{
-		"optional before": {[]string{strings.Replace(poetryPackage("foo", "1.0", `groups = ["main"]`,
+		"optional before": {[]string{strings.Replace(poetryPackage("foo", "1.0", `category = "main"`,
 			`files = []`), "optional = false", "optional = true", 1), withheld}, ""},
-		"dev after": {[]string{withheld, poetryPackage("foo", "1.0", `groups = ["dev"]`,
+		"dev after": {[]string{withheld, poetryPackage("foo", "1.0", `category = "dev"`,
 			`files = []`)}, ""},
-		"prod after": {[]string{withheld, poetryPackage("foo", "1.0", `groups = ["main"]`,
+		"prod after": {[]string{withheld, poetryPackage("foo", "1.0", `category = "main"`,
 			`files = []`)}, dependencyTypeProd},
 	} {
-		result := parsePoetry([]byte(poetryLock("2.1", testCase.packages...)))
+		result := parsePoetry([]byte(poetryLock("2.0", testCase.packages...)))
 		if len(result.Entries) != 1 || result.Entries[0].DependencyType != testCase.want ||
 			result.DroppedValues != 1 {
 			t.Errorf("%s: %+v, want one entry with dependency type %q", name, result, testCase.want)

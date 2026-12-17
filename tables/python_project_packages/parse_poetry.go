@@ -101,24 +101,35 @@ func parsePoetry(data []byte) parseResult {
 	unchecked := 0
 	forms := map[string]uint8{}
 	emptiness := int64(poetryEmptinessBudget)
+	keyed := newPoetryPackages()
 	for _, table := range tables {
 		if !budget.record() {
 			break
 		}
-		found, groups, ok := readPoetryPackage(table, version, &cache, &emptiness, forms)
+		record, ok := readPoetryPackage(table, version, &cache, &emptiness, forms)
 		if !ok {
 			return malformed
 		}
+		// Poetry parses every record's markers, a replaced one's too, before it stores it.
 		if version == poetryGroupsVersion {
-			parsed, flagged := poetryMarkerStrings(table["markers"], groups, forms)
+			parsed, flagged := poetryMarkerStrings(table["markers"], record.groups, forms)
 			if !parsed {
 				return malformed
 			}
-			found.unchecked = found.unchecked || flagged
+			record.found.unchecked = record.found.unchecked || flagged
 		}
-		if found.unchecked {
+		if record.found.unchecked {
 			unchecked++
 		}
+		if version != poetryGroupsVersion {
+			// `locked_repository` keeps every record, so equal records are merged as artifacts.
+			gathered.add(record.found)
+			continue
+		}
+		record.key = poetryKeyOf(table, record.found.name, record.found.version)
+		keyed.add(record)
+	}
+	for _, found := range keyed.candidates() {
 		gathered.add(found)
 	}
 	budget.mark(&gathered.result)
@@ -135,49 +146,50 @@ func parsePoetry(data []byte) parseResult {
 // (`Locker._get_locked_package`) and never reads `category`, so a value of another type is
 // read past, and the column it would give is withheld and counted.
 func readPoetryPackage(table map[string]any, version string,
-	cache *poetrySharedFiles, emptiness *int64, forms map[string]uint8) (candidate, []string, bool) {
-	var found candidate
+	cache *poetrySharedFiles, emptiness *int64, forms map[string]uint8) (poetryRecord, bool) {
+	var record poetryRecord
+	found := &record.found
 	var ok bool
 	if found.name, ok = table["name"].(string); !ok {
-		return found, nil, false
+		return record, false
 	}
 	if found.version, ok = table["version"].(string); !ok {
-		return found, nil, false
+		return record, false
 	}
 	// Poetry parses the version (`Package._set_version`) and `python-versions`
 	// (`Package.python_versions`, which also refuses an empty constraint) of every package.
 	versionOK, versionUnchecked := poetryPackageVersion(found.version)
 	pythonVersions, ok := table["python-versions"].(string)
 	if !ok || !versionOK {
-		return found, nil, false
+		return record, false
 	}
 	pythonOK, pythonUnchecked := poetryPythonConstraint(pythonVersions, emptiness, true)
 	if !pythonOK {
-		return found, nil, false
+		return record, false
 	}
 	found.unchecked = versionUnchecked || pythonUnchecked
 	// `Installer._do_install` calls `locked_repository` for every lock-version, which calls
 	// `.items()` on a package's `dependencies` and on an `extras` Python reads as true.
 	if _, isTable := table["dependencies"].(map[string]any); !isTable && table["dependencies"] != nil {
-		return found, nil, false
+		return record, false
 	}
 	if _, isTable := table["extras"].(map[string]any); !isTable && pythonTrue(table["extras"]) {
-		return found, nil, false
+		return record, false
 	}
 	dependenciesOK, dependenciesUnchecked := poetryDependencies(table, forms, emptiness)
 	if !dependenciesOK {
-		return found, nil, false
+		return record, false
 	}
 	found.unchecked = found.unchecked || dependenciesUnchecked
 	// `package.optional = info["optional"]` needs the key and keeps any value.
 	optionalValue, present := table["optional"]
 	if !present {
-		return found, nil, false
+		return record, false
 	}
 	optional, optionalKnown := optionalValue.(bool)
 	source, typed, ok := poetrySource(table["source"])
 	if !ok {
-		return found, nil, false
+		return record, false
 	}
 	if sourceTable, isTable := table["source"].(map[string]any); isTable {
 		// With no `files` of its own, `_get_locked_package` looks the source type up in a set,
@@ -186,12 +198,12 @@ func readPoetryPackage(table map[string]any, version string,
 		// table too: lock-version 2.1's `locked_packages` hashes every package, and an earlier
 		// lock-version's re-resolution may hash it, which this table does not follow.
 		if _, hasFiles := table["files"]; !hasFiles && poetryUnhashable(sourceTable["type"]) {
-			return found, nil, false
+			return record, false
 		}
 		if pythonTrue(sourceTable["type"]) && (poetryUnhashable(sourceTable["type"]) ||
 			poetryUnhashable(sourceTable["url"]) || poetryUnhashable(sourceTable["subdirectory"])) {
 			if version == poetryGroupsVersion {
-				return found, nil, false
+				return record, false
 			}
 			found.unchecked = true
 		}
@@ -229,7 +241,7 @@ func readPoetryPackage(table map[string]any, version string,
 		var sharedUnchecked bool
 		if found.hashes, ok, sharedUnchecked = cache.hashes(found.name, source.kind == "file",
 			source.url); !ok {
-			return found, nil, false
+			return record, false
 		}
 		found.unchecked = found.unchecked || sharedUnchecked
 	}
@@ -238,7 +250,7 @@ func readPoetryPackage(table map[string]any, version string,
 	if version == poetryGroupsVersion {
 		if groups, ok = poetryGroups(table["groups"]); !ok ||
 			!poetryMarkers(table["markers"], groups) {
-			return found, nil, false
+			return record, false
 		}
 	} else if category, present := table["category"]; present {
 		var text string
@@ -246,7 +258,24 @@ func readPoetryPackage(table map[string]any, version string,
 			groups = []string{text}
 		}
 	}
+	record.groups, record.optional, record.optionalKnown = groups, optional, optionalKnown
+	poetryDependencyType(found, groups, version, optional, optionalKnown)
+	// A category of another type gives no group this table can report.
+	if !categoryKnown {
+		found.groups = checkedList{dropped: true}
+		found.dependencyType, found.declarationWithheld, found.typeWithheld = "", true, true
+	}
+	return record, true
+}
+
+// poetryDependencyType sets a package's groups and the dependency type they and its `optional`
+// give: prod for the main group, optional for a main-group package Poetry marks optional, dev
+// for any other group, and withheld for a main-group package whose `optional` is not a boolean,
+// which may be prod or optional.
+func poetryDependencyType(found *candidate, groups []string, version string, optional,
+	optionalKnown bool) {
 	found.groups = checkGroups(groups)
+	found.dependencyType, found.declarationWithheld, found.typeWithheld = "", false, false
 	// Poetry 2.1 reads groups with `canonicalize_name`, so `Main` is the main group. Python lowers
 	// the dotted capital I to two characters, where Go gives one.
 	main := slices.Contains(groups, poetryMainGroup)
@@ -264,16 +293,9 @@ func readPoetryPackage(table map[string]any, version string,
 	if optional && found.dependencyType == dependencyTypeProd {
 		found.dependencyType = dependencyTypeOptional
 	}
-	// A main-group package whose optional is not a boolean may be prod or optional.
 	if !optionalKnown && found.dependencyType == dependencyTypeProd {
 		found.dependencyType, found.declarationWithheld, found.typeWithheld = "", true, true
 	}
-	// A category of another type gives no group this table can report.
-	if !categoryKnown {
-		found.groups = checkedList{dropped: true}
-		found.dependencyType, found.declarationWithheld, found.typeWithheld = "", true, true
-	}
-	return found, groups, true
 }
 
 // poetryGroups returns a lock-version 2.1 package's groups as `set(info["groups"])` in
