@@ -227,7 +227,18 @@ Projects whose wrapper downloads from a host other than the official ones:
 SELECT user, project_path, tool, version, distribution_host, distribution_url_credential
 FROM java_build_wrappers
 WHERE source = 'project'
+  AND distribution_host <> ''
   AND distribution_host NOT IN ('services.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org');
+```
+
+Project wrappers whose host is not reported, such as a `file:` URL, an IPv6 literal or a URL whose readers disagree, to check by hand:
+
+```sql
+SELECT user, project_path, tool, version, distribution_url_credential, scan_complete
+FROM java_build_wrappers
+WHERE source = 'project'
+  AND warning = ''
+  AND distribution_host = '';
 ```
 
 Wrappers with no distribution checksum pinned:
