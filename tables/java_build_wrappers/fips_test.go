@@ -13,3 +13,12 @@ func skipWithoutMD5(t *testing.T) {
 		t.Skip("GODEBUG=fips140=only refuses MD5, so no Gradle directory name is derived")
 	}
 }
+
+// hashFindings is the number of findings a Gradle properties file with a hashable URL has: none,
+// or distribution_hash_unavailable when GODEBUG=fips140=only refuses MD5.
+func hashFindings() int {
+	if fips140.Enforced() {
+		return 1
+	}
+	return 0
+}

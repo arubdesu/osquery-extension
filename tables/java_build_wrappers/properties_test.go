@@ -110,7 +110,7 @@ func TestReadPropertiesRefusedAndUndecided(t *testing.T) {
 		t.Errorf("a key after a comment after an emptied continuation: %v %v, want read a=2", values, status)
 	}
 	if parsedFile := parseGradle([]byte("\\\n#x=1\ndistributionUrl=https://services.gradle.org/distributions/gradle-8.5-bin.zip\n")); parsedFile.Unusable ||
-		parsedFile.Value.entry.Version != "8.5" || len(parsedFile.Findings) != 0 {
+		parsedFile.Value.entry.Version != "8.5" || len(parsedFile.Findings) != hashFindings() {
 		t.Errorf("gradle row after a comment after an emptied continuation: got %+v", parsedFile)
 	}
 	// A backslash line after a comment whose state Java 8 clears reads the same in both.
