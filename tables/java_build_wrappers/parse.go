@@ -404,7 +404,8 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 // whenever a reading could spell mvnd: text has mvnd in any case once NUL bytes, backslashes and
 // whitespace are removed, as a shell drops NUL bytes and trims whitespace, Java drops the
 // backslash of an escape such as \m and joins a continuation, or text has an escape that can
-// spell a letter, a percent escape, which the jar decodes, or a backslash before u, x or an octal
+// spell a letter, a percent sign, which can start an escape the jar decodes once Java joins a
+// continuation or applies a backslash escape after it, or a backslash before u, x or an octal
 // digit, NUL bytes between them skipped, which Java or PowerShell decode, or a byte outside
 // ASCII, which can be a byte order mark that makes PowerShell decode UTF-16 or UTF-32, or white
 // space a reader removes by its locale or encoding. A comment line is skipped: one ended by a
@@ -429,7 +430,9 @@ func mayChooseMvnd(text []byte) bool {
 			switch {
 			case char >= utf8.RuneSelf:
 				return true
-			case char == '%' && index+1 < len(line) && isHex(line[index+1]):
+			case char == '%':
+				// Any percent sign, as a continuation or an escape between it and its hex
+				// digits can still make a percent escape that the jar decodes.
 				return true
 			case char == '\\':
 				next := index + 1
