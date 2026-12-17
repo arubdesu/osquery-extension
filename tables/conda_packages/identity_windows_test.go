@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 )
 
 // TestIdentityKeyIsTheFileIDInfo: the key of an open directory is the volume serial number and the
@@ -72,5 +74,41 @@ func TestAHomeReadAsAnEnvironmentHasAKey(t *testing.T) {
 	}
 	if !home.keyed || !opened.keyed || home.key != opened.key {
 		t.Errorf("home %+v, opened beneath its parent %+v, want both keyed with one key", home, opened)
+	}
+}
+
+// TestOpenRootDirRefusesAReparsePoint: a root that is a junction or a symbolic link to a
+// directory is refused from the handle opened without following it, and a directory is opened.
+func TestOpenRootDirRefusesAReparsePoint(t *testing.T) {
+	parent := t.TempDir()
+	target := filepath.Join(parent, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openRootDir(target)
+	if err != nil {
+		t.Fatalf("a directory: %v", err)
+	}
+	if info, err := dir.Stat(); err != nil || !info.IsDir() {
+		t.Errorf("a directory: stat %v, %v, want a directory", info, err)
+	}
+	_ = dir.Close()
+	link := filepath.Join(parent, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symbolic link: %v", err)
+	}
+	if dir, err := openRootDir(link); err == nil {
+		_ = dir.Close()
+		t.Errorf("a symbolic link to a directory was opened")
+	} else if fsscan.ClassifyError(err) != fsscan.ClassRefusedPath {
+		t.Errorf("a symbolic link: %v, want a refused path", err)
+	}
+	file := filepath.Join(parent, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := openRootDir(file); err == nil {
+		_ = dir.Close()
+		t.Errorf("a file was opened")
 	}
 }

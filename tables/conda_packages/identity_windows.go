@@ -11,36 +11,40 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openRootDir opens root, a directory, as fsscan opens the base of a path it reads beneath on
-// Windows: root is stated without following a reparse point, one that is a symbolic link, a
-// junction or another reparse point is refused, and the directory opened must be the one
-// stated, so a link swapped in between is refused rather than taken for root. A refusal is
+// openRootDir opens root, a directory, without following a reparse point at root itself:
+// CreateFile with FILE_FLAG_OPEN_REPARSE_POINT opens a symbolic link, a junction or any other
+// reparse point as itself, and FILE_FLAG_BACKUP_SEMANTICS opens a directory. The directory and
+// reparse attributes are then read from that same handle, with GetFileInformationByHandle, so no
+// second lookup by name can answer about another directory, as a check of an os.Lstat against
+// the opened file would, since os.SameFile reads the file ID of an os.Lstat result by opening its
+// path again (sameFile and loadFileId in os/types_windows.go). A reparse point is refused with
 // ERROR_CANT_ACCESS_FILE, which fsscan.ClassifyError reports as a refused path, as it does for a
-// reparse point it refuses.
+// reparse point it refuses, and a file that is not a directory as not regular.
 func openRootDir(root string) (*os.File, error) {
-	refused := &os.PathError{Op: "open", Path: root, Err: windows.ERROR_CANT_ACCESS_FILE}
-	before, err := os.Lstat(root)
+	name, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: root, Err: err}
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: root, Err: err}
+	}
+	var information windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &information); err != nil {
+		_ = windows.CloseHandle(handle)
+		return nil, &os.PathError{Op: "open", Path: root, Err: err}
+	}
 	switch {
-	case err != nil:
-		return nil, err
-	case before.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0:
-		return nil, refused
-	case !before.IsDir():
+	case information.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+		_ = windows.CloseHandle(handle)
+		return nil, &os.PathError{Op: "open", Path: root, Err: windows.ERROR_CANT_ACCESS_FILE}
+	case information.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0:
+		_ = windows.CloseHandle(handle)
 		return nil, &os.PathError{Op: "open", Path: root, Err: fsscan.ErrNotRegular}
 	}
-	dir, err := os.Open(root)
-	if err != nil {
-		return nil, err
-	}
-	after, err := dir.Stat()
-	if err != nil || !os.SameFile(before, after) {
-		_ = dir.Close()
-		if err != nil {
-			return nil, err
-		}
-		return nil, refused
-	}
-	return dir, nil
+	return os.NewFile(uintptr(handle), root), nil
 }
 
 // fileIDInfo is FILE_ID_INFO (winbase.h): the volume serial number and the 128-bit file ID.
