@@ -306,7 +306,7 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		// column NULL.
 		entry := wrapperEntry{Tool: toolMaven, Source: sourceProject, SourceFile: mavenPropertiesFile,
 			URLCredential: readingsCredential(data, "", false), URLCredentialUnknown: status == propertiesUndecided,
-			ToolUnknown: mayChooseMvnd(data)}
+			ToolUnknown: mayChooseMvnd(data, true)}
 		findings := refusedOrUndecided(status).Findings
 		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: len(mavenCheckedKeys)})
 		return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}
@@ -351,7 +351,7 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		switch {
 		case !url.parsed || url.mavenSegment == "":
 			// The jar's file name is not known, so a URL that may name mvnd has no tool.
-			entry.ToolUnknown = mayChooseMvnd([]byte(rawURL))
+			entry.ToolUnknown = mayChooseMvnd([]byte(rawURL), false)
 		case jarMvnd != strings.HasPrefix(rawURL[strings.LastIndex(rawURL, "/")+1:], mvndPrefix):
 			entry.ToolUnknown = true
 			differ++
@@ -368,7 +368,7 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		// The credential column describes the URL, so every reader's value counts.
 		javaURL, javaSet := values[keyDistributionURL]
 		entry.URLCredential = readingsCredential(data, javaURL, javaSet)
-		entry.ToolUnknown = mayChooseMvnd(data)
+		entry.ToolUnknown = mayChooseMvnd(data, true)
 	}
 	// Every Maven reader that runs on an empty checksum treats it as none and skips the check
 	// (Installer, only-mvnw, only-mvnw.cmd and mvnw), so an empty one is not recorded. The
@@ -408,11 +408,13 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 // continuation or applies a backslash escape after it, or a backslash before u, x or an octal
 // digit, NUL bytes between them skipped, which Java or PowerShell decode, or a byte outside
 // ASCII, which can be a byte order mark that makes PowerShell decode UTF-16 or UTF-32, or white
-// space a reader removes by its locale or encoding. A comment line is skipped: one ended by a
-// line feed, with no carriage return before its end, whose first character after spaces, tabs and
-// form feeds is # or !, after a line that does not end in a backslash. Every reader reads it as a
-// comment or as a key that is not distributionUrl.
-func mayChooseMvnd(text []byte) bool {
+// space a reader removes by its locale or encoding. In a whole file, wholeFile set, a comment
+// line is skipped: one ended by a line feed, with no carriage return before its end, whose first
+// character after spaces, tabs and form feeds is # or !, after a line that does not end in a
+// backslash. Every reader reads it as a comment or as a key that is not distributionUrl. A
+// distributionUrl value is not a line of the file, so one that starts with # or ! is read whole:
+// the scripts take the text past its last / as the file name.
+func mayChooseMvnd(text []byte, wholeFile bool) bool {
 	plain := make([]byte, 0, len(text))
 	continued := false
 	for rest := text; len(rest) > 0; {
@@ -420,7 +422,7 @@ func mayChooseMvnd(text []byte) bool {
 		line, rest = nextLine(rest)
 		body := bytes.TrimSuffix(line, []byte("\r"))
 		start := bytes.TrimLeft(body, " \t\f")
-		comment := !continued && len(start) > 0 && (start[0] == '#' || start[0] == '!') &&
+		comment := wholeFile && !continued && len(start) > 0 && (start[0] == '#' || start[0] == '!') &&
 			bytes.IndexByte(body, '\r') < 0
 		continued = bytes.HasSuffix(body, []byte("\\"))
 		if comment {

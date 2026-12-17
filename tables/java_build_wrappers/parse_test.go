@@ -927,3 +927,19 @@ func TestAnUnreadFileNameKeepsTheHost(t *testing.T) {
 		}
 	}
 }
+
+// TestBareURLStartingAsCommentMayNameMvnd: an agreed distributionUrl from which the jar takes no
+// file name is checked whole for mvnd, so a value that starts with # or ! is not skipped as a
+// comment line: the scripts take maven-mvnd-1.0.2-bin.zip past its last / and run mvnd.
+func TestBareURLStartingAsCommentMayNameMvnd(t *testing.T) {
+	for _, value := range []string{"#/maven-mvnd-1.0.2-bin.zip", "!/maven-mvnd-1.0.2-bin.zip",
+		"#https://example.com/%6Daven-mvnd-1.0.2-bin.zip"} {
+		parsedFile := parseMaven([]byte("distributionUrl=" + value + "\n"))
+		if parsedFile.Unusable || !parsedFile.Value.present || !parsedFile.Value.entry.ToolUnknown {
+			t.Errorf("%q: got %+v, findings %v, want tool empty", value, parsedFile.Value.entry, parsedFile.Findings)
+		}
+	}
+	if parsedFile := parseMaven([]byte("distributionUrl=#/apache-maven-3.9.6-bin.zip\n")); parsedFile.Value.entry.ToolUnknown {
+		t.Errorf("no mvnd: got %+v, want tool maven", parsedFile.Value.entry)
+	}
+}
