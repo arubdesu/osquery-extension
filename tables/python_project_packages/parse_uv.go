@@ -936,11 +936,12 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 			read.unchecked++
 		}
 		// uv refuses a wheel whose version differs from the package's, with or without the
-		// wheel's local label (`InconsistentVersions` in `PackageWire::unwire`).
+		// wheel's local label (`InconsistentVersions` in `PackageWire::unwire`), unless
+		// `UV_SKIP_WHEEL_FILENAME_CHECK` is set, which the lock file does not show.
 		whole := pep440Key(uvTrimVersion(version))
 		withoutLocal, _, _ := strings.Cut(whole, "+")
 		if read.version != "" && version != "" && locked != whole && locked != withoutLocal {
-			return read, false
+			read.unchecked++
 		}
 		if read.hashes, ok = appendUVHash(read.hashes, wheel["hash"]); !ok {
 			return read, false

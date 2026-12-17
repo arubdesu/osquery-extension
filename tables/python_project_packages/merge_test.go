@@ -1167,24 +1167,31 @@ func TestAuthorityAfterScheme(t *testing.T) {
 	}
 }
 
-// TestUVWheelVersion: a wheel whose file name has another version than its package is malformed,
-// as uv refuses it, unless they match without the wheel's local label, and a name that is not a
-// wheel's is malformed.
+// TestUVWheelVersion: a wheel whose file name has another version than its package, unless they
+// match without the wheel's local label, is counted as unchecked, as uv refuses it unless
+// UV_SKIP_WHEEL_FILENAME_CHECK is set, and a name that is not a wheel's is malformed.
 func TestUVWheelVersion(t *testing.T) {
-	for wheel, wantMalformed := range map[string]bool{
-		"demo-1.0-py3-none-any.whl":         false,
-		"demo-1.0.0-py3-none-any.whl":       false,
-		"demo-1.0+local.1-py3-none-any.whl": false,
-		"demo-2.0-py3-none-any.whl":         true,
-		"demo-1.0.whl":                      true,
-		"demo-1.0-py3-none-any.zip":         true,
-		"":                                  true,
+	for wheel, want := range map[string]string{
+		"demo-1.0-py3-none-any.whl":         "read",
+		"demo-1.0.0-py3-none-any.whl":       "read",
+		"demo-1.0+local.1-py3-none-any.whl": "read",
+		"demo-2.0-py3-none-any.whl":         "unchecked",
+		"demo-1.0.whl":                      "malformed",
+		"demo-1.0-py3-none-any.zip":         "malformed",
+		"":                                  "malformed",
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
 			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [{ url = " +
 			"\"https://files.example.com/" + wheel + "\", hash = \"" + wheelHash + "\" }]\n\n")))
-		if result.Malformed != wantMalformed {
-			t.Errorf("%s: %+v, want malformed %v", wheel, result, wantMalformed)
+		got := "read"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unchecked > 0:
+			got = "unchecked"
+		}
+		if got != want || (want != "malformed" && len(result.Entries) != 1) {
+			t.Errorf("%s: %+v, want %s", wheel, result, want)
 		}
 	}
 }
