@@ -482,9 +482,14 @@ func queryClean(parsed *url.URL, allowQuery func(url.Values) bool) bool {
 }
 
 // authorityHost returns the host and port of a URL's authority, without the userinfo before its
-// last `@`, or "" when it has none.
+// last `@`, or "" when it has none. It is also "" for an authority with a `\`, which urllib3's
+// parser, which pip fetches with, reads as the end of the authority, and Python's urlsplit and
+// git do not, so which host is fetched is not known.
 func authorityHost(location string) string {
 	authority := urlAuthority(location)
+	if strings.IndexByte(authority, '\\') >= 0 {
+		return ""
+	}
 	return authority[strings.LastIndexByte(authority, '@')+1:]
 }
 

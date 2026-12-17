@@ -3066,3 +3066,17 @@ func TestPipenvUnselectedFields(t *testing.T) {
 		}
 	}
 }
+
+// TestBackslashAuthorityHost: urllib3, which pip fetches with, ends an authority at a `\`, and
+// Python's urlsplit does not, so a location with one has no host, while one Go's parser refuses
+// for a placeholder still has the host after its last `@`.
+func TestBackslashAuthorityHost(t *testing.T) {
+	for location, want := range map[string]resolution{
+		`https://mirror.example\@other.example/simple`:         {Kind: kindRemote},
+		`https://${USER}:${PASS}@pypi.corp.example.com/simple`: {Kind: kindRemote, Host: "pypi.corp.example.com"},
+	} {
+		if got, ok := remoteLocation(location, nil); got != want || ok {
+			t.Errorf("%s: %+v %v, want %+v and not ok", location, got, ok, want)
+		}
+	}
+}
