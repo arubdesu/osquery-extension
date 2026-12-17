@@ -162,7 +162,8 @@ func parseRelease(data []byte) (found release, ok bool) {
 			found.dropped++
 			continue
 		}
-		*field = value
+		// A copy, so the row does not keep the whole file the value was cut from.
+		*field = strings.Clone(value)
 	}
 	_, hasVersion := values["JAVA_VERSION"]
 	found.noVersion = !hasVersion

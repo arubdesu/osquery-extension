@@ -189,3 +189,27 @@ func TestParseReleaseBoundsItsAllocations(t *testing.T) {
 		t.Errorf("%v allocations parsing a %d byte file, want at most 2000", allocations, len(data))
 	}
 }
+
+// TestReportedValuesDoNotKeepTheReleaseFile: a reported value is copied out of the release file,
+// so a row keeps only its values and not the whole file it was read from.
+func TestReportedValuesDoNotKeepTheReleaseFile(t *testing.T) {
+	data := []byte(`JAVA_VERSION="21.0.2"` + "\nMODULES=\"" + strings.Repeat("m", 60<<10) + "\"\n")
+	const files = 64
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	kept := make([]release, files)
+	for i := range kept {
+		parsed, ok := parseRelease(data)
+		if !ok || parsed.javaVersion != "21.0.2" {
+			t.Fatalf("parsed %+v, %v", parsed, ok)
+		}
+		kept[i] = parsed
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(kept)
+	if grown := int64(after.HeapAlloc) - int64(before.HeapAlloc); grown > 1<<20 {
+		t.Errorf("%d release values keep %d bytes of heap, want under 1 MiB", files, grown)
+	}
+}
