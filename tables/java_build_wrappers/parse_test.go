@@ -568,6 +568,21 @@ func TestMavenURLWithoutAFileName(t *testing.T) {
 	}
 }
 
+// TestMvndURLWithoutAFileName: a maven-mvnd- URL whose file name this table does not take as the
+// jar does is counted in values_dropped only, as nothing shows the readers choose different
+// tools.
+func TestMvndURLWithoutAFileName(t *testing.T) {
+	for _, url := range []string{"https://[::1]/maven-mvnd-1.0.2-bin.zip",
+		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip"} {
+		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
+		codes := findingCodes(parsedFile)
+		if entry := parsedFile.Value.entry; entry.Version != "" || codes[warnValuesDropped] != 1 ||
+			codes[warnReadersDiffer] != 0 {
+			t.Errorf("%s: got %+v, findings %v", url, entry, parsedFile.Findings)
+		}
+	}
+}
+
 // TestMavenToolTheReadersChooseDifferently: the scripts choose mvnd by the URL's text past its
 // last /, and the jar by its decoded file name, so an escaped or trailing mvnd name lists no tool
 // version and is counted in maven_wrapper_readers_differ.
