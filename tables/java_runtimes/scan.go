@@ -623,8 +623,9 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 // directory whose Contents/Home has no release file is counted in java_home_not_found. The
 // directory's own release file (step 3) is read only when no directory in it could have a
 // Contents/Home: one stored elsewhere or that could not be probed, one dropped for its name with
-// a Contents/Home or a *.jdk name, and, beside a *.jdk, a truncated listing or a counted outside
-// link each leave it undecided, and it is not read. An entry with no *.jdk directory and nothing
+// a Contents/Home or a *.jdk name, a counted outside link, which Gradle follows when it leads to
+// a directory, a link to a path below a directory in it whose Contents/Home may be there, which is
+// counted, and, beside a *.jdk, a truncated listing each leave it undecided, and it is not read. An entry with no *.jdk directory and nothing
 // found by these steps is listed one level further by entry, because Gradle 8.8 and earlier keep
 // the archive's top directory below it, and then the directories that leave its release file
 // undecided are counted there, not here. refused is the outside links, counted whether or not a
@@ -721,7 +722,15 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 		tally.merge(taken)
 		return result(true, false)
 	}
-	if len(undecided) > 0 || undecidedDropped > 0 || dir.bundled && (dir.truncated || dir.outside > 0) {
+	// Gradle's listFiles(File::isDirectory) follows links, so an outside link, whatever its name,
+	// may be a directory whose Contents/Home Gradle takes, and leaves step 3 undecided too.
+	if len(undecided) > 0 || undecidedDropped > 0 || dir.outside > 0 || dir.bundled && dir.truncated {
+		return result(!later, false)
+	}
+	if deeper, halted := rd.deepForwards(dirRel, dir); halted {
+		return result(true, true)
+	} else if deeper > 0 {
+		tally.refused += deeper
 		return result(!later, false)
 	}
 	rows, refusedHome, done, halted := rd.runtime(loc, dirRel)
@@ -743,6 +752,26 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 		tally.refused++
 	}
 	return result(true, false)
+}
+
+// deepForwards counts the links the survey found naming a path below a subdirectory, such as
+// current -> a/jdk-21, whose Contents/Home may be there. Gradle follows a link to a directory, so
+// that Contents/Home would be its home, which this scan does not read through the link. A link
+// naming a subdirectory itself names one step 2 already looked in. stopped reports that the budget
+// ran out first.
+func (rd reader) deepForwards(dirRel string, dir gradleDir) (count int, stopped bool) {
+	dirPath := filepath.Join(rd.base, dirRel)
+	for _, target := range dir.forwarding {
+		rel := linkedRelease(dirPath, ".", target)
+		if !strings.Contains(rel, "/") || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		if !rd.proceed() {
+			return count, true
+		}
+		count += btoi(rd.hasHome(filepath.Join(dirRel, filepath.FromSlash(rel))))
+	}
+	return count, false
 }
 
 // gradleTally is what gradle and own find in a macOS Gradle directory.
