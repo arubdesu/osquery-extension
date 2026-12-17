@@ -1285,6 +1285,13 @@ func decodeTOMLKeys(data []byte) (map[string]any, toml.MetaData, parseResult, bo
 	if !utf8.Valid(data) {
 		return nil, toml.MetaData{}, parseResult{Malformed: true}, false
 	}
+	// TOML ends a line with LF or CRLF only, and uv's toml crate and Poetry's tomllib refuse a
+	// carriage return that is not part of CRLF anywhere in a file, while the decoder ends a
+	// comment at one and the scans below do not, so such a file is refused before either runs.
+	if at := bareCR(data); at >= 0 {
+		return nil, toml.MetaData{}, parseResult{Malformed: true,
+			ErrorLine: 1 + bytes.Count(data[:at], []byte("\n"))}, false
+	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
 	// A file past a limit may still be one the tool reads, so it is never called malformed.
 	if limit := tomlLimits(scanned); limit != 0 {
@@ -1309,6 +1316,22 @@ func decodeTOMLKeys(data []byte) (map[string]any, toml.MetaData, parseResult, bo
 		return nil, meta, result, false
 	}
 	return document, meta, parseResult{}, true
+}
+
+// bareCR returns the offset of the first carriage return in data that is not followed by a line
+// feed, or -1 when there is none.
+func bareCR(data []byte) int {
+	for offset := 0; ; {
+		index := bytes.IndexByte(data[offset:], '\r')
+		if index < 0 {
+			return -1
+		}
+		offset += index
+		if offset+1 == len(data) || data[offset+1] != '\n' {
+			return offset
+		}
+		offset++
+	}
 }
 
 // tableList returns a TOML value that is an array of tables, written as `[[name]]` sections or as

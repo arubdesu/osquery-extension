@@ -2558,3 +2558,42 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 		}
 	}
 }
+
+// TestTOMLBareCarriageReturn: the scans end a comment only at a line feed, so a lock file with a
+// carriage return that is not part of CRLF, which uv and Poetry refuse, is malformed with the line
+// of the carriage return before the scans and the decoder run, while CRLF is read. BurntSushi/toml
+// v1.6.0 refuses such a carriage return too, so this also holds if a later decoder does not. A
+// Pipfile, which pipenv reads in Python's text mode, has such a carriage return read as a line
+// feed, so the scans see what tomlkit parses, and a Pipfile with one is no longer unusable.
+func TestTOMLBareCarriageReturn(t *testing.T) {
+	deep := "x = " + strings.Repeat("[", maxTOMLDepth+8) + strings.Repeat("]", maxTOMLDepth+8) + "\n"
+	for name, testCase := range map[string]struct {
+		data      string
+		malformed bool
+		line      int
+	}{
+		"comment ended by CR":  {"version = 1\n# c\r" + deep, true, 2},
+		"CR at end of file":    {"version = 1\r", true, 1},
+		"CRLF":                 {"version = 1\r\n# c\r\nname = \"a\"\r\n", false, 0},
+		"CR in a basic string": {"a = \"x\ry\"\n", true, 1},
+	} {
+		_, result, ok := decodeTOML([]byte(testCase.data))
+		if result.Malformed != testCase.malformed || result.ErrorLine != testCase.line ||
+			ok == testCase.malformed {
+			t.Errorf("%s: %+v, ok %v, want malformed %v at line %d", name, result, ok,
+				testCase.malformed, testCase.line)
+		}
+	}
+	for name, testCase := range map[string]struct {
+		data string
+		want pipfileSetting
+	}{
+		"deep after a CR comment": {"# c\r" + deep, pipfileTooManyValues},
+		"setting after CRs":       {"# c\r[pipenv]\rinstall_search_all_sources = true\r", pipfileOn},
+		"CR CR LF":                {"[pipenv]\r\r\ninstall_search_all_sources = true\r\n", pipfileOn},
+	} {
+		if got := parsePipfile([]byte(testCase.data)); got != testCase.want {
+			t.Errorf("Pipfile %s: %v, want %v", name, got, testCase.want)
+		}
+	}
+}
