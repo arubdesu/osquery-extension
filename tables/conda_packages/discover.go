@@ -913,7 +913,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				versionUnknown++
 			}
 			tool := history.linkedBy[dist]
-			if subdir, stated := history.subdir[dist]; tool != "" && stated && subdir != entry.Subdir {
+			// A record that states no subdir, absent, null or dropped, is contradicted by any line
+			// that states one, an empty one included, as a channel ending in `/` states.
+			if subdir, stated := history.subdir[dist]; tool != "" && stated &&
+				(entry.Subdir == "" || subdir != entry.Subdir) {
 				subdirContradicted++
 				return ""
 			}

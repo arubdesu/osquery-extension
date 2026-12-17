@@ -1010,16 +1010,25 @@ func TestAHistoryLineOfAnotherSubdirIsCounted(t *testing.T) {
 // that states none does not establish linked_by, and the package is counted.
 func TestAHistorySubdirForARecordWithNoneIsCounted(t *testing.T) {
 	noSystem(t)
-	home := filepath.Join(t.TempDir(), "alice")
-	env := filepath.Join(home, ".conda", "envs", "e")
-	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
-		`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, "channel": "conda-forge"}`)
-	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/linux-64::demo-1.0-0\n")
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
-	if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, "another subdir") {
-		t.Errorf("packages %q, warnings %q, want linked_by withheld and counted", got, warned)
+	for _, testCase := range []struct{ subdir, channel string }{
+		{``, "conda-forge/linux-64"},
+		{``, "https://conda.anaconda.org/conda-forge/"},
+		{`, "subdir": null`, "https://conda.anaconda.org/conda-forge/"},
+		{`, "subdir": "OSX ARM"`, "https://conda.anaconda.org/conda-forge/"},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		env := filepath.Join(home, ".conda", "envs", "e")
+		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
+			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, "channel": "conda-forge"`+
+				testCase.subdir+`}`)
+		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+testCase.channel+"::demo-1.0-0\n")
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, "another subdir") {
+			t.Errorf("record subdir %q, line %q: packages %q, warnings %q, want linked_by withheld and counted",
+				testCase.subdir, testCase.channel, got, warned)
+		}
 	}
 }
 
