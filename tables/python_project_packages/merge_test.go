@@ -2208,15 +2208,16 @@ func TestPoetryMarkerStringsOnce(t *testing.T) {
 // TestPipenvSearchAllMerges: with `install_search_all_sources` the index a package names does not
 // tell two apart, so one package in two categories, one naming an index and one not, is one row.
 // With the setting not known the named index still may, so they are two rows, and an unusable
-// Pipfile that changes no package's kind or host has no row of its own.
+// Pipfile that changes no package's kind or host has no row of its own. Every source is a local
+// index with nothing withheld, so the kind is the whole location and nothing is counted.
 func TestPipenvSearchAllMerges(t *testing.T) {
 	lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
 		`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "file:///wheels/b"}]}, ` +
 		`"default": {"demo": {"version": "==1.0.0"}}, ` +
 		`"develop": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
 	for setting, want := range map[pipfileSetting][]string{
-		pipfileOn:       {kindLocal, string(warnValuesDropped)},
-		pipfileUnusable: {kindLocal, kindLocal, string(warnValuesDropped)},
+		pipfileOn:       {kindLocal},
+		pipfileUnusable: {kindLocal, kindLocal},
 	} {
 		files := make([]parseResult, len(projectFiles))
 		files[slices.Index(projectFiles, pipenvLockFile)] = lock
@@ -3147,5 +3148,34 @@ func TestPipenvNonStringRepositoryFields(t *testing.T) {
 		`"develop": {"demo": {"version": "==1.0", "git": "https://example.com/r", "ref": 2}}}`))
 	if len(result.Entries) != 2 {
 		t.Errorf("%+v, want two rows", result)
+	}
+}
+
+// TestPipenvLocalSourcesWithheld: when every source is local, a package any of them may install
+// has its kind with nothing counted unless part of a source's location is withheld, and an
+// unusable Pipfile that changes only how many values are withheld has a row of its own.
+func TestPipenvLocalSourcesWithheld(t *testing.T) {
+	for second, want := range map[string][]string{
+		"file:///wheels/b": {kindLocal},
+		"file://alice:secret@localhost/wheels/b": {kindLocal, string(projectscan.WarnSourceUnusable),
+			string(warnValuesDropped)},
+	} {
+		lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+			`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "` + second +
+			`"}]}, "default": {"demo": {"version": "==1.0.0"}}}`))
+		files := make([]parseResult, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = lock
+		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
+		var got []string
+		for _, built := range buildRows(devclients.Project{}, files) {
+			if built.Warning.Code != "" {
+				got = append(got, string(built.Warning.Code))
+			} else {
+				got = append(got, built.Entry.Kind)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: rows %v, want %v", second, got, want)
+		}
 	}
 }

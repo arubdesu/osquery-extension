@@ -179,10 +179,12 @@ func parsePipenv(data []byte) parseResult {
 	}
 	// pip may take a package whose index is withheld from any source, so its kind is known only
 	// when every source has one kind.
-	anyKind := ""
+	// A local location has no host, so when every source is local and none has part of its
+	// location withheld, the kind is the whole location.
+	anyKind, anyOK := "", false
 	switch {
 	case sources.local && !sources.remote:
-		anyKind = kindLocal
+		anyKind, anyOK = kindLocal, !sources.localWithheld
 	case sources.remote && !sources.local:
 		anyKind = kindRemote
 	}
@@ -222,7 +224,7 @@ func parsePipenv(data []byte) parseResult {
 					key := pep503Name(entry.name)
 					listPipenvEntry(gathered, entry, fact, pipenvIndexes{named: indexes,
 						first: first, sole: &sole, count: sources.count,
-						anyKind: anyKind}, mode, binaryless[key], names == nil || names[key])
+						anyKind: anyKind, anyOK: anyOK}, mode, binaryless[key], names == nil || names[key])
 				}
 			}
 		}
@@ -626,6 +628,9 @@ type pipenvIndexes struct {
 	first, sole *pipenvIndex
 	count       int
 	anyKind     string
+	// anyOK reports whether anyKind is the whole location, as for local sources with nothing
+	// withheld.
+	anyOK bool
 }
 
 // pipenvCategoryFacts is what each entry of a category reads from the category's name, checked
@@ -851,8 +856,9 @@ type pipenvSources struct {
 	byName map[string]string
 	first  string
 	count  int
-	// local and remote report whether any source is a `file:` index on this disk, and any other.
-	local, remote bool
+	// local and remote report whether any source is a `file:` index on this disk, and any other,
+	// and localWithheld whether part of a local one's location is withheld.
+	local, remote, localWithheld bool
 }
 
 // pipenvIndex is a source's location, read once for every package from it, and its identity, a
@@ -976,6 +982,9 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			sources.local, sources.remote = true, true
 		case kind == kindLocal:
 			sources.local = true
+			if _, ok := remoteLocation(location, nil); !ok {
+				sources.localWithheld = true
+			}
 		default:
 			sources.remote = true
 		}
@@ -1216,17 +1225,18 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 			found.location, found.locationOK = indexes.sole.location, indexes.sole.ok
 		case mode == pipenvListOn:
 			if firstHasURL {
-				found.location.Kind = indexes.anyKind
+				found.location.Kind, found.locationOK = indexes.anyKind, indexes.anyOK
 			}
 		case mode == pipenvListUnknown:
 			if reached && firstHasURL {
-				found.location.Kind = indexes.anyKind
+				found.location.Kind, found.locationOK = indexes.anyKind, indexes.anyOK
 			}
 			if resolved != nil {
 				found.index = resolved.identity
 			}
 		case prefetched && reached:
-			found.location.Kind, found.index = indexes.anyKind, resolved.identity
+			found.location.Kind, found.locationOK, found.index = indexes.anyKind, indexes.anyOK,
+				resolved.identity
 		case resolved != nil:
 			found.location, found.locationOK, found.index = resolved.location, resolved.ok,
 				resolved.identity

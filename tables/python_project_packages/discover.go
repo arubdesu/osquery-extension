@@ -147,14 +147,14 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // source lists each index package from it only when the Pipfile was read and sets it, and the
 // selected listing's truncation, dropped entries and dropped values are diagnostic rows that mark
 // its rows incomplete, as a finding would. A
-// Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host. A
+// Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host or another value. A
 // Pipfile the scan could not read has its finding from the scan, and a missing one has none.
 func buildRows(_ devclients.Project, files []parseResult) []row {
 	var rows, notes []row
 	pipfile := files[slices.Index(projectFiles, pipfileFile)]
 	setting := pipfile.Pipfile
 	// A Pipfile this scan did not decode is reported, with the reason, when the setting it would
-	// give changes a package's kind or host.
+	// give changes a package's kind or host, or how many values are withheld.
 	refusal := map[pipfileSetting]projectscan.Warning{
 		pipfileUnusable:         {Code: projectscan.WarnSourceUnusable},
 		pipfileTooManyValues:    {Code: warnPipfileTooManyValues, Limit: int64(pipfile.ValueLimit)},
@@ -168,7 +168,8 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			continue
 		}
 		if warning, refused := refusal[setting]; refused && file.SearchAll != nil &&
-			pipenvSourcesDiffer(file.Entries, file.SearchAll.Entries) {
+			(pipenvSourcesDiffer(file.Entries, file.SearchAll.Entries) ||
+				file.DroppedValues != file.SearchAll.DroppedValues) {
 			notes = append(notes, row{SourceFile: pipfileFile, Warning: warning})
 		}
 		switch {
