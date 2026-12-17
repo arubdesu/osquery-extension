@@ -73,11 +73,11 @@ FROM conda_packages c
 JOIN python_packages p
   ON p.uid = c.uid
  AND substr(p.directory, 1, length(c.environment_path) + 1) = c.environment_path || '/'
- AND substr(p.directory, length(c.environment_path) + 2) LIKE 'lib/python%/site-packages'
+ AND rtrim(substr(p.directory, length(c.environment_path) + 2), '/') LIKE 'lib/python%'
  AND lower(p.name) = c.package_name;
 ```
 
-The environment's path is compared literally, and only the part below it with `LIKE`, as `_` and `%` in a path would otherwise be wildcards, so an environment `ml_1` would match the Python packages of `mla1`. The system locations' rows have no `uid`, so they are compared with the same query with `WHERE c.user = ''` and without `p.uid = c.uid`.
+The environment's path is compared literally, and only the part below it with `LIKE`, as `_` and `%` in a path would otherwise be wildcards, so an environment `ml_1` would match the Python packages of `mla1`. `python_packages` reports a named environment's `directory` as `lib/python<version>/site-packages`, from its `envs` patterns, and a home base environment's as `lib/python<version>` itself, from the `miniforge3/lib/python%` patterns in `kUserDirectoryPaths`, so the part below the environment is matched as `lib/python%` with any trailing `/` removed, which accepts both. The system locations' rows have no `uid`, so they are compared with the same query with `WHERE c.user = ''` and without `p.uid = c.uid`.
 
 ## Columns
 
