@@ -508,6 +508,34 @@ func TestMavenChecksumReadersDisagree(t *testing.T) {
 	}
 }
 
+// TestANULInAnotherKey: a NUL byte decides nothing for a key unless the line is that key once a
+// shell drops the NUL or ends the line at it, so distributionUrlBackup with a NUL leaves the
+// distributionUrl the readers agree on reported.
+func TestANULInAnotherKey(t *testing.T) {
+	for name, data := range map[string]string{
+		"NUL in the value":   "distributionUrlBackup=unused\x00\n",
+		"NUL before the =":   "distributionUrlBackup\x00=unused\n",
+		"NUL at the start":   "\x00distributionUrlBackup=unused\n",
+		"no = after the NUL": "distributionUrlX\x00\n",
+	} {
+		parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\n" + data))
+		entry := parsedFile.Value.entry
+		if entry.Host != "repo.maven.apache.org" || entry.Version != "3.9.6" || len(parsedFile.Findings) != 0 {
+			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+	for name, data := range map[string]string{
+		"the key once the NUL is dropped":       "distribution\x00Url=https://h.example.com/apache-maven-3.9.5-bin.zip\n",
+		"the key once the line ends at the NUL": "distributionUrl\x00Backup=https://h.example.com/apache-maven-3.9.5-bin.zip\n",
+	} {
+		parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\n" + data))
+		entry := parsedFile.Value.entry
+		if entry.Host != "" || entry.Version != "" || findingCodes(parsedFile)[warnReadersDiffer] != 1 {
+			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+}
+
 // utf16LE encodes text as UTF-16LE with a byte order mark.
 func utf16LE(text string) []byte {
 	out := []byte{0xff, 0xfe}

@@ -558,6 +558,13 @@ func shellMayFindValue(data []byte, key string) bool {
 // hexDigits are the characters of a \uXXXX escape.
 const hexDigits = "0123456789abcdefABCDEF"
 
+// shellKey is the key the scripts' `IFS="=" read -r key value` reads from line: the text before
+// its first =, or all of it when it has none.
+func shellKey(line []byte) string {
+	lineKey, _, _ := bytes.Cut(line, []byte("="))
+	return string(lineKey)
+}
+
 // nextLine splits data at its first line feed.
 func nextLine(data []byte) (line, rest []byte) {
 	if end := bytes.IndexByte(data, '\n'); end >= 0 {
@@ -573,8 +580,10 @@ func nextLine(data []byte) (line, rest []byte) {
 // sets the key wins, or the first when first is set, as mvnw's loop for wrapperSha256Sum breaks
 // at it. decided is false when the shells may read the line differently: a value that starts or
 // ends with =, which POSIX shells split differently, a byte outside ASCII, which `tr` classes by
-// locale, or a NUL byte in a line that is the key without it, since shells drop a NUL or end the
-// line at it, so `wrapperSha256Sum<NUL>=x` can be an empty wrapperSha256Sum, which skips the check.
+// locale, or a NUL byte in a line whose key is the key once its NUL bytes are dropped or once the
+// line ends at its first NUL, since shells do one or the other, so `wrapperSha256Sum<NUL>=x` can
+// be an empty wrapperSha256Sum, which skips the check. A NUL in a line that is another key either
+// way, such as distributionUrlBackup, decides nothing for this one.
 func shellReading(data []byte, key string, first bool) (value string, set, decided bool) {
 	decided = true
 	for len(data) > 0 {
@@ -584,7 +593,7 @@ func shellReading(data []byte, key string, first bool) (value string, set, decid
 		}
 		line := data[:end]
 		data = data[end+1:]
-		if bytes.IndexByte(line, 0) >= 0 && bytes.HasPrefix(bytes.ReplaceAll(line, []byte{0}, nil), []byte(key)) {
+		if nul := bytes.IndexByte(line, 0); nul >= 0 && (shellKey(withoutNUL(line)) == key || shellKey(line[:nul]) == key) {
 			decided = false
 		}
 		lineKey, rest, _ := bytes.Cut(line, []byte("="))
