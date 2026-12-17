@@ -103,6 +103,18 @@ On Windows, the same tables use `"path": "C:\\Users\\%\\.cache\\pre-commit\\db.d
 
 ATC does not cover every home. A pattern reads only the homes under the directories it names, so a home elsewhere, such as a service account's or one on another volume, needs its own pattern, and a store that `PRE_COMMIT_HOME` or `XDG_CACHE_HOME` moved is not read, as it is not read by this table. ATC reports `repo` as pre-commit stored it, with no grammar or credential check, so a location with a token in it is reported as written, which this table never does.
 
+ATC follows symbolic links, which this table never does in the cache (see [Containment and reads](#containment-and-reads)). `glob(3)` follows a link anywhere in the pattern, a linked home, `.cache` or `pre-commit` directory included, and osquery opens the database with `sqlite3_open_v2` without `SQLITE_OPEN_NOFOLLOW`, so a `db.db` that is a link is opened at its target. osquery runs as root, so the target can be a database the account itself cannot read, such as another account's `db.db`. Each row's `path` is still the path the pattern matched, so that database's repositories, with their locations as written, are reported under the linking account's path. To keep only databases that are regular files owned by the account whose home the pattern matched, join the `file` table, whose `symlink` comes from `lstat` and whose `uid` comes from `stat`, which follows every link on the way, on macOS and Linux:
+
+```sql
+SELECT users.username, ledger.repo, ledger.ref, ledger.clone_path
+FROM precommit_db_repos AS ledger
+JOIN users ON ledger.path = users.directory || '/.cache/pre-commit/db.db'
+JOIN file ON file.path = ledger.path
+WHERE file.symlink = 0 AND file.uid = users.uid;
+```
+
+A link to a database the same account owns still passes, as that account could have written the database itself.
+
 A cache row joins the ATC table on the clone's directory:
 
 ```sql
