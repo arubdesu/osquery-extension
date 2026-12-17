@@ -622,6 +622,13 @@ func TestWindowsDriveRelativePath(t *testing.T) {
 			t.Errorf("repoLocation(%s) on Windows = %+v, want an scp-like git location", raw, got)
 		}
 	}
+	// git checks for a URL and a remote helper before a drive, so a one-character scheme
+	// followed by `://` or `::` names a remote helper.
+	for _, raw := range []string{"c://example.com/org/repo", "c::hooks"} {
+		if got, _ := repoLocation(raw); got.Kind != "" || got.Host != "" {
+			t.Errorf("repoLocation(%s) on Windows = %+v, want neither kind nor host", raw, got)
+		}
+	}
 }
 
 // aliasBomb is a configuration whose repos list names one repository with many hooks through

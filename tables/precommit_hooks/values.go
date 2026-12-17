@@ -220,10 +220,7 @@ func repoLocation(raw string) (location, bool) {
 		return location{}, false
 	}
 	clean := credentialFree(raw)
-	// git reads a location as a path when a `/` comes before its first colon
-	// (url_is_local_not_ssh in connect.c), so `./x:y` is a path and `.host:path` an scp-like
-	// address.
-	if (onWindows && windowsDrivePath(raw)) || strings.HasPrefix(raw, "/") {
+	if strings.HasPrefix(raw, "/") {
 		return location{Kind: kindFile}, clean
 	}
 	scheme, rest, hasColon := strings.Cut(raw, ":")
@@ -245,8 +242,14 @@ func repoLocation(raw string) (location, bool) {
 	}
 	// git reads a URL only when the text before the first colon is a scheme and `//` follows
 	// the colon (is_url in url.c).
+	// git checks for a URL and a helper before it reads a location as a path or an scp-like
+	// address (transport_get in transport.c, parse_connect_url in connect.c), so on Windows
+	// `c://host/repo` names the helper git-remote-c rather than a drive.
 	if !schemeRe.MatchString(scheme) || !strings.HasPrefix(rest, "//") {
-		if !hasColon || strings.Contains(scheme, "/") {
+		// git reads a location as a path when a `/` comes before its first colon
+		// (url_is_local_not_ssh in connect.c), so `./x:y` is a path and `.host:path` an
+		// scp-like address. git for Windows also reads a drive and a colon as a path.
+		if !hasColon || strings.Contains(scheme, "/") || (onWindows && windowsDrivePath(raw)) {
 			// A relative path, which git.init_repo makes absolute when it is a directory.
 			return location{Kind: kindFile}, clean
 		}
