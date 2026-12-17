@@ -332,11 +332,19 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		if url.oversized || (url.hierarchical && url.host == "") || url.mavenSegment == "" {
 			dropped++
 		}
-		if url.parsed && strings.HasPrefix(url.mavenSegment, mvndPrefix) {
-			entry.Tool = toolMvnd
-		}
-		if found, ok := mavenURLDistribution(url.mavenSegment); ok && url.parsed {
-			entry.Tool, entry.Version, entry.DistributionType = found.tool, found.version, found.kind
+		// The scripts choose mvnd by the text past the URL's last /, as written, and the jar
+		// takes its file name from the decoded path, so for %6Daven-mvnd-1.0.2-bin.zip or a
+		// query after the name they choose different tools, and neither is reported.
+		jarMvnd := url.parsed && strings.HasPrefix(url.mavenSegment, mvndPrefix)
+		if jarMvnd != strings.HasPrefix(rawURL[strings.LastIndex(rawURL, "/")+1:], mvndPrefix) {
+			differ++
+		} else {
+			if jarMvnd {
+				entry.Tool = toolMvnd
+			}
+			if found, ok := mavenURLDistribution(url.mavenSegment); ok && url.parsed {
+				entry.Tool, entry.Version, entry.DistributionType = found.tool, found.version, found.kind
+			}
 		}
 		dropped += readDistributionName(url, url.mavenSegment, mavenDistName(url.mavenSegment), &entry)
 	} else {
