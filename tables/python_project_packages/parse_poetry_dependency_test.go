@@ -246,6 +246,21 @@ func TestPoetryRefusedExtraKeepsNoMarker(t *testing.T) {
 	}
 }
 
+// TestPoetryUnsureConstraintKeepsNoMarker: a constraint with a part that raises ValueError, after
+// a part only some releases read, fails in `parse_constraint` either way, before `Requirement`
+// builds the marker, so the requirement is unchecked and its marker's forms do not make a later
+// package's marker with the other form of the same comparison unchecked.
+func TestPoetryUnsureConstraintKeepsNoMarker(t *testing.T) {
+	lock := poetryLock("2.1",
+		poetryPackage("first", "1.0", `groups = ["main"]`,
+			"extras = {test = ['b==1.0a.*,==\u0661.* ; os_name in \"a\"']}", "files = []"),
+		poetryPackage("second", "1.0", `groups = ["main"]`, `markers = '"a" in os_name'`, "files = []"))
+	result := parsePoetry([]byte(lock))
+	if result.Malformed || result.Unchecked != 1 || len(result.Entries) != 2 {
+		t.Errorf("%+v, want both packages listed and only the requirement unchecked", result)
+	}
+}
+
 // TestPoetryLongConstraintAllocation: a constraint of millions of parts, in a dependency's
 // `python`, a package's `python-versions` or an extra's requirement, is read a part at a time, so
 // parsing allocates at most the decode and the file's size again. Splitting it into slices

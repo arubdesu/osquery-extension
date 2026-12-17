@@ -545,8 +545,9 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 	switch {
 	case !constraintOK && xError && xUnsure:
 		// A part before it that only some Python or packaging releases read may raise
-		// ParseConstraintError first, so the marker may be built, and its forms are kept.
-		poetryKeepForms(forms, staged)
+		// ParseConstraintError first, so whether Poetry refuses the requirement or reads it
+		// without a marker is not known. `parse_constraint` fails either way before `Requirement`
+		// builds the marker, so the marker's forms are not kept.
 		return poetryRequirementUnknown, true
 	case !constraintOK && xError:
 		return poetryRequirementError, constraintUnchecked
