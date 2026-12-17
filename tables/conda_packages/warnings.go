@@ -16,6 +16,7 @@ const (
 	warnRecordsUnsupported        warnCode = "conda_records_unsupported"
 	warnRecordsSameName           warnCode = "conda_records_same_name"
 	warnRecordsVanished           warnCode = "conda_records_vanished"
+	warnRecordsChanged            warnCode = "conda_records_changed"
 	warnSubdirNotStated           warnCode = "subdir_not_stated"
 	warnChannelNotStated          warnCode = "channel_not_stated"
 	warnPixiMarkerUndecided       warnCode = "pixi_marker_undecided"
@@ -66,6 +67,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnRecordsVanished: "package records listed in this environment's conda-meta were " +
 		"removed before they were read, as the environment changed during the scan, so they " +
 		"are not listed",
+	warnRecordsChanged: "package records were added to or removed from this environment's " +
+		"conda-meta while it was read, so the packages listed may not be all it has",
 	warnSubdirNotStated: "package records in this environment state no subdir, which conda " +
 		"derives from the download URL or the platform, so it is not reported, and the " +
 		"packages are listed without it",

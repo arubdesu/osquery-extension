@@ -922,12 +922,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		findings = append(findings, diag(condaMetaDir,
 			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxMetaEntries}))
 	}
-	var records []string
-	for _, name := range names {
-		if strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, "._") {
-			records = append(records, name)
-		}
-	}
+	records := recordNames(names)
 	if len(records) > maxRecordsPerEnvironment {
 		records = records[:maxRecordsPerEnvironment]
 		findings = append(findings, diag(condaMetaDir,
@@ -1131,12 +1126,60 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		failure.Count = failures[failure]
 		findings = append(findings, diag(condaMetaDir, failure))
 	}
+	// The record names are listed again once nothing else leaves the environment incomplete, and
+	// when they differ from the first listing, a package was linked or unlinked meanwhile, such
+	// as a record conda wrote after the first listing, which this scan did not read. The rows
+	// are then incomplete, and the names added or removed are counted. A stop before the second
+	// listing leaves them incomplete with the stop as the reason.
+	if len(findings) == 0 && !stopped && !capped {
+		if !cont() {
+			stopped = true
+		} else if again, againTruncated, err := fsscan.ListDirNamesCapped(root, metaRel,
+			maxMetaEntries); err != nil {
+			findings = append(findings, diag(condaMetaDir, readFailure(err, 0)))
+		} else if changed := namesChanged(records, recordNames(again)); changed > 0 || againTruncated {
+			findings = append(findings, diag(condaMetaDir,
+				projectscan.Warning{Code: warnRecordsChanged, Count: max(changed, 1)}))
+		}
+	}
 	complete := len(findings) == 0 && !stopped && !capped
 	rows = make([]row, 0, len(listed)+len(findings))
 	for _, entry := range listed {
 		rows = append(rows, row{ProjectPath: env.abs, Entry: entry, ScanComplete: complete})
 	}
 	return append(rows, findings...), stopped
+}
+
+// recordNames returns the names in a conda-meta listing that conda reads as package records:
+// those ending in `.json` that do not start with `._` (PrefixData.load in
+// conda/core/prefix_data.py at 26.11.0).
+func recordNames(names []string) []string {
+	var records []string
+	for _, name := range names {
+		if strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, "._") {
+			records = append(records, name)
+		}
+	}
+	return records
+}
+
+// namesChanged counts the names in one of two sorted listings and not the other.
+func namesChanged(first, second []string) int {
+	changed, index, other := 0, 0, 0
+	for index < len(first) || other < len(second) {
+		switch {
+		case other == len(second) || (index < len(first) && first[index] < second[other]):
+			changed++
+			index++
+		case index == len(first) || second[other] < first[index]:
+			changed++
+			other++
+		default:
+			index++
+			other++
+		}
+	}
+	return changed
 }
 
 // systemRows lists the packages of the environments at the system locations, with no user, and

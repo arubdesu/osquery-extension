@@ -1367,3 +1367,27 @@ func TestARecordCondaCannotBoxLeavesItsEnvironmentIncomplete(t *testing.T) {
 		t.Errorf("packages %q, warnings %q, want the sibling incomplete and one record unparsed", got, warned)
 	}
 }
+
+// TestARecordAddedWhileReadLeavesItsEnvironmentIncomplete: a record written after conda-meta was
+// listed, which the scan does not read, leaves the rows it read incomplete and is counted, even
+// when no row has a linked_by.
+func TestARecordAddedWhileReadLeavesItsEnvironmentIncomplete(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "demo", "1.0", "0")
+	saved := seams
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if filepath.Base(file.Name()) == "demo-1.0-0.json" {
+			writeRecord(t, env, "zlib", "1.3.1", "h8359307_2")
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	seams = saved
+	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+	if !reflect.DeepEqual(got, []string{"demo@1.0 home_location  0"}) ||
+		!strings.Contains(warned, "added to or removed from") || !strings.Contains(warned, "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want demo incomplete and one record counted as changed", got, warned)
+	}
+}
