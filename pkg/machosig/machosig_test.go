@@ -1410,3 +1410,58 @@ func TestAShortBlobInASlotTheKernelDropsIsAccepted(t *testing.T) {
 		t.Errorf("short requirements blob: Read = %+v %v, want adhoc with its CDHash", got, err)
 	}
 }
+
+// TestAConstraintFailureOnBothPathsIsMalformed: ubc_cs_convert_to_multilevel_hash in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c copies the bytes before hashOffset, the special slots
+// included, and validate_auxiliary_signed_blobs runs after it, so a launch constraint whose hash
+// differs from its slot's is refused whether or not the kernel rebuilds the code directory, and
+// Read reports malformed rather than ErrUndecided. With the hash matching, the identifier after
+// the hashes leaves the verdict undecided, and so does a scatter vector over the constraint slot,
+// which the rebuild rewrites.
+func TestAConstraintFailureOnBothPathsIsMalformed(t *testing.T) {
+	constraint := make([]byte, 16)
+	binary.BigEndian.PutUint32(constraint[0:], 0xfade8181)
+	binary.BigEndian.PutUint32(constraint[4:], uint32(len(constraint)))
+	build := func(slotHash []byte, scattered bool) []byte {
+		const special, slots = 8, 4
+		size := hashTypes[2].size
+		hashOffset := codeDirectoryMinimum + special*size
+		identOffset := hashOffset + slots*size
+		directory := make([]byte, identOffset+len("tool\x00"))
+		binary.BigEndian.PutUint32(directory[0:], csMagicCodeDirectory)
+		binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
+		binary.BigEndian.PutUint32(directory[8:], 0x20400)
+		binary.BigEndian.PutUint32(directory[12:], flagAdhoc)
+		binary.BigEndian.PutUint32(directory[16:], uint32(hashOffset))
+		binary.BigEndian.PutUint32(directory[20:], uint32(identOffset))
+		binary.BigEndian.PutUint32(directory[24:], special)
+		binary.BigEndian.PutUint32(directory[28:], slots)
+		binary.BigEndian.PutUint32(directory[32:], 1<<14) // codeLimit, one host page
+		directory[36], directory[37], directory[39] = uint8(size), 2, 12
+		copy(directory[hashOffset-8*size:], slotHash) // slot 8, the first special slot
+		if scattered {
+			binary.BigEndian.PutUint32(directory[44:], uint32(hashOffset-8*size))
+		}
+		copy(directory[identOffset:], "tool\x00")
+		return directory
+	}
+	right := sha256.Sum256(constraint)
+	wrong := sha256.Sum256([]byte("other"))
+	signed := func(slotHash []byte, scattered bool) []byte {
+		return thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+			build(slotHash, scattered)}, slotBlob{8, constraint}))
+	}
+	if got, err := read(t, signed(wrong[:], false), HostAppleSilicon); err != nil ||
+		got.Status != StatusMalformed {
+		t.Errorf("another hash: Read = %+v %v, want malformed", got, err)
+	}
+	if got, err := read(t, signed(right[:], false), HostAppleSilicon); !errors.Is(err, ErrUndecided) {
+		t.Errorf("its hash: Read = %+v %v, want ErrUndecided", got, err)
+	}
+	// One scatter entry of four pages from page 0, then the terminator, in the slot's bytes.
+	scatter := make([]byte, 32)
+	binary.BigEndian.PutUint32(scatter[0:], 4)
+	if got, err := read(t, signed(scatter, true), HostAppleSilicon); !errors.Is(err, ErrUndecided) {
+		t.Errorf("a scatter vector over the slot: Read = %+v %v, want ErrUndecided", got, err)
+	}
+}

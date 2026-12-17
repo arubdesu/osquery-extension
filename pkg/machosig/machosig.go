@@ -665,6 +665,9 @@ type codeDirectory struct {
 	// for multilevel hashing, which it does only for a platform binary, as a code signing
 	// policy decides and the file does not say.
 	undecided bool
+	// constraintSlotsKept is whether that rebuild leaves the launch and library constraint
+	// slots' hashes as they are, so their check has one outcome either way.
+	constraintSlotsKept bool
 	// hashOffset, specialSlots and hashSize locate the special slots' hashes, which lie before
 	// hashOffset, one hashSize apart.
 	hashOffset, specialSlots int64
@@ -803,10 +806,11 @@ func constraintSlot(slot uint32) bool {
 // bsd/kern/ubc_subr.c, which ubc_cs_blob_add calls after any multilevel rebuild: a constraint
 // blob needs a special slot in the chosen code directory holding its hash, and a constraint's
 // special slot with no blob must be zeros. A signature that fails is malformed. An undecided
-// code directory is not checked, since the rebuild it depends on can change those slots.
+// code directory is checked too when the rebuild leaves the constraint slots' hashes as they
+// are, since the kernel then refuses it on both paths, and is not checked otherwise.
 func describeChecked(blob io.ReaderAt, directory codeDirectory, cms bool,
 	constraints map[uint32]blobRange) (Signature, error) {
-	if !directory.undecided {
+	if !directory.undecided || directory.constraintSlotsKept {
 		for slot := int64(slotConstraintFirst); slot <= slotConstraintLast; slot++ {
 			found, present := constraints[uint32(slot)]
 			if slot > directory.specialSlots {
@@ -965,6 +969,10 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		// after the conversion.
 		rebuiltCovers := rebuiltStart < uint64(codeLimit)
 		directory.undecided = !kept || rebuiltCovers != directory.covers
+		if directory.constraintSlotsKept, err = constraintSlotsKept(blob, directory, hashOffset,
+			scattered, scatterOffset); err != nil {
+			return codeDirectory{}, false, err
+		}
 	}
 	return directory, true, nil
 }
@@ -1020,6 +1028,30 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 		}
 	}
 	return true, nil
+}
+
+// constraintSlotsKept reports whether ubc_cs_convert_to_multilevel_hash leaves the hashes in the
+// code directory's launch and library constraint slots as they are: they lie after the fixed
+// fields, some of which it writes, and outside the scatter entries it scales in place.
+func constraintSlotsKept(blob io.ReaderAt, directory codeDirectory, hashOffset int64,
+	scattered bool, scatterOffset int64) (bool, error) {
+	last := min(directory.specialSlots, slotConstraintLast)
+	if last < slotConstraintFirst {
+		return true, nil
+	}
+	start := hashOffset - last*int64(directory.hashSize)
+	end := hashOffset - (slotConstraintFirst-1)*int64(directory.hashSize)
+	if start < codeDirectoryMinimum {
+		return false, nil
+	}
+	if !scattered {
+		return true, nil
+	}
+	valid, _, terminator, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
+	if err != nil || !valid {
+		return false, err
+	}
+	return terminator <= start || end <= scatterOffset, nil
 }
 
 // scatterWithin reports whether the scatter vector at scatterOffset in the code directory at
