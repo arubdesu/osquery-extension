@@ -603,8 +603,9 @@ func TestMemberReadsPassTheStorageChecks(t *testing.T) {
 }
 
 // TestMembersPatternWorkIsBounded: a long members pattern matched against a directory of long
-// names, and many exclude entries checked against every directory patterns list, take bounded
-// time, and a pattern past the glob work bound leaves the workspace unresolved.
+// names takes bounded glob work, and a pattern past the bound leaves the workspace unresolved, and
+// many exclude entries checked against every directory patterns list take a number of lookups
+// proportional to the directories' depth, not to the entries.
 func TestMembersPatternWorkIsBounded(t *testing.T) {
 	files := map[string]string{}
 	for number := range maxListingEntries {
@@ -630,10 +631,18 @@ func TestMembersPatternWorkIsBounded(t *testing.T) {
 		patterns[index] = "*"
 	}
 	root = cargoManifest{hasWorkspace: true, members: patterns, exclude: excludes}
-	start := time.Now()
-	found := findMembers(root, memoryReader(files, nil, 100000))
-	if elapsed := time.Since(start); elapsed > 2*time.Second || found.verdict != manifestRead || len(found.members) != 0 {
-		t.Errorf("many excludes: %+v after %v, want no member, quickly", found, elapsed)
+	if found := findMembers(root, memoryReader(files, nil, 100000)); found.verdict != manifestRead || len(found.members) != 0 {
+		t.Errorf("many excludes: %+v, want no member", found)
+	}
+	// Each directory looks up its leading paths in the excludes and the members entries, whatever
+	// the number of entries.
+	finder = memberFinder{excludes: prefixSet(excludes), memberPrefixes: prefixSet(patterns)}
+	for number := range maxListingEntries {
+		finder.excluded("a/b/" + strconv.Itoa(number))
+	}
+	if finder.lookups > 2*3*maxListingEntries {
+		t.Errorf("many excludes: %d lookups for %d directories three deep, want at most %d", finder.lookups,
+			maxListingEntries, 2*3*maxListingEntries)
 	}
 }
 

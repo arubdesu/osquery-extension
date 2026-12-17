@@ -594,10 +594,10 @@ type memberFinder struct {
 	listings int
 	verdict  manifestVerdict
 	stopped  bool
-	// excludes and memberPrefixes are the exclude and members entries, and globWork the glob
-	// steps taken.
+	// excludes and memberPrefixes are the exclude and members entries, globWork the glob steps
+	// taken, and lookups the entries excluded looked up.
 	excludes, memberPrefixes map[string]bool
-	globWork                 int
+	globWork, lookups        int
 }
 
 // workspacePath reports whether a members or exclude entry is one this table compares as Cargo
@@ -762,10 +762,8 @@ func path2slash(base, path string) string {
 func (finder *memberFinder) excluded(dir string) bool {
 	// Each of dir's leading paths, itself included, is looked up, so the work is its depth.
 	covered := func(prefixes map[string]bool) bool {
-		if prefixes["."] {
-			return true
-		}
 		for prefix := dir; ; {
+			finder.lookups++
 			if prefixes[prefix] {
 				return true
 			}
