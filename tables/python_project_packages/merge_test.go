@@ -4138,17 +4138,20 @@ func TestPipenvCategoryLineSplit(t *testing.T) {
 }
 
 // TestPipenvLineArchiveTail: pipenv reads an index package's requirement line as a file when the
-// whole line ends in one of INSTALLABLE_EXTENSIONS, so only the text the line ends with is
-// checked: a name `demo.whl` followed by a version keeps its host, and one the line ends with
-// withholds it.
+// line ends in one of INSTALLABLE_EXTENSIONS, and `Lockfile.get_requirements` also parses the line
+// with no hashes or markers, so any text the line may end with withholds the host: a version
+// ending in an extension beside markers or hashes (Sol, Gemini), a name or a hash.
 func TestPipenvLineArchiveTail(t *testing.T) {
 	for fields, host := range map[string]string{
-		`"demo.whl": {"version": "==1.0"}`:                                            "pypi.org",
-		`"demo.whl": {"version": "==1.0", "extras": []}`:                              "pypi.org",
-		`"demo": {"version": "==1.0", "markers": "os_name == 'a.whl'", "hashes": []}`: "pypi.org",
-		`"demo": {"version": "==1.0", "hashes": ["x.tgz"]}`:                           "",
-		`"demo": {"version": "==1.0", "hashes": ["x.tgz", "y"]}`:                      "pypi.org",
-		`"demo": {"version": "==1.0", "hashes": {"x.tgz": 1}}`:                        "",
+		`"demo": {"version": "==1+test.zip", "markers": "python_version >= '3.0'"}`: "",
+		`"demo": {"version": "==1.0+a.tgz", "markers": "os_name == 'posix'"}`:       "",
+		`"demo": {"version": "==1.0+a.tgz", "hashes": []}`:                          "",
+		`"demo": {"version": "==1.0+a.tgz", "os_markers": "os_name == 'posix'"}`:    "",
+		`"demo": {"version": "==1.0+a.tgz"}`:                                        "",
+		`"demo.whl": {"version": "==1.0"}`:                                          "",
+		`"demo": {"version": "==1.0", "hashes": ["x.tgz", "y"]}`:                    "",
+		`"demo": {"version": "==1.0", "hashes": {"x.tgz": 1}}`:                      "",
+		`"demo": {"version": "==1.0", "markers": "os_name == 'a'", "hashes": []}`:   "pypi.org",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
