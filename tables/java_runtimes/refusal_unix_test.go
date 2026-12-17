@@ -522,11 +522,13 @@ func TestLinksAmongBundlesInAGradleSubdirectory(t *testing.T) {
 		files  map[string]string
 		listed bool
 		want   int
+		// undecided reports two bundles with a Contents/Home, of which Gradle takes the first.
+		undecided bool
 	}{
-		"a linked bundle beside one with a runtime": {listed: true, want: 1,
+		"a linked bundle beside one with a runtime": {listed: true, want: 1, undecided: true,
 			files: map[string]string{filepath.Join("a.jdk", bundleHome, releaseFile): zuluRelease},
 			links: map[string]string{filepath.Join("b.jdk", bundleHome, releaseFile): "/nonexistent/release"}},
-		"two linked bundles": {want: 2,
+		"two linked bundles": {want: 2, undecided: true,
 			links: map[string]string{
 				filepath.Join("a.jdk", bundleHome, releaseFile): "/nonexistent/release",
 				filepath.Join("b.jdk", bundleHome, releaseFile): "/nonexistent/release"}},
@@ -569,6 +571,9 @@ func TestLinksAmongBundlesInAGradleSubdirectory(t *testing.T) {
 			}
 		}
 		wantFindings := []projectscan.Warning{{Code: warnLinksNotFollowed, Count: testCase.want}}
+		if testCase.undecided {
+			wantFindings = append(wantFindings, projectscan.Warning{Code: warnGradleHomeUndecided, Count: 1})
+		}
 		if listed != btoi(testCase.listed) || complete || !slices.Equal(findings, wantFindings) {
 			t.Errorf("%s: %d listed, complete %v, folder findings %+v, want %d listed and %+v",
 				name, listed, complete, findings, btoi(testCase.listed), wantFindings)
@@ -632,7 +637,9 @@ func TestALinkBesideADroppedSubdirectoryIsCounted(t *testing.T) {
 func TestGradleHomeOrder(t *testing.T) {
 	gradle := homeLocations("darwin")[1]
 	type want struct {
-		homes   []string
+		homes []string
+		// before are findings listed before finding.
+		before  []projectscan.Warning
 		finding projectscan.Warning
 	}
 	for name, testCase := range map[string]struct {
@@ -698,6 +705,7 @@ func TestGradleHomeOrder(t *testing.T) {
 			}
 			testutil.WriteFile(t, filepath.Join(top, releaseFile), `JAVA_VERSION="8.0.402"`)
 			return want{homes: []string{filepath.Join(top, "jdk-17", bundleHome)},
+				before:  []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}},
 				finding: projectscan.Warning{Code: warnGradleHomeUndecided, Count: 1}}
 		}},
 		"two entries each with two directories with a Contents/Home": {func(t *testing.T, folder string) want {
@@ -774,9 +782,9 @@ func TestGradleHomeOrder(t *testing.T) {
 					findings = append(findings, r.Warning)
 				}
 			}
-			wantFindings := []projectscan.Warning(nil)
+			wantFindings := expected.before
 			if !expected.finding.Empty() {
-				wantFindings = []projectscan.Warning{expected.finding}
+				wantFindings = append(wantFindings, expected.finding)
 			}
 			if !slices.Equal(homes, expected.homes) || !slices.Equal(findings, wantFindings) {
 				t.Errorf("homes %v findings %+v, want %v and %+v", homes, findings, expected.homes,
@@ -927,11 +935,11 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			loc: gradle, top: "top", dirs: []string{"empty.jdk"},
 			links:    map[string]string{"other": "/nonexistent/other", contentsRelease: "/nonexistent/release"},
 			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 2}}},
+		// The own Contents/Home is Gradle's home, so nothing else in the directory is read.
 		"8.9: a dropped bundle beside a refused Contents/Home release": {loc: gradle, top: "top",
-			dirs:  []string{".hidden.jdk"},
-			links: map[string]string{contentsRelease: "/nonexistent/release"},
-			findings: []projectscan.Warning{{Code: warnEntriesDropped, Count: 1},
-				{Code: warnLinksNotFollowed, Count: 1}}},
+			dirs:     []string{".hidden.jdk"},
+			links:    map[string]string{contentsRelease: "/nonexistent/release"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
 		"8.9: a refused Contents/Home beside an empty bundle and a release file": {loc: gradle,
 			top: "top", files: map[string]string{releaseFile: zuluRelease},
 			dirs:     []string{"empty.jdk", "Contents"},
@@ -946,7 +954,6 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			files:    map[string]string{filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease},
 			dirs:     []string{"Contents"},
 			links:    map[string]string{bundleHome: "/nonexistent/jdk-21"},
-			homes:    []string{filepath.Join("zulu-17.jdk", bundleHome)},
 			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
 		"8.9: Contents/Home before the directory's own release file": {loc: gradle, top: "jdk-21",
 			files: map[string]string{releaseFile: "", contentsRelease: zuluRelease},
@@ -978,7 +985,7 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			top: "entry", files: map[string]string{filepath.Join("a", releaseFile): zuluRelease,
 				filepath.Join("b", releaseFile): zuluRelease},
 			dirs:  []string{filepath.Join("a", "Contents")},
-			links: map[string]string{filepath.Join("a", bundleHome): ".."}, homes: []string{"a", "b"}},
+			links: map[string]string{filepath.Join("a", bundleHome): ".."}, homes: []string{"a"}},
 		"8.9: mise's absolute Contents/Home link with a trailing separator": {loc: gradle,
 			top: "temurin-21", files: map[string]string{releaseFile: zuluRelease}, dirs: []string{"Contents"},
 			links: map[string]string{bundleHome: topMarker + "/./"}, homes: []string{"."}},
@@ -1048,7 +1055,6 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			files:    map[string]string{filepath.Join("zulu-21.jdk", contentsRelease): zuluRelease},
 			dirs:     []string{"Contents"},
 			links:    map[string]string{bundleHome: "../zulu-21.jdk/Contents/Home"},
-			homes:    []string{filepath.Join("zulu-21.jdk", bundleHome)},
 			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
 		"8.9: a Contents/Home link to a bundle's own directory": {loc: gradle, top: "jdk-21",
 			files:    map[string]string{filepath.Join("zulu-21.jdk", releaseFile): zuluRelease},
@@ -1124,7 +1130,7 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			files: map[string]string{filepath.Join("archive", contentsRelease): zuluRelease,
 				filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease},
 			links: map[string]string{"Contents": filepath.Join("archive", "Contents")},
-			homes: []string{filepath.Join("archive", bundleHome), filepath.Join("zulu-17.jdk", bundleHome)}},
+			homes: []string{filepath.Join("archive", bundleHome)}},
 		"8.9: a Contents link to an empty bundle's Contents beside a wrapper release file": {
 			loc: gradle, top: "entry", files: map[string]string{releaseFile: zuluRelease},
 			dirs:     []string{filepath.Join("zulu-17.jdk", bundleHome)},
@@ -1223,6 +1229,59 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			dirs:     []string{"zulu-17.jdk"},
 			links:    map[string]string{"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin")},
 			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		// getJavaHome takes an existing Contents/Home whether or not it has a release file, and reads
+		// nothing else in the directory.
+		"8.9: an own Contents/Home with no release file beside the entry's release file": {
+			loc: gradle, top: "jdk-21", files: map[string]string{releaseFile: zuluRelease},
+			dirs:     []string{bundleHome},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"8.9: an own Contents/Home with no release file beside a subdirectory's": {loc: gradle,
+			top: "jdk-21", files: map[string]string{filepath.Join("sub", contentsRelease): zuluRelease},
+			dirs:     []string{bundleHome},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"8.8: an own Contents/Home with no release file beside the directory's release file": {
+			loc: gradle, top: filepath.Join("download", "top"),
+			files:    map[string]string{releaseFile: zuluRelease},
+			dirs:     []string{bundleHome},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"8.9: a Contents link into a bundle beside another bundle": {loc: gradle, top: "azul-17",
+			files: map[string]string{filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease,
+				filepath.Join("other.jdk", contentsRelease): `JAVA_VERSION="8.0.402"`},
+			links: map[string]string{"Contents": filepath.Join("zulu-17.jdk", "Contents")},
+			homes: []string{filepath.Join("zulu-17.jdk", bundleHome)}},
+		"8.9: a Contents/Home link back to an entry with no release file beside two bundles": {
+			loc: gradle, top: "azul-17",
+			files: map[string]string{filepath.Join("a.jdk", contentsRelease): zuluRelease,
+				filepath.Join("b.jdk", contentsRelease): zuluRelease},
+			dirs: []string{"Contents"}, links: map[string]string{bundleHome: ".."},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"8.9: a Contents link to a subdirectory's Contents beside another subdirectory": {
+			loc: gradle, top: "jdk-21",
+			files: map[string]string{filepath.Join("archive", contentsRelease): zuluRelease,
+				filepath.Join("other", releaseFile): `JAVA_VERSION="17.0.1"`},
+			links: map[string]string{"Contents": filepath.Join("archive", "Contents")},
+			homes: []string{filepath.Join("archive", bundleHome)}},
+		"8.9: a Contents link to a subdirectory's Contents/Home with no release file": {
+			loc: gradle, top: "jdk-21",
+			files:    map[string]string{filepath.Join("other", releaseFile): `JAVA_VERSION="17.0.1"`},
+			dirs:     []string{filepath.Join("archive", bundleHome)},
+			links:    map[string]string{"Contents": filepath.Join("archive", "Contents")},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"8.9: a Contents link to a subdirectory with no Contents/Home beside a release file": {
+			loc: gradle, top: "jdk-21", files: map[string]string{releaseFile: zuluRelease},
+			dirs:  []string{"archive"},
+			links: map[string]string{"Contents": filepath.Join("archive", "Contents")},
+			homes: []string{"."}},
+		"8.9: the entry's release file beside a dropped directory with a Contents/Home": {
+			loc: gradle, top: "jdk-21",
+			files: map[string]string{releaseFile: `JAVA_VERSION="8.0.402"`,
+				filepath.Join("bad!jdk", contentsRelease): zuluRelease},
+			findings: []projectscan.Warning{{Code: warnEntriesDropped, Count: 1}}},
+		"8.8: the directory's release file beside a dropped directory with a Contents/Home": {
+			loc: gradle, top: filepath.Join("download", "top"),
+			files: map[string]string{releaseFile: `JAVA_VERSION="8.0.402"`,
+				filepath.Join("bad!jdk", contentsRelease): zuluRelease},
+			findings: []projectscan.Warning{{Code: warnEntriesDropped, Count: 1}}},
 		"gradle: only forwarding links into an empty bundle": {loc: gradle,
 			top:      filepath.Join("download", "zulu17"),
 			dirs:     []string{"zulu-17.jdk"},
@@ -1412,5 +1471,59 @@ func TestARefusedOwnHomeBesideARuntimeInASubdirectoryIsCounted(t *testing.T) {
 		rows[0].Entry.JavaHome != filepath.Join(entry, "jdk-21.0.2") ||
 		rows[1].Warning.Code != warnLinksNotFollowed || rows[1].Warning.Count != 1 {
 		t.Errorf("rows %+v, want the runtime incomplete and one link counted", rows)
+	}
+}
+
+// TestAGradleDirectoryNotProbedLeavesItsReleaseUndecided: on macOS Gradle, a directory in a Gradle
+// directory that is stored elsewhere may have the Contents/Home getJavaHome takes before the
+// directory's own release file, so that release file is not read and the directory is counted,
+// at the entry and one level below it. A directory is probed for its storage before anything in
+// it is opened, one whose name is outside the grammar too.
+func TestAGradleDirectoryNotProbedLeavesItsReleaseUndecided(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	elsewhere := projectscan.Warning{Code: warnFolderElsewhere, Class: fsscan.ClassNetworkFilesystem,
+		Count: 1}
+	for name, testCase := range map[string]struct {
+		top, mounted string
+		release      bool
+		// want is the finding when it is not the storage one: an entry listed one level further
+		// drops a name outside the grammar before probing it, and opens nothing in it.
+		want projectscan.Warning
+	}{
+		"an entry's release file beside a mounted directory": {top: "jdk-21", mounted: "remote",
+			release: true},
+		"a release file one level below an entry beside a mounted directory": {
+			top: filepath.Join("download", "top"), mounted: "runtime", release: true},
+		"a mounted directory whose name is outside the grammar": {
+			top: filepath.Join("download", "archive"), mounted: "bad!name"},
+		"an entry's release file beside a mounted directory whose name is outside the grammar": {
+			top: "jdk-21", mounted: "bad!name", release: true,
+			want: projectscan.Warning{Code: warnEntriesDropped, Count: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			top := filepath.Join(home, gradle.folder, testCase.top)
+			if testCase.release {
+				testutil.WriteFile(t, filepath.Join(top, releaseFile), `JAVA_VERSION="8.0.402"`)
+			}
+			mounted := filepath.Join(top, testCase.mounted)
+			testutil.WriteFile(t, filepath.Join(mounted, bundleHome, releaseFile), zuluRelease)
+			saved := seams
+			t.Cleanup(func() { seams = saved })
+			seams.ProbeProject = func(base, rel string) error {
+				if filepath.Join(base, rel) == mounted {
+					return fsscan.ErrNetworkFilesystem
+				}
+				return saved.ProbeProject(base, rel)
+			}
+			rows := readFolder(t, home, gradle)
+			want := elsewhere
+			if !testCase.want.Empty() {
+				want = testCase.want
+			}
+			if len(rows) != 1 || rows[0].Entry.Found || rows[0].Warning != want {
+				t.Errorf("rows %+v, want only %+v", rows, want)
+			}
+		})
 	}
 }
