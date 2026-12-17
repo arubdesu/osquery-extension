@@ -259,12 +259,23 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	} else {
 		// parseRecord returned already for a channel that is not a string.
 		channel, _ := jsonString(channelRaw)
+		// conda writes a record's channel as str(Channel), its base_url joined with its platform,
+		// the record's subdir (ChannelField.dump in conda/models/records.py and Channel.__str__ in
+		// conda/models/channel.py at 26.11.0), so a last segment that is exactly the subdir the
+		// record states is not part of the channel, and the channel is reported without it. Any
+		// other subdir segment is withheld by validChannel.
+		reported := channel
+		if subdir, isString := jsonStringField(wanted["subdir"]); isString && validSubdir(subdir) {
+			if base, cut := strings.CutSuffix(channel, "/"+subdir); cut {
+				reported = base
+			}
+		}
 		switch {
 		case channel == unknownChannel || channel == "None:///<unknown>" || channel == "None":
 			// Channel.from_value reads each of these as the unknown channel
 			// (conda/models/channel.py at 26.11.0).
-		case validChannel(channel):
-			result.entry.Channel = channel
+		case validChannel(reported):
+			result.entry.Channel = reported
 		case localChannel(channel):
 		default:
 			drop()
@@ -385,9 +396,9 @@ func validRecordFile(name string) bool {
 // conda/common/url.py at 26.11.0), a relative path is_path reads, such as `..local` or `./x`, and
 // any other form whose reading depends on conda's parser are not reported, and are counted as a
 // dropped value. So is one with a segment that is, or looks like, a subdir, see subdirSegmentRe,
-// such as `conda-forge/linux-64` or `https://conda.anaconda.org/conda-forge/osx-arm64`, which
-// conda's split_platform strips from the channel (conda/common/url.py at 26.11.0), so the text as
-// written is not the channel conda uses. A host containing `.conda`, `.tar.bz2`, `.json` or `.msgpack.zst`, in any case,
+// such as `conda-forge/linux-64`, which conda's split_platform strips from the channel
+// (conda/common/url.py at 26.11.0), so the text as written is not the channel conda uses.
+// parseRecord removes a last segment that is the record's own subdir before it calls this. A host containing `.conda`, `.tar.bz2`, `.json` or `.msgpack.zst`, in any case,
 // is not reported either, as conda strips such a name after it splits off a trailing subdir.
 //
 // A channel that could carry an anaconda.org token under any reading is not reported, because
