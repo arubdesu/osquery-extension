@@ -1056,7 +1056,6 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		return decoded, decodeErr == nil
 	}
 	pin, versionOK := text("version")
-	_, gitOK := text("git")
 	reference, referenceOK := text("ref")
 	file, fileOK := text("file")
 	localPath, pathOK := text("path")
@@ -1067,10 +1066,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	// repository its URL. After the repositories it takes `file` before `path` the same way.
 	vcs, repository, vcsOK := "", "", true
 	for _, key := range []string{"git", "svn", "hg", "bzr"} {
-		value, valueOK := text(key)
-		vcsOK = vcsOK && valueOK
 		if _, present := entry.fields[key]; present && vcs == "" {
-			vcs, repository = key, value
+			vcs = key
+			repository, vcsOK = text(key)
 		}
 	}
 	_, filePresent := entry.fields["file"]
@@ -1085,9 +1083,19 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	// `hashes`, and joins an index package's hashes whenever the key is present, so a value that
 	// is not a list of strings, null or a list with null in it included, fails its requirement.
 	hashesOK := vcs != "" || filePresent || pathPresent || entry.hashes.strictOK()
-	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK ||
-		!subdirectoryOK || !vcsOK || !pipenvJoinedFields(entry.fields, vcs == "" &&
-		(filePresent || pathPresent)) {
+	// It reads `ref` and `subdirectory` only for a repository, and `file` and `path` only when
+	// it selects them, so a value of another type in a key it does not read is not checked.
+	selectedOK := true
+	switch {
+	case vcs != "":
+		selectedOK = vcsOK && referenceOK && subdirectoryOK
+	case filePresent:
+		selectedOK = fileOK
+	case pathPresent:
+		selectedOK = pathOK
+	}
+	if !versionOK || !selectedOK || !indexOK || !hashesOK ||
+		!pipenvJoinedFields(entry.fields, vcs == "" && (filePresent || pathPresent)) {
 		gathered.drop()
 		return
 	}

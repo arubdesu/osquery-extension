@@ -3044,3 +3044,25 @@ func TestTOMLDecodeBytesInlineComment(t *testing.T) {
 		t.Errorf("estimate %d with the comment, want %d", commented, want)
 	}
 }
+
+// TestPipenvUnselectedFields: pipenv reads `ref` and `subdirectory` only for a repository, and
+// `file` and `path` only when it selects them, so a value of another type elsewhere keeps the
+// entry, and one in a field it reads drops it.
+func TestPipenvUnselectedFields(t *testing.T) {
+	for entry, listed := range map[string]bool{
+		`{"version": "==1.0", "ref": 42}`:                                    true,
+		`{"version": "==1.0", "subdirectory": 42}`:                           true,
+		`{"version": "==1.0", "hg": "https://hg.example.com/r", "svn": 42}`:  false,
+		`{"version": "==1.0", "svn": "https://svn.example.com/r", "hg": 42}`: true,
+		`{"version": "==1.0", "git": "https://github.com/o/r", "file": 42}`:  true,
+		`{"version": "==1.0", "git": "https://github.com/o/r", "ref": 42}`:   false,
+		`{"version": "==1.0", "file": "./demo.whl", "path": 42}`:             true,
+		`{"version": "==1.0", "file": 42, "path": "./demo"}`:                 false,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` + entry + `}}`))
+		if got := len(result.Entries) == 1; got != listed || result.Malformed {
+			t.Errorf("%s: %+v, want listed %v", entry, result, listed)
+		}
+	}
+}
