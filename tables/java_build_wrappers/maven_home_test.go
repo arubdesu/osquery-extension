@@ -1,0 +1,202 @@
+package java_build_wrappers
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+)
+
+// TestMavenInstalledTable: each Maven URL directory below is one row of the decision table in the
+// README. The comment above each case names the wrappers that can run against it and what each
+// does at maven-wrapper-3.3.4: only-mvnw.cmd (64 hex digits) and the only-script mvnw reuse any
+// directory that exists, and the jar reuses its one directory when its archive exists. installed
+// is 1 or 0 only when every wrapper that can run agrees.
+func TestMavenInstalledTable(t *testing.T) {
+	long := strings.Repeat("a", 64)
+	cases := []struct {
+		about  string
+		files  []string // relative to the URL directory, a trailing / for a directory
+		name   string
+		hash   string // only whether it is 64 digits matters, as each case gets its own
+		want   string
+		listed bool // the row stays complete
+	}{
+		// only-mvnw.cmd alone: Test-Path -PathType Container, whatever the directory holds.
+		{"64 digits, bin/mvn.cmd", []string{"bin/mvn.cmd"}, "apache-maven-3.9.6", long, "1", true},
+		{"64 digits, bin/mvn only", []string{"bin/mvn"}, "apache-maven-3.9.6", long, "1", true},
+		{"64 digits, no bin", []string{"lib/"}, "apache-maven-3.9.6", long, "1", true},
+		{"64 digits, jar's files", []string{"apache-maven-3.9.6-bin.zip", "apache-maven-3.9.6/"},
+			"apache-maven-3.9.6-bin", long, "1", true},
+		// only-mvnw alone, as a bin directory is the distribution's root, which the jar never
+		// unpacks to: [ -d "$MAVEN_HOME" ].
+		{"bin/mvn", []string{"bin/mvn", "lib/"}, "apache-maven-3.9.9", "7f8e9d0c", "1", true},
+		{"bin without the command", []string{"bin/", "lib/"}, "apache-maven-3.9.6", "2b2b2b2b", "1", true},
+		{"bin/mvn.cmd at 8 digits", []string{"bin/mvn.cmd"}, "apache-maven-3.9.6", "1a1a1a1a", "1", true},
+		// The jar alone, as a file the jar writes is there: Files.notExists(localZipFile).
+		{"archive and one directory", []string{"apache-maven-3.9.6-bin.zip", "apache-maven-3.9.6/"},
+			"apache-maven-3.9.6-bin", "1a2b3c4d", "1", true},
+		{"archive and no directory", []string{"apache-maven-3.9.6-bin.zip"}, "apache-maven-3.9.6-bin",
+			"1a2b3c4d", "0", true},
+		{"archive and two directories", []string{"apache-maven-3.9.6-bin.zip", "a/", "b/"},
+			"apache-maven-3.9.6-bin", "1a2b3c4d", "0", true},
+		{"unfinished download beside the old directory", []string{"apache-maven-3.9.6-bin.zip.part",
+			"apache-maven-3.9.6/"}, "apache-maven-3.9.6-bin", "1a2b3c4d", "0", true},
+		{"two archives", []string{"corp-maven.zip", "corp-maven.7z", "corp-maven-3.9.6/"},
+			"corp-maven", "1a2b3c4d", "", false},
+		{"a download of another archive", []string{"corp-maven.zip", "corp-maven.7z.part",
+			"corp-maven-3.9.6/"}, "corp-maven", "1a2b3c4d", "", false},
+		{"archive beside its finished download", []string{"corp-maven.zip", "corp-maven.zip.part",
+			"corp-maven-3.9.6/"}, "corp-maven", "1a2b3c4d", "1", true},
+		// <name>.part is the archive of a URL ending in .part or the download of the
+		// extensionless URL <name>, which only a name with no dot can be.
+		{"<name>.part, name without a dot", []string{"corp-maven.part", "corp-maven-3.9.6/"},
+			"corp-maven", "1a2b3c4d", "", false},
+		{"<name>.part, name with a dot", []string{"apache-maven-3.9.6-bin.part", "apache-maven-3.9.6/"},
+			"apache-maven-3.9.6-bin", "fec4c4d9", "1", true},
+		{"a directory at <name>.part", []string{"corp-maven.zip", "corp-maven.part/"}, "corp-maven",
+			"1a2b3c4d", "1", true},
+		// The jar and only-mvnw: nothing in the directory is the jar's, and nothing is a bin
+		// directory. The jar's archive can be in another zipStorePath, and only-mvnw can have
+		// moved part of a distribution, so they disagree or the jar is not known.
+		{"one directory, no archive", []string{"apache-maven-3.9.6/"}, "apache-maven-3.9.6-bin",
+			"3c3c3c3c", "", false},
+		{"only lib", []string{"lib/"}, "apache-maven-3.9.9", "7f8e9d0c", "", false},
+		{"empty", nil, "apache-maven-3.9.6", "1a1a1a1a", "", false},
+		{"a directory at the archive's name", []string{"corp-maven.zip/lib/"}, "corp-maven", "1a1a1a1a",
+			"", false},
+		// Both, as a bin directory and a file of the jar's are there: they agree only when the
+		// jar's one directory is bin.
+		{"bin is the jar's one directory", []string{"apache-maven-3.9.6-bin.zip", "bin/lib/"},
+			"apache-maven-3.9.6-bin", "1a1a1a1a", "1", true},
+		{"bin beside the jar's directory", []string{"apache-maven-3.9.6-bin.zip", "bin/",
+			"apache-maven-3.9.6/"}, "apache-maven-3.9.6-bin", "1a1a1a1a", "", false},
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	layout := map[string]string{}
+	want := map[string]string{}
+	for index, test := range cases {
+		// Each case gets its own URL directory: 64 digits for only-mvnw.cmd, 8 otherwise.
+		hash := fmt.Sprintf("%08x", 0x10000000+index)
+		if test.hash == long {
+			hash = fmt.Sprintf("%064x", index+1)
+		}
+		dir := ".m2/wrapper/dists/" + test.name + "/" + hash + "/"
+		layout[dir] = "/"
+		for _, file := range test.files {
+			if strings.HasSuffix(file, "/") {
+				layout[dir+strings.TrimSuffix(file, "/")] = "/"
+			} else {
+				layout[dir+file] = "content"
+			}
+		}
+		complete := "0"
+		if test.listed {
+			complete = "1"
+		}
+		want[hash] = test.want + " " + complete
+	}
+	homeLayout(t, home, layout)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := map[string]string{}
+	for _, r := range listed(rows) {
+		got[r["distribution_hash"]] = r["installed"] + " " + r["scan_complete"]
+	}
+	for index, test := range cases {
+		hash := fmt.Sprintf("%08x", 0x10000000+index)
+		if test.hash == long {
+			hash = fmt.Sprintf("%064x", index+1)
+		}
+		if got[hash] != want[hash] {
+			t.Errorf("%s: installed and scan_complete %q, want %q", test.about, got[hash], want[hash])
+		}
+	}
+}
+
+// TestMavenWhoRuns: only-mvnw.cmd alone names a directory with 64 hex digits, a bin directory
+// excludes the jar, and a file the jar writes excludes only-mvnw.
+func TestMavenWhoRuns(t *testing.T) {
+	for _, test := range []struct {
+		windows, bin, jarFiles, unsure bool
+		jar, script                    bool
+	}{
+		{windows: true, script: true},
+		{windows: true, bin: true, jarFiles: true, script: true},
+		{bin: true, script: true},
+		{jarFiles: true, jar: true},
+		{jar: true, script: true},
+		{bin: true, jarFiles: true, jar: true, script: true},
+		{bin: true, unsure: true, jar: true, script: true},
+		{jarFiles: true, unsure: true, jar: true},
+	} {
+		jar, script := mavenWhoRuns(test.windows, test.bin, test.jarFiles, test.unsure)
+		if jar != test.jar || script != test.script {
+			t.Errorf("%+v: jar %v script %v", test, jar, script)
+		}
+	}
+}
+
+// TestMavenInstalledAgreement: installed is a reading every wrapper that runs shares.
+func TestMavenInstalledAgreement(t *testing.T) {
+	for _, test := range []struct {
+		readings []mavenReading
+		want     mavenReading
+	}{
+		{[]mavenReading{readingReuses}, readingReuses},
+		{[]mavenReading{readingDownloads}, readingDownloads},
+		{[]mavenReading{readingReuses, readingReuses}, readingReuses},
+		{[]mavenReading{readingReuses, readingDownloads}, readingUnknown},
+		{[]mavenReading{readingReuses, readingUnknown}, readingUnknown},
+		{[]mavenReading{readingUnknown}, readingUnknown},
+	} {
+		if got := mavenInstalled(test.readings); got != test.want {
+			t.Errorf("%v: %v, want %v", test.readings, got, test.want)
+		}
+	}
+}
+
+// TestMavenListingCutShortWithADecidedInstall: a link beside bin leaves only-mvnw the only reader,
+// so installed is 1, but the directory was not listed in full, so the row is incomplete and the
+// refused link is a warning, not an undecided install.
+func TestMavenListingCutShortWithADecidedInstall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	m := ".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/"
+	homeLayout(t, home, map[string]string{m + "bin/mvn": "#!/bin/sh",
+		m + "lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"), "elsewhere": ""})
+	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+"NOTICE"))); err != nil {
+		t.Fatal(err)
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "distribution_version", "installed", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a 3.9.6 1 0" || strings.Contains(found, warnSentences[warnInstallUndecided]) ||
+		!strings.Contains(found, "symbolic link") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestMavenPartFileCase: on a case-sensitive filesystem the jar's download is <name>.part in that
+// case, so <NAME>.part beside the archive and <name>.PART alone are not one. On a filesystem that
+// matches names in any case they are, and the row is undecided.
+func TestMavenPartFileCase(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	m := ".m2/wrapper/dists/corp-maven/"
+	homeLayout(t, home, map[string]string{
+		m + "1a1a1a1a/corp-maven-3.9.6": "/", m + "1a1a1a1a/corp-maven.zip": "zip",
+		m + "1a1a1a1a/CORP-MAVEN.part":  "partial",
+		m + "2b2b2b2b/corp-maven-3.9.6": "/", m + "2b2b2b2b/corp-maven.PART": "archive",
+	})
+	want := "1a1a1a1a 1 1,2b2b2b2b 1 1"
+	if caseInsensitive(t, home) {
+		want = "1a1a1a1a  0,2b2b2b2b  0"
+	}
+	got, _ := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != want {
+		t.Errorf("rows = %v, want %s", got, want)
+	}
+}

@@ -36,8 +36,8 @@ import (
 //     unpacks the file in a temporary directory and moves its top directory to
 //     ~/.m2/wrapper/dists/<name>/<hash>, where <name> also drops -bin and <hash> is a 32-bit
 //     hash of the URL in hexadecimal, and runs it whenever that directory exists. It moves only a
-//     directory whose bin has the command it runs. mvnw.cmd names it by the SHA-256 of the URL
-//     instead.
+//     directory whose bin has the command it runs. only-mvnw.cmd names it by the SHA-256 of the
+//     URL instead. maven_home.go lists what each of the three does with a directory.
 //
 // GRADLE_USER_HOME, the gradle.user.home system property, which a project's gradle.properties
 // can set, and MAVEN_USER_HOME relocate these folders. They exist only in the environment and
@@ -120,7 +120,8 @@ func distributionRows(scope projectscan.HomeScope) []row {
 
 // folderScan is what reading one folder gathered: its rows, the findings that make every row of
 // the folder incomplete, the descriptive findings about directories stored elsewhere, which do
-// not, and the findings about one directory, counted.
+// not, the findings about one directory whose row is already incomplete (own), and the findings
+// about one directory, counted.
 type folderScan struct {
 	scope       projectscan.HomeScope
 	folder      homeFolder
@@ -129,6 +130,7 @@ type folderScan struct {
 	partial     []bool
 	shared      []projectscan.Warning
 	descriptive []projectscan.Warning
+	own         []projectscan.Warning
 	dropped     int
 	unsure      int
 	differ      int
@@ -283,6 +285,19 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	var content distributionContent
 	if scan.folder.tool == toolMaven {
 		undecided, content, pathName = scan.mavenLayout(name, hash, hashRel, dirs, listed, &entry)
+		// A decided install with a listing that refused a link or was cut short still leaves
+		// entries unread, so the row is incomplete and the listing is a finding.
+		if !undecided && !listed && !scan.stopped {
+			partial = true
+			switch {
+			case err != nil:
+				scan.own = append(scan.own, listFailure(err))
+			case links > 0:
+				scan.own = append(scan.own, projectscan.Warning{Code: projectscan.WarnSourceLinkRefused})
+			default:
+				scan.own = append(scan.own, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxHashEntries})
+			}
+		}
 	} else {
 		ok, markerUndecided := scan.gradleMarker(name, hashRel)
 		if scan.stopped {
@@ -405,119 +420,6 @@ func versionsAgree(tool string, full, jars []string) bool {
 	return true
 }
 
-// The commands the only-script mvnw and mvnw.cmd run from bin at maven-wrapper-3.3.4, which they
-// require as a file in the directory they move into place: for Maven, mvn, or mvnDebug from
-// mvnwDebug, and mvn.cmd or mvnDebug.cmd from mvnw.cmd, and for mvnd, mvnd.sh or mvnd.cmd.
-var (
-	mavenCommands        = []string{"mvn", "mvnDebug"}
-	mvndCommands         = []string{"mvnd.sh"}
-	mavenWindowsCommands = []string{"mvn.cmd", "mvnDebug.cmd"}
-	mvndWindowsCommands  = []string{"mvnd.cmd"}
-)
-
-// windowsHashLen is the length of the name only-mvnw.cmd gives a URL directory, the SHA-256 of
-// the URL in hex. The only-script mvnw (hash_string) and the jar (PathAssembler.getHash) use a
-// 32-bit hash in hex, at most 8 digits, so the name's length decides which wrapper wrote it.
-const windowsHashLen = 64
-
-// mavenLayout decides which wrapper wrote a Maven URL directory, sets installed, and reads the
-// version its files state. It returns whether installed is undecided, and whether the directory
-// is in the jar's layout: listed in full, with one directory and one archive.
-//
-//   - The only-script mvnw moves a directory whose bin has the command it runs to the URL
-//     directory, and runs it whenever the URL directory exists. A bin directory with the
-//     command for the tool the name selects as a regular file is this layout, and installed is
-//     1. The command is opened by its path, so a case-insensitive filesystem matches it as the
-//     script's exec does. A hash of 64 digits is only-mvnw.cmd's, which runs a .cmd command,
-//     and any other is the POSIX script's or the jar's, which never run one, so the hash
-//     selects the commands, and a 64-digit directory without its command is 0, as no jar wrote it.
-//   - The wrapper jar keeps the archive it downloaded, named by the URL's file name, beside the
-//     one directory it unpacks. It downloads the archive again, and replaces the directory, when
-//     the archive is gone, and fails when there is more than one directory
-//     (Installer.createDist). It checks only Files.notExists for the archive, so an archive of
-//     any type counts, a FIFO or device included. The one directory counts as the archive when
-//     nothing else does and its name has an extension, and leaves installed undecided when it is
-//     named <name> alone, the name an archive with an extension also unpacks to. installed is 1 when there is exactly one directory and one archive, and
-//     undecided when a <name>.part file, which is either the archive or
-//     an unfinished download, is one of the candidates.
-//
-// Anything else is 0: the script runs a directory without a command, and the jar downloads again
-// or fails. A candidate command or archive that is a symbolic link, which Files.notExists and
-// `[ -f ]` follow and this scan does not, or that cannot be inspected, leaves installed undecided.
-func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, listed bool,
-	entry *wrapperEntry) (undecided bool, content distributionContent, jar bool) {
-	undecided = !listed
-	mvnd := entry.Tool == toolMvnd
-	windows := len(hash) == windowsHashLen
-	// The script runs bin/<command> whatever else the directory holds, so a link or a listing cut
-	// short beside bin does not leave this undecided.
-	if slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") }) {
-		commands := mavenCommands
-		switch {
-		case windows && mvnd:
-			commands = mvndWindowsCommands
-		case windows:
-			commands = mavenWindowsCommands
-		case mvnd:
-			commands = mvndCommands
-		}
-		found, commandUndecided := false, false
-		for _, command := range commands {
-			regular, unsure := scan.probeRegular(filepath.Join(hashRel, "bin", command))
-			if scan.stopped {
-				return false, content, false
-			}
-			found, commandUndecided = found || regular, commandUndecided || unsure
-		}
-		if found {
-			entry.Installed = "1"
-			// An mvnd distribution embeds a Maven whose version is not the distribution's, so
-			// its files are not read for one.
-			if !mvnd {
-				content = scan.mavenContent(hashRel, "")
-			}
-			return false, content, false
-		}
-		if commandUndecided {
-			return true, content, false
-		}
-	}
-	entry.Installed = "0"
-	if windows || len(dirs) != 1 {
-		return undecided, content, false
-	}
-	// The jar downloads to the archive's name with .part added and renames it once the download
-	// ends (Installer.createDist), so for an extensionless URL file name, <name>.part is a download
-	// that did not finish, and for a URL whose file name ends in .part it is the archive. Which
-	// one it is, and so installed, is undecided.
-	part := false
-	archives, archiveUndecided := scan.fileNamed(hashRel, nil, func(entry string) (string, bool) {
-		path, matched := mavenFileName(entry, name)
-		part = part || matched && strings.EqualFold(path[len(name):], ".part")
-		return path, matched
-	}, func(mode fs.FileMode) bool { return !mode.IsDir() })
-	if scan.stopped {
-		return false, content, false
-	}
-	// With no other candidate, the one directory can be the archive: one named <name> and an
-	// extension is, as the jar opens it by that path. One named <name> alone is also the top
-	// directory an archive with an extension unpacks to, so it is the archive only for an
-	// extensionless URL, and installed is undecided.
-	if dirArchive, matched := mavenFileName(dirs[0], name); archives == 0 && !archiveUndecided && listed && matched {
-		if dirArchive == name {
-			undecided = true
-		} else {
-			archives = 1
-		}
-	}
-	entry.Installed = installedBit(archives == 1)
-	undecided = undecided || archiveUndecided || archives > 1 || part && archives == 1
-	if listed && !mvnd {
-		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
-	}
-	return undecided, content, listed && archives == 1 && !archiveUndecided
-}
-
 // gradleFileName reports whether entry, in any case, can be the URL's file name for a
 // distribution directory named name, which Gradle derives by removing the text from the file
 // name's last dot (PathAssembler.removeExtension), and returns the path Java opens for it on a
@@ -526,16 +428,6 @@ func gradleFileName(entry, name string) (string, bool) {
 	dot := strings.LastIndex(entry, ".")
 	if dot < 0 {
 		return name, strings.EqualFold(entry, name) && !strings.Contains(name, ".")
-	}
-	return name + entry[dot:], strings.EqualFold(entry[:dot], name)
-}
-
-// mavenFileName is gradleFileName for the Maven wrapper jar, whose removeExtension ignores a dot
-// that is the name's first character.
-func mavenFileName(entry, name string) (string, bool) {
-	dot := strings.LastIndex(entry, ".")
-	if dot <= 0 {
-		return name, strings.EqualFold(entry, name) && strings.LastIndex(name, ".") <= 0
 	}
 	return name + entry[dot:], strings.EqualFold(entry[:dot], name)
 }
@@ -704,6 +596,7 @@ func listFailure(err error) projectscan.Warning {
 func (scan *folderScan) rows() []row {
 	findings := append([]projectscan.Warning(nil), scan.shared...)
 	findings = append(findings, scan.descriptive...)
+	findings = append(findings, scan.own...)
 	for _, counted := range []struct {
 		code  warnCode
 		count int
