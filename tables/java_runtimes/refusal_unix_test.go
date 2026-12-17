@@ -564,6 +564,8 @@ func TestLinksAmongBundlesInAGradleSubdirectory(t *testing.T) {
 				complete = r.ScanComplete
 			case r.Entry.JavaHome == "":
 				findings = append(findings, r.Warning)
+			default:
+				t.Errorf("%s: runtime finding %+v, want none", name, r)
 			}
 		}
 		wantFindings := []projectscan.Warning{{Code: warnLinksNotFollowed, Count: testCase.want}}
