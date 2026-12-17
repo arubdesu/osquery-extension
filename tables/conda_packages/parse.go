@@ -517,6 +517,9 @@ type historyResult struct {
 	// neither libmamba's nor one historyVersionKnown accepts, so its tool is withheld rather than
 	// not established.
 	versionUnknown map[string]bool
+	// subdir maps each dist in linkedBy to the subdir its last mention states, see historySubdir,
+	// or holds no entry when that mention states none.
+	subdir map[string]string
 }
 
 // pySpace is the whitespace Python's str.strip, str.split and a `\s` in a str pattern take, the
@@ -591,6 +594,8 @@ func parseHistory(data []byte) historyResult {
 		linked   bool
 		// state is a dist a revision lists as part of the environment's whole state.
 		state bool
+		// subdir is the subdir the line states, or "".
+		subdir string
 	}
 	type revision struct {
 		cmd, version string
@@ -620,10 +625,13 @@ func parseHistory(data []byte) historyResult {
 			if diff {
 				dist = text[1:]
 			}
+			subdir := ""
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
+				subdir = historySubdir(dist[:cut])
 				dist = dist[cut+2:]
 			}
-			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff}
+			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
+				subdir: subdir}
 		}
 	})
 	tools := make([]string, len(revisions))
@@ -634,7 +642,7 @@ func parseHistory(data []byte) historyResult {
 			!historyVersionKnown(entry.version)
 	}
 	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
-		versionUnknown: make(map[string]bool)}
+		versionUnknown: make(map[string]bool), subdir: make(map[string]string)}
 	for dist, last := range mentions {
 		if !last.linked {
 			continue
@@ -647,8 +655,32 @@ func parseHistory(data []byte) historyResult {
 			}
 		}
 		result.linkedBy[dist] = tool
+		if last.subdir != "" {
+			result.subdir[dist] = last.subdir
+		}
 	}
 	return result
+}
+
+// knownSubdirs are the subdirs conda knows (KNOWN_SUBDIRS in conda/base/constants.py at 26.11.0).
+var knownSubdirs = map[string]bool{"noarch": true, "emscripten-wasm32": true, "wasi-wasm32": true,
+	"freebsd-64": true, "linux-32": true, "linux-64": true, "linux-aarch64": true,
+	"linux-armv6l": true, "linux-armv7l": true, "linux-ppc64": true, "linux-ppc64le": true,
+	"linux-riscv64": true, "linux-s390x": true, "osx-64": true, "osx-arm64": true, "win-32": true,
+	"win-64": true, "win-arm64": true, "zos-z": true}
+
+// historySubdir is the subdir a history dist states before its `::`, or "" when it states none.
+// conda writes the channel's canonical name, a name or a URL, then `/<subdir>` when the record
+// has one (PackageRecord.dist_str in conda/models/records.py at 26.11.0), and libmamba writes the
+// package's channel, which already ends in its subdir (PackageInfo::long_str in
+// libmamba/src/specs/package_info.cpp at mamba 2.10.0). The last path segment is the subdir when
+// it is one conda knows, so a channel such as `pkgs/main` written without one states none.
+func historySubdir(channel string) string {
+	last := channel[strings.LastIndexByte(channel, '/')+1:]
+	if knownSubdirs[last] {
+		return last
+	}
+	return ""
 }
 
 // condaVersionRe is the conda versions a history revision's `# conda version:` line is accepted

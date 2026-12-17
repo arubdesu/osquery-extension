@@ -11,27 +11,28 @@ type warnCode = projectscan.Code
 // the ones for what the environment and record readers find. The codes for conditions the other
 // package tables report too, such as a dropped value, keep their names.
 const (
-	warnRecordsIgnored          warnCode = "conda_records_ignored"
-	warnRecordsUnparsed         warnCode = "conda_records_unparsed"
-	warnRecordsSameName         warnCode = "conda_records_same_name"
-	warnRecordsVanished         warnCode = "conda_records_vanished"
-	warnSubdirNotStated         warnCode = "subdir_not_stated"
-	warnChannelNotStated        warnCode = "channel_not_stated"
-	warnPixiMarkerUndecided     warnCode = "pixi_marker_undecided"
-	warnHistoryUndecided        warnCode = "conda_history_undecided"
-	warnHistoryVersionUnknown   warnCode = "conda_history_version_unknown"
-	warnEntriesDropped          warnCode = "entries_dropped"
-	warnValuesDropped           warnCode = "values_dropped"
-	warnEntriesTruncated        warnCode = "entries_truncated"
-	warnEnvironmentsTruncated   warnCode = "conda_environments_truncated"
-	warnEnvironmentsOutsideHome warnCode = "conda_environments_outside_home"
-	warnEnvironmentsMalformed   warnCode = "conda_environments_malformed"
-	warnEnvironmentElsewhere    warnCode = "conda_environment_stored_elsewhere"
-	warnSystemRowLimit          warnCode = "system_row_limit_reached"
-	warnSystemOutputSize        warnCode = "system_output_size_reached"
-	warnSystemBudgetExhausted   warnCode = "system_budget_exhausted"
-	warnSystemCancelled         warnCode = "system_cancelled"
-	warnSystemPathNoRows        warnCode = "system_path_without_rows"
+	warnRecordsIgnored            warnCode = "conda_records_ignored"
+	warnRecordsUnparsed           warnCode = "conda_records_unparsed"
+	warnRecordsSameName           warnCode = "conda_records_same_name"
+	warnRecordsVanished           warnCode = "conda_records_vanished"
+	warnSubdirNotStated           warnCode = "subdir_not_stated"
+	warnChannelNotStated          warnCode = "channel_not_stated"
+	warnPixiMarkerUndecided       warnCode = "pixi_marker_undecided"
+	warnHistoryUndecided          warnCode = "conda_history_undecided"
+	warnHistoryVersionUnknown     warnCode = "conda_history_version_unknown"
+	warnHistorySubdirContradicted warnCode = "conda_history_subdir_contradicted"
+	warnEntriesDropped            warnCode = "entries_dropped"
+	warnValuesDropped             warnCode = "values_dropped"
+	warnEntriesTruncated          warnCode = "entries_truncated"
+	warnEnvironmentsTruncated     warnCode = "conda_environments_truncated"
+	warnEnvironmentsOutsideHome   warnCode = "conda_environments_outside_home"
+	warnEnvironmentsMalformed     warnCode = "conda_environments_malformed"
+	warnEnvironmentElsewhere      warnCode = "conda_environment_stored_elsewhere"
+	warnSystemRowLimit            warnCode = "system_row_limit_reached"
+	warnSystemOutputSize          warnCode = "system_output_size_reached"
+	warnSystemBudgetExhausted     warnCode = "system_budget_exhausted"
+	warnSystemCancelled           warnCode = "system_cancelled"
+	warnSystemPathNoRows          warnCode = "system_path_without_rows"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for conda
@@ -74,6 +75,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnHistoryVersionUnknown: "packages in this environment were last linked by a history " +
 		"revision whose conda version is not one conda writes, so which tool linked them is not " +
 		"established and their linked_by is empty",
+	warnHistorySubdirContradicted: "packages in this environment were last linked by a history " +
+		"line naming another subdir than their record states, a package built for another " +
+		"platform, so which tool linked them is not established and their linked_by is empty",
 	warnEntriesDropped: "package records in this environment have a name, version or build " +
 		"outside the conda package grammar, longer than this table reports, or containing a " +
 		"known credential format, or a file name containing one, and are not listed",

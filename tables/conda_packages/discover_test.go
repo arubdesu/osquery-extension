@@ -933,3 +933,34 @@ func TestACheckedNamedSystemPathIsNotAnsweredByALaterCap(t *testing.T) {
 		t.Errorf("named path rows = %v, want %v", got, want)
 	}
 }
+
+// TestAHistoryLineOfAnotherSubdirIsCounted: a history line naming another subdir than the record
+// states, such as linux-64 for an osx-arm64 record, does not establish linked_by, and the package
+// is counted. A line naming the record's subdir, or no subdir, establishes it.
+func TestAHistoryLineOfAnotherSubdirIsCounted(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, test := range []struct{ line, want string }{
+		{"+conda-forge/linux-64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"+https://conda.anaconda.org/conda-forge/win-64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location conda 1"},
+		{"+conda-forge::demo-1.0-0", "demo@1.0 home_location conda 1"},
+		{"+pkgs/main::demo-1.0-0", "demo@1.0 home_location conda 1"},
+		{"+demo-1.0-0", "demo@1.0 home_location conda 1"},
+	} {
+		env := filepath.Join(home, ".conda", "envs", "e")
+		if err := os.RemoveAll(env); err != nil {
+			t.Fatal(err)
+		}
+		writeRecord(t, env, "demo", "1.0", "0")
+		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"+test.line+"\n")
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, warned := packages(rows), warnings(rows)
+		counted := strings.HasSuffix(test.want, " 0")
+		if len(got) != 1 || got[0] != test.want || (len(warned) == 1) != counted ||
+			(counted && !strings.Contains(warned[0], "another subdir")) {
+			t.Errorf("%s: packages %q, warnings %q, want %q", test.line, got, warned, test.want)
+		}
+	}
+}

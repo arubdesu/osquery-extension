@@ -801,7 +801,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	pixiLinked := pixi && (historyRead || !hasHistory) && history.revisions == 0
 	// versionUnknown counts the listed packages whose linked_by the history would decide and
 	// leaves empty, as their revision states a conda version conda does not write.
-	versionUnknown := 0
+	// subdirContradicted counts those whose last history line states another subdir than the
+	// record, a line about a package built for another platform, which does not establish who
+	// linked this one.
+	versionUnknown, subdirContradicted := 0, 0
 	linkedBy := func(entry condaEntry) string {
 		switch {
 		case pixiLinked:
@@ -811,7 +814,13 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			if history.versionUnknown[dist] {
 				versionUnknown++
 			}
-			return history.linkedBy[dist]
+			tool := history.linkedBy[dist]
+			if subdir, stated := history.subdir[dist]; tool != "" && stated &&
+				entry.Subdir != "" && subdir != entry.Subdir {
+				subdirContradicted++
+				return ""
+			}
+			return tool
 		}
 		return ""
 	}
@@ -883,7 +892,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnEntriesDropped, outcomes[recordDropped]}, {warnRecordsSameName, sameName},
 		{warnRecordsVanished, vanished}, {warnValuesDropped, droppedValues},
 		{warnSubdirNotStated, subdirMissing}, {warnChannelNotStated, channelMissing},
-		{warnHistoryVersionUnknown, versionUnknown}} {
+		{warnHistoryVersionUnknown, versionUnknown},
+		{warnHistorySubdirContradicted, subdirContradicted}} {
 		if counted.count > 0 {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))
