@@ -1734,3 +1734,80 @@ func TestARecordReplacedAfterItWasReadHasNoTool(t *testing.T) {
 			historyReads, got, warned)
 	}
 }
+
+// TestATimeReadRefusesAHardLink: a record replaced by a hard link to a copy of its bytes after
+// it was read, and before its time is read, is refused as the first read would refuse it, so the
+// copy's time does not confirm linked_by, which is withheld, and the refusal is counted.
+func TestATimeReadRefusesAHardLink(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".conda", "envs", "e")
+	env := filepath.Join(home, rel)
+	writeRecord(t, env, "demo", "1.0", "0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+	record := filepath.Join(env, condaMetaDir, "demo-1.0-0.json")
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(home, "copy.json")
+	testutil.WriteFile(t, copied, string(data))
+	backdate(t, copied)
+	historyReads := 0
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if filepath.Base(file.Name()) == filepath.Base(historyFile) {
+			historyReads++
+			// After the first read, and before the record's time is read.
+			if historyReads == 2 {
+				if err := os.Remove(record); err != nil {
+					t.Error(err)
+				}
+				if err := os.Link(copied, record); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return false, nil
+	}
+	rows, stopped := environmentRows(home, "", fsscan.ClassNone,
+		environment{rel: rel, abs: env, source: sourceHomeLocation},
+		func() bool { return true }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+	var linkedBy []string
+	var refusals []projectscan.Warning
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			linkedBy = append(linkedBy, r.Entry.Name+" "+r.Entry.LinkedBy)
+		} else if r.Warning.Class == fsscan.ClassHardLink {
+			refusals = append(refusals, r.Warning)
+		}
+	}
+	if stopped || !reflect.DeepEqual(linkedBy, []string{"demo "}) || len(refusals) != 1 {
+		t.Errorf("rows %+v, want demo without linked_by and one hard link refusal", rows)
+	}
+}
+
+// TestCheckedModTimeRefusesWhatTheFirstReadRefuses: the time of a history or record is not read
+// from a file with more than one link or one another account owns, and a file that no longer
+// holds the bytes parsed gives no time and is not a refusal.
+func TestCheckedModTimeRefusesWhatTheFirstReadRefuses(t *testing.T) {
+	root := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(root, "history"), "==> 2026-12-01 16:40:02 <==\n")
+	content := contentOf([]byte("==> 2026-12-01 16:40:02 <==\n"))
+	if _, err := checkedModTime(root, "history", "", content); err != nil {
+		t.Fatalf("a single link: %v, want a time", err)
+	}
+	if _, err := checkedModTime(root, "history", "4242424", content); !errors.Is(err, fsscan.ErrOwnerMismatch) {
+		t.Errorf("another owner: %v, want %v", err, fsscan.ErrOwnerMismatch)
+	}
+	if _, err := checkedModTime(root, "history", "", contentOf([]byte("x"))); !errors.Is(err, errContentChanged) || timeRefusal(err) {
+		t.Errorf("other bytes: %v, want %v, not a refusal", err, errContentChanged)
+	}
+	if err := os.Link(filepath.Join(root, "history"), filepath.Join(root, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkedModTime(root, "history", "", content); !errors.Is(err, fsscan.ErrHardLink) || !timeRefusal(err) {
+		t.Errorf("a hard link: %v, want %v, a refusal", err, fsscan.ErrHardLink)
+	}
+}

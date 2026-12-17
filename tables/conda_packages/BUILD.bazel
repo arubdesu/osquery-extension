@@ -4,6 +4,8 @@ go_library(
     name = "conda_packages",
     srcs = [
         "conda_packages.go",
+        "descriptor_unix.go",
+        "descriptor_windows.go",
         "discover.go",
         "identity_unix.go",
         "identity_windows.go",
@@ -15,6 +17,8 @@ go_library(
         "programdata_windows.go",
         "record_entities.go",
         "record_fields.go",
+        "userspace_linux.go",
+        "userspace_other.go",
         "warnings.go",
     ],
     importpath = "github.com/macadmins/osquery-extension/tables/conda_packages",

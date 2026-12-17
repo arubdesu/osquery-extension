@@ -867,63 +867,84 @@ func readOf(data []byte, err error) metaRead {
 	return metaRead{failed: readFailure(err, 0)}
 }
 
-// modTime returns the modification time of the file at rel below root, opened with links refused
-// at every component, and whether it could be read.
-func modTime(root, rel string) (time.Time, bool) {
-	file, err := fsscan.OpenBeneath(root, rel)
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return time.Time{}, false
-	}
-	return info.ModTime(), true
-}
-
-// recordContent is the length and SHA-256 digest of a record file's bytes as they were parsed.
+// recordContent is the length and SHA-256 digest of a file's bytes as they were parsed.
 type recordContent struct {
 	size int64
 	sum  [sha256.Size]byte
 }
 
-// recordModTime returns the modification time of the record file at rel below root, opened with
-// links refused at every component, when the open file holds the bytes parsed, content, and
-// whether it could be read. The bytes were read by an earlier open, so the file at rel now may be
-// another one, such as an older record a rollback restored under the same name, and its time says
-// nothing about the record the row came from. The open file is read again and compared with what
-// was parsed, and its time is taken from that open file, before and after the read, so the time
-// reported is that of a file holding the bytes the row came from. A file that is not regular, is a
-// cloud placeholder, whose read could fetch it, or differs in length, bytes or time is not read as
-// the record.
-func recordModTime(root, rel string, content recordContent) (time.Time, bool) {
+// contentOf is the recordContent of data.
+func contentOf(data []byte) recordContent {
+	return recordContent{size: int64(len(data)), sum: sha256.Sum256(data)}
+}
+
+// errContentChanged is a file that no longer holds the bytes parsed, which is not a refusal.
+var errContentChanged = errors.New("conda_packages: the file no longer holds the bytes parsed")
+
+// checkedModTime returns the modification time of the file at rel below root, a record or the
+// history, when the open file holds the bytes parsed, content, or why it does not give one. The
+// bytes were read by an earlier open, so the file at rel now may be another one, such as an older
+// record a rollback restored under the same name, and its time says nothing about the file the
+// bytes came from. The file is opened with links refused at every component, and refused, before
+// a byte is read, for what fsscan.ReadProjectFile with seams.ReadOpts refuses: a path below a
+// cloud storage provider's folder, a file that is not regular, has more than one link, belongs to
+// an account other than owner or a privileged one, is on a userspace filesystem, see
+// descriptorRefusal, or is a cloud placeholder, whose read could fetch it. Such a refusal is
+// returned, so the caller counts it as a read failure, as it would for the first read. The open
+// file is then read again and compared with content, and its time is taken from that open file,
+// before and after the read, so the time is that of a file holding the bytes parsed. A file that
+// differs in length, bytes or time gives errContentChanged.
+func checkedModTime(root, rel, owner string, content recordContent) (time.Time, error) {
+	if seams.UnderCloudStorage(rel) {
+		return time.Time{}, fsscan.ErrCloudPlaceholder
+	}
 	file, err := fsscan.OpenBeneath(root, rel)
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}, err
 	}
 	defer func() { _ = file.Close() }()
-	before, err := file.Stat()
-	if err != nil || !before.Mode().IsRegular() || before.Size() != content.size {
-		return time.Time{}, false
-	}
 	placeholder := seams.CloudPlaceholder
 	if placeholder == nil {
 		placeholder = fsscan.IsCloudPlaceholder
 	}
-	if cloud, err := placeholder(file); err != nil || cloud {
-		return time.Time{}, false
+	if cloud, err := placeholder(file); err == nil && cloud {
+		return time.Time{}, fsscan.ErrCloudPlaceholder
+	}
+	before, err := file.Stat()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !before.Mode().IsRegular() {
+		return time.Time{}, fsscan.ErrNotRegular
+	}
+	if err := descriptorRefusal(file, before, owner); err != nil {
+		return time.Time{}, err
+	}
+	if before.Size() != content.size {
+		return time.Time{}, errContentChanged
 	}
 	digest := sha256.New()
-	if read, err := io.Copy(digest, io.LimitReader(file, content.size+1)); err != nil || read != content.size ||
-		!bytes.Equal(digest.Sum(nil), content.sum[:]) {
-		return time.Time{}, false
+	read, err := io.Copy(digest, io.LimitReader(file, content.size+1))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if read != content.size || !bytes.Equal(digest.Sum(nil), content.sum[:]) {
+		return time.Time{}, errContentChanged
 	}
 	after, err := file.Stat()
-	if err != nil || !after.ModTime().Equal(before.ModTime()) {
-		return time.Time{}, false
+	if err != nil {
+		return time.Time{}, err
 	}
-	return before.ModTime(), true
+	if !after.ModTime().Equal(before.ModTime()) {
+		return time.Time{}, errContentChanged
+	}
+	return before.ModTime(), nil
+}
+
+// timeRefusal reports whether err, from checkedModTime, is a refusal or a failure to count as the
+// read failure it is, rather than a file that changed or went away meanwhile.
+func timeRefusal(err error) bool {
+	return err != nil && !errors.Is(err, errContentChanged) && !absent(err)
 }
 
 // equal reports whether two reads of one file gave the same result.
@@ -1126,7 +1147,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	}
 	var listed []condaEntry
 	// contents holds what was parsed for each listed record with a linked_by, by record file, so
-	// its time is taken from a file holding those bytes, see recordModTime.
+	// its time is taken from a file holding those bytes, see checkedModTime.
 	contents := make(map[string]recordContent)
 	// undecided counts the listed records conda may refuse, a finding like any other count, so
 	// no row of the environment is complete, as conda may not list any of them.
@@ -1174,7 +1195,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
 		parsed.entry.LinkedBy = linkedBy(parsed.entry)
 		if parsed.entry.LinkedBy != "" {
-			contents[name] = recordContent{size: int64(len(data)), sum: sha256.Sum256(data)}
+			contents[name] = contentOf(data)
 		}
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
@@ -1204,13 +1225,20 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// record with the same time as the history is withheld too: file systems keep coarse times,
 	// such as Linux's, taken from a clock that advances once a scheduler tick, and FAT's, two
 	// seconds apart, so a record written just after the history was can have the history's time.
-	// The record's time is that of a file holding the bytes parsed, see recordModTime. A stop
-	// leaves the rest withheld, with the stop as the reason.
+	// The record's time, and the history's, is that of a file holding the bytes parsed, opened
+	// with the refusals of the first read, see checkedModTime, and a refusal is counted as a read
+	// failure. A stop leaves the rest withheld, with the stop as the reason.
 	historyOlder := 0
 	if attributed > 0 {
 		historyTime, historyStated := time.Time{}, false
 		if cont() {
-			historyTime, historyStated = modTime(root, filepath.Join(metaRel, filepath.Base(historyFile)))
+			var err error
+			historyTime, err = checkedModTime(root, filepath.Join(metaRel, filepath.Base(historyFile)),
+				owner, contentOf(historyFirst.data))
+			historyStated = err == nil
+			if timeRefusal(err) {
+				failures[readFailure(err, maxHistorySize)]++
+			}
 		} else {
 			stopped = true
 		}
@@ -1233,9 +1261,13 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				stopped = true
 				listed[index].LinkedBy = ""
 			default:
-				recordTime, recordStated := recordModTime(root,
-					filepath.Join(metaRel, listed[index].RecordFile), contents[listed[index].RecordFile])
-				if !historyStated || !recordStated || !recordTime.Before(historyTime) {
+				recordTime, err := checkedModTime(root,
+					filepath.Join(metaRel, listed[index].RecordFile), owner,
+					contents[listed[index].RecordFile])
+				if timeRefusal(err) {
+					failures[readFailure(err, maxRecordSize)]++
+				}
+				if !historyStated || err != nil || !recordTime.Before(historyTime) {
 					listed[index].LinkedBy = ""
 					historyOlder++
 				}
