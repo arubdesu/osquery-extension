@@ -335,8 +335,9 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		}
 		// The scripts choose mvnd by the text past the URL's last /, as written, and the jar
 		// takes its file name from the decoded path, so for %6Daven-mvnd-1.0.2-bin.zip or a
-		// query after the name they choose different tools, and neither is reported. Without the
-		// jar's file name, which is counted as dropped above, there is nothing to compare.
+		// query after the name they choose different tools, and neither the tool's version nor the
+		// jar's name is reported. Without the jar's file name, which is counted as dropped above,
+		// there is nothing to compare.
 		jarMvnd := strings.HasPrefix(url.mavenSegment, mvndPrefix)
 		switch {
 		case !url.parsed || url.mavenSegment == "":
@@ -349,8 +350,8 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 			if found, ok := mavenURLDistribution(url.mavenSegment); ok {
 				entry.Tool, entry.Version, entry.DistributionType = found.tool, found.version, found.kind
 			}
+			dropped += readDistributionName(url, url.mavenSegment, mavenDistName(url.mavenSegment), &entry)
 		}
-		dropped += readDistributionName(url, url.mavenSegment, mavenDistName(url.mavenSegment), &entry)
 	} else {
 		// The credential column describes the URL, so every reader's value counts.
 		javaURL, javaSet := values[keyDistributionURL]

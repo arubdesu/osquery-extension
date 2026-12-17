@@ -585,13 +585,13 @@ func TestMvndURLWithoutAFileName(t *testing.T) {
 
 // TestMavenToolTheReadersChooseDifferently: the scripts choose mvnd by the URL's text past its
 // last /, and the jar by its decoded file name, so an escaped or trailing mvnd name lists no tool
-// version and is counted in maven_wrapper_readers_differ.
+// version or name and is counted in maven_wrapper_readers_differ.
 func TestMavenToolTheReadersChooseDifferently(t *testing.T) {
 	for _, url := range []string{"https://h.example.com/%6Daven-mvnd-1.0.2-bin.zip",
 		"https://h.example.com/maven-mvnd-1.0.2-bin.zip/", "https://h.example.com/a.zip?x=/maven-mvnd-1.0.2-bin.zip"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		if entry := parsedFile.Value.entry; entry.Tool != toolMaven || entry.Version != "" ||
-			findingCodes(parsedFile)[warnReadersDiffer] != 1 {
+			entry.DistributionName != "" || findingCodes(parsedFile)[warnReadersDiffer] != 1 {
 			t.Errorf("%s: got %+v, findings %v", url, entry, parsedFile.Findings)
 		}
 	}
