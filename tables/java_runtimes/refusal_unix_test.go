@@ -3,6 +3,8 @@
 package java_runtimes
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,5 +138,196 @@ func TestAReleaseFileOwnedByAnotherAccountIsRefused(t *testing.T) {
 	rd.owner = mine
 	if rows, _ := rd.read(intellij); len(rows) != 1 || !rows[0].Entry.Found {
 		t.Errorf("under the owner: rows %+v, want the runtime", rows)
+	}
+}
+
+// TestLinkChainsAndTargets: a link names a directory beside it when its text, cleaned, is one
+// name, directly or through other links beside it, as Debian's default-java names
+// java-1.21.0-openjdk-amd64, itself a link to java-21-openjdk-amd64. A link into a directory, a
+// cycle, and a chain longer than maxLinkHops name none, and are counted.
+func TestLinkChainsAndTargets(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		links      map[string]string
+		unfollowed int
+	}{
+		"a trailing separator and a dot": {map[string]string{"17": "17.0.2/", "dot": "./17.0.2/."}, 0},
+		"a Debian chain": {map[string]string{"java-1.17.0-openjdk-amd64": "17.0.2",
+			"default-java": "java-1.17.0-openjdk-amd64"}, 0},
+		"a link into the directory": {map[string]string{"inner": "17.0.2/Contents/Home"}, 1},
+		"a cycle":                   {map[string]string{"a": "b", "b": "a"}, 2},
+		"a chain past the hop limit": {map[string]string{"l1": "l2", "l2": "l3", "l3": "l4", "l4": "l5",
+			"l5": "17.0.2"}, 1},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		folder := filepath.Join(home, ".jdks")
+		testutil.WriteFile(t, filepath.Join(folder, "17.0.2", releaseFile), zuluRelease)
+		for link, target := range testCase.links {
+			if err := os.Symlink(target, filepath.Join(folder, link)); err != nil {
+				t.Skipf("symlinks unavailable here: %v", err)
+			}
+		}
+		rows := readFolder(t, home, intellij)
+		got := 0
+		for _, r := range rows {
+			if r.Warning.Code == warnLinksNotFollowed {
+				got = r.Warning.Count
+			}
+		}
+		if got != testCase.unfollowed || !rows[0].Entry.Found ||
+			rows[0].ScanComplete != (testCase.unfollowed == 0) {
+			t.Errorf("%s: rows %+v, want %d links counted", name, rows, testCase.unfollowed)
+		}
+	}
+}
+
+// TestATruncatedListingComparesItsOwnLinks: the links compared with the directories are the ones
+// in the same truncated listing, so an alias past the limit is neither listed nor counted.
+func TestATruncatedListingComparesItsOwnLinks(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	folder := filepath.Join(home, ".jdks")
+	testutil.WriteFile(t, filepath.Join(folder, "a-jdk", releaseFile), zuluRelease)
+	for index := range maxEntries - 1 {
+		testutil.WriteFile(t, filepath.Join(folder, fmt.Sprintf("m%04d.txt", index)), "")
+	}
+	if err := os.Symlink("a-jdk", filepath.Join(folder, "zz-link")); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	var codes []warnCode
+	for _, r := range readFolder(t, home, intellij) {
+		if !r.Warning.Empty() {
+			codes = append(codes, r.Warning.Code)
+		}
+	}
+	if len(codes) != 1 || codes[0] != warnEntriesTruncated {
+		t.Errorf("findings %v, want only entries_truncated", codes)
+	}
+}
+
+// TestAZulu8ArchiveKeptWhole: asdf-java, mise and Gradle keep a Zulu 8 macOS archive's top
+// directory, whose 15 links beside zulu-8.jdk, with mise's Contents link and a marker file, are
+// more entries than one level below an entry used to read. The runtime is listed, complete.
+func TestAZulu8ArchiveKeptWhole(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	asdf := location{kind: locationAsdf, folder: filepath.Join(".asdf", "installs", "java"),
+		homes: toolHomes, nested: true}
+	entry := filepath.Join(home, asdf.folder, "zulu-8.76.0.17")
+	bundle := filepath.Join(entry, "zulu-8.jdk")
+	testutil.WriteFile(t, filepath.Join(bundle, bundleHome, releaseFile), `JAVA_VERSION="1.8.0_402"`)
+	testutil.WriteFile(t, filepath.Join(entry, ".ready"), "")
+	for _, name := range []string{"ASSEMBLY_EXCEPTION", "CLASSPATH_EXCEPTION_NOTE", "DISCLAIMER",
+		"LICENSE", "THIRD_PARTY_README", "Welcome.html", "bin", "demo", "include", "jre", "lib",
+		"man", "readme.txt", "release", "sample", "src.zip"} {
+		if err := os.Symlink(filepath.Join("zulu-8.jdk", "Contents", "Home", name),
+			filepath.Join(entry, name)); err != nil {
+			t.Skipf("symlinks unavailable here: %v", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("zulu-8.jdk", "Contents"), filepath.Join(entry, "Contents")); err != nil {
+		t.Fatal(err)
+	}
+	rows := readFolder(t, home, asdf)
+	if len(rows) != 2 || rows[0].Entry.JavaHome != filepath.Join(bundle, bundleHome) ||
+		rows[1].Warning.Code != warnReleaseLegacy {
+		t.Errorf("rows %+v, want the Zulu 8 runtime and its JDK 8 finding only", rows)
+	}
+}
+
+// TestARefusedLinkInANestedSiblingIsCounted: in a nested location, a subdirectory whose release
+// file is a link is counted beside a sibling that has a runtime, and the runtime is incomplete.
+func TestARefusedLinkInANestedSiblingIsCounted(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	gradle := location{kind: locationGradle, folder: filepath.Join(".gradle", "jdks"),
+		homes: toolHomes, nested: true}
+	entry := filepath.Join(home, gradle.folder, "jdk-17")
+	testutil.WriteFile(t, filepath.Join(entry, "a", releaseFile), zuluRelease)
+	testutil.WriteFile(t, filepath.Join(root, "outside"), zuluRelease)
+	if err := os.MkdirAll(filepath.Join(entry, "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "outside"), filepath.Join(entry, "b", releaseFile)); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	rows := readFolder(t, home, gradle)
+	if len(rows) != 2 || rows[0].ScanComplete || rows[1].Warning.Code != warnLinksNotFollowed ||
+		rows[1].Warning.Count != 1 {
+		t.Errorf("rows %+v, want the runtime incomplete and one link counted", rows)
+	}
+}
+
+// TestUnreadableRuntimeDirectories: a runtime directory that cannot be opened is a folder
+// finding, with the count of such directories, in a system folder as in a home, and the folder's
+// other runtimes are incomplete.
+func TestUnreadableRuntimeDirectories(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a privileged account opens a directory with no permissions")
+	}
+	root := t.TempDir()
+	folder := filepath.Join(root, "usr", "lib", "jvm")
+	testutil.WriteFile(t, filepath.Join(folder, "jdk-21", releaseFile), zuluRelease)
+	for _, name := range []string{"locked-a", "locked-b"} {
+		testutil.WriteFile(t, filepath.Join(folder, name, releaseFile), zuluRelease)
+		if err := os.Chmod(filepath.Join(folder, name), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(folder, name), 0o755) })
+	}
+	system := location{kind: locationSystem, folder: filepath.Join("usr", "lib", "jvm"),
+		homes: []string{"."}}
+	for _, rd := range []reader{{base: root, proceed: func() bool { return true }},
+		{base: root, home: true, proceed: func() bool { return true }}} {
+		rows, _ := rd.read(system)
+		if len(rows) != 2 || !rows[0].Entry.Found || rows[0].ScanComplete ||
+			rows[1].Warning.Code != warnFolderUnreadable || rows[1].Warning.Count != 2 ||
+			rows[1].Warning.Class != fsscan.ClassDenied {
+			t.Errorf("home %v: rows %+v, want jdk-21 incomplete and two denied directories counted",
+				rd.home, rows)
+		}
+	}
+}
+
+// TestTheBudgetIsCheckedBeforeLinksAndInfoPlist: a stop before the links are read, or before a
+// bundle's Info.plist is read, leaves the runtime incomplete and is reported.
+func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	folder := filepath.Join(home, ".jdks")
+	testutil.WriteFile(t, filepath.Join(folder, "17.0.2", releaseFile), zuluRelease)
+	if err := os.Symlink("17.0.2", filepath.Join(folder, "17")); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	testutil.WriteFile(t, filepath.Join(folder, "zulu", bundleHome, releaseFile), zuluRelease)
+	testutil.WriteFile(t, filepath.Join(folder, "zulu", "Contents", plistFile),
+		`<plist><dict><key>CFBundleVersion</key><string>1</string></dict></plist>`)
+	// The calls: the folder, its listing, then one before each entry: 17, 17.0.2 and zulu, and
+	// one before zulu's Info.plist. The links are read after them.
+	for _, limit := range []int{5, 6} {
+		calls := 0
+		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
+		rows, stopped := rd.read(intellij)
+		if !stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete ||
+			(limit == 5 && rows[1].Entry.BundleVersion != "") {
+			t.Errorf("limit %d: stopped %v rows %+v, want a stop and both runtimes incomplete",
+				limit, stopped, rows)
+		}
+	}
+}
+
+// TestASocketIsNotADirectory: a socket in a folder cannot be opened, and is passed over as a
+// file is, not counted as a runtime directory that could not be opened.
+func TestASocketIsNotADirectory(t *testing.T) {
+	// A socket's path is limited to about a hundred bytes, which a test's own folder can pass.
+	home, err := os.MkdirTemp("/tmp", "jr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	testutil.WriteFile(t, filepath.Join(home, ".jdks", "a", releaseFile), zuluRelease)
+	listener, err := net.Listen("unix", filepath.Join(home, ".jdks", "s"))
+	if err != nil {
+		t.Skipf("unix sockets unavailable here: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	if rows := readFolder(t, home, intellij); len(rows) != 1 || !rows[0].ScanComplete {
+		t.Errorf("rows %+v, want the runtime, complete", rows)
 	}
 }

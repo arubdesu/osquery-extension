@@ -2,11 +2,13 @@ package java_runtimes
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -15,10 +17,13 @@ import (
 )
 
 // maxEntries bounds the entries read in one folder, and maxNested those read in one runtime
-// directory when its home is looked for one level below it.
+// directory when its home is looked for one level below it. Both count every entry, files and
+// links included. A Zulu 8 macOS archive's top directory has 15 links beside its zulu-8.jdk
+// bundle, asdf-java, mise and Gradle keep that directory whole, and mise adds a Contents link to
+// it, so maxNested is several times that.
 const (
 	maxEntries = 1000
-	maxNested  = 16
+	maxNested  = 64
 )
 
 // seams are the storage checks, replaced by tests.
@@ -119,13 +124,15 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 			return []row{note(*finding)}, false
 		}
 	}
-	names, links, truncated := loc.names, 0, false
+	names, truncated := loc.names, false
 	if names == nil {
 		if !rd.proceed() {
 			return nil, true
 		}
+		// One listing gives both the directories and the links, so the links compared with the
+		// directories are the ones beside them in the same listing, truncated or not.
 		var err error
-		names, links, truncated, err = fsscan.ListSubdirNames(rd.base, loc.folder, maxEntries)
+		names, truncated, err = fsscan.ListDirNamesCapped(rd.base, loc.folder, maxEntries)
 		if err != nil {
 			return []row{note(projectscan.Warning{Code: warnFolderUnreadable,
 				Class: fsscan.ClassifyError(err)})}, false
@@ -136,40 +143,50 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 	if truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxEntries})
 	}
+	dirs := make(map[string]bool, len(names))
+	var links []string
 	dropped, homeless, unfollowed := 0, 0, 0
-	if links > 0 && !loc.quiet {
-		unfollowed = links - rd.aliases(loc.folder, names)
+	// The runtime directories that could not be opened, by the reason, counted.
+	unreadable := map[fsscan.ErrClass]int{}
+	keep := func(found []projectscan.Warning) {
+		for _, finding := range found {
+			if finding.Code == warnFolderUnreadable {
+				unreadable[finding.Class]++
+			} else {
+				findings = append(findings, finding)
+			}
+		}
 	}
 	for _, name := range names {
 		if loc.suffix != "" && !strings.HasSuffix(name, loc.suffix) {
-			continue
-		}
-		if !validName(name) {
-			dropped++
 			continue
 		}
 		if stopped = !rd.proceed(); stopped {
 			break
 		}
 		entryRel := filepath.Join(loc.folder, name)
-		// A fixed name the folder was not listed for is usually not there, which is silent.
-		if loc.names != nil {
-			if probe := seams.ProbeProject(rd.base, entryRel); fsscan.ClassifyError(probe) ==
-				fsscan.ClassAbsent || fsscan.IsNotDirectory(probe) {
-				continue
+		kind, finding := rd.classify(entryRel)
+		switch kind {
+		case entryOther:
+			continue
+		case entryLink:
+			if !loc.quiet {
+				links = append(links, name)
 			}
+			continue
 		}
-		if rd.home {
-			if finding, absent := rd.probe(entryRel, false); absent {
-				continue
-			} else if finding != nil {
-				findings = append(findings, *finding)
-				continue
-			}
+		dirs[name] = true
+		if finding != nil {
+			keep([]projectscan.Warning{*finding})
+			continue
 		}
-		found, entryFindings, sawLink, subDropped, halted := rd.entry(loc, entryRel)
+		if !validName(name) {
+			dropped++
+			continue
+		}
+		found, entryFindings, sawLink, refused, subDropped, halted := rd.entry(loc, entryRel)
 		dropped += subDropped
-		findings = append(findings, entryFindings...)
+		keep(entryFindings)
 		for _, r := range found {
 			if r.Entry.Found {
 				listed = append(listed, r)
@@ -182,11 +199,21 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 			break
 		}
 		switch {
-		case len(found) > 0 || len(entryFindings) > 0 || loc.quiet:
+		case loc.quiet:
+		case len(found) > 0 || len(entryFindings) > 0:
+			unfollowed += refused
 		case sawLink:
 			unfollowed++
 		default:
 			homeless++
+		}
+	}
+	// A stop leaves some directories unclassified, so the links are not compared with them, and
+	// the stop is the folder's finding.
+	if !stopped && len(links) > 0 {
+		aliased, halted := rd.aliases(loc.folder, dirs, links)
+		if stopped = halted; !stopped {
+			unfollowed += len(links) - aliased
 		}
 	}
 	for _, count := range []struct {
@@ -196,6 +223,15 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 		if count.count > 0 {
 			findings = append(findings, projectscan.Warning{Code: count.code, Count: count.count})
 		}
+	}
+	classes := make([]fsscan.ErrClass, 0, len(unreadable))
+	for class := range unreadable {
+		classes = append(classes, class)
+	}
+	slices.Sort(classes)
+	for _, class := range classes {
+		findings = append(findings, projectscan.Warning{Code: warnFolderUnreadable, Class: class,
+			Count: unreadable[class]})
 	}
 	// One finding of each kind per folder.
 	seen := make(map[projectscan.Warning]bool, len(findings))
@@ -214,6 +250,45 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 		rows = append(rows, note(finding))
 	}
 	return rows, stopped
+}
+
+// entryKind is what one entry of a folder is.
+type entryKind int
+
+const (
+	// entryOther is an entry that is not there, or is not a directory.
+	entryOther entryKind = iota
+	entryDir
+	// entryLink is a symbolic link or, on Windows, a junction, which the probe refuses.
+	entryLink
+)
+
+// classify probes one entry of a folder, opening it with links refused, so a link is one the
+// probe refuses. finding is a directory that could not be opened, or, in a home, one stored with
+// a cloud provider or on a network or userspace filesystem the home is not on, as probe decides.
+// Neither is read. A system folder's directory is read wherever it is stored, as the folder is.
+func (rd reader) classify(rel string) (kind entryKind, finding *projectscan.Warning) {
+	probe := seams.ProbeProject(rd.base, rel)
+	switch storage := fsscan.ClassifyError(probe); {
+	case storage == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe):
+		return entryOther, nil
+	// A socket cannot be opened, which macOS reports as EOPNOTSUPP and Linux as ENXIO, and
+	// neither is an error opening a directory, so it is not a runtime directory.
+	case errors.Is(probe, syscall.EOPNOTSUPP), errors.Is(probe, syscall.ENXIO):
+		return entryOther, nil
+	case storage == fsscan.ClassRefusedPath:
+		return entryLink, nil
+	case storage == fsscan.ClassNone, storage == rd.storage:
+		return entryDir, nil
+	case storage == fsscan.ClassCloudPlaceholder, storage == fsscan.ClassNetworkFilesystem,
+		storage == fsscan.ClassUserspaceFilesystem:
+		if !rd.home {
+			return entryDir, nil
+		}
+		return entryDir, &projectscan.Warning{Code: warnFolderElsewhere, Class: storage}
+	default:
+		return entryDir, &projectscan.Warning{Code: warnFolderUnreadable, Class: storage}
+	}
 }
 
 // probe checks where a home folder or a runtime directory in it is stored before it is listed or
@@ -240,61 +315,87 @@ func (rd reader) probe(rel string, folder bool) (finding *projectscan.Warning, a
 	}
 }
 
-// aliases counts the links in folder that name a directory beside them, such as mise's
-// `17 -> ./17.0.2`, SDKMAN's `current -> 21.0.2-tem` or jabba's `default`, which names one by
-// its absolute path. That directory is read in its own right, so the link is passed over. The
-// link is read, never followed. Where a link cannot be read, as on Windows, it is not an alias.
-func (rd reader) aliases(folder string, dirs []string) int {
-	all, _, err := fsscan.ListDirNamesCapped(rd.base, folder, maxEntries)
-	if err != nil {
-		return 0
-	}
+// maxLinkHops bounds the links read, one naming the next, from a link in a folder to the
+// directory beside it that the last one names, such as Debian's default-java, which names
+// java-1.21.0-openjdk-amd64, itself a link to java-21-openjdk-amd64.
+const maxLinkHops = 4
+
+// aliases counts the links in folder that name a directory beside them, directly or through
+// other links beside them, such as mise's `17 -> ./17.0.2`, SDKMAN's `current -> 21.0.2-tem` or
+// jabba's `default`, which names one by its absolute path. That directory is read in its own
+// right, so the link is passed over. Each link's text is read, never followed, and names a
+// directory only when it is one name after cleaning. A chain longer than maxLinkHops, or one
+// that comes back to a link it passed, names none. Where a link cannot be read, as on Windows,
+// it is not an alias. dirs are the directories and links the links of the same listing. stopped
+// reports that the budget ran out before every link was read.
+func (rd reader) aliases(folder string, dirs map[string]bool, links []string) (count int,
+	stopped bool) {
 	folderPath := filepath.Join(rd.base, folder)
-	count := 0
-	for _, name := range all {
-		if slices.Contains(dirs, name) {
-			continue
+	named := make(map[string]string, len(links))
+	for _, name := range links {
+		if !rd.proceed() {
+			return 0, true
 		}
-		target, err := fsscan.ReadLinkBeneath(rd.base, folder, name)
-		if err != nil {
-			continue
-		}
-		named := filepath.Clean(target)
-		if filepath.IsAbs(target) {
-			if named, err = filepath.Rel(folderPath, named); err != nil {
-				continue
-			}
-		}
-		if slices.Contains(dirs, named) {
-			count++
+		if target, err := fsscan.ReadLinkBeneath(rd.base, folder, name); err == nil {
+			named[name] = besideName(folderPath, target)
 		}
 	}
-	return count
+	for _, name := range links {
+		passed := map[string]bool{name: true}
+		next := named[name]
+		for hop := 0; hop < maxLinkHops && next != "" && !passed[next]; hop++ {
+			if dirs[next] {
+				count++
+				break
+			}
+			passed[next] = true
+			next = named[next]
+		}
+	}
+	return count, false
+}
+
+// besideName is the entry of folderPath a link's text names, by a relative or an absolute path,
+// and "" when the text names anything other than one entry beside the link.
+func besideName(folderPath, target string) string {
+	name := filepath.Clean(target)
+	if filepath.IsAbs(name) {
+		rel, err := filepath.Rel(folderPath, name)
+		if err != nil {
+			return ""
+		}
+		name = rel
+	}
+	if name == "." || name == ".." || filepath.Base(name) != name {
+		return ""
+	}
+	return name
 }
 
 // entry looks for the runtime in one entry of a folder: at each of the location's homes, and,
 // for a nested location with none, at each home of each subdirectory. sawLink reports a link
-// refused on the way, dropped the subdirectories whose names are not reported, and stopped a stop
-// for the budget.
+// refused on the way, refused the subdirectories with no runtime whose release file, or a
+// directory on the way to it, is a link the read refused, dropped the subdirectories whose names
+// are not reported, and stopped a stop for the budget.
 func (rd reader) entry(loc location, entryRel string) (found []row, findings []projectscan.Warning,
-	sawLink bool, dropped int, stopped bool) {
+	sawLink bool, refused, dropped int, stopped bool) {
 	for _, home := range loc.homes {
-		rows, link, done := rd.runtime(loc, filepath.Join(entryRel, home))
+		rows, link, done, halted := rd.runtime(loc, filepath.Join(entryRel, home))
 		sawLink = sawLink || link
-		if done {
-			return rows, nil, sawLink, 0, false
+		if done || halted {
+			return rows, nil, sawLink, 0, 0, halted
 		}
 	}
 	if !loc.nested {
-		return nil, nil, sawLink, 0, false
+		return nil, nil, sawLink, 0, 0, false
 	}
 	if !rd.proceed() {
-		return nil, nil, sawLink, 0, true
+		return nil, nil, sawLink, 0, 0, true
 	}
 	subdirs, links, truncated, err := fsscan.ListSubdirNames(rd.base, entryRel, maxNested)
 	if err != nil {
 		return nil, []projectscan.Warning{{Code: warnFolderUnreadable,
-			Class: fsscan.ClassifyError(err)}}, sawLink, 0, false
+			Class: fsscan.ClassifyError(err)}}, sawLink, 0, 0, false
 	}
 	if truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
@@ -306,25 +407,47 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			continue
 		}
 		if !rd.proceed() {
-			return found, findings, sawLink, dropped, true
+			return found, findings, sawLink, refused, dropped, true
 		}
+		subRel := filepath.Join(entryRel, subdir)
+		// A subdirectory can be a mount point too, so it is probed as the entry was.
+		if rd.home {
+			if finding, absent := rd.probe(subRel, false); absent {
+				continue
+			} else if finding != nil {
+				findings = append(findings, *finding)
+				continue
+			}
+		}
+		subLink := false
 		for _, home := range loc.homes {
-			rows, link, done := rd.runtime(loc, filepath.Join(entryRel, subdir, home))
-			sawLink = sawLink || link
-			if done {
+			rows, link, done, halted := rd.runtime(loc, filepath.Join(subRel, home))
+			subLink = subLink || link
+			if done || halted {
 				found = append(found, rows...)
+			}
+			if halted {
+				return found, findings, sawLink, refused, dropped, true
+			}
+			if done {
+				subLink = false
 				break
 			}
 		}
+		if subLink {
+			refused++
+		}
+		sawLink = sawLink || subLink
 	}
-	return found, findings, sawLink, dropped, false
+	return found, findings, sawLink, refused, dropped, false
 }
 
 // runtime reads the release file in one candidate home and, for a bundle home, the Info.plist
 // beside it. done reports a release file that is there, read or not, so no other home of the
 // entry is tried, and rows are its listed row and the findings about it. link reports a release
-// file, or a directory on the way to it, that is a link the read refused.
-func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done bool) {
+// file, or a directory on the way to it, that is a link the read refused. stopped reports that
+// the budget ran out before the Info.plist was read, which leaves the listed row incomplete.
+func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, stopped bool) {
 	javaHome := filepath.Join(rd.base, homeRel)
 	folderPath := filepath.Join(rd.base, loc.folder)
 	about := func(file string, w projectscan.Warning) row {
@@ -336,15 +459,16 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done b
 	if err != nil {
 		switch class := fsscan.ClassifyError(err); {
 		case class == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
-			return nil, false, false
+			return nil, false, false, false
 		case class == fsscan.ClassRefusedPath:
-			return nil, true, false
+			return nil, true, false, false
 		}
-		return []row{about(releaseFile, fileFailure(err, maxReleaseSize))}, false, true
+		return []row{about(releaseFile, fileFailure(err, maxReleaseSize))}, false, true, false
 	}
 	parsed, ok := parseRelease(data)
 	if !ok {
-		return []row{about(releaseFile, projectscan.Warning{Code: warnReleaseMalformed})}, false, true
+		return []row{about(releaseFile, projectscan.Warning{Code: warnReleaseMalformed})}, false,
+			true, false
 	}
 	var findings []row
 	if parsed.unread > 0 {
@@ -363,7 +487,11 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done b
 	}
 	// A bundle's Info.plist is beside its Contents/Home. One that is not there leaves the bundle
 	// columns empty, which is what the bundle states.
-	if filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents" {
+	bundle := filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents"
+	if bundle {
+		stopped = !rd.proceed()
+	}
+	if bundle && !stopped {
 		plistData, err := fsscan.ReadProjectFile(rd.base, filepath.Dir(homeRel), plistFile,
 			seams.ReadOpts(maxPlistSize, rd.owner))
 		switch class := fsscan.ClassifyError(err); {
@@ -380,13 +508,14 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done b
 				Count: parsed.plistDropped}))
 		}
 	}
-	listed := row{ProjectPath: folderPath, SourceFile: releaseFile, ScanComplete: len(findings) == 0,
+	listed := row{ProjectPath: folderPath, SourceFile: releaseFile,
+		ScanComplete: len(findings) == 0 && !stopped,
 		Entry: runtimeEntry{Found: true, Location: loc.kind, JavaHome: javaHome,
 			Vendor: parsed.vendor, VendorVersion: parsed.vendorVersion,
 			JavaVersion: parsed.javaVersion, RuntimeVersion: parsed.runtimeVersion,
 			OSName: parsed.osName, OSArch: parsed.osArch, BundleID: parsed.bundleID,
 			BundleVersion: parsed.bundleVersion}}
-	return append([]row{listed}, findings...), false, true
+	return append([]row{listed}, findings...), false, true, stopped
 }
 
 // fileFailure is the finding for a release file or Info.plist that is there and was not read: a

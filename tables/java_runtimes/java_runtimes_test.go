@@ -406,3 +406,48 @@ func TestPublishedValuesAreChecked(t *testing.T) {
 		t.Errorf("reported %d columns, the schema has %d", len(published), len(JavaRuntimesColumns()))
 	}
 }
+
+// TestValuesDroppedNamesItsFile: a value dropped from a release file, and one dropped from an
+// Info.plist, are each a finding prefixed with the file's name.
+func TestValuesDroppedNamesItsFile(t *testing.T) {
+	withSystemRoot(t, t.TempDir())
+	home := filepath.Join(t.TempDir(), "alice")
+	bundle := filepath.Join(home, ".jabba", "jdk", "zulu@1.17.0")
+	testutil.WriteFile(t, filepath.Join(bundle, bundleHome, releaseFile),
+		"JAVA_VERSION=\"17\"\nOS_ARCH=\"x86 64\"\n")
+	testutil.WriteFile(t, filepath.Join(bundle, "Contents", plistFile),
+		`<plist><dict><key>CFBundleVersion</key><string>1 2</string></dict></plist>`)
+	var dropped []string
+	for _, w := range warnings(run(t, roster(map[string]string{"alice": home}), table.QueryContext{})) {
+		if strings.Contains(w, warnSentences[warnValuesDropped]) {
+			dropped = append(dropped, w)
+		}
+	}
+	if len(dropped) != 2 || !strings.HasPrefix(dropped[0], plistFile+": ") ||
+		!strings.HasPrefix(dropped[1], releaseFile+": ") {
+		t.Errorf("values_dropped warnings %q, want one prefixed Info.plist: and one release:", dropped)
+	}
+}
+
+// TestANestedMountIsNotRead: a subdirectory one level below a home folder's entry is probed as
+// the entry is, so one on a network filesystem the home is not on is a finding and not read.
+func TestANestedMountIsNotRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gradle := location{kind: locationGradle, folder: filepath.Join(".gradle", "jdks"),
+		homes: toolHomes, nested: true}
+	mounted := filepath.Join(gradle.folder, "download", "jdk")
+	testutil.WriteFile(t, filepath.Join(home, mounted, releaseFile), zuluRelease)
+	saved := seams
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == mounted {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	t.Cleanup(func() { seams = saved })
+	rows := homeRowsFor(everything(home), []location{gradle})
+	if len(rows) != 1 || rows[0].Warning.Code != warnFolderElsewhere ||
+		rows[0].Warning.Class != fsscan.ClassNetworkFilesystem {
+		t.Errorf("rows %+v, want one java_folder_stored_elsewhere", rows)
+	}
+}
