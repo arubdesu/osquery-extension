@@ -241,7 +241,7 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 	if !present {
 		features = map[string]any{}
 	}
-	verdict = worse(verdict, checkFeatures(features, manifest.deps, legacy))
+	verdict = worse(verdict, checkFeatures(features, manifest.deps))
 	if profiles, present := document["profile"]; present {
 		verdict = worse(verdict, checkProfiles(profiles))
 	}

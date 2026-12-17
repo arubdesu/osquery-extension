@@ -771,7 +771,7 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 		pkg + "[features]\na = [\"missing\"]\n":                                   manifestUnresolved,
 		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"dep:idna\"]\n":    manifestUnresolved,
 		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"idna?/std\"]\n":   manifestUnresolved,
-		pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\na = [\"idna\"]\n": manifestUnresolved,
+		pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\na = [\"idna\"]\n": manifestRead,
 		"[workspace]\nresolver = 2\n":                                     manifestMalformed,
 		"[workspace]\nresolver = \"4\"\n":                                 manifestUnresolved,
 		"[workspace]\n[workspace.package]\nauthors = \"alice\"\n":         manifestMalformed,
@@ -855,27 +855,25 @@ func TestManifestsOutsideTheSubsetAreUnresolved(t *testing.T) {
 	const idna = "[dependencies]\nidna = \"1\"\n"
 	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
 	for name, manifest := range map[string]string{
-		"an inherited key the workspace lacks":                    pkg + "authors.workspace = true\n" + idna + "[workspace]\n",
-		"inherited lints":                                         pkg + idna + "[workspace]\n[lints]\nworkspace = true\n",
-		"a leading zero in a pre-release":                         pkg + "[dependencies]\nidna = \"1.0.0-01\"\n",
-		"a git URL with a bad port":                               pkg + "[dependencies]\nidna = { git = \"https://example.com:bad/repo\" }\n",
-		"a git URL with a user":                                   pkg + "[dependencies]\nidna = { git = \"https://git@example.com/repo\" }\n",
-		"feature metadata":                                        "cargo-features = [\"feature-metadata\"]\n" + pkg + idna + "[features]\nfoo = { enables = [], doc = \"x\" }\n",
-		"a namespaced name":                                       "[package]\nname = \"org::app\"\nversion = \"0.1.0\"\n" + idna,
-		"a resolver in both tables":                               pkg + "resolver = \"2\"\n" + idna + "[workspace]\nresolver = \"2\"\n",
-		"[patch] and [replace]":                                   pkg + idna + "[patch.crates-io]\n[replace]\n",
-		"a dependency with no source":                             pkg + "[dependencies]\nidna = {}\n",
-		"a branch without git":                                    pkg + "[dependencies]\nidna = { version = \"1\", branch = \"main\" }\n",
-		"a branch and a tag":                                      pkg + "[dependencies]\nidna = { git = \"https://example.com/idna\", branch = \"main\", tag = \"v1\" }\n",
-		"an underscored key":                                      pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", default_features = false }\n",
-		"an unused optional dependency":                           pkg + "[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\nidna = []\n",
-		"default-members":                                         pkg + idna + "[workspace]\ndefault-members = [\"missing\"]\n",
-		"not with a trailing comma":                               pkg + "[target.'cfg(not(unix,))'.dependencies]\nidna = \"1\"\n",
-		"an implicit feature in the 2024 edition":                 pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\ndefault = [\"idna\"]\n",
-		"an optional dependency with no dep: in the 2024 edition": pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n",
-		"lints":                              pkg + idna + "[lints.rust]\n\"rust::unsafe_code\" = \"deny\"\n",
-		"default-run":                        pkg + "default-run = \"missing\"\nautobins = false\n" + idna,
-		"a rust-version below the edition's": pkg + "edition = \"2024\"\nrust-version = \"1.56\"\n" + idna,
+		"an inherited key the workspace lacks":               pkg + "authors.workspace = true\n" + idna + "[workspace]\n",
+		"inherited lints":                                    pkg + idna + "[workspace]\n[lints]\nworkspace = true\n",
+		"a leading zero in a pre-release":                    pkg + "[dependencies]\nidna = \"1.0.0-01\"\n",
+		"a git URL with a bad port":                          pkg + "[dependencies]\nidna = { git = \"https://example.com:bad/repo\" }\n",
+		"a git URL with a user":                              pkg + "[dependencies]\nidna = { git = \"https://git@example.com/repo\" }\n",
+		"feature metadata":                                   "cargo-features = [\"feature-metadata\"]\n" + pkg + idna + "[features]\nfoo = { enables = [], doc = \"x\" }\n",
+		"a namespaced name":                                  "[package]\nname = \"org::app\"\nversion = \"0.1.0\"\n" + idna,
+		"a resolver in both tables":                          pkg + "resolver = \"2\"\n" + idna + "[workspace]\nresolver = \"2\"\n",
+		"[patch] and [replace]":                              pkg + idna + "[patch.crates-io]\n[replace]\n",
+		"a dependency with no source":                        pkg + "[dependencies]\nidna = {}\n",
+		"a branch without git":                               pkg + "[dependencies]\nidna = { version = \"1\", branch = \"main\" }\n",
+		"a branch and a tag":                                 pkg + "[dependencies]\nidna = { git = \"https://example.com/idna\", branch = \"main\", tag = \"v1\" }\n",
+		"an underscored key":                                 pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", default_features = false }\n",
+		"an unused optional dependency":                      pkg + "[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\nidna = []\n",
+		"default-members":                                    pkg + idna + "[workspace]\ndefault-members = [\"missing\"]\n",
+		"not with a trailing comma":                          pkg + "[target.'cfg(not(unix,))'.dependencies]\nidna = \"1\"\n",
+		"lints":                                              pkg + idna + "[lints.rust]\n\"rust::unsafe_code\" = \"deny\"\n",
+		"default-run":                                        pkg + "default-run = \"missing\"\nautobins = false\n" + idna,
+		"a rust-version below the edition's":                 pkg + "edition = \"2024\"\nrust-version = \"1.56\"\n" + idna,
 		"an inherited workspace dependency in the workspace": pkg + idna + "[workspace]\n[workspace.dependencies]\nserde = { workspace = true }\n",
 		"a key with two sources":                             pkg + idna + "[target.'cfg(unix)'.dependencies]\nidna = { path = \"idna\" }\n",
 		"links":                                              pkg + "links = \"z\"\n" + idna,
@@ -894,6 +892,33 @@ func TestManifestsOutsideTheSubsetAreUnresolved(t *testing.T) {
 	// Cargo refuses `publish` other than false without a version.
 	if _, verdict := parseManifest([]byte("[package]\nname = \"app\"\npublish = true\n" + idna)); verdict != manifestUnresolved {
 		t.Errorf("publish without a version: verdict %d, want unresolved", verdict)
+	}
+}
+
+// TestImplicitFeaturesInEveryEdition: build_feature_map in Cargo 0.101.0 adds an implicit feature
+// for each optional dependency no feature key and no `dep:` names, with no edition check, so a
+// 2024 manifest that uses one, or leaves an optional dependency unreferenced, is read as an older
+// edition's is, and one that also names the dependency with `dep:` has no implicit feature.
+func TestImplicitFeaturesInEveryEdition(t *testing.T) {
+	pkg := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	optional := "[dependencies]\nidna = { version = \"1\", optional = true }\n"
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
+	for _, edition := range []string{"2021", "2024"} {
+		head := pkg + "edition = \"" + edition + "\"\n" + optional
+		for name, manifest := range map[string]string{
+			"an implicit feature":       head + "[features]\ndefault = [\"idna\"]\n",
+			"no [features]":             head,
+			"a feature of another name": head + "[features]\na = []\n",
+		} {
+			lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+			if !lock.related || got["idna@1.0.3"] != relationshipDirectRoot+"/"+dependencyTypeOptional {
+				t.Errorf("%s, edition %s: rows = %v, findings = %v, want idna direct and optional", name, edition,
+					got, lock.manifestFindings)
+			}
+		}
+		if _, verdict := parseManifest([]byte(head + "[features]\na = [\"dep:idna\"]\nb = [\"idna\"]\n")); verdict != manifestUnresolved {
+			t.Errorf("dep: and the implicit feature, edition %s: verdict %d, want unresolved", edition, verdict)
+		}
 	}
 }
 

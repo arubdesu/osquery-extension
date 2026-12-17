@@ -234,11 +234,11 @@ func editionAllows(edition, rustVersion string) bool {
 // key in the ASCII feature name grammar and each value a list of strings, each a feature, an
 // optional dependency's implicit feature, `dep:` and an optional dependency, or a dependency other
 // than a dev-dependency, `?` only for an optional one, then `/` and a feature name. Each optional
-// dependency must be used. An implicit feature is taken only when legacy is set, an edition before
-// 2024 that the manifest writes, and in any other edition each optional dependency must have a
-// `dep:`. A feature that lists itself, and anything else, a feature-metadata
-// table included, are unresolved.
-func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
+// dependency must be used. An optional dependency that no feature key names and no `dep:` names
+// has an implicit feature in every edition, as build_feature_map adds it (Cargo 0.101.0
+// `src/workspace/summary.rs` lines 232 to 241, with no edition check). A feature that lists itself,
+// and anything else, a feature-metadata table included, are unresolved.
+func checkFeatures(value any, deps []manifestDep) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
 		return manifestMalformed
@@ -268,7 +268,7 @@ func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
 	// implicit reports whether an optional dependency has an implicit feature.
 	implicit := func(name string) bool {
 		_, isFeature := lists[name]
-		return legacy && byKey[name].optional && !isFeature && !explicit[name]
+		return byKey[name].optional && !isFeature && !explicit[name]
 	}
 	for _, list := range lists {
 		for _, reference := range list {
@@ -297,7 +297,7 @@ func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
 		}
 	}
 	for name, info := range byKey {
-		if info.optional && !used[name] && !implicit(name) || info.optional && !legacy && !explicit[name] {
+		if info.optional && !used[name] && !implicit(name) {
 			return manifestUnresolved
 		}
 	}
