@@ -98,7 +98,7 @@ Every reported value is checked against its grammar when the file is parsed and 
 - `runtime_version`: a version string of digits, letters and `. + _ -`, starting with a digit.
 - `os_name` and `os_arch`: short identifiers.
 - `bundle_identifier`: reverse-DNS characters, as Apple requires. `bundle_version`: a dotted version with `+ _ -`.
-- Each directory name in `java_home` below `location_path`: letters, digits, spaces and `. _ + @ -`, starting with a letter or digit, at most 128 characters. A directory with another name is counted in an `entries_dropped` row and not read.
+- Each directory name in `java_home` below `location_path`: letters, digits, spaces and `. _ + @ -`, starting with a letter or digit, at most 128 characters. A directory with another name is counted in an `entries_dropped` row and not read. In Microsoft's Program Files folder, `/Applications` and `~/Applications`, which are shared with other software, such a directory is read for a release file at its home and counted only when it has one, and nothing of it is listed, so an app with another name and no runtime is passed over.
 
 `location_path` is one of the fixed folders in the sources table. For a home folder, the home part comes from the roster, and is redacted for known token formats and emptied unless the folder is inside that home, as `project_path` is in the other tables built on `pkg/projectscan`. A system folder is reported only when it is one this table reads on this platform.
 

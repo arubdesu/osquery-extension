@@ -575,6 +575,33 @@ func TestLinksAmongBundlesInAGradleSubdirectory(t *testing.T) {
 	}
 }
 
+// TestAnAppNameOutsideTheGrammarWithNoRuntimeIsSilent: ~/Applications is shared with other
+// software, so an app whose name is outside the grammar is counted in entries_dropped only when it
+// holds a runtime, and the runtimes beside it stay complete otherwise.
+func TestAnAppNameOutsideTheGrammarWithNoRuntimeIsSilent(t *testing.T) {
+	apps := homeLocations("darwin")[6]
+	jbr := filepath.Join("Contents", "jbr", bundleHome, releaseFile)
+	for _, withRuntime := range []bool{false, true} {
+		home := filepath.Join(t.TempDir(), "alice")
+		testutil.WriteFile(t, filepath.Join(home, apps.folder, "IntelliJ IDEA.app", jbr), zuluRelease)
+		other := filepath.Join(home, apps.folder, "Photo Editor (Beta).app")
+		if withRuntime {
+			testutil.WriteFile(t, filepath.Join(other, jbr), zuluRelease)
+		} else if err := os.MkdirAll(filepath.Join(other, "Contents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rows := readFolder(t, home, apps)
+		ok := len(rows) == 1 && rows[0].Entry.Found && rows[0].ScanComplete
+		if withRuntime {
+			ok = len(rows) == 2 && rows[0].Entry.Found && !rows[0].ScanComplete &&
+				rows[1].Warning == (projectscan.Warning{Code: warnEntriesDropped, Count: 1})
+		}
+		if !ok {
+			t.Errorf("other app with a runtime %v: rows %+v", withRuntime, rows)
+		}
+	}
+}
+
 // TestALinkBesideADroppedSubdirectoryIsCounted: in a nested location, an outside link beside a
 // subdirectory dropped for its name is counted, as it is beside one with a runtime.
 func TestALinkBesideADroppedSubdirectoryIsCounted(t *testing.T) {

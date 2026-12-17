@@ -186,6 +186,17 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 			continue
 		}
 		if !validName(name) {
+			// A quiet folder is shared with other software, so only an entry with a runtime is
+			// counted, and nothing of it is reported.
+			if loc.quiet {
+				found, _, _, _, _, halted := rd.entry(loc, entryRel)
+				if stopped = halted; stopped {
+					break
+				}
+				if len(found) == 0 {
+					continue
+				}
+			}
 			dropped++
 			continue
 		}
