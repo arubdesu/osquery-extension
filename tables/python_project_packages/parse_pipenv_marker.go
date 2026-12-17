@@ -153,9 +153,11 @@ func (parser *pipMarkerParser) variable() (string, bool) {
 		return "", false
 	}
 	// packaging passes the quoted string to `ast.literal_eval` (`process_python_str`), which
-	// refuses a line feed or carriage return, which ends a Python string literal, and a NUL
-	// byte, so such a string fails the parse whatever else it has.
-	if strings.ContainsAny(quoted, "\n\r\x00") {
+	// refuses a NUL byte, and a line feed or carriage return, which ends a Python string
+	// literal, unless a `\` before it continues the line, so a string with a line break and no
+	// `\` fails the parse whatever else it has, and one with a `\` is left undecided below.
+	if strings.ContainsRune(quoted, 0) ||
+		(strings.ContainsAny(quoted, "\n\r") && !strings.Contains(quoted, "\\")) {
 		return "", false
 	}
 	if strings.ContainsFunc(quoted, func(char rune) bool {

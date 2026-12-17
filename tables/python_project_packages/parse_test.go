@@ -1215,6 +1215,9 @@ func TestUVGitSourcesCompareParsed(t *testing.T) {
 			"dependencies = [{ name = \"demo\", source = { git = \"" + location + "#" + uvCommit40 +
 			"\" } }]\n\n"
 	}
+	versioned := func(version, location string) string {
+		return strings.Replace(root(location), `name = "demo", `, `name = "demo", version = "`+version+`", `, 1)
+	}
 	for name, testCase := range map[string]struct {
 		lock                 string
 		malformed, unchecked bool
@@ -1233,6 +1236,17 @@ func TestUVGitSourcesCompareParsed(t *testing.T) {
 			uvGitPackage("demo", "https://example.com/repo")), false, true},
 		"not serialized here": {uvLock(root("https://exämple.com/repo"),
 			uvGitPackage("demo", "https://xn--exmple-cua.com/repo")), false, true},
+		// A URL outside the allowlist on another version of the name cannot be the missing
+		// version's package, so the dependency is refused (CodeRabbit), and one on the same
+		// version leaves it unchecked.
+		"risky URL on another version": {uvLock(versioned("1.0", "https://example.com/other"),
+			uvGitPackage("demo", "https://example.com/one"),
+			strings.Replace(uvGitPackage("demo", "https://Example.com/two"), `"1.0"`, `"2.0"`, 1)),
+			true, false},
+		"risky URL on the same version": {uvLock(versioned("2.0", "https://example.com/other"),
+			uvGitPackage("demo", "https://example.com/one"),
+			strings.Replace(uvGitPackage("demo", "https://Example.com/two"), `"1.0"`, `"2.0"`, 1)),
+			false, true},
 	} {
 		result := parseUV([]byte(testCase.lock))
 		if result.Malformed != testCase.malformed || (result.Unchecked > 0) != testCase.unchecked {

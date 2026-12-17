@@ -332,9 +332,10 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 		}
 		ids[own] = struct{}{}
 	}
-	// risky names the packages with a git URL outside the allowlist (uvGitKey), which a dependency
-	// may name in another spelling, and gitTargets the name and version of each git package.
-	risky, gitTargets := map[string]bool{}, map[uvTarget]bool{}
+	// risky has the name and version of each package with a git URL outside the allowlist
+	// (uvGitKey), which a dependency on that name and version may name in another spelling, and
+	// gitTargets the name and version of each git package.
+	risky, gitTargets := map[uvTarget]bool{}, map[uvTarget]bool{}
 	for index, read := range packages {
 		if read.sourceKind != "git" {
 			continue
@@ -342,7 +343,7 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 		own := resolver.own[index]
 		gitTargets[own.target("")] = true
 		if _, serialized := uvGitKey(read.sourceValue); !serialized {
-			risky[own.name] = true
+			risky[own.target("")] = true
 		}
 	}
 	result := uvCheckRead
@@ -415,7 +416,7 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 						}
 						_, serialized := uvGitKey(dependency.sourceValue)
 						if !ok || dependency.sourceKind != "git" || !gitTargets[id.target("")] ||
-							(!risky[pep503Name(dependency.name)] && serialized) {
+							(!risky[id.target("")] && serialized) {
 							return uvCheckRefused
 						}
 						return uvCheckUnsure

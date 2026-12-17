@@ -471,10 +471,13 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 			for key, expected := range testCase.want {
 				keyName, tag, _ := strings.Cut(key, "@")
 				version, versioned := strings.CutPrefix(tag, "=")
-				// The whole list is compared, so a later record's hash appended to the first
-				// record's fails.
-				hashOK := (expected.hash == "" && len(entry.Hashes) == 0) ||
-					(len(entry.Hashes) == 1 && strings.HasSuffix(entry.Hashes[0], expected.hash))
+				// The whole list is compared with the whole digest, so a later record's hash
+				// appended to the first record's, or another digest, fails (CodeRabbit).
+				var wantHashes []string
+				if expected.hash != "" {
+					wantHashes = []string{"sha256:" + strings.Repeat(expected.hash, 64)}
+				}
+				hashOK := slices.Equal(entry.Hashes, wantHashes)
 				if keyName == entry.Name && !used[key] && (!versioned ||
 					entry.Version == version) &&
 					strings.Join(entry.Groups, ",") == expected.groups &&
@@ -1875,10 +1878,14 @@ func TestPipenvDependencyGroupsMarker(t *testing.T) {
 		`"markers": "os_name == 'a\\\\b' and 'dev' in dependency_groups and"`:                                          "dropped",
 		`"markers": "` + deep + `"`:                                                                                    "unchecked",
 		// `ast.literal_eval` refuses a raw line break or NUL inside a quoted string (CodeRabbit).
-		`"markers": "'de\nv' in dependency_groups"`:     "dropped",
-		`"markers": "'de\rv' in dependency_groups"`:     "dropped",
-		`"markers": "'de\u0000v' in dependency_groups"`: "dropped",
-		`"markers": "'de\u000bv' in dependency_groups"`: "unchecked",
+		`"markers": "'de\nv' in dependency_groups"`: "dropped",
+		// A `\` before a line feed continues the line, so Python may read the string (CodeRabbit).
+		`"markers": "'de\\\nv' in dependency_groups"`:     "unchecked",
+		`"markers": "'de\\\r\nv' in dependency_groups"`:   "unchecked",
+		`"markers": "'de\\\u0000v' in dependency_groups"`: "dropped",
+		`"markers": "'de\rv' in dependency_groups"`:       "dropped",
+		`"markers": "'de\u0000v' in dependency_groups"`:   "dropped",
+		`"markers": "'de\u000bv' in dependency_groups"`:   "unchecked",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
