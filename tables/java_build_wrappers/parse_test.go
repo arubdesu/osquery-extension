@@ -631,10 +631,12 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		url, tool, version, kind, distName string
 	}{
-		"file URL":       {"file:///tmp/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"trailing slash": {"https://h.example.com/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"custom mvnd":    {"https://h.example.com/maven-mvnd-corp-linux-amd64.zip", toolMvnd, "", "", "maven-mvnd-corp-linux-amd64"},
-		"mvnd tar.gz":    {"https://h.example.com/maven-mvnd-1.0.2-bin.tar.gz", toolMvnd, "", "", "maven-mvnd-1.0.2-bin.tar"},
+		"file URL":              {"file:///tmp/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"trailing slash":        {"https://h.example.com/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"custom mvnd":           {"https://h.example.com/maven-mvnd-corp-linux-amd64.zip", toolMvnd, "", "", "maven-mvnd-corp-linux-amd64"},
+		"mvnd tar.gz":           {"https://h.example.com/maven-mvnd-1.0.2-bin.tar.gz", toolMvnd, "", "", "maven-mvnd-1.0.2-bin.tar"},
+		"file URL with a drive": {"file:///C:/m/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"path of segments":      {"https://h.example.com/repo/mirror/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 	} {
 		entry := parseMaven([]byte("distributionUrl=" + testCase.url + "\n")).Value.entry
 		if entry.Tool != testCase.tool || entry.Version != testCase.version ||
@@ -648,9 +650,14 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 // file, a path with a byte outside ASCII before its last segment, which Paths.get refuses on
 // a system whose file name encoding cannot represent it, and a path with a NUL anywhere, which
 // Paths.get refuses on every system, list no name and are counted in values_dropped, so the row
-// is incomplete. Gradle's java.io.File refuses a file name with a NUL, so that lists no version.
+// is incomplete. So does a path Paths.get on Windows refuses or reads with another file name: a
+// colon, a backslash, a segment ending in a space, or a leading //. Gradle's java.io.File refuses
+// a file name with a NUL, so that lists no version.
 func TestMavenURLWithoutAFileName(t *testing.T) {
-	for _, url := range []string{"../apache-maven-3.9.6-bin.zip", "https://h.example.com/caf%C3%A9/apache-maven-3.9.6-bin.zip",
+	for _, url := range []string{"https://h.example.com/repo:mirror/apache-maven-3.9.6-bin.zip",
+		"https://h.example.com/a%5Capache-maven-3.9.6-bin.zip", "https://h.example.com/a%20/apache-maven-3.9.6-bin.zip",
+		"https://h.example.com//share/apache-maven-3.9.6-bin.zip", "file:///tmp/a*/apache-maven-3.9.6-bin.zip",
+		"../apache-maven-3.9.6-bin.zip", "https://h.example.com/caf%C3%A9/apache-maven-3.9.6-bin.zip",
 		"https://h.example.com/a%00/apache-maven-3.9.6-bin.zip", "https://h.example.com/apache-maven-3.9.6-bin.zip%00"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		if entry := parsedFile.Value.entry; entry.DistributionName != "" || entry.Version != "" ||

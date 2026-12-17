@@ -133,7 +133,8 @@ func parseURL(raw string, gradle bool) distributionURL {
 	result.host, result.segment, result.parsed = host, segment, true
 	// PathAssembler in the Maven wrapper jar passes a file: URL to Paths.get, which refuses one
 	// with an authority, a query or a fragment, and any other URL's getPath.
-	if decoded, ok := percentDecode(path); ok && (scheme != "file" || (authority == "" && !hasQuery && !hasFragment)) {
+	if decoded, ok := percentDecode(path); ok && (scheme != "file" || (authority == "" && !hasQuery && !hasFragment)) &&
+		!windowsPathDiffers(decoded, scheme == "file") {
 		trimmed := strings.TrimRight(decoded, "/")
 		result.mavenSegment = trimmed[strings.LastIndex(trimmed, "/")+1:]
 	}
@@ -211,6 +212,23 @@ func gradleURLHash(url string) string {
 		return ""
 	}
 	return new(big.Int).SetBytes(digest.Sum(nil)).Text(36)
+}
+
+// windowsPathDiffers reports whether Paths.get on Windows refuses a decoded path, or takes another
+// file name from it than on macOS and Linux, at jdk-21-ga (WindowsPathParser): a character below
+// U+0020 or one of <>:"|?*, a segment that ends in a space, a backslash, which separates segments
+// there, or a leading //, which starts a UNC path. WindowsUriSupport removes the / before a file:
+// URL's drive, as in /C:/.
+func windowsPathDiffers(path string, file bool) bool {
+	if file && len(path) > 2 && path[0] == '/' && isLetter(path[1]) && path[2] == ':' {
+		path = path[3:]
+	}
+	for index := 0; index < len(path); index++ {
+		if path[index] < 0x20 || strings.IndexByte(`<>:"|?*\`, path[index]) >= 0 {
+			return true
+		}
+	}
+	return strings.HasPrefix(path, "//") || strings.Contains(path+"/", " /")
 }
 
 // regNameChars are the characters of a registry-based authority (reg_name) in java.net.URI.
