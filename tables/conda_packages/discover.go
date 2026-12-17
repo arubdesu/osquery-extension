@@ -334,7 +334,13 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		rows = append(rows, row{ProjectPath: filepath.Join(home, dir), SourceFile: sourceFile,
 			Warning: w})
 	}
-	found := newEnvironmentSet(home, scope.Wanted)
+	// scope.Wanted accepts every directory when the query has no constraint, and the set then
+	// takes none, so the cap is reported at the home.
+	var wanted func(abs string) bool
+	if q.pathFilter != nil {
+		wanted = scope.Wanted
+	}
+	found := newEnvironmentSet(home, wanted)
 	// unread notes a finding that left the directory envs unopened at each environment the
 	// constraint names in it, as a row at envs is one the constraint does not keep, and records
 	// each as found, so environments.txt does not open it either.
@@ -427,8 +433,16 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		}
 	}
 	if found.truncated {
-		rows = append(rows, row{ProjectPath: home, Warning: projectscan.Warning{
-			Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}})
+		capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}
+		if found.wanted == nil {
+			rows = append(rows, row{ProjectPath: home, Warning: capped})
+		}
+		// With a constraint, a row at the home is one it does not keep, so each named
+		// environment the cap left out is answered with the cap at its own path, as at the
+		// system locations, not with the warning that it has no rows.
+		for _, abs := range found.dropped {
+			rows = append(rows, row{ProjectPath: abs, Warning: capped})
+		}
 	}
 	for _, env := range found.environments {
 		if q.out.full() {
@@ -489,6 +503,9 @@ type environmentSet struct {
 	seen         map[string]struct{}
 	environments []environment
 	truncated    bool
+	// dropped are the absolute paths of the environments wanted accepted and the cap left out,
+	// each once, kept only when wanted is not nil, as each is then a path the query names.
+	dropped []string
 }
 
 // newEnvironmentSet returns an empty set below root. wanted, when not nil, picks the environments
@@ -512,6 +529,10 @@ func (set *environmentSet) add(rel, source string) {
 	}
 	if len(set.environments) >= maxEnvironmentsPerHome {
 		set.truncated = true
+		if set.wanted != nil {
+			set.seen[rel] = struct{}{}
+			set.dropped = append(set.dropped, abs)
+		}
 		return
 	}
 	set.seen[rel] = struct{}{}

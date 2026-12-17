@@ -983,3 +983,43 @@ func TestARecordWithNaNIsUnsupported(t *testing.T) {
 			got, warned)
 	}
 }
+
+// TestANamedHomeEnvironmentPastTheCapGetsTheCap: a project_path constraint naming more home
+// environments than one location reads answers each one the cap left out with the cap, at its
+// own path, not with the warning that the path has no rows.
+func TestANamedHomeEnvironmentPastTheCapGetsTheCap(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	envs := filepath.Join(home, "miniforge3", envsDir)
+	var named []string
+	for index := range maxEnvironmentsPerHome + 1 {
+		named = append(named, filepath.Join(envs, fmt.Sprintf("e%04d", index)))
+	}
+	last := named[len(named)-1]
+	writeRecord(t, last, "zlib", "1.3.1", "0")
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", named...))
+	var atLast []string
+	for _, r := range rows {
+		if r["project_path"] == last {
+			atLast = append(atLast, r["warning"])
+		}
+	}
+	if len(atLast) != 1 || !strings.Contains(atLast[0], "more conda environments") {
+		t.Errorf("rows at %s = %q, want only the environments cap", last, atLast)
+	} // Without a constraint the cap is one row at the home.
+	for _, path := range named {
+		if err := os.MkdirAll(filepath.Join(path, condaMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var capped []string
+	for _, r := range rows {
+		if strings.Contains(r["warning"], "more conda environments") {
+			capped = append(capped, r["project_path"])
+		}
+	}
+	if len(capped) != 1 || capped[0] != home {
+		t.Errorf("unconstrained: cap rows at %q, want one at %s", capped, home)
+	}
+}
