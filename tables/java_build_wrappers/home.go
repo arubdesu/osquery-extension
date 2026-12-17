@@ -503,7 +503,8 @@ func mavenFileName(entry, name string) (string, bool) {
 // directory's name derives from counts. With several, each names a URL that used the directory,
 // and a marker for some of them and not others leaves installed undecided. A lock that cannot be
 // inspected may be one that names a marker, so a marker found without it leaves installed
-// undecided.
+// undecided. A marker that counts and cannot be inspected leaves installed undecided as well,
+// even beside a regular one, as Gradle opens only the one its URL names.
 func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
 	var lock []string
 	lockUndecided, regularLock := false, false
@@ -550,10 +551,10 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 		}
 		return file + ".ok", named
 	})
-	if (lockUndecided || len(lock) > 1 && markers < len(lock)) && markers > 0 {
+	if undecided || (lockUndecided || len(lock) > 1 && markers < len(lock)) && markers > 0 {
 		return false, true
 	}
-	return markers > 0, undecided && markers == 0
+	return markers > 0, false
 }
 
 // cutSuffixFold is strings.CutSuffix with the suffix matched in any case.

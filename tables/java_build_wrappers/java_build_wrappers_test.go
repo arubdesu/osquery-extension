@@ -866,3 +866,25 @@ func TestMavenCoreJarNameOutsideTheGrammar(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }
+
+// TestAnUnreadMarkerBesideARegularOneIsUndecided: without a lock, the URL's file name is not
+// known, so a marker that cannot be opened beside a regular one may be the one Gradle opens.
+func TestAnUnreadMarkerBesideARegularOneIsUndecided(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a mode of 0 does not stop this account opening a file")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/abc123/"
+	layout := map[string]string{g + "gradle-8.5-bin.zip.ok": "", g + "gradle-8.5-bin.tar.ok": ""}
+	maps.Copy(layout, gradleLib(t, g+"gradle-8.5", "8.5", "8.5"))
+	homeLayout(t, home, layout)
+	path := filepath.Join(home, filepath.FromSlash(g+"gradle-8.5-bin.tar.ok"))
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "abc123  0" || !strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
