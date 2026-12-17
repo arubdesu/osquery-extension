@@ -291,10 +291,11 @@ func javaRegName(authority string) bool {
 
 // javaIPv6Server returns [address]:port as safeUri writes it back when parseServer reads authority
 // as user information, an IPv6 literal with an optional scope of letters, digits, _ and ., and a
-// port, and false when it does not.
+// port, and false when it does not. User information is checked as javaRegName checks a registry
+// name, which, without the @ the cut removes, is what parseServer accepts in user information.
 func javaIPv6Server(authority string) (string, bool) {
 	if userinfo, afterUserinfo, hasUserinfo := strings.Cut(authority, "@"); hasUserinfo {
-		if !onlyCharsOrEscapes(userinfo, userinfoChars) {
+		if !javaRegName(userinfo) {
 			return "", false
 		}
 		authority = afterUserinfo
