@@ -327,7 +327,9 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		url := readMavenURL(rawURL)
 		entry.URLCredential = url.credential
 		entry.Host = url.host
-		if url.oversized || (url.hierarchical && url.host == "") {
+		// A URL whose file name this table cannot take as the jar does, such as a relative path
+		// or one with a byte outside ASCII before its last segment, lists no name or version.
+		if url.oversized || (url.hierarchical && url.host == "") || url.mavenSegment == "" {
 			dropped++
 		}
 		if url.parsed && strings.HasPrefix(url.mavenSegment, mvndPrefix) {

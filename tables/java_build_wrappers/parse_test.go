@@ -538,6 +538,20 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 	}
 }
 
+// TestMavenURLWithoutAFileName: a relative path, which the jar resolves beside the properties
+// file, and a path with a byte outside ASCII before its last segment, which Paths.get refuses on
+// a system whose file name encoding cannot represent it, list no name and are counted in
+// values_dropped, so the row is incomplete.
+func TestMavenURLWithoutAFileName(t *testing.T) {
+	for _, url := range []string{"../apache-maven-3.9.6-bin.zip", "https://h.example.com/caf%C3%A9/apache-maven-3.9.6-bin.zip"} {
+		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
+		if entry := parsedFile.Value.entry; entry.DistributionName != "" || entry.Version != "" ||
+			findingCodes(parsedFile)[warnValuesDropped] != 1 {
+			t.Errorf("%s: got %+v, findings %v", url, entry, parsedFile.Findings)
+		}
+	}
+}
+
 // TestFIPSOnlyKeepsRows: with GODEBUG=fips140=only MD5 is refused, so a Gradle row is listed
 // without its directory name, counted in values_dropped, and a Maven row is unaffected. The
 // mode is fixed at startup, so the test runs itself again with it set.
