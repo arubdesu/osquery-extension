@@ -304,7 +304,9 @@ func parseInstallRecord(data []byte) ([]installed, parseResult) {
 // differ, and marks the executables of keys that may be one as not established. Keys are grouped
 // by name and version, so the work is linear: within a group, equal canonical sources are one
 // PackageId, and so are sources rust-url parses to one URL (urlIdentity), and a source this table
-// does not canonicalize may equal any other.
+// does not canonicalize may equal any other. Both relations join keys into one set (a union-find
+// over the group), so a key equal to one key by its canonical source and to another by its URL
+// joins all three, and the first key of each set is the one listed.
 func mergeInstalls(installs []installed, result *parseResult) []installed {
 	groups := map[string][]int{}
 	for index, install := range installs {
@@ -313,6 +315,24 @@ func mergeInstalls(installs []installed, result *parseResult) []installed {
 	}
 	doubtful := make([]bool, len(installs))
 	removed := make([]bool, len(installs))
+	parent := make([]int, len(installs))
+	for index := range parent {
+		parent[index] = index
+	}
+	find := func(index int) int {
+		for parent[index] != index {
+			parent[index] = parent[parent[index]]
+			index = parent[index]
+		}
+		return index
+	}
+	union := func(first, second int) {
+		first, second = find(first), find(second)
+		if second < first {
+			first, second = second, first
+		}
+		parent[second] = first
+	}
 	for _, members := range groups {
 		if len(members) < 2 {
 			continue
@@ -326,27 +346,32 @@ func mergeInstalls(installs []installed, result *parseResult) []installed {
 			parts := strings.SplitN(installs[index].key, " ", 3)
 			parsed, decided := urlIdentity(strings.TrimSuffix(strings.TrimPrefix(parts[len(parts)-1], "("), ")"))
 			unknown = unknown || key == ""
-			first, seen := firstByKey[key]
-			if byURL, sameURL := firstByURL[parsed]; !seen && decided && sameURL {
-				first, seen = byURL, true
-			}
-			if seen {
-				removed[index], doubtful[first] = true, true
-				// Which key's host Cargo fetched from is not established.
-				if installs[first].entry.Host != installs[index].entry.Host {
-					installs[first].entry.Host = ""
+			if key != "" {
+				if first, seen := firstByKey[key]; seen {
+					union(first, index)
+				} else {
+					firstByKey[key] = index
 				}
-				index = first
 			}
-			if _, present := firstByKey[key]; key != "" && !present {
-				firstByKey[key] = index
-			}
-			if _, present := firstByURL[parsed]; decided && !present {
-				firstByURL[parsed] = index
+			if decided {
+				if first, seen := firstByURL[parsed]; seen {
+					union(first, index)
+				} else {
+					firstByURL[parsed] = index
+				}
 			}
 		}
 		for _, index := range members {
 			doubtful[index] = doubtful[index] || unknown
+			root := find(index)
+			if root == index {
+				continue
+			}
+			removed[index], doubtful[root] = true, true
+			// Which key's host Cargo fetched from is not established.
+			if installs[root].entry.Host != installs[index].entry.Host {
+				installs[root].entry.Host = ""
+			}
 		}
 	}
 	merged := make([]installed, 0, len(installs))

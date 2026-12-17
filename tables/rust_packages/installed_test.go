@@ -445,6 +445,10 @@ func TestRound4InstallRecords(t *testing.T) {
 	}
 	const bat = "bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)"
 	const badRipgrep = "ripgrep 14.1.1 (registry+https://:::/bad)"
+	want := map[string][]string{
+		"an unchecked key of another listed package": {"bat", "ripgrep"},
+		"the same unchecked key in both files":       {"ripgrep"},
+	}
 	for name, files := range map[string][2]string{
 		"an unchecked key of another listed package": {"[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n\"" + bat + "\" = [\"bat\"]\n",
 			`{"installs":{"` + bat + `":` + installInfo(`"bat"`, `"fast"`, "debug") + `,"` + badRipgrep + `":` +
@@ -456,11 +460,34 @@ func TestRound4InstallRecords(t *testing.T) {
 		warned := slices.ContainsFunc(warnings(rows), func(warning string) bool {
 			return strings.HasPrefix(warning, installDetailsFile+": "+warnSentences[warnValuesUnchecked])
 		})
+		var names []string
+		for _, r := range rows {
+			if r["package_name"] != "" {
+				names = append(names, r["package_name"])
+			}
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, want[name]) || !warned {
+			t.Errorf("%s: packages = %v, warned = %v, want %v and an unchecked .crates2.json value", name,
+				names, warned, want[name])
+		}
 		for _, r := range rows {
 			if r["package_name"] != "" && (r["install_profile"] != "" || r["install_features"] != "") || !warned {
 				t.Errorf("%s: rows = %v, want no build details and an unchecked .crates2.json value", name, rows)
 				break
 			}
 		}
+	}
+}
+
+// TestInstallKeysMergeTransitively: a key equal to one key by its canonical source and to another
+// by the URL rust-url parses joins all three into one row, as Cargo's map keeps one PackageId.
+func TestInstallKeysMergeTransitively(t *testing.T) {
+	installs, result := parseInstallRecord([]byte("[v1]\n" +
+		"\"foo 1.0.0 (registry+https://EXAMPLE.COM/a/)\" = [\"a\"]\n" +
+		"\"foo 1.0.0 (registry+https://example.com/a)\" = [\"b\"]\n" +
+		"\"foo 1.0.0 (registry+https://example.com/a/)\" = [\"c\"]\n"))
+	if len(installs) != 1 || installs[0].entry.BinariesKnown || result.Unchecked == 0 {
+		t.Errorf("installs = %+v, result = %+v, want one row with no executables", installs, result)
 	}
 }
