@@ -36,12 +36,13 @@ const (
 
 // pinPE reads image's DOS header, PE signature, COFF file header, optional header and section
 // headers, size bytes long, as one block from the file's start, and reports whether debug/pe may
-// parse it: a block inside the file and inside maxPEHeaderBytes, with the PE signature where the
-// DOS header says, and at most maxPESections sections. The reader it returns serves that block as
-// read, except with the COFF symbol table's offset and count zeroed, so debug/pe reads neither
-// symbols nor string table, and in each section header the relocations' offset and count zeroed,
-// and a long name, one starting with a slash, zeroed, since without a string table debug/pe
-// cannot look it up. A read error, such as the byte budget's refusal, is returned.
+// parse it: a block inside the file and inside maxPEHeaderBytes, starting with the "MZ" magic in
+// both the DOS header and the block, with the PE signature where the DOS header says, and at
+// most maxPESections sections. The reader it returns serves that block as read, except with the
+// COFF symbol table's offset and count zeroed, so debug/pe reads neither symbols nor string
+// table, and in each section header the relocations' offset and count zeroed, and a long name,
+// one starting with a slash, zeroed, since without a string table debug/pe cannot look it up. A
+// read error, such as the byte budget's refusal, is returned.
 func pinPE(image io.ReaderAt, size int64) (io.ReaderAt, bool, error) {
 	var dos [peDOSHeaderSize]byte
 	if size < int64(len(dos)) {
@@ -49,6 +50,12 @@ func pinPE(image io.ReaderAt, size int64) (io.ReaderAt, bool, error) {
 	}
 	if err := readAll(image, dos[:], 0); err != nil {
 		return nil, false, err
+	}
+	// The format was decided from an earlier read, and debug/buildinfo chooses its parser by the
+	// magic it reads, so a file rewritten since with another format's magic would reach that
+	// format's parser unpinned.
+	if string(dos[:2]) != "MZ" {
+		return nil, false, nil
 	}
 	signature := int64(binary.LittleEndian.Uint32(dos[peSignatureOffset:]))
 	if signature+peFileHeaderSize > min(size, maxPEHeaderBytes) {
@@ -66,9 +73,10 @@ func pinPE(image io.ReaderAt, size int64) (io.ReaderAt, bool, error) {
 	if err := readAll(image, block, 0); err != nil {
 		return nil, false, err
 	}
-	// The block is read again from the file's start, so its own header must state the layout
-	// checked above.
-	if int64(binary.LittleEndian.Uint32(block[peSignatureOffset:])) != signature {
+	// The block is read again from the file's start, so its own header must have the magic and
+	// state the layout checked above.
+	if string(block[:2]) != "MZ" ||
+		int64(binary.LittleEndian.Uint32(block[peSignatureOffset:])) != signature {
 		return nil, false, nil
 	}
 	header := block[signature : signature+peFileHeaderSize]

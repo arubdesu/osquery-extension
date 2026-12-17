@@ -145,3 +145,54 @@ func TestARealGoPEReportsItsVersion(t *testing.T) {
 		t.Errorf("found %+v, want module path example.com/pe", found.version)
 	}
 }
+
+// TestAFileRewrittenToPEAfterItsFormatIsNotParsedAsELF: a file classified as ELF from its first
+// bytes and rewritten before its headers are read, into a PE file whose DOS header reads as an
+// ELF header with no tables, would pass pinELF's checks, and debug/buildinfo, which chooses its
+// parser by the magic it reads, would give the PE file to debug/pe unpinned, which copies its
+// 2,048 symbols' 64 KiB name, 128 MiB. pinELF refuses bytes without the ELF magic, so it
+// allocates nothing like that.
+func TestAFileRewrittenToPEAfterItsFormatIsNotParsedAsELF(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
+	// e_lfanew's low 16 bits are e_shnum, so a signature at 64 KiB gives the ELF header no
+	// sections.
+	const signatureAt = 1 << 16
+	image := withLongString(craftedPE(signatureAt, 1), signatureAt, 2048, 64<<10)
+	image[4], image[5] = 2, 1 // ELFCLASS64, ELFDATA2LSB
+	if _, parse, err := pinELF(bytes.NewReader(image), int64(len(image))); err != nil || parse {
+		t.Errorf("pinELF = %v, %v, want no parse", parse, err)
+	}
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	})
+	if allocated > 16<<20 || found.version.source != "" || !found.finding.Empty() {
+		t.Errorf("allocated %d bytes, found %+v, want at most 16 MiB, no version, no finding",
+			allocated, found)
+	}
+}
+
+// TestAPEWithoutTheMZMagicIsNotParsed: pinPE refuses a file whose DOS header, or whose block read
+// again from the file's start, does not start with "MZ", since debug/buildinfo would give bytes
+// with another format's magic to that format's parser, unpinned.
+func TestAPEWithoutTheMZMagicIsNotParsed(t *testing.T) {
+	good := craftedPE(128, 1)
+	elf := append([]byte(nil), good...)
+	copy(elf, "\x7fELF")
+	if _, parse, err := pinPE(bytes.NewReader(good), int64(len(good))); err != nil || !parse {
+		t.Fatalf("pinPE of a PE file = %v, %v, want a parse", parse, err)
+	}
+	for name, stages := range map[string][][]byte{
+		"DOS header": {elf},
+		// The DOS header and the COFF file header are read before the block.
+		"block read again": {good, good, elf},
+	} {
+		reader := &stagedReader{stages: stages}
+		if _, parse, err := pinPE(reader, int64(len(good))); err != nil || parse {
+			t.Errorf("%s without MZ: pinPE = %v, %v, want no parse", name, parse, err)
+		}
+	}
+}

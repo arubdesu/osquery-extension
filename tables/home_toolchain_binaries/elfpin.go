@@ -55,10 +55,9 @@ func (reader pinnedReader) ReadAt(buffer []byte, offset int64) (int, error) {
 
 // pinELF reads image's ELF header, program headers, section headers and section name table,
 // each inside the image's size bytes, and reports whether debug/elf may parse it: a header
-// debug/elf reads as this does, with no extended section, program header or name table counts,
-// at most maxELFSections sections and maxELFPrograms program headers, each of the size its class
-// defines, and an uncompressed name
-// table of at most maxELFNameTable bytes whose names, as debug/elf copies them, total at most
+// starting with the ELF magic that debug/elf reads as this does, with no extended section,
+// program header or name table counts, at most maxELFSections sections and maxELFPrograms
+// program headers, each of the size its class defines, and an uncompressed name table of at most maxELFNameTable bytes whose names, as debug/elf copies them, total at most
 // maxELFNameBytes, with no two of the header, the program headers, the section headers and the
 // name table overlapping. The reader it returns serves those bytes as read here. A read error,
 // such as the byte budget's refusal, is returned.
@@ -66,6 +65,12 @@ func pinELF(image io.ReaderAt, size int64) (io.ReaderAt, bool, error) {
 	header := make([]byte, 64)
 	if err := readAll(image, header[:52], 0); err != nil {
 		return nil, false, err
+	}
+	// The format was decided from an earlier read, and debug/buildinfo chooses its parser by the
+	// magic it reads from these bytes, so a file rewritten since with another format's magic would
+	// reach that format's parser unpinned.
+	if string(header[:4]) != "\x7fELF" {
+		return nil, false, nil
 	}
 	var order binary.ByteOrder
 	switch header[5] {
