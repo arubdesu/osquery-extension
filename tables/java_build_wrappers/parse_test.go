@@ -639,6 +639,7 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 		"mvnd tar.gz":           {"https://h.example.com/maven-mvnd-1.0.2-bin.tar.gz", toolMvnd, "", "", "maven-mvnd-1.0.2-bin.tar"},
 		"file URL with a drive": {"file:///C:/m/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 		"path of segments":      {"https://h.example.com/repo/mirror/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"drive and two slashes": {"file:///C://apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 	} {
 		entry := parseMaven([]byte("distributionUrl=" + testCase.url + "\n")).Value.entry
 		if entry.Tool != testCase.tool || entry.Version != testCase.version ||

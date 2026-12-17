@@ -223,8 +223,11 @@ func gradleURLHash(url string) string {
 // file name from it than on macOS and Linux, at jdk-21-ga (WindowsPathParser): a character below
 // U+0020 or one of <>:"|?*, a segment that ends in a space, a backslash, which separates segments
 // there, or a leading //, which starts a UNC path. WindowsUriSupport removes the / before a file:
-// URL's drive, as in /C:/.
+// URL's drive, as in /C:/, so /C://a is the absolute path C:\a there.
 func windowsPathDiffers(path string, file bool) bool {
+	if strings.HasPrefix(path, "//") {
+		return true
+	}
 	if file && len(path) > 2 && path[0] == '/' && isLetter(path[1]) && path[2] == ':' {
 		path = path[3:]
 	}
@@ -233,7 +236,7 @@ func windowsPathDiffers(path string, file bool) bool {
 			return true
 		}
 	}
-	return strings.HasPrefix(path, "//") || strings.Contains(path+"/", " /")
+	return strings.Contains(path+"/", " /")
 }
 
 // regNameChars are the characters of a registry-based authority (reg_name) in java.net.URI.
