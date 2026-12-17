@@ -855,7 +855,10 @@ func (rd reader) own(loc location, dirRel string, dir gradleDir, tally *gradleTa
 		}
 		return true, halted
 	}
-	tally.refused++
+	// A release link the survey counted stays counted once.
+	if !slices.Contains(dir.outsideNames, releaseFile) {
+		tally.refused++
+	}
 	return true, false
 }
 
