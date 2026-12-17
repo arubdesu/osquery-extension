@@ -1291,10 +1291,12 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 // TestAStopBeforeTheHistoryIsReadAgainIsAStop: a stop before either of the second reads of the
 // history and pixi's marker opens nothing more, leaves the rows incomplete without linked_by, and
 // reports the stop rather than a changed history. The history establishes conda, so each case
-// reaches the recheck: the first stops before the history's second read, the second before the
-// marker's, where a missing check would leave the absent marker read as unchanged and keep conda.
+// reaches the recheck: the first stops before the history's time is read, so it is read once,
+// the second before the marker's second read, after the history's time read and second read, so
+// it is opened three times, where a missing check would leave the absent marker read as unchanged
+// and keep conda.
 func TestAStopBeforeTheHistoryIsReadAgainIsAStop(t *testing.T) {
-	for _, stopAt := range []int{1, 2} {
+	for stopAt, reads := range map[int]int{1: 1, 2: 3} {
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
 		writeRecord(t, env, "demo", "1.0", "0")
@@ -1312,17 +1314,17 @@ func TestAStopBeforeTheHistoryIsReadAgainIsAStop(t *testing.T) {
 			return false, nil
 		}
 		cont := func() bool {
-			return !recordRead || (stopAt == 2 && historyReads < 2)
+			return !recordRead || (stopAt == 2 && historyReads < 3)
 		}
 		rows, stopped := environmentRows(home, "", fsscan.ClassNone,
 			environment{rel: filepath.Join(".conda", "envs", "e"), abs: env, source: sourceHomeLocation},
 			cont, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
 		seams = saved
 		if !stopped || len(rows) != 1 || rows[0].ScanComplete || rows[0].Entry.LinkedBy != "" ||
-			historyReads != stopAt {
+			historyReads != reads {
 			t.Errorf("stop at %d: rows %+v, stopped %v, history read %d times, want one incomplete "+
 				"row without linked_by, a stop, and the history read %d times",
-				stopAt, rows, stopped, historyReads, stopAt)
+				stopAt, rows, stopped, historyReads, reads)
 		}
 	}
 }
@@ -1712,8 +1714,8 @@ func TestARecordReplacedAfterItWasReadHasNoTool(t *testing.T) {
 	t.Cleanup(func() { seams = saved })
 	historyReads := 0
 	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		// The history is read a second time after the records, when the record is replaced by
-		// another one with other bytes, older than the history.
+		// The history's time is read after the records, when the record is replaced by another
+		// one with other bytes, older than the history, before the history is read again.
 		if filepath.Base(file.Name()) == filepath.Base(historyFile) {
 			if historyReads++; historyReads == 2 {
 				restored := record + ".restored"
@@ -1728,7 +1730,7 @@ func TestARecordReplacedAfterItWasReadHasNoTool(t *testing.T) {
 	}
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
-	if historyReads != 2 || len(got) != 1 || got[0] != "zlib@1.3.1 home_location  0" ||
+	if historyReads != 3 || len(got) != 1 || got[0] != "zlib@1.3.1 home_location  0" ||
 		!strings.Contains(warned, "modified later") {
 		t.Errorf("history read %d times, packages %q, warnings %q, want zlib without linked_by and counted",
 			historyReads, got, warned)
