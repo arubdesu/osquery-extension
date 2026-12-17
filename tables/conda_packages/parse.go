@@ -42,6 +42,10 @@ const (
 	// or unlinked over an environment's life. A base environment updated for years reaches a
 	// few MiB.
 	maxHistorySize = 16 << 20
+	// maxHistoryEntries bounds the revisions, and the distinct dists, a history is read with, as
+	// the read cap admits millions of short lines. A real history has a revision for each change
+	// to the environment and a dist for each package build it ever linked, a few thousand of each.
+	maxHistoryEntries = 100000
 	// maxJSONDepth bounds the objects and arrays a record nests, checked before it is decoded.
 	// paths_data nests three deep and link two.
 	maxJSONDepth = 32
@@ -547,8 +551,8 @@ const libmambaCondaVersion = "3.8.0"
 // historyResult is what parseHistory made of an environment's conda-meta/history.
 type historyResult struct {
 	// undecided is a history that does not establish which tool linked each package: one that is
-	// not UTF-8, which conda cannot read, or one with a `# cmd:` line cmdSplittable does not
-	// accept.
+	// not UTF-8, which conda cannot read, one with a `# cmd:` line cmdSplittable does not
+	// accept, or one with more revisions or distinct dists than maxHistoryEntries.
 	undecided bool
 	// revisions counts the revision headers, `==> <date> <==`.
 	revisions int
@@ -648,11 +652,16 @@ func parseHistory(data []byte) historyResult {
 	// unsplit is a `# cmd:` line in a revision that this table does not split into words as
 	// conda does, see cmdSplittable, which leaves the whole history undecided.
 	unsplit := false
+	// overflow is a history with more revisions or distinct dists than maxHistoryEntries, which
+	// is undecided, and nothing more is kept once it is reached.
+	overflow := false
 	pyLines(string(data), func(line string) {
 		text := strings.TrimFunc(line, pyIsSpace)
 		current := len(revisions) - 1
 		switch {
-		case text == "":
+		case overflow || text == "":
+		case historyHeaderRe.MatchString(text) && len(revisions) == maxHistoryEntries:
+			overflow = true
 		case historyHeaderRe.MatchString(text):
 			revisions = append(revisions, revision{})
 		case current < 0:
@@ -676,11 +685,15 @@ func parseHistory(data []byte) historyResult {
 				subdir = historySubdir(dist[:cut])
 				dist = dist[cut+2:]
 			}
+			if _, seen := mentions[dist]; !seen && len(mentions) == maxHistoryEntries {
+				overflow = true
+				return
+			}
 			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
 				subdir: subdir}
 		}
 	})
-	if unsplit {
+	if unsplit || overflow {
 		return historyResult{undecided: true, linkedBy: map[string]string{},
 			versionUnknown: map[string]bool{}}
 	}

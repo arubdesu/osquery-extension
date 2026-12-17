@@ -395,6 +395,28 @@ func TestParseHistoryReadsLinesAsCondaDoes(t *testing.T) {
 	}
 }
 
+// TestParseHistoryBoundsWhatItKeeps: a history with more revisions, or more distinct dists, than
+// maxHistoryEntries is undecided, so what it keeps does not grow with the number of short lines
+// the read cap admits.
+func TestParseHistoryBoundsWhatItKeeps(t *testing.T) {
+	var dists, headers strings.Builder
+	dists.WriteString("==> 2026-01-01 00:00:00 <==\n# cmd: conda install x\n# conda version: 26.11.0\n")
+	for index := range maxHistoryEntries + 1 {
+		dists.WriteString("+x" + strconv.Itoa(index) + "-1-0\n")
+		headers.WriteString("==> 2026-01-01 00:00:00 <==\n")
+	}
+	for name, history := range map[string]string{"dists": dists.String(), "revisions": headers.String()} {
+		if got := parseHistory([]byte(history)); !got.undecided || len(got.linkedBy) != 0 {
+			t.Errorf("%s: undecided %v with %d dists kept, want undecided and none kept", name,
+				got.undecided, len(got.linkedBy))
+		}
+	}
+	within := "==> 2026-01-01 00:00:00 <==\n# cmd: conda install x\n# conda version: 26.11.0\n+x-1-0\n"
+	if got := parseHistory([]byte(within)); got.undecided || got.linkedBy["x-1-0"] != linkedByConda {
+		t.Errorf("within the bound: %+v, want x linked by conda", got)
+	}
+}
+
 // TestRevisionToolIsLinear: a command of many short arguments costs time in proportion to its
 // length, not its square.
 func TestRevisionToolIsLinear(t *testing.T) {
