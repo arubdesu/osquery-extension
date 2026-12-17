@@ -223,3 +223,30 @@ func TestMavenPartFileCase(t *testing.T) {
 		t.Errorf("rows = %v, want %s", got, want)
 	}
 }
+
+// TestMavenDecidedListingTruncatedAndLink: a 64-digit directory is installed whatever it holds,
+// so a listing past its cap that also refused a link leaves the row incomplete with both
+// findings, and the truncation sentence names the directory, not only the folder.
+func TestMavenDecidedListingTruncatedAndLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := ".m2/wrapper/dists/apache-maven-3.9.6/" + strings.Repeat("a", 64) + "/"
+	layout := map[string]string{dir + "bin/mvn.cmd": "@echo off", "elsewhere": "",
+		".m2/wrapper/dists/apache-maven-3.9.9/7f8e9d0c/bin/mvn": "#!/bin/sh",
+		".m2/wrapper/dists/apache-maven-3.9.9/7f8e9d0c/lib":     "/"}
+	for index := 0; index <= maxHashEntries; index++ {
+		layout[fmt.Sprintf("%sf%04d", dir, index)] = ""
+	}
+	homeLayout(t, home, layout)
+	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(dir+"000_link"))); err != nil {
+		t.Fatal(err)
+	}
+	got, found := homeRowsIn(t, home, "version", "installed", "scan_complete")
+	if strings.Join(got, ",") != "3.9.6 1 0,3.9.9 1 1" || !strings.Contains(found, "symbolic link") ||
+		!strings.Contains(found, warnSentences[warnEntriesTruncated]) ||
+		!strings.Contains(warnSentences[warnEntriesTruncated], "distribution directory") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}

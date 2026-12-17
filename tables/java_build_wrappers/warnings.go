@@ -46,8 +46,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesDropped: "values in this file, or names on disk, are not in a form this table " +
 		"reads exactly or contain a known credential format, so they are not reported, and the " +
 		"row is listed without them",
-	warnEntriesTruncated: "this folder has more entries than this scan reads, so distributions " +
-		"past the limit are not listed",
+	warnEntriesTruncated: "this folder, or a distribution directory in it, has more entries than " +
+		"this scan reads, so distributions or files past the limit are not read, and the rows " +
+		"they could change are incomplete",
 	warnInstallUndecided: "a distribution directory in this folder has a marker, directory or " +
 		"jar that is a symbolic link or could not be read, or files that do not settle the " +
 		"answer, such as markers for only some of its locks, two jars of one kind, or a jar that " +

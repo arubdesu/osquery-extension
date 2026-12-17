@@ -289,12 +289,13 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		// entries unread, so the row is incomplete and the listing is a finding.
 		if !undecided && !listed && !scan.stopped {
 			partial = true
-			switch {
-			case err != nil:
+			if err != nil {
 				scan.own = append(scan.own, listFailure(err))
-			case links > 0:
+			}
+			if links > 0 {
 				scan.own = append(scan.own, projectscan.Warning{Code: projectscan.WarnSourceLinkRefused})
-			default:
+			}
+			if truncated {
 				scan.own = append(scan.own, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxHashEntries})
 			}
 		}

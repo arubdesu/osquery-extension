@@ -120,7 +120,7 @@ What each wrapper does:
 
 A project whose properties file sets `alwaysDownload` or `alwaysUnpack`, or a `zipStorePath` other than the one the directory's files show, makes the jar download, unpack or look elsewhere, and `installed` describes a run without them. The archive and downloads are opened by the path the jar opens, so on a filesystem that matches names in any case, `corp-maven.PART` is the download `corp-maven.part`, and on a case-sensitive one it is not.
 
-`distribution_version` is read from the URL directory itself when only a script can run against it, and from its one directory otherwise, whatever that directory is named, `bin` and `mvn` included. A Maven `distribution_name` is reported when `<name>` is in the naming rule of an official distribution, or when only the jar can run against a directory listed in full, as the jar names it from the URL's path. Any other name is counted in `values_dropped`. A directory whose listing refused a link or was cut short while `installed` is still decided, such as one only `only-mvnw` can run against, is reported with its row incomplete and the listing in a warning row, not in `distribution_install_undecided`.
+`distribution_version` is read from the URL directory itself when only a script can run against it, and from its one directory otherwise, whatever that directory is named, `bin` and `mvn` included. A Maven `distribution_name` is reported when `<name>` is in the naming rule of an official distribution, or when only the jar can run against a directory listed in full, as the jar names it from the URL's path. Any other name is counted in `values_dropped`. A directory whose listing refused a link or was cut short while `installed` is still decided, such as one only `only-mvnw` can run against, is reported with its row incomplete and each finding of the listing in a warning row, `source_link_refused` for a refused link and `entries_truncated` for a listing cut short, both when both happen, not in `distribution_install_undecided`.
 
 #### The version a distribution's files state
 
@@ -192,7 +192,7 @@ Every warning row contains one sentence from the fixed list in `warnings.go` and
 | `wrapper_properties_undecided` | the Java releases a wrapper can run on read this properties file differently | a properties file Java 8 and Java 21 read differently |
 | `maven_wrapper_readers_differ` | the wrapper jar, the mvnw script and mvnw.cmd read | a Maven file, `count=` keys |
 | `values_dropped` | values in this file, or names on disk | a file or folder, `count=` values |
-| `entries_truncated` | this folder has more entries than this scan reads | a folder, `limit=` |
+| `entries_truncated` | this folder, or a distribution directory in it, has more entries than this scan reads | a folder, `limit=` |
 | `distribution_install_undecided` | a distribution directory in this folder has a marker, directory or jar | a folder, `count=` |
 | `distribution_version_differs` | a distribution in this folder has names or files that state different versions | a folder, `count=` |
 | `distribution_hash_unavailable` | this process cannot compute MD5 | a Gradle properties file under `GODEBUG=fips140=only` |
@@ -209,7 +209,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | rows per query | 50,000 | `row_limit_reached_during_home` |
 | bytes per query | 64 MiB | `output_size_reached_during_home` |
 | distribution names in a folder, directories under one name | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
-| entries in one distribution directory | 1,000 | `distribution_install_undecided`, and that row is `0` |
+| entries in one distribution directory | 1,000 | `distribution_install_undecided` when that decides `installed`, otherwise `entries_truncated`, as for a Maven directory only `only-mvnw.cmd` or `only-mvnw` can run against, and that row is `0` |
 | entries in a distribution's `lib` | 4,000 | `distribution_install_undecided` |
 | the jar read for a version, and the entry in it | 16 MiB and 64 KiB | `distribution_install_undecided` |
 | `distributionUrl` | 2,048 bytes, past which nothing of it is reported but the credential column | `values_dropped` |
