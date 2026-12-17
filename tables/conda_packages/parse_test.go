@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // record returns a package record for openssl 3.4.0 with members replaced or added: a value of
@@ -192,7 +193,6 @@ func TestParseHistory(t *testing.T) {
 	}, "\r\n")
 	got := parseHistory([]byte(history))
 	want := map[string]string{
-		"python-2.7.18-0":          "",
 		"numpy-1.10.4-py27_0":      "",
 		"zlib-1.3.1-h8359307_2":    linkedByConda,
 		"openssl-3.4.0-h39f12f2_0": linkedByMamba,
@@ -206,6 +206,43 @@ func TestParseHistory(t *testing.T) {
 	if got := parseHistory([]byte("// not relevant for pixi but for `conda run -p`")); got.revisions != 0 ||
 		len(got.linkedBy) != 0 {
 		t.Errorf("pixi's history: %+v, want no revision", got)
+	}
+}
+
+// TestParseHistoryReadsLinesAsCondaDoes: a line before the first header is dropped, lines end
+// where str.splitlines ends them, Python's whitespace is stripped, a dist of a whole-state
+// revision names no tool, and a history that is not UTF-8 is undecided.
+func TestParseHistoryReadsLinesAsCondaDoes(t *testing.T) {
+	history := "+openssl-3.4.0-h0\n# cmd: /opt/bin/mamba install openssl\n" +
+		"==> 2026-01-01 00:00:00 <==\n# cmd: /opt/bin/conda install zlib\n# conda version: 26.11.0\n" +
+		"+zlib-1.0-h0\v+xz-5.6.3-h0\n\x1c+tk-8.6.13-h0\x1f\n" +
+		"==> 2015-01-01 00:00:00 <==\n# cmd: /opt/bin/conda install bzip2\n# conda version: 4.0.0\n" +
+		"bzip2-1.0.6-0\n"
+	got := parseHistory([]byte(history))
+	want := map[string]string{"zlib-1.0-h0": linkedByConda, "xz-5.6.3-h0": linkedByConda,
+		"tk-8.6.13-h0": linkedByConda, "bzip2-1.0.6-0": ""}
+	if got.undecided || got.revisions != 2 || !reflect.DeepEqual(got.linkedBy, want) {
+		t.Errorf("got %+v, want 2 revisions and %v", got, want)
+	}
+	if got := parseHistory([]byte("==> 2026-01-01 00:00:00 <==\n# cmd: conda install x\n" +
+		"# conda version: 26.11.0\n+x-1-0\xff\n")); !got.undecided || len(got.linkedBy) != 0 {
+		t.Errorf("not UTF-8: %+v, want undecided", got)
+	}
+}
+
+// TestRevisionToolIsLinear: a command of many short arguments costs time in proportion to its
+// length, not its square.
+func TestRevisionToolIsLinear(t *testing.T) {
+	cmd := "/opt/miniconda3/bin/conda install" + strings.Repeat(" zlib", 1<<18)
+	done := make(chan string, 1)
+	go func() { done <- revisionTool(cmd, "26.11.0") }()
+	select {
+	case got := <-done:
+		if got != linkedByConda {
+			t.Errorf("revisionTool = %q, want conda", got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("revisionTool did not finish a 1.25 MiB command within 20 seconds")
 	}
 }
 
@@ -225,6 +262,10 @@ func TestRevisionTool(t *testing.T) {
 		{"/opt/miniconda3/bin/conda create -n mamba python", "26.11.0", linkedByConda},
 		{"mamba install -n conda numpy", "1.5.9", linkedByMamba},
 		{"/opt/miniconda3/lib/python3.12/site-packages/conda/__main__.py install numpy", "26.11.0", linkedByConda},
+		{"/__main__.py install numpy", "26.11.0", ""},
+		{"conda/__main__.py install numpy", "26.11.0", linkedByConda},
+		{`C:\Miniconda3\Lib\site-packages\conda\__main__.py install numpy`, "26.11.0", linkedByConda},
+		{"/opt/x/__main__.py install numpy", "26.11.0", ""},
 	} {
 		if got := revisionTool(testCase.cmd, testCase.version); got != testCase.want {
 			t.Errorf("revisionTool(%q, %q) = %q, want %q", testCase.cmd, testCase.version, got,

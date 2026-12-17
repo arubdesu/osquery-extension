@@ -17,6 +17,7 @@ const (
 	warnRecordsVanished         warnCode = "conda_records_vanished"
 	warnSubdirNotStated         warnCode = "subdir_not_stated"
 	warnPixiMarkerUndecided     warnCode = "pixi_marker_undecided"
+	warnHistoryUndecided        warnCode = "conda_history_undecided"
 	warnEntriesDropped          warnCode = "entries_dropped"
 	warnValuesDropped           warnCode = "values_dropped"
 	warnEntriesTruncated        warnCode = "entries_truncated"
@@ -59,6 +60,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnPixiMarkerUndecided: "this environment has a pixi marker that is not an environment file " +
 		"this table establishes pixi reads, so which tool linked its packages is not " +
 		"established and linked_by is empty",
+	warnHistoryUndecided: "this environment's history is not UTF-8 text, which conda cannot " +
+		"read, so which tool linked its packages is not established and linked_by is empty",
 	warnEntriesDropped: "package records in this environment have a name, version or build " +
 		"outside the conda package grammar, longer than this table reports, or containing a " +
 		"known credential format, and are not listed",

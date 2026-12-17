@@ -421,3 +421,22 @@ func TestAMarkerNotEstablishedLeavesLinkedByEmpty(t *testing.T) {
 		t.Errorf("refused marker: packages %q, want openssl with no linked_by and incomplete", got)
 	}
 }
+
+// TestAHistoryNotUTF8LeavesLinkedByEmpty: a history conda cannot decode is a finding, and
+// establishes no tool.
+func TestAHistoryNotUTF8LeavesLinkedByEmpty(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /opt/bin/conda install openssl \xff\n# conda version: 26.11.0\n"+
+		"+conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), warnings(rows)
+	if len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" || len(warned) != 1 ||
+		!strings.HasPrefix(warned[0], historyFile+": ") {
+		t.Errorf("packages %q, warnings %q, want openssl with no linked_by, incomplete, and the "+
+			"history finding", got, warned)
+	}
+}

@@ -610,7 +610,12 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		seams.ReadOpts(maxHistorySize, owner))
 	switch {
 	case readErr == nil:
-		history, historyRead = parseHistory(data), true
+		history = parseHistory(data)
+		historyRead = !history.undecided
+		if history.undecided {
+			findings = append(findings, diag(historyFile,
+				projectscan.Warning{Code: warnHistoryUndecided}))
+		}
 	case absent(readErr):
 		hasHistory = false
 	default:

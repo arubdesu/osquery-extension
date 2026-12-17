@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
@@ -378,6 +379,9 @@ const libmambaCondaVersion = "3.8.0"
 
 // historyResult is what parseHistory made of an environment's conda-meta/history.
 type historyResult struct {
+	// undecided is a history conda cannot read, one that is not UTF-8, so which tool linked each
+	// package is not established.
+	undecided bool
 	// revisions counts the revision headers, `==> <date> <==`.
 	revisions int
 	// linkedBy maps each `<name>-<version>-<build>` whose last mention is a `+` line to the tool
@@ -385,14 +389,45 @@ type historyResult struct {
 	linkedBy map[string]string
 }
 
+// pySpace is the whitespace Python's str.strip, str.split and a `\s` in a str pattern take, the
+// characters str.isspace accepts: Go's unicode.IsSpace and the four separators U+001C to U+001F.
+const pySpace = `[\t-\r\x1c-\x20\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]`
+
 // historyHeaderRe, historyCmdRe and historyVersionRe match the lines conda's History.parse reads
-// (com_pat, conda_v_pat and sep_pat in conda/history.py at 26.11.0), on a line with its
-// surrounding whitespace removed.
+// (com_pat, conda_v_pat and sep_pat in conda/history.py at 26.11.0), with re.match, on a line with
+// its surrounding whitespace removed.
 var (
-	historyHeaderRe  = regexp.MustCompile(`^==>\s*(.+?)\s*<==`)
-	historyCmdRe     = regexp.MustCompile(`^#\s*cmd:\s*(.+)`)
-	historyVersionRe = regexp.MustCompile(`^#\s*conda version:\s*(.+)`)
+	historyHeaderRe  = regexp.MustCompile(`^==>` + pySpace + `*(.+?)` + pySpace + `*<==`)
+	historyCmdRe     = regexp.MustCompile(`^#` + pySpace + `*cmd:` + pySpace + `*(.+)`)
+	historyVersionRe = regexp.MustCompile(`^#` + pySpace + `*conda version:` + pySpace + `*(.+)`)
 )
+
+// pyIsSpace reports whether Python's str.isspace accepts r.
+func pyIsSpace(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) }
+
+// pyLines returns the lines of text as Python reads a file opened in text mode and splits it with
+// str.splitlines: universal newlines turn `\r\n` and `\r` into `\n`, and splitlines also ends a
+// line at `\v`, `\f`, U+001C to U+001E, U+0085, U+2028 and U+2029.
+func pyLines(text string) []string {
+	var lines []string
+	start := 0
+	for index := 0; index < len(text); {
+		char, size := utf8.DecodeRuneInString(text[index:])
+		switch char {
+		case '\n', '\r', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
+			lines = append(lines, text[start:index])
+			if char == '\r' && index+1 < len(text) && text[index+1] == '\n' {
+				size++
+			}
+			start = index + size
+		}
+		index += size
+	}
+	if start < len(text) {
+		lines = append(lines, text[start:])
+	}
+	return lines
+}
 
 // parseHistory reads conda-meta/history, the ledger conda and libmamba append a revision to each
 // time they change an environment: a `==> <date> <==` header, `# cmd: <argv joined by spaces>`,
@@ -402,6 +437,13 @@ var (
 // `<channel>::<name>-<version>-<build>`, or `<name>-<version>-<build>` in revisions conda wrote
 // before 4.3.
 //
+// The lines are read as History.parse reads them: the file decoded as UTF-8, which a file that is
+// not raises for, split into lines by pyLines, each stripped of Python's whitespace and skipped
+// when empty. A line before the first header is dropped, a comment included. In a revision, a line
+// starting with `#` is a comment, and any other line is part of the revision's content, a `+` or
+// `-` diff line or, in revisions conda wrote before diffs, a dist of the environment's whole
+// state, which names no tool that linked it.
+//
 // A revision's tool is mamba when its conda version is libmambaCondaVersion, which only libmamba
 // writes, so mamba 2 or micromamba. Otherwise conda's History class wrote it, which conda and
 // mamba 1 both use, and the tool is the one the program, argv[0], names: its last path component,
@@ -410,32 +452,43 @@ var (
 // a command in which argv[0] could name either conda or a mamba is left undetermined rather than
 // guessed, as is one whose first word names neither, such as conda-env or conda-build.
 func parseHistory(data []byte) historyResult {
+	if !utf8.Valid(data) {
+		return historyResult{undecided: true, linkedBy: map[string]string{}}
+	}
 	type mention struct {
 		revision int
 		linked   bool
+		// state is a dist a revision lists as part of the environment's whole state.
+		state bool
 	}
 	type revision struct{ cmd, version string }
 	var revisions []revision
 	mentions := make(map[string]mention)
-	current := -1
-	for len(data) > 0 {
-		var line []byte
-		line, data, _ = bytes.Cut(data, []byte("\n"))
-		text := strings.TrimSpace(string(line))
+	for _, line := range pyLines(string(data)) {
+		text := strings.TrimFunc(line, pyIsSpace)
+		current := len(revisions) - 1
 		switch {
+		case text == "":
 		case historyHeaderRe.MatchString(text):
 			revisions = append(revisions, revision{})
-			current = len(revisions) - 1
-		case current >= 0 && historyCmdRe.MatchString(text):
-			revisions[current].cmd = historyCmdRe.FindStringSubmatch(text)[1]
-		case current >= 0 && historyVersionRe.MatchString(text):
-			revisions[current].version = strings.TrimSpace(historyVersionRe.FindStringSubmatch(text)[1])
-		case strings.HasPrefix(text, "+"), strings.HasPrefix(text, "-"):
-			dist := text[1:]
+		case current < 0:
+			// History.parse adds a line to a revision only once there is one.
+		case strings.HasPrefix(text, "#"):
+			if match := historyCmdRe.FindStringSubmatch(text); match != nil {
+				revisions[current].cmd = match[1]
+			}
+			if match := historyVersionRe.FindStringSubmatch(text); match != nil {
+				revisions[current].version = strings.TrimFunc(match[1], pyIsSpace)
+			}
+		default:
+			dist, diff := text, text[0] == '+' || text[0] == '-'
+			if diff {
+				dist = text[1:]
+			}
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
 				dist = dist[cut+2:]
 			}
-			mentions[dist] = mention{revision: current, linked: text[0] == '+'}
+			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff}
 		}
 	}
 	tools := make([]string, len(revisions))
@@ -448,7 +501,7 @@ func parseHistory(data []byte) historyResult {
 			continue
 		}
 		tool := ""
-		if last.revision >= 0 {
+		if !last.state {
 			tool = tools[last.revision]
 		}
 		result.linkedBy[dist] = tool
@@ -470,16 +523,21 @@ func revisionTool(cmd, version string) string {
 	// be argv[0] too, a program path with a space in it, so a run whose last path component names
 	// a different tool leaves the revision undetermined. A later word that is only an argument,
 	// such as the environment name in `conda-env create -n mamba`, has a path before it in the
-	// same run and never names a tool on its own.
+	// same run and never names a tool on its own. The last two path separators are tracked as the
+	// command is scanned, so each run costs no more than its last component.
 	found := ""
+	last, previous := -1, -1
 	for end := 0; end <= len(cmd); end++ {
 		if end < len(cmd) && cmd[end] != ' ' && cmd[end] != '\t' {
+			if cmd[end] == '/' || cmd[end] == '\\' {
+				previous, last = last, end
+			}
 			continue
 		}
 		if end == 0 || cmd[end-1] == ' ' || cmd[end-1] == '\t' {
 			continue
 		}
-		tool := programTool(cmd[:end])
+		tool := programToolAt(cmd, end, last, previous)
 		if found == "" && tool == "" {
 			// The first word names no tool, so the program is not one of them, or its path has a
 			// space in it and is not established.
@@ -499,14 +557,23 @@ func revisionTool(cmd, version string) string {
 // `-script.py`, when that is conda, mamba or micromamba. `python -m conda` makes argv[0] the
 // module's `conda/__main__.py`, and its directory then names the tool.
 func programTool(program string) string {
-	if parent, isMain := strings.CutSuffix(program, "__main__.py"); isMain &&
-		(strings.HasSuffix(parent, "/") || strings.HasSuffix(parent, `\`)) {
-		program = parent[:len(parent)-1]
+	last, previous := -1, -1
+	for index := 0; index < len(program); index++ {
+		if program[index] == '/' || program[index] == '\\' {
+			previous, last = last, index
+		}
 	}
-	if cut := strings.LastIndexAny(program, `/\`); cut >= 0 {
-		program = program[cut+1:]
+	return programToolAt(program, len(program), last, previous)
+}
+
+// programToolAt is programTool for the program cmd[:end], whose last two path separators are at
+// last and previous, or -1 where there is none.
+func programToolAt(cmd string, end, last, previous int) string {
+	component := cmd[last+1 : end]
+	if component == "__main__.py" && last >= 0 {
+		component = cmd[previous+1 : last]
 	}
-	switch strings.TrimSuffix(strings.TrimSuffix(program, ".exe"), "-script.py") {
+	switch strings.TrimSuffix(strings.TrimSuffix(component, ".exe"), "-script.py") {
 	case "conda":
 		return linkedByConda
 	case "mamba", "micromamba":
