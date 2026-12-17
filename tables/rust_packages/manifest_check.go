@@ -2,6 +2,7 @@ package rust_packages
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -235,7 +236,7 @@ func editionAllows(edition, rustVersion string) bool {
 // than a dev-dependency, `?` only for an optional one, then `/` and a feature name. Each optional
 // dependency must be used. An implicit feature is taken only when legacy is set, an edition before
 // 2024 that the manifest writes, and in any other edition each optional dependency must have a
-// `dep:`. Features that reference each other in a cycle, and anything else, a feature-metadata
+// `dep:`. A feature that lists itself, and anything else, a feature-metadata
 // table included, are unresolved.
 func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
 	table, isTable := value.(map[string]any)
@@ -300,56 +301,23 @@ func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
 			return manifestUnresolved
 		}
 	}
-	if featureCycle(lists) {
+	if featureOnItself(lists) {
 		return manifestUnresolved
 	}
 	return manifestRead
 }
 
-// featureCycle reports whether the features reference each other in a cycle, `a = ["a"]`
-// included, which Cargo refuses when it resolves them (RequirementError::Cycle). A feature
-// references another by its name, and, as a superset of the edges Cargo follows, by the part
-// before the `/` of a dependency feature that is also a feature's name. The features no feature
-// references are removed one at a time (Kahn's algorithm), so the work is linear and nothing
-// recurses: any left over are in a cycle or reachable only from one.
-func featureCycle(lists map[string][]string) bool {
-	referenced := func(reference string) (string, bool) {
-		if strings.HasPrefix(reference, "dep:") {
-			return "", false
-		}
-		name, _, _ := strings.Cut(reference, "/")
-		name = strings.TrimSuffix(name, "?")
-		_, isFeature := lists[name]
-		return name, isFeature
-	}
-	incoming := make(map[string]int, len(lists))
-	for _, list := range lists {
-		for _, reference := range list {
-			if name, isFeature := referenced(reference); isFeature {
-				incoming[name]++
-			}
+// featureOnItself reports whether a feature lists its own name, `a = ["a"]`, which Cargo refuses
+// when it resolves the features (`RequirementError::Cycle` in `require_feature`). Cargo stops at a
+// feature it has already enabled, so features that reach each other through others, and a
+// dependency feature such as `serde/std` in a feature named `serde`, are not refused.
+func featureOnItself(lists map[string][]string) bool {
+	for name, list := range lists {
+		if slices.Contains(list, name) {
+			return true
 		}
 	}
-	var ready []string
-	for name := range lists {
-		if incoming[name] == 0 {
-			ready = append(ready, name)
-		}
-	}
-	removed := 0
-	for len(ready) > 0 {
-		name := ready[len(ready)-1]
-		ready = ready[:len(ready)-1]
-		removed++
-		for _, reference := range lists[name] {
-			if target, isFeature := referenced(reference); isFeature {
-				if incoming[target]--; incoming[target] == 0 {
-					ready = append(ready, target)
-				}
-			}
-		}
-	}
-	return removed != len(lists)
+	return false
 }
 
 // checkProfiles checks [profile]: the built-in profiles, each with the settings this table takes

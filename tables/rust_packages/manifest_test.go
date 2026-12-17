@@ -1121,7 +1121,8 @@ func TestADeclarationWithNoLockEdge(t *testing.T) {
 
 // TestRound6ManifestNarrowing: forms the allowlist read as complete, or as malformed, that Cargo
 // refuses or reads by rules this table does not port, each unresolved now: `build = true` or a
-// list, features that reference each other in a cycle, and a member inheriting `readme = false`.
+// list, a feature that lists itself, and a member inheriting `readme = false`. Features that reach
+// each other through others are complete, as Cargo's require_feature stops at one it has enabled.
 // `all()` and `any()` with no expression are complete, since cargo-platform's Parser::expr reads
 // them.
 func TestRound6ManifestNarrowing(t *testing.T) {
@@ -1129,14 +1130,12 @@ func TestRound6ManifestNarrowing(t *testing.T) {
 	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
 	const dep = "[dependencies]\nidna = \"1\"\n"
 	for name, manifest := range map[string]string{
-		"build = true":           pkg + "build = true\n" + dep,
-		"build as a list":        "cargo-features = [\"multiple-build-scripts\"]\n" + pkg + "build = [\"a.rs\", \"b.rs\"]\n" + dep,
-		"build as a list alone":  pkg + "build = [\"a.rs\"]\n" + dep,
-		"cfg(all(,))":            pkg + "[target.'cfg(all(,))'.dependencies]\nidna = \"1\"\n",
-		"cfg(any(unix,,))":       pkg + "[target.'cfg(any(unix,,))'.dependencies]\nidna = \"1\"\n",
-		"a feature on itself":    pkg + "[features]\ndefault = [\"default\"]\n" + dep,
-		"a two-feature cycle":    pkg + "[features]\na = [\"b\"]\nb = [\"a\"]\n" + dep,
-		"a cycle past a feature": pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = [\"c\"]\nc = [\"a\"]\n" + dep,
+		"build = true":          pkg + "build = true\n" + dep,
+		"build as a list":       "cargo-features = [\"multiple-build-scripts\"]\n" + pkg + "build = [\"a.rs\", \"b.rs\"]\n" + dep,
+		"build as a list alone": pkg + "build = [\"a.rs\"]\n" + dep,
+		"cfg(all(,))":           pkg + "[target.'cfg(all(,))'.dependencies]\nidna = \"1\"\n",
+		"cfg(any(unix,,))":      pkg + "[target.'cfg(any(unix,,))'.dependencies]\nidna = \"1\"\n",
+		"a feature on itself":   pkg + "[features]\ndefault = [\"default\"]\n" + dep,
 		"inheriting readme = false": pkg + "readme.workspace = true\n" + dep +
 			"[workspace]\n[workspace.package]\nreadme = false\n",
 	} {
@@ -1156,6 +1155,8 @@ func TestRound6ManifestNarrowing(t *testing.T) {
 		"cfg(not(any()))":          pkg + "[target.'cfg(not(any()))'.dependencies]\nidna = \"1\"\n",
 		"cfg(any(unix, windows))":  pkg + "[target.'cfg(any(unix, windows))'.dependencies]\nidna = \"1\"\n",
 		"features in a chain":      pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = []\n" + dep,
+		"a two-feature cycle":      pkg + "[features]\na = [\"b\"]\nb = [\"a\"]\n" + dep,
+		"a cycle past a feature":   pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = [\"c\"]\nc = [\"a\"]\n" + dep,
 		"inheriting a readme path": pkg + "readme.workspace = true\n" + dep + "[workspace]\n[workspace.package]\nreadme = \"README.md\"\n",
 	} {
 		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
@@ -1331,5 +1332,17 @@ func TestOneDependencyInSeveralTablesComparesNormalizedPaths(t *testing.T) {
 		if _, verdict := parseManifest([]byte(pkg + "[build-dependencies]\nsub = { path = \"" + second + "\" }\n")); verdict != want {
 			t.Errorf("sub and %s: verdict %v, want %v", second, verdict, want)
 		}
+	}
+}
+
+// TestAFeatureNamedForItsDependency: `serde = ["dep:serde", "serde/std"]` enables the optional
+// dependency and one of its features, which Cargo reads, so it is no feature on itself.
+func TestAFeatureNamedForItsDependency(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "serde"), registryPackage("serde", "1.0.200"))
+	manifest := "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n" +
+		"[dependencies]\nserde = { version = \"1\", optional = true }\n[features]\nserde = [\"dep:serde\", \"serde/std\"]\n"
+	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+	if !lock.related || got["serde@1.0.200"] != "direct_root/optional" {
+		t.Errorf("rows = %v, findings = %v, want serde direct and optional", got, lock.manifestFindings)
 	}
 }
