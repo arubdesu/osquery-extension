@@ -28,10 +28,13 @@ const (
 	maxListingEntries  = 1000
 	defaultMemberValue = "0.0.0"
 	// maxGlobWork bounds the steps of expanding members patterns in one workspace, each step one
-	// pattern character matched against one name character or one byte copied to join a literal
-	// component or a matched name to a directory, so a crafted pattern cannot hold the scan
-	// between budget checks or the paths it keeps.
+	// pattern character matched against one name character, one byte copied to join a literal
+	// component or a matched name to a directory, or one byte of a path hashed to look it up in
+	// the exclude and members entries, so a crafted pattern or path cannot hold the scan between
+	// budget checks or the paths it keeps.
 	maxGlobWork = 1 << 24
+	// excludedCheckEvery is how many bytes excluded hashes between budget checks.
+	excludedCheckEvery = 1 << 16
 )
 
 // The values of the dependency_type column, in the order a package declared several ways takes
@@ -686,7 +689,11 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 	if finder.seen[dir] {
 		return true
 	}
-	if finder.excluded(dir) {
+	excluded, ok := finder.excluded(dir)
+	if !ok {
+		return false
+	}
+	if excluded {
 		return true
 	}
 	finder.seen[dir] = true
@@ -811,23 +818,44 @@ func path2slash(base, path string) string {
 }
 
 // excluded reports whether `exclude` covers dir and no `members` entry, as written, starts it,
-// comparing whole path components as Path::starts_with does.
-func (finder *memberFinder) excluded(dir string) bool {
-	// Each of dir's leading paths, itself included, is looked up, so the work is its depth.
-	covered := func(prefixes map[string]bool) bool {
+// comparing whole path components as Path::starts_with does. Each of dir's leading paths, itself
+// included, is looked up, and each lookup hashes the whole leading path, so the bytes hashed count
+// toward the glob work bound, and the budget is checked every excludedCheckEvery bytes. It reports
+// false in ok once the search cannot go on: past the bound the workspace is unresolved, and a
+// stopped budget stops the search.
+func (finder *memberFinder) excluded(dir string) (excluded, ok bool) {
+	covered := func(prefixes map[string]bool) (bool, bool) {
+		if len(prefixes) == 0 {
+			return false, true
+		}
 		for prefix := dir; ; {
 			finder.lookups++
+			before := finder.globWork
+			finder.globWork += len(prefix) + 1
+			if finder.globWork > maxGlobWork {
+				finder.verdict = manifestUnresolved
+				return false, false
+			}
+			if before/excludedCheckEvery != finder.globWork/excludedCheckEvery && !finder.reader.more() {
+				finder.stopped = true
+				return false, false
+			}
 			if prefixes[prefix] {
-				return true
+				return true, true
 			}
 			slash := strings.LastIndexByte(prefix, '/')
 			if slash < 0 {
-				return false
+				return false, true
 			}
 			prefix = prefix[:slash]
 		}
 	}
-	return covered(finder.excludes) && !covered(finder.memberPrefixes)
+	inExclude, ok := covered(finder.excludes)
+	if !ok || !inExclude {
+		return false, ok
+	}
+	inMembers, ok := covered(finder.memberPrefixes)
+	return !inMembers, ok
 }
 
 // expand returns the directories a `members` pattern names, as members_paths does with the glob

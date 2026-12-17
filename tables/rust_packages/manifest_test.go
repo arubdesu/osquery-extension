@@ -653,6 +653,30 @@ func TestMembersPatternWorkIsBounded(t *testing.T) {
 	}
 }
 
+// TestExcludedHashingIsBounded: looking up each leading path of a deep path dependency in the
+// exclude entries hashes every leading path, so the bytes hashed count toward the glob work bound,
+// which leaves the workspace unresolved once passed, and the budget is checked while they are
+// hashed, which stops the search.
+func TestExcludedHashingIsBounded(t *testing.T) {
+	dir := strings.TrimSuffix(strings.Repeat("a/", 5000), "/")
+	files := map[string]string{dir + "/Cargo.toml": "[package]\nname = \"x\"\nversion = \"1.0.0\"\n"}
+	root := cargoManifest{hasWorkspace: true, exclude: []string{"zz"}}
+	finder := memberFinder{root: root, reader: memoryReader(files, nil, 1000), seen: map[string]bool{},
+		excludes: prefixSet(root.exclude), memberPrefixes: prefixSet(root.members)}
+	finder.add(dir, true)
+	if finder.verdict != manifestUnresolved || finder.stopped || finder.globWork > maxGlobWork+len(dir)+1 {
+		t.Errorf("deep path: verdict = %d, stopped = %v after %d bytes hashed, want unresolved within %d",
+			finder.verdict, finder.stopped, finder.globWork, maxGlobWork+len(dir)+1)
+	}
+	finder = memberFinder{root: root, reader: memoryReader(files, nil, 1), seen: map[string]bool{},
+		excludes: prefixSet(root.exclude), memberPrefixes: prefixSet(root.members)}
+	finder.add(dir, true)
+	if !finder.stopped || finder.globWork > 3*excludedCheckEvery {
+		t.Errorf("deep path, budget spent: stopped = %v after %d bytes hashed, want stopped within %d",
+			finder.stopped, finder.globWork, 3*excludedCheckEvery)
+	}
+}
+
 // TestWorkspacePathsThisTableDoesNotResolve: a members or exclude entry that Cargo joins to the
 // root in a way that Path::starts_with or the glob crate reads differently from a clean relative
 // path leaves the workspace unresolved: a `..` component, an absolute, root-relative or
