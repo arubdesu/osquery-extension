@@ -127,9 +127,6 @@ type configResult struct {
 	// Undecided is set when PyYAML 6.0.3 loads the file and 6.0.4 refuses it, or the reverse,
 	// because of the order merge keys are applied in, so the file lists nothing.
 	Undecided bool
-	// PythonDependent is set when pre-commit loads the file on some CPython releases it supports
-	// and refuses it on others, so the file lists nothing.
-	PythonDependent bool
 	// ByteOrderMarks counts the byte order marks after a single leading one, and
 	// ByteOrderMarkLine is the line of the first, so the file lists nothing (bom.go).
 	ByteOrderMarks, ByteOrderMarkLine int
@@ -162,31 +159,10 @@ func malformedAt(node *yaml.Node) error {
 	return errMalformed{line: node.Line}
 }
 
-// parseConfig reads the hooks of one .pre-commit-config.yaml. When a constructor's verdict
-// depends on the CPython release, a file pre-commit refuses on every release is refused with no
-// line, as the node it names differs too, and a file pre-commit loads on some releases lists
-// nothing. A work limit reached still lists nothing for that reason.
+// parseConfig reads the hooks of one .pre-commit-config.yaml as PyYAML constructs it. cfgv's
+// load_from_filename opens the file as UTF-8 and refuses one that does not decode, which yaml.v3
+// would read as UTF-16 from its byte order mark.
 func parseConfig(data []byte) configResult {
-	var builds []*construction
-	result := parseDocument(data, &builds)
-	if !slices.ContainsFunc(builds, func(build *construction) bool { return build.pythonDependent }) {
-		return result
-	}
-	switch {
-	case result.Malformed:
-		result.ErrorLine = 0
-		return result
-	case result.Truncated && result.TruncatedLimit != maxEntriesPerFile:
-		return result
-	}
-	return configResult{PythonDependent: true}
-}
-
-// parseDocument reads the hooks of one .pre-commit-config.yaml as PyYAML constructs it, and
-// leaves the constructions it ran in builds. cfgv's load_from_filename opens the file as UTF-8
-// and refuses one that does not decode, which yaml.v3 would read as UTF-16 from its byte order
-// mark.
-func parseDocument(data []byte, ran *[]*construction) configResult {
 	if !utf8.Valid(data) {
 		return configResult{Malformed: true}
 	}
@@ -194,39 +170,37 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	if count, line := strayMarks(data); count > 0 {
 		return configResult{ByteOrderMarks: count, ByteOrderMarkLine: line}
 	}
-	// Tag and directive text this table does not read lists nothing (disagree.go).
-	if count, line := withheldSyntax(data); count > 0 {
+	// Directives, tags, tabs and escapes the loaders read differently list nothing (disagree.go).
+	if count, line := directiveLines(data); count > 0 {
 		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 	}
-	data = asYAML11(data)
 	document, err := loadDocument(data)
 	if err != nil {
-		// A refusal caused by a construct libyaml accepts is not pre-commit's (disagree.go).
+		if count, line := unreadableText(data, nil, true); count > 0 {
+			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
+		}
 		if count, line := refusalDisagreement(data); count > 0 {
 			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 		}
+		return refused(err)
 	}
-	if err == nil {
-		err = checkAnchors(document, map[string]struct{}{}, 0)
-	}
+	err = checkAnchors(document, map[string]struct{}{}, 0)
 	first := newConstruction(data)
-	// `\'` is refused by both of PyYAML's loaders, so it is checked before the disagreements.
+	// A duplicate anchor and `\'` are refused by both of PyYAML's loaders, so they are checked
+	// before the text the loaders read differently.
 	if err == nil {
 		err = first.checkEscapes(document)
 	}
-	if err == nil {
-		if count, line := first.loadedDisagreement(document); count > 0 {
-			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
-		}
-	}
 	if err != nil {
 		return refused(err)
+	}
+	if count, line := first.unreadable(document); count > 0 {
+		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 	}
 	// The document is constructed as PyYAML 6.0.3 does, and again as 6.0.4 does when it has a
 	// merge key, the only thing whose construction the two versions differ in.
 	builds := []*construction{first.sized(document)}
 	reader := configReader{builds: builds}
-	*ran = builds
 	errs := []error{builds[0].run(document)}
 	if limit := limitOf(errs[0]); limit > 0 {
 		return configResult{Truncated: true, TruncatedLimit: limit}
@@ -235,7 +209,6 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		latest := newConstruction(data).sized(document)
 		latest.dedupe = true
 		reader.builds = append(reader.builds, latest)
-		*ran = reader.builds
 		errs = append(errs, latest.run(document))
 	}
 	for version, runErr := range errs {
@@ -256,14 +229,6 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		return refused(err)
 	}
 	if reader.refused != 0 {
-		// A version that refuses the file refuses it on every CPython release, so only the
-		// version that loads it can make the verdict depend on the release.
-		*ran = nil
-		for version, build := range reader.builds {
-			if reader.refused&(1<<version) == 0 {
-				*ran = append(*ran, build)
-			}
-		}
 		return configResult{Undecided: true}
 	}
 	if reader.capped {
@@ -287,30 +252,6 @@ func textMode(data []byte) []byte {
 	}
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	return bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
-}
-
-// asYAML11 rewrites a `%YAML 1.2` directive as `%YAML 1.1`, the same length, so line numbers are
-// unchanged. libyaml, which PyYAML's CSafeLoader uses, accepts version 1.1 or 1.2 and PyYAML types
-// the document by YAML 1.1 either way, while yaml.v3 accepts only 1.1. withheldSyntax has
-// withheld every other version. The data is copied once, only when it has such a directive.
-func asYAML11(data []byte) []byte {
-	var rewritten []byte
-	eachPrologueLine(data, func(offset int, line []byte) {
-		if !bytes.HasPrefix(line, []byte("%YAML")) {
-			return
-		}
-		version := bytes.TrimLeft(line[len("%YAML"):], " \t")
-		if bytes.HasPrefix(version, []byte("1.2")) {
-			if rewritten == nil {
-				rewritten = bytes.Clone(data)
-			}
-			rewritten[offset+len(line)-len(version)+2] = '1'
-		}
-	})
-	if rewritten == nil {
-		return data
-	}
-	return rewritten
 }
 
 // loadDocument parses the one YAML document a file contains. yaml.load refuses a stream with a
@@ -642,26 +583,13 @@ func (reader *configReader) isMapping(node *yaml.Node) bool {
 }
 
 // stringValue returns a node's text when PyYAML constructs it as a Python str, which is what
-// cfgv.check_string requires: a scalar, or a mapping tagged !!str, which construct_scalar reads
-// through its `=` key. The text is the one recorded when the mapping was constructed, which is
-// what PyYAML returns for every alias to it. yaml.load constructs every node the reader reaches,
-// and a mapping with no recorded text is read through its `=` key as it is now.
+// cfgv.check_string requires.
 func (reader *configReader) stringValue(node *yaml.Node) (string, bool) {
 	node = resolve(node)
-	if node == nil || reader.build.tagOf(node) != "!!str" {
+	if node == nil || node.Kind != yaml.ScalarNode || reader.build.tagOf(node) != "!!str" {
 		return "", false
 	}
-	switch node.Kind {
-	case yaml.ScalarNode:
-		return node.Value, true
-	case yaml.MappingNode:
-		if text, constructed := reader.build.scalarValues[node]; constructed {
-			return text, true
-		}
-		text, err := reader.build.valueText(node)
-		return text, err == nil
-	}
-	return "", false
+	return node.Value, true
 }
 
 // lookup returns the value of key in a constructed mapping: the last pair with that key in the
@@ -728,12 +656,7 @@ func (reader *configReader) sequence(mapping *yaml.Node, key string) (*yaml.Node
 	if value == nil {
 		return nil, malformedAt(mapping)
 	}
-	// construct_yaml_omap and construct_yaml_pairs make a list of tuples, which cfgv's
-	// check_array accepts. Each tuple fails the check of a repository or hook, so only an empty
-	// one lists.
-	tag := reader.build.tagOf(value)
-	empty := len(value.Content) == 0 && (tag == "!!omap" || tag == "!!pairs")
-	if value.Kind != yaml.SequenceNode || (tag != "!!seq" && !empty) {
+	if value.Kind != yaml.SequenceNode {
 		return nil, malformedAt(value)
 	}
 	return value, nil

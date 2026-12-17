@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"unicode"
 )
 
 // hookSpot is one listed hook, compared field by field.
@@ -46,82 +45,25 @@ func TestParseConfigLists(t *testing.T) {
 		{"extra keys", "ci: {autofix: true}\nunknown_top: 1\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  extra: 1\n  hooks:\n  - id: a\n    whatever: [1]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"no repos", "repos: []\n", []hookSpot{}},
-		// PyYAML returns the string it constructed for a mapping tagged !!str for every alias to
-		// it, though a later merge retags its `=` key.
-		{"aliased str mapping", "a: &m !!str {=: local}\nb: {<<: *m}\nrepos:\n- repo: *m\n  hooks:\n  - {id: lint, name: lint, entry: lint, language: system}\n",
-			[]hookSpot{{"lint", kindLocal, "", "", "system", ""}}},
-		// A line feed alone with the tag `!` is a string: PyYAML picks the resolvers by the
-		// first character, and none is registered for a line feed.
-		{"line feed with the tag !", "repos:\n- repo: local\n  hooks:\n  - {id: a, name: ! \"\\n\", entry: echo, language: system}\n",
-			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
-		// Python's float() reads a signed nan after the sign construct_yaml_float removes.
-		{"signed nan", "x: [!!float \" +nan\", !!float \" -nan\", !!float \"1:+nan\", !!float \"1:-NaN\"]\nrepos: []\n", []hookSpot{}},
-		// libyaml ends a line at NEL, LS and PS too, so a `%YAML 1.2` directive or a comment can
-		// end there.
-		{"directive ended by NEL", "%YAML 1.2\u0085---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"directive after a comment ended by LS", "# comment\u2028%YAML 1.2\n---\nrepos: []\n", []hookSpot{}},
-		{"directive ended by PS after a comment", "%YAML 1.2 # x\u2029---\nrepos: []\n", []hookSpot{}},
-		{"str tag", "repos:\n- repo: https://example.com/a\n  rev: !!str 1.0\n  hooks: [{id: a}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "1.0", "", ""}}},
 		{"aliased repo", "repos:\n- &r\n  repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n- *r\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""},
 				{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"byte order mark", "\ufeffrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"YAML 1.2 directive", "# comment\n%YAML 1.2 # libyaml accepts 1.1 and 1.2\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"cyclic merge in construction order", "base: &base {id: first}\na: &a {<<: [*base, &b {<<: [*a, {id: second}], name: n, entry: e, language: system}]}\nrepos:\n- repo: local\n  hooks:\n  - *b\n",
 			[]hookSpot{{"second", kindLocal, "", "", "system", ""}}},
-		{"non-specific tag on a quoted scalar", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {id: ! 'check', e: ! \"12\", ! '<<': {language: system}}\n",
-			[]hookSpot{{"check", kindRemote, "example.com", "v1", "system", ""}}},
-		{"merge wrapper tag", "repos:\n- <<: !unused {repo: local}\n  hooks: [{id: a, name: a, entry: a, language: system}]\n",
-			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
-		{"pairs and omap keys", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!omap [{[x]: v}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"alias to a retagged value key", "extra: {&id !!value first: 0}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: *id}]\n",
-			[]hookSpot{{"first", kindRemote, "example.com", "v1", "", ""}}},
 		{"decimal at the digit limit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [" + strings.Repeat("1", maxIntDigits) + ", 0" + strings.Repeat("1", 5000) + "]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"tagged merge key", "d: &d {id: check}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!merge \"<<\": *d}\n  - {id: a, !!merge \"x\": {id: b}}\n",
-			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""},
-				{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"aliased merge key", "d: &d {id: check}\nfirst: {&k <<: *d}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {*k : *d}\n",
 			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""}}},
 		{"merge chain", mergeChain(17), []hookSpot{{"deep", kindRemote, "example.com", "v1", "", ""}}},
 		{"merge of itself", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - &h {<<: *h, id: x}\n",
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
-		{"value keys", "=: 1\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!value id: a, extra: {=: value}}\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"constructed tags", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: a\n    e: [!!float 1.5, !!bool YES, !!null x, !!int 0x1F, !!binary \"ab==cd\", !!timestamp 2024-02-29, !!omap [{a: 1}], !!set {a}]\n    3: non-string key in a hook\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		// The highest place value of 174 base-60 parts, 60^173, is below the largest double.
-		{"float with 174 base-60 parts", "extra: !!float 1" + strings.Repeat(":0", 173) + ".0\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"pairs of a flattened mapping", "base: &m {<<: {a: b}}\nextra: !!pairs [*m]\nrepos:\n- repo: https://example.com/b\n  rev: v1\n  hooks:\n  - id: ok\n",
-			[]hookSpot{{"ok", kindRemote, "example.com", "v1", "", ""}}},
-		{"empty pairs and omap hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs []\n- repo: https://example.com/b\n  rev: v1\n  hooks: !!omap []\n- repo: https://example.com/c\n  rev: v1\n  hooks: [{id: ok}]\n",
-			[]hookSpot{{"ok", kindRemote, "example.com", "v1", "", ""}}},
-		{"empty pairs repos", "repos: !!pairs []\n", []hookSpot{}},
-		{"decimal digits of other scripts", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [!!int '١٢', !!int '0١٧', !!int '0x١F', !!int '١:٣٠', !!int '𝟏𝟐', !!float '١.٥e٣', !!float '١:٣٠.٥', !!float 1e999]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"value mappings", "x: !!str {=: hello}\nb: !!bool {=: yes}\ni: !!int {=: '12'}\nbin: !!binary {=: aGk=}\nrepos:\n- repo: !!str {=: https://example.com/a}\n  rev: v1\n  hooks:\n  - {!!str {=: id}: !!str {x: !!int bad, =: check}, language: !!str {=: {=: python}}}\n  - {id: !!str {=: !!int nope, !!value x: two}}\n",
-			[]hookSpot{{"check", kindRemote, "example.com", "v1", "python", ""},
-				{"nope", kindRemote, "example.com", "v1", "", ""}}},
-		{"value mapping through an alias", "v: &v check\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: !!str {=: *v}}]\n",
-			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""}}},
-		{"verbatim standard tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<tag:yaml.org,2002:str> a, e: &e !!str b}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"standard tags through percent escapes", "repos:\n- repo: https://example.com/a\n  rev: !<tag:yaml.org,2002:%73tr> v1\n  hooks: [{id: !!%73tr a, e: !<tag:yaml.org,2002:%73tr> b, f: !<%21> 'c'}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"YAML directive then a comment", "%YAML 1.2#comment\n---\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: a}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
-			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || result.Truncated || result.Dropped != 0 || result.DroppedValues != 0 ||
-			result.Undecided || result.PythonDependent || result.Ambiguous != 0 {
+			result.Undecided || result.UnreadableYAML != 0 || result.ByteOrderMarks != 0 ||
+			result.Ambiguous != 0 {
 			t.Errorf("%s: result = %+v, want a clean listing", testCase.name, result)
 			continue
 		}
@@ -181,13 +123,10 @@ func TestParseConfigMergeOrder(t *testing.T) {
 			"hooks: [{id: b}]}]}]\n", ambiguous: 1, want: []hookSpot{}},
 		{name: "id through a nested merge", data: "a: &a {id: x}\nb: &b {<<: *a, language: python}\n" +
 			"c: &c {id: y}\nrepos:\n" + repo + "  - <<: [*b, *c]\n", ambiguous: 1, want: []hookSpot{}},
-		{name: "a key mapping a merge binds to a new list", data: "key: &k !!str {=: id, <<: {x: y}}\n" +
-			"repos:\n" + repo + "  - <<: [{*k : first}, {<<: *k, *k : second}]\n", ambiguous: 1,
-			want: []hookSpot{}},
 		{name: "language one version refuses", data: "repos:\n" + repo +
 			"  - id: a\n    <<: [{language: python}, {language: cobol}]\n", undecided: true},
 		{name: "constructor only 6.0.3 runs", data: "repos:\n" + repo +
-			"  - id: a\n    <<: [{a: 1}, {a: !!int bad}]\n", undecided: true},
+			"  - id: a\n    <<: [{a: 1}, {a: 2024-02-30}]\n", undecided: true},
 		{name: "meta or a hook repository", data: "repos:\n- <<: [{repo: meta}, {repo: " +
 			"https://example.com/a}]\n  hooks: [{id: identity}]\n", undecided: true},
 		{name: "both refuse", data: "repos:\n" + repo + "  - <<: [{id: 1}, {id: 2}]\n", refused: true},
@@ -231,17 +170,99 @@ func TestParseConfigMergeOrder(t *testing.T) {
 	}
 }
 
+// TestTagsAndDirectivesAreWithheld: these files were listed or refused by modeling each tag and
+// directive, and are now withheld because they have one, which a pre-commit configuration does
+// not need, so they list nothing and are never refused.
+func TestTagsAndDirectivesAreWithheld(t *testing.T) {
+	for _, testCase := range []struct{ name, data string }{
+		{"aliased str mapping", "a: &m !!str {=: local}\nb: {<<: *m}\nrepos:\n- repo: *m\n  hooks:\n  - {id: lint, name: lint, entry: lint, language: system}\n"},
+		{"line feed with the tag !", "repos:\n- repo: local\n  hooks:\n  - {id: a, name: ! \"\\n\", entry: echo, language: system}\n"},
+		{"signed nan", "x: [!!float \" +nan\", !!float \" -nan\", !!float \"1:+nan\", !!float \"1:-NaN\"]\nrepos: []\n"},
+		{"directive ended by NEL", "%YAML 1.2\u0085---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
+		{"directive after a comment ended by LS", "# comment\u2028%YAML 1.2\n---\nrepos: []\n"},
+		{"directive ended by PS after a comment", "%YAML 1.2 # x\u2029---\nrepos: []\n"},
+		{"str tag", "repos:\n- repo: https://example.com/a\n  rev: !!str 1.0\n  hooks: [{id: a}]\n"},
+		{"YAML 1.2 directive", "# comment\n%YAML 1.2 # libyaml accepts 1.1 and 1.2\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
+		{"non-specific tag on a quoted scalar", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {id: ! 'check', e: ! \"12\", ! '<<': {language: system}}\n"},
+		{"merge wrapper tag", "repos:\n- <<: !unused {repo: local}\n  hooks: [{id: a, name: a, entry: a, language: system}]\n"},
+		{"pairs and omap keys", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!omap [{[x]: v}]\n"},
+		{"alias to a retagged value key", "extra: {&id !!value first: 0}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: *id}]\n"},
+		{"tagged merge key", "d: &d {id: check}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!merge \"<<\": *d}\n  - {id: a, !!merge \"x\": {id: b}}\n"},
+		{"value keys", "=: 1\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - {!!value id: a, extra: {=: value}}\n"},
+		{"constructed tags", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: a\n    e: [!!float 1.5, !!bool YES, !!null x, !!int 0x1F, !!binary \"ab==cd\", !!timestamp 2024-02-29, !!omap [{a: 1}], !!set {a}]\n    3: non-string key in a hook\n"},
+		{"float with 174 base-60 parts", "extra: !!float 1" + strings.Repeat(":0", 173) + ".0\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
+		{"pairs of a flattened mapping", "base: &m {<<: {a: b}}\nextra: !!pairs [*m]\nrepos:\n- repo: https://example.com/b\n  rev: v1\n  hooks:\n  - id: ok\n"},
+		{"empty pairs and omap hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs []\n- repo: https://example.com/b\n  rev: v1\n  hooks: !!omap []\n- repo: https://example.com/c\n  rev: v1\n  hooks: [{id: ok}]\n"},
+		{"empty pairs repos", "repos: !!pairs []\n"},
+		{"decimal digits of other scripts", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [!!int '١٢', !!int '0١٧', !!int '0x١F', !!int '١:٣٠', !!int '𝟏𝟐', !!float '١.٥e٣', !!float '١:٣٠.٥', !!float 1e999]\n"},
+		{"value mappings", "x: !!str {=: hello}\nb: !!bool {=: yes}\ni: !!int {=: '12'}\nbin: !!binary {=: aGk=}\nrepos:\n- repo: !!str {=: https://example.com/a}\n  rev: v1\n  hooks:\n  - {!!str {=: id}: !!str {x: !!int bad, =: check}, language: !!str {=: {=: python}}}\n  - {id: !!str {=: !!int nope, !!value x: two}}\n"},
+		{"value mapping through an alias", "v: &v check\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: !!str {=: *v}}]\n"},
+		{"verbatim standard tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<tag:yaml.org,2002:str> a, e: &e !!str b}]\n"},
+		{"standard tags through percent escapes", "repos:\n- repo: https://example.com/a\n  rev: !<tag:yaml.org,2002:%73tr> v1\n  hooks: [{id: !!%73tr a, e: !<tag:yaml.org,2002:%73tr> b, f: !<%21> 'c'}]\n"},
+		{"YAML directive then a comment", "%YAML 1.2#comment\n---\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: a}]\n"},
+		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r"},
+		{"yaml_bang", "x: ! '!'\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
+		{"yaml_ampersand", "x: ! '&'\nrepos: []\n"},
+		{"yaml_star", "x: ! \"*\"\nrepos: []\n"},
+		{"yaml_bang_line_feed", "x: ! \"!\\n\"\nrepos: []\n"},
+		{"unknown_tag", "repos:\n- repo: https://example.com/a\n  rev: !custom v1\n  hooks: [{id: a}]\n"},
+		{"unknown_tag_elsewhere", "files: !!python/name:os.system\nrepos: []\n"},
+		{"non_specific_tag_bool", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: ! 'yes'\n"},
+		{"pairs_merge_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!pairs [{<<: {k: v}}]\n"},
+		{"pairs_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!pairs [{[x]: v}, {=: 1}]\n"},
+		{"verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!!str> a}]\n"},
+		{"escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21%21str> a}]\n"},
+		{"half_escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!%21str> a}]\n"},
+		{"escaped_suffix_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !%21str a}]\n"},
+		{"quoted_empty_non_specific", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: ! ''\n    entry: a\n    language: system\n"},
+		{"empty_then_tagged_quoted_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! 'foo': 1\n"},
+		{"empty_then_tagged_plain_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! foo: 1\n"},
+		{"empty_then_anchored_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    &x ! 'foo': 1\n"},
+		{"anchored_empty_flow_item_then_tagged_item", "x: [&n, ! 'yes']\nrepos:\n- repo: local\n  hooks:\n  - id: a\n    name: *n\n    entry: e\n    language: system\n"},
+		{"escaped_non_specific_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21> '123'}]\n"},
+		{"verbatim_local_tag_after_anchor", "x: &x # c\n  !<!!map> {}\nrepos: []\n"},
+		{"yaml_directive_twice", "%YAML 1.2\n%YAML 1.2\n---\nrepos: []\n"},
+		{"bool_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!bool maybe}]\n"},
+		{"float_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!float nope}]\n"},
+		{"int_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, extra: !!int nope}]\n"},
+		{"map_tag_on_sequence", "repos: !!map [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]\n"},
+		{"omap_on_mapping", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!omap {a: 1}}]\n"},
+		{"set_hook", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - !!set {id: check}\n"},
+		{"str_on_sequence", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!str [a]}]\n"},
+		{"timestamp_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!timestamp nope}]\n"},
+		{"nonempty_pairs_hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs [{a: b}]\n"},
+		{"non_specific_after_anchor_comment", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: &id # comment\n      ! \"true\"\n"},
+		{"non_specific_cr", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! \"true\"\r"},
+		{"non_specific_crlf", "repos:\r\n- repo: https://example.com/a\r\n  rev: v1\r\n  hooks:\r\n  - id: ! \"true\"\r\n"},
+		{"value_mapping_without_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !!str {a: b}}]\n"},
+		{"value_mapping_to_sequence", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !!str {=: [a]}}]\n"},
+		{"value_mapping_bad_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!int {=: abc}\n"},
+		{"value_mapping_timestamp", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!timestamp {=: 2024-01-01}\n"},
+		{"value_mapping_null_without_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!null {a: b}\n"},
+		{"value_mapping_cycle", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: &c !!str {=: *c}\n"},
+		{"non_specific_after_anchor_nel", "repos:\n- repo: https://example.com/a\n  rev: &a\u0085    ! '123'\n  hooks: [{id: a}]\n"},
+		{"non_specific_after_comment_nel", "repos:\n- repo: https://example.com/a\n  rev: &a # c\u0085    ! '123'\n  hooks: [{id: a}]\n"},
+		{"float_text_naming_the_range_error", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 'value out of range'\n"},
+		{"superscript_digit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '²'\n"},
+		{"other_script_zero_before_x", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '٠x1f'\n"},
+		{"float_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [!!float \"İnf\"]\n"},
+		{"float_dot_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float \".İnf\"\n"},
+		{"float_base60_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float \"1:İnf\"\n"},
+		{"float_base60_overflow", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 1" + strings.Repeat(":0", 174) + ".0\n"},
+		{"non_specific_after_multibyte", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{x: é, id: ! \"true\"}]\n"},
+	} {
+		result := parseConfig([]byte(testCase.data))
+		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML == 0 {
+			t.Errorf("%s: result = %+v, want the file withheld", testCase.name, result)
+		}
+	}
+}
+
 // TestParseConfigMalformed: each of these makes pre-commit 4.6.2's load_config raise
 // InvalidConfigError, so the file lists nothing.
 func TestParseConfigMalformed(t *testing.T) {
 	for _, testCase := range []struct{ name, data string }{
 		{"empty", ""},
-		// `!`, `&` and `*` with the tag `!` resolve as !!yaml, which SafeConstructor has no
-		// constructor for.
-		{"yaml_bang", "x: ! '!'\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
-		{"yaml_ampersand", "x: ! '&'\nrepos: []\n"},
-		{"yaml_star", "x: ! \"*\"\nrepos: []\n"},
-		{"yaml_bang_line_feed", "x: ! \"!\\n\"\nrepos: []\n"},
 		{"equals", "x: =\nrepos: []\n"},
 		{"hook_item_scalar", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [a]\n"},
 		{"hooks_missing", "repos:\n- repo: https://example.com/a\n  rev: v1\n"},
@@ -270,71 +291,19 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"syntax", "repos:\n- repo: [\n"},
 		{"toplist", "- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
 		{"unhashable", "? [a]\n: b\nrepos: []\n"},
-		{"unknown_tag", "repos:\n- repo: https://example.com/a\n  rev: !custom v1\n  hooks: [{id: a}]\n"},
-		{"unknown_tag_elsewhere", "files: !!python/name:os.system\nrepos: []\n"},
 		{"cyclic_merge_hides_id", "a: &a {<<: {id: check}, <<: &b {<<: *a}}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - *b\n"},
-		{"non_specific_tag_bool", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: ! 'yes'\n"},
-		{"pairs_merge_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!pairs [{<<: {k: v}}]\n"},
-		{"pairs_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!pairs [{[x]: v}, {=: 1}]\n"},
 		{"alias_to_value_key_before_retag", "x: {&k =: 0}\nb: *k\nrepos: []\n"},
 		{"decimal_past_digit_limit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: " + strings.Repeat("1", maxIntDigits+1) + "\n"},
-		{"verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!!str> a}]\n"},
-		// libyaml decodes percent escapes, so each of these is the tag `!!str` or `!!map`, or the
-		// non-specific `!` on an int.
-		{"escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21%21str> a}]\n"},
-		{"half_escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!%21str> a}]\n"},
-		{"escaped_suffix_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !%21str a}]\n"},
-		// A quoted empty scalar with the tag `!` is resolved as null.
-		{"quoted_empty_non_specific", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: ! ''\n    entry: a\n    language: system\n"},
-		// An empty scalar with no tag is null when yaml.v3 places it at the tag of the next
-		// key, or of the next flow item after its anchor.
-		{"empty_then_tagged_quoted_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! 'foo': 1\n"},
-		{"empty_then_tagged_plain_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! foo: 1\n"},
-		{"empty_then_anchored_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    &x ! 'foo': 1\n"},
-		{"anchored_empty_flow_item_then_tagged_item", "x: [&n, ! 'yes']\nrepos:\n- repo: local\n  hooks:\n  - id: a\n    name: *n\n    entry: e\n    language: system\n"},
-		{"escaped_non_specific_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21> '123'}]\n"},
-		{"verbatim_local_tag_after_anchor", "x: &x # c\n  !<!!map> {}\nrepos: []\n"},
-		{"yaml_directive_twice", "%YAML 1.2\n%YAML 1.2\n---\nrepos: []\n"},
 		{"alias_of_merge_key_as_value", "k: {&k <<: {id: z}}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: *k}]\n"},
-		{"bool_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!bool maybe}]\n"},
 		{"cap_then_refused", capThenRefused()},
 		{"duplicate_anchor", "a: &id 1\nb: &id 2\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
-		{"float_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!float nope}]\n"},
 		{"implicit_date", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: 2024-02-30}]\n"},
 		{"implicit_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: 0x_}]\n"},
-		{"int_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, extra: !!int nope}]\n"},
-		{"map_tag_on_sequence", "repos: !!map [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]\n"},
 		{"merge_tag_value", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: <<}]\n"},
 		{"merged_non_string_repo_key", "d: &d {3: x}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  <<: *d\n  hooks: [{id: a}]\n"},
 		{"non_string_repo_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  yes: x\n  hooks: [{id: a}]\n"},
 		{"non_string_root_key", "2024-01-01: 1\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
-		{"omap_on_mapping", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!omap {a: 1}}]\n"},
-		{"set_hook", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - !!set {id: check}\n"},
-		{"str_on_sequence", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!str [a]}]\n"},
-		{"timestamp_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!timestamp nope}]\n"},
 		{"utf16", utf16Config()},
-		{"nonempty_pairs_hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs [{a: b}]\n"},
-		{"non_specific_after_anchor_comment", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: &id # comment\n      ! \"true\"\n"},
-		{"non_specific_cr", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! \"true\"\r"},
-		{"non_specific_crlf", "repos:\r\n- repo: https://example.com/a\r\n  rev: v1\r\n  hooks:\r\n  - id: ! \"true\"\r\n"},
-		{"value_mapping_without_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !!str {a: b}}]\n"},
-		{"value_mapping_to_sequence", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !!str {=: [a]}}]\n"},
-		{"value_mapping_bad_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!int {=: abc}\n"},
-		{"value_mapping_timestamp", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!timestamp {=: 2024-01-01}\n"},
-		{"value_mapping_null_without_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: !!null {a: b}\n"},
-		{"value_mapping_cycle", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nx: &c !!str {=: *c}\n"},
-		{"non_specific_after_anchor_nel", "repos:\n- repo: https://example.com/a\n  rev: &a\u0085    ! '123'\n  hooks: [{id: a}]\n"},
-		{"non_specific_after_comment_nel", "repos:\n- repo: https://example.com/a\n  rev: &a # c\u0085    ! '123'\n  hooks: [{id: a}]\n"},
-		{"float_text_naming_the_range_error", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 'value out of range'\n"},
-		{"superscript_digit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '²'\n"},
-		{"other_script_zero_before_x", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '٠x1f'\n"},
-		// Python lowercases U+0130 to i and U+0307, which float() refuses.
-		{"float_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [!!float \"İnf\"]\n"},
-		{"float_dot_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float \".İnf\"\n"},
-		{"float_base60_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float \"1:İnf\"\n"},
-		// 60^174, the place value of the first of 175 parts, raises OverflowError as a float.
-		{"float_base60_overflow", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 1" + strings.Repeat(":0", 174) + ".0\n"},
-		{"non_specific_after_multibyte", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{x: é, id: ! \"true\"}]\n"},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if !result.Malformed || len(result.Entries) != 0 {
@@ -481,18 +450,6 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 	if err := build.run(document); err != nil || build.checks != 1 {
 		t.Errorf("run = %v, %d constructor checks, want one", err, build.checks)
 	}
-	// A long string that alternating tags reach is checked once as an integer, and needs no
-	// check as a string.
-	alternating := "long: &n '0x" + strings.Repeat("f", 60000) + "'\nx: [" +
-		strings.Repeat("!!int {=: *n}, *n, ", 1000) + "*n]\nrepos: []\n"
-	document, err = loadDocument([]byte(alternating))
-	if err != nil {
-		t.Fatal(err)
-	}
-	build = newConstruction([]byte(alternating))
-	if err := build.run(document); err != nil || build.checks != 1 {
-		t.Errorf("run = %v, %d constructor checks, want one", err, build.checks)
-	}
 	merged := "sources: &s [" + strings.Repeat("{},", 16000) + "{}]\nmerged: [" +
 		strings.Repeat("{<<: *s},", 9000) + "{}]\nrepos: []\n"
 	if result := parseConfig([]byte(merged)); !result.Truncated || result.TruncatedLimit != maxKeysScanned {
@@ -547,8 +504,8 @@ func TestDisagreeingHooksListsPastTheCap(t *testing.T) {
 }
 
 // TestAnchoredQuotedScalarsReadTheSourceOnce: a short quoted scalar with an anchor, a long comment
-// between the anchor and the value, and many aliases is typed once, so the comment is not read
-// again for each alias.
+// between the anchor and the value, and many aliases has its source read once, as one span, so the
+// comment is not read again for each alias.
 func TestAnchoredQuotedScalarsReadTheSourceOnce(t *testing.T) {
 	data := "x: &q\n" + strings.Repeat("  #\n", 2000) + "  'v'\nrepos:\n- repo: local\n  hooks:\n" +
 		strings.Repeat("  - {id: a, name: *q, entry: *q, language: system}\n", 1000)
@@ -556,15 +513,12 @@ func TestAnchoredQuotedScalarsReadTheSourceOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := newConstruction([]byte(data))
-	reader := configReader{build: build}
-	if err := build.run(document); err != nil {
-		t.Fatal(err)
+	if spans := newConstruction([]byte(data)).quotedSpans(document); len(spans) != 1 {
+		t.Errorf("spans = %v, want one", spans)
 	}
-	if err := reader.read(document); err != nil || len(reader.result.Entries) != 1000 ||
-		build.sourceReads != 1 {
-		t.Errorf("read = %v, %d hooks, source read %d times, want 1000 hooks and once", err,
-			len(reader.result.Entries), build.sourceReads)
+	if result := parseConfig([]byte(data)); len(result.Entries) != 1000 || result.UnreadableYAML != 0 {
+		t.Errorf("result has %d hooks and %d unreadable places, want 1000 and none",
+			len(result.Entries), result.UnreadableYAML)
 	}
 }
 
@@ -791,88 +745,22 @@ func TestValueGrammars(t *testing.T) {
 	}
 }
 
-// TestBinaryDecoders: base64.decodebytes before CPython 3.13.13 and 3.14.4 stops at the first
-// padded group, and from those releases reads on, so text after that group decides the file on
-// one runtime and not the other.
-func TestBinaryDecoders(t *testing.T) {
-	for _, testCase := range []struct {
-		text            string
-		current, legacy bool
-	}{
-		{"", true, true},
-		{"YWJj", true, true},
-		{"YQ==", true, true},
-		{"YQ==YQ==", true, true},
-		{"YW=Jj", true, true},
-		{"YQ==x", false, true},
-		{"YQ==Y", false, true},
-		{"YQ==YWJj", false, true},
-		{"YQ=", false, false},
-		{"YQ", false, false},
-		{"Y", false, false},
-		{"Y=Q=", false, false},
-		{"é", false, false},
-	} {
-		if current, legacy := binaryDecoders(testCase.text); current != testCase.current ||
-			legacy != testCase.legacy {
-			t.Errorf("%q: current %v, legacy %v, want %v and %v", testCase.text, current, legacy,
-				testCase.current, testCase.legacy)
-		}
-	}
-}
-
-// TestParseConfigPythonDependent: a !!binary value that one Python release decodes and another
-// refuses, or an !!int or !!float value with a digit only later Unicode versions have, lists
-// nothing, and a file refused for another reason after it is refused with no line,
-// as the line pre-commit names depends on the runtime too.
-func TestParseConfigPythonDependent(t *testing.T) {
+// TestTaggedValuesAreWithheld: the tagged values whose verdict once depended on the CPython
+// release, a !!binary value one release decodes and another refuses and an !!int or !!float
+// value with a digit only later Unicode versions have, are withheld with every other tag.
+func TestTaggedValuesAreWithheld(t *testing.T) {
 	hooks := "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: check}]\n"
 	for name, data := range map[string]string{
-		"scalar":  "extra: !!binary YQ==x\n" + hooks,
-		"mapping": "extra: !!binary {=: YQ==x}\n" + hooks,
-		// U+10D40 is a digit from Unicode 16.0 on, CPython 3.14, and U+11F50 from 15.0, 3.12.
+		"binary":                   "extra: !!binary YQ==x\n" + hooks,
+		"binary mapping":           "extra: !!binary {=: YQ==x}\n" + hooks,
 		"int with a later digit":   "extra: !!int \"\\U00010D40\"\n" + hooks,
 		"float with a later digit": "extra: !!float \"1.\\U00011F50\"\n" + hooks,
+		"refused int":              "extra: !!binary YQ==x\nbad: !!int x\n" + hooks,
 	} {
-		if result := parseConfig([]byte(data)); !result.PythonDependent || result.Malformed ||
-			len(result.Entries) != 0 {
-			t.Errorf("%s: result = %+v, want undecided by the Python version", name, result)
+		if result := parseConfig([]byte(data)); result.Malformed || len(result.Entries) != 0 ||
+			result.UnreadableYAML == 0 || result.UnreadableYAMLLine != 1 {
+			t.Errorf("%s: result = %+v, want withheld from line 1", name, result)
 		}
-	}
-	// U+16AC0 is a digit from Unicode 14.0 on, which every supported release has.
-	if result := parseConfig([]byte("extra: !!int \"\\U00016AC0\"\n" + hooks)); result.PythonDependent ||
-		result.Malformed || len(result.Entries) != 1 {
-		t.Errorf("Unicode 14 digit: result = %+v, want the hook listed", result)
-	}
-	// A later digit in text int() refuses anyway is refused on every release.
-	if result := parseConfig([]byte("extra: !!int \"\\U00010D40x\"\n" + hooks)); !result.Malformed ||
-		result.PythonDependent {
-		t.Errorf("refused later digit: result = %+v, want refused", result)
-	}
-	result := parseConfig([]byte("extra: !!binary YQ==x\nbad: !!int x\n" + hooks))
-	if !result.Malformed || result.ErrorLine != 0 || result.PythonDependent {
-		t.Errorf("result = %+v, want refused with no line", result)
-	}
-	// PyYAML 6.0.3 reaches the !!binary value and then refuses the !!int one on every release,
-	// and 6.0.4 merges neither, so the verdict depends on the PyYAML version only.
-	result = parseConfig([]byte("m:\n  <<:\n  - {&k x: ok}\n  - {*k : !!int nope}\n" +
-		"  - {*k : !!binary YQ==x}\n" + hooks))
-	if !result.Undecided || result.PythonDependent || result.Malformed {
-		t.Errorf("result = %+v, want undecided by merge order", result)
-	}
-	parsed := parseFile("", []byte("extra: !!binary YQ==x\n"+hooks))
-	if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnPythonDependent {
-		t.Errorf("parsed = %+v, want one %s finding", parsed, warnPythonDependent)
-	}
-}
-
-// TestUnicodeVersion: Go's Unicode tables are those of CPython 3.15, the newest release
-// pre-commit supports, so every decimal digit asciiDigits reads outside laterDigits is one
-// CPython 3.11 reads too. A toolchain with another Unicode version needs laterDigits reviewed.
-func TestUnicodeVersion(t *testing.T) {
-	if unicode.Version != "17.0.0" {
-		t.Errorf("unicode.Version = %s, want 17.0.0, the version laterDigits is built for",
-			unicode.Version)
 	}
 }
 
@@ -943,65 +831,64 @@ func TestDoubleQuotedEscapes(t *testing.T) {
 	}
 }
 
-// TestUnreadableYAML: a file that uses YAML yaml.v3 reads differently from libyaml, or that
-// PyYAML's two loaders read differently, lists nothing and is counted, never refused, and a file
-// without such YAML is read as before.
+// TestUnreadableYAML: a file with a tag, a directive line or a tab outside a comment and a quoted
+// scalar, or with an escape that yaml.v3 and libyaml refuse and the pure-Python loader reads, lists
+// nothing and is counted, never refused, and a file without them is read as before.
 func TestUnreadableYAML(t *testing.T) {
 	hook := func(id string) string {
 		return "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: " + id + "\n"
 	}
+	local := "repos:\n- repo: local\n  hooks:\n  - id: h\n    name: n\n    entry: e\n    language: python\n"
 	type want struct{ count, line int }
 	for name, testCase := range map[string]struct {
 		data string
 		want want
 	}{
-		"escaped slash":                        {hook(`a`) + "    files: \"^src\\/\"\n", want{1, 6}},
-		"escaped slashes":                      {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), want{2, 1}},
-		"NUL in a standard tag":                {hook("!!str%00suffix a"), want{1, 5}},
-		"NUL in a verbatim tag":                {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
-		"NUL in a non-specific":                {hook("!%00x a"), want{1, 5}},
-		"NUL in a mapping tag":                 {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
-		"comma after a tag":                    {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
-		"comma after a tag after a quoted key": {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
-		"comma after a tag after a line break": {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
-		"comment in a %TAG prefix":             {"%TAG !e! !!#c\n---\n" + hook("a"), want{1, 1}},
-		"tab after a tag":                      {hook("!!str\ta"), want{1, 5}},
-		"tab after a verbatim tag":             {hook("!<tag:yaml.org,2002:str>\ta"), want{1, 5}},
-		// Every tag edge below is withheld, whichever loader reads it (withheldSyntax).
-		"tab after a non-specific tag":           {hook("!\ta"), want{1, 5}},
-		"tab after a verbatim non-specific tag":  {hook("!<!>\ta"), want{1, 5}},
-		"tab after an escaped non-specific tag":  {hook("!<%21>\ta"), want{1, 5}},
-		"tab after an anchored non-specific":     {hook("&x !\ta"), want{1, 5}},
-		"tab after a non-specific on a sequence": {hook("a") + "    args: !\t[1]\n", want{1, 6}},
-		"verbatim tag before a comma":            {"x: [!<tag:yaml.org,2002:str>, ok]\n" + hook("a"), want{1, 1}},
-		"verbatim non-specific before a comma":   {"x: {\"a\":!<!>, \"b\": 1}\n" + hook("a"), want{1, 1}},
-		"comma after a tag in a block":           {"x: !!str, ok\n" + hook("a"), want{1, 1}},
-		"bracket after a tag":                    {"x: !!str] ok\n" + hook("a"), want{1, 1}},
-		"brace after a tag":                      {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
-		"tag and comma in a comment":             {"# note !, todo\nrepos: [\n", want{1, 1}},
-		"tag comma and apostrophe escape":        {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", want{1, 7}},
-		"two places":                             {"x: [!, !\t]\n" + hook("a"), want{2, 1}},
-		"any %TAG directive":                     {"%TAG !e! tag:yaml.org,2002:\n---\n" + hook("!e!str a"), want{1, 1}},
-		"%TAG after the document":                {hook("a") + "%TAG !e! tag:x\n", want{1, 6}},
-		// An empty scalar tagged `!` is "" to CSafeLoader and null to the pure-Python loader.
-		"empty non-specific name":             {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: e\n    language: system\n", want{1, 5}},
-		"empty non-specific language_version": {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: a\n    entry: e\n    language: system\n    language_version: !\n", want{1, 8}},
-		"empty non-specific id":               {hook("!"), want{1, 5}},
-		"empty non-specific id and comment":   {hook("! #c"), want{1, 5}},
-		"empty scalars, end of file":          {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: &e !<!> # c\n    language: system\n    alias: !", want{3, 5}},
-		"empty scalar after its anchor":       {"repos:\n- repo: local\n  hooks:\n  - id: check\n    name: &a\n      !\n    entry: e\n    language: system\n", want{1, 6}},
-		"empty key":                           {"repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n", want{1, 3}},
-		"empty flow key after its anchor":     {"repos:\n- {repo: local, ? &k\n  ! : 1, hooks: [{id: a, name: *k, entry: e, language: system}]}\n", want{1, 3}},
-		"empty flow item":                     {"x: [! , y]\n" + hook("a"), want{1, 1}},
-		"empty escaped non-specific":          {hook("a") + "    name: !<%21> &n\n", want{1, 6}},
-		"non-specific then a NEL":             {"repos:\n- repo: https://example.com/a\n  rev: !\u0085    '123'\n  hooks: [{id: a}]\n", want{1, 3}},
-		"%YAML 1.3":                           {"%YAML 1.3\n---\n" + hook("a"), want{1, 1}},
-		"%YAML 1.02":                          {"%YAML 1.02\n---\n" + hook("a"), want{1, 1}},
-		"%YAML 1.20":                          {"%YAML 1.20\n---\n" + hook("a"), want{1, 1}},
-		"%YAML 2.0 after a NEL comment":       {"# c\u0085%YAML 2.0\n---\n" + hook("a"), want{1, 2}},
-		"%YAML with no blank":                 {"%YAML1.2\n---\n" + hook("a"), want{1, 1}},
-		"%YAML with text after":               {"%YAML 1.2 x\n---\n" + hook("a"), want{1, 1}},
-		"bad %YAML and %TAG":                  {"%YAML 1.0000000002\n%TAG ! !!\n---\n" + hook("!str a"), want{2, 1}},
+		"escaped slash":              {hook(`a`) + "    files: \"^src\\/\"\n", want{1, 6}},
+		"escaped slashes":            {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), want{2, 1}},
+		"surrogate escape":           {"extra: \"\\uD800\"\n" + local, want{1, 1}},
+		"long surrogate escape":      {"extra: \"\\U0000dfff\"\n" + local, want{1, 1}},
+		"surrogate pair":             {"extra: \"\\uD83D\\uDE00\"\n" + local, want{2, 1}},
+		"slash and surrogate":        {"extra: [\"\\/\", \"\\uDC00\"]\n" + local, want{2, 1}},
+		"NUL in a standard tag":      {hook("!!str%00suffix a"), want{1, 5}},
+		"NUL in a verbatim tag":      {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
+		"NUL in a mapping tag":       {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
+		"standard tag":               {hook("!!str a"), want{1, 5}},
+		"verbatim tag":               {hook("!<tag:yaml.org,2002:str> a"), want{1, 5}},
+		"non-specific then a scalar": {"x: [! y]\n" + hook("a"), want{1, 1}},
+		"non-specific, a quoted key": {hook("a") + "    ! 'name': a\n", want{1, 6}},
+		"comma after a tag":          {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
+		"tag after a quoted key":     {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
+		"tag after a NEL":            {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
+		"tag and a tab":              {hook("!!str\ta"), want{2, 5}},
+		"brace after a tag":          {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
+		"two tags and a tab":         {"x: [!, !\t]\n" + hook("a"), want{3, 1}},
+		"empty non-specific name":    {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: e\n    language: system\n", want{1, 5}},
+		"empty non-specific key":     {"repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n", want{1, 3}},
+		"tagged id on the next line": {"repos:\n- repo: https://example.com/a\n  rev: v1.0.0\n  hooks:\n  - id: !\n      check\n", want{1, 5}},
+		// Round 19: a `!` inside a quoted key hid the tags after it, and libyaml refused one
+		// flow sequence the pure-Python loader read.
+		"tag after a quoted verbatim tag text": {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, ' !<x':1,'name':! }\n", want{1, 4}},
+		"tag in a flow sequence after a quote": {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, name: n, x: [' !<x',!!str,ok]}\n", want{1, 4}},
+		"tag after a quoted tag text":          {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, ' !x':! &v , name: *v}\n", want{1, 4}},
+		// The pure-Python loader refuses a tab between tokens, which libyaml and yaml.v3 read.
+		"tab after a colon":             {"repos:\n- repo:\tlocal\n  hooks:\n  - id: h\n    name: n\n    entry: e\n    language: python\n", want{1, 2}},
+		"tab after an anchor":           {strings.Replace(local, "id: h", "id: &a\th", 1), want{1, 4}},
+		"tab in a flow mapping":         {"repos:\n- repo: local\n  hooks:\n  - {id:\th, name: n, entry: e, language: python}\n", want{1, 4}},
+		"tab inside a plain scalar":     {strings.Replace(local, "name: n", "name: a\tb", 1), want{1, 5}},
+		"tab in a block scalar":         {strings.Replace(local, "name: n", "name: |\n      a\tb", 1), want{1, 6}},
+		"bang in a multi-line plain":    {strings.Replace(local, "name: n", "name: a\n      ! b", 1), want{1, 6}},
+		"bang in a block scalar":        {strings.Replace(local, "name: n", "name: >\n      ! b", 1), want{1, 6}},
+		"%YAML 1.1":                     {"%YAML 1.1\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 1.2 with a comment":      {"%YAML 1.2\t# c\n---\n" + hook("a"), want{1, 1}},
+		"%YAML with a tab":              {"%YAML\t1.2\n---\n" + local, want{1, 1}},
+		"%YAML twice":                   {"%YAML 1.2\n%YAML 1.2\n---\n" + hook("a"), want{2, 1}},
+		"%YAML 2.0 after a NEL comment": {"# c\u0085%YAML 2.0\n---\n" + hook("a"), want{1, 2}},
+		"unknown directive":             {"%FOO bar\n---\n" + local, want{1, 1}},
+		"comment in a %TAG prefix":      {"%TAG !e! !!#c\n---\n" + hook("a"), want{1, 1}},
+		"%TAG after the document":       {hook("a") + "%TAG !e! tag:x\n", want{1, 6}},
+		"directives and a tag":          {"%YAML 1.0000000002\n%TAG ! !!\n---\n" + hook("!str a"), want{2, 1}},
+		"percent in a quoted line":      {"x: \"a\n%b\"\n" + hook("a"), want{1, 2}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -1010,33 +897,48 @@ func TestUnreadableYAML(t *testing.T) {
 				testCase.want.count, testCase.want.line)
 		}
 	}
+	const (
+		listed = iota
+		malformed
+	)
 	for name, testCase := range map[string]struct {
-		data   string
-		listed bool
+		data string
+		want int
 	}{
-		"escaped backslash and a slash": {hook("a") + "    files: \"^src\\\\/\"\n", true},
-		"slash escape in plain text":    {hook("a") + "    files: ^src\\/\n", true},
-		"slash escape in single quotes": {hook("a") + "    files: '^src\\/'\n", true},
-		"another unknown escape":        {hook("a") + "    files: \"\\/\\q\"\n", false},
-		"tag with no NUL":               {hook("!!strsuffix a"), false},
-		"standard tag":                  {hook("!!str a"), true},
-		"verbatim tag":                  {hook("!<tag:yaml.org,2002:str> a"), true},
-		// libyaml refuses `\'` in a double-quoted scalar, whatever else the file has.
-		"slash and apostrophe escapes": {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", false},
-		// A `!` that does not start a tag, a tag followed by a space, and the versions libyaml
-		// accepts are read.
-		"bang inside a word":         {hook("a") + "    entry: echo hi!,\n", true},
-		"non-specific then a scalar": {"x: [! y]\n" + hook("a"), true},
-		"non-specific, a quoted key": {hook("a") + "    ! 'name': a\n", true},
-		"%YAML 1.1":                  {"%YAML 1.1\n---\n" + hook("a"), true},
-		"%YAML 1.2 with a comment":   {"%YAML 1.2\t# c\n---\n" + hook("a"), true},
-		"%YAML twice":                {"%YAML 1.2\n%YAML 1.2\n---\n" + hook("a"), false},
+		"escaped backslash and a slash": {hook("a") + "    files: \"^src\\\\/\"\n", listed},
+		"slash escape in plain text":    {hook("a") + "    files: ^src\\/\n", listed},
+		"slash escape in single quotes": {hook("a") + "    files: '^src\\/'\n", listed},
+		"escaped backslash and a u":     {"extra: \"\\\\uD800\"\n" + local, listed},
+		"surrogate escape in a comment": {"# \\uD800\n" + local, listed},
+		"bang inside a word":            {hook("a") + "    entry: echo hi!,\n", listed},
+		"bang in a single-quoted entry": {strings.Replace(local, "entry: e", "entry: bash -c '! grep x'", 1), listed},
+		"bang in a double-quoted entry": {strings.Replace(local, "entry: e", "entry: \"! grep x\"", 1), listed},
+		"anchored quoted bang":          {strings.Replace(local, "entry: e", "entry: &x # c\n      '! grep x'", 1), listed},
+		"bang in a plain scalar":        {strings.Replace(local, "name: n", "name: say hi !", 1), listed},
+		"environment marker":            {strings.Replace(local, "language: python", "language: python\n    additional_dependencies: [winloop; sys_platform != 'win32']", 1), listed},
+		"bang in a comment":             {"# note ! todo, !!str\n" + local, listed},
+		"tab in a comment":              {"#\ttab\n" + local + "    # a\tb\n", listed},
+		"tab in quotes":                 {strings.Replace(local, "name: n", "name: \"a\tb\"", 1), listed},
+		"percent after a space":         {strings.Replace(local, "name: n", "name: '\n      %n'", 1), listed},
+		"gemini's comment of bangs":     {"# " + strings.Repeat("! ", 50) + "x\n" + local, listed},
+		// Both of PyYAML's loaders refuse these, so they are refused whatever else they have.
+		"another unknown escape":          {hook("a") + "    files: \"\\/\\q\"\n", malformed},
+		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", malformed},
+		"tag comma and apostrophe escape": {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", malformed},
+		"bang in a comment, bad flow":     {"# note !, todo\nrepos: [\n", malformed},
+		"duplicate anchor and a tab":      {"a: &x 1\nb: &x\t2\n" + local, malformed},
 	} {
 		result := parseConfig([]byte(testCase.data))
-		if result.UnreadableYAML != 0 ||
-			(!result.Malformed && len(result.Entries) == 1) != testCase.listed {
+		ok := result.UnreadableYAML == 0
+		switch testCase.want {
+		case listed:
+			ok = ok && !result.Malformed && len(result.Entries) == 1
+		case malformed:
+			ok = ok && result.Malformed && len(result.Entries) == 0
+		}
+		if !ok {
 			t.Errorf("%s: result %+v, want listed %v and nothing counted", name, result,
-				testCase.listed)
+				testCase.want == listed)
 		}
 	}
 }

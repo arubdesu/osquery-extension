@@ -57,10 +57,10 @@ func pyYAMLInt(text string) bool {
 }
 
 // pythonInt reports whether Python's int(text, base) accepts text: surrounding whitespace, one
-// sign, the base's own prefix for 2, 8 and 16, then at least one digit of the base, a decimal
-// digit of any script included.
+// sign, the base's own prefix for 2, 8 and 16, then at least one digit of the base. The implicit
+// resolvers match ASCII digits only, so no other script's digits reach it.
 func pythonInt(text string, base int) bool {
-	text = strings.TrimFunc(asciiDigits(text), unicode.IsSpace)
+	text = strings.TrimFunc(text, unicode.IsSpace)
 	if text != "" && (text[0] == '-' || text[0] == '+') {
 		text = text[1:]
 	}
@@ -79,49 +79,6 @@ func pythonInt(text string, base int) bool {
 	// CPython refuses a conversion in a base that is not a power of two past
 	// sys.get_int_max_str_digits(), 4,300 digits by default.
 	return base != 10 || len(text) <= maxIntDigits
-}
-
-// asciiDigits rewrites each decimal digit of another script as its ASCII digit, as CPython's int()
-// and float() do before parsing (_PyUnicode_TransformDecimalAndSpaceToASCII). Unicode lays out the
-// decimal digits (category Nd) in runs of ten from zero, so a digit's value is its distance from
-// the start of its run, modulo ten. The text is copied only when it has such a digit.
-func asciiDigits(text string) string {
-	if !strings.ContainsFunc(text, func(char rune) bool {
-		return char >= 0x80 && unicode.IsDigit(char)
-	}) {
-		return text
-	}
-	return strings.Map(func(char rune) rune {
-		if char < 0x80 || !unicode.IsDigit(char) {
-			return char
-		}
-		run := rune(0)
-		for unicode.IsDigit(char - run - 1) {
-			run++
-		}
-		return '0' + run%10
-	}, text)
-}
-
-// laterDigits are the decimal digits (category Nd) of Unicode 17.0, which CPython 3.15 uses, that
-// Unicode 14.0, which CPython 3.11 uses, does not have (UNIDATA_VERSION in
-// Modules/unicodedata_db.h). pre-commit 4.7.0 supports Python 3.11 and later, so int() and float()
-// read these as digits on some supported releases and refuse them on others. Every other digit
-// Go's table has is a digit on every supported release, which TestUnicodeVersion keeps true.
-var laterDigits = &unicode.RangeTable{R32: []unicode.Range32{
-	{Lo: 0x10D40, Hi: 0x10D49, Stride: 1}, {Lo: 0x116D0, Hi: 0x116E3, Stride: 1},
-	{Lo: 0x11BF0, Hi: 0x11BF9, Stride: 1}, {Lo: 0x11DE0, Hi: 0x11DE9, Stride: 1},
-	{Lo: 0x11F50, Hi: 0x11F59, Stride: 1}, {Lo: 0x16130, Hi: 0x16139, Stride: 1},
-	{Lo: 0x16D70, Hi: 0x16D79, Stride: 1}, {Lo: 0x1CCF0, Hi: 0x1CCF9, Stride: 1},
-	{Lo: 0x1E4F0, Hi: 0x1E4F9, Stride: 1}, {Lo: 0x1E5F1, Hi: 0x1E5FA, Stride: 1},
-}}
-
-// isLaterDigit reports whether a character is one of laterDigits. int() and float() refuse a text
-// with a character that is not a digit, a space, a sign or part of the number's form, so a text
-// accepted with such a digit is refused on a release whose Unicode lacks it, and a text refused
-// with it is refused on every release.
-func isLaterDigit(char rune) bool {
-	return char >= 0x10000 && unicode.Is(laterDigits, char)
 }
 
 // maxIntDigits is CPython's default limit on the digits of a decimal integer conversion.
@@ -179,12 +136,12 @@ func asciiLower(text string) string {
 	}, text)
 }
 
-// pythonFloat reports whether Python's float() accepts text, a decimal digit of any script
-// included. strconv.ParseFloat reads the same decimal forms, inf, infinity and nan, and also
-// hexadecimal, which Python's float() refuses. A number out of range is infinity in Python, not
-// an error.
+// pythonFloat reports whether Python's float() accepts text of ASCII digits, which is all the
+// implicit resolvers match. strconv.ParseFloat reads the same decimal forms, inf, infinity and nan,
+// and also hexadecimal, which Python's float() refuses. A number out of range is infinity in
+// Python, not an error.
 func pythonFloat(text string) bool {
-	text = strings.TrimFunc(asciiDigits(text), unicode.IsSpace)
+	text = strings.TrimFunc(text, unicode.IsSpace)
 	if strings.ContainsAny(text, "xXpP") {
 		return false
 	}
@@ -235,31 +192,4 @@ func daysIn(year, month int) int {
 		return 30
 	}
 	return 31
-}
-
-// binaryDecoders reports whether construct_yaml_binary accepts text on current CPython releases
-// and on earlier ones: ASCII, then base64.decodebytes, which skips characters outside the
-// alphabet and refuses a final group of one character, or of two or three not followed by enough
-// padding. Before CPython 3.13.13 and 3.14.4, which every 3.11 and 3.12 release is, the decoder
-// stops at the first group of two or three characters followed by enough padding and ignores the
-// rest. From those releases on it skips that padding and reads on (gh-145264).
-func binaryDecoders(text string) (current, legacy bool) {
-	position, pads := 0, 0
-	for index := 0; index < len(text); index++ {
-		switch char := text[index]; {
-		case char >= 0x80:
-			return false, false
-		case char == '=':
-			pads++
-			if position > 1 && position+pads >= 4 {
-				legacy = true
-			}
-		case char >= 'A' && char <= 'Z', char >= 'a' && char <= 'z', char >= '0' && char <= '9',
-			char == '+', char == '/':
-			pads = 0
-			position = (position + 1) % 4
-		}
-	}
-	current = position == 0 || (position > 1 && position+pads >= 4)
-	return current, legacy || position == 0
 }

@@ -33,7 +33,7 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		t.Skip("the race detector inflates allocation")
 	}
 	listed := func(result configResult) bool {
-		return !result.Malformed && !result.Truncated && !result.Undecided && !result.PythonDependent
+		return !result.Malformed && !result.Truncated && !result.Undecided && result.UnreadableYAML == 0
 	}
 	for name, testCase := range map[string]struct {
 		data    string
@@ -62,14 +62,9 @@ func TestParseAllocationIsBounded(t *testing.T) {
 			func(result configResult) bool {
 				return result.Truncated && len(result.Entries) == maxEntriesPerFile
 			}},
-		// A mapping with a scalar tag is constructed once, as PyYAML constructs it once, however
-		// many aliases name it.
-		"aliased scalar mapping": {"m: &m !!int {=: 0x" + strings.Repeat("1", 50000) + "_}\nx: [" +
-			strings.TrimSuffix(strings.Repeat("*m, ", 10000), ", ") + "]\nrepos: []\n", listed},
-		// Distinct scalar mappings that name one long scalar check it once.
-		"scalar mappings naming one scalar": {"v: &v 0x" + strings.Repeat("1_", 30000) + "\nx: [" +
-			strings.TrimSuffix(strings.Repeat("!!int {=: *v}, ", 3000), ", ") + "]\nrepos: []\n",
-			listed},
+		// Each quoted scalar, and each plain one with a `!`, is one span of the text check.
+		"quoted bangs": {dense("x: [", "'!',", "'!'", "]\nrepos: []\n"), listed},
+		"plain bangs":  {dense("x: [", "a!,", "a!", "]\nrepos: []\n"), listed},
 		// A file with a %TAG directive is withheld before yaml.v3 expands a prefix into each tag.
 		"long %TAG prefix": {dense("%TAG !e! tag:"+strings.Repeat("a", 60000)+":\n---\nx: [",
 			"!e!a a,", "!e!a a", "]\nrepos: []\n"), func(result configResult) bool {
@@ -111,7 +106,7 @@ func TestParseAllocationIsBounded(t *testing.T) {
 }
 
 // TestLongLinesParseInLinearTime: the quoted scalars of one long flow line, whose source each is
-// read at for a non-specific tag, cost about what the same scalars on their own lines cost.
+// read at for the text check, cost about what the same scalars on their own lines cost.
 // Reading each from the start of its line would make the flow line's cost grow with its square,
 // a hundred times the block form's at the size cap. Each form's fastest of three parses is
 // compared, with a margin for timer noise.
@@ -122,7 +117,7 @@ func TestLongLinesParseInLinearTime(t *testing.T) {
 			start := time.Now()
 			result := parseConfig([]byte(data))
 			elapsed := time.Since(start)
-			if result.Malformed || result.Truncated || result.Undecided || result.PythonDependent {
+			if result.Malformed || result.Truncated || result.Undecided || result.UnreadableYAML != 0 {
 				t.Fatalf("result = %+v, want a listing", result)
 			}
 			best = min(best, elapsed)
@@ -265,7 +260,7 @@ func distinctScalars(node *yaml.Node) int {
 }
 
 // TestSmallScalarMergeBombIsTypedOncePerNode: short scalars that aliases and merge keys visit
-// about a million times are each typed once and checked once for each tag, so the work a merge
+// about a million times are each typed once and checked once, so the work a merge
 // key bomb costs is the pairs the work budget counts and not a typing and a constructor for each,
 // and the parse stops at the budget well within a second.
 func TestSmallScalarMergeBombIsTypedOncePerNode(t *testing.T) {
@@ -275,21 +270,22 @@ func TestSmallScalarMergeBombIsTypedOncePerNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	distinct := distinctScalars(document)
-	var builds []*construction
+	build := newConstruction(data).sized(document)
 	start := time.Now()
-	result := parseDocument(data, &builds)
+	err = build.run(document)
 	elapsed := time.Since(start)
-	if !result.Truncated || result.TruncatedLimit != maxKeysScanned || len(builds) == 0 {
-		t.Fatalf("result %+v, want the work budget reached", result)
+	if limitOf(err) != maxKeysScanned {
+		t.Fatalf("run = %v, want the work budget reached", err)
 	}
-	for version, build := range builds {
-		if build.typings > distinct || build.checks > distinct {
-			t.Errorf("construction %d: %d typings and %d checks for %d scalars, want at most one each",
-				version, build.typings, build.checks, distinct)
-		}
+	if build.typings > distinct || build.checks > distinct {
+		t.Errorf("%d typings and %d checks for %d scalars, want at most one each", build.typings,
+			build.checks, distinct)
 	}
 	if !raceEnabled && elapsed > time.Second {
-		t.Errorf("parse took %v", elapsed)
+		t.Errorf("construction took %v", elapsed)
+	}
+	if result := parseConfig(data); !result.Truncated || result.TruncatedLimit != maxKeysScanned {
+		t.Errorf("result %+v, want the work budget reached", result)
 	}
 }
 
@@ -332,6 +328,37 @@ func TestOversizedHookValuesAreNotHashed(t *testing.T) {
 		if reader.result.seen == 0 || reader.keyBytes > bound {
 			t.Errorf("id %v: read = %v, %d hooks, %d key bytes hashed, want at most %d", asID,
 				readErr, reader.result.seen, reader.keyBytes, bound)
+		}
+	}
+}
+
+// TestTextCheckIsLinear: the round 19 input, a comment of 65,500 `! ` pairs, took about 8 s when
+// each `!` searched the rest of the file for a line break. The text check is one pass, so the file
+// lists nothing and has no warning in milliseconds, as do files yaml.v3 refuses with as many tags
+// and quotes and one it loads with as many tagged items.
+func TestTextCheckIsLinear(t *testing.T) {
+	gemini := "# " + strings.Repeat("! ", 65500) + "x\nrepos: []\n"
+	for name, testCase := range map[string]struct {
+		data       string
+		unreadable bool
+	}{
+		"comment of bangs":   {gemini, false},
+		"refused, bangs":     {"x: [" + strings.Repeat("! '", 43000) + "\n", true},
+		"refused, quotes":    {"x: [" + strings.Repeat("'! \"", 32000) + "\n", false},
+		"loaded, tags":       {"x: [" + strings.Repeat("!a b, ", 21000) + "c]\nrepos: []\n", true},
+		"loaded, plain bang": {"x: [" + strings.Repeat("a ! b, ", 18000) + "c]\nrepos: []\n", false},
+	} {
+		if len(testCase.data) > maxConfigFileSize {
+			t.Fatalf("%s: %d bytes, over the %d-byte cap", name, len(testCase.data), maxConfigFileSize)
+		}
+		start := time.Now()
+		result := parseConfig([]byte(testCase.data))
+		elapsed := time.Since(start)
+		if len(result.Entries) != 0 || (result.UnreadableYAML > 0) != testCase.unreadable {
+			t.Errorf("%s: result %+v, want unreadable %v", name, result, testCase.unreadable)
+		}
+		if !raceEnabled && elapsed > 2*time.Second {
+			t.Errorf("%s: parse took %v", name, elapsed)
 		}
 	}
 }

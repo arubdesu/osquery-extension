@@ -56,7 +56,7 @@ func TestByteOrderMarks(t *testing.T) {
 		"dash after plain":       {markedHook + "    name: foo\n" + mark + "      -\n", want{1, 7}},
 		"comment closing flow":   {markedHook + "    x: [a\n" + mark + "#]\n", want{1, 7}},
 		"comment after anchor":   {markedHook + "    name: &x\n" + mark + "# comment\n      \"foo\"\n", want{1, 7}},
-		"escaped digit":          {placeholderComment() + "x: !!int \"\\u0966\"\n" + markedHook, want{1, 1}},
+		"escaped digit":          {placeholderComment() + "x: \"\\u0966\"\n" + markedHook, want{1, 1}},
 		"later key indented":     {"repos: []\n" + mark + "x: 1\n", want{1, 2}},
 	}
 	for name, test := range cases {

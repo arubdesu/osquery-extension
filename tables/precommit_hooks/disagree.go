@@ -2,82 +2,60 @@ package precommit_hooks
 
 import (
 	"bytes"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
 
-// The YAML constructs yaml.v3 3.0.1 reads differently from libyaml 0.2.5, which PyYAML's
-// CSafeLoader uses, and those PyYAML's two loaders read differently from each other. A file with
-// one lists nothing and is reported with precommit_config_unreadable_yaml, the number of places
-// and the line of the first, never as malformed, because pre-commit loads it, or loads it with
-// one loader.
+// yaml.v3 3.0.1, libyaml 0.2.5, which PyYAML's CSafeLoader uses, and PyYAML's pure-Python loader,
+// which pre-commit uses when PyYAML has no libyaml, read tags, directives and tabs differently, and
+// a pre-commit configuration needs none of them. So a file with any of them lists nothing and is
+// reported with precommit_config_unreadable_yaml, the number of places and the line of the first,
+// never as malformed:
+//   - a directive: a line that starts with `%`, counted before yaml.v3 reads the file
+//     (directiveLines).
+//   - a tag: a `!` at the start of the file or after white space, a line break, `[`, `{`, `,` or
+//     `:`, outside a comment and a quoted scalar (unreadableText).
+//   - a tab outside a comment and a quoted scalar (unreadableText).
 //
-// Tag and directive edges are not modeled. Before a file is parsed, it is withheld when its text
-// has a tag followed by a tab, `,`, `]` or `}`, a non-specific tag that can be on an empty scalar,
-// any %TAG directive, or a %YAML directive other than 1.1 or 1.2 (withheldSyntax). Some files that pre-commit loads, and some it refuses, are
-// withheld with them.
+// When yaml.v3 loads the file, its quoted scalars, and its plain scalars on one line with a `!`,
+// are found from yaml.v3's nodes (quotedSpans), and any node yaml.v3 gives a tag is withheld too.
+// When yaml.v3 refuses the file, a quoted scalar is taken to start at a quote after white space,
+// a line break, `[`, `{` or `,`, and the file is then checked for two escapes in a double-quoted
+// scalar that libyaml and yaml.v3 refuse and the pure-Python loader reads: `\/`, read as `/`, and
+// a `\u` or `\U` escape of a UTF-16 surrogate, read as that code point (refusalDisagreement).
 //
-// A file yaml.v3 refuses is then checked for `\/` in a double-quoted scalar, which libyaml reads
-// as `/` and yaml.v3 refuses. Each `\/` whose backslash is not itself escaped is replaced by `\\`,
-// the same length, which is a valid escape in a double-quoted scalar and plain text anywhere else,
-// where neither character is an indicator, so every node keeps its place. When yaml.v3 then loads
-// the file, the `\/` was what it refused.
-//
-// A file yaml.v3 loads is checked for:
-//   - a node whose tag yaml.v3 reads differently from the source as libyaml reads it (sourceTag).
-//   - a tag with a percent-decoded NUL, which libyaml ends at the NUL, as it joins the handle's
-//     prefix and the suffix with strlen (parse_node in parser.c), and PyYAML's pure-Python loader,
-//     which pre-commit uses when PyYAML has no libyaml, keeps whole, so `!!str%00x` is a string to
-//     one loader and refused by the other.
+// The scan is one pass over the text. A comment is a `#` at the start of a line or after white
+// space, to the end of its line. Text in a block scalar or a plain scalar over more than one line
+// is read as if it were outside one, so a file with a `!` or a tab in one is withheld too.
 
-// withheldSyntax returns the number of places and the first line of the tag and directive text
-// this table does not read, or 0 and 0: a tag followed by a tab or by `,`, `]` or `}`, a
-// non-specific tag followed by what bareNonSpecific takes, any line
-// that starts with `%TAG`, and any line that starts with `%YAML` and is not `%YAML 1.1` or
-// `%YAML 1.2`, followed by blanks and an optional comment. A tag is a `!` at the start of the
-// file or after white space, a line break, `[`, `{`, `,` or `:`, and runs to the `>` of a
-// verbatim `!<...>` or over the characters libyaml's yaml_parser_scan_tag_uri takes. Text in a
-// comment or a scalar can look like a tag, and is withheld too.
-func withheldSyntax(data []byte) (count, line int) {
+// span is the offsets of a scalar: a quoted one from its opening quote to after its closing one,
+// or a plain one on one line, which plain is set for.
+type span struct {
+	start, end int
+	plain      bool
+}
+
+// directiveLines returns the number of lines in data that start with `%`, and the line of the
+// first, or 0 and 0. They are counted before yaml.v3 reads the file, because yaml.v3 copies a
+// %TAG prefix into each tag that names its handle.
+func directiveLines(data []byte) (count, line int) {
 	first := -1
-	mark := func(offset int) {
-		if count++; first < 0 || offset < first {
-			first = offset
-		}
-	}
-	eachLine(data, func(offset int, text []byte) bool {
-		if bytes.HasPrefix(text, []byte("%TAG")) ||
-			bytes.HasPrefix(text, []byte("%YAML")) && !readVersion(text[len("%YAML"):]) {
-			mark(offset)
-		}
-		return true
-	})
-	for offset := 0; offset < len(data); offset++ {
-		if data[offset] != '!' || !tagStarts(data[:offset]) {
-			continue
-		}
-		end := offset + 1
-		if end < len(data) && data[end] == '<' {
-			for end++; end < len(data) && data[end] != '>' && verbatimChar(data[end]); end++ {
-			}
-			if end == len(data) || data[end] != '>' {
-				offset = end - 1
-				continue
-			}
-			end++
-		} else {
-			for end < len(data) && tagURIChar(data[end]) {
-				end++
+	for offset := 0; offset < len(data); {
+		if data[offset] == '%' {
+			if count++; first < 0 {
+				first = offset
 			}
 		}
-		if end < len(data) && strings.IndexByte("\t,]}", data[end]) >= 0 ||
-			bareNonSpecific(data[offset:end], data[end:]) {
-			mark(offset)
+		end := bytes.IndexAny(data[offset:], lineBreaks)
+		if end < 0 {
+			break
 		}
-		// The characters a tag takes are not the start of another.
-		offset = end - 1
+		_, size := utf8.DecodeRune(data[offset+end:])
+		offset += end + size
 	}
 	if count == 0 {
 		return 0, 0
@@ -85,50 +63,168 @@ func withheldSyntax(data []byte) (count, line int) {
 	return count, lineOf(data, first)
 }
 
-// bareNonSpecific reports whether tag is the non-specific tag `!`, written `!`, `!<!>` or
-// `!<%21>`, and after is spaces, optionally an anchor and spaces, and then a line break, the end
-// of the file, a comment, `:` or a flow indicator that ends a node. Such a tag can be on an empty
-// scalar, which CSafeLoader constructs as "" and PyYAML's pure-Python loader resolves as null
-// (parse_node in parser.py), so a string value is one loader's and refused by the other.
-func bareNonSpecific(tag, after []byte) bool {
-	if expandTag(tag) != "!" {
-		return false
+// unreadableText returns the number of tags and tabs outside comments and the quoted spans in
+// data, and the line of the first, or 0 and 0. A plain span is checked for tabs only, as a `!`
+// after its first character is text. When detect is set, spans is ignored and a quote after white
+// space, a line break, `[`, `{` or `,` starts a quoted scalar.
+func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
+	first := -1
+	mark := func(offset int) {
+		if count++; first < 0 {
+			first = offset
+		}
 	}
-	after = bytes.TrimLeft(after, " \t")
-	if len(after) > 0 && after[0] == '&' {
-		after = bytes.TrimLeft(after[1+anchorLength(after[1:]):], " \t")
+	// blank is set after white space or a line break, and opener where a tag can start.
+	blank, opener := true, true
+	for offset := 0; offset < len(data); {
+		for !detect && len(spans) > 0 && spans[0].start < offset {
+			spans = spans[1:]
+		}
+		if !detect && len(spans) > 0 && spans[0].start == offset {
+			if spans[0].plain {
+				for index := offset; index < spans[0].end; index++ {
+					if data[index] == '\t' {
+						mark(index)
+					}
+				}
+			}
+			offset = spans[0].end
+			spans = spans[1:]
+			blank, opener = false, false
+			continue
+		}
+		char, size := rune(data[offset]), 1
+		if char >= utf8.RuneSelf {
+			char, size = utf8.DecodeRune(data[offset:])
+		}
+		switch {
+		case strings.ContainsRune(lineBreaks, char):
+			blank, opener = true, true
+			offset += size
+			continue
+		case char == '#' && blank:
+			if end := bytes.IndexAny(data[offset:], lineBreaks); end >= 0 {
+				offset += end
+			} else {
+				offset = len(data)
+			}
+			continue
+		case detect && (char == '\'' || char == '"') && (blank || prevFlowStart(data, offset)):
+			offset = quoteEnd(data, offset)
+			blank, opener = false, false
+			continue
+		case char == '\t', char == '!' && opener:
+			mark(offset)
+		}
+		blank = char == ' ' || char == '\t'
+		opener = blank || strings.ContainsRune("[{,:", char)
+		offset += size
 	}
-	return len(after) == 0 || strings.IndexByte("#:,]}", after[0]) >= 0 ||
-		bytesUntil(after, lineBreaks) == 0
+	if count == 0 {
+		return 0, 0
+	}
+	return count, lineOf(data, first)
 }
 
-// readVersion reports whether the text after `%YAML` is blanks, the version 1.1 or 1.2, and
-// nothing after it but blanks and a comment.
-func readVersion(text []byte) bool {
-	version := bytes.TrimLeft(text, " \t")
-	if len(version) == len(text) || !bytes.HasPrefix(version, []byte("1.1")) &&
-		!bytes.HasPrefix(version, []byte("1.2")) {
-		return false
-	}
-	rest := bytes.TrimLeft(version[3:], " \t")
-	return len(rest) == 0 || rest[0] == '#'
+// prevFlowStart reports whether the character before offset is `[`, `{` or `,`.
+func prevFlowStart(data []byte, offset int) bool {
+	return offset > 0 && strings.IndexByte("[{,", data[offset-1]) >= 0
 }
 
-// tagStarts reports whether a `!` after before starts a tag: before is empty or ends with white
-// space, a line break, `[`, `{`, `,` or `:`.
-func tagStarts(before []byte) bool {
-	if len(before) == 0 {
-		return true
+// quoteEnd returns the offset after the quoted scalar whose opening quote is at start, or the
+// length of data when it is not closed. In a single-quoted scalar two quotes are one quote, and
+// in a double-quoted one a backslash escapes the next character.
+func quoteEnd(data []byte, start int) int {
+	quote := data[start]
+	for index := start + 1; index < len(data); index++ {
+		switch data[index] {
+		case quote:
+			if quote == '\'' && index+1 < len(data) && data[index+1] == '\'' {
+				index++
+				continue
+			}
+			return index + 1
+		case '\\':
+			if quote == '"' {
+				index++
+			}
+		}
 	}
-	char, _ := utf8.DecodeLastRune(before)
-	return strings.ContainsRune(lineBreaks+" \t[{,:", char)
+	return len(data)
 }
 
-// refusalDisagreement returns the number of places and the first line of a `\/` escape in data,
-// which yaml.v3 refused, or 0 and 0. Each `\/` is rewritten, and the places count only when the
-// rewritten file then loads and has no `\'` escape, which libyaml refuses too.
+// unreadable returns the number of places and the first line of the text unreadableText withholds
+// in a document yaml.v3 loaded, with its quoted scalars found from its nodes, or else of the nodes
+// yaml.v3 gives a tag, or 0 and 0.
+func (build *construction) unreadable(root *yaml.Node) (count, line int) {
+	if count, line = unreadableText(build.data, build.quotedSpans(root), false); count > 0 {
+		return count, line
+	}
+	eachNode(root, func(node *yaml.Node) {
+		if node.Style&yaml.TaggedStyle != 0 {
+			if count++; count == 1 || node.Line < line {
+				line = node.Line
+			}
+		}
+	})
+	return count, line
+}
+
+// quotedSpans returns the span of each quoted scalar under root, and of each plain one on one line
+// with a `!` whose source is its value, in order. A scalar is placed at its anchor when it has one,
+// which is skipped with any white space and comments after it. A scalar placed at a tag has no
+// span, so the tag is found. Aliases are not followed, so each scalar is read once, and the spans
+// do not overlap, so the scan is linear in the file.
+func (build *construction) quotedSpans(root *yaml.Node) []span {
+	var spans []span
+	eachNode(root, func(node *yaml.Node) {
+		quoted := node.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0
+		if node.Kind != yaml.ScalarNode || (!quoted && (!plain(node) ||
+			strings.IndexByte(node.Value, '!') < 0 || strings.ContainsAny(node.Value, lineBreaks))) {
+			return
+		}
+		offset, ok := build.offsetOf(node.Line, node.Column)
+		if !ok {
+			return
+		}
+		text := build.data[offset:]
+		if text[0] == '&' {
+			text = skipSpace(text[bytesUntil(text, separators):])
+		}
+		start := len(build.data) - len(text)
+		switch {
+		case len(text) == 0 || text[0] == '!':
+		case quoted && (text[0] == '\'' || text[0] == '"'):
+			spans = append(spans, span{start: start, end: quoteEnd(build.data, start)})
+		case !quoted && bytes.HasPrefix(text, []byte(node.Value)):
+			spans = append(spans, span{start: start, end: start + len(node.Value), plain: true})
+		}
+	})
+	slices.SortFunc(spans, func(left, right span) int { return left.start - right.start })
+	return spans
+}
+
+// eachNode calls visit with each node under root, root included. Aliases are not followed.
+// checkAnchors has bounded the depth.
+func eachNode(root *yaml.Node, visit func(*yaml.Node)) {
+	stack := []*yaml.Node{root}
+	for len(stack) > 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if node == nil || node.Kind == yaml.AliasNode {
+			continue
+		}
+		visit(node)
+		stack = append(stack, node.Content...)
+	}
+}
+
+// refusalDisagreement returns the number of places and the first line of the escapes in data that
+// libyaml and yaml.v3 refuse and the pure-Python loader reads (refusedEscapes), when yaml.v3
+// refused data, or 0 and 0. Each is rewritten, and the places count only when the rewritten file
+// then loads and has no `\'` escape, which libyaml refuses too.
 func refusalDisagreement(data []byte) (count, line int) {
-	rewritten, places := unescapedSlashes(data)
+	rewritten, places := refusedEscapes(data)
 	if len(places) == 0 {
 		return 0, 0
 	}
@@ -139,29 +235,53 @@ func refusalDisagreement(data []byte) (count, line int) {
 	return 0, 0
 }
 
-// unescapedSlashes returns data with each `\/` whose backslash ends an odd run of backslashes
-// replaced by `\\`, and the offset of each, or data and nil when there is none.
-func unescapedSlashes(data []byte) ([]byte, []int) {
+// refusedEscapes returns data with each `\/`, and each `\uXXXX` or `\UXXXXXXXX` escape of a
+// code point from U+D800 to U+DFFF, whose backslash ends an odd run of backslashes rewritten as
+// an escape both read, the same length, and the offset of each, or data and nil when there is
+// none. `\/` becomes `\\` and a surrogate's hex digits become those of a space. Text outside a
+// double-quoted scalar can look like such an escape, and the rewrite keeps it plain text there.
+func refusedEscapes(data []byte) ([]byte, []int) {
 	var places []int
+	var rewritten []byte
 	run := 0
 	for offset, char := range data {
-		switch {
-		case char == '\\':
+		if char == '\\' {
 			run++
 			continue
-		case char == '/' && run%2 == 1:
-			places = append(places, offset-1)
 		}
+		odd := run%2 == 1
 		run = 0
+		if !odd {
+			continue
+		}
+		digits := map[byte]int{'u': 4, 'U': 8}[char]
+		if char != '/' && (digits == 0 || !surrogateEscape(data[offset+1:], digits)) {
+			continue
+		}
+		if rewritten == nil {
+			rewritten = bytes.Clone(data)
+		}
+		places = append(places, offset-1)
+		if char == '/' {
+			rewritten[offset] = '\\'
+			continue
+		}
+		copy(rewritten[offset+1:], strings.Repeat("0", digits-2)+"20")
 	}
 	if places == nil {
 		return data, nil
 	}
-	rewritten := bytes.Clone(data)
-	for _, offset := range places {
-		rewritten[offset+1] = '\\'
-	}
 	return rewritten, places
+}
+
+// surrogateEscape reports whether text starts with digits hex digits naming a code point from
+// U+D800 to U+DFFF.
+func surrogateEscape(text []byte, digits int) bool {
+	if len(text) < digits {
+		return false
+	}
+	value, err := strconv.ParseUint(string(text[:digits]), 16, 32)
+	return err == nil && value >= 0xD800 && value <= 0xDFFF
 }
 
 // lineOf returns the line, counted from 1, that offset is on.
@@ -173,45 +293,4 @@ func lineOf(data []byte, offset int) int {
 		}
 	}
 	return line
-}
-
-// loadedDisagreement returns the number of nodes under root whose tag yaml.v3 reads differently
-// from libyaml, or whose tag has a NUL, and the line of the first, or 0 and 0. Aliases are not
-// followed, so each node is read once. checkAnchors has bounded the depth.
-func (build *construction) loadedDisagreement(root *yaml.Node) (count, line int) {
-	stack := []*yaml.Node{root}
-	for len(stack) > 0 {
-		node := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if node.Kind == yaml.AliasNode {
-			continue
-		}
-		stack = append(stack, node.Content...)
-		if node.Style&yaml.TaggedStyle == 0 {
-			continue
-		}
-		differs := strings.IndexByte(node.Tag, 0) >= 0
-		if source := expandTag(build.tagText(node)); !differs && source != "" {
-			differs = shortTag(source) != node.Tag
-		}
-		if differs {
-			if count++; count == 1 || node.Line < line {
-				line = node.Line
-			}
-		}
-	}
-	return count, line
-}
-
-// verbatimChar reports whether libyaml 0.2.5's yaml_parser_scan_tag_uri takes a character in a
-// verbatim tag.
-func verbatimChar(char byte) bool {
-	return tagURIChar(char) || char == ',' || char == '[' || char == ']'
-}
-
-// tagURIChar reports whether libyaml 0.2.5's yaml_parser_scan_tag_uri takes a character in a tag
-// that is not verbatim.
-func tagURIChar(char byte) bool {
-	return char >= '0' && char <= '9' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' ||
-		strings.IndexByte("_-;/?:@&=+$.!~*'()%", char) >= 0
 }
