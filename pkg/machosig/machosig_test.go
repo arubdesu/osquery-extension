@@ -1411,6 +1411,38 @@ func TestAShortBlobInASlotTheKernelDropsIsAccepted(t *testing.T) {
 	}
 }
 
+// TestAShortSignatureSlotEntryTheKernelDropsIsAccepted: csblob_find_blob_bytes in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c keeps only the signature slot's first entry with the
+// wrapper's magic when the superblob is rebuilt, so a short entry there with another magic, or a
+// short wrapper after that first one, leaves the signature ad hoc. A short first wrapper is
+// still malformed.
+func TestAShortSignatureSlotEntryTheKernelDropsIsAccepted(t *testing.T) {
+	adhoc := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+	short := func(magic uint32) []byte {
+		blob := make([]byte, 8)
+		binary.BigEndian.PutUint32(blob[0:], magic)
+		binary.BigEndian.PutUint32(blob[4:], 4)
+		return blob
+	}
+	empty := make([]byte, 8)
+	binary.BigEndian.PutUint32(empty[0:], csMagicBlobWrapper)
+	binary.BigEndian.PutUint32(empty[4:], 8)
+	for name, test := range map[string]struct {
+		blobs []slotBlob
+		want  Status
+	}{
+		"another magic":             {[]slotBlob{{slotSignature, short(0xfade0c01)}}, StatusAdhoc},
+		"a wrapper after a wrapper": {[]slotBlob{{slotSignature, empty}, {slotSignature, short(csMagicBlobWrapper)}}, StatusAdhoc},
+		"a short first wrapper":     {[]slotBlob{{slotSignature, short(csMagicBlobWrapper)}}, StatusMalformed},
+	} {
+		blobs := append([]slotBlob{{slotCodeDirectory, adhoc}}, test.blobs...)
+		got, err := read(t, thinMachO(cpuTypeARM64, superblob(blobs...)), HostAppleSilicon)
+		if err != nil || got.Status != test.want {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, test.want)
+		}
+	}
+}
+
 // TestAConstraintFailureOnBothPathsIsMalformed: ubc_cs_convert_to_multilevel_hash in
 // xnu-12377.121.6 bsd/kern/ubc_subr.c copies the bytes before hashOffset, the special slots
 // included, and validate_auxiliary_signed_blobs runs after it, so a launch constraint whose hash

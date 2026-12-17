@@ -741,13 +741,16 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		// such a blob in a slot it does not keep, such as the requirements, when it rebuilds the
 		// superblob. A code directory, an auxiliary blob or a signature wrapper that short is
 		// refused, though the kernel copies it into the rebuilt superblob and accepts it there
-		// when 8 bytes still follow it, which depends on the rebuilt layout.
+		// when 8 bytes still follow it, which depends on the rebuilt layout. Only the signature
+		// slot's first entry with the wrapper's magic is copied, so a short entry there with
+		// another magic, or after that one, is dropped as a requirements blob is.
 		if blobLength > length-offset {
 			return Signature{Status: StatusMalformed}, nil
 		}
 		if blobLength < 8 {
 			if slot == slotCodeDirectory || (slot >= slotAlternateFirst && slot < slotAlternateLimit) ||
-				auxiliaryMagic[slot] != 0 || slot == slotSignature {
+				auxiliaryMagic[slot] != 0 ||
+				slot == slotSignature && magic == csMagicBlobWrapper && !wrapperSeen {
 				return Signature{Status: StatusMalformed}, nil
 			}
 			continue
