@@ -17,7 +17,7 @@ func record(members map[string]string) string {
 		"version":      `"3.4.0"`,
 		"build":        `"h39f12f2_0"`,
 		"build_number": `0`,
-		"channel":      `"https://conda.anaconda.org/conda-forge/osx-arm64"`,
+		"channel":      `"https://conda.anaconda.org/conda-forge"`,
 		"subdir":       `"osx-arm64"`,
 		"url":          `"https://conda.anaconda.org/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`,
 		"md5":          `"00112233445566778899aabbccddeeff"`,
@@ -46,7 +46,7 @@ const opensslFile = "openssl-3.4.0-h39f12f2_0.json"
 func TestParseRecordListsAPackage(t *testing.T) {
 	got := parseRecord(opensslFile, []byte(record(nil)))
 	want := parsedRecord{entry: condaEntry{Name: "openssl", Version: "3.4.0", Build: "h39f12f2_0",
-		BuildNumber: "0", Channel: "https://conda.anaconda.org/conda-forge/osx-arm64",
+		BuildNumber: "0", Channel: "https://conda.anaconda.org/conda-forge",
 		Subdir: "osx-arm64", URLKind: kindRemote, URLHost: "conda.anaconda.org",
 		MD5: "00112233445566778899aabbccddeeff", SHA256: strings.Repeat("00112233445566778899aabbccddeeff", 2),
 		RecordFile: opensslFile}}
@@ -158,7 +158,7 @@ func TestParseRecordDropsValues(t *testing.T) {
 		outcome recordOutcome
 	}{
 		"schannel when channel is absent": {map[string]string{"channel": "", "schannel": `"conda-forge"`}, "conda-forge", false, recordListed},
-		"channel over schannel":           {map[string]string{"schannel": `"pkgs/main"`}, "https://conda.anaconda.org/conda-forge/osx-arm64", false, recordListed},
+		"channel over schannel":           {map[string]string{"schannel": `"pkgs/main"`}, "https://conda.anaconda.org/conda-forge", false, recordListed},
 		"a null channel with a url":       {map[string]string{"channel": "null"}, "", true, recordListed},
 		"no channel with a url":           {map[string]string{"channel": ""}, "", true, recordListed},
 		"a null channel and schannel":     {map[string]string{"channel": "null", "schannel": `"pkgs/main"`}, "", true, recordListed},
@@ -258,6 +258,16 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a channel name with an empty segment": {map[string]string{"channel": `"corp//main"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a channel URL ending in a subdir, as conda writes it": {map[string]string{"channel": `"https://conda.anaconda.org/conda-forge/osx-arm64"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a channel name ending in a subdir": {map[string]string{"channel": `"conda-forge/linux-64"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a channel name with noarch inside": {map[string]string{"channel": `"corp/noarch/main"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a subdir conda does not know, in uppercase": {map[string]string{"channel": `"corp/LINUX-riscv32"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a segment that only starts like an os": {map[string]string{"channel": `"corp/linuxtools"`},
+			func(entry condaEntry) bool { return entry.Channel == "corp/linuxtools" }, 0},
 		"a channel URL with a port": {map[string]string{"channel": `"https://conda.corp.example.com:8443/corp/main"`},
 			func(entry condaEntry) bool { return entry.Channel == "https://conda.corp.example.com:8443/corp/main" }, 0},
 		"a path is_path reads after ..": {map[string]string{"channel": `"..local"`},

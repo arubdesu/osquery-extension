@@ -53,7 +53,8 @@ func copyFixtureHome(t *testing.T) string {
 
 // TestRealFixtureEnvironments: the fixture home's conda, libmamba and pixi environments are listed
 // with the tool each history or marker establishes, the corp-tool channel's token is never
-// reported and drops the channel, and its url's host is still reported.
+// reported and drops the channel, and its url's host is still reported. The channel conda writes,
+// which ends in the subdir, is withheld and counted, as conda's split_platform strips the subdir.
 func TestRealFixtureEnvironments(t *testing.T) {
 	noSystem(t)
 	home := copyFixtureHome(t)
@@ -71,8 +72,8 @@ func TestRealFixtureEnvironments(t *testing.T) {
 	if got := warnings(rows); len(got) != 2 ||
 		!strings.HasPrefix(got[0], ".conda/environments.txt: ") ||
 		!strings.HasPrefix(got[1], "conda-meta: values in this environment's package records") ||
-		!strings.HasSuffix(got[1], "[count=1]") {
-		t.Errorf("warnings = %q, want the outside prefix and corp-tool's channel", got)
+		!strings.HasSuffix(got[1], "[count=3]") {
+		t.Errorf("warnings = %q, want the outside prefix and the channels of corp-tool, openssl and python", got)
 	}
 	for _, r := range rows {
 		for column, value := range r {
@@ -84,6 +85,10 @@ func TestRealFixtureEnvironments(t *testing.T) {
 		case "corp-tool":
 			if r["channel"] != "" || r["url_host"] != "conda.corp.example.com" || r["md5"] != "" {
 				t.Errorf("corp-tool row = %v, want no channel and the url's host", r)
+			}
+		case "openssl", "python":
+			if r["channel"] != "" || r["url_host"] != "conda.anaconda.org" {
+				t.Errorf("%s row = %v, want the channel ending in a subdir withheld", r["package_name"], r)
 			}
 		case "libblas":
 			if r["channel"] != "https://conda.anaconda.org/conda-forge/" || r["build_number"] != "26" ||

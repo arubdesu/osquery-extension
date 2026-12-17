@@ -84,7 +84,7 @@ func writeRecord(t *testing.T, env, name, version, build string) {
 	t.Helper()
 	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, name+"-"+version+"-"+build+".json"),
 		`{"name": "`+name+`", "version": "`+version+`", "build": "`+build+`", "build_number": 0,
-		  "channel": "https://conda.anaconda.org/conda-forge/osx-arm64", "subdir": "osx-arm64",
+		  "channel": "https://conda.anaconda.org/conda-forge", "subdir": "osx-arm64",
 		  "url": "https://conda.anaconda.org/conda-forge/osx-arm64/`+name+`.conda", "files": []}`)
 }
 
@@ -155,7 +155,7 @@ func TestListsHomeEnvironments(t *testing.T) {
 			continue
 		}
 		want := map[string]string{"package_name": "openssl", "version": "3.4.0", "build": "h39f12f2_0",
-			"build_number": "0", "channel": "https://conda.anaconda.org/conda-forge/osx-arm64",
+			"build_number": "0", "channel": "https://conda.anaconda.org/conda-forge",
 			"subdir": "osx-arm64", "url_kind": "remote", "url_host": "conda.anaconda.org", "md5": "",
 			"sha256": "", "linked_by": "conda", "environment_path": base, "source": "home_location",
 			"source_file": "conda-meta/openssl-3.4.0-h39f12f2_0.json", "project_path": base,

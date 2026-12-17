@@ -75,9 +75,14 @@ var (
 	buildRe   = regexp.MustCompile(`^[A-Za-z0-9_.+]+$`)
 	subdirRe  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9_]+)?$`)
 	segmentRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	hostRe    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
-	hexRe     = regexp.MustCompile(`^[0-9a-f]+$`)
-	numberRe  = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
+	// subdirSegmentRe is a channel segment that is, or looks like, a subdir: `noarch`, or an
+	// operating system conda, libmamba or rattler names a subdir after, a hyphen and an
+	// architecture, in any case. It covers each of conda's KNOWN_SUBDIRS (PLATFORMS in
+	// conda/base/constants.py at 26.11.0) and rattler's subdirs.
+	subdirSegmentRe = regexp.MustCompile(`(?i)^(noarch|(linux|osx|macos|win|freebsd|zos|emscripten|wasi|ios|iossimulator|android|unix)-[a-z0-9_]+)$`)
+	hostRe          = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
+	hexRe           = regexp.MustCompile(`^[0-9a-f]+$`)
+	numberRe        = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
 )
 
 // unknownChannel is what conda writes as the channel of a package whose channel it does not know.
@@ -379,7 +384,10 @@ func validRecordFile(name string) bool {
 // (strip_pkg_extension in conda/common/path/__init__.py and split_conda_url_easy_parts in
 // conda/common/url.py at 26.11.0), a relative path is_path reads, such as `..local` or `./x`, and
 // any other form whose reading depends on conda's parser are not reported, and are counted as a
-// dropped value. A host containing `.conda`, `.tar.bz2`, `.json` or `.msgpack.zst`, in any case,
+// dropped value. So is one with a segment that is, or looks like, a subdir, see subdirSegmentRe,
+// such as `conda-forge/linux-64` or `https://conda.anaconda.org/conda-forge/osx-arm64`, which
+// conda's split_platform strips from the channel (conda/common/url.py at 26.11.0), so the text as
+// written is not the channel conda uses. A host containing `.conda`, `.tar.bz2`, `.json` or `.msgpack.zst`, in any case,
 // is not reported either, as conda strips such a name after it splits off a trailing subdir.
 //
 // A channel that could carry an anaconda.org token under any reading is not reported, because
@@ -421,7 +429,7 @@ func validChannel(channel string) bool {
 		}
 	}
 	for _, segment := range strings.Split(path, "/") {
-		if segment == "t" || !segmentRe.MatchString(segment) {
+		if segment == "t" || !segmentRe.MatchString(segment) || subdirSegmentRe.MatchString(segment) {
 			return false
 		}
 	}
