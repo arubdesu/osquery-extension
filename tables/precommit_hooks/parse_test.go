@@ -128,6 +128,12 @@ func TestParseConfigLists(t *testing.T) {
 		// An empty mapping key tagged `!` is the string "", which a repos item may have.
 		{"empty key with the non-specific tag", "repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n",
 			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
+		// In a flow collection no simple key can start after an anchor, so a tag on a later line
+		// is the anchored scalar's, whatever follows it.
+		{"flow key tagged on the line after its anchor", "repos:\n- {repo: local, ? &k\n  ! : 1, hooks: [{id: a, name: *k, entry: e, language: system}]}\n",
+			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
+		{"flow sequence key tagged after its anchor and a comment line", "x: [? &k # c\n  # c\n  ! : 1]\nrepos:\n- {repo: local, hooks: [{id: a, name: *k, entry: e, language: system}]}\n",
+			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
 		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {

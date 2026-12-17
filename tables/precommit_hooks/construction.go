@@ -56,10 +56,10 @@ type construction struct {
 	// scalar costs no more to type and check again.
 	tags       map[*yaml.Node]string
 	constructs map[checkedScalar]bool
-	// root is the document's root node, and emptyKeys has the empty plain scalars in it that are
-	// mapping keys, filled the first time one is needed.
-	root      *yaml.Node
-	emptyKeys map[*yaml.Node]bool
+	// root is the document's root node, and emptyPlaces has where each empty plain scalar in it
+	// is, filled the first time one is needed.
+	root        *yaml.Node
+	emptyPlaces map[*yaml.Node]emptyPlace
 	// explicit has the tag of each node yaml.v3 gives a tag starting with `!!`, read once.
 	explicit map[*yaml.Node]string
 	// prefixes has the prefix of each tag handle (tagPrefixes), read the first time a tag is.
@@ -522,9 +522,12 @@ func (build *construction) nonSpecific(node *yaml.Node) bool {
 // An empty key with no tag is placed at a `:` or `?`, never at a `!`. So a `!` at the scalar is
 // its own tag when the scalar is a mapping key, or when nothing but a comment or a flow indicator
 // follows on the line, and is not when an anchor the scalar does not have or any text follows.
-// An anchor and a tag on one line are one node's. A tag on a line after the anchor is the
-// scalar's only when nothing but a comment or a flow indicator follows it on its line, as
-// otherwise it starts a simple key.
+// An anchor and a tag on one line are one node's. In a flow collection a tag on a line after the
+// anchor is the scalar's too, as libyaml's scanner allows no simple key after an anchor and a line
+// break allows one only in the block context (yaml_parser_fetch_anchor and
+// yaml_parser_scan_to_next_token in scanner.c). In the block context a tag on a line after the
+// anchor is the scalar's only when nothing but a comment or a flow indicator follows it on its
+// line, as otherwise it starts a simple key.
 func (build *construction) emptyNonSpecific(node *yaml.Node) bool {
 	build.sourceReads++
 	offset, ok := build.offsetOf(node.Line, node.Column)
@@ -542,7 +545,7 @@ func (build *construction) emptyNonSpecific(node *yaml.Node) bool {
 			if !bytes.HasPrefix(text, []byte("!")) {
 				return false
 			}
-			if !lineEnds(afterTag(text)) {
+			if !build.emptyPlace(node).inFlow && !lineEnds(afterTag(text)) {
 				return false
 			}
 		}
@@ -556,7 +559,7 @@ func (build *construction) emptyNonSpecific(node *yaml.Node) bool {
 		if node.Anchor == "" {
 			return false
 		}
-	case build.emptyKey(node), lineEnds(after):
+	case build.emptyPlace(node).isKey, lineEnds(after):
 	default:
 		return false
 	}
@@ -595,11 +598,18 @@ func lineEnds(text []byte) bool {
 		bytesUntil(text, lineBreaks) == 0
 }
 
-// emptyKey reports whether an empty plain scalar is a mapping key. The document is walked the
-// first time.
-func (build *construction) emptyKey(node *yaml.Node) bool {
-	if build.emptyKeys == nil {
-		build.emptyKeys = map[*yaml.Node]bool{}
+// emptyPlace is where an empty plain scalar is: whether it is a mapping key, and whether it is
+// in a flow collection.
+type emptyPlace struct {
+	isKey, inFlow bool
+}
+
+// emptyPlace returns where an empty plain scalar is. The document is walked the first time.
+// A block collection cannot be in a flow one, so a scalar is in the flow context exactly when
+// the collection it is in is a flow collection.
+func (build *construction) emptyPlace(node *yaml.Node) emptyPlace {
+	if build.emptyPlaces == nil {
+		build.emptyPlaces = map[*yaml.Node]emptyPlace{}
 		stack := []*yaml.Node{build.root}
 		for len(stack) > 0 {
 			parent := stack[len(stack)-1]
@@ -608,15 +618,18 @@ func (build *construction) emptyKey(node *yaml.Node) bool {
 				continue
 			}
 			for index, child := range parent.Content {
-				if parent.Kind == yaml.MappingNode && index%2 == 0 &&
-					child.Kind == yaml.ScalarNode && child.Value == "" && plain(child) {
-					build.emptyKeys[child] = true
+				if child.Kind == yaml.ScalarNode && child.Value == "" && plain(child) &&
+					parent.Kind != yaml.DocumentNode {
+					build.emptyPlaces[child] = emptyPlace{
+						isKey:  parent.Kind == yaml.MappingNode && index%2 == 0,
+						inFlow: parent.Style&yaml.FlowStyle != 0,
+					}
 				}
 				stack = append(stack, child)
 			}
 		}
 	}
-	return build.emptyKeys[node]
+	return build.emptyPlaces[node]
 }
 
 // bytesUntil returns the offset of the first of chars in text, or the length of text.
