@@ -301,6 +301,20 @@ func TestRevisionToolIsLinear(t *testing.T) {
 	}
 }
 
+// TestHistoryOfOnlyEmptyLinesAllocatesLittle: a history of empty lines costs no allocation per
+// line, only the copy of the text.
+func TestHistoryOfOnlyEmptyLinesAllocatesLittle(t *testing.T) {
+	history := []byte(strings.Repeat("\n", 1<<20))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	parseHistory(history)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 4<<20 {
+		t.Errorf("parseHistory of 1 MiB of empty lines allocated %d bytes, want at most 4 MiB", allocated)
+	}
+}
+
 // TestRevisionTool: a command naming one tool's family establishes it, and one naming both or
 // neither does not.
 func TestRevisionTool(t *testing.T) {
@@ -321,6 +335,9 @@ func TestRevisionTool(t *testing.T) {
 		{"conda/__main__.py install numpy", "26.11.0", linkedByConda},
 		{`C:\Miniconda3\Lib\site-packages\conda\__main__.py install numpy`, "26.11.0", linkedByConda},
 		{"/opt/x/__main__.py install numpy", "26.11.0", ""},
+		{"/opt/miniconda3/bin/conda install openssl", "4.8.0rc0", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "24.1.0.dev45+g1a2b3c4", linkedByConda},
+		{"/opt/miniconda3/bin/conda install openssl", "0+unknown", linkedByConda},
 	} {
 		if got := revisionTool(testCase.cmd, testCase.version); got != testCase.want {
 			t.Errorf("revisionTool(%q, %q) = %q, want %q", testCase.cmd, testCase.version, got,

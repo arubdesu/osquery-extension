@@ -66,15 +66,14 @@ const (
 // `osx-arm64`, or `noarch`. A channel is a name such as `conda-forge` or `pkgs/main`, or an http
 // or https URL of the same path segments.
 var (
-	nameRe     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
-	versionRe  = regexp.MustCompile(`^[A-Za-z0-9_.+!]+$`)
-	buildRe    = regexp.MustCompile(`^[A-Za-z0-9_.+]+$`)
-	subdirRe   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9_]+)?$`)
-	segmentRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	hostRe     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
-	hexRe      = regexp.MustCompile(`^[0-9a-f]+$`)
-	numberRe   = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
-	versionNum = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
+	nameRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
+	versionRe = regexp.MustCompile(`^[A-Za-z0-9_.+!]+$`)
+	buildRe   = regexp.MustCompile(`^[A-Za-z0-9_.+]+$`)
+	subdirRe  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9_]+)?$`)
+	segmentRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	hostRe    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
+	hexRe     = regexp.MustCompile(`^[0-9a-f]+$`)
+	numberRe  = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
 )
 
 // unknownChannel is what conda writes as the channel of a package whose channel it does not know.
@@ -475,17 +474,17 @@ var (
 // pyIsSpace reports whether Python's str.isspace accepts r.
 func pyIsSpace(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) }
 
-// pyLines returns the lines of text as Python reads a file opened in text mode and splits it with
-// str.splitlines: universal newlines turn `\r\n` and `\r` into `\n`, and splitlines also ends a
-// line at `\v`, `\f`, U+001C to U+001E, U+0085, U+2028 and U+2029.
-func pyLines(text string) []string {
-	var lines []string
+// pyLines calls visit with each line of text as Python reads a file opened in text mode and splits
+// it with str.splitlines: universal newlines turn `\r\n` and `\r` into `\n`, and splitlines also
+// ends a line at `\v`, `\f`, U+001C to U+001E, U+0085, U+2028 and U+2029. Each line is a slice of
+// text and none is kept, so a history of millions of empty lines costs no allocation per line.
+func pyLines(text string, visit func(line string)) {
 	start := 0
 	for index := 0; index < len(text); {
 		char, size := utf8.DecodeRuneInString(text[index:])
 		switch char {
 		case '\n', '\r', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
-			lines = append(lines, text[start:index])
+			visit(text[start:index])
 			if char == '\r' && index+1 < len(text) && text[index+1] == '\n' {
 				size++
 			}
@@ -494,9 +493,8 @@ func pyLines(text string) []string {
 		index += size
 	}
 	if start < len(text) {
-		lines = append(lines, text[start:])
+		visit(text[start:])
 	}
-	return lines
 }
 
 // parseHistory reads conda-meta/history, the ledger conda and libmamba append a revision to each
@@ -515,7 +513,8 @@ func pyLines(text string) []string {
 // state, which names no tool that linked it.
 //
 // A revision's tool is mamba when its conda version is libmambaCondaVersion, which only libmamba
-// writes, so mamba 2 or micromamba. Otherwise conda's History class wrote it, which conda and
+// writes, so mamba 2 or micromamba. Otherwise, when the version is in conda's version grammar,
+// release candidates and development builds included, conda's History class wrote it, which conda and
 // mamba 1 both use, and the tool is the one the program, argv[0], names: its last path component,
 // without `.exe` or `-script.py`, when that is conda, mamba or micromamba. The command is argv
 // joined by spaces, so a program path with a space in it cannot be split from its arguments, and
@@ -534,7 +533,7 @@ func parseHistory(data []byte) historyResult {
 	type revision struct{ cmd, version string }
 	var revisions []revision
 	mentions := make(map[string]mention)
-	for _, line := range pyLines(string(data)) {
+	pyLines(string(data), func(line string) {
 		text := strings.TrimFunc(line, pyIsSpace)
 		current := len(revisions) - 1
 		switch {
@@ -560,7 +559,7 @@ func parseHistory(data []byte) historyResult {
 			}
 			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff}
 		}
-	}
+	})
 	tools := make([]string, len(revisions))
 	for index, entry := range revisions {
 		tools[index] = revisionTool(entry.cmd, entry.version)
@@ -584,7 +583,11 @@ func revisionTool(cmd, version string) string {
 	if version == libmambaCondaVersion {
 		return linkedByMamba
 	}
-	if !versionNum.MatchString(version) {
+	// conda writes the first three dot-separated parts of its own version, which for a release
+	// candidate or a development build is not only digits, such as `4.8.0rc0`
+	// (write_head in conda/history.py at 26.11.0 and 4.8.0rc0). A revision with no version, or one
+	// outside conda's version grammar, was not written by conda 4.4.0 or later.
+	if len(version) > maxVersionLen || !versionRe.MatchString(version) {
 		return ""
 	}
 	cmd = strings.TrimSpace(cmd)
