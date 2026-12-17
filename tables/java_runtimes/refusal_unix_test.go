@@ -308,14 +308,15 @@ func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(folder, "zulu", bundleHome, releaseFile), zuluRelease)
 	testutil.WriteFile(t, filepath.Join(folder, "zulu", "Contents", plistFile),
 		`<plist><dict><key>CFBundleVersion</key><string>1</string></dict></plist>`)
-	// The calls: the folder, its listing, then one before each entry: 17, 17.0.2 and zulu, and
-	// one before zulu's Info.plist. The links are read after them.
-	for _, limit := range []int{5, 6} {
+	// The calls: the folder, its listing, then one before each entry: 17, 17.0.2, with one before
+	// its release file and one before its Contents/Home lookup, and zulu, with one before each of
+	// its two release files and one before its Info.plist. The links are read after them.
+	for _, limit := range []int{9, 10} {
 		calls := 0
 		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
 		rows, stopped := rd.read(intellij)
 		if !stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete ||
-			(limit == 5 && rows[1].Entry.BundleVersion != "") {
+			(limit == 9 && rows[1].Entry.BundleVersion != "") {
 			t.Errorf("limit %d: stopped %v rows %+v, want a stop and both runtimes incomplete",
 				limit, stopped, rows)
 		}
@@ -1131,5 +1132,72 @@ func TestTheInfoPlistOfADirectoryThatIsItsOwnHome(t *testing.T) {
 				t.Errorf("rows %+v, want the runtime incomplete and its Info.plist unreadable", rows)
 			}
 		})
+	}
+}
+
+// TestAContentsThatCannotBeOpenedLeavesTheInfoPlistUndecided: when a runtime's Contents cannot be
+// opened, whether its Contents/Home link names the directory itself, as mise writes it, and so
+// whether it has an Info.plist, is undecided, so the runtime is incomplete and the Info.plist is
+// reported as not read. A Contents that is not there, or is a file, has no Info.plist, and the
+// runtime is complete.
+func TestAContentsThatCannotBeOpenedLeavesTheInfoPlistUndecided(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a privileged account opens a directory with no permissions")
+	}
+	mise := homeLocations("darwin")[4]
+	home := filepath.Join(t.TempDir(), "alice")
+	top := filepath.Join(home, mise.folder, "temurin-21")
+	testutil.WriteFile(t, filepath.Join(top, releaseFile), zuluRelease)
+	rows := readFolder(t, home, mise)
+	if len(rows) != 1 || !rows[0].ScanComplete {
+		t.Errorf("no Contents: rows %+v, want the runtime complete", rows)
+	}
+	testutil.WriteFile(t, filepath.Join(top, "Contents"), "")
+	rows = readFolder(t, home, mise)
+	if len(rows) != 1 || !rows[0].ScanComplete {
+		t.Errorf("Contents a file: rows %+v, want the runtime complete", rows)
+	}
+	if err := os.Remove(filepath.Join(top, "Contents")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(top, "Contents", plistFile),
+		`<plist><dict><key>CFBundleVersion</key><string>13</string></dict></plist>`)
+	if err := os.Symlink(top, filepath.Join(top, bundleHome)); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	if err := os.Chmod(filepath.Join(top, "Contents"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(top, "Contents"), 0o755) })
+	rows = readFolder(t, home, mise)
+	if len(rows) != 2 || !rows[0].Entry.Found || rows[0].ScanComplete ||
+		rows[0].Entry.BundleVersion != "" || rows[1].SourceFile != plistFile ||
+		rows[1].Warning.Code != projectscan.WarnSourceUnreadable {
+		t.Errorf("Contents denied: rows %+v, want the runtime incomplete and its Info.plist not read",
+			rows)
+	}
+}
+
+// TestARefusedOwnHomeBesideARuntimeInASubdirectoryIsCounted: in a nested location, an entry whose
+// own Contents/Home is a link elsewhere, beside a subdirectory with a runtime, has the link
+// counted and the runtime incomplete, as it is when the entry has no other runtime.
+func TestARefusedOwnHomeBesideARuntimeInASubdirectoryIsCounted(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	mise := homeLocations("darwin")[4]
+	entry := filepath.Join(home, mise.folder, "temurin-21")
+	testutil.WriteFile(t, filepath.Join(entry, "jdk-21.0.2", releaseFile), zuluRelease)
+	testutil.WriteFile(t, filepath.Join(root, "elsewhere", releaseFile), zuluRelease)
+	if err := os.MkdirAll(filepath.Join(entry, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(entry, bundleHome)); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	rows := readFolder(t, home, mise)
+	if len(rows) != 2 || !rows[0].Entry.Found || rows[0].ScanComplete ||
+		rows[0].Entry.JavaHome != filepath.Join(entry, "jdk-21.0.2") ||
+		rows[1].Warning.Code != warnLinksNotFollowed || rows[1].Warning.Count != 1 {
+		t.Errorf("rows %+v, want the runtime incomplete and one link counted", rows)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -298,7 +299,9 @@ func TestTheBudgetStopsTheFolder(t *testing.T) {
 	}
 	calls := 0
 	scope := everything(home)
-	scope.Continue = func() bool { calls++; return calls <= 3 }
+	// The calls: the folder, its listing, entry a, a's release file, then a's Contents/Home
+	// lookup, which stops.
+	scope.Continue = func() bool { calls++; return calls <= 4 }
 	rows := homeRowsFor(scope, []location{{kind: locationIntelliJ, folder: ".jdks", homes: toolHomes},
 		{kind: locationJabba, folder: filepath.Join(".jabba", "jdk"), homes: toolHomes}})
 	if len(rows) != 1 || rows[0].Entry.JavaHome != filepath.Join(home, ".jdks", "a") || rows[0].ScanComplete {
@@ -548,5 +551,46 @@ func TestANestedMountIsNotRead(t *testing.T) {
 	if len(rows) != 1 || rows[0].Warning.Code != warnFolderElsewhere ||
 		rows[0].Warning.Class != fsscan.ClassNetworkFilesystem {
 		t.Errorf("rows %+v, want one java_folder_stored_elsewhere", rows)
+	}
+}
+
+// TestTheBudgetIsCheckedBeforeEachRuntimeRead: a stop before a runtime's release file is read
+// gives no row, and one before its Contents/Home link is looked up leaves its row incomplete,
+// because whether it has an Info.plist is then undecided.
+func TestTheBudgetIsCheckedBeforeEachRuntimeRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".jdks", "jdk-17", releaseFile), zuluRelease)
+	loc := location{kind: locationIntelliJ, folder: ".jdks", homes: toolHomes}
+	for _, limit := range []int{0, 1} {
+		calls := 0
+		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
+		rows, _, done, stopped := rd.runtime(loc, filepath.Join(".jdks", "jdk-17"))
+		switch {
+		case limit == 0 && (len(rows) != 0 || done || !stopped):
+			t.Errorf("limit 0: rows %+v done %v stopped %v, want no row and a stop", rows, done, stopped)
+		case limit == 1 && (len(rows) != 1 || !rows[0].Entry.Found || rows[0].ScanComplete ||
+			!done || !stopped):
+			t.Errorf("limit 1: rows %+v done %v stopped %v, want the row incomplete and a stop",
+				rows, done, stopped)
+		}
+	}
+}
+
+// TestACancelledQueryIsReportedBeforeTheSystemRoot: a query already cancelled reports the
+// cancellation for the system locations, not a system root that could not be resolved, which a
+// live query still reports.
+func TestACancelledQueryIsReportedBeforeTheSystemRoot(t *testing.T) {
+	saved := systemRoot
+	systemRoot = func() (string, bool) { return "", false }
+	t.Cleanup(func() { systemRoot = saved })
+	deadline := time.Now().Add(time.Minute)
+	if rows := systemRows(context.Background(), deadline); len(rows) != 1 ||
+		rows[0].Warning.Code != warnSystemRootUndetermined {
+		t.Errorf("live: rows %+v, want the root undetermined", rows)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if rows := systemRows(ctx, deadline); len(rows) != 1 || rows[0].Warning.Code != warnSystemCancelled {
+		t.Errorf("cancelled: rows %+v, want the cancellation", rows)
 	}
 }

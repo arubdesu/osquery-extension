@@ -76,23 +76,27 @@ func homeRows(scope projectscan.HomeScope) []row {
 }
 
 // systemRows lists the runtimes in each system location, within the time budget, and reports a
-// stop for it or for a cancellation.
+// stop for it or for a cancellation. The budget is checked before the system root is resolved, so
+// a query already cancelled or out of time reports that, not a root that could not be resolved.
 func systemRows(ctx context.Context, deadline time.Time) []row {
-	root, ok := systemRoot()
-	if !ok {
-		return []row{{Warning: projectscan.Warning{Code: warnSystemRootUndetermined}}}
-	}
 	stopped := false
-	rd := reader{base: root, proceed: func() bool {
+	proceed := func() bool {
 		stopped = stopped || !fsscan.BudgetRemains(ctx, deadline)
 		return !stopped
-	}}
+	}
 	var rows []row
-	for _, loc := range systemLocations(runtime.GOOS) {
-		found, halted := rd.read(loc)
-		rows = append(rows, found...)
-		if halted {
-			break
+	if proceed() {
+		root, ok := systemRoot()
+		if !ok {
+			return []row{{Warning: projectscan.Warning{Code: warnSystemRootUndetermined}}}
+		}
+		rd := reader{base: root, proceed: proceed}
+		for _, loc := range systemLocations(runtime.GOOS) {
+			found, halted := rd.read(loc)
+			rows = append(rows, found...)
+			if halted {
+				break
+			}
 		}
 	}
 	if stopped {
@@ -216,8 +220,10 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 		}
 		switch {
 		case loc.quiet:
+		// A refused home of the entry's own is counted beside a runtime found elsewhere in it too,
+		// because the runtime behind it is not read.
 		case len(found) > 0 || len(entryFindings) > 0 || subDropped > 0:
-			unfollowed += refused
+			unfollowed += refused + btoi(sawLink)
 		case sawLink || refused > 0:
 			unfollowed += max(refused, 1)
 		default:
@@ -618,7 +624,8 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 			if !rd.proceed() {
 				return true
 			}
-			if rd.homeIsItself(dirRel) {
+			// An undecided link blocks the directory and is counted, as any other is.
+			if itself, _ := rd.homeIsItself(dirRel); itself {
 				halted = own(".", false)
 				blocked = blocked || !done
 				return halted
@@ -677,13 +684,20 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 // homeIsItself reports whether the link at the directory's own Contents/Home names the directory
 // itself, by its absolute path, as mise writes it (handle_macos_integration in java.rs in jdx/mise
 // at v2026.12.9), or as "..", which climbs from Contents, a directory opened with links refused.
-// Any other text does not, and neither does a link whose text cannot be read, as on Windows.
-func (rd reader) homeIsItself(dirRel string) bool {
+// Any other text does not, and neither does a Contents/Home that is not there or is not a link, a
+// Contents that is a file or a link, as mise writes for Zulu, or a link whose text cannot be read
+// on this system, as on Windows. Any other failure, such as a Contents that cannot be opened,
+// leaves the answer undecided and is returned in err.
+func (rd reader) homeIsItself(dirRel string) (itself bool, err error) {
 	text, err := fsscan.ReadLinkBeneath(rd.base, filepath.Join(dirRel, "Contents"), "Home")
-	if err != nil {
-		return false
+	switch class := fsscan.ClassifyError(err); {
+	case err == nil:
+		return namesItself(filepath.Join(rd.base, dirRel), text), nil
+	case class == fsscan.ClassAbsent, class == fsscan.ClassRefusedPath,
+		class == fsscan.ClassUnsupported, errors.Is(err, syscall.EINVAL):
+		return false, nil
 	}
-	return namesItself(filepath.Join(rd.base, dirRel), text)
+	return false, err
 }
 
 // namesItself reports whether a link's text, for a link in a directory of dirPath, names dirPath:
@@ -755,16 +769,21 @@ func forwardsInto(entryPath, target string, dirs []string) bool {
 
 // runtime reads the release file in one candidate home and, for a bundle home, the Info.plist
 // beside it, or, for a directory whose Contents/Home link names the directory itself, the
-// Info.plist in its Contents. done reports a release file that is there, read or not, so no other home of the
-// entry is tried, and rows are its listed row and the findings about it. link reports a release
-// file, or a directory on the way to it, that is a link the read refused. stopped reports that
-// the budget ran out before the Info.plist was read, which leaves the listed row incomplete.
+// Info.plist in its Contents. done reports a release file that is there, read or not, so no other
+// home of the entry is tried, and rows are its listed row and the findings about it. link reports
+// a release file, or a directory on the way to it, that is a link the read refused. stopped
+// reports that the budget ran out: before the release file was read, which gives no row, or
+// before the Contents/Home link was looked up or the Info.plist read, which leaves the listed row
+// incomplete.
 func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, stopped bool) {
 	javaHome := filepath.Join(rd.base, homeRel)
 	folderPath := filepath.Join(rd.base, loc.folder)
 	about := func(file string, w projectscan.Warning) row {
 		return row{ProjectPath: folderPath, SourceFile: file,
 			Entry: runtimeEntry{Location: loc.kind, JavaHome: javaHome}, Warning: w}
+	}
+	if !rd.proceed() {
+		return nil, false, false, true
 	}
 	data, err := fsscan.ReadProjectFile(rd.base, homeRel, releaseFile,
 		seams.ReadOpts(maxReleaseSize, rd.owner))
@@ -801,12 +820,17 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, 
 	// names the directory itself, as mise writes it, is a bundle whose home is the directory, and
 	// its Info.plist is in its Contents, read there without following the link. One that is not
 	// there leaves the bundle columns empty, which is what the bundle states.
+	// A Contents/Home link that could not be looked up, such as one in a Contents that cannot be
+	// opened, leaves the Info.plist undecided, and is reported as an Info.plist not read.
 	plistDir := ""
-	switch {
-	case filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents":
+	if filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents" {
 		plistDir = filepath.Dir(homeRel)
-	case rd.homeIsItself(homeRel):
-		plistDir = filepath.Join(homeRel, "Contents")
+	} else if stopped = !rd.proceed(); !stopped {
+		if itself, err := rd.homeIsItself(homeRel); err != nil {
+			findings = append(findings, about(plistFile, fileFailure(err, maxPlistSize)))
+		} else if itself {
+			plistDir = filepath.Join(homeRel, "Contents")
+		}
 	}
 	if plistDir != "" {
 		stopped = !rd.proceed()
