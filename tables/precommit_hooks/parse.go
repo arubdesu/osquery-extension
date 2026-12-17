@@ -127,8 +127,13 @@ type configResult struct {
 	// Undecided is set when PyYAML 6.0.3 loads the file and 6.0.4 refuses it, or the reverse,
 	// because of the order merge keys are applied in, so the file lists nothing.
 	Undecided bool
-	// seen counts the hooks offered to the listing, those past maxEntriesPerFile included.
-	seen int
+	// PythonDependent is set when pre-commit loads the file on some CPython releases it supports
+	// and refuses it on others, so the file lists nothing.
+	PythonDependent bool
+	// seen counts the hooks offered to the listing, those past maxEntriesPerFile included, and
+	// digest hashes each of them in turn, so two listings that differ only past the cap differ.
+	seen   int
+	digest uint64
 	// Ambiguous counts hooks whose id, revision, language, language version or repository kind or
 	// host depends on which of several merged mappings wins, where 6.0.3 and 6.0.4 disagree. Such
 	// a hook is not listed when its id, its revision or whether it is listed is undecided, and is
@@ -150,10 +155,31 @@ func malformedAt(node *yaml.Node) error {
 	return errMalformed{line: node.Line}
 }
 
-// parseConfig reads the hooks of one .pre-commit-config.yaml. cfgv's load_from_filename opens the
-// file as UTF-8 and refuses one that does not decode, which yaml.v3 would read as UTF-16 from its
-// byte order mark.
+// parseConfig reads the hooks of one .pre-commit-config.yaml. When a constructor's verdict
+// depends on the CPython release, a file pre-commit refuses on every release is refused with no
+// line, as the node it names differs too, and a file pre-commit loads on some releases lists
+// nothing. A work limit reached still lists nothing for that reason.
 func parseConfig(data []byte) configResult {
+	var builds []*construction
+	result := parseDocument(data, &builds)
+	if !slices.ContainsFunc(builds, func(build *construction) bool { return build.pythonDependent }) {
+		return result
+	}
+	switch {
+	case result.Malformed:
+		result.ErrorLine = 0
+		return result
+	case result.Truncated && result.TruncatedLimit != maxEntriesPerFile:
+		return result
+	}
+	return configResult{PythonDependent: true}
+}
+
+// parseDocument reads the hooks of one .pre-commit-config.yaml as PyYAML constructs it, and
+// leaves the constructions it ran in builds. cfgv's load_from_filename opens the file as UTF-8
+// and refuses one that does not decode, which yaml.v3 would read as UTF-16 from its byte order
+// mark.
+func parseDocument(data []byte, ran *[]*construction) configResult {
 	if !utf8.Valid(data) {
 		return configResult{Malformed: true}
 	}
@@ -171,6 +197,7 @@ func parseConfig(data []byte) configResult {
 	// merge key, the only thing whose construction the two versions differ in.
 	builds := []*construction{newConstruction(data)}
 	reader := configReader{builds: builds}
+	*ran = builds
 	errs := []error{builds[0].run(document)}
 	if limit := limitOf(errs[0]); limit > 0 {
 		return configResult{Truncated: true, TruncatedLimit: limit}
@@ -179,6 +206,7 @@ func parseConfig(data []byte) configResult {
 		latest := newConstruction(data)
 		latest.dedupe = true
 		reader.builds = append(reader.builds, latest)
+		*ran = reader.builds
 		errs = append(errs, latest.run(document))
 	}
 	for version, runErr := range errs {
@@ -449,7 +477,7 @@ func (reader *configReader) apart(mask int, walk func(version int) error) error 
 	first, second := listings[0], listings[1]
 	if both(succeeded) && (!slices.Equal(first.Entries, second.Entries) ||
 		first.Dropped != second.Dropped || first.DroppedValues != second.DroppedValues ||
-		capped[0] != capped[1]) {
+		capped[0] != capped[1] || first.seen != second.seen || first.digest != second.digest) {
 		reader.result.Ambiguous += max(first.seen, second.seen)
 		reader.capped = reader.capped || capped[0] || capped[1]
 		return nil
@@ -783,6 +811,31 @@ type hookSlot struct {
 	ambiguous bool
 }
 
+// hash folds the slot into digest with 64-bit FNV-1a: one byte for each flag, then each string
+// followed by a zero byte, which no checked value contains, so no two slots run together.
+func (slot hookSlot) hash(digest uint64) uint64 {
+	if digest == 0 {
+		digest = 14695981039346656037
+	}
+	mix := func(char byte) { digest = (digest ^ uint64(char)) * 1099511628211 }
+	for _, set := range [...]bool{slot.listed, slot.locationLeft, slot.versionLeft, slot.ambiguous} {
+		if set {
+			mix(1)
+		} else {
+			mix(2)
+		}
+	}
+	entry := slot.entry
+	for _, text := range [...]string{entry.Source, entry.HookID, entry.RepoKind, entry.RepoHost,
+		entry.Rev, entry.Language, entry.LanguageVersion} {
+		for index := range len(text) {
+			mix(text[index])
+		}
+		mix(0)
+	}
+	return digest
+}
+
 // slotOf checks a hook's values. A hook whose id, or for a hook repository whose revision, is
 // outside its grammar is not listed, an empty one included, and a language version or repo
 // location that cannot be reported is left out.
@@ -836,6 +889,7 @@ func combine(first, second hookSlot) hookSlot {
 // Past maxEntriesPerFile hooks nothing more is listed or counted.
 func (reader *configReader) add(slot hookSlot) {
 	reader.result.seen++
+	reader.result.digest = slot.hash(reader.result.digest)
 	if reader.listedBefore+len(reader.result.Entries) >= maxEntriesPerFile {
 		reader.capped = true
 		return

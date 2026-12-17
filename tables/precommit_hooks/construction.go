@@ -35,6 +35,9 @@ type construction struct {
 	// merged is set once flatten_mapping removed a merge key, which is when 6.0.3 and 6.0.4 can
 	// construct the document differently.
 	merged bool
+	// pythonDependent is set once a scalar's constructor accepts its text on some CPython
+	// releases pre-commit supports and refuses it on others.
+	pythonDependent bool
 	// lineStarts has the offset of each line in data, built the first time a scalar's source is
 	// read.
 	lineStarts []int
@@ -47,9 +50,10 @@ type construction struct {
 	constructed map[*yaml.Node]bool
 	// tags has the resolved tag of each long scalar typed so far, and of each anchored quoted or
 	// block scalar, whose typing reads the source after its anchor, comments included. constructs
-	// has the tag each long scalar constructed as. So a scalar that aliases or merge keys reach
-	// many times is typed and checked once, as PyYAML constructs an anchored node once. Any other
-	// short scalar costs no more to type and check again.
+	// has the tag each long scalar was checked against, its own or that of a mapping that leads
+	// to it. So a scalar that aliases or merge keys reach many times is typed and checked once,
+	// as PyYAML constructs an anchored node once. Any other short scalar costs no more to type
+	// and check again.
 	tags, constructs map[*yaml.Node]string
 	// scalarValues has the text of each mapping with a scalar tag constructed so far: the value
 	// of its `=` key when it was constructed. PyYAML keeps the object construct_object made for a
@@ -171,7 +175,7 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 		if checked, seen := build.constructs[node]; seen && checked == tag {
 			return nil
 		}
-		if !scalarConstructs(node.Value, tag) {
+		if !build.scalarConstructs(node.Value, tag) {
 			return malformedAt(node)
 		}
 		if len(node.Value) > longScalar {
@@ -184,18 +188,28 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 			// construct_scalar reads a mapping as the value of its first `=` key, and constructs
 			// none of its pairs, so the mapping is hashable. construct_yaml_timestamp then
 			// matches node.value, a list, and raises TypeError. A mapping already constructed is
-			// not constructed again.
+			// not constructed again, and a long scalar that many such mappings lead to is checked
+			// once for each tag.
 			if _, seen := build.scalarValues[node]; seen {
 				return nil
 			}
-			text, err := build.valueText(node)
+			value, err := build.valueNode(node)
 			if err != nil {
 				return err
 			}
-			if tag == "!!timestamp" || !scalarConstructs(text, tag) {
+			if tag == "!!timestamp" {
 				return malformedAt(node)
 			}
-			build.scalarValues[node] = text
+			if checked, seen := build.constructs[value]; !seen || checked != tag {
+				if !build.scalarConstructs(value.Value, tag) {
+					return malformedAt(node)
+				}
+				if len(value.Value) > longScalar {
+					build.constructs[value] = tag
+					build.longChecks++
+				}
+			}
+			build.scalarValues[node] = value.Value
 			return nil
 		}
 		if tag != "!!map" && tag != "!!set" {
@@ -600,8 +614,10 @@ var scalarTags = map[string]struct{}{"!!str": {}, "!!null": {}, "!!bool": {}, "!
 	"!!float": {}, "!!timestamp": {}, "!!binary": {}}
 
 // scalarConstructs reports whether the constructor for a scalar's tag accepts its text. A merge
-// key has no constructor where it is constructed, and a `=` key only once it is retagged.
-func scalarConstructs(value, tag string) bool {
+// key has no constructor where it is constructed, and a `=` key only once it is retagged. A
+// !!binary text that one CPython release decodes and another refuses sets pythonDependent and is
+// read on, so a refusal later in the document still refuses the file.
+func (build *construction) scalarConstructs(value, tag string) bool {
 	switch tag {
 	case "!!str", "!!null":
 		return true
@@ -615,7 +631,12 @@ func scalarConstructs(value, tag string) bool {
 	case "!!timestamp":
 		return pyYAMLTimestamp(value)
 	case "!!binary":
-		return pyYAMLBinary(value)
+		current, legacy := binaryDecoders(value)
+		if current != legacy {
+			build.pythonDependent = true
+			return true
+		}
+		return current
 	}
 	return false
 }
@@ -626,13 +647,22 @@ func scalarConstructs(value, tag string) bool {
 // a mapping that leads back to itself raises RecursionError, so the file is refused. A chain past
 // this scan's depth is one it does not decide.
 func (build *construction) valueText(node *yaml.Node) (string, error) {
+	value, err := build.valueNode(node)
+	if err != nil {
+		return "", err
+	}
+	return value.Value, nil
+}
+
+// valueNode is the scalar node whose text valueText returns.
+func (build *construction) valueNode(node *yaml.Node) (*yaml.Node, error) {
 	var visited map[*yaml.Node]bool
 	for depth := 0; node.Kind == yaml.MappingNode; depth++ {
 		if depth > maxMergeDepth {
-			return "", errLimit{limit: maxMergeDepth}
+			return nil, errLimit{limit: maxMergeDepth}
 		}
 		if visited[node] {
-			return "", malformedAt(node)
+			return nil, malformedAt(node)
 		}
 		if depth > 0 {
 			if visited == nil {
@@ -642,7 +672,7 @@ func (build *construction) valueText(node *yaml.Node) (string, error) {
 		}
 		items := build.items(node)
 		if err := build.charge(len(items) / 2); err != nil {
-			return "", err
+			return nil, err
 		}
 		var value *yaml.Node
 		for index := 0; index+1 < len(items) && value == nil; index += 2 {
@@ -651,14 +681,14 @@ func (build *construction) valueText(node *yaml.Node) (string, error) {
 			}
 		}
 		if value == nil {
-			return "", malformedAt(node)
+			return nil, malformedAt(node)
 		}
 		node = value
 	}
 	if node.Kind != yaml.ScalarNode {
-		return "", malformedAt(node)
+		return nil, malformedAt(node)
 	}
-	return node.Value, nil
+	return node, nil
 }
 
 // limitOf returns the limit an errLimit reached, or 0 for any other error.

@@ -28,6 +28,9 @@ var (
 	// An scp-like address, which git reads as ssh: an optional user, a host and a colon, with no
 	// slash before the colon (git's url.c, is_url and parse_connect_url).
 	scpRe = regexp.MustCompile(`^(?:([^@/:]+)@)?([^@/:]+):`)
+	// A URL scheme as git's is_url reads one: a letter or digit, then letters, digits, `+`, `.`
+	// and `-` (is_urlschemechar in url.c).
+	schemeRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
 	// A drive letter and a colon, which git on Windows reads as a path on that drive, relative to
 	// its current directory there when no separator follows (has_dos_drive_prefix in
 	// url_is_local_not_ssh, git's connect.c), and elsewhere as an scp-like host.
@@ -124,8 +127,10 @@ func repoLocation(raw string) (location, bool) {
 		strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, "~") {
 		return location{Kind: kindFile}, clean
 	}
-	scheme, _, hasScheme := strings.Cut(raw, "://")
-	if !hasScheme {
+	// git reads a URL only when the text before the first colon is a scheme and `//` follows
+	// the colon (is_url in url.c).
+	scheme, rest, _ := strings.Cut(raw, ":")
+	if !schemeRe.MatchString(scheme) || !strings.HasPrefix(rest, "//") {
 		match := scpRe.FindStringSubmatch(raw)
 		if match == nil {
 			// A relative path, which git.init_repo makes absolute when it is a directory.

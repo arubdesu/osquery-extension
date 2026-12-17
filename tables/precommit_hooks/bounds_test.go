@@ -59,6 +59,10 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		// many aliases name it.
 		"aliased scalar mapping": {"m: &m !!int {=: 0x" + strings.Repeat("1", 50000) + "_}\nx: [" +
 			strings.TrimSuffix(strings.Repeat("*m, ", 10000), ", ") + "]\nrepos: []\n", listed},
+		// Distinct scalar mappings that name one long scalar check it once.
+		"scalar mappings naming one scalar": {"v: &v 0x" + strings.Repeat("1_", 30000) + "\nx: [" +
+			strings.TrimSuffix(strings.Repeat("!!int {=: *v}, ", 3000), ", ") + "]\nrepos: []\n",
+			listed},
 		"aliases": {aliasBomb(), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == 0
 		}},

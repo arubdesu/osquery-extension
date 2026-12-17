@@ -118,16 +118,27 @@ func digitValue(char byte) int {
 	return 36
 }
 
+// maxBase60Parts is the most colon-separated parts construct_yaml_float reads: it multiplies the
+// first part's float by the integer 60^(parts-1), which Python converts to a float, and 60^174 is
+// past the largest double, so OverflowError is raised.
+const maxBase60Parts = 174
+
 // pyYAMLFloat reports whether construct_yaml_float accepts text: underscores removed, lowercased,
-// one sign, then .inf, .nan, colon-separated base-60 parts or one number, each read by Python's
-// float().
+// one sign, then .inf, .nan, at most maxBase60Parts colon-separated base-60 parts or one number,
+// each read by Python's float(). Only ASCII letters are lowercased here. Python's str.lower()
+// changes other letters too, but only the Kelvin sign becomes ASCII text, a k, which float() does
+// not read, and U+0130 becomes i and U+0307, which float() refuses, where Go's strings.ToLower
+// gives i alone.
 func pyYAMLFloat(text string) bool {
-	value := strings.ToLower(strings.ReplaceAll(text, "_", ""))
+	value := asciiLower(strings.ReplaceAll(text, "_", ""))
 	if value != "" && (value[0] == '-' || value[0] == '+') {
 		value = value[1:]
 	}
 	if value == ".inf" || value == ".nan" {
 		return true
+	}
+	if strings.Count(value, ":") >= maxBase60Parts {
+		return false
 	}
 	for part := range strings.SplitSeq(value, ":") {
 		if !pythonFloat(part) {
@@ -135,6 +146,16 @@ func pyYAMLFloat(text string) bool {
 		}
 	}
 	return true
+}
+
+// asciiLower lowercases the ASCII letters of text and leaves every other character as it is.
+func asciiLower(text string) string {
+	return strings.Map(func(char rune) rune {
+		if char >= 'A' && char <= 'Z' {
+			return char + 'a' - 'A'
+		}
+		return char
+	}, text)
 }
 
 // pythonFloat reports whether Python's float() accepts text, a decimal digit of any script
@@ -195,23 +216,29 @@ func daysIn(year, month int) int {
 	return 31
 }
 
-// pyYAMLBinary reports whether construct_yaml_binary accepts text: ASCII, then
-// base64.decodebytes, which skips characters outside the alphabet and padding between groups, and
-// refuses a final group of one character, or of two or three not followed by enough padding
-// (binascii.a2b_base64 in CPython 3.15).
-func pyYAMLBinary(text string) bool {
+// binaryDecoders reports whether construct_yaml_binary accepts text on current CPython releases
+// and on earlier ones: ASCII, then base64.decodebytes, which skips characters outside the
+// alphabet and refuses a final group of one character, or of two or three not followed by enough
+// padding. Before CPython 3.13.13 and 3.14.4, which every 3.11 and 3.12 release is, the decoder
+// stops at the first group of two or three characters followed by enough padding and ignores the
+// rest. From those releases on it skips that padding and reads on (gh-145264).
+func binaryDecoders(text string) (current, legacy bool) {
 	position, pads := 0, 0
 	for index := 0; index < len(text); index++ {
 		switch char := text[index]; {
 		case char >= 0x80:
-			return false
+			return false, false
 		case char == '=':
 			pads++
+			if position > 1 && position+pads >= 4 {
+				legacy = true
+			}
 		case char >= 'A' && char <= 'Z', char >= 'a' && char <= 'z', char >= '0' && char <= '9',
 			char == '+', char == '/':
 			pads = 0
 			position = (position + 1) % 4
 		}
 	}
-	return position == 0 || (position > 1 && position+pads >= 4)
+	current = position == 0 || (position > 1 && position+pads >= 4)
+	return current, legacy || position == 0
 }

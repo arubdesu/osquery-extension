@@ -94,6 +94,9 @@ func TestParseConfigLists(t *testing.T) {
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"constructed tags", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: a\n    e: [!!float 1.5, !!bool YES, !!null x, !!int 0x1F, !!binary \"ab==cd\", !!timestamp 2024-02-29, !!omap [{a: 1}], !!set {a}]\n    3: non-string key in a hook\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		// The highest place value of 174 base-60 parts, 60^173, is below the largest double.
+		{"float with 174 base-60 parts", "extra: !!float 1" + strings.Repeat(":0", 173) + ".0\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"pairs of a flattened mapping", "base: &m {<<: {a: b}}\nextra: !!pairs [*m]\nrepos:\n- repo: https://example.com/b\n  rev: v1\n  hooks:\n  - id: ok\n",
 			[]hookSpot{{"ok", kindRemote, "example.com", "v1", "", ""}}},
 		{"empty pairs and omap hooks", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: !!pairs []\n- repo: https://example.com/b\n  rev: v1\n  hooks: !!omap []\n- repo: https://example.com/c\n  rev: v1\n  hooks: [{id: ok}]\n",
@@ -307,6 +310,12 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"float_text_naming_the_range_error", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 'value out of range'\n"},
 		{"superscript_digit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '²'\n"},
 		{"other_script_zero_before_x", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!int '٠x1f'\n"},
+		// Python lowercases U+0130 to i and U+0307, which float() refuses.
+		{"float_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: [!!float \"İnf\"]\n"},
+		{"float_dot_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float \".İnf\"\n"},
+		{"float_base60_dotted_capital_i", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float \"1:İnf\"\n"},
+		// 60^174, the place value of the first of 175 parts, raises OverflowError as a float.
+		{"float_base60_overflow", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!float 1" + strings.Repeat(":0", 174) + ".0\n"},
 		{"non_specific_after_multibyte", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{x: é, id: ! \"true\"}]\n"},
 	} {
 		result := parseConfig([]byte(testCase.data))
@@ -484,6 +493,23 @@ func TestDisagreeingHooksListsPastTheCap(t *testing.T) {
 		t.Errorf("ambiguous %d, truncated %v, %d hooks; want 1, true and %d", result.Ambiguous,
 			result.Truncated, len(result.Entries), maxEntriesPerFile)
 	}
+	// Lists that both start past the cap, or that differ only past it, still disagree.
+	data = "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " +
+		list("h", maxEntriesPerFile) + "\n- repo: https://example.com/b\n  rev: v1\n" +
+		"  <<: [{hooks: [{id: a}]}, {hooks: [{id: b}, {id: c}]}]\n"
+	result = parseConfig([]byte(data))
+	if result.Ambiguous != 2 || !result.Truncated || len(result.Entries) != maxEntriesPerFile {
+		t.Errorf("ambiguous %d, truncated %v, %d hooks; want 2, true and %d", result.Ambiguous,
+			result.Truncated, len(result.Entries), maxEntriesPerFile)
+	}
+	shared := strings.TrimSuffix(list("h", maxEntriesPerFile), "]")
+	data = "repos:\n- repo: https://example.com/a\n  rev: v1\n  <<: [{hooks: " + shared +
+		",{id: x}]}, {hooks: " + shared + ",{id: y}]}]\n"
+	result = parseConfig([]byte(data))
+	if result.Ambiguous != maxEntriesPerFile+1 || !result.Truncated || len(result.Entries) != 0 {
+		t.Errorf("ambiguous %d, truncated %v, %d hooks; want %d, true and 0", result.Ambiguous,
+			result.Truncated, len(result.Entries), maxEntriesPerFile+1)
+	}
 }
 
 // TestAnchoredQuotedScalarsReadTheSourceOnce: a short quoted scalar with an anchor, a long comment
@@ -573,6 +599,11 @@ func TestRepoLocation(t *testing.T) {
 		{"c:hooks", kindGit, "c", true},
 		{"hooks", kindFile, "", true},
 		{"ftp://example.com/hooks", "", "", false},
+		// git reads `://` as a URL only after a scheme of a letter or digit, then letters,
+		// digits, `+`, `.` and `-`, ended by the first colon (is_url in url.c).
+		{"vendor/hooks://repo", kindFile, "", true},
+		{"host:path://x", kindGit, "host", true},
+		{"1abc://x", "", "", false},
 		{"", "", "", false},
 		{"https://example.com/" + strings.Repeat("a", maxRepoLen), "", "", false},
 	} {
@@ -609,5 +640,59 @@ func TestValueGrammars(t *testing.T) {
 		if got := testCase.check(testCase.value); got != testCase.want {
 			t.Errorf("check(%q) = %v, want %v", testCase.value, got, testCase.want)
 		}
+	}
+}
+
+// TestBinaryDecoders: base64.decodebytes before CPython 3.13.13 and 3.14.4 stops at the first
+// padded group, and from those releases reads on, so text after that group decides the file on
+// one runtime and not the other.
+func TestBinaryDecoders(t *testing.T) {
+	for _, testCase := range []struct {
+		text            string
+		current, legacy bool
+	}{
+		{"", true, true},
+		{"YWJj", true, true},
+		{"YQ==", true, true},
+		{"YQ==YQ==", true, true},
+		{"YW=Jj", true, true},
+		{"YQ==x", false, true},
+		{"YQ==Y", false, true},
+		{"YQ==YWJj", false, true},
+		{"YQ=", false, false},
+		{"YQ", false, false},
+		{"Y", false, false},
+		{"Y=Q=", false, false},
+		{"é", false, false},
+	} {
+		if current, legacy := binaryDecoders(testCase.text); current != testCase.current ||
+			legacy != testCase.legacy {
+			t.Errorf("%q: current %v, legacy %v, want %v and %v", testCase.text, current, legacy,
+				testCase.current, testCase.legacy)
+		}
+	}
+}
+
+// TestParseConfigPythonDependent: a !!binary value that one Python release decodes and another
+// refuses lists nothing, and a file refused for another reason after it is refused with no line,
+// as the line pre-commit names depends on the runtime too.
+func TestParseConfigPythonDependent(t *testing.T) {
+	hooks := "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: check}]\n"
+	for name, data := range map[string]string{
+		"scalar":  "extra: !!binary YQ==x\n" + hooks,
+		"mapping": "extra: !!binary {=: YQ==x}\n" + hooks,
+	} {
+		if result := parseConfig([]byte(data)); !result.PythonDependent || result.Malformed ||
+			len(result.Entries) != 0 {
+			t.Errorf("%s: result = %+v, want undecided by the Python version", name, result)
+		}
+	}
+	result := parseConfig([]byte("extra: !!binary YQ==x\nbad: !!int x\n" + hooks))
+	if !result.Malformed || result.ErrorLine != 0 || result.PythonDependent {
+		t.Errorf("result = %+v, want refused with no line", result)
+	}
+	parsed := parseFile("", []byte("extra: !!binary YQ==x\n"+hooks))
+	if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnPythonDependent {
+		t.Errorf("parsed = %+v, want one %s finding", parsed, warnPythonDependent)
 	}
 }

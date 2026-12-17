@@ -16,6 +16,7 @@ const (
 	warnEntriesDropped   warnCode = "entries_dropped"
 	warnValuesDropped    warnCode = "values_dropped"
 	warnMergeOrder       warnCode = "precommit_merge_order_ambiguous"
+	warnPythonDependent  warnCode = "precommit_config_python_dependent"
 
 	warnCacheUnreadable   warnCode = "precommit_cache_unreadable"
 	warnCacheLinks        warnCode = "precommit_cache_links"
@@ -55,6 +56,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"revision or hooks list depends on that is not listed, a language, language version or " +
 		"repository kind or host that depends on it is left out of the hook's row, and when one " +
 		"version loads the file and the other refuses it, no hook is listed",
+	warnPythonDependent: "whether pre-commit loads this configuration depends on the Python " +
+		"release it runs on, so none of its hooks are listed",
 	warnCacheUnreadable: "pre-commit's cache directory could not be listed, or is in a cloud " +
 		"storage provider's folder or on a network or userspace filesystem this account's home " +
 		"is not on, so the hook repositories it contains are not listed",

@@ -226,7 +226,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		}
 	}
 	for _, code := range []warnCode{warnConfigMalformed, warnEntriesTruncated, warnEntriesDropped,
-		warnValuesDropped, warnMergeOrder, warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
+		warnValuesDropped, warnMergeOrder, warnPythonDependent, warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
 		warnCloneUnreadable, warnCloneIncomplete, warnGitFileMissing, warnGitFileUnreadable,
 		warnGitFileMalformed,
 		projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge} {
