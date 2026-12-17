@@ -541,16 +541,39 @@ func (build *construction) tagOf(node *yaml.Node) string {
 	if build.retagged[node] {
 		return "!!str"
 	}
-	if node.Style&yaml.TaggedStyle != 0 && strings.HasPrefix(node.Tag, "!!") {
+	tagged, isPlain := node.Style&yaml.TaggedStyle != 0, plain(node)
+	if tagged && strings.IndexByte(node.Tag, 0) >= 0 {
+		// libyaml ends a tag at a percent-decoded NUL, as it joins the handle's prefix and the
+		// suffix with strlen (parse_node in parser.c), and PyYAML reads it with
+		// PyUnicode_FromString, while yaml.v3 keeps the rest. A tag that ends as `!` is the
+		// non-specific tag.
+		switch source := build.sourceTag(node); {
+		case source == "":
+			return node.ShortTag()
+		case source == "!" && node.Kind == yaml.MappingNode:
+			return "!!map"
+		case source == "!" && node.Kind == yaml.SequenceNode:
+			return "!!seq"
+		case strings.HasPrefix(source, "!") && source != "!":
+			// A tag whose text starts with `!`, as explicitTag keeps it.
+			return "!<" + source + ">"
+		case source != "!":
+			return shortTag(source)
+		}
+		tagged = false
+		isPlain = node.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|
+			yaml.FoldedStyle) == 0
+	}
+	if tagged && strings.HasPrefix(node.Tag, "!!") {
 		return build.explicitTag(node)
 	}
-	if node.Kind != yaml.ScalarNode || node.Style&yaml.TaggedStyle != 0 {
+	if node.Kind != yaml.ScalarNode || tagged {
 		return node.ShortTag()
 	}
 	if typed, found := build.scalars[node]; found {
 		return resolvedTags[typed.tag]
 	}
-	tag, isPlain := "!!str", plain(node)
+	tag := "!!str"
 	switch {
 	case isPlain && node.Value != "" && strings.IndexByte(resolverStarts, node.Value[0]) < 0:
 		return tag
@@ -746,6 +769,15 @@ func (build *construction) explicitTag(node *yaml.Node) string {
 		tag = "!<" + source + ">"
 	}
 	build.explicit[node] = tag
+	return tag
+}
+
+// shortTag writes a tag in the standard namespace as `!!` and its suffix, as yaml.v3's ShortTag
+// does, and any other tag unchanged.
+func shortTag(tag string) string {
+	if suffix, standard := strings.CutPrefix(tag, "tag:yaml.org,2002:"); standard {
+		return "!!" + suffix
+	}
 	return tag
 }
 

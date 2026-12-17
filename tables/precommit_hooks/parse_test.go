@@ -912,3 +912,57 @@ func TestEmptyHookID(t *testing.T) {
 		}
 	}
 }
+
+// TestDoubleQuotedEscapes: libyaml 0.2.5 refuses `\'` in a double-quoted scalar, which yaml.v3
+// reads as `'`, so such a file is refused wherever the scalar is, after any anchor, tag and
+// comments before its quote. A `\'` in a single-quoted or plain scalar, or after an escaped
+// backslash, is text. yaml.v3 refuses `\/`, which libyaml reads as `/`, the parser disagreement
+// the README describes.
+func TestDoubleQuotedEscapes(t *testing.T) {
+	local := "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: a\n    language: system\n    entry: "
+	for name, testCase := range map[string]struct {
+		data   string
+		listed bool
+	}{
+		"escaped quote":          {local + `"a\'b"` + "\n", false},
+		"after anchor and tag":   {local + "&e !!str # c\n      \"a\\'b\"\n", false},
+		"in an unread key":       {local + "x\n    args: [\"\\'\"]\n", false},
+		"escaped backslash":      {local + `"a\\'b"` + "\n", true},
+		"single-quoted":          {local + `'a\'` + "\n", true},
+		"plain":                  {local + `a\'b` + "\n", true},
+		"escaped slash":          {local + `"a\/b"` + "\n", false},
+		"quote after the scalar": {local + `"a\\" # \'` + "\n", true},
+	} {
+		result := parseConfig([]byte(testCase.data))
+		if listed := !result.Malformed && len(result.Entries) == 1; listed != testCase.listed {
+			t.Errorf("%s: result %+v, want listed %v", name, result, testCase.listed)
+		}
+	}
+}
+
+// TestTagEndsAtNUL: libyaml ends a decoded tag at a NUL, so `!!str%00suffix` is `!!str` and
+// `!%00x` the non-specific tag, as CSafeLoader reads them, and a tag with no NUL is unchanged.
+func TestTagEndsAtNUL(t *testing.T) {
+	hook := func(id string) string {
+		return "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: " + id + "\n"
+	}
+	for name, testCase := range map[string]struct {
+		data   string
+		listed bool
+	}{
+		"standard":                 {hook("!!str%00suffix a"), true},
+		"verbatim":                 {hook("!<tag:yaml.org,2002:str%00x> a"), true},
+		"non-specific plain":       {hook("!%00x a"), true},
+		"non-specific quoted":      {hook("!%00x 'yes'"), false},
+		"non-specific boolean":     {hook("!%00x yes"), false},
+		"suffix without NUL":       {hook("!!strsuffix a"), false},
+		"text that starts with !!": {"%TAG !e! !!\n---\n" + hook("!e!str%00x a"), false},
+		"integer before NUL":       {hook("!!int%00x a"), false},
+		"standard mapping":         {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", true},
+	} {
+		result := parseConfig([]byte(testCase.data))
+		if listed := !result.Malformed && len(result.Entries) == 1; listed != testCase.listed {
+			t.Errorf("%s: result %+v, want listed %v", name, result, testCase.listed)
+		}
+	}
+}
