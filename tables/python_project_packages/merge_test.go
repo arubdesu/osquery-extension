@@ -377,6 +377,13 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 			poetryPackage("demo", "1.0preview1-2", `groups = ["main"]`, `files = []`),
 			poetryPackage("demo", "1.0rc1.post2", `groups = ["dev"]`, `files = []`)},
 			map[string]want{"demo": {"dev", dependencyTypeDev, ""}}, 0},
+		// A version this table does not decide does not withhold the groups of a package whose
+		// source type differs, as `is_same_source_as` compares the types first.
+		"source type before undecided version": {[]string{
+			poetryPackage("demo", "1.0+18446744073709551616", `groups = ["main"]`, `files = []`,
+				git("https://github.com/o/r.git", `resolved_reference = "abc"`)),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, `files = []`)},
+			map[string]want{"demo@1": {"main", dependencyTypeProd, ""}, "demo@2": {"dev", dependencyTypeDev, ""}}, 0},
 		"first files and optional": {[]string{
 			optional(poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("a"))),
 			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("b"))},

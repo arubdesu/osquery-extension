@@ -113,6 +113,12 @@ func poetrySamePackage(earlier, later *poetryPackageKey) int {
 	if earlier.name != later.name {
 		return poetryKeyUnequal
 	}
+	// `Package.__eq__` runs `is_same_source_as`, which compares the source types first, before it
+	// compares the versions, so two types that differ decide whatever the versions are.
+	same, known := pyEqual(earlier.kind, later.kind)
+	if known && !same {
+		return poetryKeyUnequal
+	}
 	switch {
 	case earlier.versionKnown && later.versionKnown:
 		if earlier.version != later.version {
@@ -121,7 +127,6 @@ func poetrySamePackage(earlier, later *poetryPackageKey) int {
 	case earlier.version != later.version || earlier.versionKnown != later.versionKnown:
 		return poetryKeyUndecided
 	}
-	same, known := pyEqual(earlier.kind, later.kind)
 	switch {
 	case !known:
 		return poetryKeyUndecided
