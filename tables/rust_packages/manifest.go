@@ -140,6 +140,7 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 		return cargoManifest{}, manifestUnresolved
 	}
 	var manifest cargoManifest
+	verdict := manifestRead
 	packageValue, hasPackage := document["package"]
 	_, hasProject := document["project"]
 	workspaceValue, hasWorkspace := document["workspace"]
@@ -153,16 +154,17 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 			}
 		}
 	case hasPackage && hasProject:
-		return manifest, manifestUnresolved
+		verdict = manifestUnresolved
 	case hasProject:
 		packageValue, hasPackage = document["project"], true
 	}
+	// A table outside the subset leaves the manifest unresolved, and the tables in it are still
+	// read, so a value Cargo refuses in one makes it malformed, whatever else it has.
 	for key := range document {
 		if !topLevelTables[key] {
-			return manifest, manifestUnresolved
+			verdict = manifestUnresolved
 		}
 	}
-	verdict := manifestRead
 	if hasPackage {
 		verdict = worse(verdict, readPackageTable(packageValue, &manifest))
 	}
@@ -216,12 +218,12 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 	inheritedEdition := slices.Contains(manifest.inherits, "edition")
 	legacy := !inheritedEdition && manifest.edition != "2024"
 	if packageResolver && workspaceResolver || hasProject && !legacy {
-		return manifestUnresolved
+		verdict = manifestUnresolved
 	}
 	sources := map[string]string{}
 	for _, dep := range manifest.deps {
 		if source, seen := sources[dep.key]; seen && source != dep.source {
-			return manifestUnresolved
+			verdict = manifestUnresolved
 		}
 		sources[dep.key] = dep.source
 	}

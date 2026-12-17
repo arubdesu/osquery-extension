@@ -1074,3 +1074,19 @@ func TestAReplacementOnThisDisk(t *testing.T) {
 		t.Errorf("related: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
 	}
 }
+
+// TestATableOutsideTheSubsetDoesNotHideAValueCargoRefuses: the verdict is the worst across every
+// table, so a value of a type Cargo refuses is malformed beside a table outside the subset, and a
+// manifest that only has such a table is unresolved.
+func TestATableOutsideTheSubsetDoesNotHideAValueCargoRefuses(t *testing.T) {
+	for text, want := range map[string]manifestVerdict{
+		"[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = 2018\n[lints.rust]\nunsafe_code = \"forbid\"\n": manifestMalformed,
+		"[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2018\"\n[lints.rust]\nunsafe_code = \"forbid\"\n": manifestUnresolved,
+		"[package]\nname = \"app\"\nversion = \"0.1.0\"\n[project]\nname = \"app\"\n[dependencies]\nidna = { version = false }\n": manifestMalformed,
+		"[package]\nname = \"app\"\nversion = \"0.1.0\"\nresolver = \"2\"\n[workspace]\nresolver = \"2\"\n[bin]\nname = \"x\"\n": manifestMalformed,
+	} {
+		if _, verdict := parseManifest([]byte(text)); verdict != want {
+			t.Errorf("%q: verdict %v, want %v", text, verdict, want)
+		}
+	}
+}
