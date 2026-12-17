@@ -56,7 +56,8 @@ func (reader pinnedReader) ReadAt(buffer []byte, offset int64) (int, error) {
 // pinELF reads image's ELF header, program headers, section headers and section name table,
 // each inside the image's size bytes, and reports whether debug/elf may parse it: a header
 // debug/elf reads as this does, with no extended section, program header or name table counts,
-// at most maxELFSections sections and maxELFPrograms program headers, and an uncompressed name
+// at most maxELFSections sections and maxELFPrograms program headers, each of the size its class
+// defines, and an uncompressed name
 // table of at most maxELFNameTable bytes whose names, as debug/elf copies them, total at most
 // maxELFNameBytes, with no two of the header, the program headers, the section headers and the
 // name table overlapping. The reader it returns serves those bytes as read here. A read error,
@@ -98,15 +99,18 @@ func pinELF(image io.ReaderAt, size int64) (io.ReaderAt, bool, error) {
 		return nil, false, nil
 	}
 	// 0xffff is PN_XNUM and SHN_XINDEX, and a section count of 0 with section headers is an
-	// extended count in section 0: forms only a file with tens of thousands of sections uses.
+	// extended count in section 0: forms only a file with tens of thousands of sections uses. Each
+	// entry must be the size Go's linker writes, so the tables are at most 64 KiB of section
+	// headers and 14 KiB of program headers, where entries of 65,535 bytes, the field's largest,
+	// would be 67 MB and 17 MB in a file large enough to hold them.
 	if programCount == 0xffff || namesIndex == 0xffff || sectionCount == 0 && sectionsAt != 0 ||
 		programCount > maxELFPrograms || sectionCount > maxELFSections ||
-		programCount > 0 && programSize < wantProgram ||
-		sectionCount > 0 && (sectionSize < wantSection || namesIndex >= sectionCount) {
+		programCount > 0 && programSize != wantProgram ||
+		sectionCount > 0 && (sectionSize != wantSection || namesIndex >= sectionCount) {
 		return nil, false, nil
 	}
 	// Each table must lie inside the file, so a header claiming more than the file has
-	// allocates nothing for it: 1,024 sections of 65,535 bytes would be 67 MB.
+	// allocates nothing for it.
 	if !insideFile(programsAt, programCount*programSize, size) ||
 		!insideFile(sectionsAt, sectionCount*sectionSize, size) {
 		return nil, false, nil

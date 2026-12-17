@@ -668,8 +668,8 @@ func TestManySymbolsNamingOneLongNameAllocateLittle(t *testing.T) {
 }
 
 // TestELFTablesPastTheFileAllocateNothing: a 64-byte ELF header claiming 1,024 sections and 256
-// program headers of 65,535 bytes each, 84 MB of tables, allocates nothing like that, since a
-// table that does not fit in the file is not read.
+// program headers of 65,535 bytes each, 84 MB of tables, allocates nothing like that, since
+// neither entries of that size nor tables that do not fit in the file are read.
 func TestELFTablesPastTheFileAllocateNothing(t *testing.T) {
 	image := make([]byte, 64)
 	copy(image, "\x7fELF\x02\x01\x01")
@@ -692,5 +692,58 @@ func TestELFTablesPastTheFileAllocateNothing(t *testing.T) {
 	if allocated > 1<<20 || found.version.source != "" {
 		t.Errorf("allocated %d bytes, found %+v, want at most 1 MiB and no version", allocated,
 			found)
+	}
+}
+
+// zeroTail serves head and then zeros up to size bytes, a large file without its bytes in memory.
+type zeroTail struct {
+	head []byte
+	size int64
+}
+
+func (reader zeroTail) ReadAt(buffer []byte, offset int64) (int, error) {
+	if offset >= reader.size {
+		return 0, io.EOF
+	}
+	count := int(min(int64(len(buffer)), reader.size-offset))
+	clear(buffer[:count])
+	if offset < int64(len(reader.head)) {
+		copy(buffer[:count], reader.head[offset:])
+	}
+	if count < len(buffer) {
+		return count, io.EOF
+	}
+	return count, nil
+}
+
+// TestOversizedELFEntriesAllocateNothing: a 100 MB ELF file whose header claims 1,024 sections
+// and 256 program headers of 65,535 bytes each, 84 MB of tables that fit in the file, allocates
+// nothing like that, since entries of any size but the one the class defines are not read.
+func TestOversizedELFEntriesAllocateNothing(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
+	header := make([]byte, 64)
+	copy(header, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(header[16:], 2)
+	binary.LittleEndian.PutUint16(header[18:], 0x3e)
+	binary.LittleEndian.PutUint32(header[20:], 1)
+	binary.LittleEndian.PutUint64(header[32:], 64)     // e_phoff
+	binary.LittleEndian.PutUint64(header[40:], 20<<20) // e_shoff
+	binary.LittleEndian.PutUint16(header[52:], 64)
+	binary.LittleEndian.PutUint16(header[54:], 0xffff) // e_phentsize
+	binary.LittleEndian.PutUint16(header[56:], maxELFPrograms)
+	binary.LittleEndian.PutUint16(header[58:], 0xffff) // e_shentsize
+	binary.LittleEndian.PutUint16(header[60:], maxELFSections)
+	binary.LittleEndian.PutUint16(header[62:], 1)
+	image := zeroTail{head: header, size: 100 << 20}
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(image, image.size, &found)
+	})
+	if allocated > 1<<20 || found.version.source != "" || !found.finding.Empty() {
+		t.Errorf("allocated %d bytes, found %+v, want at most 1 MiB, no version and no finding",
+			allocated, found)
 	}
 }
