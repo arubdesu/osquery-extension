@@ -3,6 +3,7 @@ package conda_packages
 import (
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -376,6 +377,21 @@ func TestParseHistoryReadsLinesAsCondaDoes(t *testing.T) {
 	if got := parseHistory([]byte("==> 2026-01-01 00:00:00 <==\n# cmd: conda install x\n" +
 		"# conda version: 26.11.0\n+x-1-0\xff\n")); !got.undecided || len(got.linkedBy) != 0 {
 		t.Errorf("not UTF-8: %+v, want undecided", got)
+	}
+	// conda splits `# cmd:` on any whitespace str.split takes, so a command with a non-ASCII byte
+	// or whitespace other than a space or a tab leaves the history undecided.
+	for _, cmd := range []string{"/opt/conda/bin/conda\u00a0/tmp/mamba install x",
+		"/my\u00a0dir/conda install x", "/opt/conda/bin/conda\x1f/tmp/mamba install x",
+		"/opt/caf\u00e9/bin/conda install x"} {
+		line, err := strconv.Unquote(`"` + cmd + `"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := parseHistory([]byte("==> 2026-01-01 00:00:00 <==\n# cmd: " + line +
+			"\n# conda version: 26.11.0\n+x-1-0\n"))
+		if !got.undecided || got.linkedBy["x-1-0"] != "" {
+			t.Errorf("%q: %+v, want undecided", line, got)
+		}
 	}
 }
 

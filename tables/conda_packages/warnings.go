@@ -75,7 +75,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"this table establishes pixi reads, so which tool linked its packages is not " +
 		"established and linked_by is empty",
 	warnHistoryUndecided: "this environment's history is not UTF-8 text, which conda cannot " +
-		"read, so which tool linked its packages is not established and linked_by is empty",
+		"read, or has a command line with a non-ASCII character or whitespace other than " +
+		"spaces and tabs, which this table does not split into words as conda does, so which " +
+		"tool linked its packages is not established and linked_by is empty",
 	warnHistoryVersionUnknown: "packages in this environment were last linked by a history " +
 		"revision whose conda version is not one conda writes, so which tool linked them is not " +
 		"established and their linked_by is empty",

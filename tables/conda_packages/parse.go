@@ -546,8 +546,9 @@ const libmambaCondaVersion = "3.8.0"
 
 // historyResult is what parseHistory made of an environment's conda-meta/history.
 type historyResult struct {
-	// undecided is a history conda cannot read, one that is not UTF-8, so which tool linked each
-	// package is not established.
+	// undecided is a history that does not establish which tool linked each package: one that is
+	// not UTF-8, which conda cannot read, or one with a `# cmd:` line cmdSplittable does not
+	// accept.
 	undecided bool
 	// revisions counts the revision headers, `==> <date> <==`.
 	revisions int
@@ -644,6 +645,9 @@ func parseHistory(data []byte) historyResult {
 	}
 	var revisions []revision
 	mentions := make(map[string]mention)
+	// unsplit is a `# cmd:` line in a revision that this table does not split into words as
+	// conda does, see cmdSplittable, which leaves the whole history undecided.
+	unsplit := false
 	pyLines(string(data), func(line string) {
 		text := strings.TrimFunc(line, pyIsSpace)
 		current := len(revisions) - 1
@@ -656,6 +660,7 @@ func parseHistory(data []byte) historyResult {
 		case strings.HasPrefix(text, "#"):
 			if match := historyCmdRe.FindStringSubmatch(text); match != nil {
 				revisions[current].cmd = match[1]
+				unsplit = unsplit || !cmdSplittable(text)
 			}
 			if match := historyVersionRe.FindStringSubmatch(text); match != nil {
 				revisions[current].version = strings.TrimFunc(match[1], pyIsSpace)
@@ -675,6 +680,10 @@ func parseHistory(data []byte) historyResult {
 				subdir: subdir}
 		}
 	})
+	if unsplit {
+		return historyResult{undecided: true, linkedBy: map[string]string{},
+			versionUnknown: map[string]bool{}}
+	}
 	tools := make([]string, len(revisions))
 	unknown := make([]bool, len(revisions))
 	for index, entry := range revisions {
@@ -701,6 +710,21 @@ func parseHistory(data []byte) historyResult {
 		}
 	}
 	return result
+}
+
+// cmdSplittable reports whether a `# cmd:` line has only ASCII bytes and, of the whitespace
+// Python's str.split takes, only spaces and tabs. conda splits the command with str.split
+// (History._parse_comment_line in conda/history.py at 26.11.0), which also splits at U+001F,
+// U+00A0 and the other whitespace str.isspace accepts, so a command with any other whitespace or
+// a non-ASCII byte is withheld rather than split as Python would split it.
+func cmdSplittable(line string) bool {
+	for index := 0; index < len(line); index++ {
+		char := line[index]
+		if char >= utf8.RuneSelf || (char != ' ' && char != '\t' && pyIsSpace(rune(char))) {
+			return false
+		}
+	}
+	return true
 }
 
 // knownSubdirs are the subdirs conda knows (KNOWN_SUBDIRS in conda/base/constants.py at 26.11.0).
