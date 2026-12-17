@@ -51,8 +51,10 @@ func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 		// mach_o, elf, pe, script (a #! line) or other, from the file's first bytes.
 		table.TextColumn("format"),
 		// macOS only, for a Mach-O: unsigned, adhoc, linker_signed, cms or malformed, with the
-		// code directory's identifier and, for cms, its Team ID. Not verified:
-		// a file can state any identifier and Team ID, and `codesign --verify` confirms them.
+		// code directory's identifier and, for cms, its Team ID. Not verified: a file can state
+		// any identifier and Team ID. `codesign --verify` alone checks that the signature is
+		// valid, not who signed it. Confirming the publisher needs a requirement that names
+		// them, such as -R='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"'.
 		table.TextColumn("signing_status"),
 		table.TextColumn("signing_id"),
 		table.TextColumn("team_id"),
