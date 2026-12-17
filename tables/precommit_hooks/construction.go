@@ -64,8 +64,6 @@ type construction struct {
 	emptyPlaces map[*yaml.Node]emptyPlace
 	// explicit has the tag of each node yaml.v3 gives a tag starting with `!!`, read once.
 	explicit map[*yaml.Node]string
-	// prefixes has the prefix of each tag handle (tagPrefixes), read the first time a tag is.
-	prefixes map[string]string
 	// scalarValues has the text of each mapping with a scalar tag constructed so far: the value
 	// of its `=` key when it was constructed. PyYAML keeps the object construct_object made for a
 	// node and returns it for every alias, so a `=` key a later merge retags does not change it.
@@ -634,10 +632,7 @@ func (build *construction) emptyNonSpecific(node *yaml.Node) bool {
 
 // nonSpecificText reports whether the tag text starts with expands to the non-specific tag `!`.
 func (build *construction) nonSpecificText(text []byte) bool {
-	if build.prefixes == nil {
-		build.prefixes = tagPrefixes(build.data)
-	}
-	return expandTag(text[:bytesUntil(text, separators)], build.prefixes) == "!"
+	return expandTag(text[:bytesUntil(text, separators)]) == "!"
 }
 
 // anchorLength returns the length of the anchor name text starts with: the letters, digits, `_`
@@ -708,10 +703,7 @@ func bytesUntil(text []byte, chars string) int {
 
 // sourceTag returns the tag a node is written with as libyaml reads it (expandTag), or "".
 func (build *construction) sourceTag(node *yaml.Node) string {
-	if build.prefixes == nil {
-		build.prefixes = tagPrefixes(build.data)
-	}
-	return expandTag(build.tagText(node), build.prefixes)
+	return expandTag(build.tagText(node))
 }
 
 // tagText returns the source from a node's tag on, after its anchor if it has one, and any
@@ -735,7 +727,7 @@ func (build *construction) tagText(node *yaml.Node) []byte {
 
 // explicitTag returns the tag of a node yaml.v3 gives a tag starting with `!!`. That is a
 // standard tag such as `!!str`, or a tag whose text starts with `!!`, such as `!<!!str>`,
-// `!<%21!str>` or `!e!str` after `%TAG !e! !!`, which PyYAML keeps as libyaml reads it, so no
+// `!<%21!str>` or `!%21str`, which PyYAML keeps as libyaml reads it, so no
 // constructor takes it. The tag is read from the source, once for each node.
 func (build *construction) explicitTag(node *yaml.Node) string {
 	if tag, read := build.explicit[node]; read {

@@ -194,10 +194,11 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	if count, line := strayMarks(data); count > 0 {
 		return configResult{ByteOrderMarks: count, ByteOrderMarkLine: line}
 	}
-	data = asYAML11(data)
-	if tagPrefixBytes(data) > maxTagPrefixBytes {
-		return configResult{Truncated: true, TruncatedLimit: maxTagPrefixBytes}
+	// Tag and directive text this table does not read lists nothing (disagree.go).
+	if count, line := withheldSyntax(data); count > 0 {
+		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 	}
+	data = asYAML11(data)
 	document, err := loadDocument(data)
 	if err != nil {
 		// A refusal caused by a construct libyaml accepts is not pre-commit's (disagree.go).
@@ -288,62 +289,28 @@ func textMode(data []byte) []byte {
 	return bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
 }
 
-// asYAML11 rewrites a `%YAML` directive libyaml accepts, such as `%YAML 1.2` or `%YAML 1.02`, as
-// `%YAML 1.1` padded with blanks to the same length, so line numbers are unchanged. libyaml,
-// which PyYAML's CSafeLoader uses, accepts version 1.1 or 1.2 and PyYAML types the document by
-// YAML 1.1 either way, while yaml.v3 accepts only 1.1 written with at most two digits a part. The
-// data is copied once, only when it has such a directive.
+// asYAML11 rewrites a `%YAML 1.2` directive as `%YAML 1.1`, the same length, so line numbers are
+// unchanged. libyaml, which PyYAML's CSafeLoader uses, accepts version 1.1 or 1.2 and PyYAML types
+// the document by YAML 1.1 either way, while yaml.v3 accepts only 1.1. withheldSyntax has
+// withheld every other version. The data is copied once, only when it has such a directive.
 func asYAML11(data []byte) []byte {
 	var rewritten []byte
 	eachPrologueLine(data, func(offset int, line []byte) {
-		if len(line) <= 5 || !bytes.HasPrefix(line, []byte("%YAML")) ||
-			(line[5] != ' ' && line[5] != '\t') {
+		if !bytes.HasPrefix(line, []byte("%YAML")) {
 			return
 		}
-		version := bytes.TrimLeft(line[5:], " \t")
-		if size := libyamlVersion(version); size > 0 && string(version[:size]) != "1.1" {
+		version := bytes.TrimLeft(line[len("%YAML"):], " \t")
+		if bytes.HasPrefix(version, []byte("1.2")) {
 			if rewritten == nil {
 				rewritten = bytes.Clone(data)
 			}
-			start := offset + len(line) - len(version)
-			copy(rewritten[start:start+size], "1.1")
-			for index := start + 3; index < start+size; index++ {
-				rewritten[index] = ' '
-			}
+			rewritten[offset+len(line)-len(version)+2] = '1'
 		}
 	})
 	if rewritten == nil {
 		return data
 	}
 	return rewritten
-}
-
-// libyamlVersion returns the length of the version number at the start of a %YAML directive's
-// value when libyaml accepts it, or 0. libyaml reads each part as up to nine digits and accepts
-// major 1 with minor 1 or 2, so 1.02 is 1.2, while yaml.v3 reads at most two digits and accepts
-// only 1.1. The number ends the value or is followed by a blank, a CR or a comment.
-func libyamlVersion(version []byte) int {
-	part := func(from int) (value, end int) {
-		end = from
-		for end < len(version) && end-from <= 9 && version[end] >= '0' && version[end] <= '9' {
-			value = value*10 + int(version[end]-'0')
-			end++
-		}
-		if end == from || end-from > 9 {
-			return -1, end
-		}
-		return value, end
-	}
-	major, end := part(0)
-	if major != 1 || end >= len(version) || version[end] != '.' {
-		return 0
-	}
-	minor, end := part(end + 1)
-	if (minor != 1 && minor != 2) ||
-		(end < len(version) && bytes.IndexByte([]byte(" \t\r#"), version[end]) < 0) {
-		return 0
-	}
-	return end
 }
 
 // loadDocument parses the one YAML document a file contains. yaml.load refuses a stream with a

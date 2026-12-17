@@ -70,14 +70,14 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		"scalar mappings naming one scalar": {"v: &v 0x" + strings.Repeat("1_", 30000) + "\nx: [" +
 			strings.TrimSuffix(strings.Repeat("!!int {=: *v}, ", 3000), ", ") + "]\nrepos: []\n",
 			listed},
-		// Tags that name a %TAG handle expand to its prefix while yaml.v3 decodes.
-		"tags naming a %TAG handle": {dense("%TAG !e! tag:yaml.org,2002:\n---\nx: [", "!e!str a,",
-			"!e!str a", "]\nrepos: []\n"), listed},
-		// A long prefix that many tags name is refused before yaml.v3 expands it into each.
+		// A file with a %TAG directive is withheld before yaml.v3 expands a prefix into each tag.
 		"long %TAG prefix": {dense("%TAG !e! tag:"+strings.Repeat("a", 60000)+":\n---\nx: [",
 			"!e!a a,", "!e!a a", "]\nrepos: []\n"), func(result configResult) bool {
-			return result.Truncated && result.TruncatedLimit == maxTagPrefixBytes
+			return result.UnreadableYAML == 1 && result.UnreadableYAMLLine == 1
 		}},
+		// Many tags each followed by a comma are counted in one pass.
+		"tags before commas": {dense("x: [", "!!str,", "!!str", "]\nrepos: []\n"),
+			func(result configResult) bool { return result.UnreadableYAML > 1000 }},
 		// A long location that many hooks name through aliases is read once.
 		"hooks naming one long location": {hooksNamingOneLocation(), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == maxEntriesPerFile

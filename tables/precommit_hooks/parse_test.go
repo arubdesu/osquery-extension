@@ -112,9 +112,7 @@ func TestParseConfigLists(t *testing.T) {
 			[]hookSpot{{"check", kindRemote, "example.com", "v1", "", ""}}},
 		{"verbatim standard tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<tag:yaml.org,2002:str> a, e: &e !!str b}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"standard tags through %TAG and percent escapes", "%TAG !e! tag:%79aml.org,2002: # c\n%TAG ! tag:yaml.org,2002:\n---\nrepos:\n- repo: https://example.com/a\n  rev: !str v1\n  hooks: [{id: !e!str a, e: !<tag:yaml.org,2002:%73tr> b, f: !<%21> 'c'}]\n",
-			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
-		{"YAML version with leading zeros", "%YAML 001.000000002 # libyaml reads 1.2\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
+		{"standard tags through percent escapes", "repos:\n- repo: https://example.com/a\n  rev: !<tag:yaml.org,2002:%73tr> v1\n  hooks: [{id: !!%73tr a, e: !<tag:yaml.org,2002:%73tr> b, f: !<%21> 'c'}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"YAML directive then a comment", "%YAML 1.2#comment\n---\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
@@ -260,8 +258,6 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"yaml_ampersand", "x: ! '&'\nrepos: []\n"},
 		{"yaml_star", "x: ! \"*\"\nrepos: []\n"},
 		{"yaml_bang_line_feed", "x: ! \"!\\n\"\nrepos: []\n"},
-		// A directive after a comment that NEL ends is read, and libyaml refuses version 2.0.
-		{"directive_after_nel_comment", "# c\u0085%YAML 2.0\n---\nrepos: []\n"},
 		{"equals", "x: =\nrepos: []\n"},
 		{"hook_item_scalar", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [a]\n"},
 		{"hooks_missing", "repos:\n- repo: https://example.com/a\n  rev: v1\n"},
@@ -298,16 +294,9 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"pairs_value_key", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: !!pairs [{[x]: v}, {=: 1}]\n"},
 		{"alias_to_value_key_before_retag", "x: {&k =: 0}\nb: *k\nrepos: []\n"},
 		{"decimal_past_digit_limit", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\nextra: " + strings.Repeat("1", maxIntDigits+1) + "\n"},
-		{"yaml_1_3_directive", "%YAML 1.3\n---\nrepos: []\n"},
 		{"verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!!str> a}]\n"},
-		// libyaml expands a handle by its %TAG prefix and decodes percent escapes, so each of
-		// these is the tag `!!str` or `!!map`, or the non-specific `!` on an int.
-		{"tag_handle_to_local_tag", "%TAG !e! !!\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !e!str a}]\n"},
-		{"primary_handle_to_local_tag", "%TAG ! !!\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !str a}]\n"},
-		{"secondary_handle_redefined", "%TAG !! !!\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !!str a}]\n"},
-		{"escaped_prefix_to_local_tag", "%TAG !e! %21%21\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !e!str a}]\n"},
-		{"handle_then_local_suffix", "%TAG !e! !\n---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !e!!str a}]\n"},
-		{"handle_to_local_map_tag", "%TAG !e! !!\n---\nx: !e!map {}\nrepos: []\n"},
+		// libyaml decodes percent escapes, so each of these is the tag `!!str` or `!!map`, or the
+		// non-specific `!` on an int.
 		{"escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21%21str> a}]\n"},
 		{"half_escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!%21str> a}]\n"},
 		{"escaped_suffix_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !%21str a}]\n"},
@@ -324,8 +313,6 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"empty_then_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: a\n    language: system\n    ? name\n    ! : 1\n"},
 		{"escaped_non_specific_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21> '123'}]\n"},
 		{"verbatim_local_tag_after_anchor", "x: &x # c\n  !<!!map> {}\nrepos: []\n"},
-		{"yaml_version_past_nine_digits", "%YAML 1.0000000002\n---\nrepos: []\n"},
-		{"yaml_1_20_directive", "%YAML 1.20\n---\nrepos: []\n"},
 		{"yaml_directive_twice", "%YAML 1.2\n%YAML 1.2\n---\nrepos: []\n"},
 		{"alias_of_merge_key_as_value", "k: {&k <<: {id: z}}\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: *k}]\n"},
 		{"bool_construct", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a, e: !!bool maybe}]\n"},
@@ -987,6 +974,29 @@ func TestUnreadableYAML(t *testing.T) {
 		"comment in a %TAG prefix":             {"%TAG !e! !!#c\n---\n" + hook("a"), want{1, 1}},
 		"tab after a tag":                      {hook("!!str\ta"), want{1, 5}},
 		"tab after a verbatim tag":             {hook("!<tag:yaml.org,2002:str>\ta"), want{1, 5}},
+		// Every tag edge below is withheld, whichever loader reads it (withheldSyntax).
+		"tab after a non-specific tag":           {hook("!\ta"), want{1, 5}},
+		"tab after a verbatim non-specific tag":  {hook("!<!>\ta"), want{1, 5}},
+		"tab after an escaped non-specific tag":  {hook("!<%21>\ta"), want{1, 5}},
+		"tab after an anchored non-specific":     {hook("&x !\ta"), want{1, 5}},
+		"tab after a non-specific on a sequence": {hook("a") + "    args: !\t[1]\n", want{1, 6}},
+		"verbatim tag before a comma":            {"x: [!<tag:yaml.org,2002:str>, ok]\n" + hook("a"), want{1, 1}},
+		"verbatim non-specific before a comma":   {"x: {\"a\":!<!>, \"b\": 1}\n" + hook("a"), want{1, 1}},
+		"comma after a tag in a block":           {"x: !!str, ok\n" + hook("a"), want{1, 1}},
+		"bracket after a tag":                    {"x: !!str] ok\n" + hook("a"), want{1, 1}},
+		"brace after a tag":                      {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
+		"tag and comma in a comment":             {"# note !, todo\nrepos: [\n", want{1, 1}},
+		"tag comma and apostrophe escape":        {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", want{1, 7}},
+		"two places":                             {"x: [!, !\t]\n" + hook("a"), want{2, 1}},
+		"any %TAG directive":                     {"%TAG !e! tag:yaml.org,2002:\n---\n" + hook("!e!str a"), want{1, 1}},
+		"%TAG after the document":                {hook("a") + "%TAG !e! !\n", want{1, 6}},
+		"%YAML 1.3":                              {"%YAML 1.3\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 1.02":                             {"%YAML 1.02\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 1.20":                             {"%YAML 1.20\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 2.0 after a NEL comment":          {"# c\u0085%YAML 2.0\n---\n" + hook("a"), want{1, 2}},
+		"%YAML with no blank":                    {"%YAML1.2\n---\n" + hook("a"), want{1, 1}},
+		"%YAML with text after":                  {"%YAML 1.2 x\n---\n" + hook("a"), want{1, 1}},
+		"bad %YAML and %TAG":                     {"%YAML 1.0000000002\n%TAG ! !!\n---\n" + hook("!str a"), want{2, 1}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -1006,14 +1016,15 @@ func TestUnreadableYAML(t *testing.T) {
 		"tag with no NUL":               {hook("!!strsuffix a"), false},
 		"standard tag":                  {hook("!!str a"), true},
 		"verbatim tag":                  {hook("!<tag:yaml.org,2002:str> a"), true},
-		// libyaml refuses a tag followed by anything but white space, a line break or, in a flow
-		// collection, a comma.
-		"brace after a tag": {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", false},
-		// Text in a comment that looks like a tag and a comma is not a tag.
-		"tag and comma in a comment": {"# note !, todo\nrepos: [\n", false},
 		// libyaml refuses `\'` in a double-quoted scalar, whatever else the file has.
-		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", false},
-		"tag comma and apostrophe escape": {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", false},
+		"slash and apostrophe escapes": {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", false},
+		// A `!` that does not start a tag, a tag followed by a space, and the versions libyaml
+		// accepts are read.
+		"bang inside a word":        {hook("a") + "    entry: echo hi!,\n", true},
+		"non-specific then a space": {"x: [! , y]\n" + hook("a"), true},
+		"%YAML 1.1":                 {"%YAML 1.1\n---\n" + hook("a"), true},
+		"%YAML 1.2 with a comment":  {"%YAML 1.2\t# c\n---\n" + hook("a"), true},
+		"%YAML twice":               {"%YAML 1.2\n%YAML 1.2\n---\n" + hook("a"), false},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.UnreadableYAML != 0 ||

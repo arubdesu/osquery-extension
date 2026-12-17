@@ -44,9 +44,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 }, map[warnCode]string{
 	warnConfigMalformed: "this .pre-commit-config.yaml is not a configuration pre-commit " +
 		"loads, so none of its hooks are listed",
-	warnEntriesTruncated: "this configuration lists more hooks, names its entries through " +
-		"more aliases or merge keys, or has more %TAG prefix text in its tags, than this scan " +
-		"reads, so hooks past the hook limit are not listed, and past a work limit none are",
+	warnEntriesTruncated: "this configuration lists more hooks or names its entries through " +
+		"more aliases or merge keys than this scan reads, so hooks past the hook limit are not " +
+		"listed, and past a work limit none are",
 	warnEntriesDropped: "hooks in this configuration have an id or a revision outside the " +
 		"grammar this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",
@@ -65,8 +65,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnByteOrderMark: "this configuration has a byte order mark after its first character, " +
 		"which this table does not read, so none of its hooks are listed",
 	warnUnreadableYAML: "this configuration uses YAML that this table's parser reads " +
-		"differently from pre-commit's, or that pre-commit reads differently depending on " +
-		"whether PyYAML has libyaml, so none of its hooks are listed",
+		"differently from pre-commit's, that pre-commit reads differently depending on " +
+		"whether PyYAML has libyaml, or tag or directive text this table does not read, so " +
+		"none of its hooks are listed",
 	warnCacheUnreadable: "pre-commit's cache directory could not be listed, or is in a cloud " +
 		"storage provider's folder or on a network or userspace filesystem this account's home " +
 		"is not on, so the hook repositories it contains are not listed",

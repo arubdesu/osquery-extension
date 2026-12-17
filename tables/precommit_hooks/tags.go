@@ -8,62 +8,12 @@ import (
 
 // yaml.v3 gives a node the tag `!!str` both for the standard tag tag:yaml.org,2002:str and for a
 // tag whose text is `!!str`, and gives no tag for `!`. libyaml, which PyYAML's CSafeLoader uses,
-// keeps the text: a handle is replaced by the prefix its %TAG directive names, `!` and `!!` by
-// default, and percent escapes are decoded (yaml_parser_scan_tag and
-// yaml_parser_scan_tag_uri in scanner.c, yaml_parser_parse_node in parser.c). So `!<%21!str>`,
-// `!%21str`, or `!e!str` after `%TAG !e! !!`, is the tag `!!str`, which no constructor takes, and
-// `!<%21>` is the non-specific tag `!`. The tags here are read from the source as libyaml reads
-// them.
-
-// tagPrefixes returns the prefix each tag handle stands for: `!` for `!` and tag:yaml.org,2002:
-// for `!!`, unless a %TAG directive in the prologue names another, and each other handle a %TAG
-// directive names. A prefix is percent-decoded as libyaml decodes it. yaml.v3 has already refused
-// a directive libyaml refuses.
-func tagPrefixes(data []byte) map[string]string {
-	prefixes := map[string]string{"!": "!", "!!": "tag:yaml.org,2002:"}
-	eachPrologueLine(data, func(_ int, line []byte) {
-		if handle, prefix, ok := tagDirective(line); ok {
-			prefixes[string(handle)] = decodeTagURI(prefix)
-		}
-	})
-	return prefixes
-}
-
-// tagDirective returns the handle and the prefix a %TAG directive line names.
-func tagDirective(line []byte) (handle, prefix []byte, ok bool) {
-	if len(line) <= 4 || !bytes.HasPrefix(line, []byte("%TAG")) ||
-		(line[4] != ' ' && line[4] != '\t') {
-		return nil, nil, false
-	}
-	fields := bytes.FieldsFunc(line[4:], func(char rune) bool { return char == ' ' || char == '\t' })
-	if len(fields) < 2 {
-		return nil, nil, false
-	}
-	return fields[0], fields[1], true
-}
-
-// maxTagPrefixBytes bounds the %TAG prefix bytes the tags of one file can expand to. yaml.v3
-// copies a handle's prefix into every tag that names the handle while it decodes, before any work
-// budget applies, so a long prefix that many tags name would otherwise cost the prefix's length
-// times the tags in memory.
-const maxTagPrefixBytes = 1 << 21
-
-// tagPrefixBytes returns at least the %TAG prefix bytes the tags of a file expand to: the longest
-// prefix of any line that starts with a %TAG directive, a later document's included, times the
-// `!` characters in the file, as every tag starts with one. It is 0 when there is no directive.
-func tagPrefixBytes(data []byte) int {
-	longest := 0
-	eachLine(data, func(_ int, line []byte) bool {
-		if _, prefix, ok := tagDirective(line); ok {
-			longest = max(longest, len(prefix))
-		}
-		return true
-	})
-	if longest == 0 {
-		return 0
-	}
-	return longest * bytes.Count(data, []byte("!"))
-}
+// keeps the text: the handle `!!` is replaced by tag:yaml.org,2002: and percent escapes are
+// decoded (yaml_parser_scan_tag and yaml_parser_scan_tag_uri in scanner.c,
+// yaml_parser_parse_node in parser.c). So `!<%21!str>` or `!%21str` is the tag `!!str`, which no
+// constructor takes, and `!<%21>` is the non-specific tag `!`. The tags here are read from the
+// source as libyaml reads them. A file with a %TAG directive is withheld (withheldSyntax), so
+// `!` and `!!` are the only handles with a prefix.
 
 // eachPrologueLine calls visit with the offset and text of each line before the document: blank
 // lines, comments and directives.
@@ -103,7 +53,7 @@ func eachLine(data []byte, visit func(offset int, line []byte) bool) {
 // decoded, `!` followed by no tag character the non-specific tag `!`, or a handle's prefix
 // followed by the decoded suffix. It returns "" when text does not start with a tag or names a
 // handle with no prefix.
-func expandTag(text []byte, prefixes map[string]string) string {
+func expandTag(text []byte) string {
 	if len(text) == 0 || text[0] != '!' {
 		return ""
 	}
@@ -131,11 +81,13 @@ func expandTag(text []byte, prefixes map[string]string) string {
 	if handle == "!" && suffix == "" {
 		return "!"
 	}
-	prefix, named := prefixes[handle]
-	if !named {
-		return ""
+	switch handle {
+	case "!":
+		return "!" + suffix
+	case "!!":
+		return "tag:yaml.org,2002:" + suffix
 	}
-	return prefix + suffix
+	return ""
 }
 
 // tagURIMarks are the characters other than letters, digits, `_` and `-` that libyaml reads in a
@@ -149,7 +101,7 @@ func isWordChar(char byte) bool {
 		(char >= 'a' && char <= 'z') || char == '_' || char == '-'
 }
 
-// decodeTagURI decodes the percent escapes in a tag or %TAG prefix. yaml.v3 has already refused
+// decodeTagURI decodes the percent escapes in a tag. yaml.v3 has already refused
 // an escape libyaml refuses.
 func decodeTagURI(text []byte) string {
 	if bytes.IndexByte(text, '%') < 0 {
