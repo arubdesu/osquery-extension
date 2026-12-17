@@ -59,6 +59,9 @@ const (
 	maxInstallStateSize = 1 << 16
 	installStateV1File  = ".install_state_v1"
 	installStateV2File  = ".install_state_v2"
+	// headLogFile is HEAD's log, which records each checkout, and maxHeadLogSize bounds it.
+	headLogFile    = ".git/logs/HEAD"
+	maxHeadLogSize = 1 << 16
 	// localRepoMarker is one of the files _make_local_repo writes in the directory for local
 	// hooks.
 	localRepoMarker = "setup.py"
@@ -72,7 +75,9 @@ var (
 	commitRe = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 	// One FETCH_HEAD line as git 2.52.0 writes it (append_fetch_head in builtin/fetch.c): the
 	// object, a tab, `not-for-merge` or nothing, a tab, a note and the location.
-	fetchHeadLineRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})\t(not-for-merge)?\t(.*)$`)
+	// The message `git checkout FETCH_HEAD` writes in HEAD's log.
+	checkoutFetchHeadRe = regexp.MustCompile(`^checkout: moving from [^\t]+ to FETCH_HEAD$`)
+	fetchHeadLineRe     = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})\t(not-for-merge)?\t(.*)$`)
 )
 
 // environmentDirs maps each ENVIRONMENT_DIR in pre_commit/languages/*.py at 4.7.0 to its language.
@@ -193,9 +198,9 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // cloneRows lists one clone. Every row has the clone's directory as its ProjectPath and its
 // CachePath. A finding about one of its files is a row too, and the clone's rows read
 // scan_complete = 0. A clone whose git files pre-commit and git would not have written lists
-// nothing. scope.Continue is called before .git is opened and before FETCH_HEAD, .git/shallow,
-// setup.py and HEAD are read, and a clone it stops there has no rows. It is called again before
-// each environment directory's storage check, its install state, its .install_state_v1 after no
+// nothing. scope.Continue is called before .git is opened and before FETCH_HEAD, .gitmodules,
+// HEAD's log, setup.py and HEAD are read, and a clone it stops there has no rows. It is called
+// again before each environment directory's storage check, its install state, its .install_state_v1 after no
 // .install_state_v2 was found, and the listing of a Python environment with no install state,
 // and stopped is set when it returned false, with the environments read so far, incomplete. room
 // is the most listed rows it returns: once it has that many it reads no more environments, and
@@ -272,15 +277,16 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		return append(findings, note(fetchHeadFile, *finding)...), false
 	}
 	if entry.RepoKind != kindLocal {
-		if fetched.shallowOnly && fetched.rev != "" {
+		checkedOut := ""
+		if fetched.rev != "" {
 			if !scope.Continue() {
 				return nil, true
 			}
-			if shallow, known := isShallow(home, cloneRel); !shallow {
-				fetched.rev = ""
-				if !known {
-					fetched.dropped++
+			if !hasSubmodules(home, cloneRel) {
+				if !scope.Continue() {
+					return nil, true
 				}
+				checkedOut = readCheckoutLog(home, owner, cloneRel)
 			}
 		}
 		if !scope.Continue() {
@@ -292,6 +298,11 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		}
 		if reftable {
 			findings = append(findings, note(headFile, projectscan.Warning{Code: warnGitReftable})...)
+		}
+		if fetched.rev != "" && (checkedOut == "" || checkedOut != commit) {
+			// The fetch that wrote FETCH_HEAD is not shown to be the shallow one.
+			fetched.rev = ""
+			fetched.dropped++
 		}
 		entry.RepoKind, entry.RepoHost, entry.Rev, entry.Commit = fetched.kind, fetched.host,
 			fetched.rev, commit
@@ -378,16 +389,45 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 	return append(rows, findings...), stopped
 }
 
-// isShallow reports whether a clone has .git/shallow, which git writes when a fetch with --depth
-// leaves out a commit's parents, and known is false when that could not be decided. pre-commit's
-// fetch after a failed shallow fetch has no --depth, so it writes none.
-func isShallow(home, cloneRel string) (shallow, known bool) {
-	file, err := fsscan.OpenBeneath(home, filepath.Join(cloneRel, ".git", "shallow"))
+// hasSubmodules reports whether a clone may have submodules: it has .gitmodules, or whether it
+// has one could not be decided. pre-commit's shallow clone runs `git submodule update` after
+// `git checkout FETCH_HEAD`, and a failure there makes it fetch every ref and check out the
+// revision again (Store.clone in pre_commit/store.py), which leaves no further entry in HEAD's log
+// when the revision is the commit already checked out.
+func hasSubmodules(home, cloneRel string) bool {
+	file, err := fsscan.OpenBeneath(home, filepath.Join(cloneRel, ".gitmodules"))
 	if err != nil {
-		return false, fsscan.ClassifyError(err) == fsscan.ClassAbsent
+		return fsscan.ClassifyError(err) != fsscan.ClassAbsent
 	}
 	_ = file.Close()
-	return true, true
+	return true
+}
+
+// readCheckoutLog returns the commit HEAD's log records when it has exactly one entry and that
+// entry is the `git checkout FETCH_HEAD` of pre-commit's shallow clone, or "". git writes the
+// entry as the old and new object, the identity and time, a tab and `checkout: moving from <old>
+// to FETCH_HEAD` (update_refs_for_switch in builtin/checkout.c), and `git init` and `git fetch`
+// write none to HEAD's log. The fetch of every ref after a failed shallow fetch is followed by
+// `git checkout <rev>`, so its entry, when there is one, names the revision rather than
+// FETCH_HEAD. A clone whose git keeps no log for HEAD (core.logAllRefUpdates) or keeps it in
+// reftable has none.
+func readCheckoutLog(home, owner, cloneRel string) string {
+	data, err := fsscan.ReadProjectFile(home, cloneRel, headLogFile,
+		seams.ReadOpts(maxHeadLogSize, owner))
+	if err != nil {
+		return ""
+	}
+	entry, found := bytes.CutSuffix(data, []byte("\n"))
+	if !found || bytes.ContainsAny(entry, "\n\r") {
+		return ""
+	}
+	fields, message, tabbed := bytes.Cut(entry, []byte("\t"))
+	parts := bytes.SplitN(fields, []byte(" "), 3)
+	if !tabbed || len(parts) < 3 || !commitRe.Match(parts[1]) ||
+		!checkoutFetchHeadRe.Match(message) {
+		return ""
+	}
+	return string(parts[1])
 }
 
 // isLocalRepo reports whether a clone directory with no .git has setup.py, which
@@ -484,9 +524,6 @@ type fetchRecord struct {
 	// dropped counts values not reported: a revision outside its grammar, or a location with
 	// something that could be a credential or a host this table does not report.
 	dropped int
-	// shallowOnly is set when rev comes from the one for-merge line among others, which is the
-	// revision pre-commit asked for only when the fetch was shallow.
-	shallowOnly bool
 }
 
 // readFetchHead reads a clone's FETCH_HEAD. A file absent, unreadable or not in the form git
@@ -505,13 +542,14 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 }
 
 // parseFetchHead reads FETCH_HEAD. Every line must be in git's form and name the same location.
-// The revision is the one line marked for merge: the shallow fetch of the one revision pre-commit
-// asked for, which git marks for merge because the command line names it (get_ref_map in
-// builtin/fetch.c). A remote.origin.tagOpt of --tags adds a not-for-merge line for each tag to
-// that fetch, and then the revision is reported only when .git/shallow shows the fetch was the
-// shallow one (shallowOnly). The fetch of every ref after a failed shallow fetch marks each line
-// not-for-merge. git writes the note as `branch '<name>' of `, `tag '<name>' of ` or
-// `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
+// The revision is the one line marked for merge: in the shallow fetch of the one revision
+// pre-commit asked for, git marks it for merge because the command line names it (get_ref_map in
+// builtin/fetch.c), and a remote.origin.tagOpt of --tags adds a not-for-merge line for each tag.
+// The fetch of every ref after a failed shallow fetch marks each line not-for-merge, unless the
+// account's git configuration names a branch to merge (branch.<name>.merge) or a first fetch
+// refspec that is not a pattern, so cloneRows keeps the revision only when HEAD's log shows the
+// shallow clone (readCheckoutLog). git writes the note as `branch '<name>' of `,
+// `tag '<name>' of ` or `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
 // for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from
 // the location it writes (transport_anonymize_url), and writes a line break in it as `\n`. A host
 // that ends the location is not reported (endsAtHost), and a location with a bracket has no host
@@ -560,8 +598,6 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		// The revision of the one for-merge line is not read.
 		record.rev = ""
 		record.dropped++
-	default:
-		record.shallowOnly = lines > 1
 	}
 	if ambiguous {
 		firstLocation = ""
