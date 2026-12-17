@@ -561,7 +561,8 @@ type checkedList struct {
 // as dropped, while the key that tells two artifacts apart covers every valid hash.
 func checkHashes(raw []string) checkedList {
 	checked := checkedList{recorded: len(raw) > 0}
-	seen := make(map[string]struct{}, len(raw))
+	// The map grows with the valid hashes only, so a long list of invalid ones allocates none.
+	seen := map[string]struct{}{}
 	var keys []string
 	for _, hash := range raw {
 		if !validHash(hash) {
@@ -872,8 +873,11 @@ func pep440Key(version string) string {
 		for segment := range strings.FieldsFuncSeq(strings.ToLower(parts[10]), func(char rune) bool {
 			return char == '-' || char == '_' || char == '.'
 		}) {
-			if _, err := strconv.ParseUint(segment, 10, 64); err == nil {
-				segment = number(segment)
+			// The digit check comes first, so a letter segment costs no conversion error.
+			if asciiDigits(segment) {
+				if _, err := strconv.ParseUint(segment, 10, 64); err == nil {
+					segment = number(segment)
+				}
 			}
 			key.WriteByte(separator)
 			key.WriteString(segment)
@@ -881,6 +885,19 @@ func pep440Key(version string) string {
 		}
 	}
 	return key.String()
+}
+
+// asciiDigits reports whether text is one or more ASCII digits.
+func asciiDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for index := 0; index < len(text); index++ {
+		if text[index] < '0' || text[index] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // tomlLimits scans a TOML document once, outside strings and comments, and returns the first limit
@@ -1210,23 +1227,31 @@ func skipTOMLString(data []byte, index int) int {
 // malformed, with the line of the first syntax error, a number past the decoder's range is
 // NumberUnreadable, and a file past a pre-scan limit or the estimate is TooManyValues.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
+	document, _, refused, ok := decodeTOMLKeys(data)
+	return document, refused, ok
+}
+
+// decodeTOMLKeys is decodeTOML that also returns the decoder's metadata, whose key list is in
+// document order.
+func decodeTOMLKeys(data []byte) (map[string]any, toml.MetaData, parseResult, bool) {
 	// uv, Poetry and pipenv read the file as UTF-8 and refuse other bytes, which a UTF-16 byte
 	// order mark is. The decoder reads past a leading UTF-8 mark (`parser.parse`), as uv's TOML
 	// lexer does, so the scans start where it does, and a table header after the mark is at the
 	// start of a line.
 	if !utf8.Valid(data) {
-		return nil, parseResult{Malformed: true}, false
+		return nil, toml.MetaData{}, parseResult{Malformed: true}, false
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
 	// A file past a limit may still be one the tool reads, so it is never called malformed.
 	if limit := tomlLimits(scanned); limit != 0 {
-		return nil, parseResult{TooManyValues: true, ValueLimit: limit}, false
+		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: limit}, false
 	}
 	if tomlDecodeBytes(scanned) > maxTOMLDecodeBytes {
-		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
+		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
 	}
 	var document map[string]any
-	if _, err := toml.Decode(string(data), &document); err != nil {
+	meta, err := toml.Decode(string(data), &document)
+	if err != nil {
 		result := parseResult{Malformed: true}
 		var parseErr toml.ParseError
 		if errors.As(err, &parseErr) {
@@ -1237,9 +1262,9 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 				result.Malformed, result.NumberUnreadable = false, true
 			}
 		}
-		return nil, result, false
+		return nil, meta, result, false
 	}
-	return document, parseResult{}, true
+	return document, meta, parseResult{}, true
 }
 
 // tableList returns a TOML value that is an array of tables, written as `[[name]]` sections or as

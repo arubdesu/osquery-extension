@@ -1,6 +1,8 @@
 package python_project_packages
 
 import (
+	"math"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,5 +112,133 @@ func TestUVLongVersionAllocation(t *testing.T) {
 			t.Errorf("%s: %d entries, %d bytes allocated, want none listed and at most %d",
 				name, len(result.Entries), allocated, 2*estimate)
 		}
+	}
+}
+
+// TestUVLongLocalAndPathAllocation: a local version label of many letter segments, and a
+// `directory` of many parts, are read a part at a time, so each allocates at most twice the decode
+// estimate. A failed number conversion per letter segment, and splitting the path into one slice
+// and appending its parts to another, allocated about eleven and six times the estimate.
+func TestUVLongLocalAndPathAllocation(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	for name, data := range map[string][]byte{
+		"local label": []byte("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
+			"version = \"1+" + strings.Repeat("a.", 3<<20) + "a\"\nsource = { registry = \"https://pypi.org/simple\" }\n"),
+		"directory": []byte("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
+			"version = \"1.0\"\nsource = { directory = \"" + strings.Repeat("a/", 3<<20) + "a\" }\n"),
+	} {
+		estimate := tomlDecodeBytes(data)
+		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes || len(data) > maxLockfileSize {
+			t.Fatalf("%s: past a limit, want one that is decoded", name)
+		}
+		result, allocated := allocatedBy(parseUV, data)
+		t.Logf("%s: %d entries, %d bytes estimated, %d bytes allocated", name, len(result.Entries), estimate, allocated)
+		if allocated > 2*uint64(estimate) {
+			t.Errorf("%s: %d bytes allocated, want at most %d", name, allocated, 2*estimate)
+		}
+	}
+}
+
+// TestUVInheritedVersionPerEdge: a dependency that leaves out the version of the one package of
+// its name inherits the package's interned version, so each edge costs what its own text costs.
+// Doubling the edges to a git package with a 128 KiB version, each naming its git host in
+// another spelling, adds at most 4 MiB. Rebuilding two keys with the whole version for each edge
+// added about 36 MiB.
+func TestUVInheritedVersionPerEdge(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	lock := func(edges int) []byte {
+		var built strings.Builder
+		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
+			"version = \"1+" + strings.Repeat("b", 128<<10) + "\"\n" +
+			"source = { git = \"https://github.com/o/r#" + uvCommit40 + "\" }\n\n" +
+			"[[package]]\nname = \"root\"\nversion = \"0\"\nsource = { virtual = \".\" }\ndependencies = [\n")
+		for index := range edges {
+			built.WriteString("{ name = \"a\", extra = [\"e" + strconv.Itoa(index) +
+				"\"], source = { git = \"https://GITHUB.com/o/r#" + uvCommit40 + "\" } },\n")
+		}
+		built.WriteString("]\n")
+		return []byte(built.String())
+	}
+	fewer, fewerAllocated := allocatedBy(parseUV, lock(128))
+	more, moreAllocated := allocatedBy(parseUV, lock(256))
+	t.Logf("128 edges %d bytes, 256 edges %d bytes", fewerAllocated, moreAllocated)
+	for _, result := range []parseResult{fewer, more} {
+		if result.Malformed || len(result.Entries) != 0 || result.Dropped != 1 {
+			t.Fatalf("%+v, want the oversized pin dropped and nothing listed", result)
+		}
+	}
+	if moreAllocated > fewerAllocated+4<<20 {
+		t.Errorf("128 more edges allocated %d more bytes, want at most 4 MiB",
+			moreAllocated-fewerAllocated)
+	}
+}
+
+// TestUVLongSpecifierListAllocation: a `requires-python` of millions of specifiers, and a
+// `requires-dist` string with millions of commas or `::` separators, are read a part at a time with
+// one version match per specifier and no number conversion for an absent part, so each allocates
+// at most twice the decode estimate. A failed conversion for each absent part, a second match per
+// specifier and splitting into slices allocated up to 49 times the estimate.
+func TestUVLongSpecifierListAllocation(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	metadata := func(requirement string) []byte {
+		return []byte("version = 1\nrequires-python = \">=3.9\"\n\n[manifest]\n\n[[manifest.dependency-metadata]]\n" +
+			"name = \"b\"\nrequires-dist = [\"" + requirement + "\"]\n")
+	}
+	for name, data := range map[string][]byte{
+		"requires-python": []byte("version = 1\nrequires-python = \">=1" + strings.Repeat(",>=1", 1_900_000) + "\"\n"),
+		"commas":          metadata("b>=1" + strings.Repeat(",", 7_000_000)),
+		"separators":      metadata("b; '" + strings.Repeat("::", 3_500_000) + "' in variant_features"),
+	} {
+		estimate := tomlDecodeBytes(data)
+		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes || len(data) > maxLockfileSize {
+			t.Fatalf("%s: past a limit, want one that is decoded", name)
+		}
+		result, allocated := allocatedBy(parseUV, data)
+		t.Logf("%s: %d MiB estimated, %d MiB allocated, malformed %v", name, estimate>>20, allocated>>20,
+			result.Malformed)
+		if allocated > 2*uint64(estimate) {
+			t.Errorf("%s: %d bytes allocated, want at most %d", name, allocated, 2*estimate)
+		}
+	}
+}
+
+// TestUVVersionPartsWithoutSubmatches: uvRelease and uvVersionNumbers give what versionPartsRe's
+// submatches give for random versions it matches.
+func TestUVVersionPartsWithoutSubmatches(t *testing.T) {
+	pieces := []string{"v", "V", "1", "0", "18446744073709551615", "18446744073709551614", "99999999999999999999",
+		"!", ".", "-", "_", "a", "RC", "post", "r", "dev", "+", "x"}
+	random := rand.New(rand.NewPCG(3, 4))
+	fits := func(digits string) bool {
+		number, err := strconv.ParseUint(digits, 10, 64)
+		return digits == "" || (err == nil && number != math.MaxUint64)
+	}
+	matched := 0
+	for range 300000 {
+		var built strings.Builder
+		for range 1 + random.IntN(7) {
+			built.WriteString(pieces[random.IntN(len(pieces))])
+		}
+		version := built.String()
+		parts := versionPartsRe.FindStringSubmatch(version)
+		if parts == nil {
+			continue
+		}
+		matched++
+		want := fits(parts[1]) && fits(parts[4]) && fits(parts[5]) && fits(parts[7]) && fits(parts[9])
+		for digits := range strings.SplitSeq(parts[2], ".") {
+			want = want && fits(digits)
+		}
+		if got := uvVersionNumbers(version); got != want || uvRelease(version) != parts[2] {
+			t.Fatalf("%q: numbers %v release %q, want %v %q", version, got, uvRelease(version), want, parts[2])
+		}
+	}
+	if matched < 1000 {
+		t.Fatalf("%d versions matched, want more", matched)
 	}
 }

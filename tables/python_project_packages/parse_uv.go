@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BurntSushi/toml"
 )
 
 // uv.lock is TOML that uv writes and reads with its own schema (`LockWire`, `PackageWire`,
@@ -60,10 +62,13 @@ type uvPackage struct {
 }
 
 // uvSection is one list of dependencies a package or the manifest declares, with the dependency
-// type and the group it gives.
+// type and the group it gives. contested is set when another key of its table normalizes to its
+// name and which of the two uv keeps is not known (readUVSections), so its dependencies may
+// declare nothing.
 type uvSection struct {
 	dependencyType, group string
 	dependencies          []uvDependency
+	contested             bool
 }
 
 // uvDependency is one dependency a section names. version and the source are set when the name
@@ -82,14 +87,16 @@ type uvDependency struct {
 	// package even when the file has one of its name. uvKey leaves both out.
 	selective, marked bool
 	// sourceID numbers a package's source in an ID, which then has no source value or
-	// subdirectory, so a map keyed by IDs never hashes a long source for each lookup.
-	sourceID int
+	// subdirectory, and versionID numbers a package's nonempty version, which the ID then leaves
+	// out, so a map keyed by IDs never hashes a long source or version for each lookup, and a
+	// key built from an ID never copies one.
+	sourceID, versionID int
 }
 
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
 // malformed, and one whose `version` is not 1 is unsupported.
 func parseUV(data []byte) parseResult {
-	document, refused, ok := decodeTOML(data)
+	document, meta, refused, ok := decodeTOMLKeys(data)
 	if !ok {
 		return refused
 	}
@@ -116,16 +123,18 @@ func parseUV(data []byte) parseResult {
 	// uv reads `distribution` as an alias of `package`, the name uv 0.2 wrote, and refuses a file
 	// with both.
 	packagesValue, hasPackage := document["package"]
+	packagesKey := "package"
 	if legacy, hasLegacy := document["distribution"]; hasLegacy {
 		if hasPackage {
 			return malformed
 		}
-		packagesValue = legacy
+		packagesValue, packagesKey = legacy, "distribution"
 	}
 	tables, ok := tableList(packagesValue)
 	if !ok {
 		return malformed
 	}
+	order := &uvKeyOrder{meta: &meta, array: packagesKey, count: len(tables)}
 	unchecked := 0
 	// uv reads `requires-preview-features` as a set of strings, and refuses a file that names a
 	// preview it does not know or that its settings do not enable (`check_preview_features`), so
@@ -141,7 +150,7 @@ func parseUV(data []byte) parseResult {
 		return malformed
 	}
 	var budget recordBudget
-	manifestSections, members, ok := readUVManifest(document["manifest"], &budget, &unchecked)
+	manifestSections, members, ok := readUVManifest(document["manifest"], order, &budget, &unchecked)
 	if !ok {
 		return malformed
 	}
@@ -150,7 +159,7 @@ func parseUV(data []byte) parseResult {
 		if !budget.record() {
 			break
 		}
-		read, ok := readUVPackage(table, members, &budget)
+		read, ok := readUVPackage(table, members, order.element(len(packages)), &budget)
 		if !ok {
 			return malformed
 		}
@@ -185,12 +194,12 @@ func parseUV(data []byte) parseResult {
 func uvGitTwin(packages []uvPackage, resolver uvResolver) bool {
 	// gitVersions counts the git packages of each name and version, and risky marks those with
 	// one outside the allowlist.
-	gitVersions, risky := map[[2]string]int{}, map[[2]string]bool{}
+	gitVersions, risky := map[uvTarget]int{}, map[uvTarget]bool{}
 	for index, read := range packages {
 		if read.sourceKind != "git" {
 			continue
 		}
-		key := [2]string{resolver.own[index].name, resolver.own[index].version}
+		key := resolver.own[index].target("")
 		gitVersions[key]++
 		if _, serialized := uvGitKey(read.sourceValue); !serialized {
 			risky[key] = true
@@ -204,17 +213,32 @@ func uvGitTwin(packages []uvPackage, resolver uvResolver) bool {
 	return false
 }
 
+// uvTarget is a package's or a dependency's name, version and source kind, which an ID gives,
+// with the version as its number when interned (uvDependency.versionID).
+type uvTarget struct {
+	name, version string
+	versionID     int
+	kind          string
+}
+
+// target returns an ID's name and version with kind.
+func (id uvDependency) target(kind string) uvTarget {
+	return uvTarget{name: id.name, version: id.version, versionID: id.versionID, kind: kind}
+}
+
 // uvResolver finds the package a dependency names as uv's `PackageIdForDependency::unwire` does:
 // by name alone when one package has that name, and with a source, and a version unless the
 // source is a source tree, when several do or none does, with the version and source of the one
 // package of that name filled in where the dependency leaves them out. Each package's ID is
 // computed once, with its source numbered (intern), so a dependency that leaves its source out
-// costs what its own text costs however long the source it inherits.
+// costs what its own text costs however long the source it inherits, and so is each nonempty
+// version.
 type uvResolver struct {
-	own     []uvDependency
-	count   map[string]int
-	only    map[string]uvDependency
-	sources map[uvSourceKey]int
+	own      []uvDependency
+	count    map[string]int
+	only     map[string]uvDependency
+	sources  map[uvSourceKey]int
+	versions map[string]int
 }
 
 // uvSourceKey is a package's source as uvKey compares it.
@@ -226,7 +250,7 @@ type uvSourceKey struct {
 func newUVResolver(packages []uvPackage) uvResolver {
 	resolver := uvResolver{own: make([]uvDependency, len(packages)),
 		count: make(map[string]int, len(packages)), only: make(map[string]uvDependency, len(packages)),
-		sources: make(map[uvSourceKey]int, len(packages))}
+		sources: make(map[uvSourceKey]int, len(packages)), versions: make(map[string]int, len(packages))}
 	for index, read := range packages {
 		own := resolver.intern(uvKey(uvDependency{name: read.name, version: read.version,
 			sourceKind: read.sourceKind, sourceValue: read.sourceValue,
@@ -238,19 +262,32 @@ func newUVResolver(packages []uvPackage) uvResolver {
 	return resolver
 }
 
-// intern replaces a key's source with its number, numbering a new one when add is set. A source
-// no package has keeps its value, and so equals no package's ID.
+// intern replaces a key's source and nonempty version, each not yet numbered, with its number,
+// numbering a new one when add is set. A source or version no package has keeps its value, and
+// so equals no package's ID. An empty version keeps its value, so an ID with no version equals
+// a key built with none.
 func (resolver uvResolver) intern(id uvDependency, add bool) uvDependency {
-	key := uvSourceKey{id.sourceKind, id.sourceValue, id.sourceSubdirectory}
-	number, found := resolver.sources[key]
-	if !found {
-		if !add {
-			return id
+	if id.sourceID == 0 {
+		key := uvSourceKey{id.sourceKind, id.sourceValue, id.sourceSubdirectory}
+		number, found := resolver.sources[key]
+		if !found && add {
+			number, found = len(resolver.sources)+1, true
+			resolver.sources[key] = number
 		}
-		number = len(resolver.sources) + 1
-		resolver.sources[key] = number
+		if found {
+			id.sourceValue, id.sourceSubdirectory, id.sourceID = "", "", number
+		}
 	}
-	id.sourceValue, id.sourceSubdirectory, id.sourceID = "", "", number
+	if id.versionID == 0 && id.version != "" {
+		number, found := resolver.versions[id.version]
+		if !found && add {
+			number, found = len(resolver.versions)+1, true
+			resolver.versions[id.version] = number
+		}
+		if found {
+			id.version, id.versionID = "", number
+		}
+	}
 	return id
 }
 
@@ -265,16 +302,15 @@ func (resolver uvResolver) resolve(dependency uvDependency) (uvDependency, bool)
 	}
 	id := resolver.only[name]
 	if dependency.version != "" {
-		id.version = pep440Key(uvTrimVersion(dependency.version))
+		id.version, id.versionID = pep440Key(uvTrimVersion(dependency.version)), 0
 	}
 	if dependency.sourceKind != "" {
 		source := uvKey(uvDependency{sourceKind: dependency.sourceKind,
 			sourceValue: dependency.sourceValue, sourceSubdirectory: dependency.sourceSubdirectory})
 		id.sourceKind, id.sourceValue, id.sourceSubdirectory, id.sourceID = source.sourceKind,
 			source.sourceValue, source.sourceSubdirectory, 0
-		id = resolver.intern(id, false)
 	}
-	return id, true
+	return resolver.intern(id, false), true
 }
 
 // check reports whether every dependency a package declares names a package in the file, as
@@ -297,13 +333,13 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 	}
 	// risky names the packages with a git URL outside the allowlist (uvGitKey), which a dependency
 	// may name in another spelling, and gitTargets the name and version of each git package.
-	risky, gitTargets := map[string]bool{}, map[string]bool{}
+	risky, gitTargets := map[string]bool{}, map[uvTarget]bool{}
 	for index, read := range packages {
 		if read.sourceKind != "git" {
 			continue
 		}
 		own := resolver.own[index]
-		gitTargets[own.name+"\x00"+own.version] = true
+		gitTargets[own.target("")] = true
 		if _, serialized := uvGitKey(read.sourceValue); !serialized {
 			risky[own.name] = true
 		}
@@ -318,12 +354,11 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 	// prefixed package, as a path with no `:` and no two leading separators has no prefix
 	// component to equal one, one with two leading separators any package of its name, version
 	// and kind, and one with neither prefix only a package with two leading separators.
-	prefixedTargets, kindTargets, looseTargets := map[string]bool{}, map[string]bool{},
-		map[string]bool{}
+	prefixedTargets, kindTargets, looseTargets := map[uvTarget]bool{}, map[uvTarget]bool{},
+		map[uvTarget]bool{}
 	for index, read := range packages {
 		own := resolver.own[index]
-		keys := []string{own.name + "\x00" + own.version + "\x00" + read.sourceKind,
-			own.name + "\x00\x00" + read.sourceKind}
+		keys := []uvTarget{own.target(read.sourceKind), {name: own.name, kind: read.sourceKind}}
 		prefix := uvPathPrefix(read.sourceKind, read.sourceValue, read.sourceSubdirectory)
 		for _, key := range keys {
 			kindTargets[key] = true
@@ -344,49 +379,58 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 			// markers is the marker text of each package and set of extras the section names.
 			markers := make(map[edge]string, len(section.dependencies))
 			for _, dependency := range section.dependencies {
-				id, ok := resolver.resolve(dependency)
-				if _, found := ids[id]; !ok || !found {
-					// Only a git source the dependency names may be another spelling of one the
-					// file has, of a git package of its name and version, and so may a path with
-					// a Windows prefix, of a package of its name, version and kind with one. Any
-					// other dependency uv refuses whatever a git URL or path is written as.
-					target := id.name + "\x00" + id.version + "\x00" + dependency.sourceKind
-					switch uvPathPrefix(dependency.sourceKind, dependency.sourceValue,
-						dependency.sourceSubdirectory) {
-					case uvPrefixLoose:
-						if !ok || !kindTargets[target] {
+				// A contested section (uvSection) may be one uv drops, so what would refuse the
+				// file leaves it unsure.
+				answer := func() int {
+					answer := uvCheckRead
+					id, ok := resolver.resolve(dependency)
+					if _, found := ids[id]; !ok || !found {
+						// Only a git source the dependency names may be another spelling of one
+						// the file has, of a git package of its name and version, and so may a
+						// path with a Windows prefix, of a package of its name, version and kind
+						// with one. Any other dependency uv refuses whatever a git URL or path is
+						// written as.
+						target := id.target(dependency.sourceKind)
+						switch uvPathPrefix(dependency.sourceKind, dependency.sourceValue,
+							dependency.sourceSubdirectory) {
+						case uvPrefixLoose:
+							if !ok || !kindTargets[target] {
+								return uvCheckRefused
+							}
+							return uvCheckUnsure
+						case uvPrefixDrive:
+							if !ok || !prefixedTargets[target] {
+								return uvCheckRefused
+							}
+							return uvCheckUnsure
+						}
+						if ok && looseTargets[target] {
+							return uvCheckUnsure
+						}
+						_, serialized := uvGitKey(dependency.sourceValue)
+						if !ok || dependency.sourceKind != "git" || !gitTargets[id.target("")] ||
+							(!risky[pep503Name(dependency.name)] && serialized) {
 							return uvCheckRefused
 						}
-						result = uvCheckUnsure
-						continue
-					case uvPrefixDrive:
-						if !ok || !prefixedTargets[target] {
-							return uvCheckRefused
-						}
-						result = uvCheckUnsure
-						continue
+						return uvCheckUnsure
 					}
-					if ok && looseTargets[target] {
-						result = uvCheckUnsure
-						continue
-					}
-					_, serialized := uvGitKey(dependency.sourceValue)
-					if !ok || dependency.sourceKind != "git" || !gitTargets[id.name+"\x00"+id.version] ||
-						(!risky[pep503Name(dependency.name)] && serialized) {
+					if _, repeated := edges[edge{id, dependency.edge}]; repeated {
 						return uvCheckRefused
 					}
-					result = uvCheckUnsure
-					continue
-				}
-				if _, repeated := edges[edge{id, dependency.edge}]; repeated {
+					edges[edge{id, dependency.edge}] = struct{}{}
+					extras, marker, _ := strings.Cut(dependency.edge, "\x00")
+					if seen, found := markers[edge{id, extras}]; found && seen != marker {
+						answer = uvCheckUnsure
+					}
+					markers[edge{id, extras}] = marker
+					return answer
+				}()
+				switch {
+				case answer == uvCheckRefused && !section.contested:
 					return uvCheckRefused
-				}
-				edges[edge{id, dependency.edge}] = struct{}{}
-				extras, marker, _ := strings.Cut(dependency.edge, "\x00")
-				if seen, found := markers[edge{id, extras}]; found && seen != marker {
+				case answer != uvCheckRead:
 					result = uvCheckUnsure
 				}
-				markers[edge{id, extras}] = marker
 			}
 		}
 	}
@@ -557,24 +601,54 @@ func uvTrimVersion(version string) string { return strings.Trim(version, " \t\n\
 // uvVersionNumbers reports whether each number of a version's epoch, release, pre-release,
 // post-release and development parts is below 2^64-1, as uv's parser refuses a larger one and
 // 2^64-1 itself (`parse_number` in crates/uv-pep440/src/version.rs). A number in the local label
-// past that range is read as text, and a version this table does not read as PEP 440 is not
-// checked here.
+// past that range is read as text. The version is one versionPartsRe matches, where a letter or
+// separator stands between any two of those numbers, so each run of digits before the local label
+// is one number, and they are read without a submatch slice or a conversion error.
 func uvVersionNumbers(version string) bool {
-	parts := versionPartsRe.FindStringSubmatch(version)
-	if parts == nil {
-		return true
-	}
-	fits := func(digits string) bool {
-		number, err := strconv.ParseUint(digits, 10, 64)
-		return digits == "" || (err == nil && number != math.MaxUint64)
-	}
-	// The release is read a segment at a time, so a long one is not copied into a slice.
-	for digits := range strings.SplitSeq(parts[2], ".") {
-		if !fits(digits) {
+	head, _, _ := strings.Cut(version, "+")
+	for index := 0; index < len(head); {
+		if head[index] < '0' || head[index] > '9' {
+			index++
+			continue
+		}
+		end := index
+		for end < len(head) && head[end] >= '0' && head[end] <= '9' {
+			end++
+		}
+		if number, err := strconv.ParseUint(head[index:end], 10, 64); err != nil ||
+			number == math.MaxUint64 {
 			return false
 		}
+		index = end
 	}
-	return fits(parts[1]) && fits(parts[4]) && fits(parts[5]) && fits(parts[7]) && fits(parts[9])
+	return true
+}
+
+// uvRelease returns the release of a version versionPartsRe matches: after an optional `v` and
+// epoch, the numbers and the dots between them. No part after the release starts with a dot
+// and a digit, so the release is the longest such run.
+func uvRelease(version string) string {
+	rest := strings.TrimLeft(version, "vV")
+	if bang := strings.IndexByte(rest, '!'); bang >= 0 {
+		rest = rest[bang+1:]
+	}
+	end := 0
+	for end < len(rest) {
+		digits := end
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if digits == end {
+			break
+		}
+		end = digits
+		if end+1 < len(rest) && rest[end] == '.' && rest[end+1] >= '0' && rest[end+1] <= '9' {
+			end++
+			continue
+		}
+		break
+	}
+	return rest[:end]
 }
 
 // uvKey is a package or dependency as uv compares them: its name normalized as PEP 503 defines
@@ -613,18 +687,27 @@ func uvPathKey(path string) string {
 		}
 		path = strings.ReplaceAll(path, `\`, "/")
 	}
-	var parts []string
-	for index, part := range strings.Split(path, "/") {
-		if part == "" || (part == "." && index > 0) {
+	// The parts are read one at a time and written to a key no longer than the path, so a long
+	// path is not split into a slice.
+	var key strings.Builder
+	key.Grow(len(path))
+	if strings.HasPrefix(path, "/") {
+		key.WriteByte('/')
+	}
+	first, written := true, false
+	for part := range strings.SplitSeq(path, "/") {
+		skip := part == "" || (part == "." && !first)
+		first = false
+		if skip {
 			continue
 		}
-		parts = append(parts, part)
+		if written {
+			key.WriteByte('/')
+		}
+		key.WriteString(part)
+		written = true
 	}
-	key := strings.Join(parts, "/")
-	if strings.HasPrefix(path, "/") {
-		key = "/" + key
-	}
-	return key
+	return key.String()
 }
 
 // uvWindowsPrefix reports whether a Windows path may start with a prefix as Rust reads one: it
@@ -732,7 +815,7 @@ func uvSourceTree(kind string) bool {
 // readUVManifest reads the `[manifest]` table: the workspace members, and the requirements and
 // dependency groups of a workspace root that has no `[project]` table, which are the root's
 // declarations.
-func readUVManifest(value any, budget *recordBudget,
+func readUVManifest(value any, order *uvKeyOrder, budget *recordBudget,
 	unchecked *int) ([]uvSection, map[string]struct{}, bool) {
 	members := map[string]struct{}{}
 	if value == nil {
@@ -760,7 +843,7 @@ func readUVManifest(value any, budget *recordBudget,
 	sections = append(sections, uvSection{dependencyType: dependencyTypeProd,
 		dependencies: requirements})
 	groups, ok := readUVSections(manifest["dependency-groups"], dependencyTypeDev, true, true,
-		budget, unchecked)
+		order.manifest("dependency-groups"), budget, unchecked)
 	if !ok {
 		return nil, nil, false
 	}
@@ -771,7 +854,7 @@ func readUVManifest(value any, budget *recordBudget,
 // declarations of the project's own packages, the root and the workspace members, are charged to
 // the declared-name budget, and those of every other package, which only the resolution check
 // reads, are not.
-func readUVPackage(table map[string]any, members map[string]struct{},
+func readUVPackage(table map[string]any, members map[string]struct{}, order uvElementOrder,
 	budget *recordBudget) (uvPackage, bool) {
 	var read uvPackage
 	var ok bool
@@ -880,7 +963,7 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	read.sections = append(read.sections, uvSection{dependencyType: dependencyTypeProd,
 		dependencies: dependencies})
 	extras, ok := readUVSections(table["optional-dependencies"], dependencyTypeOptional, false, false,
-		budget, &read.unchecked)
+		order.table("optional-dependencies"), budget, &read.unchecked)
 	if !ok {
 		return read, false
 	}
@@ -888,14 +971,15 @@ func readUVPackage(table map[string]any, members map[string]struct{},
 	// uv reads `dependency-groups` as an alias of `dev-dependencies`, and refuses a package with
 	// both.
 	groupsValue, hasDev := table["dev-dependencies"]
+	groupsKey := "dev-dependencies"
 	if alias, hasAlias := table["dependency-groups"]; hasAlias {
 		if hasDev {
 			return read, false
 		}
-		groupsValue = alias
+		groupsValue, groupsKey = alias, "dependency-groups"
 	}
-	groups, ok := readUVSections(groupsValue, dependencyTypeDev, true, false, budget,
-		&read.unchecked)
+	groups, ok := readUVSections(groupsValue, dependencyTypeDev, true, false,
+		order.table(groupsKey), budget, &read.unchecked)
 	if !ok {
 		return read, false
 	}
@@ -1547,8 +1631,8 @@ func uvSpecifier(specifier string) bool {
 		parts := uvWildcardRe.FindStringSubmatch(release)
 		return parts != nil && (operator == "==" || operator == "!=") && uvVersionNumbers(release)
 	}
-	parts := versionPartsRe.FindStringSubmatch(version)
-	if parts == nil || !asciiOnly(version) || !uvVersionNumbers(version) {
+	// One match without submatches, so a long list of specifiers allocates nothing for each.
+	if !asciiOnly(version) || !versionPartsRe.MatchString(version) || !uvVersionNumbers(version) {
 		return false
 	}
 	local := strings.Contains(version, "+")
@@ -1556,7 +1640,7 @@ func uvSpecifier(specifier string) bool {
 	case "<", "<=", ">", ">=":
 		return !local
 	case "~=":
-		return !local && strings.Contains(parts[2], ".")
+		return !local && strings.Contains(uvRelease(version), ".")
 	}
 	return true
 }
@@ -1580,17 +1664,17 @@ func pep508Requirement(requirement string) (url, ok bool) {
 	}
 	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
 	// specifierList reads a comma-separated list, which may end in a comma after one specifier.
+	// The parts are read one at a time, each checked once the next is known, so a long list is
+	// not split into a slice and a bad part stops the read.
 	specifierList := func(list string) bool {
-		parts := strings.Split(list, ",")
-		if len(parts) > 1 && strings.TrimFunc(parts[len(parts)-1], unicode.IsSpace) == "" {
-			parts = parts[:len(parts)-1]
-		}
-		for _, part := range parts {
-			if !uvSpecifier(part) {
+		previous, count := "", 0
+		for part := range strings.SplitSeq(list, ",") {
+			if count > 0 && !uvSpecifier(previous) {
 				return false
 			}
+			previous, count = part, count+1
 		}
-		return true
+		return (count > 1 && strings.TrimFunc(previous, unicode.IsSpace) == "") || uvSpecifier(previous)
 	}
 	parenthesized := false
 	switch {
@@ -1945,9 +2029,13 @@ func appendUVHash(hashes []string, value any) ([]string, bool) {
 
 // readUVSections reads a table whose keys are extras or groups and whose values are dependency
 // lists, or the manifest's requirement lists. A group's name is kept as the section's group, and
-// an extra's is not.
+// an extra's is not. uv reads the keys into a map keyed by the normalized name, in document
+// order, so of two keys that normalize to one name the later one replaces the earlier, whose list
+// uv still reads and then drops (checked with uv 0.13.14). Such an earlier list is read for its
+// structure only and not kept. When the document order is not known (uvKeyOrder), every list of
+// such a name is kept as contested and the file is counted as unchecked.
 func readUVSections(value any, dependencyType string, named, requirements bool,
-	budget *recordBudget, unchecked *int) ([]uvSection, bool) {
+	position func(string) (int, bool), budget *recordBudget, unchecked *int) ([]uvSection, bool) {
 	if value == nil {
 		return nil, true
 	}
@@ -1955,21 +2043,162 @@ func readUVSections(value any, dependencyType string, named, requirements bool,
 	if !ok {
 		return nil, false
 	}
+	names := slices.Sorted(maps.Keys(table))
+	dropped, contested := uvReplacedKeys(names, position)
+	if len(contested) > 0 {
+		*unchecked++
+	}
 	sections := make([]uvSection, 0, len(table))
 	// The names are read in sorted order, so the declared-name budget runs out at the same place
 	// for the same file.
-	for _, name := range slices.Sorted(maps.Keys(table)) {
-		dependencies, ok := readUVDependencies(table[name], requirements, budget, unchecked)
-		if !ok || !nameRe.MatchString(name) {
+	for _, name := range names {
+		if !nameRe.MatchString(name) {
 			return nil, false
 		}
-		section := uvSection{dependencyType: dependencyType, dependencies: dependencies}
+		if dropped[name] {
+			var ignored int
+			if _, ok := readUVDependencies(table[name], requirements, nil, &ignored); !ok {
+				return nil, false
+			}
+			continue
+		}
+		dependencies, ok := readUVDependencies(table[name], requirements, budget, unchecked)
+		if !ok {
+			return nil, false
+		}
+		section := uvSection{dependencyType: dependencyType, dependencies: dependencies,
+			contested: contested[name]}
 		if named {
 			section.group = name
 		}
 		sections = append(sections, section)
 	}
 	return sections, true
+}
+
+// uvReplacedKeys returns, of keys that normalize to one name, those a later key replaces, or,
+// when position does not know where each is, every one of them as contested.
+func uvReplacedKeys(names []string, position func(string) (int, bool)) (dropped,
+	contested map[string]bool) {
+	byName := make(map[string][]string, len(names))
+	for _, name := range names {
+		normalized := pep503Name(name)
+		byName[normalized] = append(byName[normalized], name)
+	}
+	for _, spellings := range byName {
+		if len(spellings) < 2 {
+			continue
+		}
+		last, lastAt, known := "", -1, true
+		for _, spelling := range spellings {
+			at, found := position(spelling)
+			known = known && found
+			if at > lastAt {
+				last, lastAt = spelling, at
+			}
+		}
+		for _, spelling := range spellings {
+			switch {
+			case !known:
+				if contested == nil {
+					contested = map[string]bool{}
+				}
+				contested[spelling] = true
+			case spelling != last:
+				if dropped == nil {
+					dropped = map[string]bool{}
+				}
+				dropped[spelling] = true
+			}
+		}
+	}
+	return dropped, contested
+}
+
+// uvKeyOrder finds where each key of a package's or the manifest's extras or groups table first
+// appears in the document. It reads the decoder's key list, which is in document order, once and
+// only when a table has two keys that normalize to one name. A package is told apart by counting
+// the `[[package]]` headers, so the order is not known when the packages are written another way,
+// such as an inline array, and the count differs from the packages decoded.
+type uvKeyOrder struct {
+	meta      *toml.MetaData
+	array     string
+	count     int
+	positions map[uvKeyPath]int
+	read      bool
+	known     bool
+}
+
+// uvKeyPath is a key of an extras or groups table: the package's index, or -1 for the manifest,
+// the table's key and the key itself.
+type uvKeyPath struct {
+	element     int
+	table, name string
+}
+
+// uvElementOrder is uvKeyOrder for one package.
+type uvElementOrder struct {
+	order   *uvKeyOrder
+	element int
+}
+
+// element returns the order of the package at index.
+func (order *uvKeyOrder) element(index int) uvElementOrder {
+	return uvElementOrder{order: order, element: index}
+}
+
+// table returns where each key of the package's table first appears.
+func (element uvElementOrder) table(key string) func(string) (int, bool) {
+	return func(name string) (int, bool) {
+		return element.order.position(uvKeyPath{element.element, key, name})
+	}
+}
+
+// manifest returns where each key of the manifest's table first appears.
+func (order *uvKeyOrder) manifest(key string) func(string) (int, bool) {
+	return func(name string) (int, bool) {
+		return order.position(uvKeyPath{-1, key, name})
+	}
+}
+
+// position returns where a key first appears, and reports whether that is known.
+func (order *uvKeyOrder) position(path uvKeyPath) (int, bool) {
+	if !order.read {
+		order.read = true
+		order.index()
+	}
+	if !order.known {
+		return 0, false
+	}
+	at, found := order.positions[path]
+	return at, found
+}
+
+// index reads the decoder's key list once.
+func (order *uvKeyOrder) index() {
+	order.positions = map[uvKeyPath]int{}
+	element, headers := -1, true
+	if order.meta.IsDefined(order.array) && order.meta.Type(order.array) != "ArrayHash" {
+		headers = false
+	}
+	for at, key := range order.meta.Keys() {
+		var path uvKeyPath
+		switch {
+		case len(key) == 1 && key[0] == order.array:
+			element++
+			continue
+		case len(key) == 3 && key[0] == order.array && element >= 0:
+			path = uvKeyPath{element, key[1], key[2]}
+		case len(key) == 3 && key[0] == "manifest":
+			path = uvKeyPath{-1, key[1], key[2]}
+		default:
+			continue
+		}
+		if _, seen := order.positions[path]; !seen {
+			order.positions[path] = at
+		}
+	}
+	order.known = headers && element+1 == order.count
 }
 
 // readUVDependencies reads a list of dependency tables, each with a name and, when the name alone
@@ -2083,6 +2312,10 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 				}
 				target := declared
 				switch {
+				case section.contested:
+					// A contested section (uvSection) may be one uv drops, so it may declare
+					// nothing, and is kept by name.
+					target, key = uncertain, uvDependency{name: key.name}
 				case requirements && dependency.selective &&
 					(resolver.count[key.name] > 1 || dependency.marked):
 					// Kept by name, as each package of the name is looked up by its name.
@@ -2093,7 +2326,7 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 					// only the packages of its name, version and source kind, and a source tree
 					// edge with no version any of its name and source kind.
 					target, key = uncertain, uvDependency{name: key.name, version: key.version,
-						sourceKind: key.sourceKind}
+						versionID: key.versionID, sourceKind: key.sourceKind}
 				}
 				each, seen := target[key]
 				if !seen {
@@ -2164,7 +2397,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		// out and counted.
 		ownID := resolver.own[index]
 		for _, key := range []uvDependency{{name: ownID.name},
-			{name: ownID.name, version: ownID.version, sourceKind: ownID.sourceKind},
+			{name: ownID.name, version: ownID.version, versionID: ownID.versionID,
+				sourceKind: ownID.sourceKind},
 			{name: ownID.name, sourceKind: ownID.sourceKind}} {
 			each, seen := uncertain[key]
 			if !seen {
@@ -2396,7 +2630,8 @@ func markerExpression(text string, environment bool) (string, bool) {
 		if !membership {
 			return "", false
 		}
-		parts := strings.Split(left.text, "::")
+		// At most four parts are split off, as three is the most any key takes.
+		parts := strings.SplitN(left.text, "::", 4)
 		switch right.key {
 		case "variant_namespaces":
 			return text, variantComponent(left.text, false)
