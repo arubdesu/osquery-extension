@@ -27,7 +27,8 @@ const (
 	defaultMemberValue = "0.0.0"
 	// maxGlobWork bounds the steps of expanding members patterns in one workspace, each step one
 	// pattern character matched against one name character or one byte copied to join a literal
-	// component to a directory, so a crafted pattern cannot hold the scan between budget checks.
+	// component or a matched name to a directory, so a crafted pattern cannot hold the scan
+	// between budget checks or the paths it keeps.
 	maxGlobWork = 1 << 24
 )
 
@@ -852,6 +853,11 @@ func (finder *memberFinder) expand(pattern string) ([]string, manifestVerdict, b
 					return nil, manifestUnresolved, false
 				}
 				if globMatch(component, name) {
+					// The join copies the path, so its bytes count as a literal join's do.
+					finder.globWork += len(dir) + len(name) + 1
+					if finder.globWork > maxGlobWork {
+						return nil, manifestUnresolved, false
+					}
 					next = append(next, joinSlash(dir, name))
 				}
 			}

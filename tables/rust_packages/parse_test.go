@@ -749,3 +749,20 @@ func TestRound4LockFileValues(t *testing.T) {
 		t.Errorf("a file past the record cap: %+v, want idna's checksum unknown", idna)
 	}
 }
+
+// TestACommentIsNotPartOfAKey: a comment before a key inside a multi-line inline table is charged
+// once as file bytes, not again in the key path each nested key copies.
+func TestACommentIsNotPartOfAKey(t *testing.T) {
+	var keys strings.Builder
+	for number := range 800 {
+		keys.WriteString("k" + strconv.Itoa(number) + " = 1, ")
+	}
+	document := func(comment string) []byte {
+		return []byte("a = {\n" + comment + "\nb = { " + keys.String() + "z = 1 } }\n")
+	}
+	comment := "# " + strings.Repeat("c", 64<<10)
+	plain, commented := tomlDecodeBytes(document("")), tomlDecodeBytes(document(comment))
+	if extra := commented - plain; extra > tomlFileByteCost*len(comment)+tomlLineBytes {
+		t.Errorf("a %d-byte comment adds %d to the estimate, want at most its file bytes", len(comment), extra)
+	}
+}

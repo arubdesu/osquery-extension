@@ -209,9 +209,13 @@ func tomlDecodeBytes(data []byte) int {
 			lineStart, afterEquals = true, false
 			continue
 		case '#':
+			// A comment is charged once as file bytes, and is not part of a key that follows it
+			// inside an inline table or array, which the decoder builds without it.
+			start := index
 			for index+1 < len(data) && data[index+1] != '\n' {
 				index++
 			}
+			blank += index - start + 1
 			continue
 		case '"', '\'':
 			end := skipTOMLString(data, index)

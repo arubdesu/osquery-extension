@@ -1036,3 +1036,19 @@ func TestManifestVerdictDoesNotDependOnKeyOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestMatchedMemberPathsCountAsGlobWork: copying each name a wildcard matched onto a long
+// directory counts toward the glob work bound, as a literal join does, so the paths a pattern
+// keeps are bounded too.
+func TestMatchedMemberPathsCountAsGlobWork(t *testing.T) {
+	files := map[string]string{}
+	long := strings.Repeat("d", 90000)
+	for number := range 200 {
+		files[fmt.Sprintf("%s/%d/Cargo.toml", long, number)] = "[package]\nname = \"m\"\n"
+	}
+	finder := memberFinder{reader: memoryReader(files, nil, 100), seen: map[string]bool{}}
+	if _, verdict, stopped := finder.expand("*/*"); verdict != manifestUnresolved || stopped {
+		t.Errorf("200 names under a long directory: verdict %d, stopped %v, work %d, want unresolved", verdict,
+			stopped, finder.globWork)
+	}
+}
