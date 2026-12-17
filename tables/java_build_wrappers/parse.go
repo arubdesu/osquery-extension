@@ -536,29 +536,33 @@ func withoutSpace(value []byte) []byte {
 	}, value)
 }
 
-// shellMayFindValue reports whether a line ended by a line feed that has a NUL byte is the key
-// with a value that is not empty once its NUL bytes and whitespace are removed, and no later line
-// without a NUL byte is the key. A shell drops a NUL byte or ends the line at it (shellReading
-// names which), so a script may
-// read that line as the key and run its value, which shellReading leaves unset and undecided.
-// Every shell reads a later line without one as the key, and the last line that sets it wins.
+// shellMayFindValue reports whether a shell may finish reading key with a value that is not
+// empty once whitespace is removed, set by a line ended by a line feed that has a NUL byte. A
+// shell drops a NUL byte or ends the line at it (shellReading names which), so each reading is
+// followed to its last line that is the key: dropping, the line without its NUL bytes, and
+// ending, the line up to its first NUL byte. A later line that either reading takes as the key
+// with an empty value clears that reading, and a later line without a NUL byte that is the key
+// is read the same way by every shell, which shellReading reports, so it clears both.
 func shellMayFindValue(data []byte, key string) bool {
-	may := false
+	dropped, ended := false, false
 	for rest := data; bytes.IndexByte(rest, '\n') >= 0; {
 		var line []byte
 		line, rest = nextLine(rest)
-		if bytes.IndexByte(line, 0) < 0 {
-			if lineKey, _, _ := bytes.Cut(line, []byte("=")); string(lineKey) == key {
-				may = false
+		nul := bytes.IndexByte(line, 0)
+		if nul < 0 {
+			if shellKey(line) == key {
+				dropped, ended = false, false
 			}
 			continue
 		}
-		lineKey, value, _ := bytes.Cut(withoutNUL(line), []byte("="))
-		if string(lineKey) == key && len(withoutSpace(value)) > 0 {
-			may = true
+		if lineKey, value, _ := bytes.Cut(withoutNUL(line), []byte("=")); string(lineKey) == key {
+			dropped = len(withoutSpace(value)) > 0
+		}
+		if lineKey, value, _ := bytes.Cut(line[:nul], []byte("=")); string(lineKey) == key {
+			ended = len(withoutSpace(value)) > 0
 		}
 	}
-	return may
+	return dropped || ended
 }
 
 // hexDigits are the characters of a \uXXXX escape.

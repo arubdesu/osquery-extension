@@ -663,6 +663,21 @@ func TestEscapedCredentials(t *testing.T) {
 		cleared.Findings[0].Code != warnPropertiesRefused {
 		t.Errorf("NUL key cleared later: got %+v", cleared)
 	}
+	// A later empty assignment that also has a NUL byte clears the URL for a shell that drops the
+	// NUL, and a shell that ends the line at it reads both lines as empty assignments.
+	for name, data := range map[string]string{
+		"NUL before =":    "distributionUrl\x00=https://h.example.com/apache-maven-3.9.6-bin.zip\ndistributionUrl\x00=\n",
+		"NUL in the name": "distribution\x00Url=https://h.example.com/apache-maven-3.9.6-bin.zip\ndistribution\x00Url=\n",
+	} {
+		if parsedFile := parseMaven([]byte(data)); !parsedFile.Unusable || len(parsedFile.Findings) != 1 ||
+			parsedFile.Findings[0].Code != warnPropertiesRefused {
+			t.Errorf("%s, cleared by a later NUL line: got %+v", name, parsedFile)
+		}
+	}
+	// A NUL in the value: a shell that ends the line at it still reads a URL.
+	if parsedFile := parseMaven([]byte("distributionUrl=https://h.example.com/a\x00b.zip\n")); parsedFile.Unusable {
+		t.Errorf("NUL in the value: got %+v", parsedFile)
+	}
 	if parsedFile := parseGradle([]byte("distributionUrl=https://h.example.com/a.zip?%74oken=x\n")); !parsedFile.Value.entry.URLCredential {
 		t.Errorf("gradle percent escape: got %+v", parsedFile.Value.entry)
 	}
