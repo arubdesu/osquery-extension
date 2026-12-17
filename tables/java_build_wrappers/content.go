@@ -209,7 +209,12 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.undecided = true
 		return content
 	}
-	// The jar's name and the top directory's name are compared with the version by inspect.
+	// The jar's name must state the version, as a name outside the version grammar is not in
+	// content.jars. The top directory's name and the jar's are compared with it by inspect.
+	if strings.TrimSuffix(strings.TrimPrefix(jars[0], "maven-core-"), ".jar") != version {
+		content.differs = true
+		return content
+	}
 	content.version = version
 	return content
 }

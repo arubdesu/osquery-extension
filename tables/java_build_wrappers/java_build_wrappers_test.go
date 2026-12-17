@@ -835,3 +835,16 @@ func TestAnUnreadLockIsUndecided(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }
+
+// TestMavenCoreJarNameOutsideTheGrammar: the maven-core jar whose build.properties is read must
+// state its version in its name, even one outside the version grammar.
+func TestMavenCoreJarNameOutsideTheGrammar(t *testing.T) {
+	m := ".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/"
+	got, found := homeRows(t, map[string]string{
+		m + "bin/mvn":                       "#!/bin/sh",
+		m + "lib/maven-core-3.8.1-corp.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"),
+	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a   1 0" || !strings.Contains(found, warnSentences[warnVersionDiffers]) {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
