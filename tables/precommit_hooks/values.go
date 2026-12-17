@@ -42,10 +42,11 @@ var (
 // before it as a path only when has_dos_drive_prefix and is_valid_path accept it, and as an
 // scp-like address otherwise. A `\` is not a separator there, so `\\server\share:x` is an scp-like
 // address and `\\server\share\hooks`, with no colon, a path. win32_has_dos_drive_prefix
-// (compat/win32/path-utils.c) takes any ASCII character but NUL, or any one UTF-8 character,
-// followed by a colon, and is_valid_win32_path (compat/mingw.c) refuses the rest of the path when
-// a component is a reserved device name, ends in a space or a period other than `.` and `..`, or
-// contains `:`, `<`, `>`, `"`, `|`, `?`, `*` or a control character.
+// (compat/win32/path-utils.c) takes any ASCII character, or any one UTF-8 character, followed
+// by a colon, though repoLocation reports only a letter as a drive, and is_valid_win32_path
+// (compat/mingw.c) refuses the rest of the path when a component is a reserved device name, ends
+// in a space or a period other than `.` and `..`, or contains `:`, `<`, `>`, `"`, `|`, `?`, `*`
+// or a control character.
 func windowsDrivePath(raw string) bool {
 	drive := 0
 	switch {
@@ -68,6 +69,11 @@ func windowsDrivePath(raw string) bool {
 		}
 	}
 	return true
+}
+
+// asciiLetter reports whether char is an ASCII letter.
+func asciiLetter(char byte) bool {
+	return char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z'
 }
 
 // validWin32Component reports whether is_valid_win32_path accepts one path component.
@@ -249,6 +255,11 @@ func repoLocation(raw string) (location, bool) {
 		// git reads a location as a path when a `/` comes before its first colon
 		// (url_is_local_not_ssh in connect.c), so `./x:y` is a path and `.host:path` an
 		// scp-like address. git for Windows also reads a drive and a colon as a path.
+		if onWindows && windowsDrivePath(raw) && !asciiLetter(raw[0]) {
+			// A drive that is not a letter, such as `1:` or `é:`, names no drive Windows has,
+			// and a NUL ends the argument git is given, so neither kind nor host is reported.
+			return location{}, false
+		}
 		if !hasColon || strings.Contains(scheme, "/") || (onWindows && windowsDrivePath(raw)) {
 			// A relative path, which git.init_repo makes absolute when it is a directory.
 			return location{Kind: kindFile}, clean

@@ -597,7 +597,7 @@ func TestWindowsDriveRelativePath(t *testing.T) {
 	defer func(saved bool) { onWindows = saved }(onWindows)
 	onWindows = true
 	for _, raw := range []string{"c:hooks", "c:/srv/hooks", `C:\hooks`, `\\server\share\hooks`,
-		"1:hooks", "\u00e9:hooks", `C:\a\..\b`, `C:\con x\hooks`} {
+		`C:\a\..\b`, `C:\con x\hooks`} {
 		if got, clean := repoLocation(raw); got.Kind != kindFile || got.Host != "" || !clean {
 			t.Errorf("repoLocation(%s) on Windows = %+v, %v; want a clean file location", raw, got,
 				clean)
@@ -605,6 +605,14 @@ func TestWindowsDriveRelativePath(t *testing.T) {
 	}
 	if got, _ := repoLocation(`\\server\share:x`); got.Kind != kindGit {
 		t.Errorf("repoLocation(\\\\server\\share:x) on Windows = %+v, want an scp-like git location", got)
+	}
+	// git for Windows reads any character before a colon as a drive, but only a letter is one, and
+	// a NUL ends the argument git is given, so these have neither kind nor host.
+	for _, raw := range []string{"1:hooks", "\u00e9:hooks", "\x00:hooks", "\x00:"} {
+		if got, clean := repoLocation(raw); got.Kind != "" || got.Host != "" || clean {
+			t.Errorf("repoLocation(%q) on Windows = %+v, %v; want neither kind nor host, counted",
+				raw, got, clean)
+		}
 	}
 	// A drive and a colon followed by a path Windows refuses is an scp-like address whose host
 	// could be a scheme name, so it has neither kind nor host. git checks for a URL first, so a
