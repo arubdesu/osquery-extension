@@ -497,7 +497,8 @@ func TestAHistoryVersionCondaDoesNotWriteIsCounted(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got, warned := packages(rows), warnings(rows)
 	if len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" || len(warned) != 1 ||
-		!strings.Contains(warned[0], "not one conda writes") || !strings.HasSuffix(warned[0], "[count=1]") {
+		!strings.HasPrefix(warned[0], historyFile+": ") || !strings.Contains(warned[0], "not one conda writes") ||
+		!strings.HasSuffix(warned[0], "[count=1]") {
 		t.Errorf("packages %q, warnings %q, want openssl with no linked_by, incomplete and counted",
 			got, warned)
 	}
@@ -1001,7 +1002,7 @@ func TestAHistoryLineOfAnotherSubdirIsCounted(t *testing.T) {
 			wantWarnings = 1
 		}
 		if len(got) != 1 || got[0] != test.want || len(warned) != wantWarnings ||
-			(counted && !strings.Contains(warned[0], "another subdir")) {
+			(counted && (!strings.HasPrefix(warned[0], historyFile+": ") || !strings.Contains(warned[0], "another subdir"))) {
 			t.Errorf("%s: packages %q, warnings %q, want %q", test.line, got, warned, test.want)
 		}
 	}

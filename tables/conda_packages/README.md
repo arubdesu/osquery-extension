@@ -150,7 +150,7 @@ Every column has a value from a closed set, an integer, a value checked against 
 | `system_budget_exhausted`, `system_cancelled` | The time budget or a cancellation stopped the system rows. A stop in the middle of an environment, at a home or a system location, keeps the findings already collected about it, such as a `conda-meta` listing past its cap or an undecided history, beside the stop |
 | `system_path_without_rows` | No row matches a named system location or environment, which is absent, has no `conda-meta` or lists no packages |
 
-The codes pkg/projectscan reports, for the roster, the project lists, a file that could not be read, a symbolic link that was refused and the output caps, are the ones the other package tables report. A finding about an environment's records names `conda-meta`, one about its history `conda-meta/history`, and one about pixi's marker `conda-meta/pixi`.
+The codes pkg/projectscan reports, for the roster, the project lists, a file that could not be read, a symbolic link that was refused and the output caps, are the ones the other package tables report. A finding about an environment's records names `conda-meta`, one about its history `conda-meta/history`, `conda_history_version_unknown` and `conda_history_subdir_contradicted` included, and one about pixi's marker `conda-meta/pixi`. `conda_history_changed`, which is about the history and the marker together, and `pixi_link_unconfirmed`, which is about the records' times, name `conda-meta`.
 
 ## Caps
 

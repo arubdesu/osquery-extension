@@ -1131,19 +1131,26 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			sameName += count
 		}
 	}
+	// A count about the history's lines names conda-meta/history, and one about the records, or
+	// about both the history and the marker, as conda_history_changed is, names conda-meta.
 	for _, counted := range []struct {
-		code  warnCode
-		count int
-	}{{warnRecordsIgnored, outcomes[recordIgnored]}, {warnRecordsUnparsed, outcomes[recordUnparsed]},
-		{warnRecordsUnsupported, outcomes[recordUnsupported]},
-		{warnEntriesDropped, outcomes[recordDropped]}, {warnRecordsSameName, sameName},
-		{warnRecordsVanished, vanished}, {warnValuesDropped, droppedValues},
-		{warnSubdirNotStated, subdirMissing}, {warnChannelNotStated, channelMissing},
-		{warnHistoryVersionUnknown, versionUnknown},
-		{warnHistorySubdirContradicted, subdirContradicted},
-		{warnHistoryChanged, historyChanged}, {warnPixiLinkUnconfirmed, pixiUnconfirmed}} {
+		code   warnCode
+		count  int
+		source string
+	}{{warnRecordsIgnored, outcomes[recordIgnored], condaMetaDir},
+		{warnRecordsUnparsed, outcomes[recordUnparsed], condaMetaDir},
+		{warnRecordsUnsupported, outcomes[recordUnsupported], condaMetaDir},
+		{warnEntriesDropped, outcomes[recordDropped], condaMetaDir},
+		{warnRecordsSameName, sameName, condaMetaDir}, {warnRecordsVanished, vanished, condaMetaDir},
+		{warnValuesDropped, droppedValues, condaMetaDir},
+		{warnSubdirNotStated, subdirMissing, condaMetaDir},
+		{warnChannelNotStated, channelMissing, condaMetaDir},
+		{warnHistoryVersionUnknown, versionUnknown, historyFile},
+		{warnHistorySubdirContradicted, subdirContradicted, historyFile},
+		{warnHistoryChanged, historyChanged, condaMetaDir},
+		{warnPixiLinkUnconfirmed, pixiUnconfirmed, condaMetaDir}} {
 		if counted.count > 0 {
-			findings = append(findings, diag(condaMetaDir,
+			findings = append(findings, diag(counted.source,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))
 		}
 	}
