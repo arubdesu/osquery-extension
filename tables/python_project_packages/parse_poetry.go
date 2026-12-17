@@ -102,6 +102,13 @@ func parsePoetry(data []byte) parseResult {
 	forms := map[string]uint8{}
 	emptiness := int64(poetryEmptinessBudget)
 	keyed := newPoetryPackages()
+	// pending holds lock-version 2.1 records and their tables until every record's dependencies
+	// are read.
+	type pendingRecord struct {
+		record poetryRecord
+		table  map[string]any
+	}
+	var pending []pendingRecord
 	for _, table := range tables {
 		if !budget.record() {
 			break
@@ -110,23 +117,30 @@ func parsePoetry(data []byte) parseResult {
 		if !ok {
 			return malformed
 		}
-		// Poetry parses every record's markers, a replaced one's too, before it stores it.
 		if version == poetryGroupsVersion {
-			parsed, flagged := poetryMarkerStrings(table["markers"], record.groups, forms)
-			if !parsed {
-				return malformed
-			}
-			record.found.unchecked = record.found.unchecked || flagged
+			pending = append(pending, pendingRecord{record, table})
+			continue
 		}
 		if record.found.unchecked {
 			unchecked++
 		}
-		if version != poetryGroupsVersion {
-			// `locked_repository` keeps every record, so equal records are merged as artifacts.
-			gathered.add(record.found)
-			continue
+		// `locked_repository` keeps every record, so equal records are merged as artifacts.
+		gathered.add(record.found)
+	}
+	// Poetry 2.5.3's installer builds `locked_repository`, which parses every record's dependency
+	// markers, before `locked_packages` parses each record's group markers, a replaced one's too,
+	// in file order, so the marker forms the group markers see include every dependency's.
+	for _, each := range pending {
+		record := each.record
+		parsed, flagged := poetryMarkerStrings(each.table["markers"], record.groups, forms)
+		if !parsed {
+			return malformed
 		}
-		record.key = poetryKeyOf(table, record.found.name, record.found.version)
+		record.found.unchecked = record.found.unchecked || flagged
+		if record.found.unchecked {
+			unchecked++
+		}
+		record.key = poetryKeyOf(each.table, record.found.name, record.found.version)
 		keyed.add(record)
 	}
 	for _, found := range keyed.candidates() {

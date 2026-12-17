@@ -245,6 +245,21 @@ func TestPoetryMarkerSharedForms(t *testing.T) {
 	}
 }
 
+// TestPoetryDependencyMarkersFirst: Poetry 2.5.3's installer builds `locked_repository`, which
+// parses every package's dependency markers, before `locked_packages` parses the group markers,
+// so a group marker of an earlier package is read after a later package's dependency marker with
+// the other form of the same comparison, and is unchecked.
+func TestPoetryDependencyMarkersFirst(t *testing.T) {
+	result := parsePoetry([]byte(poetryLock("2.1",
+		poetryPackage("aaa", "1.0", `groups = ["main"]`, "files = []", `markers = '"a" in os_name'`),
+		poetryPackage("bbb", "1.0", `groups = ["main"]`, "files = []",
+			`markers = 'python_full_version in "4"'`,
+			"[package.dependencies]\ndep = {version = \"*\", markers = 'os_name in \"a\"'}"))))
+	if result.Malformed || len(result.Entries) != 2 || result.Unchecked != 2 {
+		t.Errorf("%+v, want two rows and both unchecked", result)
+	}
+}
+
 // TestPoetryMarkerIsBounded: a marker as deep or as long as the largest lock file this table reads
 // is read without exhausting the stack or taking quadratic time.
 func TestPoetryMarkerIsBounded(t *testing.T) {
