@@ -1087,9 +1087,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		projectPath = env.project
 	}
 	var listed []condaEntry
-	// unchecked holds the record files of the listed records parseRecord left unchecked, each
-	// listed incomplete without affecting the other rows.
-	unchecked := make(map[string]bool)
+	// undecided counts the listed records conda may refuse, a finding like any other count, so
+	// no row of the environment is complete, as conda may not list any of them.
+	undecided := 0
 	outcomes := make(map[recordOutcome]int)
 	droppedValues, vanished, subdirMissing, channelMissing := 0, 0, 0, 0
 	capped := false
@@ -1127,8 +1127,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		if parsed.channelMissing {
 			channelMissing++
 		}
-		if parsed.unchecked {
-			unchecked[parsed.entry.RecordFile] = true
+		if parsed.undecided {
+			undecided++
 		}
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
 		parsed.entry.LinkedBy = linkedBy(parsed.entry)
@@ -1216,6 +1216,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	}{{warnRecordsIgnored, outcomes[recordIgnored], condaMetaDir},
 		{warnRecordsUnparsed, outcomes[recordUnparsed], condaMetaDir},
 		{warnRecordsUnsupported, outcomes[recordUnsupported], condaMetaDir},
+		{warnRecordsUndecided, undecided, condaMetaDir},
 		{warnEntriesDropped, outcomes[recordDropped], condaMetaDir},
 		{warnRecordsSameName, sameName, condaMetaDir}, {warnRecordsVanished, vanished, condaMetaDir},
 		{warnValuesDropped, droppedValues, condaMetaDir},
@@ -1263,16 +1264,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		}
 	}
 	complete := len(findings) == 0 && !stopped && !capped
-	// An unchecked record is counted after completeness is decided, so it leaves only its own row
-	// incomplete.
-	if len(unchecked) > 0 {
-		findings = append(findings, diag(condaMetaDir,
-			projectscan.Warning{Code: warnRecordsUnchecked, Count: len(unchecked)}))
-	}
 	rows = make([]row, 0, len(listed)+len(findings))
 	for _, entry := range listed {
 		rows = append(rows, row{ProjectPath: env.abs, Entry: entry,
-			ScanComplete: complete && !unchecked[entry.RecordFile]})
+			ScanComplete: complete})
 	}
 	return append(rows, findings...), stopped
 }

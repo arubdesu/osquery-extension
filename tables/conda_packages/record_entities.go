@@ -2,8 +2,10 @@ package conda_packages
 
 import (
 	"bytes"
+	"errors"
+	"math"
+	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // paths_data and link are each a ComposableField of an Entity (conda/models/records.py at
@@ -52,15 +54,17 @@ func init() {
 	pathDataFields = []entityField{
 		{key: "_path", verdict: stringVerdict, required: true},
 		{key: "prefix_placeholder", verdict: stringVerdict},
-		// file_mode is an EnumField of FileMode. A value that is not one of FileMode's is left
-		// unchecked rather than modeled.
+		// file_mode and path_type are EnumFields of FileMode and PathEnum, whose values are their
+		// names. EnumField.box looks a value up as an Enum value and then as a name, and raises
+		// ValidationError, or TypeError for an object or an array, for any other value
+		// (conda/auxlib/entity.py at 26.11.0).
 		{key: "file_mode", verdict: func(raw []byte) fieldVerdict {
-			return enumOrUnchecked(raw, fileModeValues)
+			return verdictOf(enumValue(raw, fileModeValues))
 		}},
 		// no_link is a BooleanField, whose box is bool() of any value.
 		{key: "no_link", verdict: func([]byte) fieldVerdict { return fieldAccepted }},
 		{key: "path_type", verdict: func(raw []byte) fieldVerdict {
-			return enumOrUnchecked(raw, pathTypeValues)
+			return verdictOf(enumValue(raw, pathTypeValues))
 		}, required: true},
 		{key: "sha256", verdict: stringVerdict},
 		{key: "size_in_bytes", verdict: func(raw []byte) fieldVerdict {
@@ -134,37 +138,37 @@ func entityVerdict(raw []byte, fields []entityField, selfRaises bool) fieldVerdi
 			// Entity.__init__ catches for a value that is null and a field it does not require.
 			continue
 		}
-		switch field.verdict(value) {
-		case fieldRefused:
+		fieldValue := field.verdict(value)
+		if fieldValue == fieldRefused {
 			return fieldRefused
-		case fieldUnchecked:
-			verdict = fieldUnchecked
 		}
+		verdict = worseVerdict(verdict, fieldValue)
 	}
 	return verdict
 }
 
 // pathsVerdict reports whether a ListField of PathDataV1 boxes raw, a JSON value that is not
 // null: an array whose items each build a PathDataV1. ListField.box raises ValidationError for a
-// string, a number or a boolean. An object, whose keys ListField.box would pass to PathDataV1 with
-// `**`, is not modeled and is left unchecked.
+// string, a number or a boolean. It iterates an object, whose items are its keys, each a string,
+// which it passes to PathDataV1 with `**`, and Python raises TypeError for a string, so an empty
+// object, an empty list, is accepted, and any other object is refused (conda/auxlib/entity.py at
+// 26.11.0).
 func pathsVerdict(raw []byte) fieldVerdict {
 	switch raw[0] {
 	case '[':
 	case '{':
-		return fieldUnchecked
+		return verdictOf(raw[jsonSpace(raw, 1)] == '}')
 	default:
 		return fieldRefused
 	}
 	verdict := fieldAccepted
 	for index := jsonSpace(raw, 1); index < len(raw) && raw[index] != ']'; {
 		end := jsonSkip(raw, index)
-		switch entityVerdict(raw[index:end], pathDataFields, true) {
-		case fieldRefused:
+		item := entityVerdict(raw[index:end], pathDataFields, true)
+		if item == fieldRefused {
 			return fieldRefused
-		case fieldUnchecked:
-			verdict = fieldUnchecked
 		}
+		verdict = worseVerdict(verdict, item)
 		index = jsonSpace(raw, end)
 		if index < len(raw) && raw[index] == ',' {
 			index = jsonSpace(raw, index+1)
@@ -173,36 +177,34 @@ func pathsVerdict(raw []byte) fieldVerdict {
 	return verdict
 }
 
-// linkTypeVerdict reports whether a LinkTypeField boxes raw, a JSON value that is not null: one
-// of LinkType's values, the integers 1 to 4, or a string linkTypeNames holds once LinkTypeField.box
-// has removed its `-` and `_` and lowercased it. Any other value, such as a boolean or a float,
-// which Python's Enum lookup may read as an integer, or a string that is not ASCII, whose
-// lowercase form Go and Python may differ on, is left unchecked rather than modeled.
+// linkTypeVerdict reports whether a LinkTypeField boxes raw, a JSON value that is not null.
+// LinkTypeField.box removes `-` and `_` from a string, lowercases it and reads `hard` and `soft`
+// as hardlink and softlink, and EnumField.box then looks the value up as one of LinkType's values,
+// the integers 1 to 4, and then as one of its names, and raises ValidationError, or TypeError for
+// an object or an array, for any other value (conda/models/records.py and conda/auxlib/entity.py
+// at 26.11.0). Python's Enum finds a value by hash and equality, so true, equal to 1, and a float
+// equal to 1 to 4 are accepted, and false, any other number, an object, an array and an ASCII
+// string that is no name once LinkTypeField.box has changed it are refused. A string that is not
+// ASCII, whose lowercase form Go and Python may differ on, or one longer than
+// maxUndecodedEnumLen, which is not decoded, is undecided.
 func linkTypeVerdict(raw []byte) fieldVerdict {
-	if len(raw) == 1 && raw[0] >= '1' && raw[0] <= '4' {
+	switch {
+	case bytes.Equal(raw, []byte("true")):
 		return fieldAccepted
-	}
-	if raw[0] != '"' || len(raw) > 64 {
-		return fieldUnchecked
-	}
-	value, _ := jsonString(raw)
-	for index := 0; index < len(value); index++ {
-		if value[index] >= utf8.RuneSelf {
-			return fieldUnchecked
+	case raw[0] == '"':
+		value, ascii := asciiString(raw)
+		if !ascii {
+			return fieldUndecided
 		}
+		value = strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(value))
+		return verdictOf(linkTypeNames[value])
+	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
+		// A JSON number, which json.loads reads as an int, or as a float when it has a fraction
+		// or an exponent. ParseFloat rounds as Python's float does, and reads an integer too
+		// long to be one of 1 to 4 as some other value.
+		number, err := strconv.ParseFloat(string(raw), 64)
+		return verdictOf((err == nil || errors.Is(err, strconv.ErrRange)) && number == math.Trunc(number) &&
+			number >= 1 && number <= 4)
 	}
-	value = strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(value))
-	if linkTypeNames[value] {
-		return fieldAccepted
-	}
-	return fieldUnchecked
-}
-
-// enumOrUnchecked is fieldAccepted when raw is a JSON string that is one of values, and
-// fieldUnchecked otherwise.
-func enumOrUnchecked(raw []byte, values map[string]bool) fieldVerdict {
-	if enumValue(raw, values) {
-		return fieldAccepted
-	}
-	return fieldUnchecked
+	return fieldRefused
 }

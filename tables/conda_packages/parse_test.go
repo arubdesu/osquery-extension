@@ -2,6 +2,7 @@ package conda_packages
 
 import (
 	"fmt"
+	"math/big"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -97,9 +98,17 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"a negative build number":                {opensslFile, record(map[string]string{"build_number": `-1`}), recordListed},
 		"a channel that is a number":             {opensslFile, record(map[string]string{"channel": `5`}), recordUnparsed},
 		"a channel that is a boolean":            {opensslFile, record(map[string]string{"channel": `true`}), recordUnparsed},
-		"a channel that is an object":            {opensslFile, record(map[string]string{"channel": `{"bad": 1}`}), outcomeUnchecked},
-		"a channel array of seven items":         {opensslFile, record(map[string]string{"channel": `[1, 2, 3, 4, 5, 6, 7]`}), outcomeUnchecked},
-		"a schannel that is an object":           {opensslFile, record(map[string]string{"channel": "", "schannel": `{"name": "conda-forge"}`}), outcomeUnchecked},
+		"a channel object with another key":      {opensslFile, record(map[string]string{"channel": `{"bad": 1}`}), recordUnparsed},
+		"a channel object with self":             {opensslFile, record(map[string]string{"channel": `{"name": "x", "self": 1}`}), recordUnparsed},
+		"a channel object Channel takes":         {opensslFile, record(map[string]string{"channel": `{"name": "conda-forge", "platform": null}`}), outcomeUndecided},
+		"an empty channel object":                {opensslFile, record(map[string]string{"channel": `{}`}), outcomeUndecided},
+		"a channel object with channels":         {opensslFile, record(map[string]string{"channel": `{"name": "x", "channels": [], "bad": 1}`}), outcomeUndecided},
+		"a channel object with an escaped key":   {opensslFile, record(map[string]string{"channel": `{"n\u0061me": "x"}`}), outcomeUndecided},
+		"a channel array of seven items":         {opensslFile, record(map[string]string{"channel": `[1, 2, 3, 4, 5, 6, 7]`}), recordUnparsed},
+		"an empty channel array":                 {opensslFile, record(map[string]string{"channel": `[]`}), recordUnparsed},
+		"a channel array of one name":            {opensslFile, record(map[string]string{"channel": `["conda-forge"]`}), recordUnparsed},
+		"a schannel that is an object":           {opensslFile, record(map[string]string{"channel": "", "schannel": `{"name": "conda-forge"}`}), outcomeUndecided},
+		"a schannel that is an array":            {opensslFile, record(map[string]string{"channel": "", "schannel": `["conda-forge"]`}), recordUnparsed},
 		"a channel that is an array":             {opensslFile, record(map[string]string{"channel": `[1, 2, 3, 4, 5, 6, 7, 8]`}), recordUnparsed},
 		"a schannel that is a number":            {opensslFile, record(map[string]string{"channel": "", "schannel": `5`}), recordUnparsed},
 		"a number schannel under a channel":      {opensslFile, record(map[string]string{"schannel": `5`}), recordListed},
@@ -134,13 +143,13 @@ func TestParseRecordOutcomes(t *testing.T) {
 	}
 }
 
-// outcomeUnchecked stands in the tests for a record parseRecord lists unchecked.
-const outcomeUnchecked recordOutcome = 100
+// outcomeUndecided stands in the tests for a record parseRecord lists undecided.
+const outcomeUndecided recordOutcome = 100
 
-// outcomeOf is parsed's outcome, or outcomeUnchecked for a listed record left unchecked.
+// outcomeOf is parsed's outcome, or outcomeUndecided for a listed record left undecided.
 func outcomeOf(parsed parsedRecord) recordOutcome {
-	if parsed.outcome == recordListed && parsed.unchecked {
-		return outcomeUnchecked
+	if parsed.outcome == recordListed && parsed.undecided {
+		return outcomeUndecided
 	}
 	return parsed.outcome
 }
@@ -833,8 +842,8 @@ func TestALongChannelOrURLIsWithheld(t *testing.T) {
 
 // TestParseRecordFieldsCondaCannotBox: a record whose field PrefixRecord cannot box is one conda
 // list refuses, so it is unparsed, a form each field type accepts is listed, and a form conda may
-// accept that this table does not model is listed unchecked. A key PrefixRecord does not declare
-// is ignored.
+// accept or refuse, which this table does not model, is listed undecided. A key PrefixRecord does
+// not declare is ignored.
 func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		key, value string
@@ -851,7 +860,10 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		"a float timestamp":               {"timestamp", `1729853117.5`, recordListed},
 		"a millisecond timestamp":         {"timestamp", `1729853117000`, recordListed},
 		"a 311-digit timestamp":           {"timestamp", strings.Repeat("9", 311), recordListed},
-		"a 312-digit timestamp":           {"timestamp", "1" + strings.Repeat("0", 311), outcomeUnchecked},
+		"a 312-digit timestamp":           {"timestamp", "1" + strings.Repeat("0", 311), recordListed},
+		"the largest that divides":        {"timestamp", new(big.Int).Sub(minRefusedTimestamp, big.NewInt(1)).String(), recordListed},
+		"the least that overflows":        {"timestamp", minRefusedTimestamp.String(), recordUnparsed},
+		"a 312-digit one that overflows":  {"timestamp", "9" + strings.Repeat("0", 311), recordUnparsed},
 		"a 313-digit timestamp":           {"timestamp", "1" + strings.Repeat("0", 312), recordUnparsed},
 		"1 and 400 zeros indexed":         {"indexed_timestamp", "1" + strings.Repeat("0", 400), recordUnparsed},
 		"a negative 400-digit timestamp":  {"timestamp", "-1" + strings.Repeat("0", 400), recordListed},
@@ -859,9 +871,15 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		"a long float timestamp":          {"timestamp", "1" + strings.Repeat("0", 400) + ".0", recordListed},
 		"a null timestamp":                {"timestamp", `null`, recordListed},
 		"an array indexed_timestamp":      {"indexed_timestamp", `[1]`, recordUnparsed},
-		"a noarch conda does not know":    {"noarch", `"java"`, outcomeUnchecked},
-		"a noarch boolify reads":          {"noarch", `"yes"`, outcomeUnchecked},
-		"a noarch that is not ASCII":      {"noarch", `"pyth\u00f6n"`, outcomeUnchecked},
+		"a noarch conda does not know":    {"noarch", `"java"`, recordUnparsed},
+		"a noarch with one letter off":    {"noarch", `"pythn"`, recordUnparsed},
+		"a noarch boolify reads":          {"noarch", `"yes"`, recordListed},
+		"a noarch boolify reads as none":  {"noarch", `" None "`, recordListed},
+		"a noarch of digits":              {"noarch", `"1.0"`, recordListed},
+		"an empty noarch":                 {"noarch", `""`, recordListed},
+		"a noarch complex may read":       {"noarch", `"1e5"`, outcomeUndecided},
+		"a noarch complex may refuse":     {"noarch", `"1+"`, outcomeUndecided},
+		"a noarch that is not ASCII":      {"noarch", `"pyth\u00f6n"`, outcomeUndecided},
 		"noarch Python, lowercased":       {"noarch", `"Python"`, recordListed},
 		"a noarch object":                 {"noarch", `{"type": "python"}`, recordUnparsed},
 		"a noarch number":                 {"noarch", `1`, recordUnparsed},
@@ -913,16 +931,32 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		"a link with a null source":       {"link", `{"source": null}`, recordUnparsed},
 		"a link conda writes":             {"link", `{"source": "/opt/pkgs/x", "type": 1}`, recordListed},
 		"a link type name":                {"link", `{"source": "/opt/pkgs/x", "type": "Hard-Link"}`, recordListed},
-		"a link type not modeled":         {"link", `{"source": "/opt/pkgs/x", "type": true}`, outcomeUnchecked},
+		"a link type true":                {"link", `{"source": "/opt/pkgs/x", "type": true}`, recordListed},
+		"a link type false":               {"link", `{"source": "/opt/pkgs/x", "type": false}`, recordUnparsed},
+		"a link type float":               {"link", `{"source": "/opt/pkgs/x", "type": 2.0}`, recordListed},
+		"a link type float exponent":      {"link", `{"source": "/opt/pkgs/x", "type": 3e0}`, recordListed},
+		"a link type fraction":            {"link", `{"source": "/opt/pkgs/x", "type": 1.5}`, recordUnparsed},
+		"a link type zero":                {"link", `{"source": "/opt/pkgs/x", "type": 0}`, recordUnparsed},
+		"a link type five":                {"link", `{"source": "/opt/pkgs/x", "type": 5}`, recordUnparsed},
+		"a link type past every float":    {"link", `{"source": "/opt/pkgs/x", "type": 1e400}`, recordUnparsed},
+		"a link type name conda lacks":    {"link", `{"source": "/opt/pkgs/x", "type": "bogus"}`, recordUnparsed},
+		"a long link type name":           {"link", `{"source": "/opt/pkgs/x", "type": "h` + strings.Repeat("-", 100) + `ardlink"}`, recordListed},
+		"a link type that is not ASCII":   {"link", `{"source": "/opt/pkgs/x", "type": "hardlin\u212a"}`, outcomeUndecided},
+		"a link type object":              {"link", `{"source": "/opt/pkgs/x", "type": {}}`, recordUnparsed},
+		"a link type array":               {"link", `{"source": "/opt/pkgs/x", "type": []}`, recordUnparsed},
 		"a link with an object source":    {"link", `{"source": {}}`, recordUnparsed},
 		"an empty paths_data":             {"paths_data", `{}`, recordUnparsed},
 		"paths_data with no paths":        {"paths_data", `{"paths_version": 1}`, recordUnparsed},
 		"paths_data with a string paths":  {"paths_data", `{"paths_version": 1, "paths": "x"}`, recordUnparsed},
-		"paths_data with an object paths": {"paths_data", `{"paths_version": 1, "paths": {}}`, outcomeUnchecked},
+		"paths_data with an empty object": {"paths_data", `{"paths_version": 1, "paths": { }}`, recordListed},
+		"paths_data with an object paths": {"paths_data", `{"paths_version": 1, "paths": {"bin/x": {}}}`, recordUnparsed},
 		"a path with no path_type":        {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x"}]}`, recordUnparsed},
 		"a path that is a string":         {"paths_data", `{"paths_version": 1, "paths": ["bin/x"]}`, recordUnparsed},
 		"a path with a member named self": {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink", "self": 1}]}`, recordUnparsed},
-		"a path type not modeled":         {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hard"}]}`, outcomeUnchecked},
+		"a path type conda lacks":         {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hard"}]}`, recordUnparsed},
+		"a path type that is a number":    {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": 1}]}`, recordUnparsed},
+		"a file mode conda lacks":         {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink", "file_mode": "invalid"}]}`, recordUnparsed},
+		"a null file mode":                {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink", "file_mode": null}]}`, recordListed},
 		"a string size_in_bytes":          {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink", "size_in_bytes": "1"}]}`, recordUnparsed},
 		"paths conda writes": {"paths_data", `{"paths_version": 1, "paths": [{"_path": "bin/x", "path_type": "hardlink",
 			"sha256": "00", "sha256_in_prefix": "00", "size_in_bytes": 7, "file_mode": "text", "prefix_placeholder": "/opt",

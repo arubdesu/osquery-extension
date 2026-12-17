@@ -1440,11 +1440,11 @@ func TestAPixiEnvironmentNeverClaimsPixi(t *testing.T) {
 	}
 }
 
-// TestAnUncheckedRecordLeavesOnlyItsOwnRowIncomplete: a record with a form conda may accept that
-// this table does not model, a channel object, is listed incomplete without its channel and
-// counted, and the other rows of its environment stay complete. A depends object, which conda
-// reads as its keys, is listed complete.
-func TestAnUncheckedRecordLeavesOnlyItsOwnRowIncomplete(t *testing.T) {
+// TestAnUndecidedRecordLeavesItsEnvironmentIncomplete: a record with a form conda may accept or
+// refuse, a channel object Channel takes, is listed without its channel and counted, and the other
+// rows of its environment are incomplete too, as conda may not list the environment. A depends
+// object, which conda reads as its keys, is accepted.
+func TestAnUndecidedRecordLeavesItsEnvironmentIncomplete(t *testing.T) {
 	noSystem(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	env := filepath.Join(home, ".conda", "envs", "e")
@@ -1457,11 +1457,20 @@ func TestAnUncheckedRecordLeavesOnlyItsOwnRowIncomplete(t *testing.T) {
 		  "channel":{"name":"conda-forge"}}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got, warned := packages(rows), warnings(rows)
-	want := []string{"demo@1.0 home_location  1", "openssl@3.4.0 home_location  0",
-		"zlib@1.3.1 home_location  1"}
+	want := []string{"demo@1.0 home_location  0", "openssl@3.4.0 home_location  0",
+		"zlib@1.3.1 home_location  0"}
 	if !reflect.DeepEqual(got, want) || len(warned) != 1 ||
-		!strings.Contains(warned[0], "may accept") || !strings.HasSuffix(warned[0], "[count=1]") {
-		t.Errorf("packages %q, warnings %q, want %q and openssl counted as unchecked", got, warned, want)
+		!strings.Contains(warned[0], "may accept or refuse") || !strings.HasSuffix(warned[0], "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want %q and openssl counted as undecided", got, warned, want)
+	}
+	// A record conda always refuses, a channel array, leaves the environment incomplete too.
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "openssl-3.4.0-h0_0.json"),
+		`{"name":"openssl","version":"3.4.0","build":"h0_0","build_number":0,"subdir":"osx-arm64",
+		  "channel":["conda-forge"]}`)
+	refused := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(refused); !reflect.DeepEqual(got, []string{"demo@1.0 home_location  0",
+		"zlib@1.3.1 home_location  0"}) {
+		t.Errorf("channel array: packages %q, want demo and zlib incomplete", got)
 	}
 	for _, r := range rows {
 		if r["package_name"] == "openssl" && r["channel"] != "" {

@@ -14,7 +14,7 @@ const (
 	warnRecordsIgnored            warnCode = "conda_records_ignored"
 	warnRecordsUnparsed           warnCode = "conda_records_unparsed"
 	warnRecordsUnsupported        warnCode = "conda_records_unsupported"
-	warnRecordsUnchecked          warnCode = "conda_records_unchecked"
+	warnRecordsUndecided          warnCode = "conda_records_undecided"
 	warnRecordsSameName           warnCode = "conda_records_same_name"
 	warnRecordsVanished           warnCode = "conda_records_vanished"
 	warnRecordsChanged            warnCode = "conda_records_changed"
@@ -58,14 +58,15 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnRecordsUnparsed: "package records in this environment's conda-meta are not UTF-8 JSON " +
 		"objects this table parses, are nested deeper than it reads, have a file name without " +
 		"a version and a build, have no name, version or build, have no integer build number, " +
-		"state a channel that is a number, a boolean or an array of more than seven items, or " +
+		"state a channel that is a number, a boolean, an array or an object conda cannot build " +
+		"a channel from, or " +
 		"state another field in a form conda cannot " +
 		"build a package record from, which conda cannot read or this table does not read as conda does, so they " +
 		"are not listed",
-	warnRecordsUnchecked: "package records in this environment's conda-meta state a field in " +
-		"a form conda may accept and this table does not model, such as a channel that is an " +
-		"object, so those packages are listed and their rows are not complete, and a channel " +
-		"is left out only when it is that field",
+	warnRecordsUndecided: "package records in this environment's conda-meta state a field in " +
+		"a form conda may accept or refuse, such as a channel that is an object, and when conda " +
+		"refuses one it cannot list the environment, so those packages are listed, no row of " +
+		"this environment is complete, and a channel is left out only when it is that field",
 	warnRecordsUnsupported: "package records in this environment's conda-meta state NaN, " +
 		"Infinity or -Infinity, which Python's JSON reader accepts and this table does not " +
 		"read, so they are not listed",

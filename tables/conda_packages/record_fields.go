@@ -2,6 +2,7 @@ package conda_packages
 
 import (
 	"bytes"
+	"math/big"
 	"strings"
 	"unicode/utf8"
 )
@@ -13,9 +14,9 @@ import (
 // (conda/auxlib/entity.py), so a field whose value conda's field type cannot box raises, and conda
 // lists nothing in that environment. recordFieldsVerdict checks every field PrefixRecord and its
 // parents declare that parseRecord does not decide itself, and sorts each value into one of three
-// verdicts: a form conda is known to accept, one it is known to refuse, and one this table does
-// not model, such as a noarch string conda's boolify reads, which is left unchecked. A key
-// PrefixRecord does not declare is ignored, as Entity.__init__ reads only its fields.
+// verdicts: a form conda is known to accept, one it is known to refuse, and one conda may accept
+// or refuse, which this table does not model, and which is undecided. A key PrefixRecord does not declare is ignored, as
+// Entity.__init__ reads only its fields.
 
 // fieldVerdict is what recordFieldsVerdict and fieldValueVerdict made of a record's fields.
 type fieldVerdict int
@@ -23,12 +24,18 @@ type fieldVerdict int
 const (
 	// fieldAccepted is a form conda's field type is known to box and validate.
 	fieldAccepted fieldVerdict = iota
-	// fieldUnchecked is a form conda may accept that this table does not model. The record is
-	// listed, incomplete, and its siblings are not affected.
-	fieldUnchecked
+	// fieldUndecided is a form conda may accept or raise for, as this table does not model how
+	// conda reads it, such as a noarch string Python's complex may parse. The record is listed,
+	// incomplete, and its siblings are incomplete too, as conda may not list the environment.
+	fieldUndecided
 	// fieldRefused is a form conda is known to raise for, so conda cannot list the environment.
 	fieldRefused
 )
+
+// worseVerdict is the verdict of a value made of two parts with verdicts a and b: refused when
+// either is, and otherwise the less certain of the two. The verdicts are ordered by how little
+// they establish.
+func worseVerdict(a, b fieldVerdict) fieldVerdict { return max(a, b) }
 
 // fieldKind is the conda field type a record field is, as declared in PackageRecord, SolvedRecord
 // and PrefixRecord (conda/models/records.py at 26.11.0), and so the JSON forms it accepts.
@@ -165,7 +172,7 @@ var (
 // recordFieldsVerdict reports whether PrefixRecord can box each field of recordFields a record
 // states, values holding the raw JSON of each key in recordFieldKeys, absent keys holding nil. One
 // refused field refuses the record, as conda raises for it whatever the other fields hold, and
-// otherwise one unchecked field leaves the record unchecked.
+// otherwise the least certain field decides the record's verdict.
 func recordFieldsVerdict(values map[string][]byte) fieldVerdict {
 	if values[selfKey] != nil {
 		return fieldRefused
@@ -189,12 +196,11 @@ func recordFieldsVerdict(values map[string][]byte) fieldVerdict {
 			}
 			continue
 		}
-		switch fieldValueVerdict(field.kind, raw) {
-		case fieldRefused:
+		value := fieldValueVerdict(field.kind, raw)
+		if value == fieldRefused {
 			return fieldRefused
-		case fieldUnchecked:
-			verdict = fieldUnchecked
 		}
+		verdict = worseVerdict(verdict, value)
 	}
 	return verdict
 }
@@ -243,13 +249,24 @@ func fieldValueVerdict(kind fieldKind, raw []byte) fieldVerdict {
 // Integer timestamps: TimestampField._make_seconds divides an int over 253402300799 by 1000 with
 // Python's true division (conda/models/records.py at 26.11.0), which raises OverflowError when the
 // quotient is past the largest float, about 1.7977e308, and Entity.__init__ does not catch it. So
-// a positive int of at most maxSafeTimestampDigits digits, under 1e311, is boxed, one of
-// minRefusedTimestampDigits digits or more, at least 1e312, raises, and one between, whose result
-// depends on where the float rounding falls, is left unchecked.
+// a positive int of at most maxSafeTimestampDigits digits, under 1e311, is boxed, and one of
+// minRefusedTimestampDigits digits or more, at least 1e312, raises. One between is compared with
+// minRefusedTimestamp.
 const (
 	maxSafeTimestampDigits    = 311
 	minRefusedTimestampDigits = 313
 )
+
+// minRefusedTimestamp is the least int whose true division by 1000 raises OverflowError:
+// 1000 * (2**1024 - 2**970). long_true_divide (Objects/longobject.c in CPython) rounds the exact
+// quotient to 53 bits, half to even, and raises when the result is 2**1024. The largest float is
+// 2**1024 - 2**971, whose last bit is odd, so a quotient halfway between it and 2**1024 rounds up
+// and raises, and any quotient below that rounds to a float.
+var minRefusedTimestamp = func() *big.Int {
+	limit := new(big.Int).Lsh(big.NewInt(1), 1024)
+	limit.Sub(limit, new(big.Int).Lsh(big.NewInt(1), 970))
+	return limit.Mul(limit, big.NewInt(1000))
+}()
 
 // timestampVerdict reports whether a TimestampField boxes raw, a JSON value that is not null or a
 // boolean. A float, which json.loads reads as a float, inf for one past the largest, is boxed, as
@@ -269,15 +286,25 @@ func timestampVerdict(raw []byte) fieldVerdict {
 	case len(raw) >= minRefusedTimestampDigits:
 		return fieldRefused
 	}
-	return fieldUnchecked
+	value, _ := new(big.Int).SetString(string(raw), 10)
+	return verdictOf(value.Cmp(minRefusedTimestamp) < 0)
 }
 
 // noarchVerdict reports whether a NoarchField boxes raw, a JSON value that is not null.
-// NoarchType.coerce reads a boolean as generic or none, and lowercases a string, reading `python`
-// and `generic` as themselves and any other string with boolify (conda/models/enums.py at
-// 26.11.0), which this table does not model, so such a string, or one that is not ASCII, whose
-// lowercase form Go and Python may differ on, is left unchecked. A number, an object or an array
-// is passed to EnumField.box, which raises for each.
+// NoarchType.coerce (conda/models/enums.py at 26.11.0) reads a boolean as generic or none, and
+// lowercases a string, reading `python` and `generic` as themselves and passing any other string
+// to boolify(value, nullable=True) (conda/auxlib/type_coercion.py), which strips it of white
+// space, lowercases it and removes its first `.`. boolify reads a string of digits as a number,
+// and `true`, `yes`, `on`, `y`, `false`, `off`, `n`, `no`, `non`, `none`, the empty string, `~`,
+// `null` and NUL as booleans or none, so each of these is accepted. Any other string is passed
+// to Python's complex, and when that raises ValueError, coerce raises CondaUpgradeError, which
+// Entity.__init__ does not catch. complex reads only digits, `.`, `+`, `-`, `_`, parentheses,
+// white space, an `e` exponent, a `j` and `inf`, `infinity` or `nan`, so a string with any other
+// printable character, such as `java`, raises and is refused. A string of those characters only,
+// such as `1e5` or `1+`, may parse or not, which this table does not model, and is undecided, as
+// is a string that is not ASCII, whose lowercase form Go and Python may differ on, and one longer
+// than maxUndecodedEnumLen, which is not decoded. A number, an object or an array is passed to
+// EnumField.box, which raises for each.
 func noarchVerdict(raw []byte, isBool bool) fieldVerdict {
 	if isBool {
 		return fieldAccepted
@@ -285,19 +312,62 @@ func noarchVerdict(raw []byte, isBool bool) fieldVerdict {
 	if raw[0] != '"' {
 		return fieldRefused
 	}
-	if len(raw) > 64 {
-		return fieldUnchecked
+	value, ascii := asciiString(raw)
+	if !ascii {
+		return fieldUndecided
 	}
-	value, _ := jsonString(raw)
-	for index := 0; index < len(value); index++ {
-		if value[index] >= utf8.RuneSelf {
-			return fieldUnchecked
-		}
-	}
-	if noarchValues[strings.ToLower(value)] {
+	value = strings.ToLower(value)
+	if noarchValues[value] {
 		return fieldAccepted
 	}
-	return fieldUnchecked
+	value = strings.Replace(strings.Trim(value, pyASCIISpace), ".", "", 1)
+	if noarchBoolish[value] || (value != "" && strings.Trim(value, "0123456789") == "") {
+		return fieldAccepted
+	}
+	for index := 0; index < len(value); index++ {
+		if char := value[index]; char > ' ' && char < 0x7f && !strings.ContainsRune(complexChars, rune(char)) {
+			return fieldRefused
+		}
+	}
+	return fieldUndecided
+}
+
+// pyASCIISpace are the ASCII characters Python's str.strip removes, those str.isspace is true for.
+const pyASCIISpace = " \t\n\v\f\r\x1c\x1d\x1e\x1f"
+
+// complexChars are the printable characters a lowercase string Python's complex reads can hold
+// (complex_subtype_from_string in Objects/complexobject.c and _Py_string_to_number_with_underscores
+// in CPython): digits, a sign, a decimal point, an exponent, an imaginary unit, underscores between
+// digits, enclosing parentheses, and the letters of `inf`, `infinity` and `nan`.
+const complexChars = "0123456789.+-_()ejinfaty"
+
+// noarchBoolish are the strings boolify reads as a boolean or, with nullable, as none, once it has
+// stripped and lowercased them: BOOLISH_TRUE, BOOLISH_FALSE and NULL_STRINGS
+// (conda/auxlib/type_coercion.py at 26.11.0).
+var noarchBoolish = map[string]bool{"true": true, "yes": true, "on": true, "y": true,
+	"false": true, "off": true, "n": true, "no": true, "non": true, "none": true, "": true,
+	"~": true, "null": true, "\x00": true}
+
+// maxUndecodedEnumLen is the longest JSON string asciiString decodes, so a record at the read cap
+// does not cost a copy of its size for a field conda reads as a short word.
+const maxUndecodedEnumLen = 4096
+
+// asciiString decodes raw, a JSON string, and reports whether it is ASCII and at most
+// maxUndecodedEnumLen bytes long as JSON. An ASCII string is lowercased the same by Go and Python.
+func asciiString(raw []byte) (string, bool) {
+	if len(raw) > maxUndecodedEnumLen {
+		return "", false
+	}
+	value, isString := jsonString(raw)
+	if !isString {
+		return "", false
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] >= utf8.RuneSelf {
+			return "", false
+		}
+	}
+	return value, true
 }
 
 // enumValue reports whether raw is a JSON string that is one of values. Every value is ASCII, and
