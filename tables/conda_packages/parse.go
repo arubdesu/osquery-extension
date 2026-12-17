@@ -102,7 +102,7 @@ const (
 	// sha256 that is an object or an array.
 	recordUnparsed
 	// recordDropped is one whose name, version or build is outside the grammar, longer than this
-	// table reports, or contains a known credential format.
+	// table reports, or contains a known credential format, or whose file name contains one.
 	recordDropped
 )
 
@@ -197,7 +197,10 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		channelRaw, channelStated = wanted["schannel"], true
 	}
 	name, version, build := stated[0], stated[1], stated[2]
-	if !validName(name) || !validVersion(version) || !validBuild(build) {
+	// The name, version and build are reported in their own columns and joined as source_file, so
+	// a credential format that only their joined form spells, such as `sk-proj-<key>`, is checked
+	// on the whole file name.
+	if !validName(name) || !validVersion(version) || !validBuild(build) || !credentialFree(fileName) {
 		return parsedRecord{outcome: recordDropped}
 	}
 	result := parsedRecord{entry: condaEntry{Name: name, Version: version, Build: build,
@@ -326,11 +329,12 @@ func validSubdir(subdir string) bool {
 }
 
 // validRecordFile reports whether a record's file name can be reported: the name, version and
-// build it states, which parseRecord checked, and `.json`.
+// build it states, which parseRecord checked, and `.json`, with no known credential format in the
+// whole name.
 func validRecordFile(name string) bool {
 	stem, isRecord := strings.CutSuffix(name, ".json")
 	cut := strings.LastIndexByte(stem, '-')
-	if !isRecord || cut < 0 {
+	if !isRecord || cut < 0 || !credentialFree(name) {
 		return false
 	}
 	cutVersion := strings.LastIndexByte(stem[:cut], '-')
@@ -348,7 +352,7 @@ func validRecordFile(name string) bool {
 // included, and one with a `t` path segment, which the channel alias and the subdir conda joins
 // to a name or URL would turn into `/t/`. libmamba (token_prefix in libmamba/src/specs/conda_url.cpp
 // at mamba 2.10.0) and rattler (rattler_redaction) also match `t` case-sensitively, so `T` is a
-// path segment. A URL with user information, a query or a fragment is not reported either.
+// path segment. A host is compared without case, as conda lowercases it. A URL with user information, a query or a fragment is not reported either.
 func validChannel(channel string) bool {
 	if len(channel) > maxChannelLen || !credentialFree(channel) || strings.Contains(channel, "/t/") {
 		return false
@@ -359,8 +363,10 @@ func validChannel(channel string) bool {
 			return false
 		}
 		host, below, _ := strings.Cut(rest, "/")
-		// A host named t is `/t/` once conda joins a subdir to the URL.
-		if host == "t" || !validHost(host) {
+		// A host named t is `/t/` once conda joins a subdir to the URL. conda lowercases the host
+		// (Url.__new__ in conda/common/url.py at 26.11.0) before split_anaconda_token reads the
+		// URL, so a host `T` is `t` too.
+		if strings.EqualFold(host, "t") || !validHost(host) {
 			return false
 		}
 		if below == "" {

@@ -61,36 +61,37 @@ func TestParseRecordOutcomes(t *testing.T) {
 		file, data string
 		want       recordOutcome
 	}{
-		"named for another version":     {"openssl-3.3.2-h39f12f2_0.json", record(nil), recordIgnored},
-		"named for another build":       {"openssl-3.4.0-h0_0.json", record(nil), recordIgnored},
-		"a name that is not a string":   {opensslFile, record(map[string]string{"name": `7`}), recordIgnored},
-		"a null version":                {opensslFile, record(map[string]string{"version": `null`}), recordIgnored},
-		"no name":                       {opensslFile, record(map[string]string{"name": ""}), recordUnparsed},
-		"no build":                      {opensslFile, record(map[string]string{"build": ""}), recordUnparsed},
-		"a file name with one hyphen":   {"openssl-3.4.0.json", record(nil), recordUnparsed},
-		"not JSON":                      {opensslFile, `{"name": "openssl",`, recordUnparsed},
-		"an array":                      {opensslFile, `["openssl"]`, recordUnparsed},
-		"invalid UTF-8":                 {opensslFile, record(map[string]string{"extra": "\"\xff\""}), recordUnparsed},
-		"nested past the depth limit":   {opensslFile, record(map[string]string{"extra": strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1)}), recordUnparsed},
-		"a name with a space":           {"open ssl-3.4.0-h39f12f2_0.json", record(map[string]string{"name": `"open ssl"`}), recordDropped},
-		"a version with a credential":   {"openssl-ghp_" + strings.Repeat("a", 36) + "-h39f12f2_0.json", record(map[string]string{"version": `"ghp_` + strings.Repeat("a", 36) + `"`}), recordDropped},
-		"a name longer than the cap":    {strings.Repeat("a", maxNameLen+1) + "-3.4.0-h39f12f2_0.json", record(map[string]string{"name": `"` + strings.Repeat("a", maxNameLen+1) + `"`}), recordDropped},
-		"a hyphenated name is listed":   {"ca-certificates-2024.8.30-hf0a4a13_0.json", record(map[string]string{"name": `"ca-certificates"`, "version": `"2024.8.30"`, "build": `"hf0a4a13_0"`}), recordListed},
-		"an escaped name equal to file": {opensslFile, record(map[string]string{"name": `"open\u0073sl"`}), recordListed},
-		"another name and no version":   {opensslFile, record(map[string]string{"name": `"other"`, "version": ""}), recordUnparsed},
-		"a UTF-8 byte order mark":       {opensslFile, "\xef\xbb\xbf" + record(nil), recordListed},
-		"an object subdir":              {opensslFile, record(map[string]string{"subdir": `{"a": 1}`}), recordUnparsed},
-		"an array url":                  {opensslFile, record(map[string]string{"url": `["https://x"]`}), recordUnparsed},
-		"an object md5":                 {opensslFile, record(map[string]string{"md5": `{}`}), recordUnparsed},
-		"a number subdir is read":       {opensslFile, record(map[string]string{"subdir": `64`}), recordListed},
-		"no build number":               {opensslFile, record(map[string]string{"build_number": ""}), recordUnparsed},
-		"a null build number":           {opensslFile, record(map[string]string{"build_number": `null`}), recordUnparsed},
-		"a string build number":         {opensslFile, record(map[string]string{"build_number": `"0"`}), recordUnparsed},
-		"a fractional build number":     {opensslFile, record(map[string]string{"build_number": `1.5`}), recordUnparsed},
-		"an exponent build number":      {opensslFile, record(map[string]string{"build_number": `1e2`}), recordUnparsed},
-		"an object build number":        {opensslFile, record(map[string]string{"build_number": `{}`}), recordUnparsed},
-		"a boolean build number":        {opensslFile, record(map[string]string{"build_number": `true`}), recordListed},
-		"a negative build number":       {opensslFile, record(map[string]string{"build_number": `-1`}), recordListed},
+		"named for another version":              {"openssl-3.3.2-h39f12f2_0.json", record(nil), recordIgnored},
+		"named for another build":                {"openssl-3.4.0-h0_0.json", record(nil), recordIgnored},
+		"a name that is not a string":            {opensslFile, record(map[string]string{"name": `7`}), recordIgnored},
+		"a null version":                         {opensslFile, record(map[string]string{"version": `null`}), recordIgnored},
+		"no name":                                {opensslFile, record(map[string]string{"name": ""}), recordUnparsed},
+		"no build":                               {opensslFile, record(map[string]string{"build": ""}), recordUnparsed},
+		"a file name with one hyphen":            {"openssl-3.4.0.json", record(nil), recordUnparsed},
+		"not JSON":                               {opensslFile, `{"name": "openssl",`, recordUnparsed},
+		"an array":                               {opensslFile, `["openssl"]`, recordUnparsed},
+		"invalid UTF-8":                          {opensslFile, record(map[string]string{"extra": "\"\xff\""}), recordUnparsed},
+		"nested past the depth limit":            {opensslFile, record(map[string]string{"extra": strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1)}), recordUnparsed},
+		"a name with a space":                    {"open ssl-3.4.0-h39f12f2_0.json", record(map[string]string{"name": `"open ssl"`}), recordDropped},
+		"a version with a credential":            {"openssl-ghp_" + strings.Repeat("a", 36) + "-h39f12f2_0.json", record(map[string]string{"version": `"ghp_` + strings.Repeat("a", 36) + `"`}), recordDropped},
+		"a credential only the file name spells": {"sk-proj-" + strings.Repeat("a", 24) + ".json", record(map[string]string{"name": `"sk"`, "version": `"proj"`, "build": `"` + strings.Repeat("a", 24) + `"`}), recordDropped},
+		"a name longer than the cap":             {strings.Repeat("a", maxNameLen+1) + "-3.4.0-h39f12f2_0.json", record(map[string]string{"name": `"` + strings.Repeat("a", maxNameLen+1) + `"`}), recordDropped},
+		"a hyphenated name is listed":            {"ca-certificates-2024.8.30-hf0a4a13_0.json", record(map[string]string{"name": `"ca-certificates"`, "version": `"2024.8.30"`, "build": `"hf0a4a13_0"`}), recordListed},
+		"an escaped name equal to file":          {opensslFile, record(map[string]string{"name": `"open\u0073sl"`}), recordListed},
+		"another name and no version":            {opensslFile, record(map[string]string{"name": `"other"`, "version": ""}), recordUnparsed},
+		"a UTF-8 byte order mark":                {opensslFile, "\xef\xbb\xbf" + record(nil), recordListed},
+		"an object subdir":                       {opensslFile, record(map[string]string{"subdir": `{"a": 1}`}), recordUnparsed},
+		"an array url":                           {opensslFile, record(map[string]string{"url": `["https://x"]`}), recordUnparsed},
+		"an object md5":                          {opensslFile, record(map[string]string{"md5": `{}`}), recordUnparsed},
+		"a number subdir is read":                {opensslFile, record(map[string]string{"subdir": `64`}), recordListed},
+		"no build number":                        {opensslFile, record(map[string]string{"build_number": ""}), recordUnparsed},
+		"a null build number":                    {opensslFile, record(map[string]string{"build_number": `null`}), recordUnparsed},
+		"a string build number":                  {opensslFile, record(map[string]string{"build_number": `"0"`}), recordUnparsed},
+		"a fractional build number":              {opensslFile, record(map[string]string{"build_number": `1.5`}), recordUnparsed},
+		"an exponent build number":               {opensslFile, record(map[string]string{"build_number": `1e2`}), recordUnparsed},
+		"an object build number":                 {opensslFile, record(map[string]string{"build_number": `{}`}), recordUnparsed},
+		"a boolean build number":                 {opensslFile, record(map[string]string{"build_number": `true`}), recordListed},
+		"a negative build number":                {opensslFile, record(map[string]string{"build_number": `-1`}), recordListed},
 	} {
 		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
 			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)
@@ -150,6 +151,10 @@ func TestParseRecordDropsValues(t *testing.T) {
 		"a channel token": {map[string]string{"channel": `"https://conda.corp.example.com/t/tk-0123-4567/corp/osx-arm64"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a token after a host named t": {map[string]string{"channel": `"https://t/tk-0123-4567/corp"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a token after a host named T, which conda lowercases": {map[string]string{"channel": `"https://T/ak-secret-1234/conda-forge"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a host named T without a path": {map[string]string{"channel": `"https://T"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a name a token could follow": {map[string]string{"channel": `"corp/t"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
@@ -434,6 +439,20 @@ func TestPixiMarkerValid(t *testing.T) {
 	} {
 		if got := pixiMarkerValid([]byte(marker)); got != want {
 			t.Errorf("pixiMarkerValid(%s) = %v, want %v", marker, got, want)
+		}
+	}
+}
+
+// TestPublishWithholdsAJoinedCredential: a name, version and build that each pass their checks
+// but join into a known credential format are not published, in their columns or as source_file.
+func TestPublishWithholdsAJoinedCredential(t *testing.T) {
+	key := strings.Repeat("a", 24)
+	published := publish(row{ProjectPath: "/opt/env", Entry: condaEntry{Name: "sk", Version: "proj",
+		Build: key, RecordFile: "sk-proj-" + key + ".json", Environment: "/opt/env",
+		Source: sourceSystemLocation}})
+	for _, column := range []string{"package_name", "version", "build", "source_file"} {
+		if published[column] != "" {
+			t.Errorf("%s = %q, want it withheld", column, published[column])
 		}
 	}
 }

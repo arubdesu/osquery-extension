@@ -204,7 +204,10 @@ func publish(r row) map[string]string {
 	entry := r.Entry
 	published["package_name"], published["version"], published["build"] = "", "", ""
 	published["source_file"] = ""
-	if validName(entry.Name) && validVersion(entry.Version) && validBuild(entry.Build) {
+	// The three are checked joined as well, as source_file joins them, so a credential format
+	// only their joined form spells is not reported in pieces.
+	if validName(entry.Name) && validVersion(entry.Version) && validBuild(entry.Build) &&
+		credentialFree(entry.Name+"-"+entry.Version+"-"+entry.Build+".json") {
 		published["package_name"], published["version"] = entry.Name, entry.Version
 		published["build"] = entry.Build
 		if entry.RecordFile == entry.Name+"-"+entry.Version+"-"+entry.Build+".json" &&
