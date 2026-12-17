@@ -281,7 +281,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	unsure, differs, pathName := false, false, scan.folder.tool == toolGradle
 	var content distributionContent
 	if scan.folder.tool == toolMaven {
-		undecided, content, pathName = scan.mavenLayout(name, hashRel, dirs, listed, &entry)
+		undecided, content, pathName = scan.mavenLayout(name, hash, hashRel, dirs, listed, &entry)
 	} else {
 		ok, markerUndecided := scan.gradleMarker(name, hashRel)
 		if scan.stopped {
@@ -408,9 +408,16 @@ func versionsAgree(tool string, full, jars []string) bool {
 // require as a file in the directory they move into place: for Maven, mvn, or mvnDebug from
 // mvnwDebug, and mvn.cmd or mvnDebug.cmd from mvnw.cmd, and for mvnd, mvnd.sh or mvnd.cmd.
 var (
-	mavenCommands = []string{"mvn", "mvnDebug", "mvn.cmd", "mvnDebug.cmd"}
-	mvndCommands  = []string{"mvnd.sh", "mvnd.cmd"}
+	mavenCommands        = []string{"mvn", "mvnDebug"}
+	mvndCommands         = []string{"mvnd.sh"}
+	mavenWindowsCommands = []string{"mvn.cmd", "mvnDebug.cmd"}
+	mvndWindowsCommands  = []string{"mvnd.cmd"}
 )
+
+// windowsHashLen is the length of the name only-mvnw.cmd gives a URL directory, the SHA-256 of
+// the URL in hex. The only-script mvnw (hash_string) and the jar (PathAssembler.getHash) use a
+// 32-bit hash in hex, at most 8 digits, so the name's length decides which wrapper wrote it.
+const windowsHashLen = 64
 
 // mavenLayout decides which wrapper wrote a Maven URL directory, sets installed, and reads the
 // version its files state. It returns whether installed is undecided, and whether the directory
@@ -420,7 +427,9 @@ var (
 //     directory, and runs it whenever the URL directory exists. A bin directory with the
 //     command for the tool the name selects as a regular file is this layout, and installed is
 //     1. The command is opened by its path, so a case-insensitive filesystem matches it as the
-//     script's exec does.
+//     script's exec does. A hash of 64 digits is only-mvnw.cmd's, which runs a .cmd command,
+//     and any other is the POSIX script's or the jar's, which never run one, so the hash
+//     selects the commands, and a 64-digit directory without its command is 0, as no jar wrote it.
 //   - The wrapper jar keeps the archive it downloaded, named by the URL's file name, beside the
 //     one directory it unpacks. It downloads the archive again, and replaces the directory, when
 //     the archive is gone, and fails when there is more than one directory
@@ -430,15 +439,21 @@ var (
 // Anything else is 0: the script runs a directory without a command, and the jar downloads again
 // or fails. A candidate command or archive that is a symbolic link, which Files.notExists and
 // `[ -f ]` follow and this scan does not, or that cannot be inspected, leaves installed undecided.
-func (scan *folderScan) mavenLayout(name, hashRel string, dirs []string, listed bool,
+func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, listed bool,
 	entry *wrapperEntry) (undecided bool, content distributionContent, jar bool) {
 	undecided = !listed
 	mvnd := entry.Tool == toolMvnd
+	windows := len(hash) == windowsHashLen
 	// The script runs bin/<command> whatever else the directory holds, so a link or a listing cut
 	// short beside bin does not leave this undecided.
 	if slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") }) {
 		commands := mavenCommands
-		if mvnd {
+		switch {
+		case windows && mvnd:
+			commands = mvndWindowsCommands
+		case windows:
+			commands = mavenWindowsCommands
+		case mvnd:
 			commands = mvndCommands
 		}
 		found, commandUndecided := false, false
@@ -463,7 +478,7 @@ func (scan *folderScan) mavenLayout(name, hashRel string, dirs []string, listed 
 		}
 	}
 	entry.Installed = "0"
-	if len(dirs) != 1 {
+	if windows || len(dirs) != 1 {
 		return undecided, content, false
 	}
 	archives, archiveUndecided := scan.fileNamed(hashRel, nil, func(entry string) (string, bool) {

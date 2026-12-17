@@ -237,6 +237,8 @@ func gradleLib(t *testing.T, dir, base, version string) map[string]string {
 func TestListsDistributionsInTheHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	g, m := ".gradle/wrapper/dists/", ".m2/wrapper/dists/"
+	// only-mvnw.cmd names its directory with the URL's SHA-256.
+	cmdHash := strings.Repeat("0a", 32)
 	layout := map[string]string{
 		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.ok":  "",
 		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.lck": "",
@@ -251,11 +253,11 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/bin":     "/",
 		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": jarWith(t,
 			mavenBuildEntry, "version=3.9.6\n"),
-		m + "apache-maven-3.9.9/7f8e9d0c/bin/mvn":  "#!/bin/sh",
-		m + "apache-maven-3.9.9/7f8e9d0c/lib":      "/",
-		m + "apache-maven-3.9.9/7f8e9d0c/mvnw.url": "https://never.read.example.com/",
-		m + "corp-maven/0a0b0c0d/bin/mvn.cmd":      "@echo off",
-		m + "corp-maven/0a0b0c0d/lib/maven-core-3.9.11.jar": jarWith(t, mavenBuildEntry,
+		m + "apache-maven-3.9.9/7f8e9d0c/bin/mvn":    "#!/bin/sh",
+		m + "apache-maven-3.9.9/7f8e9d0c/lib":        "/",
+		m + "apache-maven-3.9.9/7f8e9d0c/mvnw.url":   "https://never.read.example.com/",
+		m + "corp-maven/" + cmdHash + "/bin/mvn.cmd": "@echo off",
+		m + "corp-maven/" + cmdHash + "/lib/maven-core-3.9.11.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.11\n"),
 	}
 	for _, lib := range []map[string]string{
@@ -295,7 +297,7 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		"gradle 8.7  bin gradle-8.7-bin jkl012 0 1 home .gradle/wrapper/dists",
 		// The only-script mvnw names its directory from the text past the URL's last /, query
 		// included, so a name outside the official rule is not reported.
-		"maven  3.9.11   0a0b0c0d 1 0 home .m2/wrapper/dists",
+		"maven  3.9.11   " + cmdHash + " 1 0 home .m2/wrapper/dists",
 		"maven 3.9.6 3.9.6 bin apache-maven-3.9.6-bin 1a2b3c4d 1 1 home .m2/wrapper/dists",
 		"maven 3.9.9   apache-maven-3.9.9 7f8e9d0c 1 1 home .m2/wrapper/dists",
 	}
@@ -929,5 +931,28 @@ func TestALayoutGradleRejectsDecidesAnUndecidedMarker(t *testing.T) {
 	if strings.Join(got, ",") != "aaa111 0 1,bbb222 0 1,ccc333 0 1,ddd444  0" ||
 		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestMavenHashSelectsTheScript: only-mvnw.cmd names a URL directory with 64 hex digits and runs a
+// .cmd command from it, and the only-script mvnw and the jar name theirs with at most 8 and never
+// run a .cmd command, so the hash decides which commands install a directory, and a 64-digit
+// directory is never in the jar's layout.
+func TestMavenHashSelectsTheScript(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	long := func(digit string) string { return strings.Repeat(digit, 64) }
+	got, _ := homeRows(t, map[string]string{
+		m + "apache-maven-3.9.6/" + long("a") + "/bin/mvn":                        "#!/bin/sh",
+		m + "apache-maven-3.9.6/" + long("b") + "/bin/mvn.cmd":                    "@echo off",
+		m + "apache-maven-3.9.6/1a1a1a1a/bin/mvn.cmd":                             "@echo off",
+		m + "apache-maven-3.9.6-bin/" + long("c") + "/apache-maven-3.9.6-bin.zip": "zip",
+		m + "apache-maven-3.9.6-bin/" + long("c") + "/apache-maven-3.9.6":         "/",
+		m + "maven-mvnd-1.0.2-windows-amd64/" + long("d") + "/bin/mvnd.sh":        "#!/bin/sh",
+		m + "maven-mvnd-1.0.2-windows-amd64/" + long("e") + "/bin/mvnd.cmd":       "@echo off",
+	}, "distribution_hash", "installed", "scan_complete")
+	want := []string{"1a1a1a1a 0 1", long("a") + " 0 1", long("b") + " 1 1", long("c") + " 0 1",
+		long("d") + " 0 1", long("e") + " 1 1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
