@@ -3172,6 +3172,24 @@ func TestPipenvNonStringRepositoryFields(t *testing.T) {
 	if len(result.Entries) != 2 {
 		t.Errorf("%+v, want two rows", result)
 	}
+	// pipenv joins `true` as `True` and `"true"` as written, and `1e0` as `1.0`, so a value of
+	// another type and a string with its JSON text are two packages.
+	for _, values := range [][2]string{{`true`, `"true"`}, {`1e0`, `"1e0"`}, {`["a"]`, `"[\"a\"]"`}} {
+		for _, field := range []string{"ref", "subdirectory"} {
+			result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, ` +
+				`"default": {"demo": {"version": "==1.0", "git": "https://example.com/r", "` + field + `": ` +
+				values[0] + `}}, "develop": {"demo": {"version": "==1.0", "git": "https://example.com/r", "` +
+				field + `": ` + values[1] + `}}}`))
+			types := map[string]bool{}
+			for _, entry := range result.Entries {
+				types[entry.DependencyType] = true
+			}
+			if len(result.Entries) != 2 || !types[dependencyTypeProd] || !types[dependencyTypeDev] {
+				t.Errorf("%s %s and %s: %+v, want a prod row and a dev row", field, values[0],
+					values[1], result.Entries)
+			}
+		}
+	}
 }
 
 // TestPipenvLocalSourcesWithheld: when every source is local, a package any of them may install

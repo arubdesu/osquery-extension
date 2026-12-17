@@ -1269,12 +1269,16 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	// false one is empty, and another is kept as its JSON text for the identity. That is not the
 	// text pipenv joins, so a true `ref` of another type, which may hold a credential, is counted
 	// as a withheld location value, as a string `ref` with a credential is.
+	// In the identity each string is quoted and JSON text of another type is not, so `true` and
+	// `"true"`, which pipenv joins as `True` and `true`, stay two artifacts.
 	selectedOK, referenceJoined := true, true
+	referenceIdentity, subdirectoryIdentity := strconv.Quote(reference), strconv.Quote(subdirectory)
 	if raw := entry.fields["ref"]; vcs != "" && !referenceOK && !jsonFalsy(raw) {
 		reference, referenceJoined = string(bytes.TrimSpace(raw)), false
+		referenceIdentity = reference
 	}
 	if raw := entry.fields["subdirectory"]; vcs != "" && !subdirectoryOK && !jsonFalsy(raw) {
-		subdirectory = string(bytes.TrimSpace(raw))
+		subdirectoryIdentity = string(bytes.TrimSpace(raw))
 	}
 	switch {
 	case vcs != "":
@@ -1359,7 +1363,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 			found.location.Kind = kindRemote
 		}
 		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
-		found.identity = vcs + "+" + repository + "#" + reference + "\x00" + subdirectory
+		found.identity = vcs + "+" + strconv.Quote(repository) + "\x00" + referenceIdentity + "\x00" +
+			subdirectoryIdentity
 	case (filePresent || pathPresent) && urlSchemeRe.MatchString(local):
 		// pipenv gives pip a `file` or `path` the same way, so a URL in either is fetched.
 		found.location, found.locationOK = remoteLocation(local, nil)
