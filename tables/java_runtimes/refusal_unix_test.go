@@ -186,16 +186,20 @@ func TestLinkChainsAndTargets(t *testing.T) {
 }
 
 // TestATruncatedListingComparesItsOwnLinks: the links compared with the directories are the ones
-// in the same truncated listing, so an alias past the limit is neither listed nor counted.
+// in the same truncated listing, so a link past the limit is not read: one leading outside, which
+// would be counted if it were, is not counted, while an alias in the listing is passed over. The
+// listing is sorted by name before the cap, so zz-link is the entry past it.
 func TestATruncatedListingComparesItsOwnLinks(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	folder := filepath.Join(home, ".jdks")
 	testutil.WriteFile(t, filepath.Join(folder, "a-jdk", releaseFile), zuluRelease)
-	for index := range maxEntries - 1 {
+	for index := range maxEntries - 2 {
 		testutil.WriteFile(t, filepath.Join(folder, fmt.Sprintf("m%04d.txt", index)), "")
 	}
-	if err := os.Symlink("a-jdk", filepath.Join(folder, "zz-link")); err != nil {
-		t.Skipf("symlinks unavailable here: %v", err)
+	for name, target := range map[string]string{"b-link": "a-jdk", "zz-link": "/nonexistent/jdk"} {
+		if err := os.Symlink(target, filepath.Join(folder, name)); err != nil {
+			t.Skipf("symlinks unavailable here: %v", err)
+		}
 	}
 	var codes []warnCode
 	rows := readFolder(t, home, intellij)
@@ -317,6 +321,8 @@ func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
 		rows, stopped := rd.read(intellij)
 		if !stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete ||
+			!rows[0].Entry.Found || rows[0].Entry.JavaHome != filepath.Join(folder, "17.0.2") ||
+			!rows[1].Entry.Found || rows[1].Entry.JavaHome != filepath.Join(folder, "zulu", bundleHome) ||
 			(limit == 9 && rows[1].Entry.BundleVersion != "") ||
 			(limit == 10 && rows[1].Entry.BundleVersion != "1") {
 			t.Errorf("limit %d: stopped %v rows %+v, want a stop, both runtimes incomplete and the "+
