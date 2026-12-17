@@ -845,14 +845,18 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		rows = append(rows, row{Home: root, ProjectPath: filepath.Join(root, dir),
 			SourceFile: sourceFile, Warning: w})
 	}
-	// ancestors are the findings about each base location and its envs directory, keyed by the
-	// base's absolute path, whether or not the constraint names the base itself.
-	ancestors := make(map[string][]row)
-	noteAncestor := func(base, dir, sourceFile string, w projectscan.Warning) {
+	// reasons are the findings that left a named path unread, keyed by absolute path: a finding
+	// that stopped a base location from being read, under the base, which applies to the base and
+	// to each directory in its envs directory, and the environment cap, under each named
+	// environment it left out. A finding about the envs directory's listing, such as a sibling
+	// that is a refused link, does not stop a named environment from being read, as each is read
+	// by name, and is not one of them.
+	reasons := make(map[string][]row)
+	noteBase := func(base string, w projectscan.Warning) {
 		abs := filepath.Join(root, base)
-		ancestors[abs] = append(ancestors[abs], row{Home: root, SourceFile: sourceFile, Warning: w})
-		if q.wants(filepath.Join(root, dir)) || q.pathFilter == nil {
-			note(dir, sourceFile, w)
+		reasons[abs] = append(reasons[abs], row{Home: root, Warning: w})
+		if q.wants(abs) {
+			note(base, "", w)
 		}
 	}
 	for _, base := range rels {
@@ -866,14 +870,14 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		}
 		readable, finding := probeDir(root, base, fsscan.ClassNone)
 		if finding != nil {
-			noteAncestor(base, base, "", *finding)
+			noteBase(base, *finding)
 		}
 		if !readable || !cont() {
 			continue
 		}
 		owner, present, err := systemOwner(root, base)
 		if err != nil {
-			noteAncestor(base, base, "", readFailure(err, 0))
+			noteBase(base, readFailure(err, 0))
 		}
 		if !present {
 			continue
@@ -883,19 +887,38 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		if listEnvs && cont() {
 			listEnvironments(root, envs, sourceSystemLocation, fsscan.ClassNone, found,
 				func(dir, sourceFile string, w projectscan.Warning) {
-					noteAncestor(base, dir, sourceFile, w)
+					if q.wants(filepath.Join(root, dir)) {
+						note(dir, sourceFile, w)
+					}
 				})
 			// An environment the constraint names is read though the listing did not name it,
-			// so a link, which the listing counts and leaves out, is refused as itself.
+			// so a link, which the listing counts and leaves out, is refused as itself. The
+			// paths are added in order, so the environment cap leaves out the same ones on every
+			// run.
+			named := make([]string, 0, len(q.pathFilter))
 			for path := range q.pathFilter {
 				if filepath.Dir(path) == filepath.Join(root, envs) {
-					found.add(filepath.Join(envs, filepath.Base(path)), sourceSystemLocation)
+					named = append(named, path)
 				}
+			}
+			sort.Strings(named)
+			for _, path := range named {
+				found.add(filepath.Join(envs, filepath.Base(path)), sourceSystemLocation)
 			}
 		}
 		if found.truncated {
-			note(envs, "", projectscan.Warning{Code: warnEnvironmentsTruncated,
-				Limit: maxEnvironmentsPerHome})
+			capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}
+			note(envs, "", capped)
+			// Each named path the cap left out is answered with the cap.
+			listed := make(map[string]struct{}, len(found.environments))
+			for _, env := range found.environments {
+				listed[env.abs] = struct{}{}
+			}
+			for path := range q.pathFilter {
+				if _, read := listed[path]; !read && filepath.Dir(path) == filepath.Join(root, envs) {
+					reasons[path] = append(reasons[path], row{Home: root, Warning: capped})
+				}
+			}
 		}
 		for _, env := range found.environments {
 			if out.full() {
@@ -920,16 +943,16 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		rows = append(rows, row{Home: root, Warning: projectscan.Warning{Code: code}})
 	}
 	kept := keepWithin(rows, remaining)
-	return q.answerNamedSystemPaths(kept, root, rels, ancestors)
+	return q.answerNamedSystemPaths(kept, root, rels, reasons)
 }
 
 // answerNamedSystemPaths returns rows with a row for each path the constraint names at a system
 // location that no row has as its project_path, and the named paths at a system location, which
 // the system rows answer instead of the warning that a path is in no scanned home. Such a path
-// gets the findings about its base location and envs directory, or else the stop and cap findings
-// that left it unread, or else warnSystemPathNoRows.
+// gets the findings in reasons that left it or its base location unread, or else the stop and cap
+// findings that left it unread, or else warnSystemPathNoRows.
 func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
-	ancestors map[string][]row) ([]row, map[string]struct{}) {
+	reasons map[string][]row) ([]row, map[string]struct{}) {
 	answered := make(map[string]struct{})
 	if q.pathFilter == nil {
 		return rows, answered
@@ -964,14 +987,17 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 		if _, has := withRows[path]; has {
 			continue
 		}
-		reasons := ancestors[base]
-		if len(reasons) == 0 {
-			reasons = stops
+		unread := append([]row(nil), reasons[path]...)
+		if path != base {
+			unread = append(unread, reasons[base]...)
 		}
-		if len(reasons) == 0 {
-			reasons = []row{{Home: root, Warning: projectscan.Warning{Code: warnSystemPathNoRows}}}
+		if len(unread) == 0 {
+			unread = stops
 		}
-		for _, reason := range reasons {
+		if len(unread) == 0 {
+			unread = []row{{Home: root, Warning: projectscan.Warning{Code: warnSystemPathNoRows}}}
+		}
+		for _, reason := range unread {
 			reason.ProjectPath, reason.NamedPath = path, true
 			rows = append(rows, reason)
 		}

@@ -2,6 +2,7 @@ package conda_packages
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -649,5 +650,59 @@ func TestANamedSystemPathNotReadForGetsNoSystemRow(t *testing.T) {
 	}
 	if got := newQuery(map[string]struct{}{token: {}, long: {}, unclean: {}, named: {}}).pathFilter; !reflect.DeepEqual(got, map[string]struct{}{named: {}}) {
 		t.Errorf("pathFilter = %v, want only the clean, unredacted path", got)
+	}
+}
+
+// TestANamedSystemPathGetsOnlyItsOwnReasons: a refused link beside a named environment in the
+// envs directory is not a reason the named base or environment has no rows, and a named
+// environment the environment cap left out is answered with the cap, the same one on every run.
+func TestANamedSystemPathGetsOnlyItsOwnReasons(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join("opt", "anaconda3")
+	systemAt(t, root, base)
+	named := filepath.Join(root, base)
+	envs := filepath.Join(named, envsDir)
+	if err := os.MkdirAll(envs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codes := func(rows []row, path string) []warnCode {
+		var out []warnCode
+		for _, r := range rows {
+			if r.ProjectPath == path && r.NamedPath {
+				out = append(out, r.Warning.Code)
+			}
+		}
+		return out
+	}
+	deadline := time.Now().Add(time.Minute)
+	limits := projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}
+	if runtime.GOOS != "windows" {
+		real := filepath.Join(root, "real")
+		writeRecord(t, real, "zlib", "1.3.1", "h8359307_2")
+		if err := os.Symlink(real, filepath.Join(envs, "other")); err != nil {
+			t.Fatal(err)
+		}
+		absent := filepath.Join(envs, "absent")
+		rows, _ := newQuery(map[string]struct{}{named: {}, absent: {}}).systemRows(
+			context.Background(), deadline, limits)
+		for _, path := range []string{named, absent} {
+			if got := codes(rows, path); !reflect.DeepEqual(got, []warnCode{warnSystemPathNoRows}) {
+				t.Errorf("%s: codes %q, want only %s", path, got, warnSystemPathNoRows)
+			}
+		}
+	}
+	filter := make(map[string]struct{})
+	for index := range maxEnvironmentsPerHome + 1 {
+		filter[filepath.Join(envs, fmt.Sprintf("env%04d", index))] = struct{}{}
+	}
+	for range 3 {
+		rows, _ := newQuery(filter).systemRows(context.Background(), deadline, limits)
+		last := filepath.Join(envs, fmt.Sprintf("env%04d", maxEnvironmentsPerHome))
+		if got := codes(rows, last); !reflect.DeepEqual(got, []warnCode{warnEnvironmentsTruncated}) {
+			t.Fatalf("%s: codes %q, want only %s", last, got, warnEnvironmentsTruncated)
+		}
+		if got := codes(rows, filepath.Join(envs, "env0000")); !reflect.DeepEqual(got, []warnCode{warnSystemPathNoRows}) {
+			t.Fatalf("env0000: codes %q, want only %s", got, warnSystemPathNoRows)
+		}
 	}
 }
