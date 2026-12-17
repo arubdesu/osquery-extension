@@ -428,7 +428,9 @@ func (scan *folderScan) mavenLayout(name, hashRel string, dirs []string, listed 
 	entry *wrapperEntry) (undecided bool, content distributionContent, jar bool) {
 	undecided = !listed
 	mvnd := entry.Tool == toolMvnd
-	if listed && slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") }) {
+	// The script runs bin/<command> whatever else the directory holds, so a link or a listing cut
+	// short beside bin does not leave this undecided.
+	if slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") }) {
 		commands := mavenCommands
 		if mvnd {
 			commands = mvndCommands

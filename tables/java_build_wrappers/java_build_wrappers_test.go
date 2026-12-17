@@ -888,3 +888,22 @@ func TestAnUnreadMarkerBesideARegularOneIsUndecided(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }
+
+// TestAnUnrelatedLinkBesideMavenBin: the only-script mvnw runs bin/mvn whatever else the
+// directory holds, so a link beside bin leaves the distribution installed with its version.
+func TestAnUnrelatedLinkBesideMavenBin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	m := ".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/"
+	homeLayout(t, home, map[string]string{m + "bin/mvn": "#!/bin/sh",
+		m + "lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"), "elsewhere": ""})
+	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+"NOTICE"))); err != nil {
+		t.Fatal(err)
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "distribution_version", "installed", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a 3.9.6 1 1" || found != "" {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
