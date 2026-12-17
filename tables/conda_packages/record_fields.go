@@ -266,10 +266,14 @@ const (
 )
 
 // minRefusedTimestamp is the least int whose true division by 1000 raises OverflowError:
-// 1000 * (2**1024 - 2**970). long_true_divide (Objects/longobject.c in CPython) rounds the exact
-// quotient to 53 bits, half to even, and raises when the result is 2**1024. The largest float is
-// 2**1024 - 2**971, whose last bit is odd, so a quotient halfway between it and 2**1024 rounds up
-// and raises, and any quotient below that rounds to a float.
+// 1000 * (2**1024 - 2**970). `val /= 1000` divides an int by an int, which is long_true_divide
+// (Objects/longobject.c at CPython v3.13.5, lines 4493 to 4747). An int this large is not small
+// enough for its fast path, so it computes x, the quotient shifted to 55 or 56 bits with the bits
+// shifted out and the remainder kept as an inexact flag, and rounds x to 53 bits half to even
+// (lines 4717 to 4722: a round up when the half bit is set and the inexact flag, a lower bit or
+// the last kept bit is), and raises when the rounded quotient is 2**1024 (lines 4731 to 4734). The
+// largest float is 2**1024 - 2**971, whose last bit is odd, so a quotient exactly halfway between
+// it and 2**1024 rounds up and raises, and any quotient below that rounds to a float.
 var minRefusedTimestamp = func() *big.Int {
 	limit := new(big.Int).Lsh(big.NewInt(1), 1024)
 	limit.Sub(limit, new(big.Int).Lsh(big.NewInt(1), 970))

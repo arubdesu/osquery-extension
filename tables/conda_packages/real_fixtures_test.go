@@ -89,9 +89,16 @@ func TestRealFixtureEnvironments(t *testing.T) {
 		!strings.HasSuffix(got[2], "[count=1]") {
 		t.Errorf("warnings = %q, want the outside prefix, the relinks and corp-tool's channel", got)
 	}
+	// The fixture's one credential is corp-tool's anaconda.org token, checked as that exact
+	// value, so a temporary directory whose name holds a word such as TOKEN is not taken for it.
+	fixture, err := os.ReadFile(filepath.Join("testdata", "home", "miniforge3", condaMetaDir,
+		"corp-tool-1.0.2-0.json"))
+	if err != nil || strings.Count(string(fixture), fixtureToken) != 2 {
+		t.Fatalf("the corp-tool fixture does not state %s in its channel and url: %v", fixtureToken, err)
+	}
 	for _, r := range rows {
 		for column, value := range r {
-			if strings.Contains(value, "tk-0123-4567") || strings.Contains(value, "TOKEN") {
+			if strings.Contains(value, fixtureToken) {
 				t.Errorf("%s column reports the channel token: %q", column, value)
 			}
 		}
@@ -116,3 +123,6 @@ func TestRealFixtureEnvironments(t *testing.T) {
 		}
 	}
 }
+
+// fixtureToken is the anaconda.org token in the corp-tool fixture's channel and url.
+const fixtureToken = "tk-0123-4567"
