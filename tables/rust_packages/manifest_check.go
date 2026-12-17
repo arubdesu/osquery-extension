@@ -29,11 +29,11 @@ var (
 	// rustVersionRe is a rust-version RustVersion reads: one to three numbers, no pre-release.
 	rustVersionRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){0,2}$`)
 	// comparatorRe is one comparator of a version requirement in the form the semver crate reads:
-	// an operator and a full or partial version, or a version ending in `*` with no operator. A
-	// numeric pre-release identifier has no leading zero.
+	// an operator and a full or partial version, or a version ending in `.*` with no operator. A
+	// numeric pre-release identifier has no leading zero. A bare `*` is read only on its own.
 	comparatorRe = regexp.MustCompile(`^(?:(?:=|>=?|<=?|~|\^)? *` + number + `(?:\.` + number +
 		`(?:\.` + number + `(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?)?)?` +
-		`|\*|` + number + `\.\*|` + number + `\.` + number + `\.\*)$`)
+		`|` + number + `\.\*|` + number + `\.` + number + `\.\*)$`)
 	// targetNameRe and libNameRe are the target names this table takes.
 	targetNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	libNameRe    = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
@@ -68,10 +68,19 @@ func isASCII(text string) bool {
 	return true
 }
 
-// versionRequirement reports whether text is a version requirement the semver crate reads:
-// comparators separated by commas, with spaces around them.
+// maxComparators is the most comparators this table takes in one version requirement, well under
+// the semver crate's limit of 32 (MAX_COMPARATORS).
+const maxComparators = 16
+
+// versionRequirement reports whether text is a version requirement the semver crate reads: a bare
+// `*` on its own, or at most maxComparators comparators separated by commas, with spaces around
+// them. The semver crate refuses a bare `*` beside another comparator
+// (WildcardNotTheOnlyComparator).
 func versionRequirement(text string) bool {
-	if strings.TrimSpace(text) == "" {
+	if strings.Trim(text, " ") == "*" {
+		return true
+	}
+	if strings.TrimSpace(text) == "" || strings.Count(text, ",") >= maxComparators {
 		return false
 	}
 	for comparator := range strings.SplitSeq(text, ",") {
@@ -167,7 +176,9 @@ func oneOf(values ...string) valueCheck {
 }
 
 // packageFields are the [package] keys this table takes other than name, version, workspace and
-// metadata, which readPackageTable reads, and their types. inheritableFields are the ones
+// metadata, which readPackageTable reads, and their types. The `auto` target keys are not among
+// them: with all of them false and no [lib] or [[bin]] Cargo finds no target and refuses the
+// package, and which targets the others leave depends on the files. inheritableFields are the ones
 // [workspace.package] may give a member with `{ workspace = true }`, version included.
 var (
 	packageFields = map[string]valueCheck{
@@ -175,8 +186,7 @@ var (
 		"categories": stringsV, "exclude": stringsV, "include": stringsV, "description": stringV,
 		"homepage": stringV, "documentation": stringV, "license": stringV, "license-file": stringV,
 		"repository": stringV, "readme": stringBoolV, "publish": stringsBoolV, "build": buildV,
-		"autolib": boolV, "autobins": boolV, "autoexamples": boolV, "autotests": boolV,
-		"autobenches": boolV, "resolver": resolverV,
+		"resolver": resolverV,
 	}
 	inheritableFields = map[string]bool{
 		"version": true, "edition": true, "rust-version": true, "authors": true, "keywords": true,
@@ -325,18 +335,19 @@ func checkProfiles(value any) manifestVerdict {
 		switch name {
 		case "dev", "release", "test", "bench":
 		default:
-			return manifestUnresolved
+			verdict = worse(verdict, manifestUnresolved)
+			continue
 		}
 		settings, isTable := profile.(map[string]any)
 		if !isTable {
 			return manifestMalformed
 		}
 		for key, setting := range settings {
-			check, known := checks[key]
-			if !known {
-				return manifestUnresolved
+			if check, known := checks[key]; known {
+				verdict = worse(verdict, check(setting))
+			} else {
+				verdict = worse(verdict, manifestUnresolved)
 			}
-			verdict = worse(verdict, check(setting))
 		}
 	}
 	return verdict
@@ -361,7 +372,7 @@ func checkTarget(value any, lib bool, seen map[string]bool) manifestVerdict {
 		if check, known := targetFields[key]; known {
 			verdict = worse(verdict, check(setting))
 		} else if key != "name" {
-			return manifestUnresolved
+			verdict = worse(verdict, manifestUnresolved)
 		}
 	}
 	nameValue, named := table["name"]
@@ -372,15 +383,15 @@ func checkTarget(value any, lib bool, seen map[string]bool) manifestVerdict {
 	case named && !isString:
 		return manifestMalformed
 	case lib && !libNameRe.MatchString(name), !lib && !targetNameRe.MatchString(name):
-		return manifestUnresolved
+		return worse(verdict, manifestUnresolved)
 	}
 	if !lib {
 		switch name {
 		case "deps", "examples", "build", "incremental":
-			return manifestUnresolved
+			return worse(verdict, manifestUnresolved)
 		}
 		if seen[name] {
-			return manifestUnresolved
+			return worse(verdict, manifestUnresolved)
 		}
 		seen[name] = true
 	}

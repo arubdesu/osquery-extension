@@ -958,3 +958,81 @@ func TestManifestNamesAndTablesCargoMayAccept(t *testing.T) {
 		}
 	}
 }
+
+// TestRound4ManifestNarrowing: forms the allowlist read as complete that Cargo refuses or reads by
+// rules this table does not port, each unresolved now: a path dependency whose `..` segments go
+// above the filesystem root, where normalize_path stops, and back into the project, a path
+// dependency that is not plain relative segments in a workspace of one, a bare `*` beside another
+// comparator or more comparators than the cap, and an `auto` target key.
+func TestRound4ManifestNarrowing(t *testing.T) {
+	sub := "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n[dependencies]\nidna = \"1\"\n"
+	member := func(path string) string {
+		return "[package]\nname = \"m\"\nversion = \"0.1.0\"\n[dependencies]\nsub = { path = \"" + path + "\" }\n"
+	}
+	lockData := cargoLock(lockPackage("m", "0.1.0", "", "sub"), lockPackage("sub", "0.1.0", "", "idna"),
+		registryPackage("idna", "1.0.3"))
+	for name, path := range map[string]string{
+		"above the filesystem root and back": "../../../../a/ws/sub",
+		"to the filesystem root and back":    "../../../a/ws/sub",
+	} {
+		reader := memoryReader(map[string]string{cargoManifestFile: "[workspace]\nmembers = [\"m\"]\n",
+			"m/Cargo.toml": member(path), "sub/Cargo.toml": sub}, nil, 100)
+		reader.root = "/a/ws"
+		lock, got := related(t, lockData, reader)
+		if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+			lock.manifestFindings[0].Code != warnManifestUnresolved {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+	lockData = cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	for name, manifest := range map[string]string{
+		"an empty path in a workspace of one":    pkg + "[dependencies]\nidna = { path = \"\" }\n",
+		"a . segment in a workspace of one":      pkg + "[dependencies]\nidna = { path = \"./idna\" }\n",
+		"an absolute path in a workspace of one": pkg + "[dependencies]\nidna = { path = \"/srv/idna\" }\n",
+		"a path back into the root":              pkg + "[dependencies]\nidna = { path = \"../project/idna\" }\n",
+		"a bare * after a comparator":            pkg + "[dependencies]\nidna = \">=1.0, *\"\n",
+		"a bare * before a comparator":           pkg + "[dependencies]\nidna = \"*, >=1\"\n",
+		"a bare * in a table":                    pkg + "[dependencies]\nidna = { version = \"<2, *\" }\n",
+		"more comparators than the cap": pkg + "[dependencies]\nidna = \"" +
+			strings.Repeat(">=1.0, ", 16) + "<2\"\n",
+		"autobins":                  pkg + "autobins = false\n[dependencies]\nidna = \"1\"\n",
+		"every auto key false":      pkg + "autolib = false\nautobins = false\nautoexamples = false\nautotests = false\nautobenches = false\n[dependencies]\nidna = \"1\"\n",
+		"autotests beside a binary": pkg + "autotests = true\n[dependencies]\nidna = \"1\"\n[[bin]]\nname = \"tool\"\n",
+	} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+		if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+			lock.manifestFindings[0].Code != warnManifestUnresolved {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+	for _, requirement := range []string{"*", " * ", ">=1, <2", "1.*", strings.Repeat("1, ", 15) + "1"} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: pkg +
+			"[dependencies]\nidna = \"" + requirement + "\"\n"}, nil, 100))
+		if !lock.related || got["idna@1.0.3"] != "direct_root/prod" {
+			t.Errorf("%q: rows = %v, findings = %v, want idna direct", requirement, got, lock.manifestFindings)
+		}
+	}
+}
+
+// TestManifestVerdictDoesNotDependOnKeyOrder: a manifest with a value Cargo refuses beside a key
+// outside the subset is malformed on every parse, whatever order Go iterates its tables in.
+func TestManifestVerdictDoesNotDependOnKeyOrder(t *testing.T) {
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	for _, text := range []string{
+		"[package]\nname = \"app\"\nversion = 123\nauthors = { workspace = false }\n",
+		pkg + "[profile]\ndev = \"bad\"\ncustom = {}\n",
+		pkg + "[profile.dev]\ndebug-assertions = \"x\"\nunknown = 1\n",
+		pkg + "[dependencies]\nidna = { version = \"1\", optional = \"yes\", registry = \"x\" }\n",
+		pkg + "[dependencies]\nidna = { workspace = true, optional = \"yes\", registry = \"x\" }\n",
+		pkg + "[lib]\ntest = \"no\"\ncrate-type = [\"rlib\"]\n",
+		pkg + "[[bin]]\nname = \"build\"\ntest = \"no\"\n",
+	} {
+		for range 200 {
+			if _, verdict := parseManifest([]byte(text)); verdict != manifestMalformed {
+				t.Errorf("%q: verdict %d, want malformed", text, verdict)
+				break
+			}
+		}
+	}
+}

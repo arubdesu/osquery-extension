@@ -248,6 +248,9 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 	return verdict
 }
 
+// Each check below takes the worst verdict of every key, rather than returning at the first key
+// outside the subset, so the verdict does not depend on the order Go iterates a map in.
+
 // readPackageTable reads [package]: a name in the package name grammar, a version that is a
 // semantic version, `{ workspace = true }` or absent, `package.workspace`, any `metadata`, and the
 // keys packageFields names, each its value or `{ workspace = true }` for one inheritableFields
@@ -272,7 +275,8 @@ func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 			verdict = worse(verdict, stringV(field))
 		case isTable && inheritableFields[key]:
 			if len(inherit) != 1 || inherit["workspace"] != true {
-				return manifestUnresolved
+				verdict = worse(verdict, manifestUnresolved)
+				continue
 			}
 			manifest.inherits = append(manifest.inherits, key)
 			if key == "version" {
@@ -426,7 +430,7 @@ func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdi
 			case "optional", "default-features":
 				verdict = worse(verdict, boolV(value))
 			default:
-				return manifestUnresolved
+				verdict = worse(verdict, manifestUnresolved)
 			}
 		}
 		dep.inherited, dep.pkg, dep.source = true, "", "inherited"
@@ -468,7 +472,8 @@ func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdi
 			dep.optional = dep.optional || key == "optional" && flag
 			continue
 		default:
-			return manifestUnresolved
+			verdict = worse(verdict, manifestUnresolved)
+			continue
 		}
 		verdict = worse(verdict, verdictOf(isString))
 	}
@@ -552,9 +557,13 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 		if root.workspaceKey {
 			return workspaceResult{verdict: manifestUnresolved}
 		}
-		// An inherited dependency or key needs a workspace, and Cargo refuses one without.
+		// An inherited dependency or key needs a workspace, and Cargo refuses one without. A path
+		// dependency is checked as a member's is, though it is no member here.
 		for _, dep := range root.deps {
 			if dep.inherited {
+				return workspaceResult{verdict: manifestUnresolved}
+			}
+			if _, _, ok := resolvePath(reader.root, ".", dep.path); dep.hasPath && !ok {
 				return workspaceResult{verdict: manifestUnresolved}
 			}
 		}
@@ -707,7 +716,7 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 		if !dep.hasPath {
 			continue
 		}
-		target, outside, ok := finder.resolve(base, dep.path)
+		target, outside, ok := resolvePath(finder.reader.root, base, dep.path)
 		if !ok {
 			finder.verdict = manifestUnresolved
 			return false
@@ -723,33 +732,55 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 // resolve returns a path dependency's directory relative to the project root, as a clean
 // slash-separated path, lexically as normalize_path does, or reports it outside the root, which
 // Cargo does not make a member. A path that is not plain relative segments (relativePath, `..`
-// allowed) is not resolved, nor is one that leaves the root and comes back into it, which Cargo
-// compares by the root's absolute path.
-func (finder *memberFinder) resolve(base, path string) (dir string, outside, ok bool) {
+// allowed) is not resolved, nor is one whose `..` segments go above the filesystem root, where
+// normalize_path stops, nor one that leaves the root and comes back into it, which Cargo
+// compares by the root's absolute path. The comparison folds case, so a path that may come back
+// into the root on a case-insensitive filesystem is not resolved either.
+func resolvePath(root, base, path string) (dir string, outside, ok bool) {
 	if !relativePath(path, true) {
 		return "", false, false
 	}
-	depth, left := 0, false
+	depth, lowest := 0, 0
 	if base != "." {
 		depth = strings.Count(base, "/") + 1
 	}
-	rootName := filepath.Base(finder.reader.root)
+	rootName := filepath.Base(root)
 	for segment := range strings.SplitSeq(path, "/") {
 		switch {
 		case segment == "..":
 			depth--
-			left = left || depth < 0
-		case depth == -1 && (finder.reader.root == "" || segment == rootName):
+			lowest = min(lowest, depth)
+		case depth == -1 && (root == "" || strings.EqualFold(segment, rootName)):
 			// In the root's parent, the root's own name goes back into it.
 			return "", false, false
 		default:
 			depth++
 		}
 	}
-	if left {
+	if lowest == 0 {
+		return path2slash(base, path), false, true
+	}
+	if root == "" {
+		// With no root to compare, only a path that stays in the root's parent is decided.
+		if lowest < -1 {
+			return "", false, false
+		}
 		return "", true, true
 	}
-	return path2slash(base, path), false, true
+	// The root's own depth below the filesystem root bounds how far `..` may go.
+	rootPath := filepath.Clean(root)
+	parts := strings.FieldsFunc(rootPath[len(filepath.VolumeName(rootPath)):], func(char rune) bool {
+		return char == filepath.Separator || char == '/'
+	})
+	if -lowest > len(parts) {
+		return "", false, false
+	}
+	joined := filepath.Clean(filepath.Join(rootPath, filepath.FromSlash(base), filepath.FromSlash(path)))
+	if strings.EqualFold(joined, rootPath) ||
+		len(joined) > len(rootPath) && strings.EqualFold(joined[:len(rootPath)+1], rootPath+string(filepath.Separator)) {
+		return "", false, false
+	}
+	return "", true, true
 }
 
 // path2slash joins a slash-separated directory and a relative path and cleans the result.
