@@ -345,6 +345,18 @@ func signatureRefused(command, commandSize uint32, signed bool) bool {
 	return command == loadCodeSig && !signed && commandSize != linkeditCmdSize
 }
 
+// versionCommand reports whether the load command is LC_BUILD_VERSION or an LC_VERSION_MIN
+// command. parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c refuses a second of these,
+// counted together, whatever their sizes.
+func versionCommand(command uint32) bool {
+	switch command {
+	case loadBuildVersion, loadVersionMinMacOS, loadVersionMinIPhoneOS, loadVersionMinTVOS,
+		loadVersionMinWatchOS:
+		return true
+	}
+	return false
+}
+
 // abi64 reports whether a thin Mach-O header's CPU type has CPU_ARCH_ABI64, which is how
 // parse_machfile decides the width of the segment commands it accepts.
 func abi64(header []byte) bool {
@@ -404,7 +416,7 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 	if err := readFull(image, commands, int64(headerSize)); err != nil {
 		return false, err
 	}
-	offset, found, signed := uint32(0), false, false
+	offset, found, signed, versioned := uint32(0), false, false, false
 	for index := uint32(0); index < commandCount; index++ {
 		if commandBytes-offset < 8 {
 			return false, nil
@@ -415,10 +427,11 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 			return false, nil
 		}
 		if commandRefused(commands[offset:offset+commandSize], abi64(header[:]), size) ||
-			signatureRefused(command, commandSize, signed) {
+			signatureRefused(command, commandSize, signed) || (versioned && versionCommand(command)) {
 			return false, nil
 		}
 		signed = signed || command == loadCodeSig
+		versioned = versioned || versionCommand(command)
 		if command == segmentCommand {
 			// commandRefused has checked that the sections fit the command.
 			sections := binary.LittleEndian.Uint32(commands[offset+segmentSize-8:])
@@ -608,7 +621,7 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 		return Signature{}, err
 	}
 	var signature []byte
-	offset := uint32(0)
+	offset, versioned := uint32(0), false
 	for index := uint32(0); index < commandCount; index++ {
 		// parse_machfile: each command is at least a struct load_command and ends inside the
 		// table.
@@ -623,9 +636,11 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 		if commandRefused(commands[offset:offset+commandSize], abi64(header[:]), size) {
 			return Signature{Status: StatusMalformed}, nil
 		}
-		if signatureRefused(command, commandSize, signature != nil) {
+		if signatureRefused(command, commandSize, signature != nil) ||
+			(versioned && versionCommand(command)) {
 			return Signature{Status: StatusMalformed}, nil
 		}
+		versioned = versioned || versionCommand(command)
 		if command == loadCodeSig && signature == nil {
 			signature = commands[offset : offset+commandSize]
 		}

@@ -1361,6 +1361,44 @@ func TestShortVersionCommandsAreRefused(t *testing.T) {
 	}
 }
 
+// TestASecondVersionCommandIsRefused: parse_machfile and load_version in xnu-12377.121.6
+// bsd/kern/mach_loader.c refuse a second LC_BUILD_VERSION or LC_VERSION_MIN command, counted
+// together, even when both are full size, so Read reports malformed and HasSection no section,
+// while one version command is accepted.
+func TestASecondVersionCommandIsRefused(t *testing.T) {
+	command := func(kind uint32, size int) []byte {
+		out := make([]byte, size)
+		binary.LittleEndian.PutUint32(out[0:], kind)
+		binary.LittleEndian.PutUint32(out[4:], uint32(size))
+		return out
+	}
+	build, minimum := command(loadBuildVersion, 24), command(loadVersionMinMacOS, 16)
+	for name, test := range map[string]struct {
+		commands [][]byte
+		want     Status
+	}{
+		"LC_BUILD_VERSION alone":                     {[][]byte{build}, StatusAdhoc},
+		"LC_BUILD_VERSION and LC_VERSION_MIN":        {[][]byte{build, minimum}, StatusMalformed},
+		"two LC_VERSION_MIN_MACOSX":                  {[][]byte{minimum, minimum}, StatusMalformed},
+		"LC_VERSION_MIN_MACOSX and LC_BUILD_VERSION": {[][]byte{minimum, build}, StatusMalformed},
+	} {
+		extra := bytes.Join(test.commands, nil)
+		signed := signedWithCommand(extra)
+		binary.LittleEndian.PutUint32(signed[16:], uint32(1+len(test.commands)))
+		if got, err := read(t, signed, HostAppleSilicon); err != nil || got.Status != test.want {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, test.want)
+		}
+		image := append(segmentImage(1, "__go_buildinfo"), extra...)
+		binary.LittleEndian.PutUint32(image[16:], uint32(1+len(test.commands)))
+		binary.LittleEndian.PutUint32(image[20:], binary.LittleEndian.Uint32(image[20:])+
+			uint32(len(extra)))
+		found, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo")
+		if err != nil || found != (test.want == StatusAdhoc) {
+			t.Errorf("%s: HasSection = %v %v", name, found, err)
+		}
+	}
+}
+
 // TestASegmentPastTheImageIsRefused: load_segment in xnu-12377.121.6 bsd/kern/mach_loader.c
 // refuses a segment whose file range ends past the image or overflows, so Read reports malformed
 // and HasSection no section, while a segment inside the image, an empty one included, is kept.
