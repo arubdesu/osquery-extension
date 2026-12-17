@@ -60,7 +60,7 @@ var (
 	// mavenSnapshotBuildRe is the timestamp and build number of a Maven snapshot archive's
 	// version, which the files inside it state as -SNAPSHOT.
 	mavenSnapshotBuildRe = regexp.MustCompile(`-[0-9]{8}\.[0-9]{6}-[0-9]+$`)
-	mvndVersionRe = regexp.MustCompile(
+	mvndVersionRe        = regexp.MustCompile(
 		`^[0-9]+\.[0-9]+(\.[0-9]+)?(-(m[0-9]+|alpha-[0-9]+|beta-[0-9]+|rc-[0-9]+))*$`)
 	sha256Re = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
