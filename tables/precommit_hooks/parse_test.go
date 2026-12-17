@@ -985,6 +985,8 @@ func TestUnreadableYAML(t *testing.T) {
 		"comma after a tag after a quoted key": {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
 		"comma after a tag after a line break": {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
 		"comment in a %TAG prefix":             {"%TAG !e! !!#c\n---\n" + hook("a"), want{1, 1}},
+		"tab after a tag":                      {hook("!!str\ta"), want{1, 5}},
+		"tab after a verbatim tag":             {hook("!<tag:yaml.org,2002:str>\ta"), want{1, 5}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||

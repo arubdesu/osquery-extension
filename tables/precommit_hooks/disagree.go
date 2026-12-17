@@ -29,6 +29,7 @@ import (
 //     refuses.
 //
 // A file yaml.v3 loads is checked for:
+//   - a tag followed by a tab, which libyaml accepts and PyYAML's pure-Python loader refuses.
 //   - a node whose tag yaml.v3 reads differently from the source as libyaml reads it (sourceTag),
 //     such as `[!!str, ok]`, where yaml.v3 takes the comma into the tag.
 //   - a tag with a percent-decoded NUL, which libyaml ends at the NUL, as it joins the handle's
@@ -136,8 +137,12 @@ func (build *construction) loadedDisagreement(root *yaml.Node) (count, line int)
 		if node.Style&yaml.TaggedStyle == 0 {
 			continue
 		}
-		differs := strings.IndexByte(node.Tag, 0) >= 0
-		if source := build.sourceTag(node); !differs && source != "" {
+		if build.prefixes == nil {
+			build.prefixes = tagPrefixes(build.data)
+		}
+		text := build.tagText(node)
+		differs := strings.IndexByte(node.Tag, 0) >= 0 || tabAfterTag(text)
+		if source := expandTag(text, build.prefixes); !differs && source != "" {
 			differs = shortTag(source) != node.Tag
 		}
 		if differs {
@@ -147,4 +152,34 @@ func (build *construction) loadedDisagreement(root *yaml.Node) (count, line int)
 		}
 	}
 	return count, line
+}
+
+// tabAfterTag reports whether the tag text starts with is followed by a tab, which libyaml and
+// yaml.v3 accept as the white space after a tag and PyYAML's pure-Python scanner refuses, as its
+// scan_tag takes only a space or a line break there. The tag ends where libyaml's does: at the `>`
+// of a verbatim tag, or at the first character yaml_parser_scan_tag_uri does not take.
+func tabAfterTag(text []byte) bool {
+	if len(text) == 0 || text[0] != '!' {
+		return false
+	}
+	end := 1
+	if len(text) > 1 && text[1] == '<' {
+		closing := bytes.IndexByte(text, '>')
+		if closing < 0 {
+			return false
+		}
+		end = closing + 1
+	} else {
+		for end < len(text) && tagURIChar(text[end]) {
+			end++
+		}
+	}
+	return end < len(text) && text[end] == '\t'
+}
+
+// tagURIChar reports whether libyaml 0.2.5's yaml_parser_scan_tag_uri takes a character in a tag
+// that is not verbatim.
+func tagURIChar(char byte) bool {
+	return char >= '0' && char <= '9' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' ||
+		strings.IndexByte("_-;/?:@&=+$.!~*'()%", char) >= 0
 }
