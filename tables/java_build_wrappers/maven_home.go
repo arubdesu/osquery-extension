@@ -28,9 +28,10 @@ import (
 // most 8, a bin directory beside another directory is a distribution's root, which the jar
 // never unpacks to, so the jar does not run against it, and a file the jar writes, the archive
 // or its download, is never part of a root, so only-mvnw does not. A bin directory that is the
-// only directory can be the jar's one directory, unpacked from an archive whose top directory is
-// bin, so it excludes neither. With neither, or both, either can run. A name no wrapper writes
-// is not known to be any wrapper's, so its installed is NULL. Another URL that hashes to the
+// only directory observed can be the jar's one directory, unpacked from an archive whose top
+// directory is bin, so it excludes neither, even when a symbolic link this scan refuses is beside
+// it. With neither, or both, either can run. A name no wrapper writes is not known to be any
+// wrapper's, so its installed is NULL. Another URL that hashes to the
 // same name is not modeled. installed is 1 or 0 only when every wrapper that can run reuses the
 // directory, or none does, and otherwise NULL.
 
@@ -112,9 +113,11 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 	entry *wrapperEntry) (undecided bool, content distributionContent, jarNamed bool) {
 	windows := lowerSHA256Re.MatchString(hash)
 	// A bin directory alone can be the jar's one directory, so only one beside another directory
-	// is a distribution's root.
+	// the listing observed is a distribution's root. A symbolic link the listing refused, or an
+	// entry past its cap, is not an observed directory, so with only bin observed the jar can
+	// still run, and its reading of a listing that is not complete is unknown.
 	bin := slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") }) &&
-		!(listed && len(dirs) == 1)
+		len(dirs) > 1
 	var archives, temps []string
 	filesUnsure := false
 	if !windows {

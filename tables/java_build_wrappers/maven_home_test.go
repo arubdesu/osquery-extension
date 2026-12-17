@@ -203,6 +203,24 @@ func TestMavenListingCutShortWithADecidedInstall(t *testing.T) {
 	}
 }
 
+// TestMavenBinBesideALinkIsUndecided: a link the scan refuses is not an observed directory, so a
+// bin directory beside it alone can still be the jar's one directory, and installed is NULL.
+func TestMavenBinBesideALinkIsUndecided(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	m := ".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/"
+	homeLayout(t, home, map[string]string{m + "bin/mvn": "#!/bin/sh", "elsewhere": ""})
+	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+"notes"))); err != nil {
+		t.Fatal(err)
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a  0" || !strings.Contains(found, warnSentences[warnInstallUndecided]) {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestMavenPartFileCase: on a case-sensitive filesystem the jar's download is <name>.part in that
 // case, so <NAME>.part beside the archive and <name>.PART alone are not one. On a filesystem that
 // matches names in any case they are, and the row is undecided.
