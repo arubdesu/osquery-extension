@@ -84,9 +84,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"identifier and version",
 	warnHomeNotFound: "directories in this folder have no release file at the paths this table " +
 		"reads, so whether they contain a runtime is not established and they are not listed",
-	warnLinksNotFollowed: "entries in this folder are symbolic links this scan did not " +
-		"follow, and do not name a directory beside them, so the runtimes they name are listed " +
-		"only where they are installed in a location this table reads",
+	warnLinksNotFollowed: "entries in this folder, or in runtime directories in it, are " +
+		"symbolic links this scan did not follow and could not establish as names of a directory " +
+		"beside them, so the runtimes they name are listed only where they are installed in a " +
+		"location this table reads",
 	warnFolderElsewhere: "this folder, or runtime directories in it, are stored with a cloud " +
 		"storage provider, or on a network or userspace filesystem unlike this account's home, " +
 		"and were not read, so the runtimes in them are not listed",
