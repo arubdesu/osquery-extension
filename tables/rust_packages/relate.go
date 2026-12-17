@@ -40,8 +40,13 @@ func expandProject(scope projectscan.ProjectScope, values []parseResult) []parse
 			if err := probe(filepath.Dir(rel)); err != nil {
 				return nil, err
 			}
-			return fsscan.ReadProjectFile(scope.Home, scope.Project.Rel, rel,
+			data, err := fsscan.ReadProjectFile(scope.Home, scope.Project.Rel, rel,
 				seams.ReadOpts(maxLockfileSize, scope.Owner))
+			if class := storedElsewhere(err, scope.Storage); class != fsscan.ClassNone &&
+				state.refusal == fsscan.ClassNone {
+				state.refusal = class
+			}
+			return data, err
 		},
 		list: func(rel string) ([]string, int, bool, error) {
 			if err := probe(filepath.Clean(rel)); err != nil {
@@ -55,6 +60,25 @@ func expandProject(scope projectscan.ProjectScope, values []parseResult) []parse
 	}
 	relate(&values[0], values[1], reader)
 	return values
+}
+
+// storedElsewhere returns the class of a member manifest read the storage checks refused: a cloud
+// placeholder, or a file on a network or userspace filesystem the home is not on. A directory probe
+// passes while the file in it can still be refused. It returns fsscan.ClassNone for any other
+// result.
+func storedElsewhere(err error, homeStorage fsscan.ErrClass) fsscan.ErrClass {
+	if err == nil {
+		return fsscan.ClassNone
+	}
+	switch class := fsscan.ClassifyError(err); class {
+	case fsscan.ClassCloudPlaceholder:
+		return class
+	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
+		if class != homeStorage {
+			return class
+		}
+	}
+	return fsscan.ClassNone
 }
 
 // probeMemberDir checks the storage of one directory, relative to the home, as nearestAt in

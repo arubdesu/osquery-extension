@@ -426,6 +426,12 @@ func TestRelationshipEdgeCases(t *testing.T) {
 		t.Errorf("a replaced dependency: rows = %v, findings = %v, want its replacement direct_root/prod",
 			got, lock.manifestFindings)
 	}
+	// The registry record is replaced and not listed, so the one idna entry is the git replacement.
+	for _, entry := range lock.Entries {
+		if entry.Name == "idna" && (entry.Kind != kindGit || entry.Relationship != relationshipDirectRoot) {
+			t.Errorf("a replaced dependency: entry %+v, want only the git replacement, direct_root", entry)
+		}
+	}
 
 	// A manifest Cargo refuses establishes nothing: the root package is listed and no row has a
 	// relationship.
@@ -607,10 +613,9 @@ func TestMembersPatternWorkIsBounded(t *testing.T) {
 		files[fmt.Sprintf("%0100d/Cargo.toml", number)] = "[package]\nname = \"m\"\n"
 	}
 	root := cargoManifest{hasWorkspace: true, members: []string{strings.Repeat("*a", 40000)}}
-	start := time.Now()
-	found := findMembers(root, memoryReader(files, nil, 100))
-	if found.verdict != manifestUnresolved || time.Since(start) > 2*time.Second {
-		t.Errorf("a long pattern: verdict = %d after %v, want unresolved quickly", found.verdict, time.Since(start))
+	finder := memberFinder{root: root, reader: memoryReader(files, nil, 100), seen: map[string]bool{}}
+	if _, verdict, _ := finder.expand(root.members[0]); verdict != manifestUnresolved || finder.globWork > maxGlobWork+len(root.members[0])*101 {
+		t.Errorf("a long pattern: verdict = %d after %d steps, want unresolved within the bound", verdict, finder.globWork)
 	}
 	// Every listed directory is excluded, so each of the 60 patterns checks all 1,000 again.
 	excludes := make([]string, 0, 50000+maxListingEntries)
@@ -627,8 +632,8 @@ func TestMembersPatternWorkIsBounded(t *testing.T) {
 		patterns[index] = "*"
 	}
 	root = cargoManifest{hasWorkspace: true, members: patterns, exclude: excludes}
-	start = time.Now()
-	found = findMembers(root, memoryReader(files, nil, 100000))
+	start := time.Now()
+	found := findMembers(root, memoryReader(files, nil, 100000))
 	if elapsed := time.Since(start); elapsed > 2*time.Second || found.verdict != manifestRead || len(found.members) != 0 {
 		t.Errorf("many excludes: %+v after %v, want no member, quickly", found, elapsed)
 	}
@@ -755,5 +760,41 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 	if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0].Code != warnManifestMalformed {
 		t.Errorf("an integer edition: rows = %v, findings = %v, want it malformed", got, lock.manifestFindings)
+	}
+}
+
+// TestAMemberFileStoredElsewhereIsReportedAsOne: a member manifest the read refuses as a cloud
+// placeholder, or as on a userspace filesystem unlike the home's, in a directory the probe passed,
+// is reported as stored elsewhere, not as unresolved.
+func TestAMemberFileStoredElsewhereIsReportedAsOne(t *testing.T) {
+	for err, want := range map[error]fsscan.ErrClass{
+		fmt.Errorf("read: %w", fsscan.ErrCloudPlaceholder):    fsscan.ClassCloudPlaceholder,
+		fmt.Errorf("read: %w", fsscan.ErrUserspaceFilesystem): fsscan.ClassUserspaceFilesystem,
+		fs.ErrNotExist: fsscan.ClassNone,
+	} {
+		if got := storedElsewhere(err, fsscan.ClassNone); got != want {
+			t.Errorf("%v: class %v, want %v", err, got, want)
+		}
+	}
+	if got := storedElsewhere(fsscan.ErrUserspaceFilesystem, fsscan.ClassUserspaceFilesystem); got != fsscan.ClassNone {
+		t.Errorf("a userspace filesystem the home is on: class %v, want none", got)
+	}
+
+	home, project := projectWith(t, map[string]string{
+		cargoLockFile: cargoLock(lockPackage("app", "1.0.0", "", "idna"), lockPackage("member", "1.0.0", ""),
+			registryPackage("idna", "1.0.3")),
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[workspace]\nmembers = [\"member\"]\n" +
+			"[dependencies]\nidna = \"1\"\n"})
+	memberFile := filepath.Join(project, "member", cargoManifestFile)
+	testutil.WriteFile(t, memberFile, "[package]\nname = \"member\"\nversion = \"1.0.0\"\n")
+	saved := seams
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		return strings.HasSuffix(file.Name(), filepath.Join("member", cargoManifestFile)), nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	seams = saved
+	if got := warnings(rows); len(got) != 1 ||
+		!strings.HasPrefix(got[0], cargoManifestFile+": "+warnSentences[warnMemberStoredElsewhere]) {
+		t.Errorf("a member manifest that is a cloud placeholder: warnings = %v, want it stored elsewhere", got)
 	}
 }
