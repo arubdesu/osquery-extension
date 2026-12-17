@@ -387,30 +387,54 @@ func isSeparator(r rune) bool {
 }
 
 // entry looks for the runtime in one entry of a folder: at each of the location's homes, and,
-// for a nested location with none, at each home of each subdirectory. sawLink reports a link
-// refused on the way, refused the subdirectories with no runtime whose release file, or a
-// directory on the way to it, is a link the read refused, and, where a subdirectory has a runtime
-// or a finding, the links beside the subdirectories that strayLinks counts. dropped is the
-// subdirectories whose names are not reported, and stopped a stop for the budget.
+// for a nested location with none, at each home of each subdirectory. For a location with
+// bundles, an entry with a macOS bundle in it is read one level further first, as the bundle's
+// Contents/Home is the runtime and a release file beside the bundle is only a link into it.
+// sawLink reports a link refused on the way, refused the subdirectories with no runtime whose
+// release file, or a directory on the way to it, is a link the read refused, and, where a
+// subdirectory has a runtime or a finding, the links beside the subdirectories that strayLinks
+// counts. dropped is the subdirectories whose names are not reported, and stopped a stop for
+// the budget.
 func (rd reader) entry(loc location, entryRel string) (found []row, findings []projectscan.Warning,
 	sawLink bool, refused, dropped int, stopped bool) {
-	for _, home := range loc.homes {
-		rows, link, done, halted := rd.runtime(loc, filepath.Join(entryRel, home))
-		sawLink = sawLink || link
-		if done || halted {
-			return rows, nil, sawLink, 0, 0, halted
+	var subdirs []string
+	links, truncated, listed := 0, false, false
+	list := func() (halted bool, err error) {
+		if !rd.proceed() {
+			return true, nil
+		}
+		subdirs, links, truncated, err = fsscan.ListSubdirNames(rd.base, entryRel, maxNested)
+		listed = true
+		return false, err
+	}
+	unreadable := func(err error) []projectscan.Warning {
+		return []projectscan.Warning{{Code: warnFolderUnreadable, Class: fsscan.ClassifyError(err)}}
+	}
+	if loc.bundles {
+		if halted, err := list(); halted {
+			return nil, nil, false, 0, 0, true
+		} else if err != nil {
+			return nil, unreadable(err), false, 0, 0, false
+		}
+	}
+	if !slices.ContainsFunc(subdirs, isBundle) {
+		for _, home := range loc.homes {
+			rows, link, done, halted := rd.runtime(loc, filepath.Join(entryRel, home))
+			sawLink = sawLink || link
+			if done || halted {
+				return rows, nil, sawLink, 0, 0, halted
+			}
 		}
 	}
 	if !loc.nested {
 		return nil, nil, sawLink, 0, 0, false
 	}
-	if !rd.proceed() {
-		return nil, nil, sawLink, 0, 0, true
-	}
-	subdirs, links, truncated, err := fsscan.ListSubdirNames(rd.base, entryRel, maxNested)
-	if err != nil {
-		return nil, []projectscan.Warning{{Code: warnFolderUnreadable,
-			Class: fsscan.ClassifyError(err)}}, sawLink, 0, 0, false
+	if !listed {
+		if halted, err := list(); halted {
+			return nil, nil, sawLink, 0, 0, true
+		} else if err != nil {
+			return nil, unreadable(err), sawLink, 0, 0, false
+		}
 	}
 	if truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
@@ -435,7 +459,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			}
 		}
 		homes := loc.homes
-		if loc.bundles {
+		if loc.bundles && !isBundle(subdir) {
 			bundles, halted := rd.bundleHomes(subRel)
 			if halted {
 				return found, findings, sawLink, refused, dropped, true
@@ -472,6 +496,11 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 	return found, findings, sawLink, refused, dropped, false
 }
 
+// isBundle reports whether a directory's name is a macOS JDK bundle's, *.jdk.
+func isBundle(name string) bool {
+	return strings.HasSuffix(name, ".jdk")
+}
+
 // bundleHomes returns the Contents/Home of each macOS bundle in subRel, a directory named *.jdk
 // whose name is reported, relative to subRel, for a location with bundles. stopped reports that
 // the budget ran out first.
@@ -484,7 +513,7 @@ func (rd reader) bundleHomes(subRel string) (homes []string, stopped bool) {
 		return nil, false
 	}
 	for _, name := range subdirs {
-		if strings.HasSuffix(name, ".jdk") && validName(name) {
+		if isBundle(name) && validName(name) {
 			homes = append(homes, filepath.Join(name, bundleHome))
 		}
 	}
