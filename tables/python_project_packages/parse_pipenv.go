@@ -1419,10 +1419,16 @@ func newPipenvIndex(location string) pipenvIndex {
 
 // pipenvKind is the kind of an index at a source URL: local for a `file:` location on this disk,
 // and remote otherwise. pipenv expands environment variables in a source URL that has a `$`
-// (`expand_url_credentials`), so one whose scheme is not written before any `$` has no kind.
+// (`expand_url_credentials`), so one whose scheme is not written before any `$` has no kind, and
+// neither has one whose port has a leading zero.
 func pipenvKind(location string) string {
 	if dollar := strings.IndexByte(location, '$'); dollar >= 0 &&
 		!urlSchemeRe.MatchString(location[:dollar]) {
+		return ""
+	}
+	// A port with a leading zero is fetched as another port (zeroLedPort), so the source's kind
+	// and host are withheld as for an expanded URL.
+	if zeroLedPort(location) {
 		return ""
 	}
 	if read, _ := remoteLocation(location, nil); read.Kind == kindLocal {

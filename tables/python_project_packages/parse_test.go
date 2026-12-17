@@ -2616,3 +2616,41 @@ func TestTOMLErrorLineAtEnd(t *testing.T) {
 		}
 	}
 }
+
+// TestLeadingZeroPort: urllib3 reads a port with a leading zero as an integer, so pip fetches
+// `example.com:080` on port 80, and the host as written is withheld with the kind and counted
+// rather than rewritten, in a Pipfile.lock index and a `file` or `path` URL (Grok). uv's and
+// Poetry's URL allowlist, plainURL, already refuses such a port.
+func TestLeadingZeroPort(t *testing.T) {
+	meta := func(url string) string {
+		return `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "` + url + `"}]}, "default": {`
+	}
+	for _, port := range []string{"080", "0443", "0080", "08080", "0"} {
+		for name, data := range map[string]string{
+			"index": meta("https://example.com:"+port+"/simple") + `"demo": {"version": "==1.0", "index": "pypi"}}}`,
+			"file": meta("https://pypi.org/simple") + `"demo": {"file": "https://example.com:` + port +
+				`/demo-1.0-py3-none-any.whl", "version": "==1.0"}}}`,
+			"path": meta("https://pypi.org/simple") + `"demo": {"path": "https://example.com:` + port +
+				`/demo-1.0-py3-none-any.whl", "version": "==1.0"}}}`,
+		} {
+			result := parsePipenv([]byte(data))
+			entry, listed := byName(result)["demo@1.0"]
+			if !listed || entry.Kind != "" || entry.Host != "" || result.DroppedValues != 1 {
+				t.Errorf("%s :%s: %+v, want demo@1.0 with neither kind nor host and one dropped",
+					name, port, result)
+			}
+		}
+		if validHost("example.com:" + port) {
+			t.Errorf("validHost accepts :%s", port)
+		}
+		if _, _, ok := plainURL("https://example.com:"+port+"/simple", false); ok {
+			t.Errorf("plainURL accepts :%s", port)
+		}
+	}
+	result := parsePipenv([]byte(meta("https://example.com:8080/simple") +
+		`"demo": {"version": "==1.0", "index": "pypi"}}}`))
+	if entry := byName(result)["demo@1.0"]; entry.Host != "example.com:8080" || result.DroppedValues != 0 {
+		t.Errorf("port 8080: %+v, want its host", result)
+	}
+}

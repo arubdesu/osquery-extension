@@ -256,13 +256,15 @@ func validHash(hash string) bool {
 // each dot-separated label 1 to 63 characters with a letter or digit at both ends, no label that
 // starts with `xn--`, which each tool checks with its own IDNA implementation and can refuse, an
 // address in the dotted-decimal form URL parsers write when the last label is a number, as
-// `127.1` and `0x7f.0.0.1` are read as 127.0.0.1, and a port, when there is one, from 1 to 65535.
+// `127.1` and `0x7f.0.0.1` are read as 127.0.0.1, and a port, when there is one, from 1 to 65535
+// with no leading zero, as urllib3 reads `:080` as port 80 (zeroLedPort).
 func validHost(host string) bool {
 	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
 		return false
 	}
 	name, port, hasPort := strings.Cut(host, ":")
-	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
+	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535 ||
+		port[0] == '0') {
 		return false
 	}
 	labels := strings.Split(name, ".")
@@ -458,6 +460,9 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		beforeFragment, _, _ := strings.Cut(target, "#")
 		return resolution{}, clean && !hasUserinfo(target) && !strings.Contains(beforeFragment, "?")
 	}
+	if zeroLedPort(target) {
+		return resolution{}, false
+	}
 	parsed, err := url.Parse(target)
 	if err != nil {
 		// A location Go's parser refuses, such as one with pipenv's `${USER}` placeholders in its
@@ -485,6 +490,16 @@ func queryClean(parsed *url.URL, allowQuery func(url.Values) bool) bool {
 	}
 	query, err := url.ParseQuery(parsed.RawQuery)
 	return err == nil && allowQuery != nil && allowQuery(query)
+}
+
+// zeroLedPort reports whether a URL's authority has a port that starts with `0`, such as
+// `example.com:080`. urllib3's `parse_url`, which pip fetches with, stores the port as an integer
+// and fetches port 80, so the host as written is not the one fetched, and the kind and host of
+// such a location are withheld rather than rewritten.
+func zeroLedPort(location string) bool {
+	host := authorityHost(location)
+	colon := strings.LastIndexByte(host, ':')
+	return colon >= 0 && !strings.Contains(host[colon:], "]") && strings.HasPrefix(host[colon+1:], "0")
 }
 
 // authorityHost returns the host and port of a URL's authority, without the userinfo before its
