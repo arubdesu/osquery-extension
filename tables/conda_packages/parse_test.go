@@ -1,6 +1,7 @@
 package conda_packages
 
 import (
+	"fmt"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -854,6 +855,10 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		"a package_type conda lacks":     {"package_type", `"wheel"`, recordUnparsed},
 		"package_type noarch_python":     {"package_type", `"noarch_python"`, recordListed},
 		"package_type NOARCH_PYTHON":     {"package_type", `"NOARCH_PYTHON"`, recordListed},
+		"an escaped package_type":        {"package_type", escapedJSON("noarch_python"), recordListed},
+		"the longest escaped one":        {"package_type", escapedJSON("VIRTUAL_PYTHON_EGG_UNMANAGEABLE"), recordListed},
+		"an escaped one with a space":    {"package_type", escapedJSON("VIRTUAL_PYTHON_EGG_UNMANAGEABLE "), recordUnparsed},
+		"an escaped platform":            {"platform", escapedJSON("emscripten"), recordListed},
 		"a platform conda lacks":         {"platform", `"plan9"`, recordUnparsed},
 		"platform osx":                   {"platform", `"osx"`, recordListed},
 		"platform darwin":                {"platform", `"darwin"`, recordListed},
@@ -898,6 +903,18 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 			t.Errorf("%s: outcome %d, want %d", name, outcomeOf(got), testCase.want)
 		}
 	}
+}
+
+// escapedJSON is the JSON string of value, ASCII, with each byte written as a `\u00XX` escape, its
+// longest form.
+func escapedJSON(value string) string {
+	var escaped strings.Builder
+	escaped.WriteByte('"')
+	for index := 0; index < len(value); index++ {
+		fmt.Fprintf(&escaped, `\u%04x`, value[index])
+	}
+	escaped.WriteByte('"')
+	return escaped.String()
 }
 
 // TestALibmambaRevisionWithANonASCIICommandIsMamba: libmamba's version marker decides a

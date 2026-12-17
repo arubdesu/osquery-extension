@@ -296,14 +296,26 @@ func noarchVerdict(raw []byte, isBool bool) fieldVerdict {
 	return fieldUnchecked
 }
 
-// enumValue reports whether raw is a JSON string that is one of values. The longest value is 31
-// bytes, so a longer raw value is not decoded.
+// enumValue reports whether raw is a JSON string that is one of values. Every value is ASCII, and
+// JSON writes an ASCII byte in at most 6 bytes, as a `\u00XX` escape, so a raw string longer than
+// the quotes and 6 bytes for each byte of the longest value, see maxEnumRawLen, decodes to no value
+// and is not decoded.
 func enumValue(raw []byte, values map[string]bool) bool {
-	if len(raw) > 64 {
+	if len(raw) > maxEnumRawLen(values) {
 		return false
 	}
 	value, isString := jsonString(raw)
 	return isString && values[value]
+}
+
+// maxEnumRawLen is the longest JSON string that can decode to one of values, all ASCII: the two
+// quotes and a 6-byte `\u00XX` escape for each byte of the longest value.
+func maxEnumRawLen(values map[string]bool) int {
+	longest := 0
+	for value := range values {
+		longest = max(longest, len(value))
+	}
+	return 2 + 6*longest
 }
 
 // jsonAllStrings reports whether the valid JSON array array has only strings as items.
