@@ -333,7 +333,8 @@ func onlyCharsOrEscapes(text, allowed string) bool {
 
 // percentDecode decodes the escapes of a path segment onlyCharsOrEscapes accepted. A decoded byte
 // outside ASCII is refused: URI.getPath decodes escapes as UTF-8, and no name this table reads
-// has one.
+// has one. A decoded NUL is refused: Paths.get, in the Maven wrapper jar, and java.io.File, for
+// Gradle's archive, lock and marker, refuse a path with one.
 func percentDecode(segment string) (string, bool) {
 	if !strings.Contains(segment, "%") {
 		return segment, true
@@ -345,7 +346,7 @@ func percentDecode(segment string) (string, bool) {
 			continue
 		}
 		value := hexValue(segment[index+1])<<4 | hexValue(segment[index+2])
-		if value >= 0x80 {
+		if value == 0 || value >= 0x80 {
 			return "", false
 		}
 		decoded = append(decoded, value)

@@ -547,16 +547,22 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 }
 
 // TestMavenURLWithoutAFileName: a relative path, which the jar resolves beside the properties
-// file, and a path with a byte outside ASCII before its last segment, which Paths.get refuses on
-// a system whose file name encoding cannot represent it, list no name and are counted in
-// values_dropped, so the row is incomplete.
+// file, a path with a byte outside ASCII before its last segment, which Paths.get refuses on
+// a system whose file name encoding cannot represent it, and a path with a NUL anywhere, which
+// Paths.get refuses on every system, list no name and are counted in values_dropped, so the row
+// is incomplete. Gradle's java.io.File refuses a file name with a NUL, so that lists no version.
 func TestMavenURLWithoutAFileName(t *testing.T) {
-	for _, url := range []string{"../apache-maven-3.9.6-bin.zip", "https://h.example.com/caf%C3%A9/apache-maven-3.9.6-bin.zip"} {
+	for _, url := range []string{"../apache-maven-3.9.6-bin.zip", "https://h.example.com/caf%C3%A9/apache-maven-3.9.6-bin.zip",
+		"https://h.example.com/a%00/apache-maven-3.9.6-bin.zip", "https://h.example.com/apache-maven-3.9.6-bin.zip%00"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		if entry := parsedFile.Value.entry; entry.DistributionName != "" || entry.Version != "" ||
 			findingCodes(parsedFile)[warnValuesDropped] != 1 {
 			t.Errorf("%s: got %+v, findings %v", url, entry, parsedFile.Findings)
 		}
+	}
+	if entry := parseGradle([]byte("distributionUrl=https://h.example.com/gradle-8.5-bin.zip%00\n")).Value.entry; entry.Version != "" ||
+		entry.DistributionName != "" {
+		t.Errorf("gradle NUL: got %+v", entry)
 	}
 }
 
