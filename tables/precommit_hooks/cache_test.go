@@ -902,8 +902,9 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 }
 
 // TestAPreCommit2LocalRepository: pre-commit 2.x made the directory for local hooks a git
-// repository with no fetch, so a clone with a .git, no FETCH_HEAD and setup.py is local and its
-// environments are listed, and one without setup.py is a clone whose FETCH_HEAD is missing.
+// repository with no fetch and the remote <<unknown>>, so a clone with a .git, no FETCH_HEAD,
+// setup.py and that remote is local and its environments are listed, and one without setup.py
+// or with another remote is a clone whose FETCH_HEAD is missing.
 func TestAPreCommit2LocalRepository(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	local := writeClone(t, home, "repoaaaaaaaa", "", "", "py_env-python3")
@@ -913,7 +914,15 @@ func TestAPreCommit2LocalRepository(t *testing.T) {
 	if err := os.Remove(filepath.Join(local, "py_env-python3", installStateV2File)); err != nil {
 		t.Fatal(err)
 	}
+	testutil.WriteFile(t, filepath.Join(local, ".git", "config"), "[core]\n\tbare = false\n"+
+		"[remote \"origin\"]\n\turl = <<unknown>>\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
 	fetching := writeClone(t, home, "repobbbbbbbb", "", "ref: refs/heads/master\n")
+	// A clone of a hook repository with setup.py that has lost its FETCH_HEAD has the
+	// repository's location as its remote, so it is not local.
+	remote := writeClone(t, home, "repocccccccc", "", "", "py_env-python3")
+	testutil.WriteFile(t, filepath.Join(remote, ".git", "HEAD"), commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(remote, ".git", "config"), "[core]\n\tbare = false\n"+
+		"[remote \"origin\"]\n\turl = https://example.com/x\n")
 	byPath := map[string][]string{}
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
 		byPath[r["project_path"]] = append(byPath[r["project_path"]], r["repo_kind"]+" "+
@@ -922,6 +931,7 @@ func TestAPreCommit2LocalRepository(t *testing.T) {
 	for path, want := range map[string][]string{
 		local:    {"local python 1 "},
 		fetching: {"  0 " + fetchHeadFile + ": " + warnSentences[warnGitFileMissing]},
+		remote:   {"  0 " + fetchHeadFile + ": " + warnSentences[warnGitFileMissing]},
 	} {
 		if got := byPath[path]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)

@@ -68,6 +68,9 @@ const (
 	maxShallowSize = 1 << 10
 	// refLogsDir holds the log of each ref but HEAD.
 	refLogsDir = ".git/logs/refs"
+	// gitConfigFile is a clone's git configuration, and maxGitConfigSize bounds it.
+	gitConfigFile    = ".git/config"
+	maxGitConfigSize = 1 << 16
 	// localRepoMarker is one of the files _make_local_repo writes in the directory for local
 	// hooks.
 	localRepoMarker = "setup.py"
@@ -253,9 +256,10 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 	// link, a file and an entry past its cap. Anything but an absent .git is read as a clone, so
 	// a .git this scan refuses is a finding about its FETCH_HEAD. A directory with no .git is the
 	// one Store.make_local created only when it has the files _make_local_repo writes, setup.py
-	// among them in every version, and so is one with a .git and no FETCH_HEAD: pre-commit 2.x
-	// made that directory a git repository with `git init`, `git add` and `git commit` and no
-	// fetch, and 4.7.0 still uses it, as its LOCAL_REPO_VERSION is unchanged. Without setup.py it
+	// among them in every version, and so is one with a .git, no FETCH_HEAD and the remote
+	// <<unknown>> (hasLocalRemote): pre-commit 2.x made that directory a git repository with
+	// `git init`, `git remote add origin <<unknown>>`, `git add` and `git commit` and no fetch,
+	// and 4.7.0 still uses it, as its LOCAL_REPO_VERSION is unchanged. Without setup.py it
 	// can be a clone pre-commit created and has not yet run `git init` or `git fetch` in, so it is
 	// a clone whose FETCH_HEAD is missing. The fetch writes FETCH_HEAD before the checkout writes
 	// any file of the hook repository.
@@ -280,7 +284,14 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		if !scope.Continue() {
 			return nil, true
 		}
-		if !isLocalRepo(home, cloneRel) {
+		missing := !isLocalRepo(home, cloneRel)
+		if !missing && hasGit {
+			if !scope.Continue() {
+				return nil, true
+			}
+			missing = !hasLocalRemote(home, owner, cloneRel)
+		}
+		if missing {
 			return append(findings, note(fetchHeadFile,
 				projectscan.Warning{Code: warnGitFileMissing})...), false
 		}
@@ -536,6 +547,21 @@ func isLocalRepo(home, cloneRel string) bool {
 	}
 	_ = file.Close()
 	return true
+}
+
+// hasLocalRemote reports whether a clone's .git/config has the remote pre-commit 2.x gave the
+// directory for local hooks: make_local ran git.init_repo(directory, '<<unknown>>'), whose `git
+// remote add origin <<unknown>>` writes the section `[remote "origin"]` and then the line
+// `\turl = <<unknown>>`. A clone of a hook repository has the repository's location there, so a
+// clone that has setup.py and has lost its FETCH_HEAD is not read as local.
+func hasLocalRemote(home, owner, cloneRel string) bool {
+	data, err := fsscan.ReadProjectFile(home, cloneRel, gitConfigFile,
+		seams.ReadOpts(maxGitConfigSize, owner))
+	if err != nil {
+		return false
+	}
+	return bytes.Contains(data, []byte("\n[remote \"origin\"]\n\turl = <<unknown>>\n")) ||
+		bytes.HasPrefix(data, []byte("[remote \"origin\"]\n\turl = <<unknown>>\n"))
 }
 
 // environmentOf reads a directory name in a clone as a hook environment: a known
