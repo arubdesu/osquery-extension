@@ -112,7 +112,8 @@ func probeMemberDir(scope projectscan.ProjectScope, dir string, state *readerSta
 // relate sets the lock file's relationships from the manifests. Two members with one name are not
 // resolved. Each workspace member is matched to the one package record with no source and its
 // name and version. Each edge of a member's
-// record names a package the member declares: direct_root when the member is the root package,
+// record names a package the member declares, whose requirement and source select it
+// (declarationsMatch): direct_root when the member is the root package,
 // otherwise direct_workspace, and every other package is indirect. The member's manifest gives
 // the package's dependency type from the tables that declare it. Where the manifests leave the
 // members or an edge undecided, nothing is set and a finding says why. A root manifest the scan
@@ -197,6 +198,7 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 			name   string
 		}
 		var targets []target
+		var edgeRecords []int
 		perName := map[string]int{}
 		for _, edge := range record.dependencies {
 			found := index.resolve(edge)
@@ -212,6 +214,7 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 			}
 			name := records[found].name
 			perName[name]++
+			edgeRecords = append(edgeRecords, found)
 			if !isMember[found] {
 				targets = append(targets, target{record: found, name: name})
 			}
@@ -222,13 +225,12 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		}
 		kindsByName := declaredKinds(workspaceMember.manifest)
 		// Cargo writes the lock file from a resolve of every feature and platform, so each package
-		// the member declares has an edge from it. A declaration with no edge means the lock file
-		// lags the manifest, and the package's relationship is not established.
-		for name := range kindsByName {
-			if perName[name] == 0 {
-				unresolved()
-				return
-			}
+		// the member declares has an edge from it to a package its requirement and source select,
+		// and each edge is to such a package. Anything else means the lock file lags the manifest,
+		// and the relationships are not established.
+		if !declarationsMatch(workspaceMember.manifest.deps, edgeRecords, records) {
+			unresolved()
+			return
 		}
 		for _, dependency := range targets {
 			if relationships[dependency.record] != relationshipDirectRoot {

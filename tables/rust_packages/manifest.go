@@ -3,6 +3,7 @@ package rust_packages
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -79,13 +80,12 @@ type manifestDep struct {
 	// source is the dependency's source as written, which Cargo requires to be the same for every
 	// declaration of one key.
 	source string
-}
-
-// workspaceDep is one [workspace.dependencies] entry: the package it names and its path.
-type workspaceDep struct {
-	pkg     string
-	path    string
-	hasPath bool
+	// req is the version requirement, when hasReq is set, and git and gitRef the git URL and its
+	// reference, `branch "main"` for example, as gitReference writes one, or "" for the default
+	// branch. An inherited dependency takes them from [workspace.dependencies].
+	req         string
+	hasReq      bool
+	git, gitRef string
 }
 
 // cargoManifest is what this table reads of a Cargo.toml.
@@ -108,7 +108,7 @@ type cargoManifest struct {
 	members, exclude []string
 	workspaceVersion string
 	workspacePackage map[string]any
-	workspaceDeps    map[string]workspaceDep
+	workspaceDeps    map[string]manifestDep
 	deps             []manifestDep
 }
 
@@ -336,11 +336,11 @@ func readWorkspaceTable(value any, manifest *cargoManifest) manifestVerdict {
 			if !isTable {
 				return manifestMalformed
 			}
-			manifest.workspaceDeps = make(map[string]workspaceDep, len(entries))
+			manifest.workspaceDeps = make(map[string]manifestDep, len(entries))
 			for key, entry := range entries {
 				dep := manifestDep{key: key, pkg: key}
 				verdict = worse(verdict, worse(checkName(key), readDependency(entry, &dep, true)))
-				manifest.workspaceDeps[key] = workspaceDep{pkg: dep.pkg, path: dep.path, hasPath: dep.hasPath}
+				manifest.workspaceDeps[key] = dep
 			}
 		default:
 			verdict = worse(verdict, manifestUnresolved)
@@ -417,7 +417,7 @@ func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdi
 		case !versionRequirement(text):
 			return manifestUnresolved
 		}
-		dep.source = "registry"
+		dep.source, dep.req, dep.hasReq = "registry", text, true
 		return manifestRead
 	}
 	verdict := manifestRead
@@ -448,6 +448,7 @@ func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdi
 			if isString && !versionRequirement(text) {
 				verdict = worse(verdict, manifestUnresolved)
 			}
+			dep.req, dep.hasReq = text, true
 		case "path":
 			dep.path, dep.hasPath = text, true
 		case "git":
@@ -489,10 +490,11 @@ func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdi
 	case dep.hasPath:
 		dep.source = "path " + dep.path
 	case hasGit:
-		dep.source = "git " + git
+		dep.source, dep.git = "git "+git, git
 		for _, key := range []string{"branch", "tag", "rev"} {
 			if reference, present := table[key].(string); present {
 				dep.source += " " + key + " " + reference
+				dep.gitRef = key + " " + strconv.Quote(reference)
 			}
 		}
 	default:
@@ -719,6 +721,7 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 				return false
 			}
 			dep.pkg, dep.path, dep.hasPath, base = inherited.pkg, inherited.path, inherited.hasPath, "."
+			dep.req, dep.hasReq, dep.git, dep.gitRef = inherited.req, inherited.hasReq, inherited.git, inherited.gitRef
 			manifest.deps[index] = dep
 		}
 		if !dep.hasPath {

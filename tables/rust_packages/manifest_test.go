@@ -364,10 +364,11 @@ cc = "1"
 	undeclared := map[string]string{cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n" +
 		"[workspace]\nmembers = [\"core\"]\n[dependencies]\ncore = { path = \"core\" }\n",
 		"core/Cargo.toml": files["core/Cargo.toml"]}
+	// An edge the manifest does not declare means the lock file lags it.
 	lock, got = related(t, lockData, memoryReader(undeclared, nil, 100))
-	if !lock.related || got["serde@1.0.200"] != "direct_root/" || len(lock.manifestFindings) != 1 ||
-		lock.manifestFindings[0].Code != warnDependencyTypeUnresolved || lock.manifestFindings[0].Count != 4 {
-		t.Errorf("rows = %v, findings = %v, want the undeclared edges with no type, counted", got, lock.manifestFindings)
+	if lock.related || got["serde@1.0.200"] != "/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("rows = %v, findings = %v, want the undeclared edges unresolved", got, lock.manifestFindings)
 	}
 
 	for name, project := range map[string]map[string]string{
@@ -1165,5 +1166,91 @@ func TestRound6ManifestNarrowing(t *testing.T) {
 	}
 	if _, verdict := parseManifest([]byte(pkg + "build = [1]\n")); verdict != manifestMalformed {
 		t.Errorf("build = [1]: verdict %d, want malformed", verdict)
+	}
+}
+
+// TestRequirementMatching: requirements match versions as the semver crate's matches_req does,
+// pre-releases included.
+func TestRequirementMatching(t *testing.T) {
+	for _, test := range []struct {
+		requirement, version string
+		want                 bool
+	}{
+		{"1.2.3", "1.9.0", true}, {"1.2.3", "1.2.2", false}, {"1.2.3", "2.0.0", false},
+		{"1.2.3", "1.2.3-alpha", false}, {"1.0.0", "1.0.0+build", true}, {">1.0.0", "1.0.0+build", false},
+		{">=1.2.3-alpha", "1.2.3-beta", true}, {">=1.2.3-alpha", "1.2.4-beta", false},
+		{"*", "1.0.0", true}, {"*", "1.0.0-alpha", false}, {" * ", "0.1.0", true},
+		{"^0.2.3", "0.2.9", true}, {"^0.2.3", "0.3.0", false}, {"^0.0.3", "0.0.4", false}, {"^0.0.3", "0.0.3", true},
+		{"0.2", "0.2.9", true}, {"0.2", "0.3.0", false}, {"0", "0.9.0", true}, {"0.0", "0.1.0", false},
+		{"~1.2", "1.2.9", true}, {"~1.2", "1.3.0", false}, {"~1.2.3", "1.2.2", false}, {"~1", "1.9.0", true},
+		{"<1.2", "1.1.9", true}, {"<1.2", "1.2.0", false}, {"<=1.2", "1.2.7", true}, {"< 2", "1.9.9", true},
+		{"=1.2", "1.2.5", true}, {"=1.2.3", "1.2.4", false}, {"= 1.2.3", "1.2.3", true},
+		{"1.*", "1.9.0", true}, {"1.*", "2.0.0", false}, {"1.2.*", "1.2.7", true}, {"1.2.*", "1.3.0", false},
+		{">=1.0, <1.5", "1.4.9", true}, {">=1.0, <1.5", "1.5.0", false},
+		{"^1.2.3-alpha.1", "1.2.3-alpha.beta", true}, {"^1.2.3-alpha.1", "1.2.3-alpha", false},
+		{"^1.2.3-alpha.2", "1.2.3-alpha.10", true}, {"^1.2.3-alpha.10", "1.2.3-alpha.2", false},
+		{"^1.2.3-alpha", "1.2.3", true}, {"=1.2.3-rc.1", "1.2.3-rc.1", true}, {"=1.2.3-rc.1", "1.2.3", false},
+	} {
+		comparators, parsed := parseRequirement(test.requirement)
+		version, versionParsed := parseSemVersion(test.version)
+		if !parsed || !versionParsed {
+			t.Errorf("%q, %q: not parsed", test.requirement, test.version)
+			continue
+		}
+		if got := requirementMatches(comparators, version); got != test.want {
+			t.Errorf("%q matches %q = %v, want %v", test.requirement, test.version, got, test.want)
+		}
+	}
+}
+
+// TestDeclarationsMatchTheLockFile: a declaration whose requirement or source does not select the
+// package its edge names, an edge no declaration selects, and a path dependency whose requirement
+// does not match the package's version each mean the lock file lags the manifest, and leave the
+// relationships unresolved.
+func TestDeclarationsMatchTheLockFile(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	registry := cargoLock(lockPackage("app", "0.1.0", "", "serde"), registryPackage("serde", "1.0.200"))
+	git := cargoLock(lockPackage("app", "0.1.0", "", "serde"),
+		lockPackage("serde", "1.0.200", "git+https://github.com/org/serde?branch=dev#"+commit))
+	path := cargoLock(lockPackage("app", "0.1.0", "", "sub"), lockPackage("sub", "0.1.0", ""))
+	stale := cargoLock(lockPackage("app", "0.1.0", "", "serde", "idna"), registryPackage("serde", "1.0.200"),
+		registryPackage("idna", "1.0.3"))
+	for name, test := range map[string]struct{ lock, manifest string }{
+		"an exact requirement another version":  {registry, pkg + "[dependencies]\nserde = \"=1.0.219\"\n"},
+		"a caret requirement above the version": {registry, pkg + "[dependencies]\nserde = \"1.1\"\n"},
+		"a requirement in a table":              {registry, pkg + "[dependencies]\nserde = { version = \"2\" }\n"},
+		"git declared, registry locked":         {registry, pkg + "[dependencies]\nserde = { git = \"https://github.com/org/serde\" }\n"},
+		"registry declared, git locked":         {git, pkg + "[dependencies]\nserde = \"1\"\n"},
+		"another branch":                        {git, pkg + "[dependencies]\nserde = { git = \"https://github.com/org/serde\", branch = \"main\" }\n"},
+		"another repository":                    {git, pkg + "[dependencies]\nserde = { git = \"https://github.com/org/serde2\", branch = \"dev\" }\n"},
+		"a path requirement the version fails":  {path, pkg + "[dependencies]\nsub = { path = \"sub\", version = \"0.2\" }\n"},
+		"path declared, registry locked":        {registry, pkg + "[dependencies]\nserde = { path = \"serde\" }\n"},
+		"an edge no declaration selects":        {stale, pkg + "[dependencies]\nserde = \"1\"\n"},
+		"an inherited requirement the version fails": {registry, pkg + "[dependencies]\nserde.workspace = true\n" +
+			"[workspace]\n[workspace.dependencies]\nserde = \"=1.0.219\"\n"},
+	} {
+		lock, got := related(t, test.lock, memoryReader(map[string]string{cargoManifestFile: test.manifest}, nil, 100))
+		if lock.related || len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+	for name, test := range map[string]struct{ lock, manifest, row, want string }{
+		"a caret requirement":  {registry, pkg + "[dependencies]\nserde = \"1.0.100\"\n", "serde@1.0.200", "direct_root/prod"},
+		"an exact requirement": {registry, pkg + "[dependencies]\nserde = \"=1.0.200\"\n", "serde@1.0.200", "direct_root/prod"},
+		"a range":              {registry, pkg + "[dev-dependencies]\nserde = \">=1.0, <2\"\n", "serde@1.0.200", "direct_root/dev"},
+		"a wildcard":           {registry, pkg + "[dependencies]\nserde = \"1.0.*\"\n", "serde@1.0.200", "direct_root/prod"},
+		"a git branch":         {git, pkg + "[dependencies]\nserde = { git = \"https://github.com/Org/Serde.git\", branch = \"dev\" }\n", "serde@1.0.200", "direct_root/prod"},
+		"a git branch and version": {git, pkg + "[dependencies]\nserde = { git = \"https://github.com/org/serde\", branch = \"dev\", version = \"1\" }\n",
+			"serde@1.0.200", "direct_root/prod"},
+		"a path with no version": {path, pkg + "[dependencies]\nsub = { path = \"sub\" }\n", "sub@0.1.0", "direct_root/prod"},
+		"a path with a version":  {path, pkg + "[dependencies]\nsub = { path = \"sub\", version = \"0.1\" }\n", "sub@0.1.0", "direct_root/prod"},
+		"an inherited requirement": {registry, pkg + "[dependencies]\nserde.workspace = true\n[workspace]\n[workspace.dependencies]\nserde = \"=1.0.200\"\n",
+			"serde@1.0.200", "direct_root/prod"},
+	} {
+		lock, got := related(t, test.lock, memoryReader(map[string]string{cargoManifestFile: test.manifest}, nil, 100))
+		if !lock.related || got[test.row] != test.want {
+			t.Errorf("%s: rows = %v, findings = %v, want %s %s", name, got, lock.manifestFindings, test.row, test.want)
+		}
 	}
 }
