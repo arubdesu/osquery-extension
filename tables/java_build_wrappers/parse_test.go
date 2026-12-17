@@ -674,6 +674,16 @@ func TestEscapedCredentials(t *testing.T) {
 			t.Errorf("%s, cleared by a later NUL line: got %+v", name, parsedFile)
 		}
 	}
+	// A later empty assignment with a NUL byte clears an earlier URL on a line without one under
+	// both shell readings, so in a file Java refuses no reader finds a URL.
+	for name, data := range map[string]string{
+		"NUL before =": "bad\\uZZ\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\ndistributionUrl\x00=\n",
+		"NUL after =":  "bad\\uZZ\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\ndistributionUrl=\x00\n",
+	} {
+		if parsedFile := parseMaven([]byte(data)); !parsedFile.Unusable || len(parsedFile.Findings) != 1 {
+			t.Errorf("%s, URL cleared by a later NUL line in a file Java refuses: got %+v", name, parsedFile)
+		}
+	}
 	// A NUL in the value: a shell that ends the line at it still reads a URL.
 	if parsedFile := parseMaven([]byte("distributionUrl=https://h.example.com/a\x00b.zip\n")); parsedFile.Unusable {
 		t.Errorf("NUL in the value: got %+v", parsedFile)

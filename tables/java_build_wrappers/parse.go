@@ -296,9 +296,7 @@ func droppedFinding(dropped int) []projectscan.Warning {
 // key counted as one the readers disagree on, because the only-script mvnw runs without Java.
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
-	shellURL, shellSet, _ := shellReading(data, keyDistributionURL, false)
-	scriptsFindURL := (shellSet && shellURL != "") || shellMayFindValue(data, keyDistributionURL) ||
-		powerShellFindsValue(data, keyDistributionURL)
+	scriptsFindURL := shellMayFindValue(data, keyDistributionURL) || powerShellFindsValue(data, keyDistributionURL)
 	if status != propertiesRead {
 		if !scriptsFindURL {
 			return refusedOrUndecided(status)
@@ -566,12 +564,13 @@ func withoutSpace(value []byte) []byte {
 }
 
 // shellMayFindValue reports whether a shell may finish reading key with a value that is not
-// empty once whitespace is removed, set by a line ended by a line feed that has a NUL byte. A
-// shell drops a NUL byte or ends the line at it (shellReading names which), so each reading is
-// followed to its last line that is the key: dropping, the line without its NUL bytes, and
-// ending, the line up to its first NUL byte. A later line that either reading takes as the key
-// with an empty value clears that reading, and a later line without a NUL byte that is the key
-// is read the same way by every shell, which shellReading reports, so it clears both.
+// empty once whitespace is removed. A shell drops a NUL byte or ends the line at it (shellReading
+// names which), so each reading is followed through every line ended by a line feed to its last
+// line that is the key: dropping, the line without its NUL bytes, and ending, the line up to its
+// first NUL byte. A line without a NUL byte is the same line in both. Each line that a reading
+// takes as the key sets that reading's value, so a later empty assignment clears an earlier
+// value, under either reading. Only ASCII whitespace is removed, so a value of a byte outside
+// ASCII, which `tr` may class as whitespace by locale, counts as a value that may be found.
 func shellMayFindValue(data []byte, key string) bool {
 	dropped, ended := false, false
 	for rest := data; bytes.IndexByte(rest, '\n') >= 0; {
@@ -579,8 +578,9 @@ func shellMayFindValue(data []byte, key string) bool {
 		line, rest = nextLine(rest)
 		nul := bytes.IndexByte(line, 0)
 		if nul < 0 {
-			if shellKey(line) == key {
-				dropped, ended = false, false
+			if lineKey, value, _ := bytes.Cut(line, []byte("=")); string(lineKey) == key {
+				dropped = len(withoutSpace(value)) > 0
+				ended = dropped
 			}
 			continue
 		}
