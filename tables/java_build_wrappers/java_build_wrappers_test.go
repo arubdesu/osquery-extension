@@ -469,6 +469,29 @@ func TestMavenLayouts(t *testing.T) {
 	}
 }
 
+// TestMavenPartFileIsUndecided: the jar downloads to <archive>.part and renames it when the
+// download ends, so for the directory corp-maven a corp-maven.part file is either an unfinished
+// download of the extensionless URL corp-maven, which the jar downloads again, or the archive of
+// a URL ending in corp-maven.part, which it reuses. installed is NULL. The extensionless archive
+// itself, and one with another extension, install it.
+func TestMavenPartFileIsUndecided(t *testing.T) {
+	m := ".m2/wrapper/dists/corp-maven/"
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		m + "1a1a1a1a/corp-maven.part":  "partial",
+		m + "1a1a1a1a/corp-maven-3.9.6": "/",
+		m + "2b2b2b2b/corp-maven":       "archive",
+		m + "2b2b2b2b/corp-maven-3.9.6": "/",
+		m + "3c3c3c3c/corp-maven.zip":   "zip",
+		m + "3c3c3c3c/corp-maven-3.9.6": "/",
+	})
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a  0,2b2b2b2b 1 1,3c3c3c3c 1 1" ||
+		strings.Count(found, warnSentences[warnInstallUndecided]) != 1 {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestMavenLinksAreUndecided: a command or archive that is a symbolic link, which the script and
 // the jar follow and this scan does not, leaves installed NULL.
 func TestMavenLinksAreUndecided(t *testing.T) {
@@ -647,6 +670,9 @@ func TestGradleMarkerNamesTheArchive(t *testing.T) {
 		}
 		maps.Copy(layout, gradleLib(t, dir+"gradle-8.5", "8.5", "8.5"))
 	}
+	// The jar names the directory by removing the archive's extension, from its last dot, so the
+	// archive for apache-maven-3.9.6-bin has an extension, and a file of that exact name, which
+	// would be named apache-maven-3.9, is not it: the jar downloads again.
 	layout[".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6-bin"] = "no extension"
 	layout[".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6"] = "/"
 	home := filepath.Join(t.TempDir(), "alice")

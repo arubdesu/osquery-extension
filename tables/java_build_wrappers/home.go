@@ -434,7 +434,8 @@ const windowsHashLen = 64
 //     one directory it unpacks. It downloads the archive again, and replaces the directory, when
 //     the archive is gone, and fails when there is more than one directory
 //     (Installer.createDist). installed is 1 when there is exactly one directory and one archive
-//     as a regular file.
+//     as a regular file, and undecided when a <name>.part file, which is either the archive or
+//     an unfinished download, is one of the candidates.
 //
 // Anything else is 0: the script runs a directory without a command, and the jar downloads again
 // or fails. A candidate command or archive that is a symbolic link, which Files.notExists and
@@ -481,14 +482,21 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 	if windows || len(dirs) != 1 {
 		return undecided, content, false
 	}
+	// The jar downloads to the archive's name with .part added and renames it once the download
+	// ends (Installer.createDist), so for an extensionless URL file name, <name>.part is a download
+	// that did not finish, and for a URL whose file name ends in .part it is the archive. Which
+	// one it is, and so installed, is undecided.
+	part := false
 	archives, archiveUndecided := scan.fileNamed(hashRel, nil, func(entry string) (string, bool) {
-		return mavenFileName(entry, name)
+		path, matched := mavenFileName(entry, name)
+		part = part || matched && strings.EqualFold(path[len(name):], ".part")
+		return path, matched
 	})
 	if scan.stopped {
 		return false, content, false
 	}
 	entry.Installed = installedBit(archives == 1)
-	undecided = undecided || archiveUndecided || archives > 1
+	undecided = undecided || archiveUndecided || archives > 1 || part && archives == 1
 	if listed && !mvnd {
 		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
 	}
