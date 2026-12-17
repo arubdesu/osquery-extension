@@ -764,6 +764,38 @@ func TestANamedSystemPathGetsOnlyItsOwnReasons(t *testing.T) {
 	}
 }
 
+// TestAConstrainedSystemCapHasNoRowAtEnvs: with a project_path constraint, the cap on a system
+// location's environments is reported at each named environment it left out, and not also at
+// the envs directory, which the constraint may name and which is answered as nothing read.
+func TestAConstrainedSystemCapHasNoRowAtEnvs(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join("opt", "anaconda3")
+	systemAt(t, root, base)
+	envs := filepath.Join(root, base, envsDir)
+	if err := os.MkdirAll(envs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filter := map[string]struct{}{envs: {}}
+	for index := range maxEnvironmentsPerHome + 1 {
+		filter[filepath.Join(envs, fmt.Sprintf("env%04d", index))] = struct{}{}
+	}
+	rows, _ := newQuery(filter).systemRows(context.Background(), time.Now().Add(time.Minute),
+		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
+	capped := 0
+	for _, r := range rows {
+		if r.Warning.Code != warnEnvironmentsTruncated {
+			continue
+		}
+		capped++
+		if r.ProjectPath == envs {
+			t.Errorf("a cap row at the envs directory: %+v", r)
+		}
+	}
+	if capped != 1 {
+		t.Errorf("%d cap rows, want one, at the environment the cap left out", capped)
+	}
+}
+
 // TestAnEnvironmentInAHomeAndASystemLocationIsListedOnce: an environment at a system location
 // that is also in an account's home, such as one whose home is /opt, is listed once, for the
 // account, and a project_path constraint naming it is answered by that row alone.

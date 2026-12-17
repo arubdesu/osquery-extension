@@ -1065,7 +1065,11 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		}
 		if found.truncated {
 			capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}
-			note(envs, "", capped)
+			// With a constraint, a row at envs is one it may not name, or names as a path nothing
+			// was read for, so the cap is reported only at each named path it left out.
+			if q.pathFilter == nil {
+				note(envs, "", capped)
+			}
 			// Each named path the cap left out is answered with the cap.
 			listed := make(map[string]struct{}, len(found.environments))
 			for _, env := range found.environments {
