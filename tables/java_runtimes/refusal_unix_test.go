@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -784,6 +785,10 @@ func TestEveryOutsideLinkInAGradleEntryIsCounted(t *testing.T) {
 	}
 }
 
+// topMarker, in a link's text in TestOneRuleForEachGradleDirectory, is replaced by the absolute
+// path of the case's top directory.
+const topMarker = "<top>"
+
 // TestOneRuleForEachGradleDirectory: a macOS Gradle directory, an entry or a directory one level
 // below one, is read by one rule, its own Contents/Home first. A *.jdk directory or an outside
 // link named *.jdk makes it a bundled directory, whose own release file is read only when nothing
@@ -793,10 +798,6 @@ func TestEveryOutsideLinkInAGradleEntryIsCounted(t *testing.T) {
 // of its own keeps its own release file from being read. Links that only point into its
 // directories are not counted, so an entry with no runtime and only those links is a directory
 // with no release file, in asdf too.
-// topMarker, as a link's text in TestOneRuleForEachGradleDirectory, is replaced by the absolute
-// path of the case's top directory.
-const topMarker = "<top>"
-
 func TestOneRuleForEachGradleDirectory(t *testing.T) {
 	gradle := homeLocations("darwin")[1]
 	asdf := homeLocations("darwin")[3]
@@ -903,14 +904,84 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 				filepath.Join("b", releaseFile): zuluRelease},
 			dirs:  []string{filepath.Join("a", "Contents")},
 			links: map[string]string{filepath.Join("a", bundleHome): ".."}, homes: []string{"a", "b"}},
-		"8.9: a Contents/Home link into a subdirectory": {loc: gradle, top: "jdk-21",
-			files: map[string]string{filepath.Join("Contents", "Real", releaseFile): zuluRelease},
-			links: map[string]string{bundleHome: "Real"}, homes: []string{filepath.Join("Contents", "Real")}},
-		"8.9: a Contents/Home link into a bundle": {loc: gradle, top: "jdk-21",
-			files: map[string]string{filepath.Join("zulu-21.jdk", contentsRelease): zuluRelease},
+		"8.9: mise's absolute Contents/Home link with a trailing separator": {loc: gradle,
+			top: "temurin-21", files: map[string]string{releaseFile: zuluRelease}, dirs: []string{"Contents"},
+			links: map[string]string{bundleHome: topMarker + "/./"}, homes: []string{"."}},
+		"8.9: a Contents/Home link back to the entry through a . element": {loc: gradle,
+			top: "jdk-21", files: map[string]string{releaseFile: zuluRelease}, dirs: []string{"Contents"},
+			links: map[string]string{bundleHome: "./../."}, homes: []string{"."}},
+		"8.8: mise's absolute Contents/Home link to the directory": {loc: gradle,
+			top: filepath.Join("download", "temurin-21"), files: map[string]string{releaseFile: zuluRelease},
+			dirs: []string{"Contents"}, links: map[string]string{bundleHome: topMarker},
+			homes: []string{"."}},
+		"8.9: a Contents/Home link back to an entry with no release file": {loc: gradle,
+			top: "jdk-21", files: map[string]string{filepath.Join("sub", releaseFile): zuluRelease},
+			dirs: []string{"Contents"}, links: map[string]string{bundleHome: ".."},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"8.9: a Contents/Home link back to a Zulu entry whose release file is the bundle's": {
+			loc: gradle, top: "azul-17",
+			files: map[string]string{filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease},
 			dirs:  []string{"Contents"},
-			links: map[string]string{bundleHome: "../zulu-21.jdk/Contents/Home"},
-			homes: []string{filepath.Join("zulu-21.jdk", bundleHome)}},
+			links: map[string]string{bundleHome: "..",
+				releaseFile: filepath.Join("zulu-17.jdk", contentsRelease)},
+			homes: []string{filepath.Join("zulu-17.jdk", bundleHome)}},
+		"8.9: a Contents/Home link into a subdirectory": {loc: gradle, top: "jdk-21",
+			files:    map[string]string{filepath.Join("Contents", "Real", releaseFile): zuluRelease},
+			links:    map[string]string{bundleHome: "Real"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link into a subdirectory with no release file beside a release file": {
+			loc: gradle, top: "jdk-21", files: map[string]string{releaseFile: zuluRelease},
+			dirs:     []string{filepath.Join("Contents", "Real")},
+			links:    map[string]string{bundleHome: "Real"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link to a name with no release file beside a subdirectory": {
+			loc: gradle, top: "jdk-21",
+			files: map[string]string{releaseFile: zuluRelease,
+				filepath.Join("archive", releaseFile): zuluRelease},
+			dirs:     []string{"Contents"},
+			links:    map[string]string{bundleHome: "notahome"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link to a hidden directory beside it": {loc: gradle, top: "jdk-21",
+			files:    map[string]string{filepath.Join("Contents", ".real", releaseFile): zuluRelease},
+			links:    map[string]string{bundleHome: ".real"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link to a hidden directory in the entry": {loc: gradle, top: "jdk-21",
+			files:    map[string]string{filepath.Join(".hidden", releaseFile): zuluRelease},
+			dirs:     []string{"Contents"},
+			links:    map[string]string{bundleHome: filepath.Join("..", ".hidden")},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link to a name outside the grammar": {loc: gradle, top: "jdk-21",
+			files: map[string]string{
+				filepath.Join("Contents", "Real JDK (old)", releaseFile): zuluRelease},
+			links:    map[string]string{bundleHome: "Real JDK (old)"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link into a bundle": {loc: gradle, top: "jdk-21",
+			files:    map[string]string{filepath.Join("zulu-21.jdk", contentsRelease): zuluRelease},
+			dirs:     []string{"Contents"},
+			links:    map[string]string{bundleHome: "../zulu-21.jdk/Contents/Home"},
+			homes:    []string{filepath.Join("zulu-21.jdk", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link to a bundle's own directory": {loc: gradle, top: "jdk-21",
+			files:    map[string]string{filepath.Join("zulu-21.jdk", releaseFile): zuluRelease},
+			dirs:     []string{"Contents"},
+			links:    map[string]string{bundleHome: filepath.Join("..", "zulu-21.jdk")},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a Contents/Home link to a forwarding link into a subdirectory": {loc: gradle,
+			top: "jdk-21",
+			files: map[string]string{releaseFile: zuluRelease,
+				filepath.Join("other", "sub", releaseFile): zuluRelease},
+			dirs: []string{"Contents"},
+			links: map[string]string{bundleHome: filepath.Join("..", "fwd"),
+				"fwd": filepath.Join("other", "sub")},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: an absolute Contents/Home link to the folder the entry is in": {loc: gradle,
+			top: "jdk-21", files: map[string]string{releaseFile: zuluRelease}, dirs: []string{"Contents"},
+			links:    map[string]string{bundleHome: topMarker + "/.."},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: an absolute Contents/Home link back to the entry through a .. element": {loc: gradle,
+			top: "jdk-21", files: map[string]string{releaseFile: zuluRelease}, dirs: []string{"Contents"},
+			links:    map[string]string{bundleHome: topMarker + "/Contents/.."},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
 		"8.9: a Contents/Home link out of the entry": {loc: gradle, top: "jdk-21",
 			files: map[string]string{releaseFile: zuluRelease}, dirs: []string{"Contents"},
 			links:    map[string]string{bundleHome: filepath.Join("..", "..", "other")},
@@ -959,9 +1030,7 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(top, rel)), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if target == topMarker {
-					target = top
-				}
+				target = strings.ReplaceAll(target, topMarker, top)
 				if err := os.Symlink(target, filepath.Join(top, rel)); err != nil {
 					t.Skipf("symlinks unavailable here: %v", err)
 				}
@@ -990,5 +1059,38 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 					testCase.findings)
 			}
 		})
+	}
+}
+
+// TestAGradleContentsHomeLinkIntoTheEntryIsNotProbedOrRead: on macOS Gradle, a Contents/Home link
+// to a directory in the entry other than the entry itself is counted, and the directory it names
+// is neither probed for its storage nor read, so one on a network filesystem the home is not on
+// is not read either.
+func TestAGradleContentsHomeLinkIntoTheEntryIsNotProbedOrRead(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	home := filepath.Join(t.TempDir(), "alice")
+	top := filepath.Join(home, gradle.folder, "jdk-21")
+	testutil.WriteFile(t, filepath.Join(top, "remote", releaseFile), zuluRelease)
+	if err := os.MkdirAll(filepath.Join(top, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "remote"), filepath.Join(top, bundleHome)); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	mounted := filepath.Join(gradle.folder, "jdk-21", "remote")
+	probed := false
+	saved := seams
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == mounted {
+			probed = true
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows := readFolder(t, home, gradle)
+	seams = saved
+	if probed || len(rows) != 1 || rows[0].Entry.Found ||
+		rows[0].Warning != (projectscan.Warning{Code: warnLinksNotFollowed, Count: 1}) {
+		t.Errorf("probed %v, rows %+v, want only the link counted", probed, rows)
 	}
 }

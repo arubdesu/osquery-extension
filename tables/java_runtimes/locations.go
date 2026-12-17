@@ -24,9 +24,10 @@ const (
 // With bundles, homes is not used: an entry or a subdirectory is read in Gradle's order, its own
 // Contents/Home, then, with a macOS bundle in it, a directory named *.jdk or a link named *.jdk
 // that is not followed, each bundle's Contents/Home, then the directory itself. A Contents/Home
-// link to the directory or a path in it is read where it leads. The directory itself is not read
-// when its own Contents/Home is behind any other link, and in a bundled directory
-// only when no bundle has a release file, none was passed over and no link in it is counted.
+// link whose text names the directory itself, as mise writes it, makes the directory its own
+// home. The directory itself is not read when its own Contents/Home is behind any other link, and
+// in a bundled directory only when no bundle has a release file, none was passed over and no link
+// in it is counted.
 type location struct {
 	kind    string
 	folder  string
