@@ -329,11 +329,25 @@ func parseCargo(data []byte) parseResult {
 	// Records Cargo reads as one PackageId are one package, which Cargo builds once, and listed
 	// once. Which record's checksum Cargo keeps for it depends on the order and form of the
 	// records, so none is reported.
+	// A replacement or a withheld source on any record of one identity applies to all of them,
+	// whatever their order, as Cargo keys a replacement by the PackageId.
+	edges := newEdgeIndex(records)
+	recordIdentities := make([]string, len(records))
+	replacedIdentities, uncleanIdentities := map[string]bool{}, map[string]bool{}
+	for index, record := range records {
+		if !record.hasSource || record.source.Key == "" {
+			continue
+		}
+		identity := record.name + "\x00" + record.version + "\x00" + record.source.Key
+		recordIdentities[index] = identity
+		replacedIdentities[identity] = replacedIdentities[identity] || replaced(record, edges)
+		uncleanIdentities[identity] = uncleanIdentities[identity] || !record.source.Clean
+	}
 	identities := map[string]int{}
 	merged := map[int]bool{}
-	edges := newEdgeIndex(records)
 	for index, record := range records {
-		if replaced(record, edges) || !validName(record.name) {
+		identity := recordIdentities[index]
+		if replaced(record, edges) || replacedIdentities[identity] || !validName(record.name) {
 			result.Dropped++
 			continue
 		}
@@ -343,9 +357,7 @@ func parseCargo(data []byte) parseResult {
 			result.Dropped++
 			continue
 		}
-		identity := ""
-		if record.hasSource && record.source.Key != "" {
-			identity = record.name + "\x00" + record.version + "\x00" + record.source.Key
+		if identity != "" {
 			if at, seen := identities[identity]; seen {
 				merged[at] = true
 				if result.Entries[at].Host != record.source.Host {
@@ -354,9 +366,11 @@ func parseCargo(data []byte) parseResult {
 				continue
 			}
 		}
+		// Past the cap no package is added, but a later record of a listed one is still merged
+		// with it above.
 		if len(result.Entries) >= maxEntriesPerFile {
 			result.Truncated = true
-			break
+			continue
 		}
 		if identity != "" {
 			identities[identity] = len(result.Entries)
@@ -366,7 +380,7 @@ func parseCargo(data []byte) parseResult {
 		sourceDropped := false
 		if record.hasSource {
 			entry.Kind, entry.Host = record.source.Kind, strings.Clone(record.source.Host)
-			sourceDropped = !record.source.Clean
+			sourceDropped = !record.source.Clean || uncleanIdentities[identity]
 			if record.source.Unchecked {
 				result.Unchecked++
 			}

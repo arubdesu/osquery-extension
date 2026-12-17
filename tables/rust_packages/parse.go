@@ -511,8 +511,8 @@ func gitReference(rawQuery string) (string, bool) {
 // port, the https scheme, where 443 is the default port, and a lowercase path, and no `.git` at
 // the end of the path. The path is compared as written, its `%` escapes included, as rust-url
 // keeps them. It reports false when the result is not decided here: a git reference that does
-// not decode to UTF-8, or a `.git` whose removal leaves a last segment rust-url drops or reads as
-// a dot segment.
+// not decode to UTF-8, or a `.git` whose removal leaves a last segment that is empty, a dot
+// segment, or has a `%`, which Cargo's re-encoding changes.
 func sourceKey(kind, location string) (string, bool) {
 	scheme, rest, _ := strings.Cut(location, "://")
 	authority, path, _ := strings.Cut(rest, "/")
@@ -542,8 +542,10 @@ func sourceKey(kind, location string) (string, bool) {
 		}
 		if trimmed, chopped := strings.CutSuffix(path, ".git"); chopped {
 			path = trimmed
-			switch strings.ToLower(path[strings.LastIndexByte(path, '/')+1:]) {
-			case "", ".", "..", "%2e", ".%2e", "%2e.", "%2e%2e":
+			// Cargo pushes the segment back with PathSegmentsMut::push, which encodes its `%` as
+			// `%25`, and skips a segment of "." or "..", so a segment with either is not compared.
+			switch last := path[strings.LastIndexByte(path, '/')+1:]; {
+			case last == "", last == ".", last == "..", strings.Contains(last, "%"):
 				return "", false
 			}
 		}

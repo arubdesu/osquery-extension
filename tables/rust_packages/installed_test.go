@@ -285,6 +285,12 @@ func TestInstallKeysComparedAsCargoDoes(t *testing.T) {
 	if len(installs) != 1 || installs[0].entry.BinariesKnown || result.Unchecked != 1 {
 		t.Errorf("one package in two keys: installs = %+v, result = %+v, want one row with no executables", installs, result)
 	}
+	// Two keys that are one package with different hosts have no host.
+	installs, result = parseInstallRecord([]byte("[v1]\n\"foo 1.0.0 (git+http://github.com:443/org/foo)\" = [\"foo\"]\n" +
+		"\"foo 1.0.0 (git+https://github.com/org/foo)\" = [\"foo\"]\n"))
+	if len(installs) != 1 || installs[0].entry.Host != "" || installs[0].entry.BinariesKnown || result.Unchecked != 1 {
+		t.Errorf("one package at two hosts: installs = %+v, result = %+v, want one row with no host", installs, result)
+	}
 	// Keys that differ by an encoded separator are two packages.
 	installs, result = parseInstallRecord([]byte("[v1]\n\"foo 1.0.0 (git+https://example.com/a/b)\" = [\"a\"]\n" +
 		"\"foo 1.0.0 (git+https://example.com/a%2Fb)\" = [\"b\"]\n"))

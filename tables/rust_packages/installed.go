@@ -296,8 +296,8 @@ func parseInstallRecord(data []byte) ([]installed, parseResult) {
 	return installs, result
 }
 
-// mergeInstalls lists keys Cargo reads as one PackageId once, and marks the executables of keys
-// that may be one as not established. Keys are grouped by name and version, so the work is linear:
+// mergeInstalls lists keys Cargo reads as one PackageId once, with no host when their hosts
+// differ, and marks the executables of keys that may be one as not established. Keys are grouped by name and version, so the work is linear:
 // within a group, equal canonical sources are one PackageId, and a source this table does not
 // canonicalize may equal any other.
 func mergeInstalls(installs []installed, result *parseResult) []installed {
@@ -322,6 +322,10 @@ func mergeInstalls(installs []installed, result *parseResult) []installed {
 			}
 			if first, seen := firstByKey[key]; seen {
 				removed[index], doubtful[first] = true, true
+				// Which key's host Cargo fetched from is not established.
+				if installs[first].entry.Host != installs[index].entry.Host {
+					installs[first].entry.Host = ""
+				}
 				continue
 			}
 			firstByKey[key] = index

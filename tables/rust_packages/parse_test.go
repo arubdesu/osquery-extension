@@ -611,3 +611,70 @@ func TestUncheckedSourcesCargoReads(t *testing.T) {
 		t.Errorf("a Windows file registry: %+v, want it in the allowlist", result)
 	}
 }
+
+// TestRecordsOfOneIdentityAreTreatedAlike: Cargo reads records with one canonical PackageId as
+// one package, so a replacement or a withheld source on any of them applies to all, whatever their
+// order, and a record past the entry cap is still merged with a listed one.
+func TestRecordsOfOneIdentityAreTreatedAlike(t *testing.T) {
+	plain := func(name, version, source, extra string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\nsource = \"" + source +
+			"\"\n" + extra + "\n"
+	}
+	other := strings.Repeat("0", 63) + "2"
+	foo := plain("foo", "1.0.0", "registry+https://example.com/index", "checksum = \""+testChecksum+"\"\n")
+	replacedFoo := plain("foo", "1.0.0", "registry+https://example.com/index/",
+		"replace = \"bar 1.0.0 (registry+https://example.com/index)\"\n")
+	bar := plain("bar", "1.0.0", "registry+https://example.com/index", "checksum = \""+other+"\"\n")
+	for name, order := range map[string][]string{
+		"replaced second": {foo, replacedFoo, bar},
+		"replaced first":  {replacedFoo, foo, bar},
+	} {
+		result := parseText("version = 3\n" + strings.Join(order, ""))
+		if _, listed := entryNamed(result, "foo"); listed || len(result.Entries) != 1 || result.Dropped != 2 {
+			t.Errorf("%s: %+v, want foo dropped as replaced and only bar listed", name, result)
+		}
+	}
+
+	clean := plain("foo", "1.0.0", "git+https://github.com/o/r", "")
+	withheld := plain("foo", "1.0.0", "git+https://github.com/o/r?x=1", "")
+	for name, order := range map[string][]string{
+		"withheld second": {clean, withheld},
+		"withheld first":  {withheld, clean},
+	} {
+		result := parseText("version = 4\n" + strings.Join(order, ""))
+		if len(result.Entries) != 1 || result.DroppedValues != 1 || result.Unchecked != 1 {
+			t.Errorf("%s: %+v, want one row, one dropped source and one unchecked value", name, result)
+		}
+	}
+
+	var built strings.Builder
+	built.WriteString("version = 4\n")
+	for index := range maxEntriesPerFile {
+		built.WriteString(registryPackage("p"+strconv.Itoa(index), "1.0.0"))
+	}
+	built.WriteString(registryPackage("past", "1.0.0"))
+	built.WriteString(plain("p0", "1.0.0", cratesIO+"/", "checksum = \""+other+"\"\n"))
+	result := parseText(built.String())
+	if entry, _ := entryNamed(result, "p0"); !result.Truncated || len(result.Entries) != maxEntriesPerFile ||
+		entry.ChecksumRecorded || entry.Checksum != "" || !entry.ChecksumUnknown {
+		t.Errorf("a duplicate past the cap: truncated %v, %d entries, p0 = %+v, want p0 with no checksum",
+			result.Truncated, len(result.Entries), entry)
+	}
+}
+
+// TestAGitSuffixBesideAnEscape: Cargo removes `.git` by pushing the last segment back, which
+// encodes its `%` as `%25`, so a chopped segment with `%` is not compared here.
+func TestAGitSuffixBesideAnEscape(t *testing.T) {
+	if _, decided := sourceKey(sourceGit, "https://example.com/org/my%20repo.git"); decided {
+		t.Errorf("a chopped segment with %%: decided, want it unchecked")
+	}
+	if _, decided := sourceKey(sourceGit, "https://example.com/org/repo.git"); !decided {
+		t.Errorf("a chopped segment with no %%: undecided, want it compared")
+	}
+	result := parseText("version = 4\n" +
+		"[[package]]\nname = \"foo\"\nversion = \"1.0.0\"\nsource = \"git+https://example.com/org/my%20repo.git\"\n\n" +
+		"[[package]]\nname = \"foo\"\nversion = \"1.0.0\"\nsource = \"git+https://example.com/org/my%20repo\"\n")
+	if len(result.Entries) != 2 || result.Unchecked == 0 {
+		t.Errorf("%%20 with and without .git: %+v, want two rows and a value counted", result)
+	}
+}
