@@ -87,9 +87,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLinksNotFollowed: "entries in this folder are symbolic links this scan did not " +
 		"follow, and do not name a directory beside them, so the runtimes they name are listed " +
 		"only where they are installed in a location this table reads",
-	warnFolderElsewhere: "this folder is stored with a cloud storage provider, or on a network " +
-		"or userspace filesystem unlike this account's home, and was not read, so the runtimes " +
-		"in it are not listed",
+	warnFolderElsewhere: "this folder, or runtime directories in it, are stored with a cloud " +
+		"storage provider, or on a network or userspace filesystem unlike this account's home, " +
+		"and were not read, so the runtimes in them are not listed",
 	warnEntriesTruncated: "this folder has more entries than this scan reads, so runtimes past " +
 		"the limit are not listed",
 	warnEntriesDropped: "directories in this folder have a name outside the grammar this table " +

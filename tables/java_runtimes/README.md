@@ -120,7 +120,7 @@ The `Info.plist` format: the JDK build writes it as XML text from a template (`m
 | `java_runtime_links_not_followed` | folder | Links that do not name a directory beside them, with a count |
 | `entries_dropped` | folder | Directory names outside the grammar, with a count |
 | `entries_truncated` | folder | The folder has more than 1000 entries, or a runtime directory listed one level further has more than 64 |
-| `java_folder_stored_elsewhere` | folder | The home folder is stored with a cloud provider, or on a network or userspace filesystem the home is not on, and was not read |
+| `java_folder_stored_elsewhere` | folder | The home folder, with the reason, or runtime directories in it, with the reason and their count, are stored with a cloud provider, or on a network or userspace filesystem the home is not on, and were not read |
 | `java_folder_unreadable` | folder | The folder could not be opened, with the reason, or runtime directories in it could not be opened, with the reason and their count |
 | `java_system_root_undetermined` | system | The Program Files folder could not be determined |
 | `budget_exhausted_system`, `cancelled_system` | system | The query budget ran out, or the query was cancelled, while the system locations were read |

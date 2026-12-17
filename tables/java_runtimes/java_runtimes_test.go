@@ -329,6 +329,31 @@ func TestAFolderStoredElsewhereIsNotRead(t *testing.T) {
 	}
 }
 
+// TestRuntimeDirectoriesStoredElsewhereAreCounted: runtime directories in a local home folder
+// that are on a network filesystem the home is not on are one finding with their count, and the
+// folder's other runtimes are listed, incomplete.
+func TestRuntimeDirectoriesStoredElsewhereAreCounted(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, name := range []string{"local", "nfs1", "nfs2"} {
+		testutil.WriteFile(t, filepath.Join(home, ".jdks", name, releaseFile), zuluRelease)
+	}
+	saved := seams
+	seams.ProbeProject = func(base, rel string) error {
+		if strings.HasPrefix(filepath.Base(rel), "nfs") {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	t.Cleanup(func() { seams = saved })
+	rows := homeRowsFor(everything(home), []location{{kind: locationIntelliJ, folder: ".jdks",
+		homes: toolHomes}})
+	if len(rows) != 2 || rows[0].ScanComplete || rows[1].Warning.Code != warnFolderElsewhere ||
+		rows[1].Warning.Class != fsscan.ClassNetworkFilesystem || rows[1].Warning.Count != 2 {
+		t.Errorf("rows %+v, want the local runtime and one java_folder_stored_elsewhere, count 2",
+			rows)
+	}
+}
+
 // TestTheSystemRowsFitTheCaps: system rows past what the home rows left are not listed, the kept
 // rows of the folder the cap cut are incomplete, and the cap is reported.
 func TestTheSystemRowsFitTheCaps(t *testing.T) {

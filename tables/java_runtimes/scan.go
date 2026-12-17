@@ -1,8 +1,10 @@
 package java_runtimes
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -148,12 +150,13 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 	dirs := make(map[string]bool, len(names))
 	var links []string
 	dropped, homeless, unfollowed := 0, 0, 0
-	// The runtime directories that could not be opened, by the reason, counted.
-	unreadable := map[fsscan.ErrClass]int{}
+	// The runtime directories that could not be opened, or are stored elsewhere, by the finding
+	// and the reason, counted.
+	unread := map[projectscan.Warning]int{}
 	keep := func(found []projectscan.Warning) {
 		for _, finding := range found {
-			if finding.Code == warnFolderUnreadable {
-				unreadable[finding.Class]++
+			if finding.Code == warnFolderUnreadable || finding.Code == warnFolderElsewhere {
+				unread[finding]++
 			} else {
 				findings = append(findings, finding)
 			}
@@ -226,14 +229,12 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 			findings = append(findings, projectscan.Warning{Code: count.code, Count: count.count})
 		}
 	}
-	classes := make([]fsscan.ErrClass, 0, len(unreadable))
-	for class := range unreadable {
-		classes = append(classes, class)
-	}
-	slices.Sort(classes)
-	for _, class := range classes {
-		findings = append(findings, projectscan.Warning{Code: warnFolderUnreadable, Class: class,
-			Count: unreadable[class]})
+	kinds := slices.SortedFunc(maps.Keys(unread), func(a, b projectscan.Warning) int {
+		return cmp.Or(cmp.Compare(a.Code, b.Code), cmp.Compare(a.Class, b.Class))
+	})
+	for _, kind := range kinds {
+		kind.Count = unread[kind]
+		findings = append(findings, kind)
 	}
 	// One finding of each kind per folder.
 	seen := make(map[projectscan.Warning]bool, len(findings))
