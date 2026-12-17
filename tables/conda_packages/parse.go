@@ -800,17 +800,28 @@ func programToolAt(cmd string, end, last, previous int) string {
 }
 
 // parseEnvironmentsList returns the prefixes ~/.conda/environments.txt records, one per line, as
-// conda's yield_lines reads them (conda/gateways/disk/read.py at 26.11.0): each line with its
-// surrounding whitespace removed, skipping empty lines and those starting with `#`. conda and
+// conda's yield_lines reads them (conda/gateways/disk/read.py at 26.11.0): the file opened in
+// text mode, whose universal newlines end a line at `\n`, `\r\n` or a lone `\r`, each line with
+// what str.strip removes taken from both ends, skipping empty lines and those starting with `#`. conda and
 // libmamba append each environment they create to it (register_env in conda/core/envs_manager.py
 // at 26.11.0, and libmamba/src/core/environments_manager.cpp at mamba 2.10.0). Rattler and pixi
 // do not.
 func parseEnvironmentsList(data []byte) []string {
 	var prefixes []string
 	for len(data) > 0 {
-		var line []byte
-		line, data, _ = bytes.Cut(data, []byte("\n"))
-		text := strings.TrimSpace(string(line))
+		end := bytes.IndexAny(data, "\r\n")
+		if end < 0 {
+			end = len(data)
+		}
+		line := data[:end]
+		data = data[end:]
+		switch {
+		case bytes.HasPrefix(data, []byte("\r\n")):
+			data = data[2:]
+		case len(data) > 0:
+			data = data[1:]
+		}
+		text := strings.TrimFunc(string(line), pyIsSpace)
 		if text != "" && !strings.HasPrefix(text, "#") {
 			prefixes = append(prefixes, text)
 		}

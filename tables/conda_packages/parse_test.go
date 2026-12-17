@@ -429,6 +429,13 @@ func TestParseEnvironmentsList(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
+	// Text mode reads a lone carriage return as a line end, and str.strip removes U+001C to
+	// U+001F, which Go's unicode.IsSpace does not.
+	got = parseEnvironmentsList([]byte("/Users/alice/envs/a\r/Users/alice/envs/b\r\x1c/Users/alice/envs/c\x1f\v\n"))
+	want = []string{"/Users/alice/envs/a", "/Users/alice/envs/b", "/Users/alice/envs/c"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("carriage returns: got %q, want %q", got, want)
+	}
 }
 
 // TestParseRecordAllocationIsBounded: a record at the size cap made almost entirely of files and
