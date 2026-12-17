@@ -442,7 +442,7 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 // `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
 // for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from the location
 // it writes (transport_anonymize_url), and writes a line break in it as `\n`. A host that ends the
-// location, or that git cut out of brackets, is not reported (endsAtHost, cutInBrackets).
+// location is not reported (endsAtHost), and a location with a bracket has no host (repoLocation).
 func parseFetchHead(data []byte) (fetchRecord, bool) {
 	text := strings.TrimSuffix(string(data), "\n")
 	if text == "" {
@@ -494,7 +494,7 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		found.Kind == "" {
 		found, clean = location{}, false
 	}
-	if found.Host != "" && (endsAtHost(firstLocation) || cutInBrackets(firstLocation)) {
+	if found.Host != "" && endsAtHost(firstLocation) {
 		found.Host, clean = "", false
 	}
 	// The host and revision are copied, so the row does not keep the whole file in memory.
@@ -514,16 +514,6 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 func endsAtHost(location string) bool {
 	_, after, isURL := strings.Cut(location, "://")
 	return isURL && !strings.ContainsAny(after, "/?#")
-}
-
-// cutInBrackets reports whether a FETCH_HEAD location is an scp-like address with a `]` before
-// any `[`. git removes the text up to the first `@` of an scp-like address (transport_anonymize_url
-// in transport.c), so `[git@example.com:2222]:org/repo` is written as `example.com:2222]:org/repo`,
-// whose host is not the one fetched from or is not known to be.
-func cutInBrackets(location string) bool {
-	closing := strings.IndexByte(location, ']')
-	return !strings.Contains(location, "://") && closing >= 0 &&
-		!strings.Contains(location[:closing], "[")
 }
 
 // splitNote separates a FETCH_HEAD note from the location after it. git writes a ref name with a

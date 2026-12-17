@@ -668,42 +668,57 @@ func TestRepoLocation(t *testing.T) {
 		{"~example.com:org/hooks", kindGit, "", false},
 		{`\example.com:org/hooks`, kindGit, "", false},
 		{".build@git.example.com:org/hooks.git", kindGit, "git.example.com", false},
-		// ssh splits the user from the host at the last `@`, and an empty user or host is still
-		// an scp-like address.
-		{"alice@corp.com@example.com:org/repo", kindGit, "example.com", false},
-		{"git@git@example.com:org/repo", kindGit, "example.com", false},
-		{"@example.com:org/repo", kindGit, "example.com", false},
+		// Only one `@` and a user of userRe's characters give a host: git, ssh and curl split
+		// any other user text their own way.
+		{"alice@corp.com@example.com:org/repo", kindGit, "", false},
+		{"git@git@example.com:org/repo", kindGit, "", false},
+		{"@example.com:org/repo", kindGit, "", false},
+		{"-oProxyCommand=x@example.com:org/repo", kindGit, "", false},
 		{":org/repo", kindGit, "", false},
 		{"git@:org/repo", kindGit, "", false},
-		// git removes the brackets of `[host]`, `user@[host]` and `[user@host]` before the
-		// colon that ends the host (host_end in connect.c), and reads a port after the first
-		// colon left (get_port). An IPv6 address is not reported.
-		{"[example.com]:org/repo", kindGit, "example.com", true},
-		{"git@[example.com]:org/repo", kindGit, "example.com", true},
-		{"[git@example.com]:org/repo", kindGit, "example.com", true},
-		{"[example.com:2222]:org/repo", kindGit, "example.com:2222", true},
-		{"git@[example.com:2222]:org/repo", kindGit, "example.com:2222", true},
-		{"[git@example.com:2222]:org/repo", kindGit, "example.com:2222", true},
-		{"[alice@example.com]x:org/repo", kindGit, "example.com", false},
+		// The host of an scp-like address ends at its first colon, so the rest is its path.
+		{"git@example.com:2222:org/repo", kindGit, "example.com", true},
+		// git finds a `[` to remove after the first `@[` anywhere in the location (host_end in
+		// connect.c), so a bracket anywhere withholds the host.
+		{"[example.com]:org/repo", kindGit, "", false},
+		{"git@[example.com]:org/repo", kindGit, "", false},
+		{"[git@example.com:2222]:org/repo", kindGit, "", false},
 		{"[git@2001:db8::1]:org/repo", kindGit, "", false},
-		{"[::1]:org/repo", kindGit, "", false},
-		{"[git@example.com:2222]", kindGit, "", false},
-		{"[example.com:org/repo", kindGit, "", false},
-		// git reads an ssh or git URL with a bracketed host the same way (parse_connect_url and
-		// get_host_and_port in connect.c), and connects to a git URL's host as it is.
-		{"git://[example.com]:9418/org/hooks", kindGit, "example.com:9418", true},
-		{"git://[example.com]/org/hooks", kindGit, "example.com", true},
-		{"ssh://git@[example.com]:22/org/hooks", kindGit, "example.com:22", true},
-		{"ssh://[git@example.com]:22/org/hooks", kindGit, "example.com:22", true},
-		{"ssh://[git@example.com:22]/org/hooks", kindGit, "example.com:22", true},
-		{"ssh://alice@[example.com]/org/hooks", kindGit, "example.com", false},
-		{"ssh://[example.com]/org/hooks?x", kindGit, "example.com", false},
-		{"git://[example.com:9418]/org/hooks", kindGit, "", false},
-		{"git://git@[example.com]/org/hooks", kindGit, "", false},
-		{"ssh://[::1]/org/hooks", kindGit, "", false},
-		{"ssh://[git%40example.com]/org/hooks", kindGit, "", false},
-		{"ssh://[example.com]", kindGit, "", false},
+		{"git@example.com:org/@[x]/repo", kindGit, "", false},
+		{"git://[example.com]:9418/org/hooks", kindGit, "", false},
+		{"ssh://git@[example.com]:22/org/hooks", kindGit, "", false},
+		{"ssh://[example.com]:+2222/repo", kindGit, "", false},
+		{"ssh://git@example.com/org/@[x]/repo", kindGit, "", false},
 		{"https://[example.com]/org/hooks", kindRemote, "", false},
+		// An ssh or git URL's host and port end at the first `/`, git reads a port after the
+		// first colon (get_host_and_port in connect.c), and git connects to a git URL's host as
+		// written, so a user there is not reported.
+		{"ssh://git@example.com:2222/org/hooks", kindGit, "example.com:2222", true},
+		{"ssh+git://example.com/org/hooks", kindGit, "example.com", true},
+		{"git://example.com:9418/org/hooks", kindGit, "example.com:9418", true},
+		{"git://example.com/org/hooks?x", kindGit, "example.com", false},
+		{"ssh://alice@example.com/org/hooks", kindGit, "example.com", false},
+		{"git://git@example.com/org/hooks", kindGit, "", false},
+		{"ssh://git#build@example.com/repo", kindGit, "", false},
+		{"ssh://example.com#x@evil.com/org/repo", kindGit, "", false},
+		{"ssh://alice:secret@example.com:22/org/repo", kindGit, "", false},
+		{"ssh://git.example.com:/org/hooks", kindGit, "", false},
+		{"ssh://example.com:022/org/hooks", kindGit, "", false},
+		{"ssh://example.com:0/org/hooks", kindGit, "", false},
+		{"ssh://example.com", kindGit, "", false},
+		{"git://example.com", kindGit, "", false},
+		// git decodes `%` escapes in the whole URL before it reads the host (url_decode).
+		{"ssh://host%2eexample.com/repo", kindGit, "", false},
+		{"ssh://example.com/org/%40%5bevil.com%5d/repo", kindGit, "", false},
+		{"ssh://user@example.com%2f@evil.com/org/repo", kindGit, "", false},
+		// curl ends an http or https host at the first `/`, `?` or `#`.
+		{"https://example.com", kindRemote, "example.com", true},
+		{"https://example.com:443/hooks", kindRemote, "example.com:443", true},
+		{"https://example.com#x@evil.com/hooks", kindRemote, "example.com", true},
+		{"https://x-access-token:ghp_abc@github.com/org/hooks", kindRemote, "github.com", false},
+		{"https://host%2eexample.com/hooks", kindRemote, "", false},
+		{"https://al%40ice@example.com/hooks", kindRemote, "", false},
+		{"https://example.com:/hooks", kindRemote, "", false},
 		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
 		// 0 there), and a host in uppercase is left out.
 		{`C:\hooks`, kindGit, "", false},

@@ -491,10 +491,10 @@ func TestParseFetchHead(t *testing.T) {
 		{commitA + "\t\tbranch 'main' of ssh://hooks.example:2222\n", kindGit, "", "main", 1, true},
 		{commitA + "\t\tbranch 'main' of http://hooks.example/x\n", kindRemote, "hooks.example", "main", 0, true},
 		// git writes [git@example.com:2222]:org/repo as example.com:2222]:org/repo, and
-		// git@[example.com]:org/repo as [example.com]:org/repo.
+		// git@[example.com]:org/repo as [example.com]:org/repo, and a bracket withholds the host.
 		{commitA + "\t\tbranch 'main' of example.com:2222]:org/repo\n", kindGit, "", "main", 1, true},
 		{commitA + "\t\tbranch 'main' of 2001:db8::1]:org/repo\n", kindGit, "", "main", 1, true},
-		{commitA + "\t\tbranch 'main' of [example.com]:org/repo\n", kindGit, "example.com", "main", 0, true},
+		{commitA + "\t\tbranch 'main' of [example.com]:org/repo\n", kindGit, "", "main", 1, true},
 		// git always writes a location.
 		{commitA + "\t\ttag 'v1' of \n", "", "", "", 0, false},
 		{commitA + "\t\t\n", "", "", "", 0, false},

@@ -49,8 +49,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"format, and are not listed",
 	warnValuesDropped: "values in this file or cached hook repository, a repository location, " +
 		"a revision or a language version, are outside their grammar, longer than this table " +
-		"reports, or contain something that could be a credential, so they are not reported and " +
-		"the rows are listed without them",
+		"reports, contain something that could be a credential, or are a repository location in " +
+		"a form whose host this table does not read, so they are not reported and the rows are " +
+		"listed without them",
 	warnMergeOrder: "this configuration takes a value from more than one mapping a YAML merge " +
 		"key (<<) names, and PyYAML 6.0.3 and 6.0.4 choose different ones, so a hook whose id, " +
 		"revision or hooks list depends on that is not listed, a language, language version or " +
