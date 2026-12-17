@@ -376,8 +376,9 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	}
 	// The name's version, the files' version, the top directory's name and the jars' names are
 	// statements about one distribution. When any two differ, none is established, so neither
-	// version is reported.
-	if !versionsAgree(entry.Tool, []string{entry.Version, entry.DistributionVersion, content.inner},
+	// version is reported. The files' version is compared even when it is not reported, as a
+	// receipt read beside one that was not still states a version.
+	if !versionsAgree(entry.Tool, []string{entry.Version, content.version, content.inner},
 		content.jars) {
 		entry.Version, entry.DistributionVersion = "", ""
 		differs = true

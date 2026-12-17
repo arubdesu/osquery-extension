@@ -642,6 +642,45 @@ func TestGradleReceiptDiffersAndLaterUnread(t *testing.T) {
 	}
 }
 
+// TestGradleReceiptResultIgnoresJarOrder: an unreadable earlier candidate does not hide a later
+// receipt, so a later receipt that disagrees with its jar's name, or one that states another
+// version than the directory's name, counts in distribution_version_differs and empties version,
+// whichever jar comes first.
+func TestGradleReceiptResultIgnoresJarOrder(t *testing.T) {
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{}
+	for hash, jars := range map[string][2]string{
+		"aaa111": {"not a zip", "baseVersion=8.4\nversionNumber=8.5\n"},
+		"bbb222": {"baseVersion=8.5\nversionNumber=8.5-rc-1\n", "not a zip"},
+	} {
+		dir := g + hash + "/gradle-8.5/lib/"
+		layout[g+hash+"/gradle-8.5-bin.zip.ok"] = ""
+		layout[dir+"gradle-launcher-8.5.jar"] = ""
+		for i, name := range []string{"gradle-base-services-8.5.jar", "gradle-core-8.5.jar"} {
+			if jars[i] == "not a zip" {
+				layout[dir+name] = jars[i]
+			} else {
+				layout[dir+name] = jarWith(t, gradleReceiptEntry, jars[i])
+			}
+		}
+	}
+	// An earlier receipt that states another full version than the names, with a later jar that
+	// is not a zip, empties version as well.
+	rc := ".gradle/wrapper/dists/gradle-8.6-rc-2-bin/ccc333/"
+	layout[rc+"gradle-8.6-rc-2-bin.zip.ok"] = ""
+	layout[rc+"gradle-8.6-rc-2/lib/gradle-launcher-8.6.jar"] = ""
+	layout[rc+"gradle-8.6-rc-2/lib/gradle-base-services-8.6.jar"] = jarWith(t, gradleReceiptEntry,
+		"baseVersion=8.6\nversionNumber=8.6-rc-1\n")
+	layout[rc+"gradle-8.6-rc-2/lib/gradle-version-info-8.6.jar"] = "not a zip"
+	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
+		"scan_complete")
+	if strings.Join(got, ",") != "aaa111   1 0,bbb222   1 0,ccc333   1 0" ||
+		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=3]") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=3]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestGradleUnreadContent: a lib that is a symbolic link is counted once, and a URL directory whose
 // listing refused a link and has no marker or lock is undecided, since its files were not read
 // and its marker can be in another zipStorePath.

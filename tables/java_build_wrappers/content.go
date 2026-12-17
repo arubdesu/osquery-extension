@@ -79,7 +79,10 @@ func receiptJarFor(prefix string) receiptJar {
 // and the version they state.
 type distributionContent struct {
 	launcher, launcherUndecided bool
-	version                     string
+	// version is the version the files state. A Gradle receipt's is kept when another candidate
+	// leaves the result undecided or differing, for the comparison with the names, and is
+	// reported only when neither is set.
+	version string
 	// differs is set when two markers state different versions, and undecided when a marker
 	// could not be read or is not in the version grammar.
 	differs, undecided bool
@@ -135,7 +138,10 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 	// The first jar whose receipt is found sets the version, as Gradle's cleanup reads it. Gradle
 	// itself loads the receipt as a class path resource (DefaultGradleVersion), so with receipts
 	// in two jars the class path order decides, and every receipt must pass the same checks and
-	// state the same versionNumber.
+	// state the same versionNumber. A candidate that cannot be read leaves the version undecided
+	// and the others are still read, so a receipt that disagrees counts whatever the jars' order.
+	// version keeps the first receipt's versionNumber even then, for inspect to compare with the
+	// names.
 	found, first := false, ""
 	for _, candidate := range receiptJars {
 		prefix := candidate.prefix
@@ -149,13 +155,16 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 			continue
 		}
 		if len(jars) > 1 {
-			content.undecided, content.version = true, ""
-			return content
+			content.undecided = true
+			continue
 		}
 		receipt, receiptFound, read := scan.jarEntry(filepath.Join(distRel, "lib"), jars[0], gradleReceiptEntry)
-		if !read {
-			content.undecided, content.version = true, ""
+		if scan.stopped {
 			return content
+		}
+		if !read {
+			content.undecided = true
+			continue
 		}
 		if !receiptFound {
 			continue
@@ -163,8 +172,8 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		values, status := readProperties(receipt, map[string]struct{}{"versionNumber": {}, "baseVersion": {}})
 		version := values["versionNumber"]
 		if status != propertiesRead || !gradleVersionRe.MatchString(version) {
-			content.undecided, content.version = true, ""
-			return content
+			content.undecided = true
+			continue
 		}
 		// Each receipt is checked against its own jar's name. Gradle's baseVersion is
 		// versionNumber without the text from its first hyphen, such as 8.6 for 8.6-rc-1, and the
@@ -186,7 +195,7 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 			found, first = true, version
 		}
 	}
-	if found && !content.differs {
+	if found {
 		content.version = first
 	}
 	return content
