@@ -40,7 +40,11 @@ func TestPlainURLAgainstRustURL(t *testing.T) {
 			continue
 		}
 		accepted++
-		href, _ := testCase[1].(string)
+		href, read := testCase[1].(string)
+		if !read {
+			t.Errorf("%q: allowlist accepts it, rust-url refuses it", input)
+			continue
+		}
 		wantHost, _ := testCase[2].(string)
 		username, _ := testCase[3].(string)
 		password, _ := testCase[4].(string)
@@ -160,5 +164,23 @@ func TestURLAllowlist(t *testing.T) {
 			t.Errorf("%s: %+v, want host %q and %d unchecked", name, result, testCase.host,
 				wantUnchecked)
 		}
+	}
+}
+
+// TestPlainURLLongHostAllocatesLittle: a host of many labels, too long to be valid, is refused
+// without a slice of its labels.
+func TestPlainURLLongHostAllocatesLittle(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector allocates for itself")
+	}
+	location := "https://" + strings.Repeat("a.", 1<<16) + "com/x"
+	_, allocated := allocatedBy(func(data []byte) parseResult {
+		if _, _, ok := plainURL(location, true); ok {
+			t.Error("long host accepted")
+		}
+		return parseResult{}
+	}, nil)
+	if allocated > 64<<10 {
+		t.Errorf("%d bytes allocated, want at most %d", allocated, 64<<10)
 	}
 }

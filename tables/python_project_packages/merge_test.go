@@ -2921,18 +2921,31 @@ func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
 		"[pipenv]\ninstall_search_all_sources = false\nx = 99999999999999999999\n": {
 			Code: warnPipfileNumberUnreadable, Line: 3},
 		"[pipenv\n": {Code: projectscan.WarnSourceUnusable},
+		"[pipenv]\ninstall_search_all_sources = false\n": {},
 	} {
 		files := make([]parseResult, len(projectFiles))
 		files[slices.Index(projectFiles, pipenvLockFile)] = lock
 		files[slices.Index(projectFiles, pipfileFile)] = parseFile(pipfileFile, []byte(content)).Value
 		var got []projectscan.Warning
+		hosts := []string{}
 		for _, built := range buildRows(devclients.Project{}, files) {
 			if built.Warning.Code != "" && built.SourceFile == pipfileFile {
 				got = append(got, built.Warning)
 			}
+			if built.Warning.Code == "" && built.Entry.Name == "demo" {
+				hosts = append(hosts, built.Entry.Host)
+			}
 		}
-		if len(got) != 1 || got[0] != want {
-			t.Errorf("%.40q: %+v, want %+v", content, got, want)
+		// A refused Pipfile leaves the setting unknown, so the host is withheld. A Pipfile with
+		// the setting off gives the host of the source the package names.
+		wantHost := ""
+		if want.Code == "" {
+			wantHost = "b.example"
+		}
+		if (want.Code == "" && len(got) != 0) || (want.Code != "" && (len(got) != 1 || got[0] != want)) ||
+			!slices.Equal(hosts, []string{wantHost}) {
+			t.Errorf("%.40q: warnings %+v, demo hosts %q, want %+v and host %q", content, got, hosts,
+				want, wantHost)
 		}
 	}
 }

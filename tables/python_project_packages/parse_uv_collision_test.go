@@ -74,8 +74,8 @@ func TestUVManifestGroupKeysThatNormalizeAlike(t *testing.T) {
 		"[[package]]\nname = \"b\"\nversion = \"1.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")
 	entries := byName(parseUV(data))
 	if entries["b@1.0"].Relationship != relationshipDirectRoot ||
-		entries["a@1.0"].Relationship == relationshipDirectRoot {
-		t.Errorf("a %q, b %q, want only b direct", entries["a@1.0"].Relationship,
+		entries["a@1.0"].Relationship != relationshipIndirect {
+		t.Errorf("a %q, b %q, want b direct and a indirect", entries["a@1.0"].Relationship,
 			entries["b@1.0"].Relationship)
 	}
 }
@@ -99,8 +99,9 @@ func TestUVGroupKeysOrderUnknown(t *testing.T) {
 		if result.Malformed || result.Unchecked == 0 ||
 			entries["b@1.0"].Relationship == relationshipDirectRoot ||
 			entries["a@1.0"].Relationship == relationshipDirectRoot || len(result.Entries) != len(entries) ||
-			entries["b@1.0"].Name == "" {
-			t.Errorf("a locked %v: %+v, want b listed, nothing direct, and the file unchecked", withA, result)
+			entries["b@1.0"].Name == "" || (entries["a@1.0"].Name != "") != withA {
+			t.Errorf("a locked %v: %+v, want b listed, a listed only when locked, nothing direct, "+
+				"and the file unchecked", withA, result)
 		}
 	}
 }

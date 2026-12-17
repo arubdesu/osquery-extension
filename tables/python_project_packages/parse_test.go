@@ -473,7 +473,7 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 		result, allocated := allocatedBy(parseUV, data)
 		t.Logf("%s: %d bytes, %.1f MiB allocated, %v", name, len(data), float64(allocated)/(1<<20),
 			time.Since(start))
-		if result.TooManyValues || result.Malformed || result.Unsupported {
+		if result.TooManyValues || result.Malformed || result.Unsupported || result.NumberUnreadable {
 			t.Errorf("%s: %+v, want it decoded just under the cap", name, result)
 		}
 		if !raceEnabled && allocated > maxDecodeAllocation {
@@ -700,8 +700,8 @@ func TestTOMLDecodeBytesBoundsTheDecoder(t *testing.T) {
 			_, result, _ := decodeTOML(data)
 			return result
 		}, data)
-		if result.Malformed {
-			t.Fatalf("seed %d: the document is not TOML: %+v", seed, result)
+		if result.Malformed || result.NumberUnreadable {
+			t.Fatalf("seed %d: the document is not TOML the decoder reads: %+v", seed, result)
 		}
 		if result.TooManyValues {
 			continue

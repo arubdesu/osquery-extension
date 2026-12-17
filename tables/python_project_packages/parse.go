@@ -329,8 +329,7 @@ func plainURL(location string, extras bool) (scheme, host string, ok bool) {
 			return "", "", false
 		}
 	}
-	labels := strings.Split(name, ".")
-	last := labels[len(labels)-1]
+	last := name[strings.LastIndexByte(name, '.')+1:]
 	if strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" || last == "" ||
 		last[0] < 'a' || last[0] > 'z' || !validHost(authority) {
 		return "", "", false
