@@ -127,9 +127,21 @@ func repoLocation(raw string) (location, bool) {
 		strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, "~") {
 		return location{Kind: kindFile}, clean
 	}
+	scheme, rest, _ := strings.Cut(raw, ":")
+	// git hands a location that starts with a scheme and `::` to the remote helper of that name
+	// (transport_get in transport.c). git-remote-http and git-remote-https fetch the URL after
+	// it, and any other helper names a location this table does not report.
+	if inner, isHelper := strings.CutPrefix(rest, ":"); isHelper && schemeRe.MatchString(scheme) {
+		if scheme != "http" && scheme != "https" {
+			return location{}, false
+		}
+		if found, innerClean := repoLocation(inner); found.Kind == kindRemote {
+			return found, innerClean
+		}
+		return location{}, false
+	}
 	// git reads a URL only when the text before the first colon is a scheme and `//` follows
 	// the colon (is_url in url.c).
-	scheme, rest, _ := strings.Cut(raw, ":")
 	if !schemeRe.MatchString(scheme) || !strings.HasPrefix(rest, "//") {
 		match := scpRe.FindStringSubmatch(raw)
 		if match == nil {

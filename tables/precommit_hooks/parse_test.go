@@ -623,6 +623,11 @@ func TestRepoLocation(t *testing.T) {
 		{"vendor/hooks://repo", kindFile, "", true},
 		{"host:path://x", kindGit, "host", true},
 		{"1abc://x", "", "", false},
+		// git hands `scheme::` to the remote helper of that name (transport_get in transport.c).
+		{"https::https://git.example.com/org/hooks", kindRemote, "git.example.com", true},
+		{"https::https://alice:secret@git.example.com/org/hooks", kindRemote, "git.example.com", false},
+		{"https::/srv/hooks", "", "", false},
+		{"ext::ssh -i key host git-upload-pack repo", "", "", false},
 		{"", "", "", false},
 		{"https://example.com/" + strings.Repeat("a", maxRepoLen), "", "", false},
 	} {
