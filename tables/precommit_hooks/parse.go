@@ -344,8 +344,11 @@ func loadDocument(data []byte) (*yaml.Node, error) {
 		return nil, errMalformed{line: syntaxLine(err)}
 	}
 	var second yaml.Node
-	if err := decoder.Decode(&second); !errors.Is(err, io.EOF) {
+	switch err := decoder.Decode(&second); {
+	case err == nil:
 		return nil, errMalformed{line: second.Line}
+	case !errors.Is(err, io.EOF):
+		return nil, errMalformed{line: syntaxLine(err)}
 	}
 	if document.Kind != yaml.DocumentNode || len(document.Content) != 1 {
 		return nil, errMalformed{}

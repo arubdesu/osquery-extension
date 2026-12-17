@@ -334,6 +334,10 @@ func TestParseConfigMalformed(t *testing.T) {
 			t.Errorf("%s: result = %+v, want the file refused", testCase.name, result)
 		}
 	}
+	// A syntax error in a second document reports its line.
+	if result := parseConfig([]byte("repos: []\n---\nrepos: [\n")); result.ErrorLine != 3 {
+		t.Errorf("second document error line = %d, want 3", result.ErrorLine)
+	}
 	// The line of the node that decided it is reported.
 	if result := parseConfig([]byte("repos:\n- repo: https://example.com/a\n  rev: 1.0\n  hooks: [{id: a}]\n")); result.ErrorLine != 3 {
 		t.Errorf("error line = %d, want 3", result.ErrorLine)
