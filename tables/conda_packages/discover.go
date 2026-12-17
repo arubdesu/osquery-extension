@@ -129,12 +129,15 @@ var systemLocations = defaultSystemLocations
 // Homebrew casks', `<prefix>/Caskroom/miniconda/base`, `<prefix>/Caskroom/miniforge/base` and
 // `<prefix>/anaconda3` (Casks/m/miniconda.rb, Casks/m/miniforge.rb and Casks/a/anaconda.rb in
 // Homebrew/homebrew-cask), for both Homebrew prefixes. On Windows they are the all-users
-// defaults under C:\ProgramData.
+// defaults in the ProgramData known folder, see programDataLocations.
 func defaultSystemLocations() (root string, rels []string) {
 	switch runtime.GOOS {
 	case "windows":
-		return `C:\`, []string{`ProgramData\anaconda3`, `ProgramData\miniconda3`,
-			`ProgramData\miniforge3`}
+		dir, err := programDataDir()
+		if err != nil {
+			return "", nil
+		}
+		return programDataLocations(dir)
 	case "darwin":
 		return "/", []string{"opt/anaconda3", "opt/miniconda3", "opt/miniforge3",
 			"opt/homebrew/Caskroom/miniconda/base", "opt/homebrew/Caskroom/miniforge/base",
@@ -142,6 +145,25 @@ func defaultSystemLocations() (root string, rels []string) {
 			"usr/local/Caskroom/miniforge/base", "usr/local/anaconda3"}
 	}
 	return "/", []string{"opt/anaconda3", "opt/conda", "opt/miniconda3", "opt/miniforge3"}
+}
+
+// programDataLocations splits the ProgramData known folder, such as `C:\ProgramData` or
+// `D:\ProgramData`, into its drive's root and the all-users installation directories below it.
+// A folder that is not a path on a drive, such as a UNC path, is not read, and nothing is
+// returned.
+func programDataLocations(dir string) (root string, rels []string) {
+	if len(dir) < 3 || !windowsDrive(dir) || dir[2] != '\\' {
+		return "", nil
+	}
+	below := strings.Trim(dir[3:], `\`)
+	for _, name := range []string{"anaconda3", "miniconda3", "miniforge3"} {
+		if below == "" {
+			rels = append(rels, name)
+		} else {
+			rels = append(rels, below+`\`+name)
+		}
+	}
+	return dir[:3], rels
 }
 
 // systemOwnerOf is systemOwner, a variable so a test on Windows, whose files belong to the account

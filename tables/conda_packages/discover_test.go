@@ -1568,3 +1568,20 @@ func TestANamedProjectAStopInterruptsGetsTheStop(t *testing.T) {
 		}
 	}
 }
+
+// TestProgramDataLocations: the all-users installations are read below the ProgramData known
+// folder on whichever drive it is, and a folder that is not on a drive is not read.
+func TestProgramDataLocations(t *testing.T) {
+	for dir, want := range map[string][]string{
+		`D:\ProgramData`:      {`D:\`, `ProgramData\anaconda3`, `ProgramData\miniconda3`, `ProgramData\miniforge3`},
+		`C:\Data\Shared\`:     {`C:\`, `Data\Shared\anaconda3`, `Data\Shared\miniconda3`, `Data\Shared\miniforge3`},
+		`E:\`:                 {`E:\`, "anaconda3", "miniconda3", "miniforge3"},
+		`\\server\share\data`: {""},
+		`C:ProgramData`:       {""},
+	} {
+		root, rels := programDataLocations(dir)
+		if got := append([]string{root}, rels...); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", dir, got, want)
+		}
+	}
+}
