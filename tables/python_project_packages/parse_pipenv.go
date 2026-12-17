@@ -505,26 +505,16 @@ func pipNamedLine(location string) bool {
 }
 
 // pipLineKeeps reports whether pip reads a `file` or `path` entry's requirement line with its
-// location as written, apart from spaces at either end, which pip strips. pip reads the
-// requirements file pipenv writes after it splits it with `splitlines`, which splits on control
-// characters and, in the locale's encoding, may split on bytes of a non-ASCII character, joins a
-// line that ends in `\` to the next, removes a `#` at the start or after a space and everything
-// after it, and expands `${` (`preprocess` in pip/_internal/req/req_file.py). It then reads the
-// words before the first that starts with `-` as the requirement and the rest as options, where
-// `-e` gives the requirement when no word comes before it (`break_args_options`). A location that
-// is not a URL is cut at `;`, after which pip reads a marker (`parse_req_from_line`).
-// `_location_with_extras` writes a true `extras` after the location, or before a URL, so an
-// extra outside the extra name characters may close the brackets and add text pip reads.
+// location as written, apart from spaces at either end, which pip strips. A line with a character
+// that splits, joins or comments out lines is withheld for its whole category (pipenvLineSplits),
+// so what is left is how pip reads one line: the words before the first that starts with `-` are
+// the requirement and the rest are options, where `-e` gives the requirement when no word comes
+// before it (`break_args_options` in pip/_internal/req/req_file.py). `_location_with_extras`
+// writes a true `extras` after the location, or before a URL, so an extra outside the extra name
+// characters may close the brackets and add text pip reads.
 func pipLineKeeps(entry pipenvEntry, location string) bool {
-	if strings.ContainsFunc(location, func(char rune) bool {
-		return char < ' ' || char >= 0x7f
-	}) || strings.Contains(location, "${") || strings.HasSuffix(location, "\\") {
-		return false
-	}
 	trimmed := strings.Trim(location, " ")
-	if strings.HasPrefix(trimmed, "-") || strings.Contains(trimmed, " -") ||
-		strings.HasPrefix(trimmed, "#") || strings.Contains(trimmed, " #") ||
-		(!pipURL(trimmed) && strings.Contains(trimmed, ";")) {
+	if strings.HasPrefix(trimmed, "-") || strings.Contains(trimmed, " -") {
 		return false
 	}
 	if raw, present := entry.fields["extras"]; present && !jsonFalsy(raw) {
@@ -639,15 +629,11 @@ func pipenvVCSLocation(entry pipenvEntry, vcs, value string, prefixRequired bool
 }
 
 // pipenvVCSMarkerKeeps reports whether pip's requirements file reading keeps a marker string as
-// written: printable ASCII with no `#`, which may start a comment, `\`, which may join lines, `$`,
-// which may start a variable, and no word that starts with `-`, which may start an option.
+// written, beyond the characters pipenvLineSplits withholds the category for: no `$`, which may
+// start a variable, and no word that starts with `-`, which may start an option.
 func pipenvVCSMarkerKeeps(marker string) bool {
-	if strings.ContainsFunc(marker, func(char rune) bool {
-		return char < ' ' || char >= 0x7f || char == '#' || char == '\\' || char == '$'
-	}) {
-		return false
-	}
-	return !strings.HasPrefix(marker, "-") && !strings.Contains(marker, " -")
+	return !strings.Contains(marker, "$") && !strings.HasPrefix(marker, "-") &&
+		!strings.Contains(marker, " -")
 }
 
 // pipURLLocation reads a `file` or `path` value pip's `is_url` reads as a URL and that has no
@@ -834,39 +820,50 @@ func pipenvLineTexts(entry pipenvEntry, match func(string) bool) (found, ok bool
 	return false, true
 }
 
-// pipenvLineSplits reports whether an entry's requirement line may add an option line, such as
-// `-i` or `--find-links`, to the requirements file pipenv writes for a category's packages
-// (`pip_install_deps` in pipenv/utils/pip.py), which applies to every package pip reads from it.
-// pip splits the file with Python's `splitlines`, which splits on control characters and on
-// U+0085, U+2028 and U+2029, decodes a file with no UTF-8 marker in the locale's encoding, in
-// which UTF-8 bytes may read as U+0085, joins a line that ends in `\` to the next, and expands
-// `${` before it parses options (`preprocess` in pip/_internal/req/req_file.py). A line that
-// starts with `-` is an option line, and a line starts with the name, or with the `file` or `path`
-// of a local package (`_location_with_extras`), or with the version when the name is blank, so
-// a blank name and a string of the line that starts with `-` are checked with the rest.
-//
-// A string `markers` with "dependency_groups" in it is written as `_pip_marker` writes it back,
-// `str(Marker)`, where each quoted string is the value `ast.literal_eval` decoded, so an escape
-// such as `\n`, `\x24{` or `\u2028` writes the character it names, and such a `markers` with a
-// `\` is read as splitting the line.
+// pipenvLineKeys are the fields whose strings pipenvLineSplits checks: each one
+// `requirement_from_lockfile` joins into a requirement line for any source, and `index`, which it
+// does not join, checked too so that the rule has no exception to follow.
+var pipenvLineKeys = []string{"extras", "version", "markers", "os_markers", "hashes", "ref",
+	"subdirectory", "file", "path", "git", "hg", "svn", "bzr", "index"}
+
+// pipenvLineSplits reports whether an entry's requirement line may change how pip reads another
+// line of the requirements file pipenv writes for a category's packages (`pip_install_deps` in
+// pipenv/utils/pip.py), which every package of the category is read from. pip splits the file
+// with Python's `splitlines`, which splits on control characters and on U+0085, U+2028 and
+// U+2029, decodes a file with no UTF-8 marker in the locale's encoding, in which UTF-8 bytes may
+// read as U+0085, joins a line that ends in `\` to the next, removes a `#` comment, and expands
+// `${` before it parses options (`preprocess` in pip/_internal/req/req_file.py), so a line may add
+// an option line such as `-i`, or join, hide or add a requirement line. Rather than follow each of
+// those, an entry is read as splitting when its name is blank, or its name, its text or a string
+// of pipenvLineKeys has a `#`, a `\`, a control character, a character outside ASCII or `${`,
+// starts with `-`, as a line that starts with `-` is an option line, or has a `;` outside
+// `markers` and `os_markers`, after which pip reads a marker.
 func pipenvLineSplits(entry pipenvEntry) bool {
 	if strings.TrimSpace(entry.name) == "" {
 		return true
 	}
-	if raw, present := entry.fields["markers"]; present && jsonFirst(raw) == '"' {
-		var text string
-		if json.Unmarshal(raw, &text) != nil || (strings.Contains(text, "dependency_groups") &&
-			strings.Contains(text, "\\")) {
+	unsafe := func(semicolon bool) func(string) bool {
+		return func(text string) bool {
+			return strings.HasPrefix(strings.TrimSpace(text), "-") || strings.Contains(text, "${") ||
+				strings.ContainsFunc(text, func(char rune) bool {
+					return char < ' ' || char >= 0x7f || char == '#' || char == '\\' ||
+						(semicolon && char == ';')
+				})
+		}
+	}
+	if unsafe(true)(entry.name) || unsafe(true)(entry.text) {
+		return true
+	}
+	for _, key := range pipenvLineKeys {
+		raw, present := entry.fields[key]
+		if !present {
+			continue
+		}
+		if found, ok := pipenvAnyString(raw, unsafe(key != "markers" && key != "os_markers")); !ok || found {
 			return true
 		}
 	}
-	found, ok := pipenvLineTexts(entry, func(text string) bool {
-		return strings.HasPrefix(strings.TrimSpace(text), "-") || strings.HasSuffix(text, "\\") || strings.Contains(text, "${") ||
-			strings.ContainsFunc(text, func(char rune) bool {
-				return char < ' ' || char >= 0x7f
-			})
-	})
-	return !ok || found
+	return false
 }
 
 // pipenvInstallableExtensions is pipenv's INSTALLABLE_EXTENSIONS (pipenv/utils/constants.py).
@@ -1760,11 +1757,16 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		// pipenv adds a package's `pip_args`, a string or a list of strings, to pip's command
 		// line (`_pip_args_for_dependency` in pipenv/routines/install.py), where an option such
 		// as `--index-url` or `--find-links` may name another source, so its source is withheld,
-		// as it is when an option line in its requirements file may do the same, or its line may
-		// name another requirement.
-		if entry.pipArgs || entry.fileOptions || entry.renamed {
+		// as it is when its line may name another requirement.
+		if entry.pipArgs || entry.renamed {
 			found.location, found.locationOK = resolution{}, false
 		}
+	}
+	// When a line of the category may split, join or hide another line of the requirements file
+	// (pipenvLineSplits), pip may take any package of the category from elsewhere, whatever its
+	// source.
+	if entry.fileOptions {
+		found.location, found.locationOK = resolution{}, false
 	}
 	gathered.add(found)
 }
