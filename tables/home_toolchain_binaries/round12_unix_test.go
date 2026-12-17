@@ -380,3 +380,103 @@ func TestALinkReplacedWithAnotherOwnerIsReportedChanged(t *testing.T) {
 		}
 	}
 }
+
+// overlappingGoELF is an ELF file whose .go.buildinfo section, at 0x1000, is mapped by its second
+// program header to 16 zero bytes and the build information magic, while its first program
+// header maps 0x1010, where the magic is, to a header without the magic, flags 2, followed by the
+// toolchain go1.27.5 and the module information modules, framed as cmd/go frames it. debug/buildinfo in Go 1.27.5 finds the
+// magic through the second program header and reads the header and strings through the first,
+// since DataReader returns the first program header that maps an address.
+func overlappingGoELF(modules string) []byte {
+	var inline bytes.Buffer
+	header := make([]byte, 32)
+	header[14], header[15] = 8, 2 // pointer size, inline strings, no magic
+	inline.Write(header)
+	for _, value := range []string{"go1.27.5",
+		"0123456789abcdef" + modules + "fedcba9876543210"} {
+		inline.Write(binary.AppendUvarint(nil, uint64(len(value))))
+		inline.WriteString(value)
+	}
+	found := make([]byte, 48)
+	copy(found[16:], "\xff Go buildinf:")
+	const headerSize, programSize, sectionSize, address = 64, 56, 64, 0x1000
+	names := "\x00.go.buildinfo\x00.shstrtab\x00"
+	namesAt := headerSize + 2*programSize
+	foundAt := (namesAt + len(names) + 15) &^ 15
+	inlineAt := foundAt + len(found)
+	sectionsAt := (inlineAt + inline.Len() + 15) &^ 15
+	image := make([]byte, sectionsAt+3*sectionSize)
+	copy(image, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(image[16:], 2)    // ET_EXEC
+	binary.LittleEndian.PutUint16(image[18:], 0x3e) // EM_X86_64
+	binary.LittleEndian.PutUint32(image[20:], 1)
+	binary.LittleEndian.PutUint64(image[32:], headerSize)
+	binary.LittleEndian.PutUint64(image[40:], uint64(sectionsAt))
+	binary.LittleEndian.PutUint16(image[52:], headerSize)
+	binary.LittleEndian.PutUint16(image[54:], programSize)
+	binary.LittleEndian.PutUint16(image[56:], 2)
+	binary.LittleEndian.PutUint16(image[58:], sectionSize)
+	binary.LittleEndian.PutUint16(image[60:], 3)
+	binary.LittleEndian.PutUint16(image[62:], 2) // e_shstrndx
+	for index, mapping := range []struct{ offset, address, size int }{
+		{inlineAt, address + 16, inline.Len()}, {foundAt, address, len(found)}} {
+		program := image[headerSize+index*programSize:]
+		binary.LittleEndian.PutUint32(program[0:], 1) // PT_LOAD
+		binary.LittleEndian.PutUint32(program[4:], 6) // PF_R|PF_W
+		binary.LittleEndian.PutUint64(program[8:], uint64(mapping.offset))
+		binary.LittleEndian.PutUint64(program[16:], uint64(mapping.address))
+		binary.LittleEndian.PutUint64(program[32:], uint64(mapping.size))
+		binary.LittleEndian.PutUint64(program[40:], uint64(mapping.size))
+	}
+	copy(image[namesAt:], names)
+	copy(image[foundAt:], found)
+	copy(image[inlineAt:], inline.Bytes())
+	section := image[sectionsAt+sectionSize:]
+	binary.LittleEndian.PutUint32(section[0:], 1) // .go.buildinfo
+	binary.LittleEndian.PutUint32(section[4:], 1) // SHT_PROGBITS
+	binary.LittleEndian.PutUint64(section[16:], address)
+	binary.LittleEndian.PutUint64(section[24:], uint64(foundAt))
+	binary.LittleEndian.PutUint64(section[32:], uint64(len(found)))
+	shstrtab := image[sectionsAt+2*sectionSize:]
+	binary.LittleEndian.PutUint32(shstrtab[0:], 15) // .shstrtab
+	binary.LittleEndian.PutUint32(shstrtab[4:], 3)  // SHT_STRTAB
+	binary.LittleEndian.PutUint64(shstrtab[24:], uint64(namesAt))
+	binary.LittleEndian.PutUint64(shstrtab[32:], uint64(len(names)))
+	return image
+}
+
+// TestOverlappingSegmentsCannotHideTheMagic: where the read that finds the build information
+// magic does not start with it, and the header read through another segment lacks it, the module
+// information is still held to maxModuleInfoBytes. Its 4 MiB of tabs would otherwise be read and
+// split, 75 MB allocated. internal/saferio allocates the 4 MiB buffer before the refused read, so
+// the bound is 8 MiB. The row is version_not_read with that limit.
+func TestOverlappingSegmentsCannotHideTheMagic(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
+	image := overlappingGoELF("mod\t" + strings.Repeat("\t", 4<<20) + "\n")
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true, cacheable: true}
+	allocated := allocatedBy(func() {
+		state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	})
+	if allocated > 8<<20 || found.finding.Code != warnVersionNotRead ||
+		found.finding.Limit != maxModuleInfoBytes || found.complete || found.version.source != "" {
+		t.Errorf("allocated %d bytes, found %+v, want at most 8 MiB and version_not_read", allocated,
+			found)
+	}
+	runtime.KeepAlive(image)
+}
+
+// TestOverlappingSegmentsStillReportAGoodVersion: the same layout with ordinary module
+// information is read, so the fixture above is stopped by the limit and not by its shape.
+func TestOverlappingSegmentsStillReportAGoodVersion(t *testing.T) {
+	image := overlappingGoELF(goodModules)
+	state := newQueryState(nil, testSeams(), "linux")
+	found := inspection{format: formatELF, complete: true, cacheable: true}
+	state.readVersion(bytes.NewReader(image), int64(len(image)), &found)
+	if found.version.version != "v1.2.3" || found.version.goVersion != "go1.27.5" ||
+		!found.finding.Empty() {
+		t.Errorf("found %+v, want v1.2.3 built with go1.27.5", found)
+	}
+}

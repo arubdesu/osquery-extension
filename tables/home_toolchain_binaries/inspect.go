@@ -54,8 +54,7 @@ const maxVersionBytes = 32 << 20
 // measured on the development Mac, of go-test-coverage, is under 3 KB.
 const maxModuleInfoBytes = 256 << 10
 
-// buildInfoMagic starts the build information blob debug/buildinfo reads, and the read of its
-// header.
+// buildInfoMagic starts the build information blob debug/buildinfo reads.
 var buildInfoMagic = []byte("\xff Go buildinf:")
 
 // goBuildInfoSection is the section the Go linker writes its build information into in a
@@ -589,12 +588,18 @@ func (reader *countingReader) ReadAt(buffer []byte, offset int64) (int, error) {
 	return count, err
 }
 
-// buildInfoReader refuses, once a read has returned the start of the build information blob, any
-// later read longer than limit, and records that in refused. debug/buildinfo reads the blob's
-// header and then each of its strings in one read of the string's length, or in 10 MiB chunks
-// for a longer one, so this bounds the module information runtime/debug.ParseBuildInfo splits
-// before it is parsed. A read before the blob is found, such as the search for it in 1 MiB
-// chunks, is not limited.
+// buildInfoReader refuses, once a read has returned the build information magic anywhere in its
+// bytes, any later read longer than limit, and records that in refused. debug/buildinfo reads the
+// blob's header and then each of its strings in one read of the string's length, or in 10 MiB
+// chunks for a longer one, so this bounds the module information runtime/debug.ParseBuildInfo
+// splits before it is parsed. A read before the magic is seen, such as the search for it in
+// 1 MiB chunks, is not limited. The magic is looked for anywhere in a read, not only at its
+// start: debug/buildinfo's search finds it inside a chunk, and then reads the header without
+// checking the magic again, through whichever segment or section maps that address first, so
+// with overlapping segments neither read need start with it. The search only succeeds on bytes
+// a read returned, so no blob is parsed before the limit applies. A file whose data holds the
+// magic out of alignment before its real blob gets version_not_read when the search's next
+// chunk is refused.
 type buildInfoReader struct {
 	file    io.ReaderAt
 	limit   int64
@@ -608,7 +613,7 @@ func (reader *buildInfoReader) ReadAt(buffer []byte, offset int64) (int, error) 
 		return 0, errBudgetReached
 	}
 	count, err := reader.file.ReadAt(buffer, offset)
-	if bytes.HasPrefix(buffer[:count], buildInfoMagic) {
+	if bytes.Contains(buffer[:count], buildInfoMagic) {
 		reader.found = true
 	}
 	return count, err
