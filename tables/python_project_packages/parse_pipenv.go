@@ -1503,7 +1503,12 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 				found.location.Kind, found.locationOK = indexes.anyKind, indexes.anyOK
 			}
 		case mode == pipenvListUnknown:
-			if reached && firstHasURL {
+			// When the first source is the only one with a URL, a package that reaches a source
+			// with the setting off reaches that one, which pip is given alone with it on.
+			switch {
+			case reached && firstHasURL && indexes.withURL == 1:
+				found.location, found.locationOK = indexes.sole.location, indexes.sole.ok
+			case reached && firstHasURL:
 				found.location.Kind, found.locationOK = indexes.anyKind, indexes.anyOK
 			}
 			if resolved != nil {

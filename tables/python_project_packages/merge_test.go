@@ -1538,7 +1538,11 @@ func TestPipenvSearchAllEmptyExtraSource(t *testing.T) {
 	if extra.SearchAll == nil {
 		t.Fatalf("%+v, want a listing for the setting on", extra)
 	}
-	for name, listing := range map[string]parseResult{"off": extra, "on": *extra.SearchAll} {
+	if extra.SearchUnknown == nil {
+		t.Fatalf("%+v, want a listing for the setting not known", extra)
+	}
+	for name, listing := range map[string]parseResult{"off": extra, "on": *extra.SearchAll,
+		"not known": *extra.SearchUnknown} {
 		if entry := byName(listing)["requests@2.31.0"]; entry.Host != "pypi.org" ||
 			entry.Kind != kindRemote || listing.DroppedValues != 0 {
 			t.Errorf("setting %s: %+v, want requests from pypi.org", name, listing)
