@@ -146,7 +146,7 @@ Every column has a value from a closed set, an integer, a value checked against 
 | `entries_dropped` | Records whose name, version, build or whole file name is not reported, with a count |
 | `values_dropped` | Channel, subdir, build number, download URL or digest values not reported, with a count |
 | `entries_truncated` | More `conda-meta` entries or records than this scan reads |
-| `conda_environments_truncated` | More environments in a home, a project, a system location or an `envs` directory than this scan reads |
+| `conda_environments_truncated` | More environments, or more candidate environments, in a home, a project, a system location or an `envs` directory than this scan reads, with the limit reached |
 | `conda_environments_outside_home` | `environments.txt` prefixes outside the home, with a count |
 | `conda_environments_malformed` | `environments.txt` lines that are not usable absolute paths, with a count |
 | `conda_environment_stored_elsewhere` | A location, `envs` directory, environment or `conda-meta` in cloud storage, or on a network or userspace filesystem unlike the home, not read |
@@ -170,10 +170,13 @@ The codes pkg/projectscan reports, for the roster, the project lists, a file tha
 | Records read in one environment | 10,000 |
 | Entries read in one `envs` directory | 1,000 |
 | Environments read in one home or project | 500 |
+| Candidate environments probed in one home, project or system location | 2,000 |
 | Package rows per query | 100,000 |
 | Bytes of package rows per query | 64 MiB |
 
 A record's `files` and `paths_data` list every file the package installs, so the largest CUDA and deep learning packages write records of a few MiB.
+
+The environment cap counts only the candidates found to be environments, those with a `conda-meta`. A candidate prefix that is absent or has no `conda-meta`, such as one `environments.txt` still records after the environment was removed, is probed and not counted, so stale prefixes cannot leave a live environment recorded after them unread. The candidates are bounded separately: past 2,000 in one location, the rest are not probed, and `conda_environments_truncated` reports that limit. Once 500 environments were read in one location, the candidates left are not opened, and `conda_environments_truncated` reports the limit of 500, whether or not those candidates are environments, as they are not opened to find out. With a `project_path` constraint, each named candidate a cap left out gets the finding at its own path.
 
 The output caps are charged as each package row is collected, across every account and then the system locations, and the reads stop once one row past a cap was collected. Each row is charged as it will be published, with its `project_path`, `environment_path` and `user_id`. The account's name, and on Windows the `uid`, which is the last part of the SID, are not known while the records are read, and `linked_by` can still be withheld when the history or the marker reads differently after the records. So the charge leaves those three out and is never more than the scan's own measure of the row, and a read the caps stop always comes with the cap warning. The scan then trims the rows to the caps, reports the cap reached, and marks the kept rows the cap cut incomplete, so a host with many environments does not hold more rows in memory than the caps. The rows are grouped by `project_path`: for a home or system environment that is the environment, and for a `project` row the recorded project, which all of a project's pixi environments share. A group whose rows all fit keeps its completeness, and every kept row of the group the cap cut is incomplete, so an environment read in full before the cap in a project whose next environment the cap cut is incomplete too. One the cap left unread is in the cap warning. A row that fills a cap exactly is kept, and the cap is reported only when a later row does not fit, at the system locations as in each home. A cap the accounts reached leaves nothing of it for the system rows.
 

@@ -72,8 +72,13 @@ const (
 	maxRecordsPerEnvironment = 10000
 	// maxEnvironmentDirs bounds the entries read in one envs directory.
 	maxEnvironmentDirs = 1000
-	// maxEnvironmentsPerHome bounds the environments read in one home, across every location.
-	maxEnvironmentsPerHome = 500
+	// maxEnvironmentsPerHome bounds the environments read in one home, across every location: the
+	// candidates found to be environments, with a conda-meta. A candidate that is absent or has no
+	// conda-meta, such as a prefix environments.txt still records after the environment was
+	// removed, is not counted against it, and maxEnvironmentCandidates bounds the candidates
+	// probed, so stale prefixes cannot use up the environment limit and the probes stay bounded.
+	maxEnvironmentsPerHome   = 500
+	maxEnvironmentCandidates = 4 * maxEnvironmentsPerHome
 	// maxRows bounds the package rows one query returns across every account and the system
 	// locations, and maxOutputBytes their bytes, so a host where users control many environments
 	// cannot grow the extension's memory without limit. A row takes about 700 bytes.
@@ -309,6 +314,11 @@ type directory struct {
 	keyed bool
 }
 
+// count is the number of directories recorded, so a caller can tell whether a read recorded one.
+func (ids *identities) count() int {
+	return len(ids.keys) + len(ids.others)
+}
+
 // first reports whether dir is a directory not read before, and records it, in shared as well.
 func (ids *identities) first(dir directory) bool {
 	if !ids.record(dir) {
@@ -521,8 +531,22 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		}
 	}
 	listRead = !stopped
+	readCandidates(found, read, q.out.full, func(env environment) bool {
+		env.account = scope.Owner
+		environment, envStopped := environmentRows(home, scope.Owner, scope.Storage, env, cont,
+			read, &q.out)
+		rows = append(rows, environment...)
+		if envStopped {
+			short[env.abs] = struct{}{}
+			return true
+		}
+		if len(environment) == 0 {
+			check(env.abs)
+		}
+		return false
+	})
 	if found.truncated {
-		capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}
+		capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: found.limit}
 		if found.wanted == nil {
 			rows = append(rows, row{ProjectPath: home, Warning: capped})
 		}
@@ -531,22 +555,6 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		// system locations, not with the warning that it has no rows.
 		for _, abs := range found.dropped {
 			rows = append(rows, row{ProjectPath: abs, Warning: capped})
-		}
-	}
-	for _, env := range found.environments {
-		if q.out.full() {
-			break
-		}
-		env.account = scope.Owner
-		environment, envStopped := environmentRows(home, scope.Owner, scope.Storage, env, cont,
-			read, &q.out)
-		rows = append(rows, environment...)
-		if envStopped {
-			short[env.abs] = struct{}{}
-			break
-		}
-		if len(environment) == 0 {
-			check(env.abs)
 		}
 	}
 	return finish()
@@ -631,35 +639,39 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 	dir := filepath.Join(project.Rel, ".pixi", "envs")
 	found := newEnvironmentSet(home, nil)
 	listEnvironments(home, dir, sourceProject, scope.Storage, found, note)
-	if found.truncated {
-		note(dir, "", projectscan.Warning{Code: warnEnvironmentsTruncated,
-			Limit: maxEnvironmentsPerHome})
-	}
-	for _, env := range found.environments {
-		if q.out.full() {
-			break
-		}
+	stopped := false
+	readCandidates(found, read, q.out.full, func(env environment) bool {
 		env.project, env.account = project.Abs, scope.Owner
-		environment, stopped := environmentRows(home, scope.Owner, scope.Storage, env,
+		var environment []row
+		environment, stopped = environmentRows(home, scope.Owner, scope.Storage, env,
 			scope.Continue, read, &q.out)
 		rows = append(rows, environment...)
-		if stopped {
-			return stop()
-		}
+		return stopped
+	})
+	if found.truncated {
+		note(dir, "", projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: found.limit})
+	}
+	if stopped {
+		return stop()
 	}
 	return rows
 }
 
-// environmentSet is the environments found in one location, each once, in the order found, up to
-// maxEnvironmentsPerHome, of those wanted accepts.
+// environmentSet is the candidate environments found in one location, each once, in the order
+// found, up to maxEnvironmentCandidates, of those wanted accepts. Which of them are environments
+// is decided as each is read, and readCandidates stops once maxEnvironmentsPerHome were.
 type environmentSet struct {
 	root         string
 	wanted       func(abs string) bool
 	seen         map[string]struct{}
 	environments []environment
 	truncated    bool
-	// dropped are the absolute paths of the environments wanted accepted and the cap left out,
-	// each once, kept only when wanted is not nil, as each is then a path the query names.
+	// limit is the cap that left candidates out, for the truncation finding:
+	// maxEnvironmentCandidates when a candidate was not added, and otherwise
+	// maxEnvironmentsPerHome.
+	limit int64
+	// dropped are the absolute paths of the candidates wanted accepted and a cap left out, each
+	// once, kept only when wanted is not nil, as each is then a path the query names.
 	dropped []string
 }
 
@@ -682,8 +694,8 @@ func (set *environmentSet) add(rel, source string) {
 	if _, seen := set.seen[rel]; seen {
 		return
 	}
-	if len(set.environments) >= maxEnvironmentsPerHome {
-		set.truncated = true
+	if len(set.environments) >= maxEnvironmentCandidates {
+		set.truncated, set.limit = true, maxEnvironmentCandidates
 		if set.wanted != nil {
 			set.seen[rel] = struct{}{}
 			set.dropped = append(set.dropped, abs)
@@ -692,6 +704,49 @@ func (set *environmentSet) add(rel, source string) {
 	}
 	set.seen[rel] = struct{}{}
 	set.environments = append(set.environments, environment{rel: rel, abs: abs, source: source})
+}
+
+// leaveOut records the candidates rest as left out by maxEnvironmentsPerHome, unread. Whether each
+// is an environment is not known, as it is not opened, so the set is truncated whenever any is
+// left.
+func (set *environmentSet) leaveOut(rest []environment) {
+	if len(rest) == 0 {
+		return
+	}
+	set.truncated = true
+	if set.limit == 0 {
+		set.limit = maxEnvironmentsPerHome
+	}
+	if set.wanted != nil {
+		for _, env := range rest {
+			set.dropped = append(set.dropped, env.abs)
+		}
+	}
+}
+
+// readCandidates calls read for each candidate in found, in order, until read reports a stop or
+// full reports that the output caps are reached, or maxEnvironmentsPerHome of the candidates were
+// environments, recorded in ids as read finds each, and leaves the rest out, see leaveOut. A
+// candidate that ids already held, or that is absent or has no conda-meta, is not counted.
+func readCandidates(found *environmentSet, ids *identities, full func() bool,
+	read func(env environment) (stopped bool)) {
+	identified := 0
+	for index, env := range found.environments {
+		if identified == maxEnvironmentsPerHome {
+			found.leaveOut(found.environments[index:])
+			return
+		}
+		if full() {
+			return
+		}
+		before := ids.count()
+		if read(env) {
+			return
+		}
+		if ids.count() > before {
+			identified++
+		}
+	}
 }
 
 // skip records rel, below the set's root, as found, without listing it, for a directory a finding
@@ -1484,28 +1539,7 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 				}
 			}
 		}
-		if found.truncated {
-			capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}
-			// With a constraint, a row at envs is one it may not name, or names as a path nothing
-			// was read for, so the cap is reported only at each named path it left out.
-			if q.pathFilter == nil {
-				note(envs, "", capped)
-			}
-			// Each named path the cap left out is answered with the cap.
-			listed := make(map[string]struct{}, len(found.environments))
-			for _, env := range found.environments {
-				listed[env.abs] = struct{}{}
-			}
-			for path := range q.pathFilter {
-				if _, read := listed[path]; !read && filepath.Dir(path) == filepath.Join(root, envs) {
-					reasons[path] = append(reasons[path], row{Home: root, Warning: capped})
-				}
-			}
-		}
-		for _, env := range found.environments {
-			if out.full() {
-				break
-			}
+		readCandidates(found, ids, out.full, func(env environment) bool {
 			environment, envStopped := environmentRows(root, owner, fsscan.ClassNone, env, cont,
 				ids, &out)
 			if len(environment) == 0 && !envStopped {
@@ -1517,7 +1551,21 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 			rows = append(rows, environment...)
 			if envStopped {
 				short[env.abs] = struct{}{}
-				break
+			}
+			return envStopped
+		})
+		if found.truncated {
+			capped := projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: found.limit}
+			// With a constraint, a row at envs is one it may not name, or names as a path nothing
+			// was read for, so the cap is reported only at each named path it left out.
+			if q.pathFilter == nil {
+				note(envs, "", capped)
+			}
+			// Each named path a cap left out is answered with the cap.
+			for _, path := range found.dropped {
+				if _, named := q.pathFilter[path]; named {
+					reasons[path] = append(reasons[path], row{Home: root, Warning: capped})
+				}
 			}
 		}
 	}

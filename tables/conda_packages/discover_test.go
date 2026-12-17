@@ -135,7 +135,7 @@ func TestSystemEnvironmentsPastTheCapAreReported(t *testing.T) {
 	systemAt(t, root, base)
 	writeRecord(t, filepath.Join(root, base), "conda", "26.11.0", "py312hca03da5_0")
 	for index := range maxEnvironmentsPerHome {
-		if err := os.MkdirAll(filepath.Join(root, base, envsDir, "e"+strconv.Itoa(index)), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, base, envsDir, "e"+strconv.Itoa(index), condaMetaDir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -771,7 +771,11 @@ func TestANamedSystemPathGetsOnlyItsOwnReasons(t *testing.T) {
 	}
 	filter := make(map[string]struct{})
 	for index := range maxEnvironmentsPerHome + 1 {
-		filter[filepath.Join(envs, fmt.Sprintf("env%04d", index))] = struct{}{}
+		path := filepath.Join(envs, fmt.Sprintf("env%04d", index))
+		filter[path] = struct{}{}
+		if err := os.MkdirAll(filepath.Join(path, condaMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for range 3 {
 		rows, _ := newQuery(filter).systemRows(context.Background(), deadline, limits)
@@ -798,7 +802,11 @@ func TestAConstrainedSystemCapHasNoRowAtEnvs(t *testing.T) {
 	}
 	filter := map[string]struct{}{envs: {}}
 	for index := range maxEnvironmentsPerHome + 1 {
-		filter[filepath.Join(envs, fmt.Sprintf("env%04d", index))] = struct{}{}
+		path := filepath.Join(envs, fmt.Sprintf("env%04d", index))
+		filter[path] = struct{}{}
+		if err := os.MkdirAll(filepath.Join(path, condaMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rows, _ := newQuery(filter).systemRows(context.Background(), time.Now().Add(time.Minute),
 		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
@@ -1122,6 +1130,11 @@ func TestANamedHomeEnvironmentPastTheCapGetsTheCap(t *testing.T) {
 	}
 	last := named[len(named)-1]
 	writeRecord(t, last, "zlib", "1.3.1", "0")
+	for _, path := range named {
+		if err := os.MkdirAll(filepath.Join(path, condaMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", named...))
 	var atLast []string
 	for _, r := range rows {
@@ -1133,11 +1146,6 @@ func TestANamedHomeEnvironmentPastTheCapGetsTheCap(t *testing.T) {
 		t.Errorf("rows at %s = %q, want only the environments cap", last, atLast)
 	}
 	// Without a constraint the cap is one row at the home.
-	for _, path := range named {
-		if err := os.MkdirAll(filepath.Join(path, condaMetaDir), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var capped []string
 	for _, r := range rows {
@@ -1811,5 +1819,43 @@ func TestCheckedModTimeRefusesWhatTheFirstReadRefuses(t *testing.T) {
 	}
 	if _, err := checkedModTime(root, "history", "", content); !errors.Is(err, fsscan.ErrHardLink) || !timeRefusal(err) {
 		t.Errorf("a hard link: %v, want %v, a refusal", err, fsscan.ErrHardLink)
+	}
+}
+
+// TestStalePrefixesDoNotUseUpTheEnvironmentCap: prefixes environments.txt still records after
+// their environments were removed, or that are no environment, are probed and not counted
+// against maxEnvironmentsPerHome, so a live environment recorded after them is read, while more
+// candidates than maxEnvironmentCandidates are reported with that limit.
+func TestStalePrefixesDoNotUseUpTheEnvironmentCap(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	var lines []string
+	for index := range maxEnvironmentsPerHome {
+		lines = append(lines, filepath.Join(home, "gone", fmt.Sprintf("e%04d", index)))
+	}
+	empty := filepath.Join(home, "not-an-environment")
+	if err := os.MkdirAll(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(home, "work", "live")
+	writeRecord(t, live, "zlib", "1.3.1", "0")
+	lines = append(lines, empty, live)
+	listFile := filepath.Join(home, ".conda", "environments.txt")
+	testutil.WriteFile(t, listFile, strings.Join(lines, "\n")+"\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got, want := packages(rows), []string{"zlib@1.3.1 environments_list  1"}; !reflect.DeepEqual(got, want) ||
+		len(warnings(rows)) != 0 {
+		t.Errorf("packages %q, warnings %q, want %q and no warning", got, warnings(rows), want)
+	}
+	lines = lines[:0]
+	for index := range maxEnvironmentCandidates {
+		lines = append(lines, filepath.Join(home, "gone", fmt.Sprintf("e%04d", index)))
+	}
+	lines = append(lines, live)
+	testutil.WriteFile(t, listFile, strings.Join(lines, "\n")+"\n")
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "more conda environments") ||
+		!strings.Contains(got[0], strconv.Itoa(maxEnvironmentCandidates)) {
+		t.Errorf("warnings %q, want the cap at %d candidates", got, maxEnvironmentCandidates)
 	}
 }
