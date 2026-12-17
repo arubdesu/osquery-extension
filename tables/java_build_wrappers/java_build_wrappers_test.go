@@ -588,8 +588,8 @@ func TestGradleVersionsThatDisagree(t *testing.T) {
 }
 
 // TestGradleUnreadContent: a lib that is a symbolic link is counted once, and a URL directory whose
-// listing refused a link and has no marker is installed 0 but incomplete, since its files were not
-// read.
+// listing refused a link and has no marker or lock is undecided, since its files were not read
+// and its marker can be in another zipStorePath.
 func TestGradleUnreadContent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege the test account may not have")
@@ -608,7 +608,7 @@ func TestGradleUnreadContent(t *testing.T) {
 		}
 	}
 	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != "aaa111  0,bbb222 0 0" ||
+	if strings.Join(got, ",") != "aaa111  0,bbb222  0" ||
 		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
@@ -721,8 +721,10 @@ func caseInsensitive(t *testing.T, dir string) bool {
 }
 
 // TestCaseOfMarkerAndCommand: the marker is opened by the path Java opens, so a filesystem that
-// matches names in any case decides, as it does for Gradle. only-mvnw reuses a directory whatever
-// its bin holds, so BIN/MVN is installed on either filesystem.
+// matches names in any case decides, as it does for Gradle. On a case-sensitive one there is then
+// no marker and no lock, so the marker can be in another zipStorePath and installed is NULL.
+// only-mvnw reuses a directory whatever its bin holds, so BIN/MVN is installed on either
+// filesystem.
 func TestCaseOfMarkerAndCommand(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	layout := map[string]string{
@@ -731,7 +733,7 @@ func TestCaseOfMarkerAndCommand(t *testing.T) {
 	}
 	maps.Copy(layout, gradleLib(t, ".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5", "8.5", "8.5"))
 	homeLayout(t, home, layout)
-	want := "0"
+	want := ""
 	if caseInsensitive(t, home) {
 		want = "1"
 	}
@@ -1010,6 +1012,25 @@ func TestUndecidedWarningsSayWhatTheRowHas(t *testing.T) {
 	}, "distribution_hash", "installed", "scan_complete")
 	if strings.Join(got, ",") != "abc123 1 0" || !strings.Contains(found, warnSentences[warnInstallUndecided]) ||
 		!strings.Contains(warnSentences[warnInstallUndecided], "not a zip") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestGradleMarkerInAnotherZipStore: Gradle keeps the lock and the .ok marker beside the archive,
+// in zipStorePath, which a project can set apart from distributionPath. A directory with no lock
+// does not show where its marker is, so one Gradle would accept is undecided without a marker,
+// and one it rejects is 0. A lock shows the marker belongs here, so without it the row is 0.
+func TestGradleMarkerInAnotherZipStore(t *testing.T) {
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{
+		g + "bbb222/gradle-8.5-bin.zip.lck": "",
+		g + "ccc333/gradle-8.5/lib":         "/",
+	}
+	maps.Copy(layout, gradleLib(t, g+"aaa111/gradle-8.5", "8.5", "8.5"))
+	maps.Copy(layout, gradleLib(t, g+"bbb222/gradle-8.5", "8.5", "8.5"))
+	got, found := homeRows(t, layout, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111  0,bbb222 0 1,ccc333 0 1" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }

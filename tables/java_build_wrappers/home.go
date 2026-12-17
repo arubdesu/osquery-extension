@@ -299,7 +299,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 			}
 		}
 	} else {
-		ok, markerUndecided := scan.gradleMarker(name, hashRel)
+		ok, markerUndecided, stored := scan.gradleMarker(name, hashRel)
 		if scan.stopped {
 			return
 		}
@@ -308,16 +308,20 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 			content = scan.gradleContent(filepath.Join(hashRel, dirs[0]), dirs[0])
 			launcher = content.launcher
 		}
-		// Without the marker Gradle downloads the distribution again, whatever the directory has.
-		// A listing that was refused or cut short still leaves its files unread. With it, Gradle
-		// still downloads again when the listed directory does not have exactly one directory
-		// whose lib lists one launcher jar (verifyDistributionRoot), so that decides an undecided
-		// marker.
+		// Gradle keeps the marker and the lock beside the archive, in zipStorePath, which a
+		// project can set apart from distributionPath, so only a lock or a marker here shows
+		// that the marker belongs here. Without the marker Gradle downloads the distribution again,
+		// whatever the directory has. A listing that was refused or cut short still leaves its
+		// files unread. With it, Gradle still downloads again when the listed directory does not
+		// have exactly one directory whose lib lists one launcher jar (verifyDistributionRoot),
+		// so that decides an undecided marker, or one in another zipStorePath.
 		rejected := listed && (len(dirs) != 1 || !launcher && !content.launcherUndecided)
 		switch {
-		case !ok && !markerUndecided:
+		case !ok && !markerUndecided && (stored || rejected):
 			unsure = undecided
 			undecided = false
+		case !ok && !markerUndecided:
+			undecided = true
 		case rejected:
 			undecided = false
 		case listed && len(dirs) == 1:
@@ -442,8 +446,10 @@ func gradleFileName(entry, name string) (string, bool) {
 // and a marker for some of them and not others leaves installed undecided. A lock that cannot be
 // inspected may be one that names a marker, so a marker found without it leaves installed
 // undecided. A marker that counts and cannot be inspected leaves installed undecided as well,
-// even beside a regular one, as Gradle opens only the one its URL names.
-func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
+// even beside a regular one, as Gradle opens only the one its URL names. stored is set when a
+// lock or a marker that counts, of any type or one that cannot be inspected, is in the
+// directory, which shows that Gradle keeps its archive and marker there.
+func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, stored bool) {
 	var lock []string
 	lockUndecided, regularLock := false, false
 	markers, undecided := scan.fileNamed(hashRel, func(entries []string) {
@@ -453,10 +459,12 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 			if !found || !named || slices.Contains(lock, file+".ok") {
 				continue
 			}
-			regular, unsure := scan.probeRegular(filepath.Join(hashRel, file+".lck"))
+			mode, found, unsure := scan.probeEntry(filepath.Join(hashRel, file+".lck"))
 			if scan.stopped {
 				return
 			}
+			regular := found && mode.IsRegular()
+			stored = stored || found || unsure
 			lockUndecided = lockUndecided || unsure
 			regularLock = regularLock || regular
 			if regular || unsure {
@@ -489,11 +497,14 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 		}
 		return file + ".ok", named
 		// Install.createDist reuses the directory only when markerFile.isFile().
-	}, fs.FileMode.IsRegular)
+	}, func(mode fs.FileMode) bool {
+		stored = true
+		return mode.IsRegular()
+	})
 	if undecided || (lockUndecided || len(lock) > 1 && markers < len(lock)) && markers > 0 {
-		return false, true
+		return false, true, stored
 	}
-	return markers > 0, false
+	return markers > 0, false, stored
 }
 
 // cutSuffixFold is strings.CutSuffix with the suffix matched in any case.
@@ -538,14 +549,6 @@ func (scan *folderScan) fileNamed(dirRel string, look func([]string),
 		undecided = undecided || unsure
 	}
 	return count, undecided
-}
-
-// probeRegular opens rel, refusing symbolic links, and reports whether it is a regular file, and
-// whether that is undecided: a link or an entry that cannot be inspected. An absent path is not
-// a file.
-func (scan *folderScan) probeRegular(rel string) (regular, undecided bool) {
-	mode, found, undecided := scan.probeEntry(rel)
-	return found && mode.IsRegular(), undecided
 }
 
 // probeEntry opens rel, refusing symbolic links, and reports its type and whether it exists, or
