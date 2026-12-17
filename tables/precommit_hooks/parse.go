@@ -130,6 +130,9 @@ type configResult struct {
 	// PythonDependent is set when pre-commit loads the file on some CPython releases it supports
 	// and refuses it on others, so the file lists nothing.
 	PythonDependent bool
+	// UnreadMarks counts the lines starting with a byte order mark that this table cannot read as
+	// libyaml does, and UnreadMarkLine is the first, so the file lists nothing (bom.go).
+	UnreadMarks, UnreadMarkLine int
 	// seen counts the hooks offered to the listing, those past maxEntriesPerFile included, and
 	// digest hashes each of them in turn, so two listings that differ only past the cap differ.
 	seen   int
@@ -183,13 +186,10 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	if !utf8.Valid(data) {
 		return configResult{Malformed: true}
 	}
-	data = secondBOM(devclients.StripBOM(data))
-	data = textMode(data)
-	data = asYAML11(data)
-	if tagPrefixBytes(data) > maxTagPrefixBytes {
-		return configResult{Truncated: true, TruncatedLimit: maxTagPrefixBytes}
+	data, document, stop, err := loadConfig(textMode(devclients.StripBOM(data)))
+	if stop != nil {
+		return *stop
 	}
-	document, err := loadDocument(data)
 	if err == nil {
 		err = checkAnchors(document, map[string]struct{}{}, 0)
 	}
@@ -244,21 +244,6 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		reader.result.Truncated, reader.result.TruncatedLimit = true, maxEntriesPerFile
 	}
 	return reader.result
-}
-
-// secondBOM rewrites a byte order mark left at the start once the first is stripped as one space.
-// cfgv reads the file as UTF-8 and keeps both marks in the text PyYAML encodes for libyaml, whose
-// reader drops the first (yaml_parser_determine_encoding) and whose scanner skips the second as a
-// mark that starts a line, counting it as a column (yaml_parser_scan_to_next_token). yaml.v3's
-// reader would drop it as the first, so its columns, the source the construction reads and the
-// %TAG check would be one character off. A third mark is then past the first column, where neither
-// parser skips it. The data is copied only when it has a second mark.
-func secondBOM(data []byte) []byte {
-	const bom = "\xef\xbb\xbf"
-	if !bytes.HasPrefix(data, []byte(bom)) {
-		return data
-	}
-	return append([]byte{' '}, data[len(bom):]...)
 }
 
 // refused is the result for a file pre-commit refuses.

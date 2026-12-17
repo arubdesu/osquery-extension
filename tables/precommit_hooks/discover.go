@@ -89,6 +89,10 @@ func parseFile(_ string, data []byte) projectscan.Parsed[configResult] {
 		return projectscan.Parsed[configResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnConfigMalformed, Line: result.ErrorLine}}}
 	}
+	if result.UnreadMarks > 0 {
+		return projectscan.Parsed[configResult]{Unusable: true, Findings: []projectscan.Warning{
+			{Code: warnByteOrderMark, Count: result.UnreadMarks, Line: result.UnreadMarkLine}}}
+	}
 	if result.PythonDependent {
 		return projectscan.Parsed[configResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnPythonDependent}}}

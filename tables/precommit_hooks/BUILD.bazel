@@ -3,6 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "precommit_hooks",
     srcs = [
+        "bom.go",
         "cache.go",
         "construct.go",
         "construction.go",
@@ -29,6 +30,7 @@ go_library(
 go_test(
     name = "precommit_hooks_test",
     srcs = [
+        "bom_test.go",
         "bounds_test.go",
         "cache_test.go",
         "norace_test.go",
