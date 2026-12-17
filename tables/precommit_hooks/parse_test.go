@@ -630,6 +630,11 @@ func TestRepoLocation(t *testing.T) {
 		{"https::https://git.example.com/org/hooks", kindRemote, "git.example.com", true},
 		{"https::https://alice:secret@git.example.com/org/hooks", kindRemote, "git.example.com", false},
 		{"https::/srv/hooks", "", "", false},
+		// git-remote-https reads one URL, so a second helper prefix is not stripped.
+		{"https::https::https://git.example.com/org/hooks", "", "", false},
+		{"http::https::https://git.example.com/org/hooks", "", "", false},
+		// An empty helper name before `::` is a helper git cannot run.
+		{"::https://git.example.com/org/hooks", "", "", false},
 		{"ext::ssh -i key host git-upload-pack repo", "", "", false},
 		{"", "", "", false},
 		{"https://example.com/" + strings.Repeat("a", maxRepoLen), "", "", false},

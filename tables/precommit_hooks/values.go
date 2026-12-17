@@ -128,11 +128,15 @@ func repoLocation(raw string) (location, bool) {
 		return location{Kind: kindFile}, clean
 	}
 	scheme, rest, _ := strings.Cut(raw, ":")
-	// git hands a location that starts with a scheme and `::` to the remote helper of that name
-	// (transport_get in transport.c). git-remote-http and git-remote-https fetch the URL after
-	// it, and any other helper names a location this table does not report.
-	if inner, isHelper := strings.CutPrefix(rest, ":"); isHelper && schemeRe.MatchString(scheme) {
-		if scheme != "http" && scheme != "https" {
+	// git hands a location that starts with a scheme, or with nothing, and `::` to the remote
+	// helper of that name, and the text after the `::` to the helper (transport_get in
+	// transport.c). git-remote-http and git-remote-https fetch that text as an http or https URL,
+	// so another `::` in it is not read, and any other helper names a location this table does
+	// not report.
+	if inner, isHelper := strings.CutPrefix(rest, ":"); isHelper &&
+		(scheme == "" || schemeRe.MatchString(scheme)) {
+		_, innerRest, _ := strings.Cut(inner, ":")
+		if (scheme != "http" && scheme != "https") || !strings.HasPrefix(innerRest, "//") {
 			return location{}, false
 		}
 		if found, innerClean := repoLocation(inner); found.Kind == kindRemote {
