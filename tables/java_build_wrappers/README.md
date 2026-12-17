@@ -169,7 +169,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | rows per query | 50,000 | `row_limit_reached_during_home` |
 | bytes per query | 64 MiB | `output_size_reached_during_home` |
 | distribution names in a folder, directories under one name | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
-| entries in one distribution directory, or in its `bin` | 1,000 | `distribution_install_undecided`, and that row is `0` |
+| entries in one distribution directory | 1,000 | `distribution_install_undecided`, and that row is `0` |
 | entries in a distribution's `lib` | 4,000 | `distribution_install_undecided` |
 | the jar read for a version, and the entry in it | 16 MiB and 64 KiB | `distribution_install_undecided` |
 | `distributionUrl` | 2,048 bytes, past which nothing of it is reported but the credential column | `values_dropped` |
