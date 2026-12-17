@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -533,6 +534,19 @@ func poetryIdentityText(value any) string {
 	return "\x01" + fmt.Sprintf("%#v", value)
 }
 
+// poetryIdentityFields writes the fields of a source identity, each after its length in bytes
+// and a colon, so no character of a field, such as a `#` or a NUL in a subdirectory or a
+// reference, moves the boundary between two fields and makes two sources one identity.
+func poetryIdentityFields(fields ...string) string {
+	var identity strings.Builder
+	for _, field := range fields {
+		identity.WriteString(strconv.Itoa(len(field)))
+		identity.WriteByte(':')
+		identity.WriteString(field)
+	}
+	return identity.String()
+}
+
 // poetrySource reads a package's [package.source] table, which Poetry reads with `.get`, so it must
 // be a table, and reports whether its type and url are strings or absent and whether Poetry reads
 // it (`Locker._get_locked_package` and poetry-core 2.5.0's `PackageSpecification`). A `file` or
@@ -568,9 +582,9 @@ func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
 	if _, resolved := table["resolved_reference"]; resolved {
 		referenceKey = "resolved_reference"
 	}
-	source.identity = "\x01" + strings.Join([]string{poetryIdentityText(table["type"]),
+	source.identity = "\x01" + poetryIdentityFields(poetryIdentityText(table["type"]),
 		poetryIdentityText(table["url"]), poetryIdentityText(table["subdirectory"]),
-		poetryIdentityText(table[referenceKey])}, "\x00")
+		poetryIdentityText(table[referenceKey]))
 	_, urlIsText := table["url"].(string)
 	switch source.kind {
 	case "file", "directory":
@@ -595,10 +609,7 @@ func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
 // package from, which is never reported. A package with no source comes from PyPI or the source
 // Poetry treats as primary, which the file does not name.
 func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
-	identity := source.url
-	if source.subdirectory != "" {
-		identity += "\x00" + source.subdirectory
-	}
+	identity := poetryIdentityFields(source.kind, source.url, source.subdirectory)
 	switch source.kind {
 	case "":
 		// `Chooser._get_repository` fetches a package whose source type is empty from PyPI or
@@ -608,7 +619,7 @@ func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
 		location, ok := remoteLocation(source.url, nil)
 		location.Kind = kindGit
 		return location, ok && credentialFree(source.reference),
-			identity + "#" + source.reference
+			poetryIdentityFields(source.kind, source.url, source.subdirectory, source.reference)
 	case "legacy":
 		location, ok := remoteLocation(source.url, nil)
 		return location, ok, ""

@@ -271,6 +271,34 @@ func TestPoetrySubdirectoryIsIdentity(t *testing.T) {
 	}
 }
 
+// TestPoetryGitIdentityFields: a `#`, a NUL or a colon in a git subdirectory or reference does not
+// make two sources one identity, as Poetry compares each field on its own
+// (`PackageSpecification.is_same_source_as`).
+func TestPoetryGitIdentityFields(t *testing.T) {
+	source := func(subdirectory, reference string) string {
+		return "[package.source]\ntype = \"git\"\nurl = \"https://github.com/o/r.git\"\n" +
+			"reference = \"" + reference + "\"\nsubdirectory = \"" + subdirectory + "\""
+	}
+	for name, sources := range map[string][2]string{
+		"hash":  {source("a#b", "c"), source("a", "b#c")},
+		"nul":   {source(`a\u0000b`, "c"), source("a", `b\u0000c`)},
+		"colon": {source("1:a", "c"), source("1", ":ac")},
+	} {
+		result := parsePoetry([]byte(poetryLock("2.1",
+			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`, sources[0]),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`, sources[1]))))
+		if result.Malformed || len(result.Entries) != 2 {
+			t.Errorf("%s: %+v, want one entry for each source", name, result)
+			continue
+		}
+		for _, entry := range result.Entries {
+			if len(entry.Groups) != 1 || entry.Host != "github.com" {
+				t.Errorf("%s: entry %+v, want the host and one group", name, entry)
+			}
+		}
+	}
+}
+
 // TestPoetrySourceFieldsByType: a source field of another type tells packages apart from a
 // string that prints the same, as Poetry compares them as written.
 func TestPoetrySourceFieldsByType(t *testing.T) {
