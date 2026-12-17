@@ -69,10 +69,16 @@ func poetryKeyOf(table map[string]any, name, version string) poetryPackageKey {
 // its pattern allows. A local label number is compared by Python as an integer of any length,
 // and pep440Key keeps the leading zeros of one past 64 bits, so such a label, a version Poetry
 // reads only after folding its letters, or one with a number Python may refuse is undecided.
+// poetry-core 2.5.0 keeps a pre-release, post-release or development label as the pattern
+// matched it, in any case, and `ReleaseTag` normalizes only a label in lowercase
+// (RELEASE_PHASE_NORMALIZATIONS in src/poetry/core/version/pep440/segments.py), so `1.0A1`,
+// `1.0Alpha1` and `1.0a1` are three versions, while pep440Key reads them as one. A label with a
+// capital letter is added to the key as written.
 func poetryVersionKey(version string) (string, bool) {
 	trimmed := strings.TrimFunc(version, pyIsSpace)
 	ok, unchecked := poetryPackageVersion(version)
-	if !ok || unchecked || !versionPartsRe.MatchString(trimmed) {
+	parts := versionPartsRe.FindStringSubmatch(trimmed)
+	if !ok || unchecked || parts == nil {
 		return trimmed, false
 	}
 	if _, local, found := strings.Cut(trimmed, "+"); found {
@@ -86,7 +92,16 @@ func poetryVersionKey(version string) (string, bool) {
 			}
 		}
 	}
-	return pep440Key(trimmed), true
+	key := pep440Key(trimmed)
+	// The pre-release, post-release and development labels, where the implicit `-N` post-release
+	// is `post` in lowercase.
+	for _, label := range []string{parts[3], parts[6], parts[8]} {
+		key += "\x00"
+		if label != strings.ToLower(label) {
+			key += label
+		}
+	}
+	return key, true
 }
 
 // poetrySamePackage reports whether Python's dict takes a record with key later as equal to the

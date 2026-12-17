@@ -355,6 +355,28 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 			poetryPackage("Foo_Bar", "1", `groups = ["main"]`, `files = []`),
 			poetryPackage("foo.bar", "1.0.0", `groups = ["dev"]`, `files = []`)},
 			map[string]want{"Foo_Bar": {"dev", dependencyTypeDev, ""}}, 0},
+		// poetry-core normalizes only a phase label in lowercase, so one with a capital letter
+		// is another version, and two spelled alike with capitals are one.
+		"capital pre-release label": {[]string{
+			poetryPackage("demo", "1.0A1", `groups = ["main"]`, `files = []`),
+			poetryPackage("demo", "1.0a1", `groups = ["dev"]`, `files = []`)},
+			map[string]want{"demo@1": {"main", dependencyTypeProd, ""}, "demo@2": {"dev", dependencyTypeDev, ""}}, 0},
+		"capital development label": {[]string{
+			poetryPackage("demo", "1.0DEV", `groups = ["main"]`, `files = []`),
+			poetryPackage("demo", "1.0dev0", `groups = ["dev"]`, `files = []`)},
+			map[string]want{"demo@1": {"main", dependencyTypeProd, ""}, "demo@2": {"dev", dependencyTypeDev, ""}}, 0},
+		"capital post-release label": {[]string{
+			poetryPackage("demo", "1.0.POST1", `groups = ["main"]`, `files = []`),
+			poetryPackage("demo", "1.0.post1", `groups = ["dev"]`, `files = []`)},
+			map[string]want{"demo@1": {"main", dependencyTypeProd, ""}, "demo@2": {"dev", dependencyTypeDev, ""}}, 0},
+		"capital labels spelled alike": {[]string{
+			poetryPackage("demo", "1.0A1", `groups = ["main"]`, `files = []`),
+			poetryPackage("demo", "1.0.A01", `groups = ["dev"]`, `files = []`)},
+			map[string]want{"demo": {"dev", dependencyTypeDev, ""}}, 0},
+		"alias and implicit post-release": {[]string{
+			poetryPackage("demo", "1.0preview1-2", `groups = ["main"]`, `files = []`),
+			poetryPackage("demo", "1.0rc1.post2", `groups = ["dev"]`, `files = []`)},
+			map[string]want{"demo": {"dev", dependencyTypeDev, ""}}, 0},
 		"first files and optional": {[]string{
 			optional(poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("a"))),
 			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("b"))},
