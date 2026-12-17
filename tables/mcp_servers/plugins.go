@@ -565,7 +565,9 @@ type manifestSource struct {
 	// Unread stands at the position of one or more declarations the manifest's checks refused
 	// before any read: over the per-version cap, a path too long to open, or a form this table
 	// does not follow. None of them is read, so any may redefine a server an earlier source
-	// declared, and the merge marks those servers there. Neither Rel nor Inline is set.
+	// declared, and the merge marks those servers there. Inline is not set. Rel is set only on
+	// an over-cap repeat of a file taken under the cap, so the merge can leave earlier servers
+	// unmarked when that file's read established it is absent.
 	Unread bool
 }
 
@@ -626,12 +628,15 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	usable, taken, unsupported, invalid, tooLong := 0, 0, 0, 0, 0
 	// unread records a refused declaration's position. A run of them with no source between is
 	// one entry, since marking the same rows twice changes nothing, which also bounds the
-	// entries at one more than the cap however many elements the manifest has.
+	// entries by the cap however many elements the manifest has.
 	unread := func() {
-		if len(sources) == 0 || !sources[len(sources)-1].Unread {
+		if len(sources) == 0 || !sources[len(sources)-1].Unread || sources[len(sources)-1].Rel != "" {
 			sources = append(sources, manifestSource{Unread: true})
 		}
 	}
+	// The files taken under the cap, and those an over-cap declaration has already repeated.
+	// Each repeat is one entry however often it recurs, so the repeats add at most the cap.
+	takenRels, repeatedRels := map[string]bool{}, map[string]bool{}
 	for _, element := range elements {
 		source, kind := manifestDeclaration(home, versionRel, element)
 		switch kind {
@@ -647,10 +652,20 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 			unread()
 		case declUsable:
 			usable++
-			if taken < maxManifestSourcesPerVersion {
+			key := fsscan.SamePathKey(source.Rel)
+			switch {
+			case taken < maxManifestSourcesPerVersion:
 				taken++
 				sources = append(sources, source)
-			} else {
+				if source.Inline == nil {
+					takenRels[key] = true
+				}
+			case source.Inline == nil && takenRels[key]:
+				if !repeatedRels[key] {
+					repeatedRels[key] = true
+					sources = append(sources, manifestSource{Rel: source.Rel, Declared: true, Unread: true})
+				}
+			default:
 				unread()
 			}
 		}
@@ -672,6 +687,12 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 			Limit: devclients.MaxProjectPathLen})
 	}
 	return sources, warnings
+}
+
+// establishesAbsence reports whether a failed read shows the file is absent or sits under a path
+// component that is not a directory. The client cannot load such a file either.
+func establishesAbsence(err error) bool {
+	return err != nil && (fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err))
 }
 
 // declKind is what one `mcpServers` element turned out to be.
@@ -835,8 +856,13 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				break
 			}
 			// A declaration refused before any read, which may redefine an earlier server.
+			// An over-cap repeat of a file this version found absent is not, since the client
+			// cannot load it either.
 			if source.Unread {
-				shadowEarlier()
+				memo, cached := cache[readKey{fsscan.SamePathKey(source.Rel), true}]
+				if source.Rel == "" || !cached || !establishesAbsence(memo.err) {
+					shadowEarlier()
+				}
 				continue
 			}
 			path := manifestPath
@@ -901,7 +927,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 					// source declared, so those servers are marked as possibly replaced. An absent file,
 					// or one under a path component that is not a directory, is not, since the client
 					// cannot load it either.
-					if fsscan.ClassifyError(readErr) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(readErr) {
+					if !establishesAbsence(readErr) {
 						shadowEarlier()
 					}
 					switch {

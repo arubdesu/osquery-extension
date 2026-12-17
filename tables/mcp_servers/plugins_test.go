@@ -1559,6 +1559,43 @@ func TestAnUnreadLaterSourceShadowsEarlierServers(t *testing.T) {
 	}
 }
 
+// TestAnOverCapRepeatOfAnAbsentSourceDoesNotShadow: a declaration past the per-version cap that
+// repeats a path this version already found absent cannot redefine an earlier server, so the
+// earlier server's row does not name plugin_declaration_shadowed.
+func TestAnOverCapRepeatOfAnAbsentSourceDoesNotShadow(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{"mcpServers":{"s":{"command":"npx"}}}`)
+	declarations := strings.Repeat(`"./gone.json",`, maxManifestSourcesPerVersion) + `"./gone.json"`
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[`+declarations+`]}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	var s *Server
+	counts := map[warnCode]int{}
+	rows := discoverForTest("alice", home)
+	for i, row := range rows {
+		if row.ServerName == "s" {
+			s = &rows[i]
+		}
+		counts[row.Warning.Code]++
+	}
+	if s == nil {
+		t.Fatal("no row for s")
+	}
+	if counts[warnPluginManifestMissing] != 1 || counts[warnPluginManifestTruncated] != 1 {
+		t.Errorf("missing-source rows = %d, truncation rows = %d, want 1 each",
+			counts[warnPluginManifestMissing], counts[warnPluginManifestTruncated])
+	}
+	if slices.Contains(append([]warnCode{s.Warning.Code}, s.Warning.Also...), warnPluginShadowedDecl) {
+		t.Errorf("s warning = %+v, want no %s", s.Warning, warnPluginShadowedDecl)
+	}
+	if s.ScanComplete {
+		t.Error("s scan_complete = 1, want 0 under a plugin-scope finding")
+	}
+}
+
 // TestASourceThePerPassBoundSkipsShadowsEarlierServers: a declared file left unread because the
 // account's plugins reached the per-pass bound may exist and redefine an earlier server, so that
 // server's row names plugin_declaration_shadowed.
