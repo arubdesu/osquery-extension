@@ -47,11 +47,11 @@ type wrapperEntry struct {
 	DistributionType, DistributionName string
 	Host, Hash                         string
 	URLCredential                      bool
-	DistributionSHA256Recorded         bool
+	DistributionSHA256Recorded         string
 	DistributionSHA256                 string
 	ValidateURL                        string
 	JarSHA256                          string
-	WrapperSHA256Recorded              bool
+	WrapperSHA256Recorded              string
 	WrapperSHA256                      string
 	WrapperVersion                     string
 	Installed                          string
@@ -203,10 +203,12 @@ func publish(r row) map[string]string {
 	columns["wrapper_sha256_recorded"] = ""
 	if columns["source"] == sourceProject {
 		columns["distribution_url_credential"] = utils.BoolToIntString(entry.URLCredential)
-		columns["distribution_sha256_recorded"] = utils.BoolToIntString(
-			entry.DistributionSHA256Recorded)
+		// A Maven key the readers disagree on leaves its recorded column NULL.
+		columns["distribution_sha256_recorded"] = projectscan.ClosedValue(
+			entry.DistributionSHA256Recorded, allowedBits)
 		if entry.Tool != toolGradle {
-			columns["wrapper_sha256_recorded"] = utils.BoolToIntString(entry.WrapperSHA256Recorded)
+			columns["wrapper_sha256_recorded"] = projectscan.ClosedValue(entry.WrapperSHA256Recorded,
+				allowedBits)
 		}
 	}
 	return columns

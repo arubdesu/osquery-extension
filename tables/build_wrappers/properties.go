@@ -56,7 +56,8 @@ const (
 // not kept.
 func readProperties(data []byte, wanted map[string]struct{}) (map[string]string, propertiesStatus) {
 	values := make(map[string]string, len(wanted))
-	reader := lineReader{data: data}
+	// A logical line is never longer than the file, so the line buffer is allocated once.
+	reader := lineReader{data: data, buffer: make([]byte, 0, len(data))}
 	for {
 		line, ok := reader.next()
 		if !ok {
@@ -229,6 +230,9 @@ func loadConvert(text, following []byte, keep bool) (string, propertiesStatus) {
 			return string(text), propertiesRead
 		}
 		return "", propertiesRead
+	}
+	if keep {
+		out.Grow(len(text))
 	}
 	for index := 0; index < len(text); {
 		char := text[index]

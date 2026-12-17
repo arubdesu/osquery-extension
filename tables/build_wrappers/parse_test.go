@@ -155,7 +155,7 @@ func TestParseGradle(t *testing.T) {
 	entry := parsedFile.Value.entry
 	if parsedFile.Unusable || len(parsedFile.Findings) != 0 || entry.Version != "8.5" ||
 		entry.DistributionType != typeBin || entry.Host != "services.gradle.org" ||
-		entry.Hash != gradle85Hash || !entry.DistributionSHA256Recorded ||
+		entry.Hash != gradle85Hash || entry.DistributionSHA256Recorded != "1" ||
 		entry.DistributionSHA256 != sum || entry.ValidateURL != "1" || entry.URLCredential {
 		t.Errorf("official: got %+v, findings %v", entry, parsedFile.Findings)
 	}
@@ -164,7 +164,7 @@ func TestParseGradle(t *testing.T) {
 		"distributionSha256Sum=not-a-sum \nvalidateDistributionUrl=true \n"))
 	entry = parsedFile.Value.entry
 	if entry.Version != "" || entry.Host != "corp.example.com" || !entry.URLCredential ||
-		entry.DistributionSHA256 != "" || !entry.DistributionSHA256Recorded || entry.ValidateURL != "0" ||
+		entry.DistributionSHA256 != "" || entry.DistributionSHA256Recorded != "1" || entry.ValidateURL != "0" ||
 		len(parsedFile.Findings) != 1 || parsedFile.Findings[0] != (projectscan.Warning{Code: warnValuesDropped, Count: 1}) {
 		t.Errorf("custom: got %+v, findings %v", entry, parsedFile.Findings)
 	}
@@ -278,5 +278,81 @@ func TestURLValuesNotReported(t *testing.T) {
 	parsedFile = parseMaven([]byte("# Author: Alice\ndistributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.zip\n"))
 	if parsedFile.Value.entry.URLCredential {
 		t.Errorf("a comment made the credential bit 1: %+v", parsedFile)
+	}
+}
+
+// TestMavenReadersOnWindows: mvnw.cmd's readings, PowerShell's ConvertFrom-StringData after
+// Get-Content removes a byte order mark, and FOR /F for wrapperSha256Sum, keep a value from being
+// reported when they read it differently, a key the readers disagree on leaves its recorded column
+// NULL, and a file in which no reader finds a distributionUrl that is not empty is refused.
+func TestMavenReadersOnWindows(t *testing.T) {
+	sum := strings.Repeat("ab", 32)
+	url := "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.zip"
+	differs := func(parsedFile projectscan.Parsed[parsed]) bool {
+		for _, finding := range parsedFile.Findings {
+			if finding.Code == warnReadersDiffer {
+				return true
+			}
+		}
+		return false
+	}
+	for name, testCase := range map[string]struct {
+		data                       string
+		distRecorded, wrapRecorded string
+		host                       string
+	}{
+		"URL in another case only PowerShell reads": {data: "DistributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"URL after a byte order mark": {data: "\xef\xbb\xbfdistributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"URL also set in another case": {data: "DISTRIBUTIONURL=https://evil.example.com/x.zip\ndistributionUrl=" + url + "\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"checksum in another case": {data: "distributionUrl=" + url + "\nDistributionSha256Sum=" + sum + "\n",
+			host: "repo.maven.apache.org", wrapRecorded: "0"},
+		"checksum key without =": {data: "distributionUrl=" + url + "\ndistributionSha256Sum\n",
+			host: "repo.maven.apache.org", wrapRecorded: "0"},
+		"checksum with a space before it": {data: "distributionUrl=" + url + "\ndistributionSha256Sum = " + sum + "\n",
+			host: "repo.maven.apache.org", wrapRecorded: "0"},
+		"wrapper checksum after a space FOR /F keeps": {data: "distributionUrl=" + url + "\nwrapperSha256Sum= " + sum + "\n",
+			host: "repo.maven.apache.org", distRecorded: "0"},
+	} {
+		parsedFile := parseMaven([]byte(testCase.data))
+		entry := parsedFile.Value.entry
+		if parsedFile.Unusable || !differs(parsedFile) || entry.Host != testCase.host ||
+			entry.DistributionSHA256Recorded != testCase.distRecorded ||
+			entry.WrapperSHA256Recorded != testCase.wrapRecorded || entry.WrapperSHA256 != "" {
+			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+	for name, data := range map[string]string{
+		"empty URL":                    "distributionUrl=\n",
+		"empty URL PowerShell trims":   "distributionUrl=   \n",
+		"URL only on an unended line":  "wrapperVersion=3.3.4\ndistributionUrl",
+		"URL in another case is empty": "DistributionUrl=\n",
+	} {
+		if parsedFile := parseMaven([]byte(data)); !parsedFile.Unusable ||
+			parsedFile.Findings[0].Code != warnPropertiesRefused {
+			t.Errorf("%s: got %+v, want refused", name, parsedFile)
+		}
+	}
+}
+
+// TestMavenParseAllocations bounds what parsing a Maven file at the size cap allocates when its
+// readers disagree, which reads every line for PowerShell and checks the whole file for the
+// credential column. pkg/redact's passes over the whole file take most of the bound.
+func TestMavenParseAllocations(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation counts")
+	}
+	for name, padding := range map[string]string{"line feeds": "\n", "query parts": "?a"} {
+		head := "distributionUrl=https\\://example.com/a.zip"
+		if padding == "\n" {
+			head += "\n"
+		}
+		data := []byte(head + strings.Repeat(padding, (maxFileSize-len(head))/len(padding)))
+		allocated := testingAllocatedBytes(func() { parseFile(mavenPropertiesFile, data) })
+		if allocated > 16*maxFileSize {
+			t.Errorf("%s: parsing %d bytes allocated %d bytes", name, len(data), allocated)
+		}
 	}
 }
