@@ -1499,6 +1499,55 @@ func TestPipenvSearchAllListing(t *testing.T) {
 	}
 }
 
+// TestPipenvSearchAllEmptyExtraSource: `prepare_pip_source_args` and `prefetch_wheels` skip an
+// extra source with no URL, so with the setting on pip is given the first source alone and every
+// index package's host is known, while a first source with no URL still stops the install.
+func TestPipenvSearchAllEmptyExtraSource(t *testing.T) {
+	hash := "sha256:" + strings.Repeat("a", 64)
+	lock := func(sources string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+			sources + `]}, "default": {"requests": {"version": "==2.31.0", "hashes": ["` + hash +
+			`"]}}, "develop": {}}`))
+	}
+	extra := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, {"name": "empty", "url": ""}`)
+	if extra.SearchAll == nil {
+		t.Fatalf("%+v, want a listing for the setting on", extra)
+	}
+	for name, listing := range map[string]parseResult{"off": extra, "on": *extra.SearchAll} {
+		if entry := byName(listing)["requests@2.31.0"]; entry.Host != "pypi.org" ||
+			entry.Kind != kindRemote || listing.DroppedValues != 0 {
+			t.Errorf("setting %s: %+v, want requests from pypi.org", name, listing)
+		}
+	}
+	first := lock(`{"name": "empty", "url": ""}, {"name": "pypi", "url": "https://pypi.org/simple"}`)
+	if first.SearchAll == nil || byName(*first.SearchAll)["requests@2.31.0"].Kind != "" {
+		t.Errorf("a first source with no URL, setting on: %+v, want no kind", first.SearchAll)
+	}
+}
+
+// TestPipenvMarkersBothTrue: `requirement_from_lockfile` writes each of a `markers` and an
+// `os_markers` that Python reads as true as `f"({part})"` before joining them, which reads any
+// type, so an entry with both is listed, while one alone that is not a string fails the join.
+func TestPipenvMarkersBothTrue(t *testing.T) {
+	for fields, listed := range map[string]bool{
+		`"markers": "sys_platform == 'linux'", "os_markers": 1`: true,
+		`"markers": 1, "os_markers": "sys_platform == 'linux'"`: true,
+		`"markers": 1, "os_markers": 1`:                         true,
+		`"markers": 1`:                                          false,
+		`"markers": 1, "os_markers": ""`:                        false,
+		`"os_markers": [1]`:                                     false,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": []}, "default": {"foo": {"version": "==1.0.0", "git": ` +
+			`"https://github.com/org/repo.git", "editable": true, ` + fields + `}}, "develop": {}}`))
+		entry, found := byName(result)["foo@1.0.0"]
+		if found != listed || (listed && (entry.Kind != kindGit || entry.Host != "github.com" ||
+			result.Dropped != 0)) || (!listed && result.Dropped != 1) {
+			t.Errorf("%s: %+v, want listed %v", fields, result, listed)
+		}
+	}
+}
+
 // TestPEP508Marker: a marker is read as uv's marker parser reads it, refusing only what it
 // refuses with an error, and accepting the comparisons it ignores with a warning.
 func TestPEP508Marker(t *testing.T) {
@@ -2016,28 +2065,38 @@ func TestPipenvStringEntry(t *testing.T) {
 // text and a present `extras` as a list of strings, so another type fails its requirement and the
 // entry is dropped, and plette refuses an `extras` that is not a list, so the file is malformed.
 func TestPipenvFieldTypes(t *testing.T) {
-	for fields, wantListed := range map[string]bool{
-		`"version": "==3.10", "markers": true`:                                   false,
-		`"version": "==3.10", "os_markers": 1`:                                   false,
-		`"version": "==3.10", "markers": ["os_name == 'nt'"]`:                    false,
-		`"version": "==3.10", "markers": false`:                                  true,
-		`"version": "==3.10", "markers": "os_name == 'nt'"`:                      true,
-		`"version": "==3.10", "extras": [1]`:                                     false,
-		`"version": "==3.10", "markers": 1e999`:                                  false,
-		`"version": "==3.10", "os_markers": [1e999]`:                             false,
-		`"version": "==3.10", "extras": 1e999`:                                   false,
-		`"version": "==3.10", "extras": [1e999]`:                                 false,
-		`"version": "==3.10", "extras": {"a": 1e999}`:                            false,
-		`"version": "==3.10", "extras": null`:                                    false,
-		`"version": "==3.10", "extras": ["socks"]`:                               true,
-		`"version": "==3.10", "extras": "socks"`:                                 false,
-		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": null`: false,
-		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": [1]`:  false,
+	for fields, want := range map[string]string{
+		`"version": "==3.10", "markers": true`:                                   "dropped",
+		`"version": "==3.10", "os_markers": 1`:                                   "dropped",
+		`"version": "==3.10", "markers": ["os_name == 'nt'"]`:                    "dropped",
+		`"version": "==3.10", "markers": false`:                                  "listed",
+		`"version": "==3.10", "markers": "os_name == 'nt'"`:                      "listed",
+		`"version": "==3.10", "extras": [1]`:                                     "dropped",
+		`"version": "==3.10", "markers": 1e999`:                                  "dropped",
+		`"version": "==3.10", "os_markers": [1e999]`:                             "dropped",
+		`"version": "==3.10", "extras": 1e999`:                                   "malformed",
+		`"version": "==3.10", "extras": [1e999]`:                                 "dropped",
+		`"version": "==3.10", "extras": {"a": 1e999}`:                            "malformed",
+		`"version": "==3.10", "extras": null`:                                    "malformed",
+		`"version": "==3.10", "extras": ["socks"]`:                               "listed",
+		`"version": "==3.10", "extras": "socks"`:                                 "malformed",
+		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": null`: "malformed",
+		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": [1]`:  "dropped",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 			`"url": "https://pypi.org/simple"}]}, "default": {"idna": {` + fields + `}}}`))
-		if listed := len(result.Entries) == 1 && result.Dropped == 0; listed != wantListed {
-			t.Errorf("%s: %+v, want listed %v", fields, result, wantListed)
+		got := "other"
+		switch {
+		case result.Malformed && len(result.Entries) == 0:
+			got = "malformed"
+		case result.Malformed:
+		case len(result.Entries) == 1 && result.Dropped == 0:
+			got = "listed"
+		case len(result.Entries) == 0 && result.Dropped == 1:
+			got = "dropped"
+		}
+		if got != want {
+			t.Errorf("%s: %s %+v, want %s", fields, got, result, want)
 		}
 	}
 }
@@ -3166,7 +3225,15 @@ func TestPipenvNonStringIndex(t *testing.T) {
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` + entry + `}}`))
-		if want.mode == pipenvListOn && result.SearchAll != nil {
+		if want.mode == pipenvListOn {
+			if result.SearchAll == nil {
+				t.Errorf("%s: %+v, want a listing for the setting on", entry, result)
+				continue
+			}
+			// The default listing names no source with the index and withholds the host.
+			if off := byName(result)["demo@1.0"]; off.Host != "" || result.DroppedValues == 0 {
+				t.Errorf("%s, setting off: %+v, want the host withheld", entry, result)
+			}
 			result = *result.SearchAll
 		}
 		found := byName(result)["demo@1.0"]

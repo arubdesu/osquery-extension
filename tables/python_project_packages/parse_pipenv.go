@@ -254,7 +254,7 @@ func parsePipenv(data []byte) parseResult {
 				if !entry.replaced {
 					key := pep503Name(entry.name)
 					listPipenvEntry(gathered, entry, fact, pipenvIndexes{named: indexes,
-						first: first, sole: &sole, count: sources.count,
+						first: first, sole: &sole, count: sources.count, withURL: sources.withURL,
 						anyKind: anyKind, anyOK: anyOK}, mode, binaryless[key], names == nil || names[key])
 				}
 			}
@@ -660,7 +660,9 @@ type pipenvIndexes struct {
 	named       map[string]pipenvIndex
 	first, sole *pipenvIndex
 	count       int
-	anyKind     string
+	// withURL is how many sources have a URL (pipenvSources).
+	withURL int
+	anyKind string
 	// anyOK reports whether anyKind is the whole location, as for local sources with nothing
 	// withheld.
 	anyOK bool
@@ -1116,6 +1118,8 @@ type pipenvSources struct {
 	byName map[string]string
 	first  string
 	count  int
+	// withURL is how many sources have a URL, the ones pip and the prefetch are given.
+	withURL int
 	// local and remote report whether any source is a `file:` index on this disk, and any other,
 	// and localWithheld whether part of a local one's location is withheld.
 	local, remote, localWithheld bool
@@ -1247,6 +1251,9 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			}
 		default:
 			sources.remote = true
+		}
+		if location != "" {
+			sources.withURL++
 		}
 		if sources.count++; sources.count == 1 {
 			sources.first = strings.Clone(location)
@@ -1466,7 +1473,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		// them. pip takes no prefetched wheel for a package it installs from no wheel.
 		// The prefetched wheels are passed to every pip install of the category with
 		// `--find-links`, so a package another entry of its name prefetches for may take one too.
-		prefetched := indexes.count > 1 && !noBinary &&
+		// `prefetch_wheels` skips a source with no URL.
+		prefetched := indexes.withURL > 1 && !noBinary &&
 			(prefetchName || (entry.hashes != nil && entry.hashes.prefetch))
 		found.location, found.locationOK = resolution{}, false
 		source, named := indexes.named[index]
@@ -1486,7 +1494,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		firstHasURL := indexes.sole.location.Kind != ""
 		reached := resolved != nil && resolved.location.Kind != ""
 		switch {
-		case mode == pipenvListOn && indexes.count == 1:
+		// `prepare_pip_source_args` skips an extra source with no URL, so pip is given the first
+		// source alone when it is the only one with a URL.
+		case mode == pipenvListOn && (indexes.count == 1 || (firstHasURL && indexes.withURL == 1)):
 			found.location, found.locationOK = indexes.sole.location, indexes.sole.ok
 		case mode == pipenvListOn:
 			if firstHasURL {
@@ -1520,13 +1530,20 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 
 // pipenvJoinedFields reports whether `requirement_from_lockfile` joins an entry's `markers`,
 // `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is
-// text, and `extras`, when present, for a file or path when Python reads it as true, is a string,
+// text unless both are, and `extras`, when present, for a file or path when Python reads it as true, is a string,
 // an object, whose keys are strings, or a list of strings.
 func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
+	// The parts Python reads as true are joined with `' and '.join`, which fails on one that is
+	// not a string, while two are each first written as `f"({part})"`, which reads any type.
+	truthy, other := 0, false
 	for _, key := range []string{"markers", "os_markers"} {
-		if raw, present := fields[key]; present && !jsonFalsy(raw) && jsonFirst(raw) != '"' {
-			return false
+		if raw, present := fields[key]; present && !jsonFalsy(raw) {
+			truthy++
+			other = other || jsonFirst(raw) != '"'
 		}
+	}
+	if truthy == 1 && other {
+		return false
 	}
 	raw, present := fields["extras"]
 	if !present || (local && jsonFalsy(raw)) {

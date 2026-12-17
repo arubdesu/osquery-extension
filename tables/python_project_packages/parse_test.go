@@ -1752,6 +1752,12 @@ func TestUVSelectiveRequirementWithSource(t *testing.T) {
 		"git = \"https://example.com/a\" }]\n\n"
 	result := parseUV([]byte(uvLock(manifest, uvGitPackage("demo", "https://example.com/a"),
 		strings.Replace(uvGitPackage("demo", "https://example.com/b"), "1.0", "2.0", 1))))
+	// The requirement withholds attribution, not the locked packages.
+	for _, pin := range []string{"demo@1.0", "demo@2.0"} {
+		if _, listed := byName(result)[pin]; !listed {
+			t.Errorf("%s not listed: %+v", pin, result)
+		}
+	}
 	for _, entry := range result.Entries {
 		if entry.Relationship == relationshipDirectRoot {
 			t.Errorf("%s@%s: direct_root from a requirement that may not select it", entry.Name, entry.Version)
