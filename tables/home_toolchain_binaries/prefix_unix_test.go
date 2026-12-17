@@ -18,10 +18,21 @@ import (
 )
 
 // homebrewFixture writes a prefix laid out as Homebrew's: a formula's file in Cellar, linked from
-// bin, a script written into bin, a link out of the prefix, and returns the prefix.
+// bin, a script written into bin, a link out of the prefix, and returns the prefix. The prefix's
+// bin directory is published as an absolute path within the directory grammar, so where the test's
+// temporary directory falls outside it, such as a TMPDIR with a space or over 128 bytes long, the
+// prefix is made under /tmp instead.
 func homebrewFixture(t *testing.T) string {
 	t.Helper()
-	prefix := filepath.Join(t.TempDir(), "homebrew")
+	base := t.TempDir()
+	if !directory.MatchString(filepath.ToSlash(filepath.Join(base, "homebrew", "bin", "x"))) {
+		var err error
+		if base, err = os.MkdirTemp("/tmp", "htb"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+	}
+	prefix := filepath.Join(base, "homebrew")
 	formula := filepath.Join(prefix, "Cellar", "jq", "1.8.1", "bin", "jq")
 	testutil.WriteFile(t, formula, "#!/bin/sh\necho jq\n")
 	script := filepath.Join(prefix, "bin", "brew")
@@ -31,6 +42,23 @@ func homebrewFixture(t *testing.T) string {
 	symlink(t, "/usr/bin/true", filepath.Join(prefix, "bin", "outside"))
 	symlink(t, "../../home/alice/tool", filepath.Join(prefix, "bin", "climbs"))
 	return prefix
+}
+
+// TestThePrefixFixtureIsWithinTheGrammar: under a TMPDIR with a space, which the directory
+// grammar refuses, the fixture's bin directory still passes it, so the prefix tests find their
+// rows by the published directory.
+func TestThePrefixFixtureIsWithinTheGrammar(t *testing.T) {
+	spaced := filepath.Join(t.TempDir(), "with space")
+	if err := os.Mkdir(spaced, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("fixture", func(t *testing.T) {
+		t.Setenv("TMPDIR", spaced)
+		bin := filepath.ToSlash(filepath.Join(homebrewFixture(t), "bin"))
+		if !directory.MatchString(bin) {
+			t.Errorf("the fixture's bin directory %q is outside the directory grammar", bin)
+		}
+	})
 }
 
 // spendBudget makes state's time budget remain until the returned flag is set, so a test spends
