@@ -15,7 +15,8 @@ import (
 // (read_environment_file there). pixiMarkerValid accepts only a marker pixi's derived
 // deserializer reads, so a marker it accepts is one pixi wrote or would read as its own. A marker
 // it does not accept may be one pixi reads, such as one whose detector_virtual_packages lists a
-// detected version, and is left undecided, which leaves linked_by empty.
+// detected version that is not dotted numbers, and is left undecided, which leaves linked_by
+// empty.
 
 // pixiSubdirs are the subdirs rattler_conda_types parses (FromStr for Subdir in
 // crates/rattler_conda_types/src/subdir.rs at rattler_conda_types-v0.60.0, the version pixi
@@ -81,15 +82,16 @@ func pixiMarkerValid(data []byte) bool {
 	// BTreeMap fields with serde(default): absent is empty, and null is refused.
 	// detector_virtual_packages maps a PackageName to an Option<DetectedVersion>, where null
 	// records that the detector found the package absent (EnvironmentFile in
-	// crates/pixi_core/src/environment/mod.rs at pixi v0.87.0). A detected version is not checked
-	// here, so only entries whose value is null are accepted.
+	// crates/pixi_core/src/environment/mod.rs at pixi v0.87.0), and a value is the version the
+	// detector found, see pixiDetectedVersion.
 	if raw := fields["detector_virtual_packages"]; raw != nil {
-		absences := true
+		entries := true
 		isObject := jsonMembers(raw, func(key string, value []byte) bool {
-			absences = pixiPackageNameRe.MatchString(key) && bytes.Equal(value, []byte("null"))
-			return absences
+			entries = pixiPackageNameRe.MatchString(key) &&
+				(bytes.Equal(value, []byte("null")) || pixiDetectedVersion(value))
+			return entries
 		})
-		if !isObject || !absences {
+		if !isObject || !entries {
 			return false
 		}
 	}
@@ -104,6 +106,24 @@ func pixiMarkerValid(data []byte) bool {
 		}
 	}
 	return true
+}
+
+// pixiDetectedVersion reports whether a raw JSON value deserializes as a DetectedVersion, a struct
+// with serde's derived Deserialize (crates/rattler_virtual_package_detectors/src/report.rs at
+// rattler_virtual_package_detectors-v0.3.13, the version pixi v0.87.0's Cargo.lock pins): an
+// object with a version and a build_string, each stated once, the version a string narrowed to
+// the dotted numbers every version parser reads, each numeral fitting in a u64, and the
+// build_string any string.
+func pixiDetectedVersion(raw []byte) bool {
+	fields, ok := jsonUniqueMembers(raw, "version", "build_string")
+	if !ok {
+		return false
+	}
+	version, isString := jsonString(fields["version"])
+	if _, hasBuild := jsonString(fields["build_string"]); !isString || !hasBuild {
+		return false
+	}
+	return !strings.Contains(version, "=") && pixiVirtualPackage("v="+version)
 }
 
 // pixiPlatformDataValid reports whether a marker's resolved_platform deserializes as PlatformData:
