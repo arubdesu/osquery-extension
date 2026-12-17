@@ -156,8 +156,10 @@ func repoLocation(raw string) (location, bool) {
 		user, host := scheme[:max(at, 0)], scheme[at+1:]
 		return locate(kindGit, host, clean && (at < 0 || user == "git"))
 	}
+	// git matches the scheme as written and hands any other spelling, such as `HTTPS`, to the
+	// remote helper of that name (transport_get in transport.c).
 	var kind string
-	switch strings.ToLower(scheme) {
+	switch scheme {
 	case "http", "https":
 		kind = kindRemote
 	case "ssh", "git", "git+ssh", "ssh+git":

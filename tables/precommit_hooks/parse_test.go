@@ -664,6 +664,8 @@ func TestRepoLocation(t *testing.T) {
 		{"c:hooks", kindGit, "c", true},
 		{"hooks", kindFile, "", true},
 		{"ftp://example.com/hooks", "", "", false},
+		{"HTTPS://example.com/hooks", "", "", false},
+		{"Ssh://git@example.com/hooks", "", "", false},
 		// git reads `://` as a URL only after a scheme of a letter or digit, then letters,
 		// digits, `+`, `.` and `-`, ended by the first colon (is_url in url.c).
 		{"vendor/hooks://repo", kindFile, "", true},
