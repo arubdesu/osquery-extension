@@ -265,12 +265,12 @@ func readPoetryPackage(table map[string]any, version string,
 	}
 	// A main-group package whose optional is not a boolean may be prod or optional.
 	if !optionalKnown && found.dependencyType == dependencyTypeProd {
-		found.dependencyType, found.declarationWithheld = "", true
+		found.dependencyType, found.declarationWithheld, found.typeWithheld = "", true, true
 	}
 	// A category of another type gives no group this table can report.
 	if !categoryKnown {
 		found.groups = checkedList{dropped: true}
-		found.dependencyType, found.declarationWithheld = "", true
+		found.dependencyType, found.declarationWithheld, found.typeWithheld = "", true, true
 	}
 	return found, groups, true
 }

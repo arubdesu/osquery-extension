@@ -2441,9 +2441,10 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			}
 			if relationshipRank[each.relationship] > relationshipRank[found.relationship] {
 				found.relationship, found.declarationWithheld = "", true
+				found.relationshipWithheld = true
 			}
 			if dependencyTypeRank[each.dependencyType] > dependencyTypeRank[found.dependencyType] {
-				found.dependencyType, found.declarationWithheld = "", true
+				found.dependencyType, found.declarationWithheld, found.typeWithheld = "", true, true
 			}
 			// The groups are distinct and found has at most maxGroupsPerItem, so the loop stops
 			// after at most that many and one more.
@@ -2460,10 +2461,10 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		// relationship or dependency type and add groups, so only the highest of each is kept.
 		if !complete {
 			if found.relationship != relationshipDirectRoot {
-				found.relationship = ""
+				found.relationship, found.relationshipWithheld = "", true
 			}
 			if found.dependencyType != dependencyTypeProd {
-				found.dependencyType = ""
+				found.dependencyType, found.typeWithheld = "", true
 			}
 			found.groups = checkGroups(nil)
 		}

@@ -296,6 +296,30 @@ func TestPoetrySourceFieldsByType(t *testing.T) {
 	}
 }
 
+// TestMergeKeepsWithheldType: a record whose dependency type is withheld may be prod, so an entry
+// it merges into reports a narrower type from another record as withheld, and prod as prod.
+func TestMergeKeepsWithheldType(t *testing.T) {
+	withheld := strings.Replace(poetryPackage("foo", "1.0", `groups = ["main"]`, `files = []`),
+		"optional = false", "optional = 0", 1)
+	for name, testCase := range map[string]struct {
+		packages []string
+		want     string
+	}{
+		"optional before": {[]string{strings.Replace(poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`), "optional = false", "optional = true", 1), withheld}, ""},
+		"dev after": {[]string{withheld, poetryPackage("foo", "1.0", `groups = ["dev"]`,
+			`files = []`)}, ""},
+		"prod after": {[]string{withheld, poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`)}, dependencyTypeProd},
+	} {
+		result := parsePoetry([]byte(poetryLock("2.1", testCase.packages...)))
+		if len(result.Entries) != 1 || result.Entries[0].DependencyType != testCase.want ||
+			result.DroppedValues != 1 {
+			t.Errorf("%s: %+v, want one entry with dependency type %q", name, result, testCase.want)
+		}
+	}
+}
+
 // TestPoetrySharedFilesAreReadOnce: lock-version 1.1 records that share a name read its
 // [metadata.files] list once, so the list's length and the record count do not multiply.
 func TestPoetrySharedFilesAreReadOnce(t *testing.T) {

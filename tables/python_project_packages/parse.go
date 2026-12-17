@@ -554,7 +554,12 @@ type candidate struct {
 	groups         checkedList
 	// declarationWithheld is true when a declaration that may or may not name this package would
 	// change its relationship, dependency type or groups, which are then not reported.
-	declarationWithheld bool
+	// relationshipWithheld and typeWithheld are true when that cleared the relationship or the
+	// dependency type, which another record of the entry then does not decide unless it is the
+	// highest.
+	declarationWithheld  bool
+	relationshipWithheld bool
+	typeWithheld         bool
 	// unchecked is true when the tool may refuse the file over one of the package's values that
 	// this table does not check.
 	unchecked bool
@@ -671,6 +676,12 @@ type collector struct {
 	lockfileVersion string
 	byKey           map[string]int
 	counted         [][droppedClasses]bool
+	declared        []entryDeclaration
+}
+
+// entryDeclaration is whether a record of an entry withheld its relationship or dependency type.
+type entryDeclaration struct {
+	relationshipWithheld, typeWithheld bool
 }
 
 // newCollector returns a collector for a file of the given format version, which is copied, as a
@@ -702,8 +713,9 @@ func (gathered *collector) countDropped(index int, dropped [droppedClasses]bool)
 // add checks a candidate and lists it. An entry is one artifact: the name, version, kind, host,
 // the location as written and the set of hashes that pass their check. Two records of one
 // artifact, as Pipfile.lock writes a package in both `default` and `develop`, are one entry, which
-// takes the most direct relationship, the broadest dependency type, every group up to the cap, the
-// first record's hash order, and hashes_recorded when any record has a hash. A dropped value is
+// takes the most direct relationship, the broadest dependency type, or none when a record withheld
+// it and no record gives direct_root or prod, every group up to the cap, the first record's hash
+// order, and hashes_recorded when any record has a hash. A dropped value is
 // counted once for a listed entry: its location, its hash list and its group list, each once,
 // whichever record it came from. Once the file is truncated a record of a listed entry is still
 // merged into it, and a record of another entry is not listed.
@@ -741,13 +753,25 @@ func (gathered *collector) add(found candidate) {
 			LockfileVersion: gathered.lockfileVersion, Kind: location.Kind,
 			Host: strings.Clone(location.Host), Hashes: found.hashes.values})
 		gathered.counted = append(gathered.counted, [droppedClasses]bool{})
+		gathered.declared = append(gathered.declared, entryDeclaration{})
 	}
 	merged := &gathered.result.Entries[index]
+	// A record that withheld its relationship or dependency type may have had any, so once one
+	// has, the entry reports only the highest, which a record that gives it decides.
+	declared := &gathered.declared[index]
+	declared.relationshipWithheld = declared.relationshipWithheld || found.relationshipWithheld
+	declared.typeWithheld = declared.typeWithheld || found.typeWithheld
 	if relationshipRank[found.relationship] > relationshipRank[merged.Relationship] {
 		merged.Relationship = found.relationship
 	}
 	if dependencyTypeRank[found.dependencyType] > dependencyTypeRank[merged.DependencyType] {
 		merged.DependencyType = found.dependencyType
+	}
+	if declared.relationshipWithheld && merged.Relationship != relationshipDirectRoot {
+		merged.Relationship = ""
+	}
+	if declared.typeWithheld && merged.DependencyType != dependencyTypeProd {
+		merged.DependencyType = ""
 	}
 	groups := unionGroups(checkedList{values: merged.Groups}, found.groups)
 	merged.Groups = groups.values
