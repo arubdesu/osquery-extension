@@ -324,9 +324,9 @@ func TestPipenvMetaIsStreamed(t *testing.T) {
 	}{
 		"sources with no url": {`"sources": [`, `{},`, `{}]`, true},
 		"sources":             {`"sources": [`, `{"name": "s", "url": ""},`, `{"name": "t", "url": ""}]`, false},
-		"keys":                {``, `"k": 0,`, `"k": 0`, false},
+		"keys":                {`"sources": [], `, `"k": 0,`, `"k": 0`, false},
 	} {
-		data := []byte(`{"_meta": {"pipfile-spec": 6, ` + testCase.prefix +
+		data := []byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` + testCase.prefix +
 			strings.Repeat(testCase.element, size/len(testCase.element)) + testCase.last +
 			`}, "default": {"demo": {"version": "==1.0", "index": "s"}}}`)
 		result, allocated := allocatedBy(parsePipenv, data)
@@ -340,13 +340,23 @@ func TestPipenvMetaIsStreamed(t *testing.T) {
 	}
 }
 
-// TestPipenvCustomCategoryNotAnObject: a custom category that is not an object is one dropped
-// entry, and the other categories are listed.
+// TestPipenvCustomCategoryNotAnObject: plette's `Lockfile.validate` checks every top-level key
+// other than `_meta` as a category, so a custom category that is not an object, `null` included,
+// makes the file malformed, unless a later value of that key is an object.
 func TestPipenvCustomCategoryNotAnObject(t *testing.T) {
-	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
-		`, "default": {"requests": {"version": "==2.32.3"}}, "docs": "x", "lint": [1]`)))
-	if result.Malformed || len(result.Entries) != 1 || result.Dropped != 2 {
-		t.Errorf("%+v, want requests listed and two dropped categories", result)
+	for categories, malformed := range map[string]bool{
+		`, "docs": "x"`:             false,
+		`, "lint": [1]`:             false,
+		`, "docs": null`:            false,
+		`, "default": null`:         false,
+		`, "docs": "x", "docs": {}`: true,
+		`, "docs": {}, "docs": 1`:   false,
+	} {
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
+			`, "default": {"requests": {"version": "==2.32.3"}}`+categories)))
+		if result.Malformed == malformed {
+			t.Errorf("%s: %+v, want malformed %v", categories, result, !malformed)
+		}
 	}
 }
 
@@ -366,7 +376,7 @@ func TestPipenvFileURLWithoutSlashes(t *testing.T) {
 // TestPipenvSourceNameRepeatedNull: a source whose last `name` is null fails plette's `Source`
 // schema, as pipenv's JSON reader keeps the last of a repeated key.
 func TestPipenvSourceNameRepeatedNull(t *testing.T) {
-	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "pypi", "name": null, "url": "https://evil.example/simple"}, ` +
 		`{"name": "pypi", "url": "https://pypi.org/simple"}]}, ` +
 		`"default": {"requests": {"version": "==2.32.3", "index": "pypi"}}}`))
@@ -809,15 +819,16 @@ func TestPipenvVCSOrder(t *testing.T) {
 	}
 }
 
-// TestPipenvPaddedEmptyMeta: an empty `_meta` object or array is falsy however much whitespace
-// it has, so it is read as spec 6 with no sources.
+// TestPipenvPaddedEmptyMeta: plette's `Meta.validate` reads `hash`, `requires` and `sources`
+// from a present `_meta`, so an empty object or array, however much whitespace it has, or any
+// other value Python reads as false, makes the file malformed.
 func TestPipenvPaddedEmptyMeta(t *testing.T) {
-	for _, meta := range []string{"{" + strings.Repeat(" ", 100) + "}", "[" + strings.Repeat(" ", 100) + "]"} {
+	for _, meta := range []string{"{" + strings.Repeat(" ", 100) + "}",
+		"[" + strings.Repeat(" ", 100) + "]", "null", "0", `""`, "false"} {
 		result := parsePipenv([]byte(`{"_meta": ` + meta +
 			`, "default": {"requests": {"version": "==2.32.3"}}}`))
-		if result.Malformed || result.Unsupported || len(result.Entries) != 1 ||
-			result.Entries[0].LockfileVersion != pipenvSpecText {
-			t.Errorf("%q: %+v, want requests at spec 6", meta[:1], result)
+		if !result.Malformed {
+			t.Errorf("%q: %+v, want malformed", meta, result)
 		}
 	}
 }
@@ -889,7 +900,7 @@ func TestIndexesOnOneHost(t *testing.T) {
 				"/simple\"\nreference = \""+index+"\"")
 	}
 	poetry := parsePoetry([]byte(poetryLock("2.1", poetryPackageFrom("a"), poetryPackageFrom("b"))))
-	pipenv := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	pipenv := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "a", "url": "https://packages.example.com/a/simple"}, ` +
 		`{"name": "b", "url": "https://packages.example.com/b/simple"}]}, ` +
 		`"default": {"demo": {"version": "==1.0", "index": "a"}}, ` +
@@ -899,7 +910,7 @@ func TestIndexesOnOneHost(t *testing.T) {
 			t.Errorf("%s: %+v, want two rows", name, result)
 		}
 	}
-	hashed := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	hashed := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "a", "url": "https://packages.example.com/a/simple"}, ` +
 		`{"name": "b", "url": "https://packages.example.com/b/simple"}]}, ` +
 		`"default": {"demo": {"version": "==1.0", "index": "a", "hashes": ["` + sdistHash + `"]}}, ` +
@@ -946,8 +957,8 @@ func TestUVWheelName(t *testing.T) {
 }
 
 // TestPipenvLargeNumbers: a number past float64's range, which Python reads as infinity, is read
-// past where pipenv does not use it, in `_meta`, a custom category and a package, and the
-// `default` category's value is still malformed.
+// past where pipenv does not use it, in `_meta` and a package, and a category's value that is not
+// an object is still malformed.
 func TestPipenvLargeNumbers(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		meta, categories string
@@ -955,8 +966,8 @@ func TestPipenvLargeNumbers(t *testing.T) {
 		wantMalformed    bool
 	}{
 		"in _meta":             {`"pipfile-spec": 6, "x": 1e400, "y": [1e400, {"z": -1e400}], `, "", 0, false},
-		"a custom category":    {`"pipfile-spec": 6, `, `, "docs": 1e400`, 1, false},
-		"a package field":      {`"pipfile-spec": 6, `, `, "docs": {"x": {"version": "==1.0", "n": 1e400}}`, 0, false},
+		"a custom category":    {`"pipfile-spec": 6, `, `, "docs": 1e400`, 0, true},
+		"a package field":      {`"pipfile-spec": 6, `, `, "docs": {"x": {"version": "==1.0", "skip_resolver": 1e400}}`, 0, false},
 		"the default category": {`"pipfile-spec": 6, `, `, "default": 1e400`, 0, true},
 	} {
 		result := parsePipenv([]byte(pipfileLock(testCase.meta,
@@ -972,7 +983,7 @@ func TestPipenvLargeNumbers(t *testing.T) {
 // is not listed, as pipenv reads the later value.
 func TestPipenvReplacedPastTheCap(t *testing.T) {
 	var built strings.Builder
-	built.WriteString(`{"_meta": {"pipfile-spec": 6}, "default": {"demo": {"version": "==1.0"}`)
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, "default": {"demo": {"version": "==1.0"}`)
 	for index := range maxRecordsPerFile - 1 {
 		built.WriteString(`, "p` + strconv.Itoa(index) + `": {"version": "==1.0"}`)
 	}
@@ -1117,7 +1128,7 @@ func TestHostsAsUsed(t *testing.T) {
 // no sources and pipenv reads the Pipfile's, is withheld with no kind and counted.
 func TestPipenvDefaultSource(t *testing.T) {
 	lock := func(sources, pin string) parseResult {
-		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
+		return parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + sources + `]}, ` +
 			`"default": {"demo": ` + pin + `}}`))
 	}
 	local := lock(`{"name": "local", "url": "file:///srv/simple"}`, `{"version": "==1.0"}`)
@@ -1194,7 +1205,7 @@ func TestUVWheelVersion(t *testing.T) {
 // truncate the file, and a later value of a kept category still replaces its pins.
 func TestPipenvCategoryBudget(t *testing.T) {
 	var built strings.Builder
-	built.WriteString(`{"_meta": {"pipfile-spec": 6}, "default": {"demo": {"version": "==1.0"}}`)
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, "default": {"demo": {"version": "==1.0"}}`)
 	for index := range maxRecordsPerFile {
 		built.WriteString(`, "c` + strconv.Itoa(index) + `": {}`)
 	}
@@ -1414,7 +1425,7 @@ func TestParsePipfile(t *testing.T) {
 // that sets it gives.
 func TestPipenvSearchAllListing(t *testing.T) {
 	lock := func(sources string) parseResult {
-		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
+		return parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + sources + `]}, ` +
 			`"default": {"requests": {"version": "==2.32.3", "index": "pypi"}, ` +
 			`"six": {"version": "==1.16.0"}}, "develop": {}}`))
 	}
@@ -1778,7 +1789,7 @@ func TestUVInheritedSourceIsBounded(t *testing.T) {
 // records of it are one entry, which keeps the first spelling.
 func TestHashCaseDoesNotSplitAnArtifact(t *testing.T) {
 	upper := "sha256:" + strings.ToUpper(strings.TrimPrefix(sdistHash, "sha256:"))
-	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+	result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 		`"url": "https://pypi.org/simple"}]}, "default": {"demo": {"version": "==1.0", "hashes": ["` +
 		sdistHash + `"]}}, "develop": {"demo": {"version": "==1.0", "hashes": ["` + upper + `"]}}}`))
 	if len(result.Entries) != 1 || strings.Join(result.Entries[0].Hashes, ",") != sdistHash {
@@ -1827,7 +1838,7 @@ func TestRustFileName(t *testing.T) {
 // pipenv's install from it, so its packages have no kind and are counted.
 func TestPipenvExplicitIndex(t *testing.T) {
 	lock := func(sources, pin string) parseResult {
-		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, ` +
+		return parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + sources + `]}, ` +
 			`"default": {"demo": ` + pin + `}}`))
 	}
 	corp := `{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
@@ -1871,7 +1882,7 @@ func TestPipenvPrefetch(t *testing.T) {
 			"pypi.corp.example.com"},
 		"one source, a SHA-256 hash": {one, `"` + sdistHash + `"`, "pypi.corp.example.com"},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + testCase.sources +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + testCase.sources +
 			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": [` +
 			testCase.hashes + `]}}}`))
 		entry := byName(result)["demo@1.0"]
@@ -1906,7 +1917,7 @@ func TestPipenvNoBinaryPrefetch(t *testing.T) {
 		"no_binary on another spelling": {``, `, "DEMO": {"version": "==2.0", "no_binary": true}`,
 			"pypi.corp.example.com"},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {"demo": {"version": "==1.0", "index": "corp", "hashes": ["` +
 			sdistHash + `"]` + testCase.fields + `}` + testCase.others + `}}`))
 		entry := byName(result)["demo@1.0"]
@@ -1921,7 +1932,7 @@ func TestPipenvNoBinaryPrefetch(t *testing.T) {
 func TestPipenvNoBinaryDecodedOnce(t *testing.T) {
 	items := strings.Repeat("1,", 500000) + "1"
 	document := func(key string) []byte {
-		return []byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "a", "url": ` +
+		return []byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "a", "url": ` +
 			`"https://a.example/simple"}, {"name": "b", "url": "https://b.example/simple"}]}, ` +
 			`"default": {"demo": {"version": "==1.0", "` + key + `": [` + items + `]}}}`)
 	}
@@ -1941,7 +1952,7 @@ func TestPipenvNoBinaryDecodedOnce(t *testing.T) {
 func TestPipenvStringEntry(t *testing.T) {
 	for value, want := range map[string]string{`"1.2.3"`: "demo@1.2.3", `"*"`: "", `""`: "",
 		`"==1.2.3"`: "", `"1.0.*"`: "", `"1.2.3 ; os_name == 'nt'"`: ""} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 			`"url": "https://pypi.org/simple"}]}, "default": {"demo": ` + value + `}}`))
 		listed := byName(result)
 		switch {
@@ -1954,8 +1965,8 @@ func TestPipenvStringEntry(t *testing.T) {
 }
 
 // TestPipenvFieldTypes: `requirement_from_lockfile` joins a truthy `markers` or `os_markers` as
-// text and an index package's present `extras` as a list of strings, and a file's truthy
-// `extras`, so another type fails its requirement and the entry is dropped.
+// text and a present `extras` as a list of strings, so another type fails its requirement and the
+// entry is dropped, and plette refuses an `extras` that is not a list, so the file is malformed.
 func TestPipenvFieldTypes(t *testing.T) {
 	for fields, wantListed := range map[string]bool{
 		`"version": "==3.10", "markers": true`:                                   false,
@@ -1968,14 +1979,14 @@ func TestPipenvFieldTypes(t *testing.T) {
 		`"version": "==3.10", "os_markers": [1e999]`:                             false,
 		`"version": "==3.10", "extras": 1e999`:                                   false,
 		`"version": "==3.10", "extras": [1e999]`:                                 false,
-		`"version": "==3.10", "extras": {"a": 1e999}`:                            true,
+		`"version": "==3.10", "extras": {"a": 1e999}`:                            false,
 		`"version": "==3.10", "extras": null`:                                    false,
 		`"version": "==3.10", "extras": ["socks"]`:                               true,
-		`"version": "==3.10", "extras": "socks"`:                                 true,
-		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": null`: true,
+		`"version": "==3.10", "extras": "socks"`:                                 false,
+		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": null`: false,
 		`"version": "==3.10", "file": "https://e.example/i.whl", "extras": [1]`:  false,
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 			`"url": "https://pypi.org/simple"}]}, "default": {"idna": {` + fields + `}}}`))
 		if listed := len(result.Entries) == 1 && result.Dropped == 0; listed != wantListed {
 			t.Errorf("%s: %+v, want listed %v", fields, result, wantListed)
@@ -1983,15 +1994,18 @@ func TestPipenvFieldTypes(t *testing.T) {
 	}
 }
 
-// TestPipenvRequiredCategoryPastCap: past the record cap, a `default` or `develop` that is not an
-// object or null still makes the file malformed, as pipenv reads both for every project.
+// TestPipenvRequiredCategoryPastCap: past the record cap, a category that is not an object, null
+// included, or has an entry plette refuses, still makes the file malformed, as plette validates
+// every category.
 func TestPipenvRequiredCategoryPastCap(t *testing.T) {
 	var built strings.Builder
-	built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": []}`)
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}`)
 	for index := range maxRecordsPerFile {
 		built.WriteString(`, "c` + strconv.Itoa(index) + `": {}`)
 	}
-	for value, wantMalformed := range map[string]bool{`[]`: true, `null`: false, `{}`: false} {
+	for value, wantMalformed := range map[string]bool{`[]`: true, `null`: true, `{}`: false,
+		`{"a": {"version": 1}}`: true, `{"a": {"x": 1}}`: true, `{"a": "1.0"}`: false,
+		`{"a": 1, "a": {"version": "==1.0"}}`: false, `{"a": {}, "a": null}`: true} {
 		result := parsePipenv([]byte(built.String() + `, "default": ` + value + `}`))
 		if result.Malformed != wantMalformed {
 			t.Errorf("default %s: malformed %v, want %v", value, result.Malformed, wantMalformed)
@@ -2211,7 +2225,7 @@ func TestPoetryMarkerStringsOnce(t *testing.T) {
 // Pipfile that changes no package's kind or host has no row of its own. Every source is a local
 // index with nothing withheld, so the kind is the whole location and nothing is counted.
 func TestPipenvSearchAllMerges(t *testing.T) {
-	lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "file:///wheels/b"}]}, ` +
 		`"default": {"demo": {"version": "==1.0.0"}}, ` +
 		`"develop": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
@@ -2237,21 +2251,27 @@ func TestPipenvSearchAllMerges(t *testing.T) {
 }
 
 // TestPipenvPipArgs: pipenv adds a package's `pip_args` to pip's command line, where they may name
-// another source, so an index package with a string or a list of strings there has its source
-// withheld and counted, and pipenv ignores any other value.
+// another source, so an index package with a list of strings there has its source withheld and
+// counted, pipenv ignores a list with an item that is not a string, and plette refuses a value
+// that is not a list, so the file is malformed.
 func TestPipenvPipArgs(t *testing.T) {
+	for _, pipArgs := range []string{`"--index-url https://other.example/simple"`, `""`, `null`,
+		`1`, `{"a": "b"}`} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"requests": ` +
+			`{"version": "==2.32.3", "pip_args": ` + pipArgs + `}}, "develop": {}}`))
+		if !result.Malformed {
+			t.Errorf("pip_args %s: %+v, want malformed", pipArgs, result)
+		}
+	}
 	for pipArgs, withheld := range map[string]bool{
-		`"--index-url https://other.example/simple"`: true,
-		`""`:              true,
+		`["--index-url https://other.example/simple"]`: true,
 		`["--pre"]`:       true,
 		`[]`:              false,
-		`null`:            false,
 		`["--pre", null]`: false,
 		`["--pre", 1]`:    false,
-		`1`:               false,
-		`{"a": "b"}`:      false,
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"requests": ` +
 			`{"version": "==2.32.3", "pip_args": ` + pipArgs + `}}, "develop": {}}`))
 		entry := byName(result)["requests@2.32.3"]
@@ -2296,7 +2316,7 @@ func TestPipenvEmptySourceURLs(t *testing.T) {
 		"empty first, on":          {`{"name": "a", "url": ""}, {"name": "b", "url": "https://b.example/simple"}`, `{"version": "==2.32.3", "index": "b"}`, true, ""},
 		"prefetched, empty source": {`{"name": "a", "url": "https://a.example/simple"}, {"name": "b", "url": ""}`, `{"version": "==2.32.3", "index": "b", "hashes": [` + hash + `]}`, false, ""},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + testCase.sources +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + testCase.sources +
 			`]}, "default": {"requests": ` + testCase.entry + `}, "develop": {}}`))
 		if testCase.on {
 			result = *result.SearchAll
@@ -2313,7 +2333,7 @@ func TestPipenvEmptySourceURLs(t *testing.T) {
 // source pipenv's lookup does not reach, which stops the install when the setting is off, has no
 // kind, while one it reaches has the kind every source has.
 func TestPipenvUnknownSetting(t *testing.T) {
-	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "a", "url": "https://a.example/simple"}, {"name": "b", "url": "https://b.example/simple"}]}, ` +
 		`"default": {"requests": {"version": "==2.32.3", "index": "missing"}, ` +
 		`"six": {"version": "==1.16.0", "index": "b"}}, "develop": {}}`))
@@ -2381,13 +2401,13 @@ func TestPipenvPipArgsFromFirstSpelling(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		entries, host string
 	}{
-		"twin with pip_args first": {`"my_pkg": ` + pin("1.0", `, "pip_args": "`+args+`"`) +
+		"twin with pip_args first": {`"my_pkg": ` + pin("1.0", `, "pip_args": ["`+args+`"]`) +
 			`, "my-pkg": ` + pin("2.0", ""), ""},
 		"twin with pip_args after": {`"my-pkg": ` + pin("2.0", "") + `, "my.pkg": ` +
-			pin("1.0", `, "pip_args": "`+args+`"`), corp},
+			pin("1.0", `, "pip_args": ["`+args+`"]`), corp},
 		"twin not an object first": {`"MY_PKG": "1.0", "my-pkg": ` + pin("2.0", ""), corp},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {` + testCase.entries + `}}`))
 		entry, listed := byName(result)["my-pkg@2.0"]
 		if !listed || entry.Host != testCase.host {
@@ -2411,7 +2431,7 @@ func TestPipenvUnreadHashesAreRecorded(t *testing.T) {
 		"not a list":  {`"` + sdistHash + `"`, true, 0, 1},
 		"null inside": {`["` + sdistHash + `", null]`, true, 1, 1},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": []}, ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, ` +
 			`"default": {"demo": {"version": "==1.0", ` + file + `, "hashes": ` +
 			testCase.hashes + `}}}`))
 		entry, listed := byName(result)["demo@1.0"]
@@ -2464,7 +2484,7 @@ func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 		"ignored pip_args": {`"alias": {"path": "foo==1.0", "pip_args": [1]}, ` + foo,
 			"pypi.org", 0},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 			`"url": "https://pypi.org/simple"}]}, "default": {` + testCase.entries + `}}`))
 		entry, listed := byName(result)["foo@1.0"]
 		if !listed || entry.Host != testCase.host || result.DroppedValues != testCase.dropped {
@@ -2477,15 +2497,15 @@ func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 // TestPipenvPipArgsTwinPastTheBudget: a first spelling whose later value is past the record
 // budget may have any pip_args, so its other spellings have neither kind nor host.
 func TestPipenvPipArgsTwinPastTheBudget(t *testing.T) {
-	for _, old := range []string{`[]`, `123`, `null`} {
+	for _, old := range []string{`[]`, `[1]`, `["--pre", null]`} {
 		var built strings.Builder
-		built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
+		built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
 			`"https://pypi.org/simple"}]}, "default": {"a": {"version": "==1.0", "pip_args": ` + old +
 			`}, "A": {"version": "==1.0"}`)
 		for index := range maxRecordsPerFile {
 			built.WriteString(`, "p` + strconv.Itoa(index) + `": {"version": "==1.0"}`)
 		}
-		built.WriteString(`, "a": {"version": "==1.0", "pip_args": "--index-url x"}}}`)
+		built.WriteString(`, "a": {"version": "==1.0", "pip_args": ["--index-url x"]}}}`)
 		result := parsePipenv([]byte(built.String()))
 		if entry, listed := byName(result)["A@1.0"]; !listed || entry.Host != "" {
 			t.Errorf("%s: listed %v %+v, want A@1.0 with no host", old, listed, entry)
@@ -2496,9 +2516,9 @@ func TestPipenvPipArgsTwinPastTheBudget(t *testing.T) {
 // TestPipenvPipArgsNamesOutsideASCII: Python lowers U+0130 to two characters, so `İdna` is not a
 // spelling of `idna` to pipenv, and idna's own pip_args apply.
 func TestPipenvPipArgsNamesOutsideASCII(t *testing.T) {
-	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+	result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 		`"url": "https://pypi.org/simple"}]}, "default": {"İdna": {"version": "==1.0"}, ` +
-		`"idna": {"version": "==1.0", "pip_args": "--index-url https://other.example/simple"}}}`))
+		`"idna": {"version": "==1.0", "pip_args": ["--index-url https://other.example/simple"]}}}`))
 	if entry, listed := byName(result)["idna@1.0"]; !listed || entry.Host != "" {
 		t.Errorf("listed %v %+v, want idna@1.0 with no host", listed, entry)
 	}
@@ -2695,7 +2715,7 @@ func TestPipenvLineRenamed(t *testing.T) {
 		`"foo": {"version": "==1.0", "index": "corp", "markers": "os_name == '${X}'"}`:                         "",
 		`"foo": {"version": "==1.0", "index": "corp", "extras": ["socks", "Sock_s.2"]}`:                        "pypi.corp.example.com",
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {` + entry + `}}`))
 		if len(result.Entries) != 1 || result.Entries[0].Host != want ||
 			(want == "") != (result.DroppedValues == 1) {
@@ -2726,7 +2746,7 @@ func TestPipenvLineSplits(t *testing.T) {
 	} {
 		for _, category := range []string{`"default": {` + other + `, ` + taker + `}`,
 			`"default": {` + taker + `}, "develop": {` + other + `}`} {
-			result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two + `]}, ` +
+			result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two + `]}, ` +
 				category + `}`))
 			wantHere := want
 			if strings.Contains(category, "develop") {
@@ -2737,19 +2757,19 @@ func TestPipenvLineSplits(t *testing.T) {
 			}
 		}
 	}
-	path := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+	path := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 		`"url": "https://pypi.org/simple"}]}, "default": {"foo": {"path": ` +
 		`"-i https://evil.example.com/simple #.zip"}, "bar": {"version": "==2.0"}}}`))
 	if entry, listed := byName(path)["bar@2.0"]; !listed || entry.Host != "" {
 		t.Errorf("single source, path option line: %+v, want bar@2.0 with no host", path)
 	}
-	text := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+	text := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 		`"url": "https://pypi.org/simple"}]}, "default": {"foo": "1.0\n-i https://evil.example.com", ` +
 		`"bar": {"version": "==2.0"}}}`))
 	if entry, listed := byName(text)["bar@2.0"]; !listed || entry.Host != "" || text.Dropped != 1 {
 		t.Errorf("string entry: %+v, want bar@2.0 with no host and foo dropped", text)
 	}
-	single := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+	single := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 		`"url": "https://pypi.org/simple"}]}, "default": {"foo": {"version": "==1.0", ` +
 		`"extras": ["a]@file:///tmp/foo-1.0-py3-none-any.whl#"]}}}`))
 	if entry, listed := byName(single)["foo@1.0"]; !listed || entry.Host != "" {
@@ -2764,7 +2784,7 @@ func TestPipenvLossyDecode(t *testing.T) {
 	sources := `{"name": "\ud800", "url": "https://first.example.com/simple"}, ` +
 		`{"name": "\ufffd", "url": "https://second.example.com/simple"}`
 	for _, index := range []string{`\ufffd`, `\ud800`} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + sources +
 			`]}, "default": {"foo": {"version": "==1.0", "index": "` + index + `"}}}`))
 		if entry, listed := byName(result)["foo@1.0"]; !listed || entry.Host != "" ||
 			result.DroppedValues == 0 {
@@ -2779,7 +2799,7 @@ func TestPipenvLossyDecode(t *testing.T) {
 		// pipenv writes the line of a path package with no version too.
 		"pinless path": `"default": {"foo": {"path": "./f\ud800oo"}}`,
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + one + `]}, ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + one + `]}, ` +
 			categories + `}`))
 		if result.Malformed || len(result.Entries) != 0 || result.Dropped != 1 {
 			t.Errorf("%s: %+v, want the entry dropped", name, result)
@@ -2790,19 +2810,22 @@ func TestPipenvLossyDecode(t *testing.T) {
 // TestPipenvLossyKeys: Python keeps each unpaired surrogate escape and U+FFFD apart in a key, so
 // categories and packages whose keys Go decodes alike stay apart, and none replaces another.
 func TestPipenvLossyKeys(t *testing.T) {
-	meta := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, `
+	meta := `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, `
 	for name, testCase := range map[string]struct {
 		categories string
 		dropped    int
 	}{
-		"category not an object": {`"default": {"ok": {"version": "==1.0"}}, "\ud800": "not-an-object", "\ud801": {}`, 1},
-		"U+FFFD category":        {`"default": {"ok": {"version": "==1.0"}}, "\ufffd": {"bar": {"version": "==2.0"}}, "\ud800": {}`, 1},
-		"package names":          {`"default": {"ok": {"version": "==1.0"}, "\ud800": {"version": "==1.0"}, "\ud801": {"version": "==1.0"}}`, 2},
+		"U+FFFD category": {`"default": {"ok": {"version": "==1.0"}}, "\ufffd": {"bar": {"version": "==2.0"}}, "\ud800": {}`, 1},
+		"package names":   {`"default": {"ok": {"version": "==1.0"}, "\ud800": {"version": "==1.0"}, "\ud801": {"version": "==1.0"}}`, 2},
 	} {
 		result := parsePipenv([]byte(meta + testCase.categories + `}`))
 		if _, listed := byName(result)["ok@1.0"]; !listed || result.Dropped != testCase.dropped {
 			t.Errorf("%s: %+v, want ok@1.0 and %d dropped", name, result, testCase.dropped)
 		}
+	}
+	// A later key Go decodes alike does not replace a category plette refuses.
+	if result := parsePipenv([]byte(meta + `"default": {}, "\ud800": "not-an-object", "\ud801": {}}`)); !result.Malformed {
+		t.Errorf("%+v, want malformed", result)
 	}
 	for raw, want := range map[string]string{
 		`\ud800`: "\xed\xa0\x80", `\udc00x`: "\xed\xb0\x80x", `\ud83d\ude00`: "\U0001f600",
@@ -2822,7 +2845,7 @@ func TestPipenvSurrogateOutsideLine(t *testing.T) {
 		`{"version": "==1.0", "ref": "\ud800"}`,
 		`{"file": "https://example.com/demo-1.0.tar.gz", "path": "\ud800", "version": "==1.0"}`,
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 			`"url": "https://pypi.org/simple"}]}, "default": {"demo": ` + entry + `}}`))
 		if _, listed := byName(result)["demo@1.0"]; !listed || result.Dropped != 0 {
 			t.Errorf("%s: %+v, want demo@1.0 listed", entry, result)
@@ -2836,14 +2859,14 @@ func TestPipenvNumberOverflow(t *testing.T) {
 	two := `{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
 		`{"name": "corp", "url": "https://pypi.corp.example.com/simple"}`
 	for name, category := range map[string]string{
-		"extras key": `"foo": {"version": "==1.0", "index": "corp", "extras": ` +
-			`{"a] @ https://files.example/foo-1.0-py3-none-any.whl#": 1e999}}`,
+		"extras item": `"foo": {"version": "==1.0", "index": "corp", "skip_resolver": [1e999], ` +
+			`"extras": ["a] @ https://files.example/foo-1.0-py3-none-any.whl#"]}`,
 		"prefetch key": `"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", ` +
 			`"hashes": {"` + sdistHash + `": 1e999}}, "FOO": {"version": "==1.0", "index": "corp"}`,
 		"prefetch item": `"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", ` +
 			`"hashes": [1e999, "` + sdistHash + `"]}, "FOO": {"version": "==1.0", "index": "corp"}`,
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two + `]}, ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two + `]}, ` +
 			`"default": {` + category + `}}`))
 		for _, entry := range result.Entries {
 			if entry.Host == "pypi.corp.example.com" {
@@ -2880,7 +2903,7 @@ func TestPipenvPrefetchSharedByName(t *testing.T) {
 		"file, object":     {`"default": {"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", "hashes": {"` + sdistHash + `": 1}}, "FOO": {"version": "==2.0", "index": "corp"}}`, ""},
 		"file, numbers":    {`"default": {"foo": {"file": "https://example.com/foo-1.0.tar.gz", "version": "==1.0", "hashes": [123]}, "FOO": {"version": "==2.0", "index": "corp"}}`, "pypi.corp.example.com"},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + two + `]}, ` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two + `]}, ` +
 			testCase.categories + `}`))
 		entry, listed := byName(result)["FOO@2.0"]
 		if !listed {
@@ -2915,7 +2938,7 @@ func TestUVWheelVariantPreview(t *testing.T) {
 // give changes a package's kind or host, its row names that reason with its limit or line, not
 // source_unusable, and the listing is the one for an unknown setting.
 func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
-	lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "first", "url": "https://a.example/simple"}, {"name": "second", "url": "https://b.example/simple"}]}, ` +
 		`"default": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
 	for content, want := range map[string]projectscan.Warning{
@@ -2980,7 +3003,7 @@ func TestLongFileLocationKind(t *testing.T) {
 		t.Errorf("uv: %+v, want demo local", uv)
 	}
 	pipenv := func(sources, entry string) parseResult {
-		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources +
+		return parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + sources +
 			`]}, "default": {"demo": ` + entry + `}}`))
 	}
 	index := pipenv(`{"name": "a", "url": "`+long+`"}`, `{"version": "==1.0", "index": "a"}`)
@@ -3021,7 +3044,7 @@ func TestPipenvFalsySources(t *testing.T) {
 		`[{"name": "a", "url": "", "verify_ssl": 1}, ` + pypi + `]`:         false,
 		`[{"name": "a", "url": "", "verify_ssl": null}, ` + pypi + `]`:      false,
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": ` + sources +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": ` + sources +
 			`}, "default": {"demo": {"version": "==1.0", "index": "b"}}}`))
 		if got := !result.Malformed && len(result.Entries) == 1; got != listed {
 			t.Errorf("%s: %+v, want listed %v", sources, result, listed)
@@ -3058,7 +3081,7 @@ func TestPipenvUnselectedFields(t *testing.T) {
 		`{"version": "==1.0", "file": "./demo.whl", "path": 42}`:             true,
 		`{"version": "==1.0", "file": 42, "path": "./demo"}`:                 false,
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` + entry + `}}`))
 		if got := len(result.Entries) == 1; got != listed || result.Malformed {
 			t.Errorf("%s: %+v, want listed %v", entry, result, listed)
@@ -3093,7 +3116,7 @@ func TestPipenvNonStringIndex(t *testing.T) {
 		`{"version": "==1.0", "index": 42}, "x": {"version": "==2.0"}`:           {pipenvListOn, "pypi.org"},
 		`{"version": "==1.0", "git": "https://github.com/o/r.git", "index": 42}`: {pipenvListOff, "github.com"},
 	} {
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` + entry + `}}`))
 		if want.mode == pipenvListOn && result.SearchAll != nil {
 			result = *result.SearchAll
@@ -3127,7 +3150,7 @@ func TestPipenvNonStringRepositoryFields(t *testing.T) {
 		`"ref": {}, "subdirectory": 0`: false,
 	} {
 		for _, vcs := range []string{"git", "svn", "hg", "bzr"} {
-			result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+			result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 				`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
 				`{"version": "==1.0", "` + vcs + `": "https://example.com/r", ` + fields + `}}}`))
 			found := byName(result)["demo@1.0"]
@@ -3143,7 +3166,7 @@ func TestPipenvNonStringRepositoryFields(t *testing.T) {
 		}
 	}
 	// A `ref` that is part of the identity tells two entries apart.
-	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": []}, ` +
+	result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, ` +
 		`"default": {"demo": {"version": "==1.0", "git": "https://example.com/r", "ref": 1}}, ` +
 		`"develop": {"demo": {"version": "==1.0", "git": "https://example.com/r", "ref": 2}}}`))
 	if len(result.Entries) != 2 {
@@ -3160,7 +3183,7 @@ func TestPipenvLocalSourcesWithheld(t *testing.T) {
 		"file://alice:secret@localhost/wheels/b": {kindLocal, string(projectscan.WarnSourceUnusable),
 			string(warnValuesDropped)},
 	} {
-		lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "` + second +
 			`"}]}, "default": {"demo": {"version": "==1.0.0"}}}`))
 		files := make([]parseResult, len(projectFiles))
@@ -3184,12 +3207,45 @@ func TestPipenvLocalSourcesWithheld(t *testing.T) {
 // reads an object's names, so an object lists the package with its names as the hashes.
 func TestPipenvHashesObject(t *testing.T) {
 	hash := "sha256:" + strings.Repeat("a", 64)
-	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
 		`{"version": "==1.0", "hashes": {"` + hash + `": 1, "md5:x": null}}}}`))
 	found := byName(result)["demo@1.0"]
 	if result.Dropped != 0 || !slices.Equal(found.Hashes, []string{hash}) ||
 		result.DroppedValues != 1 {
 		t.Errorf("%+v, want demo with %s and the invalid name dropped", result, hash)
+	}
+}
+
+// TestPipenvPletteEntrySchema: plette's `Package.validate` and `PackageSpecfiers.validate` accept
+// a package that is a string, or an object whose keys are all in `KNOWN_PACKAGE_KEYS`, with a
+// string `version`, list `extras` and `pip_args` and a boolean `editable`, so any other package
+// makes the file malformed, while a later value of its name replaces it.
+func TestPipenvPletteEntrySchema(t *testing.T) {
+	for entry, malformed := range map[string]bool{
+		`"1.0"`: false,
+		`{"version": "==1.0", "editable": false, "extras": [], "pip_args": [], "skip_resolver": 1}`: false,
+		`{"version": "==1.0", "commit": "abc"}`:                                                     true,
+		`{"version": "==1.0", "Version": "==1.0"}`:                                                  true,
+		`{"version": 1}`:                            true,
+		`{"version": null}`:                         true,
+		`{"version": "==1.0", "editable": "true"}`:  true,
+		`{"version": "==1.0", "editable": null}`:    true,
+		`{"version": "==1.0", "extras": "socks"}`:   true,
+		`{"version": "==1.0", "pip_args": "--pre"}`: true,
+		`1`:                                      true,
+		`null`:                                   true,
+		`true`:                                   true,
+		`[]`:                                     true,
+		`{"version": 1, "version": "==1.0"}`:     false,
+		`{"x": 1}, "demo": {"version": "==1.0"}`: false,
+		`{"version": "==1.0"}, "demo": {"x": 1}`: true,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {}, ` +
+			`"develop": {"demo": ` + entry + `}}`))
+		if result.Malformed != malformed {
+			t.Errorf("%s: %+v, want malformed %v", entry, result, malformed)
+		}
 	}
 }

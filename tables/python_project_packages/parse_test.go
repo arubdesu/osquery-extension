@@ -309,10 +309,11 @@ func checkElapsed(t *testing.T, what string, start time.Time) {
 func TestPipenvNestingLimit(t *testing.T) {
 	demo := `, "default": {"demo": {"version": "==1.0", "index": "pypi"}}`
 	for depth, wantLimit := range map[int]bool{maxJSONDepth - 1: false, maxJSONDepth + 1: true} {
-		// The top-level object is one level, so the value under "x" nests depth-1 more.
-		nested := strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1)
-		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
-			`"url": "https://pypi.org/simple"}]}, "x": ` + nested + demo + `}`))
+		// The top-level object and `_meta` are two levels, so the value under "x" nests depth-2
+		// more.
+		nested := strings.Repeat("[", depth-2) + strings.Repeat("]", depth-2)
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}], "x": ` + nested + `}` + demo + `}`))
 		pastLimit := result.TooManyValues && result.ValueLimit == maxJSONDepth &&
 			len(result.Entries) == 0
 		if result.Malformed || pastLimit != wantLimit || (!wantLimit && len(result.Entries) != 1) {
@@ -1027,19 +1028,37 @@ func pipfileLock(meta, categories string) string {
 // fails to read is malformed.
 func TestPipenvVersions(t *testing.T) {
 	body := `, "default": {"requests": {"version": "==2.32.3", "index": "pypi"}}, "develop": {}`
+	requires := func(value string) string {
+		return `{"_meta": {"hash": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+			`"url": "https://pypi.org/simple"}], "requires": ` + value + `}` + body + `}`
+	}
 	for name, testCase := range map[string]struct {
 		content, want string
 	}{
-		"6":                        {pipfileLock(`"pipfile-spec": 6, `, body), "read"},
-		"a byte order mark":        {string(utf8BOM) + pipfileLock(`"pipfile-spec": 6, `, body), "read"},
-		"5":                        {pipfileLock(`"pipfile-spec": 5, `, body), "unsupported"},
-		"a string":                 {pipfileLock(`"pipfile-spec": "6", `, body), "unsupported"},
-		"none":                     {pipfileLock("", body), "unsupported"},
-		"no _meta":                 {`{"default": {"requests": {"version": "==2.32.3"}}}`, "read"},
-		"an empty _meta":           {`{"_meta": {}, "default": {"requests": {"version": "==2.32.3"}}}`, "read"},
+		"6":                 {pipfileLock(`"pipfile-spec": 6, `, body), "read"},
+		"a byte order mark": {string(utf8BOM) + pipfileLock(`"pipfile-spec": 6, `, body), "read"},
+		"5":                 {pipfileLock(`"pipfile-spec": 5, `, body), "unsupported"},
+		"a string":          {pipfileLock(`"pipfile-spec": "6", `, body), "unsupported"},
+		"none":              {pipfileLock("", body), "unsupported"},
+		"no _meta":          {`{"default": {"requests": {"version": "==2.32.3"}}}`, "read"},
+		"an empty _meta":    {`{"_meta": {}, "default": {"requests": {"version": "==2.32.3"}}}`, "malformed"},
+		"no hash":           {`{"_meta": {"requires": {}, "pipfile-spec": 6, "sources": []}` + body + `}`, "malformed"},
+		"no requires":       {`{"_meta": {"hash": null, "pipfile-spec": 6, "sources": []}` + body + `}`, "malformed"},
+		"no sources":        {`{"_meta": {"hash": 1, "requires": {}, "pipfile-spec": 6}` + body + `}`, "malformed"},
+		"requires null":     {requires(`null`), "malformed"},
+		"requires a version number": {requires(`{"python_version": 3.12}`),
+			"malformed"},
+		"requires a full version": {requires(`{"python_version": "3.12", "python_full_version": null}`),
+			"malformed"},
+		"requires a version later": {requires(`{"python_version": 3, "python_version": "3.12"}`),
+			"read"},
+		"requires a string":        {requires(`"3.12"`), "read"},
+		"requires a string naming": {requires(`"x python_version"`), "malformed"},
+		"requires a list":          {requires(`["python", ["python_version"]]`), "read"},
+		"requires a list naming":   {requires(`[1, "python_full_version"]`), "malformed"},
 		"a _meta string":           {`{"_meta": "x", "default": {}}`, "malformed"},
 		"6.0":                      {pipfileLock(`"pipfile-spec": 6.0, `, body), "read"},
-		"a custom category string": {pipfileLock(`"pipfile-spec": 6, `, body+`, "docs": "x"`), "read"},
+		"a custom category string": {pipfileLock(`"pipfile-spec": 6, `, body+`, "docs": "x"`), "malformed"},
 		"an array":                 {`[]`, "malformed"},
 		"not JSON":                 {pipfileLock(`"pipfile-spec": 6, `, body) + ",", "malformed"},
 		"too deep":                 {strings.Repeat("[", maxJSONDepth+1) + strings.Repeat("]", maxJSONDepth+1), "too many values"},
@@ -1047,19 +1066,19 @@ func TestPipenvVersions(t *testing.T) {
 		"a string then a category": {pipfileLock(`"pipfile-spec": 6, `, `, "default": [1, [2], {"a": 3}]`+body),
 			"read"},
 		"a category then an array": {pipfileLock(`"pipfile-spec": 6, `, body+`, "default": []`), "malformed"},
-		"sources not a list": {`{"_meta": {"pipfile-spec": 6, "sources": {"pypi": {}}}, "default": {}}`,
+		"sources not a list": {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": {"pypi": {}}}, "default": {}}`,
 			"malformed"},
-		"a source with no url": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi"}]}, "default": {}}`,
+		"a source with no url": {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi"}]}, "default": {}}`,
 			"malformed"},
-		"sources null":            {`{"_meta": {"pipfile-spec": 6, "sources": null}` + body + `}`, "malformed"},
-		"sources an empty object": {`{"_meta": {"pipfile-spec": 6, "sources": {}}` + body + `}`, "read"},
-		"a url null": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": null}]}` + body + `}`,
+		"sources null":            {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": null}` + body + `}`, "malformed"},
+		"sources an empty object": {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": {}}` + body + `}`, "read"},
+		"a url null": {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", "url": null}]}` + body + `}`,
 			"malformed"},
-		"a url a number": {`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": 1}]}` + body + `}`,
+		"a url a number": {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", "url": 1}]}` + body + `}`,
 			"malformed"},
-		"a source not an object": {`{"_meta": {"pipfile-spec": 6, "sources": [[1], {"url": "x"}]}` + body + `}`,
+		"a source not an object": {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [[1], {"url": "x"}]}` + body + `}`,
 			"malformed"},
-		"sources repeated": {`{"_meta": {"pipfile-spec": 6, "sources": null, "other": [1, {"a": 2}],` +
+		"sources repeated": {`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": null, "other": [1, {"a": 2}],` +
 			` "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}` + body + `}`, "read"},
 	} {
 		result := parsePipenv([]byte(testCase.content))
@@ -1092,7 +1111,7 @@ func TestPipenvColumns(t *testing.T) {
 			` "app": {"editable": true, "path": "."},`+
 			` "wheel": {"file": "https://files.example.com/wheel-1.0.whl", "version": "==1.0"},`+
 			` "vendored": {"path": "./vendor/vendored", "version": "==0.1"},`+
-			` "ranged": {"version": ">=1.0"}, "broken": "x", "badtype": {"version": 1},`+
+			` "ranged": {"version": ">=1.0"}, "broken": "x", "badtype": {"version": "==1.0", "markers": true},`+
 			` "badhash": {"version": "==1.0", "hashes": ["sha256:nope"]},`+
 			` "unpinned": {"index": "pypi"}, "bare": {}, "viahg": {"hg": "https://hg.example.com/r"},`+
 			` "localfile": {"file": "file://user:secret@localhost/tmp/localfile-1.0.whl", "version": "==1.0"},`+
@@ -1138,7 +1157,7 @@ func TestPipenvColumns(t *testing.T) {
 // the file is truncated at the record cap.
 func TestPipenvRecordBudget(t *testing.T) {
 	var built strings.Builder
-	built.WriteString(`{"_meta": {"pipfile-spec": 6}, "default": {`)
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, "default": {`)
 	for index := range maxRecordsPerFile + 1 {
 		if index > 0 {
 			built.WriteString(",")
@@ -1384,10 +1403,10 @@ func TestPoetryPackageVersions(t *testing.T) {
 // and `file` before `path`, whatever their values, and uses only that one.
 func TestPipenvSelectedSource(t *testing.T) {
 	lock := func(entries string) parseResult {
-		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+		return parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 			`"url": "https://pypi.org/simple"}]}, "default": {` + entries + `}}`))
 	}
-	both := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": []}, ` +
+	both := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, ` +
 		`"default": {"a": {"version": "==1.0", "file": "dist/a.whl", "path": "dist/b.whl"}}, ` +
 		`"develop": {"a": {"version": "==1.0", "file": "dist/a.whl"}}}`))
 	if len(both.Entries) != 1 || both.Entries[0].Kind != kindLocal {
@@ -1608,7 +1627,7 @@ func TestPipenvSourceVariables(t *testing.T) {
 		"file:///srv/${NAME}":                  kindLocal,
 		"https://pypi.corp.example.com/simple": kindRemote,
 	} {
-		body := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "only", "url": "` + location +
+		body := `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "only", "url": "` + location +
 			`"}]}, "default": {"demo": {"version": "==1.0", "index": "only"}}}`
 		result := parsePipenv([]byte(body))
 		entry, listed := byName(result)["demo@1.0"]
@@ -2229,7 +2248,7 @@ func TestPipenvPipArgsDecodedOnce(t *testing.T) {
 		t.Skip("the race detector allocates for itself")
 	}
 	var built strings.Builder
-	built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
 		`"https://pypi.org/simple"}]}, "default": {"abcdefghijkl": {"version": "==1.0", ` +
 		`"pip_args": [` + strings.Repeat(`"x",`, 1<<18) + `"x"]}`)
 	// Each other capitalization of abcdefghijkl is another key of one name.

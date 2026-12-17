@@ -11,7 +11,7 @@ import (
 // unread `_meta` key, so two files of the same size can differ only in the category's length.
 func pipenvPins(category, padding string, count int) []byte {
 	var built strings.Builder
-	built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", ` +
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", ` +
 		`"url": "https://pypi.org/simple"}], "x": "` + padding + `"}, "` + category + `": {`)
 	for index := range count {
 		if index > 0 {
@@ -59,7 +59,7 @@ func TestPipenvLongCategoryTime(t *testing.T) {
 // the parse allocates at most eight times the file's size. Decoding the array again for each
 // check and listing, with a failed string conversion per number, allocated about 800 times it.
 func TestPipenvLongHashArrayAllocation(t *testing.T) {
-	data := []byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+	data := []byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "a", "url": "https://a.example/simple"}, {"name": "b", "url": "https://b.example/simple"}]}, ` +
 		`"default": {"a": {"version": "==1", "path": "./a", "hashes": [0` +
 		strings.Repeat(",0", 200000) + `]}}}`)
@@ -110,7 +110,7 @@ func TestPipenvLongListAllocation(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation, so the run without it checks these")
 	}
-	head := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "a", "url": "https://a.example/simple"}, ` +
+	head := `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "a", "url": "https://a.example/simple"}, ` +
 		`{"name": "b", "url": "https://b.example/simple"}]}, "default": {"demo": {"version": "==1.0", `
 	for name, data := range map[string][]byte{
 		"extras":           []byte(head + `"extras": [""` + strings.Repeat(`,""`, 2_600_000) + `]}}}`),

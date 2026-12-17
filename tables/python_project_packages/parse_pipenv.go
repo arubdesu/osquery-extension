@@ -69,6 +69,8 @@ type pipenvEntry struct {
 	// fileOptions is set when an entry of the category may add an option line to the
 	// requirements file pip reads the entry from (pipenvLineSplits).
 	fileOptions bool
+	// valid is set when plette's `Package.validate` accepts the entry (pletteFieldsOK).
+	valid bool
 }
 
 // parsePipenv parses a Pipfile.lock. A file that is not JSON, or that pipenv fails to read, is
@@ -92,9 +94,9 @@ func parsePipenv(data []byte) parseResult {
 	var budget recordBudget
 	// Python's json keeps the last value of a repeated key, so a repeated category replaces the
 	// entries read for it, and a repeated package name replaces the earlier entry. A category's
-	// value that is not an object is malformed only when it is the last value for that key.
+	// value plette refuses makes the file malformed only when it is the last value for that key.
 	categories := map[string][]pipenvEntry{}
-	notObject := map[string]bool{}
+	refused := map[string]bool{}
 	var order []string
 	for decoder.More() {
 		name, key, err := pipenvKeyToken(decoder, data)
@@ -114,18 +116,15 @@ func parsePipenv(data []byte) parseResult {
 		// A category is a record of its own, so many empty categories reach the record cap. One
 		// past the cap is read past, and a later value of a kept category still replaces it.
 		if _, seen := categories[key]; !seen && !budget.record() {
-			start := decoder.InputOffset()
-			if !skipJSONValue(decoder, data) {
+			// plette still validates it, so its entries are checked without being kept.
+			valid, ok := pletteCategory(decoder, data)
+			if !ok {
 				return malformed
 			}
-			// pipenv still reads `default` and `develop`, so their type is kept.
-			if key == pipenvDefault || key == pipenvDevelop {
-				value := bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:")
-				notObject[key] = !bytes.HasPrefix(value, []byte("{")) && !jsonNull(value)
-			}
+			refused[key] = !valid
 			continue
 		}
-		entries, isObject, ok := readPipenvCategory(decoder, data, name, &budget)
+		entries, valid, ok := readPipenvCategory(decoder, data, name, &budget)
 		if !ok {
 			return malformed
 		}
@@ -133,13 +132,14 @@ func parsePipenv(data []byte) parseResult {
 			order = append(order, key)
 		}
 		pipenvPipArgs(entries)
-		categories[key], notObject[key] = entries, !isObject
+		categories[key], refused[key] = entries, !valid
 	}
-	// pipenv reads `default` and `develop` for every project and fails on one that is not an
-	// object, while it reads a custom category only when the Pipfile names it, so such a custom
-	// category is counted as one dropped entry and the rest of the file is read.
-	if notObject[pipenvDefault] || notObject[pipenvDevelop] {
-		return malformed
+	// `Lockfile.validate` checks every top-level key other than `_meta` as a category, whether
+	// the Pipfile names it or not, so one plette refuses fails `pipenv sync`.
+	for _, refusal := range refused {
+		if refusal {
+			return malformed
+		}
 	}
 	// Only the sources a listed package names are kept, so a long source list costs one pass.
 	wanted := map[string]struct{}{}
@@ -212,11 +212,6 @@ func parsePipenv(data []byte) parseResult {
 	}
 	list := func(mode pipenvListing) parseResult {
 		gathered := newCollector(pipenvSpecText)
-		for _, category := range order {
-			if notObject[category] {
-				gathered.drop()
-			}
-		}
 		for _, category := range order {
 			names, binaryless, fact := prefetchNames[category], noBinary[category], facts[category]
 			for _, entry := range categories[category] {
@@ -631,18 +626,14 @@ type pipenvCategoryFacts struct {
 	groups checkedList
 }
 
-// readPipenvCategory reads one category's packages, keyed by name, and reports whether pipenv
-// reads it as a category, an object or null, which pipenv reads as empty, and whether the value
-// was read at all. Another value is read past and not kept. Past the record budget the rest of
-// the packages are read past and not kept, and an earlier entry such a package replaces is not
-// listed.
+// readPipenvCategory reads one category's packages, keyed by name, and reports whether plette's
+// `PackageCollection.validate` accepts it, an object whose packages' last values each pass, and
+// whether the value was read at all. Another value is read past and not kept. Past the record
+// budget the rest of the packages are checked and read past without being kept, and an earlier
+// entry such a package replaces is not listed.
 func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 	budget *recordBudget) ([]pipenvEntry, bool, bool) {
-	switch jsonNext(decoder, data) {
-	case '{':
-	case 'n':
-		return nil, true, skipJSONValue(decoder, data)
-	default:
+	if jsonNext(decoder, data) != '{' {
 		return nil, false, skipJSONValue(decoder, data)
 	}
 	if _, err := decoder.Token(); err != nil {
@@ -650,6 +641,8 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 	}
 	var entries []pipenvEntry
 	byName := map[string]int{}
+	// pastRefused holds the keys of entries past the budget whose last value plette refuses.
+	pastRefused := map[string]bool{}
 	for decoder.More() {
 		name, key, err := pipenvKeyToken(decoder, data)
 		if err != nil {
@@ -659,7 +652,7 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 			if index, seen := byName[key]; seen {
 				entries[index].replaced = true
 			}
-			if !skipJSONValue(decoder, data) {
+			if !pletteEntryPast(decoder, data, key, pastRefused) {
 				return nil, false, false
 			}
 			continue
@@ -683,6 +676,12 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 				entry.fields = map[string]json.RawMessage{"version": pin}
 			}
 		}
+		switch jsonFirst(raw) {
+		case '"':
+			entry.valid = true
+		case '{':
+			entry.valid = pletteFieldsOK(entry.fields)
+		}
 		if hashes, present := entry.fields["hashes"]; present {
 			entry.hashes = readPipenvHashes(hashes)
 		}
@@ -693,8 +692,93 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 		byName[key] = len(entries)
 		entries = append(entries, entry)
 	}
+	valid := len(pastRefused) == 0
+	for _, entry := range entries {
+		valid = valid && (entry.replaced || entry.valid)
+	}
 	_, err := decoder.Token()
-	return entries, true, err == nil
+	return entries, valid, err == nil
+}
+
+// pipenvPackageKeys are plette's `KNOWN_PACKAGE_KEYS` (plette/models/packages.py), the only keys
+// `PackageSpecfiers.validate` accepts in a package entry.
+var pipenvPackageKeys = map[string]struct{}{"git": {}, "svn": {}, "hg": {}, "bzr": {}, "ref": {},
+	"subdirectory": {}, "name": {}, "version": {}, "extras": {}, "editable": {}, "markers": {},
+	"os_markers": {}, "hashes": {}, "index": {}, "no_binary": {}, "pip_args": {},
+	"skip_resolver": {}, "path": {}, "file": {}, "os_name": {}, "sys_platform": {},
+	"platform_machine": {}, "platform_python_implementation": {}, "platform_release": {},
+	"platform_system": {}, "platform_version": {}, "python_version": {},
+	"python_full_version": {}, "implementation_name": {}, "implementation_version": {}}
+
+// pletteFieldsOK reports whether plette's `PackageSpecfiers.validate` accepts a package entry's
+// fields: every key is in pipenvPackageKeys, and `version` is a string, `extras` and `pip_args`
+// are lists and `editable` is a boolean when present.
+func pletteFieldsOK(fields map[string]json.RawMessage) bool {
+	for key, value := range fields {
+		if _, known := pipenvPackageKeys[key]; !known {
+			return false
+		}
+		first := jsonFirst(value)
+		switch key {
+		case "version":
+			if first != '"' {
+				return false
+			}
+		case "extras", "pip_args":
+			if first != '[' {
+				return false
+			}
+		case "editable":
+			if value := bytes.TrimSpace(value); !bytes.Equal(value, []byte("true")) &&
+				!bytes.Equal(value, []byte("false")) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// pletteEntryPast reads past one package entry that is not kept, and records in refused whether
+// plette's `Package.validate` refuses its value, a string or an object pletteFieldsOK accepts, as
+// the last value of key. It reports whether the value was read in full.
+func pletteEntryPast(decoder *json.Decoder, data []byte, key string, refused map[string]bool) bool {
+	start := decoder.InputOffset()
+	if !skipJSONValue(decoder, data) {
+		return false
+	}
+	raw := bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:,")
+	valid := jsonFirst(raw) == '"'
+	if jsonFirst(raw) == '{' {
+		var fields map[string]json.RawMessage
+		valid = json.Unmarshal(raw, &fields) == nil && pletteFieldsOK(fields)
+	}
+	if valid {
+		delete(refused, key)
+	} else {
+		refused[strings.Clone(key)] = true
+	}
+	return true
+}
+
+// pletteCategory reads past a category that is not kept, and reports whether plette's
+// `PackageCollection.validate` accepts it, an object whose entries' last values each pass, and
+// whether it was read in full.
+func pletteCategory(decoder *json.Decoder, data []byte) (bool, bool) {
+	if jsonNext(decoder, data) != '{' {
+		return false, skipJSONValue(decoder, data)
+	}
+	if _, err := decoder.Token(); err != nil {
+		return false, false
+	}
+	refused := map[string]bool{}
+	for decoder.More() {
+		_, key, err := pipenvKeyToken(decoder, data)
+		if err != nil || !pletteEntryPast(decoder, data, key, refused) {
+			return false, false
+		}
+	}
+	_, err := decoder.Token()
+	return len(refused) == 0, err == nil
 }
 
 // pipenvPipArgs sets each entry's pipArgs as `_pip_args_for_dependency` (pipenv/routines/
@@ -768,15 +852,17 @@ type jsonSkipped struct{}
 func (*jsonSkipped) UnmarshalJSON([]byte) error { return nil }
 
 // readPipenvMeta reads `_meta`: whether its pipfile-spec is the one this table reads, a number
-// equal to 6 as Python compares it, and the URL
-// of each named source that wanted has. pipenv expands each source's URL as it reads the file, so
-// a `_meta` that is not an object, or a last `sources` value it fails to expand, makes the file
-// malformed. `_meta` is read as a stream, so nothing it has but those values is kept.
+// equal to 6 as Python compares it, and the URL of each named source that wanted has, and
+// reports whether plette's `Meta.validate` (plette/models/sections.py) accepts it: an object with
+// `hash`, `requires` and `sources` keys, a `requires` pletteRequiresOK accepts and a last
+// `sources` value readPipenvSources accepts. `_meta` is read as a stream, so nothing it has but
+// those values is kept.
 func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSources, bool, bool) {
 	sources := pipenvSources{byName: map[string]string{}}
-	// pipenv replaces a missing or empty `_meta` with one of pipfile-spec 6, from the Pipfile, which
-	// this table does not read, so the file has no sources it can name.
-	if jsonFalsy(raw) {
+	// plette validates `_meta` only when the key is present, and pipenv then builds one of
+	// pipfile-spec 6 from the Pipfile, which this table does not read, so the file has no sources
+	// it can name.
+	if raw == nil {
 		return sources, true, true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -784,12 +870,25 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSour
 		return sources, false, false
 	}
 	supported, sourcesOK := false, true
+	hasHash, hasRequires, hasSources, requiresOK := false, false, false, false
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
 			return sources, false, false
 		}
 		switch token {
+		case "hash":
+			// `Hash.validate` checks no field, so any value passes.
+			hasHash = true
+			if !skipJSONValue(decoder, raw) {
+				return sources, false, false
+			}
+		case "requires":
+			var value json.RawMessage
+			if decoder.Decode(&value) != nil {
+				return sources, false, false
+			}
+			hasRequires, requiresOK = true, pletteRequiresOK(value)
 		case "pipfile-spec":
 			var value json.RawMessage
 			if decoder.Decode(&value) != nil {
@@ -799,7 +898,7 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSour
 			supported = json.Unmarshal(value, &number) == nil && number == pipenvSpec
 		case "sources":
 			// Python's json keeps the last of a repeated key.
-			sources = pipenvSources{byName: map[string]string{}}
+			sources, hasSources = pipenvSources{byName: map[string]string{}}, true
 			var read bool
 			if sourcesOK, read = readPipenvSources(decoder, raw, wanted, &sources); !read {
 				return sources, false, false
@@ -810,7 +909,61 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSour
 			}
 		}
 	}
-	return sources, supported, sourcesOK
+	return sources, supported, sourcesOK && hasHash && hasRequires && hasSources && requiresOK
+}
+
+// pletteRequiresOK reports whether plette's `Requires.validate` accepts `_meta.requires`. It
+// tests `key in data` for `python_version` and `python_full_version`, and then that `data[key]`
+// is a string, so an object passes when each of those keys it has is a string, a list or a string
+// passes only when neither key is an item of it or a substring of it, as Python then indexes it
+// with a string and fails, and another value fails the `in` test.
+func pletteRequiresOK(raw []byte) bool {
+	keys := []string{"python_version", "python_full_version"}
+	first := jsonFirst(raw)
+	if first == '"' {
+		var text string
+		return json.Unmarshal(raw, &text) == nil &&
+			!strings.Contains(text, keys[0]) && !strings.Contains(text, keys[1])
+	}
+	if first != '{' && first != '[' {
+		return false
+	}
+	// A list or an object is read a token at a time, so a long one is never decoded whole.
+	decoder := pipenvTokens(raw)
+	if _, err := decoder.ReadToken(); err != nil {
+		return false
+	}
+	refused := map[string]bool{}
+	for kind := decoder.PeekKind(); kind != ']' && kind != '}'; kind = decoder.PeekKind() {
+		if kind == 0 {
+			return false
+		}
+		if kind != '"' {
+			if decoder.SkipValue() != nil {
+				return false
+			}
+			continue
+		}
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		text := token.String()
+		if first == '[' {
+			if slices.Contains(keys, text) {
+				return false
+			}
+			continue
+		}
+		// JSON keeps the last of a repeated key.
+		if slices.Contains(keys, text) {
+			refused[text] = decoder.PeekKind() != '"'
+		}
+		if decoder.SkipValue() != nil {
+			return false
+		}
+	}
+	return !refused[keys[0]] && !refused[keys[1]]
 }
 
 // jsonFalsy reports whether a raw JSON value is absent or one Python treats as false: null,

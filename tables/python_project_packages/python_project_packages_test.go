@@ -530,7 +530,7 @@ func TestPublicationRules(t *testing.T) {
 // source_file, and a finding about one leaves the other's rows complete.
 func TestEachLockFileHasItsOwnRows(t *testing.T) {
 	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
-	pipenv := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]},` +
+	pipenv := `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]},` +
 		` "default": {"requests": {"version": "==2.32.3", "index": "pypi"}}, "develop": {}}`
 	home, _ := projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("requests", "2.32.3")),
 		poetryLockFile: poetry, pipenvLockFile: pipenv})
@@ -584,7 +584,7 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 // the lookup, and a uv.lock beside them keeps its own completeness.
 func TestPipfileSearchAllSources(t *testing.T) {
 	lock := func(sources string) string {
-		return `{"_meta": {"pipfile-spec": 6, "sources": [` + sources + `]}, "default": ` +
+		return `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + sources + `]}, "default": ` +
 			`{"requests": {"version": "==2.32.3", "index": "pypi"}}, "develop": {}}`
 	}
 	two := lock(`{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
@@ -679,7 +679,7 @@ func TestPipfileSearchAllSources(t *testing.T) {
 // the row cap with the setting off and are one row each with it on, are not truncated with it on.
 func TestPipfileSearchAllTruncation(t *testing.T) {
 	var built strings.Builder
-	built.WriteString(`{"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [{"name": "pypi", "url": ` +
 		`"https://pypi.org/simple"}, {"name": "corp", "url": "https://pypi.corp.example.com/simple"}]}`)
 	for _, category := range [][2]string{{"default", "pypi"}, {"develop", "corp"}} {
 		built.WriteString(`, "` + category[0] + `": {`)
