@@ -127,14 +127,23 @@ func TestInstallStateV1(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	decided := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
 	undecided := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
+	overlong := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n")
 	for environment, state := range map[string]string{
-		filepath.Join(decided, "py_env-python3"):      `{"additional_dependencies": []}`,
-		filepath.Join(decided, "py_env-python3.14"):   `{"additional_dependencies": ["black==26.1"]}`,
-		filepath.Join(decided, "py_env-python3.13"):   `{"additional_dependencies": null}`,
-		filepath.Join(decided, "node_env-system"):     `{"other": []}`,
-		filepath.Join(decided, "py_env-python3.12"):   `null`,
-		filepath.Join(decided, "py_env-python3.11"):   `{"additional_dependencies": [null]}`,
-		filepath.Join(decided, "py_env-python3.10"):   `{"additional_dependencies": ["a", null]}`,
+		filepath.Join(decided, "py_env-python3"):    `{"additional_dependencies": []}`,
+		filepath.Join(decided, "py_env-python3.14"): `{"additional_dependencies": ["black==26.1"]}`,
+		filepath.Join(decided, "py_env-python3.13"): `{"additional_dependencies": null}`,
+		filepath.Join(decided, "node_env-system"):   `{"other": []}`,
+		filepath.Join(decided, "py_env-python3.12"): `null`,
+		filepath.Join(decided, "py_env-python3.11"): `{"additional_dependencies": [null]}`,
+		filepath.Join(decided, "py_env-python3.10"): `{"additional_dependencies": ["a", null]}`,
+		// A list of anything but strings never equals a hook's additional_dependencies.
+		filepath.Join(decided, "node_env-18"): `{"additional_dependencies": [1, true, "a"]}`,
+		// Python's json.load raises on an integer past 4,300 digits, wherever it is.
+		filepath.Join(overlong, "py_env-python3"): `{"additional_dependencies": [], "x": ` +
+			strings.Repeat("1", maxIntDigits+1) + `}`,
+		// 4,300 digits after a sign, and a float of any length, are read.
+		filepath.Join(decided, "node_env-20"): `{"additional_dependencies": [], "x": -` +
+			strings.Repeat("1", maxIntDigits) + `, "y": 1.` + strings.Repeat("1", maxIntDigits+1) + `}`,
 		filepath.Join(undecided, "py_env-python3"):    "not json",
 		filepath.Join(undecided, "py_env-python3.14"): `{"additional_dependencies": NaN}`,
 		filepath.Join(undecided, "py_env-python3.13"): "{\"additional_dependencies\": [\"\xff\"]}",
@@ -150,6 +159,7 @@ func TestInstallStateV1(t *testing.T) {
 	for clone, want := range map[string][]string{
 		decided:   {"python3 1 ", "python3.14 1 "},
 		undecided: {" 0 ", " 0 " + warnSentences[warnCloneIncomplete]},
+		overlong:  {" 0 ", " 0 " + warnSentences[warnCloneIncomplete]},
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)

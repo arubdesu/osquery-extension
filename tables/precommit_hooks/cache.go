@@ -624,14 +624,19 @@ func installed(home, owner, envRel string, proceed func() bool) (isInstalled, kn
 	if !utf8.Valid(data) {
 		return false, false, false
 	}
+	// Python's json converts an integer with int(), which raises past CPython's digit limit.
+	if overlongInteger(data) {
+		return false, false, false
+	}
 	var state map[string]json.RawMessage
 	if json.Unmarshal(data, &state) != nil {
 		// Valid JSON that is not an object is never installed. Python's json also reads NaN and
 		// Infinity, which Go's does not, so anything else is undecided.
 		return false, known && json.Valid(data), false
 	}
-	// A null item decodes as a nil pointer. hook.additional_dependencies is a list of strings,
-	// so a list with None in it, or with any other item that is not a string, is never equal.
+	// A null item decodes as a nil pointer. hook.additional_dependencies is a list of strings, as
+	// CONFIG_SCHEMA and MANIFEST_SCHEMA check it with check_array(check_string), so a list with
+	// None in it, or with any other item that is not a string, is never equal.
 	var dependencies []*string
 	listed, found := state["additional_dependencies"]
 	if len(state) == 1 && found && json.Unmarshal(listed, &dependencies) == nil &&
@@ -639,6 +644,24 @@ func installed(home, owner, envRel string, proceed func() bool) (isInstalled, kn
 		return true, true, false
 	}
 	return false, known, false
+}
+
+// overlongInteger reports whether valid JSON data has an integer with more decimal digits than
+// CPython converts by default (maxIntDigits), on which Python's json.load raises ValueError.
+func overlongInteger(data []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		number, isNumber := token.(json.Number)
+		if isNumber && !strings.ContainsAny(string(number), ".eE") &&
+			len(strings.TrimPrefix(string(number), "-")) > maxIntDigits {
+			return true
+		}
+	}
 }
 
 // fetchRecord is what one clone's FETCH_HEAD records.
