@@ -139,9 +139,12 @@ const (
 	// its 64-bit fields, which cs_validate_codedirectory requires of every code directory.
 	codeDirectoryFields  = 108
 	codeDirectoryMinimum = 112
-	supportsScatter      = 0x20100 // CS_SUPPORTSSCATTER
-	supportsLinkage      = 0x20600 // CS_SUPPORTSLINKAGE
-	scatterEntryBytes    = 24      // sizeof(SC_Scatter)
+	// rebuiltFieldsEnd is the end of pageSize, the last of the fixed fields
+	// ubc_cs_convert_to_multilevel_hash writes, after length and nCodeSlots.
+	rebuiltFieldsEnd  = 40
+	supportsScatter   = 0x20100 // CS_SUPPORTSSCATTER
+	supportsLinkage   = 0x20600 // CS_SUPPORTSLINKAGE
+	scatterEntryBytes = 24      // sizeof(SC_Scatter)
 
 	// The CPU types and subtypes of osfmk/mach/machine.h. A subtype's top byte has feature
 	// flags, which for arm64e include the pointer authentication ABI version.
@@ -686,6 +689,11 @@ type codeDirectory struct {
 	// constraintSlotsKept is whether that rebuild leaves the launch and library constraint
 	// slots' hashes as they are, so their check has one outcome either way.
 	constraintSlotsKept bool
+	// fieldsScattered is a code directory that rebuild applies to whose scatter vector starts in
+	// the fixed fields. The rebuild writes some of them before it walks the vector and scales the
+	// entries there in place, so the rebuilt directory's fields, signed range and special slot
+	// count are not known.
+	fieldsScattered bool
 	// hashOffset, specialSlots and hashSize locate the special slots' hashes, which lie before
 	// hashOffset, one hashSize apart.
 	hashOffset, specialSlots int64
@@ -832,9 +840,13 @@ func constraintSlot(slot uint32) bool {
 // blob needs a special slot in the chosen code directory holding its hash, and a constraint's
 // special slot with no blob must be zeros. A signature that fails is malformed. An undecided
 // code directory is checked too when the rebuild leaves the constraint slots' hashes as they
-// are, since the kernel then refuses it on both paths, and is not checked otherwise.
+// are, since the kernel then refuses it on both paths, and is not checked otherwise. A code
+// directory whose rebuilt fields are not known is undecided before any check.
 func describeChecked(blob io.ReaderAt, directory codeDirectory, cms bool,
 	constraints map[uint32]blobRange) (Signature, error) {
+	if directory.fieldsScattered {
+		return Signature{}, ErrUndecided
+	}
 	if !directory.undecided || directory.constraintSlotsKept {
 		for slot := int64(slotConstraintFirst); slot <= slotConstraintLast; slot++ {
 			found, present := constraints[uint32(slot)]
@@ -994,6 +1006,7 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		// after the conversion.
 		rebuiltCovers := rebuiltStart < uint64(codeLimit)
 		directory.undecided = !kept || rebuiltCovers != directory.covers
+		directory.fieldsScattered = scattered && scatterOffset < codeDirectoryMinimum
 		if directory.constraintSlotsKept, err = constraintSlotsKept(blob, directory, hashOffset,
 			scattered, scatterOffset); err != nil {
 			return codeDirectory{}, false, err
@@ -1004,17 +1017,19 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 
 // keptBeforeHashes reports whether everything cs_validate_codedirectory reads in the code
 // directory, its fixed fields, scatter vector, identifier, Team ID and linkage, lies before
-// hashOffset, the bytes ubc_cs_convert_to_multilevel_hash copies into the rebuilt directory, and
-// that the identifier and Team ID start after the fixed fields.
+// hashOffset, the bytes ubc_cs_convert_to_multilevel_hash copies into the rebuilt directory, that
+// the scatter vector starts after the fixed fields, and that the identifier and Team ID start
+// after the fixed fields the rebuild writes.
 func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 	hashOffset int64, scattered bool, scatterOffset int64) (bool, error) {
-	if hashOffset < codeDirectoryMinimum {
+	if hashOffset < codeDirectoryMinimum || scattered && scatterOffset < codeDirectoryMinimum {
 		return false, nil
 	}
 	// The rebuild scales each scatter entry's count and base in place in the copied bytes, after
 	// it writes the length, the code slot count and the page size, so entries over the fixed
 	// fields, the special slots' hashes, the identifier, the Team ID or the linkage change what
-	// the rebuilt directory is checked with. rewritten is the range of those entries.
+	// the rebuilt directory is checked with. rewritten is the range of those entries, empty for a
+	// vector that is only its terminator, which the rebuild leaves as it is.
 	rewrittenStart, rewrittenEnd := int64(0), int64(0)
 	if scattered {
 		valid, _, terminator, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
@@ -1024,10 +1039,9 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 		rewrittenStart, rewrittenEnd = scatterOffset, terminator
 	}
 	rewrites := func(start, end int64) bool {
-		return rewrittenStart < end && start < rewrittenEnd
+		return rewrittenStart < rewrittenEnd && rewrittenStart < end && start < rewrittenEnd
 	}
-	if rewrites(0, codeDirectoryMinimum) ||
-		rewrites(hashOffset-directory.specialSlots*int64(directory.hashSize), hashOffset) {
+	if rewrites(hashOffset-directory.specialSlots*int64(directory.hashSize), hashOffset) {
 		return false, nil
 	}
 	for _, stringOffset := range []uint32{directory.identOffset, directory.teamOffset} {
@@ -1035,9 +1049,9 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 			continue
 		}
 		// The rebuild writes the length, the code slot count and the page size, and
-		// cs_validate_codedirectory accepts a string at any offset, so a string that starts in
-		// the fixed fields can read differently once rebuilt.
-		if int64(stringOffset) < codeDirectoryMinimum || int64(stringOffset) >= hashOffset {
+		// cs_validate_codedirectory accepts a string at any offset, so a string that starts
+		// before the end of the page size can read differently once rebuilt.
+		if int64(stringOffset) < rebuiltFieldsEnd || int64(stringOffset) >= hashOffset {
 			return false, nil
 		}
 		terminator, err := nulWithin(blob, directory.offset+int64(stringOffset),
@@ -1061,7 +1075,8 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 
 // constraintSlotsKept reports whether ubc_cs_convert_to_multilevel_hash leaves the hashes in the
 // code directory's launch and library constraint slots as they are: they lie after the fixed
-// fields, some of which it writes, and outside the scatter entries it scales in place.
+// fields it writes, and outside the scatter entries it scales in place, which a scatter vector
+// starting in the fixed fields is not known to be.
 func constraintSlotsKept(blob io.ReaderAt, directory codeDirectory, hashOffset int64,
 	scattered bool, scatterOffset int64) (bool, error) {
 	last := min(directory.specialSlots, slotConstraintLast)
@@ -1070,17 +1085,21 @@ func constraintSlotsKept(blob io.ReaderAt, directory codeDirectory, hashOffset i
 	}
 	start := hashOffset - last*int64(directory.hashSize)
 	end := hashOffset - (slotConstraintFirst-1)*int64(directory.hashSize)
-	if start < codeDirectoryMinimum {
+	if start < rebuiltFieldsEnd {
 		return false, nil
 	}
 	if !scattered {
 		return true, nil
 	}
+	if scatterOffset < codeDirectoryMinimum {
+		return false, nil
+	}
 	valid, _, terminator, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
 	if err != nil || !valid {
 		return false, err
 	}
-	return terminator <= start || end <= scatterOffset, nil
+	// A vector that is only its terminator scales nothing.
+	return terminator == scatterOffset || terminator <= start || end <= scatterOffset, nil
 }
 
 // scatterWithin reports whether the scatter vector at scatterOffset in the code directory at

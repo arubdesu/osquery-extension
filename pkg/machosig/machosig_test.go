@@ -1590,3 +1590,113 @@ func TestLargeConstraintsAreNotRead(t *testing.T) {
 		t.Errorf("Read = %+v %v, want ErrTooLarge", got, err)
 	}
 }
+
+// multilevelDirectory describes an ad hoc code directory with SHA-256 hashes, 4 KiB pages and
+// codeLimit, which Read reads on the multilevel rebuild path of xnu-12377.121.6 on Apple silicon
+// when its code slots and codeLimit are whole 16 KiB pages.
+type multilevelDirectory struct {
+	version, special, slots, codeLimit, scatterOffset uint32
+	hashOffset, identOffset, teamOffset               int
+	identifier, team                                  string
+	bytes                                             map[int][]byte // more bytes, by offset
+}
+
+func (spec multilevelDirectory) build() []byte {
+	size := hashTypes[2].size
+	length := max(spec.hashOffset+int(spec.slots)*size, spec.identOffset+len(spec.identifier)+1,
+		spec.teamOffset+len(spec.team)+1)
+	directory := make([]byte, length)
+	binary.BigEndian.PutUint32(directory[0:], csMagicCodeDirectory)
+	binary.BigEndian.PutUint32(directory[4:], uint32(length))
+	binary.BigEndian.PutUint32(directory[8:], spec.version)
+	binary.BigEndian.PutUint32(directory[12:], flagAdhoc)
+	binary.BigEndian.PutUint32(directory[16:], uint32(spec.hashOffset))
+	binary.BigEndian.PutUint32(directory[20:], uint32(spec.identOffset))
+	binary.BigEndian.PutUint32(directory[24:], spec.special)
+	binary.BigEndian.PutUint32(directory[28:], spec.slots)
+	binary.BigEndian.PutUint32(directory[32:], spec.codeLimit)
+	directory[36], directory[37], directory[39] = uint8(size), 2, 12
+	binary.BigEndian.PutUint32(directory[44:], spec.scatterOffset)
+	binary.BigEndian.PutUint32(directory[48:], uint32(spec.teamOffset))
+	copy(directory[spec.identOffset:], spec.identifier+"\x00")
+	if spec.teamOffset != 0 {
+		copy(directory[spec.teamOffset:], spec.team+"\x00")
+	}
+	for offset, content := range spec.bytes {
+		copy(directory[offset:], content)
+	}
+	return directory
+}
+
+// TestTheMultilevelRebuildIsModeledByTheBytesItWrites: ubc_cs_convert_to_multilevel_hash in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c copies the code directory's bytes before hashOffset, writes
+// length, nCodeSlots and pageSize, all before byte 40, and then scales each scatter entry before
+// the terminator in place. cs_validate_codedirectory and validate_auxiliary_signed_blobs run on
+// the result. So a string or constraint slot in the 4 bytes of padding at 108 reads the same
+// either way, as does a scatter vector that is only its terminator, and Read decides them. A
+// scatter vector at 24 has nSpecialSlots and nCodeSlots as its first count and base, which the
+// rebuild scales, so the rebuilt directory checks other special slots and signs another range,
+// and Read reports ErrUndecided where the original alone is malformed.
+func TestTheMultilevelRebuildIsModeledByTheBytesItWrites(t *testing.T) {
+	constraint := make([]byte, 16)
+	binary.BigEndian.PutUint32(constraint[0:], 0xfade8181)
+	binary.BigEndian.PutUint32(constraint[4:], uint32(len(constraint)))
+	other := sha256.Sum256([]byte("other"))
+	tests := map[string]struct {
+		directory  multilevelDirectory
+		constraint bool
+		status     Status
+		identifier string
+		undecided  bool
+	}{
+		"identifier at 108": {directory: multilevelDirectory{version: 0x20400, slots: 4,
+			codeLimit: 1 << 14, hashOffset: 116, identOffset: 108, identifier: "too"},
+			status: StatusAdhoc, identifier: "too"},
+		"Team ID at 108": {directory: multilevelDirectory{version: 0x20400, slots: 4,
+			codeLimit: 1 << 14, hashOffset: 120, identOffset: 112, teamOffset: 108,
+			identifier: "too", team: "abc"}, status: StatusAdhoc, identifier: "too"},
+		// Slot 8 at 108 holds another hash, and the identifier after the hashes leaves the
+		// rest undecided.
+		"constraint slot at 108": {directory: multilevelDirectory{version: 0x20400, special: 8,
+			slots: 4, codeLimit: 1 << 14, hashOffset: 108 + 8*32, identOffset: 108 + 12*32,
+			identifier: "tool", bytes: map[int][]byte{108: other[:]}}, constraint: true,
+			status: StatusMalformed},
+		// The rebuild scales nSpecialSlots from 12 to 3, so slot 8, not zeros and with no blob,
+		// is checked only without it.
+		"scatter at 24 over the special slot count": {directory: multilevelDirectory{
+			version: 0x20100, special: 12, slots: 4, codeLimit: 1 << 15, scatterOffset: 24,
+			hashOffset: 512, identOffset: 112, identifier: "tool",
+			bytes: map[int][]byte{512 - 8*32: {1}}}, undecided: true},
+		// The range from page 4 to codeLimit is empty, and the rebuild scales the base, which
+		// is nCodeSlots, twice, to 0.
+		"scatter at 24 over the code slot count": {directory: multilevelDirectory{
+			version: 0x20100, special: 4, slots: 4, codeLimit: 1 << 14, scatterOffset: 24,
+			hashOffset: 256, identOffset: 112, identifier: "tool"}, undecided: true},
+		// The terminator at 120 is inside the identifier, its NUL and the zeros after it.
+		"terminator-only scatter inside the identifier": {directory: multilevelDirectory{
+			version: 0x20400, slots: 4, codeLimit: 1 << 14, scatterOffset: 120, hashOffset: 160,
+			identOffset: 112, identifier: "abcdefgh"}, status: StatusAdhoc, identifier: "abcdefgh"},
+		// Slot 8, from 128 to 160, is not zeros and has no blob, and the terminator at 140 is
+		// inside it.
+		"terminator-only scatter inside a constraint slot": {directory: multilevelDirectory{
+			version: 0x20400, special: 8, slots: 4, codeLimit: 1 << 14, scatterOffset: 140,
+			hashOffset: 384, identOffset: 112, identifier: "abcdefgh",
+			bytes: map[int][]byte{128: bytes.Repeat([]byte{0xaa}, 12)}}, status: StatusMalformed},
+	}
+	for name, test := range tests {
+		blobs := []slotBlob{{slotCodeDirectory, test.directory.build()}}
+		if test.constraint {
+			blobs = append(blobs, slotBlob{8, constraint})
+		}
+		got, err := read(t, thinMachO(cpuTypeARM64, superblob(blobs...)), HostAppleSilicon)
+		if test.undecided {
+			if !errors.Is(err, ErrUndecided) || got != (Signature{}) {
+				t.Errorf("%s: Read = %+v %v, want ErrUndecided", name, got, err)
+			}
+			continue
+		}
+		if err != nil || got.Status != test.status || got.Identifier != test.identifier {
+			t.Errorf("%s: Read = %+v %v, want %s %q", name, got, err, test.status, test.identifier)
+		}
+	}
+}
