@@ -3441,7 +3441,7 @@ func TestPipfileByteOrderMarks(t *testing.T) {
 
 // TestLongFileLocationKind: a `file:` location longer than this table reads is still local, in a
 // uv registry, a Pipfile.lock index and a Pipfile.lock repository, a repository with no scheme
-// has no kind, and one in another scheme is remote.
+// has no kind, and an `svn` repository at `svn://` is remote with no host.
 func TestLongFileLocationKind(t *testing.T) {
 	long := "file:///" + strings.Repeat("a", maxLocationLen)
 	uv := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
@@ -3462,11 +3462,52 @@ func TestLongFileLocationKind(t *testing.T) {
 	if entry := byName(both)["demo@1.0"]; entry.Kind != kindLocal {
 		t.Errorf("pipenv search-all: %+v, want demo local", both)
 	}
-	for repository, want := range map[string]string{long: kindLocal, "/srv/repo": "",
-		"svn://svn.example.com/repo": kindRemote} {
-		result := pipenv("", `{"hg": "`+repository+`", "version": "==1.0"}`)
-		if entry, listed := byName(result)["demo@1.0"]; !listed || entry.Kind != want {
-			t.Errorf("pipenv hg %.20s: listed %v %+v, want kind %q", repository, listed, entry, want)
+	for repository, want := range map[string]string{"hg:" + long: kindLocal, "hg:/srv/repo": "",
+		"svn:svn://svn.example.com/repo": kindRemote} {
+		vcs, url, _ := strings.Cut(repository, ":")
+		result := pipenv("", `{"`+vcs+`": "`+url+`", "version": "==1.0"}`)
+		if entry, listed := byName(result)["demo@1.0"]; !listed || entry.Kind != want || entry.Host != "" {
+			t.Errorf("pipenv %.20s: listed %v %+v, want kind %q", repository, listed, entry, want)
+		}
+	}
+}
+
+// TestPipenvVersionControlSchemes: pip reads a repository at `{vcs}+` and a scheme its backend
+// lists, and `requirement_from_lockfile` adds the prefix unless `{vcs}+` is already in the URL,
+// so an `hg+`, `svn+` or `bzr+` URL in a repository entry or a `file` or `path` is read at the
+// scheme after its prefix, and a URL with the prefix elsewhere, a transport this table does not
+// read, such as `ftp`, `static-http` or `lp`, or a scheme the backend does not list is withheld
+// and counted.
+func TestPipenvVersionControlSchemes(t *testing.T) {
+	type want struct {
+		kind, host string
+		dropped    int
+	}
+	for entry, expected := range map[string]want{
+		`"path": "hg+https://evil.example/repo"`:                 {kindRemote, "evil.example", 0},
+		`"file": "bzr+ssh://evil.example/repo"`:                  {kindRemote, "evil.example", 0},
+		`"path": "hg+file:///tmp/repo"`:                          {kindLocal, "", 0},
+		`"path": "ftp://evil.example/demo-1.0-py3-none-any.whl"`: {"", "", 1},
+		`"path": "hg+static-http://evil.example/repo"`:           {"", "", 1},
+		`"hg": "hg+https://evil.example/repo"`:                   {kindRemote, "evil.example", 0},
+		`"hg": "HG+https://evil.example/repo"`:                   {kindRemote, "evil.example", 0},
+		`"hg": "hg+file:///tmp/repo"`:                            {kindLocal, "", 0},
+		`"hg": "https://evil.example/hg+repo"`:                   {"", "", 1},
+		`"hg": "https://evil.example/repo", "ref": "hg+1"`:       {"", "", 1},
+		`"hg": "svn://evil.example/repo"`:                        {"", "", 1},
+		`"bzr": "lp:demo"`:                                       {"", "", 1},
+		`"git": "https://evil.example/git+repo"`:                 {"", "", 1},
+		`"git": "git+https://evil.example/repo"`:                 {kindGit, "evil.example", 0},
+		`"svn": "svn+ssh://evil.example/repo"`:                   {kindRemote, "evil.example", 0},
+		`"svn": "https://evil.example/repo"`:                     {kindRemote, "evil.example", 0},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
+			`"default": {"demo": {"version": "==1.0", ` + entry + `}}}`))
+		found, listed := byName(result)["demo@1.0"]
+		if !listed || found.Kind != expected.kind || found.Host != expected.host ||
+			result.DroppedValues != expected.dropped {
+			t.Errorf("%s: %+v, want %+v", entry, result, expected)
 		}
 	}
 }

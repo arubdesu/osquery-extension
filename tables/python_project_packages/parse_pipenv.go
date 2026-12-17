@@ -556,6 +556,69 @@ func pipURL(location string) bool {
 	return slices.Contains(pipURLSchemes, strings.ToLower(scheme))
 }
 
+// pipenvVCSTarget returns the URL whose location a `git`, `svn`, `hg` or `bzr` entry's pip
+// fetches from, and whether this table reads it. `requirement_from_lockfile` adds `{vcs}+` before
+// the URL unless `{vcs}+` is already in it after `_vcs_url_with_ref` joins the `ref`, where
+// `urlparse` writes the scheme back in lowercase, so a URL that has it anywhere but at the start
+// of its scheme reaches pip without the prefix, which is not followed here. pip then reads the
+// line as a repository only when `{vcs}+` and the scheme after it are one of that backend's
+// schemes (pipURLSchemes), and fetches over `http`, `https`, `ssh`, `git` or `file`, which the
+// location reading follows, or `svn`, which reports no host. `static-http`, `sftp`, `ftp`, `lp`
+// and a scheme the backend does not list are not read. A value with no scheme is returned as
+// written.
+func pipenvVCSTarget(vcs, repository, reference string) (string, bool) {
+	prefix := vcs + "+"
+	scheme, _, _ := strings.Cut(repository, ":")
+	scheme = strings.ToLower(scheme)
+	transport, prefixed := strings.CutPrefix(scheme, prefix)
+	if !prefixed && (strings.Contains(repository, prefix) || strings.Contains(reference, prefix)) {
+		return "", false
+	}
+	if !urlSchemeRe.MatchString(repository) {
+		return repository, true
+	}
+	if !prefixed {
+		transport = scheme
+	}
+	if !slices.Contains(pipURLSchemes, prefix+transport) || !pipReadTransport(transport) {
+		return "", false
+	}
+	if prefixed {
+		return repository[len(prefix):], true
+	}
+	return repository, true
+}
+
+// pipReadTransport reports whether the location reading follows a version control transport.
+func pipReadTransport(transport string) bool {
+	switch transport {
+	case "http", "https", "ssh", "git", "file", "svn":
+		return true
+	}
+	return false
+}
+
+// pipURLLocation reads a `file` or `path` value pip's `is_url` reads as a URL. `http`, `https`,
+// `file` and `git+` URLs are read by the location reading, and an `hg+`, `svn+` or `bzr+` URL is
+// read at the transport after its prefix, `local` for `file` and otherwise `remote`. `ftp` and a
+// transport pipReadTransport does not follow are withheld.
+func pipURLLocation(location string) (resolution, bool) {
+	scheme, _, _ := strings.Cut(location, ":")
+	scheme = strings.ToLower(scheme)
+	vcs, transport, prefixed := strings.Cut(scheme, "+")
+	switch {
+	case !prefixed && scheme == "ftp", prefixed && !pipReadTransport(transport):
+		return resolution{}, false
+	case !prefixed || vcs == "git":
+		return remoteLocation(location, nil)
+	}
+	found, ok := remoteLocation(location[len(vcs)+1:], nil)
+	if found.Kind != kindLocal {
+		found.Kind = kindRemote
+	}
+	return found, ok
+}
+
 // isASCIILetter reports whether a byte is an ASCII letter.
 func isASCIILetter(char byte) bool {
 	return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')
@@ -1547,15 +1610,19 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		// package from is not known.
 		found.location, found.locationOK = resolution{}, false
 	case vcs != "":
-		found.location, found.locationOK = remoteLocation(repository, nil)
-		// A git repository is kind git, and another is remote unless it is a `file:` location or
-		// a value with no scheme, which pip does not read as a repository URL.
-		switch {
-		case vcs == "git":
-			found.location.Kind = kindGit
-		case found.location.Kind == "" && !urlSchemeRe.MatchString(repository):
-		case found.location.Kind != kindLocal:
-			found.location.Kind = kindRemote
+		target, known := pipenvVCSTarget(vcs, repository, reference)
+		found.location, found.locationOK = resolution{}, false
+		if known {
+			found.location, found.locationOK = remoteLocation(target, nil)
+			// A git repository is kind git, and another is remote unless it is a `file:` location
+			// or a value with no scheme, which pip does not read as a repository URL.
+			switch {
+			case vcs == "git":
+				found.location.Kind = kindGit
+			case found.location.Kind == "" && !urlSchemeRe.MatchString(repository):
+			case found.location.Kind != kindLocal:
+				found.location.Kind = kindRemote
+			}
 		}
 		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
 		found.identity = vcs + "+" + strconv.Quote(repository) + "\x00" + referenceIdentity + "\x00" +
@@ -1566,7 +1633,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		found.identity = local
 	case (filePresent || pathPresent) && pipURL(strings.Trim(local, " ")):
 		// pipenv gives pip a `file` or `path` the same way, so a URL in either is fetched.
-		found.location, found.locationOK = remoteLocation(strings.Trim(local, " "), nil)
+		found.location, found.locationOK = pipURLLocation(strings.Trim(local, " "))
 		found.identity = local
 	case (filePresent || pathPresent) && pipNamedLine(strings.Trim(local, " ")):
 		// pip reads the line as a requirement it takes from an index, not as a path.
