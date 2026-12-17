@@ -889,6 +889,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		code  warnCode
 		count int
 	}{{warnRecordsIgnored, outcomes[recordIgnored]}, {warnRecordsUnparsed, outcomes[recordUnparsed]},
+		{warnRecordsUnsupported, outcomes[recordUnsupported]},
 		{warnEntriesDropped, outcomes[recordDropped]}, {warnRecordsSameName, sameName},
 		{warnRecordsVanished, vanished}, {warnValuesDropped, droppedValues},
 		{warnSubdirNotStated, subdirMissing}, {warnChannelNotStated, channelMissing},

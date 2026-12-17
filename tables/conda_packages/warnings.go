@@ -13,6 +13,7 @@ type warnCode = projectscan.Code
 const (
 	warnRecordsIgnored            warnCode = "conda_records_ignored"
 	warnRecordsUnparsed           warnCode = "conda_records_unparsed"
+	warnRecordsUnsupported        warnCode = "conda_records_unsupported"
 	warnRecordsSameName           warnCode = "conda_records_same_name"
 	warnRecordsVanished           warnCode = "conda_records_vanished"
 	warnSubdirNotStated           warnCode = "subdir_not_stated"
@@ -55,6 +56,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"state a subdir, url or digest as an object or array, or state a channel that is not " +
 		"a string, which conda cannot read or this table does not read as conda does, so they " +
 		"are not listed",
+	warnRecordsUnsupported: "package records in this environment's conda-meta state NaN, " +
+		"Infinity or -Infinity, which Python's JSON reader accepts and this table does not " +
+		"read, so they are not listed",
 	warnRecordsSameName: "package records in this environment's conda-meta state the same " +
 		"package name, and conda keeps the one it reads last, in an order this table cannot " +
 		"know, so each is listed and which one conda reports is not established",

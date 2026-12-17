@@ -105,6 +105,9 @@ const (
 	// recordDropped is one whose name, version or build is outside the grammar, longer than this
 	// table reports, or contains a known credential format, or whose file name contains one.
 	recordDropped
+	// recordUnsupported is one that is JSON as json.loads reads it only because it states NaN,
+	// Infinity or -Infinity, which this table does not read.
+	recordUnsupported
 )
 
 // parsedRecord is one package record's package and what was left out of it.
@@ -130,7 +133,16 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// mark and reads the rest as UTF-8. A record that is not UTF-8 raises UnicodeDecodeError, or is
 	// decoded as UTF-16 or UTF-32, which this table does not read.
 	data = bytes.TrimPrefix(data, utf8BOM)
-	if !utf8.Valid(data) || jsonTooDeep(data) || !json.Valid(data) {
+	if !utf8.Valid(data) || jsonTooDeep(data) {
+		return parsedRecord{outcome: recordUnparsed}
+	}
+	if !json.Valid(data) {
+		// json.loads also reads NaN, Infinity and -Infinity as floats, which conda may then box
+		// into a value, such as "nan" for a subdir. Such a record is not modeled, and is counted
+		// apart from one conda cannot read.
+		if jsonValidWithNonFinite(data) {
+			return parsedRecord{outcome: recordUnsupported}
+		}
 		return parsedRecord{outcome: recordUnparsed}
 	}
 	wanted := map[string][]byte{"name": nil, "version": nil, "build": nil, "build_number": nil,
@@ -821,6 +833,52 @@ func jsonTooDeep(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// jsonValidWithNonFinite reports whether data is valid JSON once each NaN, Infinity and
+// -Infinity outside a string, the literals json.loads accepts besides JSON's (Lib/json/scanner.py
+// in CPython), is read as a number. A NaN after a minus sign, which json.loads refuses, is left
+// as it is, so the document stays invalid. data is copied only when it has such a literal.
+func jsonValidWithNonFinite(data []byte) bool {
+	var out []byte
+	inString, escaped, last := false, false, 0
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		switch {
+		case escaped:
+			escaped = false
+			continue
+		case inString:
+			switch char {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+			continue
+		case char == '"':
+			inString = true
+			continue
+		}
+		var literal int
+		switch {
+		case bytes.HasPrefix(data[index:], []byte("-Infinity")):
+			literal = len("-Infinity")
+		case bytes.HasPrefix(data[index:], []byte("Infinity")):
+			literal = len("Infinity")
+		case bytes.HasPrefix(data[index:], []byte("NaN")) && (index == 0 || data[index-1] != '-'):
+			literal = len("NaN")
+		default:
+			continue
+		}
+		out = append(append(out, data[last:index]...), '0')
+		index += literal - 1
+		last = index + 1
+	}
+	if out == nil {
+		return false
+	}
+	return json.Valid(append(out, data[last:]...))
 }
 
 // jsonMembers calls visit with the key and the raw value of each member of the JSON object data,

@@ -98,6 +98,14 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"a channel that is an array":             {opensslFile, record(map[string]string{"channel": `[1, 2, 3, 4, 5, 6, 7, 8]`}), recordUnparsed},
 		"a schannel that is a number":            {opensslFile, record(map[string]string{"channel": "", "schannel": `5`}), recordUnparsed},
 		"a number schannel under a channel":      {opensslFile, record(map[string]string{"schannel": `5`}), recordListed},
+		"a NaN subdir":                           {opensslFile, record(map[string]string{"subdir": `NaN`}), recordUnsupported},
+		"Infinity in a key not read":             {opensslFile, record(map[string]string{"extra": `[Infinity, 1]`}), recordUnsupported},
+		"a -Infinity build number":               {opensslFile, record(map[string]string{"build_number": `-Infinity`}), recordUnsupported},
+		"NaN inside a string is JSON":            {opensslFile, record(map[string]string{"extra": `"NaN Infinity"`}), recordListed},
+		"-NaN, which json.loads refuses":         {opensslFile, record(map[string]string{"subdir": `-NaN`}), recordUnparsed},
+		"+Infinity, which json.loads refuses":    {opensslFile, record(map[string]string{"subdir": `+Infinity`}), recordUnparsed},
+		"nan in lowercase":                       {opensslFile, record(map[string]string{"subdir": `nan`}), recordUnparsed},
+		"NaN with more invalid JSON":             {opensslFile, `{"name": NaN,`, recordUnparsed},
 	} {
 		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
 			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)

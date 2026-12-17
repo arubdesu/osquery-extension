@@ -964,3 +964,22 @@ func TestAHistoryLineOfAnotherSubdirIsCounted(t *testing.T) {
 		}
 	}
 }
+
+// TestARecordWithNaNIsUnsupported: a record json.loads reads only because it states NaN is not
+// listed, is counted in conda_records_unsupported rather than as one conda cannot read, and leaves
+// its environment incomplete.
+func TestARecordWithNaNIsUnsupported(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "openssl-3.4.0-h0_0.json"),
+		`{"name":"openssl","version":"3.4.0","build":"h0_0","build_number":0,"subdir":NaN,"channel":"conda-forge"}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), warnings(rows)
+	if len(got) != 1 || got[0] != "zlib@1.3.1 home_location  0" || len(warned) != 1 ||
+		!strings.Contains(warned[0], "Python's JSON reader accepts") || !strings.HasSuffix(warned[0], "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want zlib incomplete and the record counted as unsupported",
+			got, warned)
+	}
+}
