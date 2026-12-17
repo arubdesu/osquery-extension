@@ -101,8 +101,8 @@ type homeFolder struct {
 // distribution has, and a URL directory name outside the wrapper's hash grammar, are listed with
 // the value left empty and counted in values_dropped. A folder this scan cannot open, such as
 // one behind a symbolic link, a directory in it that is a link, and a marker it cannot inspect
-// are each a finding. A row is complete unless its own directory has a finding or the folder's
-// listing was cut short. A folder a project_path constraint does not name is not read. The
+// are each a finding. A row is complete unless its own directory has a finding or a listing in the
+// folder was cut short or refused a link. A folder a project_path constraint does not name is not read. The
 // budget is checked before each probe, listing and marker check, and a stop leaves the folder
 // being read incomplete and the rest unread.
 func distributionRows(scope projectscan.HomeScope) []row {
