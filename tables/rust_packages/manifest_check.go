@@ -138,13 +138,27 @@ var (
 		}
 		return manifestUnresolved
 	}
-	// buildV is a build script: a boolean, or a plain relative path, which has the file stem
-	// validate_build_name requires.
+	// buildV is a build script: false, or a plain relative path, which has the file stem
+	// validate_build_name requires. `build = true` is an unresolved value Cargo's
+	// normalized_build refuses, and a list of strings is the unstable multiple-build-scripts
+	// form, so both are unresolved. Any other type is one serde refuses.
 	buildV valueCheck = func(value any) manifestVerdict {
-		if text, isString := value.(string); isString && !relativePath(text, false) {
+		switch typed := value.(type) {
+		case bool:
+			if !typed {
+				return manifestRead
+			}
+			return manifestUnresolved
+		case string:
+			if relativePath(typed, false) {
+				return manifestRead
+			}
 			return manifestUnresolved
 		}
-		return stringBoolV(value)
+		if _, isList := stringList(value); isList {
+			return manifestUnresolved
+		}
+		return manifestMalformed
 	}
 )
 
@@ -221,7 +235,8 @@ func editionAllows(edition, rustVersion string) bool {
 // than a dev-dependency, `?` only for an optional one, then `/` and a feature name. Each optional
 // dependency must be used. An implicit feature is taken only when legacy is set, an edition before
 // 2024 that the manifest writes, and in any other edition each optional dependency must have a
-// `dep:`. Anything else, a feature-metadata table included, is unresolved.
+// `dep:`. Features that reference each other in a cycle, and anything else, a feature-metadata
+// table included, are unresolved.
 func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
@@ -285,7 +300,56 @@ func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
 			return manifestUnresolved
 		}
 	}
+	if featureCycle(lists) {
+		return manifestUnresolved
+	}
 	return manifestRead
+}
+
+// featureCycle reports whether the features reference each other in a cycle, `a = ["a"]`
+// included, which Cargo refuses when it resolves them (RequirementError::Cycle). A feature
+// references another by its name, and, as a superset of the edges Cargo follows, by the part
+// before the `/` of a dependency feature that is also a feature's name. The features no feature
+// references are removed one at a time (Kahn's algorithm), so the work is linear and nothing
+// recurses: any left over are in a cycle or reachable only from one.
+func featureCycle(lists map[string][]string) bool {
+	referenced := func(reference string) (string, bool) {
+		if strings.HasPrefix(reference, "dep:") {
+			return "", false
+		}
+		name, _, _ := strings.Cut(reference, "/")
+		name = strings.TrimSuffix(name, "?")
+		_, isFeature := lists[name]
+		return name, isFeature
+	}
+	incoming := make(map[string]int, len(lists))
+	for _, list := range lists {
+		for _, reference := range list {
+			if name, isFeature := referenced(reference); isFeature {
+				incoming[name]++
+			}
+		}
+	}
+	var ready []string
+	for name := range lists {
+		if incoming[name] == 0 {
+			ready = append(ready, name)
+		}
+	}
+	removed := 0
+	for len(ready) > 0 {
+		name := ready[len(ready)-1]
+		ready = ready[:len(ready)-1]
+		removed++
+		for _, reference := range lists[name] {
+			if target, isFeature := referenced(reference); isFeature {
+				if incoming[target]--; incoming[target] == 0 {
+					ready = append(ready, target)
+				}
+			}
+		}
+	}
+	return removed != len(lists)
 }
 
 // checkProfiles checks [profile]: the built-in profiles, each with the settings this table takes
@@ -420,8 +484,8 @@ const maxCfgDepth = 32
 
 // cfgParser reads the cfg expressions of cargo-platform's CfgExpr that this table takes: an
 // ASCII identifier, an identifier `=` a double-quoted string with no escape, `all(...)` and
-// `any(...)` of expressions separated by commas, with an optional trailing comma, and `not(...)`
-// of exactly one expression, with spaces between tokens.
+// `any(...)` of at least one expression separated by commas, with an optional trailing comma, and
+// `not(...)` of exactly one expression, with spaces between tokens.
 type cfgParser struct {
 	text     string
 	position int
@@ -473,18 +537,22 @@ func (parser *cfgParser) expression(depth int) bool {
 	case "not":
 		return parser.accept('(') && parser.expression(depth+1) && parser.accept(')')
 	case "all", "any":
+		// cargo-platform's parser reads an expression before it looks for the closing
+		// parenthesis, so `all()` and `any()` are refused.
 		if !parser.accept('(') {
 			return false
 		}
-		for !parser.accept(')') {
+		for {
 			if !parser.expression(depth + 1) {
 				return false
 			}
 			if !parser.accept(',') {
 				return parser.accept(')')
 			}
+			if parser.accept(')') {
+				return true
+			}
 		}
-		return true
 	case "true", "false", "r":
 		// Boolean literals and raw identifiers are newer forms this table does not take.
 		return false

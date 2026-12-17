@@ -639,14 +639,19 @@ func prefixSet(entries []string) map[string]bool {
 	return set
 }
 
+// inheritedForms narrows the [workspace.package] values a member may inherit for the keys whose
+// inheritance Cargo normalizes: `readme = false` is no readme to Cargo, so inheriting it fails
+// (InheritableFields::readme), and a readme is inherited only as a string.
+var inheritedForms = map[string]valueCheck{"readme": stringV}
+
 // packageResolved reports whether each key a package inherits is one workspace's [workspace.package]
-// defines, which Cargo requires, and its edition and rust-version, its own or inherited, are ones
-// editionAllows takes.
+// defines, which Cargo requires, in the form inheritedForms takes, and its edition and
+// rust-version, its own or inherited, are ones editionAllows takes.
 func packageResolved(manifest, workspace cargoManifest) bool {
 	edition, rustVersion := manifest.edition, manifest.rustVersion
 	for _, key := range manifest.inherits {
 		value, defined := workspace.workspacePackage[key]
-		if !defined {
+		if !defined || inheritedForms[key] != nil && inheritedForms[key](value) != manifestRead {
 			return false
 		}
 		switch key {

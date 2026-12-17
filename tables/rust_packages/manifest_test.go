@@ -1110,3 +1110,53 @@ func TestADeclarationWithNoLockEdge(t *testing.T) {
 		t.Errorf("a declaration with no edge: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
 	}
 }
+
+// TestRound6ManifestNarrowing: forms the allowlist read as complete, or as malformed, that Cargo
+// refuses or reads by rules this table does not port, each unresolved now: `build = true` or a
+// list, `all()` and `any()` with no expression, features that reference each other in a cycle,
+// and a member inheriting `readme = false`.
+func TestRound6ManifestNarrowing(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	const dep = "[dependencies]\nidna = \"1\"\n"
+	for name, manifest := range map[string]string{
+		"build = true":           pkg + "build = true\n" + dep,
+		"build as a list":        "cargo-features = [\"multiple-build-scripts\"]\n" + pkg + "build = [\"a.rs\", \"b.rs\"]\n" + dep,
+		"build as a list alone":  pkg + "build = [\"a.rs\"]\n" + dep,
+		"cfg(all())":             pkg + "[target.'cfg(all())'.dependencies]\nidna = \"1\"\n",
+		"cfg(any())":             pkg + "[target.'cfg(any())'.dependencies]\nidna = \"1\"\n",
+		"cfg(not(any()))":        pkg + "[target.'cfg(not(any()))'.dependencies]\nidna = \"1\"\n",
+		"a feature on itself":    pkg + "[features]\ndefault = [\"default\"]\n" + dep,
+		"a two-feature cycle":    pkg + "[features]\na = [\"b\"]\nb = [\"a\"]\n" + dep,
+		"a cycle past a feature": pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = [\"c\"]\nc = [\"a\"]\n" + dep,
+		"inheriting readme = false": pkg + "readme.workspace = true\n" + dep +
+			"[workspace]\n[workspace.package]\nreadme = false\n",
+	} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+		if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+			lock.manifestFindings[0].Code != warnManifestUnresolved {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+	// The forms Cargo reads stay complete.
+	for name, manifest := range map[string]string{
+		"build = false":            pkg + "build = false\n" + dep,
+		"build as a path":          pkg + "build = \"build.rs\"\n" + dep,
+		"cfg(all(unix,))":          pkg + "[target.'cfg(all(unix,))'.dependencies]\nidna = \"1\"\n",
+		"cfg(any(unix, windows))":  pkg + "[target.'cfg(any(unix, windows))'.dependencies]\nidna = \"1\"\n",
+		"features in a chain":      pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = []\n" + dep,
+		"inheriting a readme path": pkg + "readme.workspace = true\n" + dep + "[workspace]\n[workspace.package]\nreadme = \"README.md\"\n",
+	} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+		if !lock.related || got["idna@1.0.3"] != "direct_root/prod" {
+			t.Errorf("%s: rows = %v, findings = %v, want idna direct", name, got, lock.manifestFindings)
+		}
+	}
+	// A build value of a type serde refuses is still malformed.
+	if _, verdict := parseManifest([]byte(pkg + "build = 1\n")); verdict != manifestMalformed {
+		t.Errorf("build = 1: verdict %d, want malformed", verdict)
+	}
+	if _, verdict := parseManifest([]byte(pkg + "build = [1]\n")); verdict != manifestMalformed {
+		t.Errorf("build = [1]: verdict %d, want malformed", verdict)
+	}
+}
