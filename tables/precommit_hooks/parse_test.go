@@ -616,15 +616,15 @@ func TestWindowsDriveRelativePath(t *testing.T) {
 				clean)
 		}
 	}
-	for _, raw := range []string{`\\server\share:x`, "C:con", `C:\hooks\nul.txt`, "C:a|b",
-		`C:\hooks.`, `C:\...\x`, "C:com1", `C:\x\a:b`} {
-		if got, _ := repoLocation(raw); got.Kind != kindGit {
-			t.Errorf("repoLocation(%s) on Windows = %+v, want an scp-like git location", raw, got)
-		}
+	if got, _ := repoLocation(`\\server\share:x`); got.Kind != kindGit {
+		t.Errorf("repoLocation(\\\\server\\share:x) on Windows = %+v, want an scp-like git location", got)
 	}
-	// git checks for a URL and a remote helper before a drive, so a one-character scheme
-	// followed by `://` or `::` names a remote helper.
-	for _, raw := range []string{"c://example.com/org/repo", "c::hooks"} {
+	// A drive and a colon followed by a path Windows refuses is an scp-like address whose host
+	// could be a scheme name, so it has neither kind nor host. git checks for a URL and a remote
+	// helper before a drive, so a one-character scheme followed by `://` or `::` names a remote
+	// helper.
+	for _, raw := range []string{"C:con", `C:\hooks\nul.txt`, "C:a|b", `C:\hooks.`, `C:\...\x`,
+		"C:com1", `C:\x\a:b`, "c://example.com/org/repo", "c::hooks"} {
 		if got, _ := repoLocation(raw); got.Kind != "" || got.Host != "" {
 			t.Errorf("repoLocation(%s) on Windows = %+v, want neither kind nor host", raw, got)
 		}
@@ -748,10 +748,17 @@ func TestRepoLocation(t *testing.T) {
 		{"https://al%40ice@example.com/hooks", kindRemote, "", false},
 		{"https://example.com:/hooks", kindRemote, "", false},
 		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
-		// 0 there), and a host in uppercase is left out.
-		{`C:\hooks`, kindGit, "", false},
-		{"c:/srv/hooks", kindGit, "c", true},
-		{"c:hooks", kindGit, "c", true},
+		// 0 there), and a one-letter host could be a scheme name, so it is left out.
+		{`C:\hooks`, "", "", false},
+		{"c:/srv/hooks", "", "", false},
+		{"c:hooks", "", "", false},
+		// git refuses a location that starts with `rsync:` (transport_get in transport.c), and
+		// other text before the colon that could be a scheme name gives neither kind nor host.
+		{"rsync:example.com/org/repo", "", "", false},
+		{"rsync://example.com/org/repo", "", "", false},
+		{"localhost:org/repo", "", "", false},
+		{"git@rsync:org/repo", kindGit, "rsync", true},
+		{"example.com:org/repo", kindGit, "example.com", true},
 		{"hooks", kindFile, "", true},
 		{"ftp://example.com/hooks", "", "", false},
 		{"HTTPS://example.com/hooks", "", "", false},

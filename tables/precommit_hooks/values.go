@@ -253,6 +253,14 @@ func repoLocation(raw string) (location, bool) {
 			// A relative path, which git.init_repo makes absolute when it is a directory.
 			return location{Kind: kindFile}, clean
 		}
+		// git refuses any location that starts with `rsync:` (transport_get), and git
+		// versions differ in the prefixes they treat specially, so text before the colon that
+		// could be a scheme name, a letter or digit followed by letters, digits, `+` and `-`
+		// with no `.` or `@`, gives neither kind nor host. A host name with a `.`, or a user
+		// and `@`, is read as an scp-like address.
+		if schemeRe.MatchString(scheme) && !strings.Contains(scheme, ".") {
+			return location{}, false
+		}
 		return scpLocation(raw, clean)
 	}
 	// git matches the scheme as written and hands any other spelling, such as `HTTPS`, to the
