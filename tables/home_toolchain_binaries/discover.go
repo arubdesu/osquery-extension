@@ -92,7 +92,7 @@ const maxDirectoryEntries = 1024
 func (query *queryState) homeRows(ctx context.Context, account fsscan.UserHome,
 	homeStorage fsscan.ErrClass, deadline time.Time) []row {
 	// The nvm versions are listed before the first directory, so the budget is checked first.
-	if !fsscan.BudgetRemains(ctx, deadline) {
+	if !query.budgetRemains(ctx, deadline) {
 		return []row{budgetRow(ctx)}
 	}
 	var out []row
@@ -105,7 +105,7 @@ func (query *queryState) homeRows(ctx context.Context, account fsscan.UserHome,
 		dirs = append(dirs, versions...)
 	}
 	for _, dir := range dirs {
-		if !fsscan.BudgetRemains(ctx, deadline) {
+		if !query.budgetRemains(ctx, deadline) {
 			return append(out, budgetRow(ctx))
 		}
 		rows, stopped := query.directoryRows(ctx, account, homeStorage, deadline, dir)
@@ -192,7 +192,7 @@ func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserH
 		if _, wanted := query.names[entry.Name]; query.names != nil && !wanted {
 			continue
 		}
-		if !fsscan.BudgetRemains(ctx, deadline) {
+		if !query.budgetRemains(ctx, deadline) {
 			stopped = true
 			break
 		}

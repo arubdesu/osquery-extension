@@ -2,6 +2,7 @@ package home_toolchain_binaries
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/hex"
@@ -114,6 +115,9 @@ type queryState struct {
 	maxRows int
 	// maxModuleInfo is maxModuleInfoBytes, lowered by tests.
 	maxModuleInfo int64
+	// budgetRemains reports whether the time budget and the query's context allow another read,
+	// fsscan.BudgetRemains outside tests, which spend the budget at a chosen step.
+	budgetRemains func(ctx context.Context, deadline time.Time) bool
 	// readLink reads a link's text, fsscan.ReadLinkBeneath outside tests, which replace the
 	// link while it is read.
 	readLink func(base, relDir, name string) (string, error)
@@ -124,7 +128,8 @@ func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos stri
 	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
 		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes,
 		listPrefix: fsscan.ListEntriesUnder, fileStorage: fsscan.FileStorage, maxRows: maxRows,
-		maxModuleInfo: maxModuleInfoBytes, readLink: fsscan.ReadLinkBeneath}
+		maxModuleInfo: maxModuleInfoBytes, readLink: fsscan.ReadLinkBeneath,
+		budgetRemains: fsscan.BudgetRemains}
 }
 
 // currentHost is this Mac's CPU, or where macOS does not report it, the Mac the extension's own

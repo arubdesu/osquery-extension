@@ -33,6 +33,16 @@ func homebrewFixture(t *testing.T) string {
 	return prefix
 }
 
+// spendBudget makes state's time budget remain until the returned flag is set, so a test spends
+// it inside the step it checks rather than racing a wall-clock deadline.
+func spendBudget(state *queryState) *bool {
+	spent := new(bool)
+	state.budgetRemains = func(ctx context.Context, _ time.Time) bool {
+		return ctx.Err() == nil && !*spent
+	}
+	return spent
+}
+
 // prefixQuery runs the table for alice at home, with the identity uid, and the prefix.
 func prefixQuery(t *testing.T, home, uid, prefix string) []map[string]string {
 	t.Helper()
@@ -171,19 +181,20 @@ func TestThePrefixBudgetStopNamesTheAccount(t *testing.T) {
 	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "brew")) {
 		t.Skip("root owns the fixture, and root's entries are not attributed")
 	}
-	deadline := time.Now().Add(500 * time.Millisecond)
 	state := newQueryState(nil, testSeams(), "linux")
 	state.prefix = prefix
-	// The deadline passes while the prefix is listed.
+	// The budget is spent while the prefix is listed.
+	spent := spendBudget(state)
+	listed := false
 	state.listPrefix = func(root, rel string, limit int) ([]fsscan.ListedEntry, bool, error) {
-		time.Sleep(time.Until(deadline) + time.Millisecond)
+		listed, *spent = true, true
 		return fsscan.ListEntriesUnder(root, rel, limit)
 	}
 	uid, _ := testutil.Account()
 	account := fsscan.UserHome{Name: "alice", UID: uid, ID: uid, Path: t.TempDir()}
 	other := fsscan.UserHome{Name: "bob", UID: "1" + uid, ID: "1" + uid, Path: t.TempDir()}
-	rows := state.prefixRows(t.Context(), []fsscan.UserHome{account, other}, deadline)
-	if len(rows) != 1 || rows[0].Warning.Code != projectscan.WarnBudgetExhaustedInHome ||
+	rows := state.prefixRows(t.Context(), []fsscan.UserHome{account, other}, farDeadline())
+	if !listed || len(rows) != 1 || rows[0].Warning.Code != projectscan.WarnBudgetExhaustedInHome ||
 		rows[0].User != "alice" || rows[0].UID != uid ||
 		rows[0].Entry.Directory != filepath.ToSlash(filepath.Join(prefix, "bin")) {
 		t.Errorf("rows = %+v, want one budget row for alice in the prefix", rows)
@@ -251,25 +262,26 @@ func TestNoPrefixGivesNoPrefixFinding(t *testing.T) {
 // two entries is reported under alice once and under bob, whose entry after hers is unread too,
 // and not under carol, who owns nothing in the prefix.
 func TestThePrefixBudgetStopNamesEveryUnreadOwner(t *testing.T) {
-	deadline := time.Now().Add(500 * time.Millisecond)
 	state := newQueryState(nil, testSeams(), "linux")
 	state.prefix = homebrewFixture(t)
-	// The deadline passes while the prefix is listed.
+	// The budget is spent while the prefix is listed.
+	spent := spendBudget(state)
+	listed := false
 	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
-		time.Sleep(time.Until(deadline) + time.Millisecond)
+		listed, *spent = true, true
 		return []fsscan.ListedEntry{{Name: "brew", Owner: "501", Perm: 0o755},
 			{Name: "jq", Owner: "501", Perm: 0o755}, {Name: "rg", Owner: "502", Perm: 0o755}}, false, nil
 	}
 	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
 		{Name: "bob", UID: "502", ID: "502"}, {Name: "carol", UID: "503", ID: "503"}}
-	rows := state.prefixRows(t.Context(), accounts, deadline)
+	rows := state.prefixRows(t.Context(), accounts, farDeadline())
 	var told []string
 	for _, r := range rows {
 		if r.Warning.Code == projectscan.WarnBudgetExhaustedInHome {
 			told = append(told, r.User)
 		}
 	}
-	if strings.Join(told, ",") != "alice,bob" || len(rows) != 2 {
+	if !listed || strings.Join(told, ",") != "alice,bob" || len(rows) != 2 {
 		t.Errorf("told %v in rows %+v, want alice and bob once each", told, rows)
 	}
 }
@@ -292,14 +304,16 @@ func TestASpentBudgetListsNothingInTheHome(t *testing.T) {
 // which can block on a network filesystem, gives each account the before-shared-directory
 // finding with the prefix's directory, and the prefix is not listed.
 func TestABudgetSpentProbingThePrefixListsNothing(t *testing.T) {
-	deadline := time.Now().Add(500 * time.Millisecond)
 	seams := testSeams()
 	probe := seams.ProbeProject
+	var spent *bool
+	probed := false
 	seams.ProbeProject = func(home, project string) error {
-		time.Sleep(time.Until(deadline) + time.Millisecond)
+		probed, *spent = true, true
 		return probe(home, project)
 	}
 	state := newQueryState(nil, seams, "linux")
+	spent = spendBudget(state)
 	state.prefix = homebrewFixture(t)
 	listed := false
 	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
@@ -308,10 +322,11 @@ func TestABudgetSpentProbingThePrefixListsNothing(t *testing.T) {
 	}
 	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
 		{Name: "bob", UID: "502", ID: "502"}}
-	rows := state.prefixRows(t.Context(), accounts, deadline)
+	rows := state.prefixRows(t.Context(), accounts, farDeadline())
 	bin := filepath.ToSlash(filepath.Join(state.prefix, "bin"))
-	if listed || len(rows) != 2 || rows[0].User != "alice" || rows[1].User != "bob" {
-		t.Fatalf("listed %v, rows %+v, want no listing and a row for each account", listed, rows)
+	if !probed || listed || len(rows) != 2 || rows[0].User != "alice" || rows[1].User != "bob" {
+		t.Fatalf("probed %v, listed %v, rows %+v, want a probe, no listing and a row for each "+
+			"account", probed, listed, rows)
 	}
 	for _, r := range rows {
 		if r.Warning.Code != projectscan.WarnBudgetExhaustedPreShared || r.Entry.Directory != bin {

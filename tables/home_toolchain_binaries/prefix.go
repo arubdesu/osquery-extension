@@ -84,7 +84,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		}
 		return everyAccount(projectscan.Warning{Code: code})
 	}
-	if !fsscan.BudgetRemains(ctx, deadline) {
+	if !query.budgetRemains(ctx, deadline) {
 		return beforeListing()
 	}
 	// The prefix is probed as a home is: its storage decides what is cached and where a link may
@@ -93,7 +93,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 	if storage == fsscan.ClassAbsent {
 		return nil
 	}
-	if !fsscan.BudgetRemains(ctx, deadline) {
+	if !query.budgetRemains(ctx, deadline) {
 		return beforeListing()
 	}
 	switch storage {
@@ -159,7 +159,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		candidates = append(candidates, candidate{entry, owned})
 	}
 	for index, next := range candidates {
-		if !fsscan.BudgetRemains(ctx, deadline) {
+		if !query.budgetRemains(ctx, deadline) {
 			// Under each account with an entry left unread, once, so a `user =` query keeps it.
 			stopped := budgetRow(ctx)
 			stopped.Entry.Directory = dir
