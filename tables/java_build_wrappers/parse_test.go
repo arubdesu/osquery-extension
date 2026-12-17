@@ -510,7 +510,9 @@ func TestMavenChecksumReadersDisagree(t *testing.T) {
 
 // TestANULInAnotherKey: a NUL byte decides nothing for a key unless the line is that key once a
 // shell drops the NUL or ends the line at it, so distributionUrlBackup with a NUL leaves the
-// distributionUrl the readers agree on reported.
+// distributionUrl the readers agree on reported. macOS /bin/sh, bash 3.2.57, ends a line at a NUL,
+// so distributionUrl<NUL>Backup=... is an empty distributionUrl there and only-mvnw stops, while
+// dash reads the earlier URL: the readers disagree.
 func TestANULInAnotherKey(t *testing.T) {
 	for name, data := range map[string]string{
 		"NUL in the value":   "distributionUrlBackup=unused\x00\n",

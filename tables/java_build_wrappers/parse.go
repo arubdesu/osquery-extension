@@ -533,7 +533,8 @@ func withoutSpace(value []byte) []byte {
 
 // shellMayFindValue reports whether a line ended by a line feed that has a NUL byte is the key
 // with a value that is not empty once its NUL bytes and whitespace are removed, and no later line
-// without a NUL byte is the key. A shell drops a NUL byte or ends the line at it, so a script may
+// without a NUL byte is the key. A shell drops a NUL byte or ends the line at it (shellReading
+// names which), so a script may
 // read that line as the key and run its value, which shellReading leaves unset and undecided.
 // Every shell reads a later line without one as the key, and the last line that sets it wins.
 func shellMayFindValue(data []byte, key string) bool {
@@ -581,9 +582,11 @@ func nextLine(data []byte) (line, rest []byte) {
 // at it. decided is false when the shells may read the line differently: a value that starts or
 // ends with =, which POSIX shells split differently, a byte outside ASCII, which `tr` classes by
 // locale, or a NUL byte in a line whose key is the key once its NUL bytes are dropped or once the
-// line ends at its first NUL, since shells do one or the other, so `wrapperSha256Sum<NUL>=x` can
-// be an empty wrapperSha256Sum, which skips the check. A NUL in a line that is another key either
-// way, such as distributionUrlBackup, decides nothing for this one.
+// line ends at its first NUL, since shells do one or the other: dash, ksh93 and bash 4.3 and
+// later drop it, and bash 3.2.57, which is /bin/sh on macOS and runs the scripts' #!/bin/sh,
+// ends the line at it, so `distributionUrl<NUL>Backup=x` there sets an empty distributionUrl and
+// `wrapperSha256Sum<NUL>=x` an empty wrapperSha256Sum, which skips the check. A NUL in a line
+// that is another key either way, such as distributionUrlBackup, decides nothing for this one.
 func shellReading(data []byte, key string, first bool) (value string, set, decided bool) {
 	decided = true
 	for len(data) > 0 {
