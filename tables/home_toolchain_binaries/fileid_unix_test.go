@@ -82,3 +82,23 @@ func TestALinkReplacedWhileItIsReadIsReportedChanged(t *testing.T) {
 		}
 	}
 }
+
+// TestAFullCacheEvictsOneEntry: storing into a full cache makes room by removing one entry, not
+// every entry, so a query that visits one file more than the cache holds still finds the rest
+// cached on the next query.
+func TestAFullCacheEvictsOneEntry(t *testing.T) {
+	clearCache()
+	defer clearCache()
+	for inode := range int64(maxCachedInspections) {
+		store(fileID{inode: inode}, true, inspection{complete: true})
+	}
+	store(fileID{inode: maxCachedInspections}, true, inspection{complete: true})
+	cacheMutex.Lock()
+	size := len(cache)
+	_, kept := cache[fileID{inode: maxCachedInspections}]
+	cacheMutex.Unlock()
+	if size != maxCachedInspections || !kept {
+		t.Errorf("cache holds %d entries, new one kept %v, want %d and kept", size, kept,
+			maxCachedInspections)
+	}
+}
