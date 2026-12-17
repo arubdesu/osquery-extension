@@ -450,12 +450,14 @@ func TestWhatIsBesideAGradleBundleIsReported(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		setup  func(t *testing.T, top string)
 		listed bool
-		want   projectscan.Warning
+		// unlisted allows the runtime to be missing, for a listing whose cap falls in directory order.
+		unlisted bool
+		want     projectscan.Warning
 	}{
 		"a bundle on a network filesystem": {
 			want: projectscan.Warning{Code: warnFolderElsewhere, Class: fsscan.ClassNetworkFilesystem,
 				Count: 1}},
-		"more entries than the cap": {listed: true,
+		"more entries than the cap": {listed: true, unlisted: true,
 			setup: func(t *testing.T, top string) {
 				for i := range maxNested {
 					testutil.WriteFile(t, filepath.Join(top, fmt.Sprintf("f%03d", i)), "")
@@ -502,8 +504,11 @@ func TestWhatIsBesideAGradleBundleIsReported(t *testing.T) {
 		rows := readFolder(t, home, gradle)
 		seams = saved
 		want := 1 + btoi(testCase.listed)
+		if testCase.unlisted && len(rows) == 1 {
+			want = 1
+		}
 		if len(rows) != want || rows[want-1].Warning != testCase.want ||
-			(testCase.listed && (rows[0].Entry.JavaHome != filepath.Join(bundle, bundleHome) ||
+			(want == 2 && (rows[0].Entry.JavaHome != filepath.Join(bundle, bundleHome) ||
 				rows[0].ScanComplete)) {
 			t.Errorf("%s: rows %+v, want %s the finding %+v", name, rows,
 				map[bool]string{true: "the runtime incomplete and", false: "only"}[testCase.listed],
