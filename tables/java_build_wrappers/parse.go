@@ -530,22 +530,27 @@ func withoutSpace(value []byte) []byte {
 }
 
 // shellMayFindValue reports whether a line ended by a line feed that has a NUL byte is the key
-// with a value that is not empty once its NUL bytes and whitespace are removed. A shell drops a
-// NUL byte or ends the line at it, so a script may read that line as the key and run its value,
-// which shellReading leaves unset and undecided.
+// with a value that is not empty once its NUL bytes and whitespace are removed, and no later line
+// without a NUL byte is the key. A shell drops a NUL byte or ends the line at it, so a script may
+// read that line as the key and run its value, which shellReading leaves unset and undecided.
+// Every shell reads a later line without one as the key, and the last line that sets it wins.
 func shellMayFindValue(data []byte, key string) bool {
+	may := false
 	for rest := data; bytes.IndexByte(rest, '\n') >= 0; {
 		var line []byte
 		line, rest = nextLine(rest)
 		if bytes.IndexByte(line, 0) < 0 {
+			if lineKey, _, _ := bytes.Cut(line, []byte("=")); string(lineKey) == key {
+				may = false
+			}
 			continue
 		}
 		lineKey, value, _ := bytes.Cut(withoutNUL(line), []byte("="))
 		if string(lineKey) == key && len(withoutSpace(value)) > 0 {
-			return true
+			may = true
 		}
 	}
-	return false
+	return may
 }
 
 // hexDigits are the characters of a \uXXXX escape.

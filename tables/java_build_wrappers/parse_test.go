@@ -627,6 +627,12 @@ func TestEscapedCredentials(t *testing.T) {
 		findingCodes(nul)[warnReadersDiffer] == 0 {
 		t.Errorf("NUL in the key: got %+v, findings %v", nul, nul.Findings)
 	}
+	// A later empty distributionUrl is the last one every shell reads, so no reader finds a URL.
+	cleared := parseMaven([]byte("distributionUrl\x00=https://h.example.com/apache-maven-3.9.6-bin.zip\ndistributionUrl=\n"))
+	if !cleared.Unusable || len(cleared.Findings) != 1 ||
+		cleared.Findings[0].Code != warnPropertiesRefused {
+		t.Errorf("NUL key cleared later: got %+v", cleared)
+	}
 	if parsedFile := parseGradle([]byte("distributionUrl=https://h.example.com/a.zip?%74oken=x\n")); !parsedFile.Value.entry.URLCredential {
 		t.Errorf("gradle percent escape: got %+v", parsedFile.Value.entry)
 	}
