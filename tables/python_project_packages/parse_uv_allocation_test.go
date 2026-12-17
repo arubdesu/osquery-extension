@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,7 +30,8 @@ func uvRecord(index int) string {
 // TestUVDecodeAndParseAllocation: a uv.lock of package records as uv writes them, as many as the
 // pre-scan limits, the decode estimate and the lock file size allow, is decoded and parsed, every
 // package listed, with decoding and parsing together allocating at most the decode estimate and
-// the cap. apache/airflow's uv.lock, decoded and parsed, allocates about 61% of its estimate.
+// the cap. apache/airflow's uv.lock allocates about 52 MiB to decode and about 73 MiB to decode
+// and parse, about 60% of its 120 MiB estimate.
 func TestUVDecodeAndParseAllocation(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation, so the run without it checks these")
@@ -68,5 +70,45 @@ func TestUVDecodeAndParseAllocation(t *testing.T) {
 	if allocated > uint64(estimate) || allocated > maxDecodeAllocation {
 		t.Errorf("allocated %d bytes, want at most the estimate %d and %d", allocated, estimate,
 			maxDecodeAllocation)
+	}
+}
+
+// TestUVLongVersionAllocation: a long version, in a package and in many wheel file names, and a
+// wheel file name of many `-`, are read a part at a time, so reading them allocates at most twice
+// the decode estimate. Splitting them into slices, and reading a wheel's filename twice,
+// allocated seven to nine times the estimate.
+func TestUVLongVersionAllocation(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	lock := func(version string, filenames ...string) []byte {
+		var built strings.Builder
+		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
+			"version = \"" + version + "\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n")
+		for _, filename := range filenames {
+			built.WriteString("{ filename = \"" + filename + "\" },\n")
+		}
+		built.WriteString("]\n")
+		return []byte(built.String())
+	}
+	wheels := func(version string, count int) []string {
+		return slices.Repeat([]string{"a-" + version + "-py3-none-any.whl"}, count)
+	}
+	short, long := "1."+strings.Repeat("0.", 380)+"1", "1."+strings.Repeat("0.", 500000)+"1"
+	for name, data := range map[string][]byte{
+		"many wheels":    lock(short, wheels(short, 10000)...),
+		"one long wheel": lock(long, wheels(long, 1)...),
+		"many hyphens":   lock("1.0", "a"+strings.Repeat("-", 4<<20)+".whl"),
+	} {
+		estimate := tomlDecodeBytes(data)
+		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes {
+			t.Fatalf("%s: past a limit, want one that is decoded", name)
+		}
+		result, allocated := allocatedBy(parseUV, data)
+		t.Logf("%s: %d MiB estimated, %d MiB allocated", name, estimate>>20, allocated>>20)
+		if len(result.Entries) != 0 || allocated > 2*uint64(estimate) {
+			t.Errorf("%s: %d entries, %d bytes allocated, want none listed and at most %d",
+				name, len(result.Entries), allocated, 2*estimate)
+		}
 	}
 }

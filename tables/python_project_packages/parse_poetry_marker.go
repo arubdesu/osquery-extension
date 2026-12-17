@@ -51,6 +51,13 @@ func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
 	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]int{}, forms: forms,
 		dependency: dependency}
 	syntax = parser.marker()
+	// Poetry builds no comparison from a text lark refuses, so its forms are kept only when lark
+	// parses it.
+	if syntax {
+		for key, form := range parser.staged {
+			forms[key] |= form
+		}
+	}
 	ok = syntax && !parser.invalid
 	for class, items := range parser.merges {
 		if len(items) < 2 && !slices.Contains(nested, class) {
@@ -100,7 +107,10 @@ type poetryMarkerParser struct {
 	invalid    bool
 	dependency bool
 	merges     map[string]map[string]int
-	forms      map[string]uint8
+	// forms are the file's forms read before this text, and staged this text's, which are added
+	// to forms once the whole text parses.
+	forms  map[string]uint8
+	staged map[string]uint8
 }
 
 func (parser *poetryMarkerParser) skip() {
@@ -216,10 +226,13 @@ func (parser *poetryMarkerParser) item() bool {
 			if !nameFirst {
 				form = 2
 			}
-			if parser.forms[key]|form == 3 {
+			if parser.forms[key]|parser.staged[key]|form == 3 {
 				parser.unchecked = true
 			}
-			parser.forms[key] |= form
+			if parser.staged == nil {
+				parser.staged = map[string]uint8{}
+			}
+			parser.staged[key] |= form
 		}
 	}
 	return true

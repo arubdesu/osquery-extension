@@ -234,6 +234,15 @@ func TestPoetryMarkerSharedForms(t *testing.T) {
 			t.Errorf("%s: %d unchecked, want %d", name, result.Unchecked, testCase.want)
 		}
 	}
+	// Poetry builds no comparison from a text lark refuses, so its forms leave a later text
+	// checked, while one lark parses leaves it unchecked.
+	for first, want := range map[string]bool{`os_name in "a" and`: false, `os_name in "a"`: true} {
+		forms := map[string]uint8{}
+		poetryMarkerShared(first, forms)
+		if _, unchecked := poetryMarkerShared(`"a" in os_name`, forms); unchecked != want {
+			t.Errorf("after %q: unchecked %v, want %v", first, unchecked, want)
+		}
+	}
 }
 
 // TestPoetryMarkerIsBounded: a marker as deep or as long as the largest lock file this table reads

@@ -145,6 +145,54 @@ func TestUVRepeatedDeclarationsAreBounded(t *testing.T) {
 	}
 }
 
+// TestUVUncertainGroupsAreBounded: a declaration with many groups that may name any of many
+// records is checked against each record until one group is missing, so a file whose groups
+// declare a name thousands of records have reads about as fast as one whose groups declare a
+// name one record has. Before the check stopped, the first took about 16 times as long.
+func TestUVUncertainGroupsAreBounded(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector changes the timing")
+	}
+	const count = 9000
+	build := func(declared string) []byte {
+		prefix := strings.Repeat("g", 110)
+		var built strings.Builder
+		built.WriteString("version = 1\nrequires-python = \">=3.9\"\n\n[manifest.dependency-groups]\n")
+		for index := range count {
+			built.WriteString(prefix + "s" + strconv.Itoa(index) + " = [{ name = \"" + declared +
+				"\", marker = \"os_name == 'posix'\" }]\n")
+		}
+		for index := range maxGroupsPerItem {
+			built.WriteString(prefix + "p" + strconv.Itoa(index) + " = [{ name = \"" + declared +
+				"\" }]\n")
+		}
+		built.WriteString("\n[[package]]\nname = \"b\"\nversion = \"1.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\n")
+		for index := range count {
+			built.WriteString("\n[[package]]\nname = \"a\"\nversion = \"" + strconv.Itoa(index+1) +
+				".0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")
+		}
+		return []byte(built.String())
+	}
+	// fastest returns the shortest of three reads, so one slow read does not fail the test.
+	fastest := func(data []byte) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for range 3 {
+			start := time.Now()
+			if result := parseUV(data); len(result.Entries) != count+1 {
+				t.Fatalf("%d entries, want %d", len(result.Entries), count+1)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	many, one := fastest(build("a")), fastest(build("b"))
+	t.Logf("%v with %d records, %v with one", many, count, one)
+	if many > 5*one {
+		t.Errorf("%v with %d records, more than five times the %v with one", many, count, one)
+	}
+}
+
 // TestUVDependencyResolution: a declaration that does not pick one package as uv reads it, or
 // picks one the file does not have, makes the file malformed, and one that names its version and
 // source is read.
@@ -1153,6 +1201,19 @@ func TestPipenvCategoryBudget(t *testing.T) {
 	if _, listed := byName(result)["demo@1.0"]; listed || !result.Truncated || !result.RecordCapReached {
 		t.Errorf("demo@1.0 listed %v, truncated %v, record cap %v, want a truncated result without it",
 			listed, result.Truncated, result.RecordCapReached)
+	}
+}
+
+// TestPipenvPythonLiteralListIsNotDecoded: a top level that is not an object, with a NaN, is
+// refused as malformed with no line and without decoding its items.
+func TestPipenvPythonLiteralListIsNotDecoded(t *testing.T) {
+	data := []byte("[NaN" + strings.Repeat(",{}", 1<<20) + "]")
+	result, allocated := allocatedBy(parsePipenv, data)
+	if !result.Malformed || result.NumberUnreadable || result.ErrorLine != 0 || len(result.Entries) != 0 {
+		t.Errorf("%+v, want malformed with no line", result)
+	}
+	if limit := uint64(4*len(data)) + 1<<20; !raceEnabled && allocated > limit {
+		t.Errorf("allocated %d bytes for a %d-byte file, want at most %d", allocated, len(data), limit)
 	}
 }
 

@@ -822,44 +822,65 @@ func pep440Key(version string) string {
 		}
 		return trimmed
 	}
-	release := strings.Split(parts[2], ".")
-	for index := range release {
-		release[index] = number(release[index])
+	// The key is written a segment at a time, so a long release or local label is not copied into
+	// a slice. A run of zero release segments is written only when a nonzero one follows, so the
+	// trailing zeros are dropped, while the first segment is always kept.
+	// The key is at most a few bytes longer than the version: an implicit epoch or number, and
+	// `.post` for `-`, are the most it adds.
+	var key strings.Builder
+	key.Grow(len(version) + 32)
+	key.WriteString(number(parts[1]))
+	key.WriteByte('!')
+	first, zeros := true, 0
+	for segment := range strings.SplitSeq(parts[2], ".") {
+		segment = number(segment)
+		switch {
+		case first:
+			key.WriteString(segment)
+			first = false
+		case segment == "0":
+			zeros++
+		default:
+			for range zeros {
+				key.WriteString(".0")
+			}
+			key.WriteByte('.')
+			key.WriteString(segment)
+			zeros = 0
+		}
 	}
-	for len(release) > 1 && release[len(release)-1] == "0" {
-		release = release[:len(release)-1]
-	}
-	key := number(parts[1]) + "!" + strings.Join(release, ".")
 	if parts[3] != "" {
 		letter := map[string]string{"alpha": "a", "a": "a", "beta": "b", "b": "b"}[strings.ToLower(parts[3])]
 		if letter == "" {
 			letter = "rc"
 		}
-		key += letter + number(parts[4])
+		key.WriteString(letter + number(parts[4]))
 	}
 	switch {
 	case parts[5] != "":
-		key += ".post" + number(parts[5])
+		key.WriteString(".post" + number(parts[5]))
 	case parts[6] != "":
-		key += ".post" + number(parts[7])
+		key.WriteString(".post" + number(parts[7]))
 	}
 	if parts[8] != "" {
-		key += ".dev" + number(parts[9])
+		key.WriteString(".dev" + number(parts[9]))
 	}
 	if parts[10] != "" {
-		local := strings.FieldsFunc(strings.ToLower(parts[10]), func(char rune) bool {
-			return char == '-' || char == '_' || char == '.'
-		})
+		separator := byte('+')
 		// A local segment of digits that fits 64 bits compares as a number, and any other as
 		// text, leading zeros kept (`parse_local` in crates/uv-pep440/src/version.rs).
-		for index, segment := range local {
+		for segment := range strings.FieldsFuncSeq(strings.ToLower(parts[10]), func(char rune) bool {
+			return char == '-' || char == '_' || char == '.'
+		}) {
 			if _, err := strconv.ParseUint(segment, 10, 64); err == nil {
-				local[index] = number(segment)
+				segment = number(segment)
 			}
+			key.WriteByte(separator)
+			key.WriteString(segment)
+			separator = '.'
 		}
-		key += "+" + strings.Join(local, ".")
 	}
-	return key
+	return key.String()
 }
 
 // tomlLimits scans a TOML document once, outside strings and comments, and returns the first limit
@@ -921,7 +942,7 @@ func tomlLimits(data []byte) int {
 // estimates it before the file is decoded. The estimate is an upper bound on what BurntSushi/toml
 // v1.6.0 allocates, so no file that passes allocates more. apache/airflow's uv.lock, 3.3 MB and
 // the largest of 42 real lock files measured, is estimated at about 120 MiB and allocates about
-// 52 MiB.
+// 52 MiB to decode.
 const maxTOMLDecodeBytes = 256 << 20
 
 // What the decoder allocates, as tomlDecodeBytes charges it. Every key, table header, inline table

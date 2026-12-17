@@ -1161,10 +1161,14 @@ func malformedJSON(data []byte) (parseResult, bool) {
 	}
 	// Python's json reads `NaN`, `Infinity` and `-Infinity` (allow_nan), which pipenv's encoder
 	// writes, so a file that is JSON with them as numbers has a number this scan does not read.
-	// pipenv fails on a top level that is not an object, so a literal in one is malformed.
+	// pipenv fails on a top level that is not an object, so a literal in one is malformed, with
+	// no syntax error line, as for any other valid document that is not an object. It is refused
+	// without a decode, which for a large list would build every item.
 	substituted, first := pythonJSONLiterals(data)
-	object := bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{"))
-	if first >= 0 && object && json.Valid(substituted) {
+	if first >= 0 && json.Valid(substituted) {
+		if !bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) {
+			return parseResult{Malformed: true}, true
+		}
 		return parseResult{NumberUnreadable: true,
 			ErrorLine: 1 + bytes.Count(data[:first], []byte("\n"))}, true
 	}
@@ -1373,7 +1377,8 @@ func pythonTrue(value any) bool {
 
 // pipenvUnreadHashes reads the hashes of a package from a repository, file or path, which
 // pipenv does not read, so a value that is not a list of strings is a dropped value and not a
-// malformed entry.
+// malformed entry. A `null` value has no hash to drop, so it reads as no list, while a `null`
+// item is not a string.
 func pipenvUnreadHashes(value json.RawMessage) checkedList {
 	var items []json.RawMessage
 	if jsonNull(value) {
@@ -1386,7 +1391,7 @@ func pipenvUnreadHashes(value json.RawMessage) checkedList {
 	dropped := false
 	for _, item := range items {
 		var hash string
-		if json.Unmarshal(item, &hash) != nil {
+		if jsonNull(item) || json.Unmarshal(item, &hash) != nil {
 			dropped = true
 			continue
 		}

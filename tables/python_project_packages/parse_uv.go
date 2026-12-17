@@ -414,19 +414,26 @@ func uvWheelVersion(wheel map[string]any) (string, bool, bool) {
 		}
 	}
 	filename, hasFilename := wheel["filename"].(string)
-	_, ok, filenameUnchecked := uvWheelFilename(filename)
+	filenameVersion, ok, filenameUnchecked := uvWheelFilename(filename)
 	if hasFilename && !ok {
 		return "", false, false
 	}
-	name := filename
-	if location, isURL := wheel["url"].(string); isURL {
+	location, isURL := wheel["url"].(string)
+	path, isPath := wheel["path"].(string)
+	// A wheel named by its filename alone has the version already read, and one with no name is
+	// refused.
+	if !isURL && !isPath {
+		return filenameVersion, hasFilename, filenameUnchecked
+	}
+	var name string
+	if isURL {
 		location, _, _ = strings.Cut(location, "#")
 		location, _, _ = strings.Cut(location, "?")
 		name = location[strings.LastIndexByte(location, '/')+1:]
 		if decoded, err := url.PathUnescape(name); err == nil {
 			name = decoded
 		}
-	} else if path, isPath := wheel["path"].(string); isPath {
+	} else {
 		var named, unsure bool
 		if name, named, unsure = rustFileName(path, backslashSeparates); !named {
 			return "", false, false
@@ -435,8 +442,6 @@ func uvWheelVersion(wheel map[string]any) (string, bool, bool) {
 		if unsure {
 			return "", true, true
 		}
-	} else if !hasFilename {
-		return "", false, false
 	}
 	version, ok, unchecked := uvWheelFilename(name)
 	return version, ok, unchecked || (hasFilename && filenameUnchecked)
@@ -481,7 +486,8 @@ func rustFileName(path string, backslashSeparates bool) (string, bool, bool) {
 // such a tag with a `+` is reported as unchecked, the third result, and so is a variant label.
 func uvWheelFilename(name string) (string, bool, bool) {
 	stem, isWheel := strings.CutSuffix(name, ".whl")
-	parts := strings.Split(stem, "-")
+	// Eight parts at most are split off, so a name of many `-` is refused without a slice of them.
+	parts := strings.SplitN(stem, "-", 8)
 	if !isWheel || len(parts) < 5 || len(parts) > 7 || !nameRe.MatchString(parts[0]) ||
 		!uvPEP440(parts[1]) {
 		return "", false, false
@@ -558,16 +564,17 @@ func uvVersionNumbers(version string) bool {
 	if parts == nil {
 		return true
 	}
-	numbers := append(strings.Split(parts[2], "."), parts[1], parts[4], parts[5], parts[7], parts[9])
-	for _, digits := range numbers {
-		if digits == "" {
-			continue
-		}
-		if number, err := strconv.ParseUint(digits, 10, 64); err != nil || number == math.MaxUint64 {
+	fits := func(digits string) bool {
+		number, err := strconv.ParseUint(digits, 10, 64)
+		return digits == "" || (err == nil && number != math.MaxUint64)
+	}
+	// The release is read a segment at a time, so a long one is not copied into a slice.
+	for digits := range strings.SplitSeq(parts[2], ".") {
+		if !fits(digits) {
 			return false
 		}
 	}
-	return true
+	return fits(parts[1]) && fits(parts[4]) && fits(parts[5]) && fits(parts[7]) && fits(parts[9])
 }
 
 // uvKey is a package or dependency as uv compares them: its name normalized as PEP 503 defines
@@ -2169,7 +2176,12 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			if dependencyTypeRank[each.dependencyType] > dependencyTypeRank[found.dependencyType] {
 				found.dependencyType, found.declarationWithheld = "", true
 			}
+			// The groups are distinct and found has at most maxGroupsPerItem, so the loop stops
+			// after at most that many and one more.
 			for group := range each.groups {
+				if found.declarationWithheld {
+					break
+				}
 				if !slices.Contains(found.groups.values, group) {
 					found.declarationWithheld = true
 				}
