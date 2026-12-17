@@ -753,7 +753,8 @@ func TestMavenToolTheReadersChooseDifferently(t *testing.T) {
 }
 
 // TestFIPSOnlyKeepsRows: with GODEBUG=fips140=only MD5 is refused, so a Gradle row is listed
-// without its directory name, counted in values_dropped, and a Maven row is unaffected. The
+// without its directory name, counted in distribution_hash_unavailable and not in
+// values_dropped, which names the URL's form, and a Maven row is unaffected. The
 // mode is fixed at startup, so the test runs itself again with it set.
 func TestFIPSOnlyKeepsRows(t *testing.T) {
 	if os.Getenv("JAVA_BUILD_WRAPPERS_FIPS_CHILD") == "" {
@@ -766,7 +767,7 @@ func TestFIPSOnlyKeepsRows(t *testing.T) {
 	}
 	gradle := parseGradle([]byte("distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip\n"))
 	if gradle.Value.entry.Hash != "" || gradle.Value.entry.Version != "8.5" ||
-		findingCodes(gradle)[warnValuesDropped] != 1 {
+		len(gradle.Findings) != 1 || gradle.Findings[0].Code != warnHashUnavailable {
 		t.Errorf("gradle: got %+v, findings %v", gradle.Value.entry, gradle.Findings)
 	}
 	maven := parseMaven([]byte("distributionUrl=" + mavenURL + "\n"))

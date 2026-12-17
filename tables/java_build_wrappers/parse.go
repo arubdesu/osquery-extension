@@ -215,7 +215,12 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 		dropped++
 	}
 	entry.Hash = url.gradleHash
-	if entry.Hash == "" {
+	// A hash MD5 cannot compute here is not a problem with the URL, so it is not counted with the
+	// values the URL's form drops.
+	var findings []projectscan.Warning
+	if url.gradleHashUnavailable {
+		findings = append(findings, projectscan.Warning{Code: warnHashUnavailable})
+	} else if entry.Hash == "" {
 		dropped++
 	}
 	// A name the stock rule does not read, such as a private mirror's, lists no version, which is
@@ -236,7 +241,7 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 		}
 	}
 	return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true},
-		Findings: droppedFinding(dropped)}
+		Findings: append(droppedFinding(dropped), findings...)}
 }
 
 // readDistributionName sets the entry's distribution name when the URL was read and the name can

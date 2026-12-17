@@ -26,6 +26,9 @@ type distributionURL struct {
 	// gradleHash is the directory name the Gradle wrapper derives from the URL, or empty when
 	// readURL cannot derive it exactly.
 	gradleHash string
+	// gradleHashUnavailable is set when the URL is one the name can be derived from, but MD5 is
+	// not available in this process, as with GODEBUG=fips140=only.
+	gradleHashUnavailable bool
 	// segment is the last segment of the path, percent-decoded as URI.getPath decodes it, or
 	// empty when the path cannot be read exactly. It is the file name the Gradle wrapper takes.
 	segment string
@@ -151,6 +154,7 @@ func parseURL(raw string, gradle bool) distributionURL {
 			rebuilt += "?" + query
 		}
 		result.gradleHash = gradleURLHash(rebuilt)
+		result.gradleHashUnavailable = result.gradleHash == ""
 	}
 	return result
 }

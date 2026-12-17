@@ -19,6 +19,7 @@ const (
 	warnInstallUndecided    warnCode = "distribution_install_undecided"
 	warnVersionDiffers      warnCode = "distribution_version_differs"
 	warnDistsElsewhere      warnCode = "wrapper_dists_stored_elsewhere"
+	warnHashUnavailable     warnCode = "distribution_hash_unavailable"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for wrappers, and
@@ -54,6 +55,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"reported",
 	warnVersionDiffers: "a distribution in this folder has names or files that state different " +
 		"versions, so the versions that disagree are not reported",
+	warnHashUnavailable: "this process cannot compute MD5, as under GODEBUG=fips140=only, so " +
+		"distribution_hash, the directory name the Gradle wrapper derives from the URL, is not " +
+		"reported, and the row does not join its home row, whatever the URL is",
 	warnDistsElsewhere: "recorded project distributions in this folder are stored with a cloud " +
 		"storage provider, or on a network or userspace filesystem unlike this account's home, and " +
 		"were not read, so they are not listed",
