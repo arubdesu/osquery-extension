@@ -447,7 +447,7 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 	}
 	var record fetchRecord
 	var firstLocation string
-	lines, forMerge := 0, false
+	lines, forMerge, ambiguous := 0, false, false
 	// Every line is matched, a blank one after the last line feed included.
 	for more := true; more; {
 		var line string
@@ -458,7 +458,7 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		}
 		rev, location, clear := splitNote(match[3])
 		if !clear {
-			record.dropped++
+			ambiguous = true
 		} else if location == "" {
 			// git always writes the location it fetched from.
 			return fetchRecord{}, false
@@ -475,6 +475,12 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 	}
 	if lines > 1 || !forMerge {
 		record.rev = ""
+	} else if ambiguous {
+		// The revision of the one for-merge line is not read.
+		record.dropped++
+	}
+	if ambiguous {
+		firstLocation = ""
 	}
 	if record.rev != "" && !validRev(record.rev) {
 		record.rev = ""
@@ -496,8 +502,9 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 
 // splitNote separates a FETCH_HEAD note from the location after it. git writes a ref name with a
 // `'` in it as it is, so the name ends at the `' of ` git writes after it, the only one in the text
-// unless the name or the location contains one too. Then the split is not clear, and neither is
-// returned.
+// unless the name or the location contains one too. Then the split is not clear, no revision is
+// returned, and the location returned is the text after the last `' of `, which is the same on
+// every line that names the same location.
 func splitNote(text string) (rev, location string, clear bool) {
 	for _, prefix := range []string{"branch '", "tag '", "remote-tracking branch '", "'"} {
 		rest, found := strings.CutPrefix(text, prefix)
@@ -511,7 +518,7 @@ func splitNote(text string) (rev, location string, clear bool) {
 			name, after, _ := strings.Cut(rest, "' of ")
 			return name, after, true
 		}
-		return "", "", false
+		return "", rest[strings.LastIndex(rest, "' of ")+len("' of "):], false
 	}
 	return "", text, true
 }

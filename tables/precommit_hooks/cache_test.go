@@ -434,6 +434,13 @@ func TestParseFetchHead(t *testing.T) {
 		{commitA + "\t\ttag 'v1'x' of https://github.com/org/hooks.git\n", kindRemote, "github.com", "", 1, true},
 		// Two `' of ` leave the split unclear, so neither the revision nor the location is read.
 		{commitA + "\t\ttag 'v1' of x' of https://github.com/org/hooks.git\n", "", "", "", 2, true},
+		// On a not-for-merge line, or on several lines, only the location is not read.
+		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n", "", "", "", 1, true},
+		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/a' of b\n",
+			"", "", "", 1, true},
+		// Lines that end in different text name different locations.
+		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/c' of d\n",
+			"", "", "", 0, false},
 		// git always writes a location.
 		{commitA + "\t\ttag 'v1' of \n", "", "", "", 0, false},
 		{commitA + "\t\t\n", "", "", "", 0, false},
