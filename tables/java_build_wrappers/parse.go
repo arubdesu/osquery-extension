@@ -432,14 +432,15 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 		}
 	}
 	text, _ := powerShellText(data)
+	ansi := powerShellANSI(data)
 	for rest := text; len(rest) > 0; {
 		var line []byte
 		line, rest = nextLine(rest)
 		name, value, hasEquals := bytes.Cut(line, []byte("="))
-		if !hasEquals || !bytes.EqualFold(bytes.TrimSpace(name), []byte(keyDistributionURL)) {
+		if !hasEquals || !bytes.EqualFold(powerShellTrim(name, ansi), []byte(keyDistributionURL)) {
 			continue
 		}
-		value = bytes.TrimSpace(value)
+		value = powerShellTrim(value, ansi)
 		if len(value) > 0 && credential(value, "") {
 			return true
 		}
@@ -640,6 +641,40 @@ func powerShellText(data []byte) (text []byte, transcoded bool) {
 	return bytes.TrimPrefix(data, utf8BOM), false
 }
 
+// powerShellANSI reports whether the file starts with no byte order mark Get-Content detects.
+// only-mvnw.cmd runs powershell.exe, Windows PowerShell 5.1, whose Get-Content reads such a file
+// in the system's ANSI code page (Encoding.Default on .NET Framework), where PowerShell 7 reads
+// it as UTF-8.
+func powerShellANSI(data []byte) bool {
+	for _, bom := range [][]byte{utf8BOM, []byte("\xff\xfe"), []byte("\xfe\xff"), []byte("\x00\x00\xfe\xff")} {
+		if bytes.HasPrefix(data, bom) {
+			return false
+		}
+	}
+	return true
+}
+
+// powerShellTrim removes the whitespace String.Trim removes from text PowerShell read, as UTF-8.
+// In a file read in the ANSI code page (ansi) it also removes the byte 0xA0, which every
+// single-byte Windows ANSI code page decodes as U+00A0, a character String.Trim removes. The
+// UTF-8 whitespace that PowerShell 7 trims is removed as well, so a line counts as setting a key
+// when either version reads it so.
+func powerShellTrim(text []byte, ansi bool) []byte {
+	for {
+		trimmed := bytes.TrimSpace(text)
+		for ansi && len(trimmed) > 0 && trimmed[0] == 0xa0 {
+			trimmed = trimmed[1:]
+		}
+		for ansi && len(trimmed) > 0 && trimmed[len(trimmed)-1] == 0xa0 {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if len(trimmed) == len(text) {
+			return trimmed
+		}
+		text = trimmed
+	}
+}
+
 func decodeUTF16(data []byte, order binary.ByteOrder) []byte {
 	units := make([]uint16, 0, len(data)/2)
 	for index := 0; index+1 < len(data); index += 2 {
@@ -681,7 +716,7 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 		}
 		return true
 	}
-	count := 0
+	count, ansi := 0, powerShellANSI(data)
 	for rest, first := data, true; len(rest) > 0; first = false {
 		var line []byte
 		line, rest = nextLine(rest)
@@ -690,7 +725,7 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 			read = bytes.TrimPrefix(line, utf8BOM)
 		}
 		name, _, hasEquals := bytes.Cut(read, []byte("="))
-		if !bytes.EqualFold(bytes.TrimSpace(name), []byte(key)) {
+		if !bytes.EqualFold(powerShellTrim(name, ansi), []byte(key)) {
 			continue
 		}
 		count++
@@ -710,10 +745,11 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 func powerShellFindsValue(data []byte, key string) bool {
 	found, count := false, 0
 	text, _ := powerShellText(data)
+	ansi := powerShellANSI(data)
 	for rest := text; len(rest) > 0; {
 		var line []byte
 		line, rest = nextLine(rest)
-		line = bytes.TrimSpace(line)
+		line = powerShellTrim(line, ansi)
 		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
@@ -722,9 +758,9 @@ func powerShellFindsValue(data []byte, key string) bool {
 		if !hasEquals || len(name) == 0 {
 			return false
 		}
-		if bytes.EqualFold(bytes.TrimSpace(name), []byte(key)) {
+		if bytes.EqualFold(powerShellTrim(name, ansi), []byte(key)) {
 			count++
-			found = len(bytes.TrimSpace(value)) > 0
+			found = len(powerShellTrim(value, ansi)) > 0
 		}
 	}
 	return found && count == 1

@@ -344,6 +344,12 @@ func TestMavenReadersOnWindows(t *testing.T) {
 			host: "repo.maven.apache.org", wrapRecorded: "0"},
 		"checksum with a space before it": {data: "distributionUrl=" + url + "\ndistributionSha256Sum = " + sum + "\n",
 			host: "repo.maven.apache.org", wrapRecorded: "0"},
+		// Windows PowerShell 5.1 reads a file without a byte order mark in the ANSI code page,
+		// where 0xA0 is a no-break space that it trims.
+		"URL after an ANSI no-break space": {data: "\xa0distributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"checksum after an ANSI no-break space": {data: "distributionUrl=" + url + "\n\xa0distributionSha256Sum=" + sum + "\n",
+			host: "repo.maven.apache.org", wrapRecorded: "0"},
 		"wrapper checksum after a space FOR /F keeps": {data: "distributionUrl=" + url + "\nwrapperSha256Sum= " + sum + "\n",
 			host: "repo.maven.apache.org", distRecorded: "0"},
 	} {
@@ -513,6 +519,7 @@ func TestEscapedCredentials(t *testing.T) {
 		"PowerShell octal escape":         "DistributionUrl=https://alice:hunter2\\100corp.example.com/apache-maven-3.9.6-bin.zip\n",
 		"PowerShell \\n escape":           "DistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=1\\ntoken=secret\n",
 		"PowerShell \\cJ escape":          "DistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=1\\cJtoken=secret\n",
+		"PowerShell 5.1 trims 0xA0":       "distributionUrl=" + mavenURL + "\n\xa0DistributionUrl=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 		"NUL after a second key":          "distributionUrl=" + mavenURL + "\ndistributionUrl\x00=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 	} {
 		if parsedFile := parseMaven([]byte(data)); !parsedFile.Value.entry.URLCredential {
