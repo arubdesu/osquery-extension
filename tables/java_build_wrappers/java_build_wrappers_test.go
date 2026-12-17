@@ -627,12 +627,13 @@ func TestGradleVersionsThatDisagree(t *testing.T) {
 // candidate that is not a zip count in both distribution_version_differs and
 // distribution_install_undecided.
 func TestGradleReceiptDiffersAndLaterUnread(t *testing.T) {
-	lib := ".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5/lib/"
+	dir := ".gradle/wrapper/dists/gradle-8.5-bin/aaa111/"
 	got, found := homeRows(t, map[string]string{
-		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.ok": "",
-		lib + "gradle-launcher-8.5.jar":      "",
-		lib + "gradle-base-services-8.5.jar": jarWith(t, gradleReceiptEntry, "baseVersion=8.4\nversionNumber=8.5\n"),
-		lib + "gradle-core-8.5.jar":          "not a zip",
+		dir + "gradle-8.5-bin.zip.ok":                  "",
+		dir + "gradle-8.5/lib/gradle-launcher-8.5.jar": "",
+		dir + "gradle-8.5/lib/gradle-base-services-8.5.jar": jarWith(t, gradleReceiptEntry,
+			"baseVersion=8.4\nversionNumber=8.5\n"),
+		dir + "gradle-8.5/lib/gradle-core-8.5.jar": "not a zip",
 	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
 	if strings.Join(got, ",") != "aaa111   1 0" ||
 		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=1]") ||
