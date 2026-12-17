@@ -802,6 +802,7 @@ const topMarker = "<top>"
 func TestOneRuleForEachGradleDirectory(t *testing.T) {
 	gradle := homeLocations("darwin")[1]
 	asdf := homeLocations("darwin")[3]
+	mise := homeLocations("darwin")[4]
 	contentsRelease := filepath.Join(bundleHome, releaseFile)
 	for name, testCase := range map[string]struct {
 		loc   location
@@ -996,6 +997,20 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			dirs:     []string{"Contents", filepath.Join("Contents", "MacOS")},
 			links:    map[string]string{bundleHome: "MacOS/../.."},
 			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"asdf: an outside release link beside a bundle's Contents/Home release": {loc: asdf,
+			top: "zulu-17", files: map[string]string{filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease},
+			links:    map[string]string{filepath.Join("zulu-17.jdk", releaseFile): "/nonexistent/release"},
+			homes:    []string{filepath.Join("zulu-17.jdk", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"mise: an outside release link beside a subdirectory's Contents/Home release": {loc: mise,
+			top: "temurin-21", files: map[string]string{filepath.Join("jdk-21", contentsRelease): zuluRelease},
+			links:    map[string]string{filepath.Join("jdk-21", releaseFile): "/nonexistent/release"},
+			homes:    []string{filepath.Join("jdk-21", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"mise: a refused Contents/Home beside an outside link, with no runtime": {loc: mise,
+			top: "temurin-21", dirs: []string{"Contents"},
+			links: map[string]string{bundleHome: "/nonexistent/home", "other": "/nonexistent/other"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 2}}},
 		"asdf: a forwarding release link into an empty bundle": {loc: asdf, top: "broken-zulu",
 			dirs: []string{"zulu-17.jdk"},
 			links: map[string]string{releaseFile: filepath.Join("zulu-17.jdk", contentsRelease),

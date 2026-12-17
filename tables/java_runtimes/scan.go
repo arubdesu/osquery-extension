@@ -218,14 +218,14 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 			stopped = true
 			break
 		}
+		// Every link the entry refused is counted, beside a runtime or another finding too, because
+		// the runtime behind it is not read. An entry with nothing found and nothing refused has no
+		// home.
+		lost := refused + btoi(sawLink)
 		switch {
 		case loc.quiet:
-		// A refused home of the entry's own is counted beside a runtime found elsewhere in it too,
-		// because the runtime behind it is not read.
-		case len(found) > 0 || len(entryFindings) > 0 || subDropped > 0:
-			unfollowed += refused + btoi(sawLink)
-		case sawLink || refused > 0:
-			unfollowed += max(refused, 1)
+		case lost > 0 || len(found) > 0 || len(entryFindings) > 0 || subDropped > 0:
+			unfollowed += lost
 		default:
 			homeless++
 		}
@@ -500,13 +500,14 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			}
 			continue
 		}
+		// A refused home of the subdirectory stays counted when a deeper one has a runtime, because
+		// the runtime behind it is not read.
 		subLink := false
 		for _, home := range loc.homes {
 			rows, link, done, halted := rd.runtime(loc, filepath.Join(subRel, home))
 			subLink = subLink || link
 			if done || halted {
 				found = append(found, rows...)
-				subLink = false
 			}
 			if halted {
 				return found, findings, sawLink, refused, dropped, true
@@ -641,7 +642,7 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 		return halted
 	}
 	if stopped = own(bundleHome, true); stopped || done {
-		return found, findings, refused, 0, false, done, stopped
+		return found, findings, refused + btoi(link), 0, blocked, done, stopped
 	}
 	passed := 0
 	for _, name := range dir.subdirs {
