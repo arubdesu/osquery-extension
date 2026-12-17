@@ -374,3 +374,29 @@ func TestADataFileWithAnUnlistableNameGivesNoRow(t *testing.T) {
 		}
 	}
 }
+
+// TestALinkReplacedWithAnotherOwnerIsReportedChanged: a symbolic link whose owner differs from
+// the one its listing gave was replaced since the listing, such as a Homebrew prefix link of
+// alice's replaced by a root-owned link to a root-owned file, which the owner check on the
+// target passes, so neither the link nor its target is reported under alice.
+func TestALinkReplacedWithAnotherOwnerIsReportedChanged(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	path := filepath.Join(home, "go", "bin", "real")
+	testutil.WriteFile(t, path, "#!/bin/sh\n")
+	makeExecutable(t, path)
+	symlink(t, "real", filepath.Join(home, "go", "bin", "tool"))
+	uid, _ := testutil.Account()
+	state := newQueryState(nil, testSeams(), "linux")
+	for owner, changed := range map[string]bool{uid: false, "1" + uid: true} {
+		result, listed := state.inspectEntry(goAccount(home), fsscan.ClassNone, "go/bin",
+			fsscan.ListedEntry{Name: "tool", Kind: os.ModeSymlink, Owner: owner})
+		if changed && (!listed || result.Warning.Code != warnFileChanged ||
+			result.Entry.SHA256 != "" || result.Entry.LinkTarget != "" || result.ScanComplete) {
+			t.Errorf("listed owner %s: row %+v, want file_changed_during_read with nothing read",
+				owner, result)
+		}
+		if !changed && (result.Entry.LinkStatus != linkFollowed || result.Entry.SHA256 == "") {
+			t.Errorf("listed owner %s: row %+v, want the link followed", owner, result)
+		}
+	}
+}

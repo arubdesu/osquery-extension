@@ -149,7 +149,8 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 	rel := path.Join(dir, entry.Name)
 	if entry.Kind == os.ModeSymlink {
 		result.Entry.Type = typeSymlink
-		target, finding := query.followLink(account.Path, homeStorage, dir, entry.Name, &result.Entry)
+		target, finding := query.followLink(account.Path, homeStorage, dir, entry.Name, entry.Owner,
+			&result.Entry)
 		if finding.Code == warnLinkUnreadable && finding.Class == fsscan.ClassAbsent {
 			return row{}, false // removed since the listing, as a file is
 		}
@@ -191,18 +192,33 @@ func withValuesChecked(result row) row {
 
 // followLink reads a link's text and decides, as fsscan.FollowLinkText does, whether to read the
 // file it names: one hop, to a target inside the home, on storage like the home's. It returns
-// the target's path relative to the home when it is followed, and sets the link columns.
-func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, dir, name string,
-	entry *binaryEntry) (string, projectscan.Warning) {
+// the target's path relative to the home when it is followed, and sets the link columns. The
+// link's identity is read before and after its text, and a link that is not the one read both
+// times, or whose owner is not listedOwner, the owner its listing gave, was replaced since the
+// listing: in the Homebrew prefix, where the listed owner decides whose row it is, a root-owned
+// replacement would otherwise be reported under that owner. Its row has no link columns.
+func (query *queryState) followLink(home string, homeStorage fsscan.ErrClass, dir, name,
+	listedOwner string, entry *binaryEntry) (string, projectscan.Warning) {
 	if query.goos == "windows" {
 		// pkg/fsscan has no link reader on Windows, so a link is listed and not followed.
 		entry.LinkStatus = linkNotFollowed
 		return "", projectscan.Warning{}
 	}
-	text, err := fsscan.ReadLinkBeneath(home, filepath.FromSlash(dir), name)
+	before, err := linkIdentity(home, dir, name)
+	var text string
+	if err == nil {
+		text, err = fsscan.ReadLinkBeneath(home, filepath.FromSlash(dir), name)
+	}
+	if errors.Is(err, errNotLink) {
+		return "", projectscan.Warning{Code: warnFileChanged}
+	}
 	if err != nil {
 		entry.LinkStatus = linkNotFollowed
 		return "", projectscan.Warning{Code: warnLinkUnreadable, Class: fsscan.ClassifyError(err)}
+	}
+	if after, err := linkIdentity(home, dir, name); err != nil || after != before ||
+		(before.owner != "" && before.owner != listedOwner) {
+		return "", projectscan.Warning{Code: warnFileChanged}
 	}
 	entry.LinkTarget = text
 	target, result := fsscan.FollowLinkText(home, homeStorage, filepath.FromSlash(dir), text,

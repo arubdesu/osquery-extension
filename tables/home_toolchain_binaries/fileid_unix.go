@@ -3,10 +3,16 @@
 package home_toolchain_binaries
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 )
 
 // fileID identifies a file's content for the inspection cache: the device and inode, the size,
@@ -36,6 +42,34 @@ func fileOwner(info os.FileInfo) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatUint(uint64(stat.Uid), 10), true
+}
+
+// linkID identifies a symbolic link: its device, its inode and its owner's uid in decimal.
+type linkID struct {
+	device, inode uint64
+	owner         string
+}
+
+// errNotLink is an entry listed as a symbolic link that is no longer one.
+var errNotLink = errors.New("home_toolchain_binaries: the entry is no longer a symbolic link")
+
+// linkIdentity reads the identity of the link name inside dir, relative to base, without
+// following it, from dir opened with symlinks refused at every component.
+func linkIdentity(base, dir, name string) (linkID, error) {
+	parent, err := fsscan.OpenBeneath(base, filepath.FromSlash(dir))
+	if err != nil {
+		return linkID{}, err
+	}
+	defer func() { _ = parent.Close() }()
+	var stat unix.Stat_t
+	if err := unix.Fstatat(int(parent.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return linkID{}, err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFLNK {
+		return linkID{}, errNotLink
+	}
+	return linkID{device: uint64(stat.Dev), inode: uint64(stat.Ino),
+		owner: strconv.FormatUint(uint64(stat.Uid), 10)}, nil
 }
 
 // settledBefore reports whether both of the file's times are more than settleWindow before
