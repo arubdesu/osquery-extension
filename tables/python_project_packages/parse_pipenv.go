@@ -1479,11 +1479,9 @@ func parsePipfile(data []byte) pipfileSetting {
 }
 
 // parsePipfileResult is parsePipfile with the limit or line of a refusal that is not unusable.
+// decodeTOML refuses bytes that are not UTF-8 and reads past one leading byte order mark, as
+// pipenv's `utf-8-sig` decoding does.
 func parsePipfileResult(data []byte) parseResult {
-	data = bytes.TrimPrefix(data, utf8BOM)
-	if !utf8.Valid(data) {
-		return parseResult{Pipfile: pipfileUnusable}
-	}
 	document, refused, ok := decodeTOML(data)
 	switch {
 	case !ok && refused.TooManyValues:

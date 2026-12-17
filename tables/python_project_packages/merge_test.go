@@ -2949,3 +2949,19 @@ func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
 		}
 	}
 }
+
+// TestPipfileByteOrderMarks: pipenv decodes a Pipfile as `utf-8-sig`, which removes one leading
+// byte order mark, and tomllib refuses a second one, so only a file with one mark is read.
+func TestPipfileByteOrderMarks(t *testing.T) {
+	body := "[pipenv]\ninstall_search_all_sources = true\n"
+	for content, want := range map[string]pipfileSetting{
+		body:                                pipfileOn,
+		"\xef\xbb\xbf" + body:               pipfileOn,
+		"\xef\xbb\xbf\xef\xbb\xbf" + body:   pipfileUnusable,
+		"\xef\xbb\xbf\n\xef\xbb\xbf" + body: pipfileUnusable,
+	} {
+		if got := parsePipfile([]byte(content)); got != want {
+			t.Errorf("%q: setting %d, want %d", content, got, want)
+		}
+	}
+}
