@@ -440,7 +440,7 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 		var line []byte
 		line, rest = nextLine(rest)
 		name, value, hasEquals := bytes.Cut(line, []byte("="))
-		if !hasEquals || !bytes.EqualFold(powerShellTrim(name, ansi), []byte(keyDistributionURL)) {
+		if !hasEquals || !asciiEqualFold(powerShellTrim(name, ansi), keyDistributionURL) {
 			continue
 		}
 		value = powerShellTrim(value, ansi)
@@ -713,7 +713,7 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 			var line []byte
 			line, rest = nextLine(rest)
 			if name, _, hasEquals := bytes.Cut(line, []byte("=")); hasEquals &&
-				bytes.EqualFold(bytes.TrimSpace(name), []byte(key)) {
+				asciiEqualFold(bytes.TrimSpace(name), key) {
 				return false
 			}
 		}
@@ -728,7 +728,7 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 			read = bytes.TrimPrefix(line, utf8BOM)
 		}
 		name, _, hasEquals := bytes.Cut(read, []byte("="))
-		if !bytes.EqualFold(powerShellTrim(name, ansi), []byte(key)) {
+		if !asciiEqualFold(powerShellTrim(name, ansi), key) {
 			continue
 		}
 		count++
@@ -761,7 +761,7 @@ func powerShellFindsValue(data []byte, key string) bool {
 		if !hasEquals || len(name) == 0 {
 			return false
 		}
-		if bytes.EqualFold(powerShellTrim(name, ansi), []byte(key)) {
+		if asciiEqualFold(powerShellTrim(name, ansi), key) {
 			count++
 			found = len(powerShellTrim(value, ansi)) > 0
 		}
@@ -777,4 +777,27 @@ func ascii(text []byte) bool {
 		}
 	}
 	return true
+}
+
+// asciiEqualFold reports whether name is key with ASCII letters in either case, as
+// StringComparer.OrdinalIgnoreCase, which the hashtable ConvertFrom-StringData returns uses,
+// compares a name with an ASCII key: no character outside ASCII upper-cases to an ASCII letter in
+// ordinal casing, so U+017F, which Unicode case folding equates with s, does not match it.
+func asciiEqualFold(name []byte, key string) bool {
+	if len(name) != len(key) {
+		return false
+	}
+	for index := range len(name) {
+		if lowerASCII(name[index]) != lowerASCII(key[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(char byte) byte {
+	if char >= 'A' && char <= 'Z' {
+		return char + 'a' - 'A'
+	}
+	return char
 }

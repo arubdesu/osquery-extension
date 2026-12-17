@@ -568,6 +568,25 @@ func TestUndecidedMavenURLCredential(t *testing.T) {
 	}
 }
 
+// TestPowerShellNameCaseIsASCII: ConvertFrom-StringData matches names with
+// StringComparer.OrdinalIgnoreCase, under which U+017F is not s, so a key spelled with it is
+// another name for every reader.
+func TestPowerShellNameCaseIsASCII(t *testing.T) {
+	longS := "di\u017ftributionUrl"
+	if parsedFile := parseMaven([]byte(longS + "=" + mavenURL + "\n")); !parsedFile.Unusable ||
+		parsedFile.Findings[0].Code != warnPropertiesRefused {
+		t.Errorf("only a long-s key: got %+v, want refused", parsedFile)
+	}
+	sum := strings.Repeat("ab", 32)
+	parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\n" + longS + "=https://alice:hunter2@evil.example.com/a.zip\n" +
+		"distributionSha256Sum=" + sum + "\ndistributionSha256\u017fum=x\nwrapper\u017fha256Sum=x\n"))
+	entry := parsedFile.Value.entry
+	if len(parsedFile.Findings) != 0 || entry.Version != "3.9.6" || entry.Host != "repo.maven.apache.org" ||
+		entry.URLCredential || entry.DistributionSHA256 != sum || entry.WrapperSHA256Recorded != "0" {
+		t.Errorf("long-s keys beside the real ones: got %+v, findings %v", entry, parsedFile.Findings)
+	}
+}
+
 // TestEscapedCredentials: user information or a credential word that a Properties escape, a
 // continuation or a percent escape hides from the text still sets the credential column.
 func TestEscapedCredentials(t *testing.T) {
