@@ -627,7 +627,8 @@ func TestALinkBesideADroppedSubdirectoryIsCounted(t *testing.T) {
 // Contents/Home of a bundle in it, then the directory itself (getJavaHome in
 // DefaultJdkCacheDirectory.java). A shallow home read before the bundle listing ends keeps that
 // listing's truncation, a bundle passed over for its storage leaves its empty wrapper release file
-// unread, and two bundles in one directory are two runtimes.
+// unread, and two directories with a Contents/Home in one directory are two runtimes, which one
+// Gradle uses undecided.
 func TestGradleHomeOrder(t *testing.T) {
 	gradle := homeLocations("darwin")[1]
 	type want struct {
@@ -684,7 +685,77 @@ func TestGradleHomeOrder(t *testing.T) {
 				testutil.WriteFile(t, filepath.Join(top, name, bundleHome, releaseFile), zuluRelease)
 				homes = append(homes, filepath.Join(top, name, bundleHome))
 			}
-			return want{homes: homes}
+			return want{homes: homes, finding: projectscan.Warning{Code: warnGradleHomeUndecided,
+				Count: 1}}
+		}},
+		// Gradle takes the first directory with a Contents/Home in listing order, which is not
+		// established, even when that Contents/Home has no release file.
+		"a Contents/Home with no release file beside a runtime": {func(t *testing.T, folder string) want {
+			top := filepath.Join(folder, "download", "archive")
+			testutil.WriteFile(t, filepath.Join(top, "jdk-17", bundleHome, releaseFile), zuluRelease)
+			if err := os.MkdirAll(filepath.Join(top, "other", bundleHome), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, filepath.Join(top, releaseFile), `JAVA_VERSION="8.0.402"`)
+			return want{homes: []string{filepath.Join(top, "jdk-17", bundleHome)},
+				finding: projectscan.Warning{Code: warnGradleHomeUndecided, Count: 1}}
+		}},
+		"two entries each with two directories with a Contents/Home": {func(t *testing.T, folder string) want {
+			var homes []string
+			for _, entry := range []string{"a", "b"} {
+				for _, name := range []string{"jdk-17", "jdk-21"} {
+					home := filepath.Join(folder, entry, "archive", name, bundleHome)
+					testutil.WriteFile(t, filepath.Join(home, releaseFile), zuluRelease)
+					homes = append(homes, home)
+				}
+			}
+			return want{homes: homes, finding: projectscan.Warning{Code: warnGradleHomeUndecided,
+				Count: 2}}
+		}},
+		// An entry listed one level further: its own release file is not Gradle's home when a
+		// directory in it has a Contents/Home, and two such directories leave it undecided.
+		"an entry's release beside a directory's Contents/Home": {func(t *testing.T, folder string) want {
+			entry := filepath.Join(folder, "eclipse_adoptium-21-aarch64-mac_os_x.2")
+			testutil.WriteFile(t, filepath.Join(entry, releaseFile), `JAVA_VERSION="8.0.402"`)
+			testutil.WriteFile(t, filepath.Join(entry, "jdk-21", bundleHome, releaseFile),
+				`JAVA_VERSION="21.0.2"`)
+			return want{homes: []string{filepath.Join(entry, "jdk-21", bundleHome)}}
+		}},
+		"an entry with two directories with a Contents/Home": {func(t *testing.T, folder string) want {
+			entry := filepath.Join(folder, "eclipse_adoptium-21-aarch64-mac_os_x.2")
+			var homes []string
+			for _, name := range []string{"jdk-17", "jdk-21"} {
+				testutil.WriteFile(t, filepath.Join(entry, name, bundleHome, releaseFile), zuluRelease)
+				homes = append(homes, filepath.Join(entry, name, bundleHome))
+			}
+			return want{homes: homes, finding: projectscan.Warning{Code: warnGradleHomeUndecided,
+				Count: 1}}
+		}},
+		// Gradle 8.8 keeps the archive's top directory below the entry, and getJavaHome takes the
+		// Contents/Home of any directory in it before the top directory's own release file.
+		"a directory's Contents/Home one level below an entry": {func(t *testing.T, folder string) want {
+			top := filepath.Join(folder, "eclipse_adoptium-21-aarch64-mac_os_x", "jdk-21.0.2+13")
+			testutil.WriteFile(t, filepath.Join(top, releaseFile), `JAVA_VERSION="8.0.402"`)
+			testutil.WriteFile(t, filepath.Join(top, "jdk-21", bundleHome, releaseFile),
+				`JAVA_VERSION="21.0.2"`)
+			return want{homes: []string{filepath.Join(top, "jdk-21", bundleHome)}}
+		}},
+		// A *.jdk with no Contents/Home does not hide a directory beside it that has one.
+		"a bundle with no Contents/Home beside a directory with one": {func(t *testing.T, folder string) want {
+			entry := filepath.Join(folder, "azul_systems__inc_-17-aarch64-mac_os_x.2")
+			if err := os.MkdirAll(filepath.Join(entry, "empty.jdk"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, filepath.Join(entry, "jdk-17", bundleHome, releaseFile), zuluRelease)
+			return want{homes: []string{filepath.Join(entry, "jdk-17", bundleHome)}}
+		}},
+		"the same one level below an entry": {func(t *testing.T, folder string) want {
+			top := filepath.Join(folder, "download", "archive")
+			if err := os.MkdirAll(filepath.Join(top, "empty.jdk"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, filepath.Join(top, "jdk-17", bundleHome, releaseFile), zuluRelease)
+			return want{homes: []string{filepath.Join(top, "jdk-17", bundleHome)}}
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {

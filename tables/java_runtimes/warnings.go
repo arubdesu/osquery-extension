@@ -18,6 +18,7 @@ const (
 	warnPlistMalformed         warnCode = "java_info_plist_malformed"
 	warnPlistUnsupported       warnCode = "java_info_plist_unsupported"
 	warnHomeNotFound           warnCode = "java_home_not_found"
+	warnGradleHomeUndecided    warnCode = "java_gradle_home_undecided"
 	warnLinksNotFollowed       warnCode = "java_runtime_links_not_followed"
 	warnFolderElsewhere        warnCode = "java_folder_stored_elsewhere"
 	warnEntriesTruncated       warnCode = "entries_truncated"
@@ -88,6 +89,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"from it",
 	warnHomeNotFound: "directories in this folder have no release file at the paths this table " +
 		"reads, so whether they contain a runtime is not established and they are not listed",
+	warnGradleHomeUndecided: "directories in this folder each hold more than one directory with " +
+		"a Contents/Home, and Gradle uses the first of them in an order this scan cannot " +
+		"establish, so which runtime Gradle uses for them is not established",
 	warnLinksNotFollowed: "entries in this folder, or in runtime directories in it, are " +
 		"symbolic links this scan did not follow and could not establish as names of a directory " +
 		"beside them, so the runtimes they name are listed only where they are installed in a " +

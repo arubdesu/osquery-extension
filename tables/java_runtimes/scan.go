@@ -159,7 +159,8 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 	unread := map[projectscan.Warning]int{}
 	keep := func(found []projectscan.Warning) {
 		for _, finding := range found {
-			if finding.Code == warnFolderUnreadable || finding.Code == warnFolderElsewhere {
+			if finding.Code == warnFolderUnreadable || finding.Code == warnFolderElsewhere ||
+				finding.Code == warnGradleHomeUndecided {
 				unread[finding]++
 			} else {
 				findings = append(findings, finding)
@@ -602,25 +603,34 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 }
 
 // gradle reads a macOS Gradle directory, an entry or a directory one level below one, from its
-// survey, in Gradle's order: its own Contents/Home, then, in a bundled directory, each bundle's
-// Contents/Home, each one a runtime of its own, then the directory itself. A refused home of the
-// directory's own blocks the directory unless it is behind a link into a directory beside it
-// that leads to that directory's Contents/Home, as passedOver decides, a Zulu archive's release
-// link or a Contents link to <subdirectory>/Contents. A blocked directory is not read itself and
-// an entry is not listed one level further, because Gradle would follow that link. The link is
-// counted unless it is an outside link the survey already counted. The Contents/Home a passed
-// over link leads to is Gradle's home for the directory, so the directory itself is not read
-// either. A Contents/Home link whose text names the
-// directory itself, as mise writes it, is the one link followed: the directory is its own home
-// and is read as that home, with the name and storage checks it already passed, and with no
-// release file there it is blocked the same way, but not counted. In a bundled directory the
-// directory itself is read only when nothing in it was passed over: no bundle had a release
-// file, was dropped for its name, was stored elsewhere or had its release file behind a link, the
-// listing was complete and no outside link was counted. refused is the outside links, counted
-// whether or not a runtime is found, the bundles and siblings whose release file is behind a link
-// and the refused home.
+// survey, in the order of Gradle's getJavaHome (DefaultJdkCacheDirectory.java in gradle/gradle at
+// v8.8.0 and v9.9.4): its own Contents/Home, then the Contents/Home of the first directory in it,
+// in listing order, that has one, then the directory itself. Each directory in it whose
+// Contents/Home has a release file is a runtime row, a *.jdk bundle or any other. The listing
+// order is not established here, so when more than one directory in it has a Contents/Home,
+// which one Gradle uses is undecided, and the directory is counted in
+// java_gradle_home_undecided. An entry with no *.jdk directory is listed one level further when
+// nothing else is found, because Gradle 8.8 and earlier keep the archive's top directory below
+// it, so there each directory's Contents/Home is only looked for here, to count the directories
+// that have one and to leave the entry's own release file unread, and is read when the entry is
+// listed one level further, with the checks a Gradle directory's own home has.
+// A refused home of the directory's own blocks the directory unless it is behind a link into a
+// directory beside it that leads to that directory's Contents/Home, as passedOver decides, a Zulu
+// archive's release link or a Contents link to <subdirectory>/Contents. A blocked directory is not
+// read itself and an entry is not listed one level further, because Gradle would follow that
+// link. The link is counted unless it is an outside link the survey already counted. The
+// Contents/Home a passed over link leads to is Gradle's home for the directory, so the directory
+// itself is not read either. A Contents/Home link whose text names the directory itself, as mise
+// writes it, is the one link followed: the directory is its own home and is read as that home,
+// with the name and storage checks it already passed, and with no release file there it is
+// blocked the same way, but not counted. The directory itself is read only when no directory in
+// it has a Contents/Home and nothing in it was passed over: no directory in it was dropped for its
+// name with a Contents/Home, or a *.jdk name, was stored elsewhere or had its release file behind
+// a link, and, beside a *.jdk, the listing was complete and no outside link was counted. refused
+// is the outside links, counted whether or not a runtime is found, the directories whose release
+// file is behind a link and the refused home.
 // blocked reports the blocking refused home, done a release file at the directory's own home,
-// read or not, and dropped the bundles whose names are not reported.
+// read or not, and dropped the directories whose names are not reported.
 // further reports an entry that is listed one level further when nothing blocks it.
 func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool) (found []row,
 	findings []projectscan.Warning, refused, dropped int, blocked, done, stopped bool) {
@@ -628,54 +638,30 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 	if dir.truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
 	}
-	// link reports a refused home that blocks the directory and is not already counted, and
-	// forwarded a link to a sibling's Contents/Home, which is Gradle's home for the directory, so
-	// the directory itself is not read.
-	link, forwarded := false, false
-	// sibling reads a subdirectory's Contents/Home as a runtime of its own, probed for its storage
-	// first, as a bundle's is. A release file behind a link there is counted.
-	sibling := func(sub string) (halted bool) {
-		if !rd.proceed() {
-			return true
-		}
-		subRel := filepath.Join(dirRel, sub)
-		if rd.home {
-			if finding, absent := rd.probe(subRel, false); absent {
-				return false
-			} else if finding != nil {
-				findings = append(findings, *finding)
-				return false
-			}
-		}
-		rows, refusedHome, subDone, halted := rd.runtime(loc, filepath.Join(subRel, bundleHome))
-		refused += btoi(refusedHome)
-		if subDone || halted {
-			found = append(found, rows...)
-		}
-		return halted
-	}
+	// link reports a refused home that blocks the directory and is not already counted, forwarded
+	// a link to a directory's Contents/Home beside it, which is Gradle's home for the directory, so
+	// the directory itself is not read, and itself a Contents/Home link that names the directory.
+	link, forwarded, itself := false, false, false
+	// forwardedTo is the directory a passed over link leads to.
+	forwardedTo := ""
 	// passedOver reports a refused home behind a link into a directory beside it that leads to
 	// <subdirectory>/Contents/Home/release, a Zulu archive's release link or a Contents link to
 	// <subdirectory>/Contents, the home Gradle's getJavaHome takes through it. That home is read
-	// once at every depth: a bundle's by the bundle loop, any other subdirectory's when an entry
-	// with no bundle is listed one level further, which an entry that is its own home is not, and
-	// otherwise here. A link that leads anywhere
-	// else names a home this scan does not read, so it is not passed over.
-	passedOver := func(home string) (passed, halted bool) {
+	// once, by the loop over the directories below, or when an entry is listed one level further.
+	// A link that leads anywhere else names a home this scan does not read, so it is not passed
+	// over.
+	passedOver := func(home string) bool {
 		target, ok := dir.forwarding[firstElement(home)]
 		if !ok {
-			return false, false
+			return false
 		}
 		sub, rest, _ := strings.Cut(linkedRelease(filepath.Join(rd.base, dirRel), home, target), "/")
 		if rest != filepath.ToSlash(filepath.Join(bundleHome, releaseFile)) ||
 			!slices.Contains(dir.subdirs, sub) || !validName(sub) {
-			return false, false
+			return false
 		}
-		forwarded = true
-		if isBundle(sub) || further && !dir.bundled {
-			return true, false
-		}
-		return true, sibling(sub)
+		forwarded, forwardedTo = true, sub
+		return true
 	}
 	// own tries one home of the directory's own. With follow, a refused Contents/Home whose link
 	// names the directory itself, as mise writes it, makes the directory its own home: the
@@ -690,21 +676,15 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 			return true
 		}
 		first := firstElement(home)
-		skipped := false
-		if refusedHome {
-			if skipped, halted = passedOver(home); halted {
-				return true
-			}
-		}
+		skipped := refusedHome && passedOver(home)
 		if refusedHome && follow && !skipped && !slices.Contains(dir.outsideNames, first) {
 			if !rd.proceed() {
 				return true
 			}
-			// An undecided link blocks the directory and is counted, as any other is.
-			// The directory is its own home, so an entry is not listed one level further, and a
-			// release link passedOver takes to a subdirectory's Contents/Home has that home read
-			// here, unless the bundle loop reads it.
-			if itself, _ := rd.homeIsItself(dirRel); itself {
+			// An undecided link blocks the directory and is counted, as any other is. The
+			// directory is its own home, so an entry is not listed one level further, and the
+			// directories in it are read below.
+			if itself, _ = rd.homeIsItself(dirRel); itself {
 				further = false
 				halted = own(".", false)
 				blocked = blocked || !done
@@ -720,42 +700,91 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 	if stopped = own(bundleHome, true); stopped || done {
 		return found, findings, refused + btoi(link), 0, blocked, done, stopped
 	}
-	passed := 0
+	// An entry with no *.jdk directory, where nothing blocks it, is listed one level further.
+	deferred := further && !dir.bundled && !blocked
+	// ownHome reports that the directory's own Contents/Home is there, as a link Gradle would
+	// follow, a link to the directory itself, or a link passed over, so Gradle takes it and none
+	// of the directories in it. Then only the *.jdk bundles, which are read as runtimes of their
+	// own, and the directory a passed over link leads to are read, and the others are neither
+	// probed nor read.
+	ownHome := blocked || itself || forwarded
+	// homes counts the directories with a Contents/Home, passed those whose release file is behind
+	// a link, and unread those stored elsewhere.
+	homes, passed, unread := 0, 0, 0
+	halt := func() ([]row, []projectscan.Warning, int, int, bool, bool, bool) {
+		return found, findings, refused + passed + btoi(link), dropped, blocked, false, true
+	}
 	for _, name := range dir.subdirs {
-		if !isBundle(name) {
-			continue
-		}
-		if !validName(name) {
-			dropped++
-			continue
-		}
 		if !rd.proceed() {
-			return found, findings, refused + passed + btoi(link), dropped, blocked, false, true
+			return halt()
 		}
-		bundleRel := filepath.Join(dirRel, name)
+		if ownHome && !isBundle(name) && name != forwardedTo {
+			continue
+		}
+		subRel := filepath.Join(dirRel, name)
+		if !validName(name) {
+			// A *.jdk is counted whatever is in it, any other directory only when it has a
+			// Contents/Home, which Gradle could take, and one listed one level further is
+			// counted there.
+			if !deferred && (isBundle(name) || rd.hasHome(subRel)) {
+				dropped++
+			}
+			continue
+		}
+		// A directory can be a mount point too, so it is probed as the entry was.
 		if rd.home {
-			if finding, absent := rd.probe(bundleRel, false); absent {
+			if finding, absent := rd.probe(subRel, false); absent {
 				continue
 			} else if finding != nil {
-				findings = append(findings, *finding)
+				if !deferred {
+					findings = append(findings, *finding)
+					unread++
+				}
 				continue
 			}
 		}
-		rows, refusedHome, bundleDone, halted := rd.runtime(loc, filepath.Join(bundleRel, bundleHome))
+		if deferred {
+			homes += btoi(rd.hasHome(subRel))
+			continue
+		}
+		rows, refusedHome, subDone, halted := rd.runtime(loc, filepath.Join(subRel, bundleHome))
 		passed += btoi(refusedHome)
-		if bundleDone || halted {
+		if subDone || halted {
 			found = append(found, rows...)
 		}
 		if halted {
-			return found, findings, refused + passed + btoi(link), dropped, blocked, false, true
+			return halt()
+		}
+		if subDone {
+			homes++
+		} else if !refusedHome {
+			if !rd.proceed() {
+				return halt()
+			}
+			homes += btoi(rd.hasHome(subRel))
 		}
 	}
 	refused += passed
-	if !blocked && !forwarded && (!dir.bundled || len(found) == 0 && passed == 0 && dropped == 0 &&
-		len(findings) == 0 && dir.outside == 0) {
+	if homes > 1 && !ownHome {
+		findings = append(findings, projectscan.Warning{Code: warnGradleHomeUndecided})
+	}
+	if !blocked && !forwarded && homes == 0 && passed == 0 && dropped == 0 && unread == 0 &&
+		(!dir.bundled || !dir.truncated && dir.outside == 0) {
 		stopped = own(".", false)
 	}
 	return found, findings, refused + btoi(link), dropped, blocked, done, stopped
+}
+
+// hasHome reports whether a directory's Contents/Home may be there: it opens with links refused,
+// as a directory or a file, which Gradle's File.exists() takes as there too, or the open fails
+// for a reason other than its absence, such as a link on the way, which Gradle would follow.
+func (rd reader) hasHome(dirRel string) bool {
+	file, err := fsscan.OpenBeneath(rd.base, filepath.Join(dirRel, bundleHome))
+	if err == nil {
+		_ = file.Close()
+		return true
+	}
+	return fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err)
 }
 
 // linkedRelease is the release file, relative to dirPath with "/" separators, that a refused home
