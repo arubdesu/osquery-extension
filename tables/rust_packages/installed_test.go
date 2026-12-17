@@ -187,6 +187,31 @@ func TestInstallDetailsAsCargoReadsThem(t *testing.T) {
 	}
 }
 
+// TestRound7InstallValues: an explicitly empty target and a feature that combines `dep:` with
+// `/`, which matches neither form FeatureValue's Display writes, are dropped and counted, while
+// a null target and the four feature forms are kept.
+func TestRound7InstallValues(t *testing.T) {
+	record := func(features, target string) detailRecord {
+		data := `{"installs":{"` + ripgrepKey + `":` + strings.Replace(installInfo(`"rg"`, features, "release"),
+			`"aarch64-apple-darwin"`, target, 1) + `}}`
+		return parseInstallDetails([]byte(data)).Records[ripgrepKey]
+	}
+	if got := record(`"a"`, `""`); !got.dropped || got.target != "" {
+		t.Errorf("an empty target: record = %+v, want it dropped", got)
+	}
+	if got := record(`"a"`, `null`); got.dropped || got.target != "" {
+		t.Errorf("a null target: record = %+v, want nothing dropped", got)
+	}
+	for _, feature := range []string{"dep:foo?/bar", "dep:foo/bar", "dep:"} {
+		if got := record(`"a","`+feature+`"`, `null`); !got.dropped || !slices.Equal(got.features, []string{"a"}) {
+			t.Errorf("%s: record = %+v, want the feature dropped", feature, got)
+		}
+	}
+	if got := record(`"a","dep:foo","foo/bar","foo?/bar"`, `null`); got.dropped || len(got.features) != 4 {
+		t.Errorf("the four forms: record = %+v, want all kept", got)
+	}
+}
+
 // TestInstallDetailsMatchByPackageID: a record matches a package when Cargo reads its key as the
 // same PackageId, a record .crates.toml does not list is ignored, as sync_v1 removes it, and a
 // package with several matching records or a record that may match has no details.

@@ -225,8 +225,8 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | `checksum` | 64 lowercase hexadecimal digits | a value |
 | `binaries`, each | ASCII letters, digits, `_`, `.` and `-`, not starting with `.` or `-`, at most 128 bytes, at most 1,024 in one package. Cargo writes a target name with the platform's suffix | a value, counted once for the package, and the others are still reported. A list past the cap is not reported |
 | `install_profile` | ASCII letters, digits, `_` and `-`, not starting with `-`, at most 64 bytes | a value |
-| `install_target` | ASCII letters, digits, `_`, `.` and `-`, not starting with `.` or `-`, at most 128 bytes. A path to a target specification file is outside it | a value |
-| `install_features`, each | a feature as `--features` names it: `name`, `dep:name`, `package/name` or `package?/name`, of ASCII letters, digits, `_`, `+`, `.` and `-`, at most 128 bytes, at most 1,024 in one package | a value, counted once for the package with the profile and target, and the others are still reported. A list past the cap is not reported |
+| `install_target` | ASCII letters, digits, `_`, `.` and `-`, not starting with `.` or `-`, at most 128 bytes. A path to a target specification file and an empty string are outside it. A null or absent target is not checked | a value |
+| `install_features`, each | a feature as `--features` names it: `name`, `dep:name`, `package/name` or `package?/name`, with `dep:` never beside `/`, of ASCII letters, digits, `_`, `+`, `.` and `-`, at most 128 bytes, at most 1,024 in one package | a value, counted once for the package with the profile and target, and the others are still reported. A list past the cap is not reported |
 | any of the above | contains a known credential format, such as `ghp_` followed by thirty-six characters or an AWS access key id | the same as for the value |
 | packages in one file | at most 10,000 | `entries_truncated` |
 | records in one file | at most 20,000 package records read, counting records that are later dropped | `entries_truncated` with `limit=20000`, and the rest of the file is not read |

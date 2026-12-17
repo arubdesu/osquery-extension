@@ -60,8 +60,8 @@ var (
 	// platform's suffix, such as `.exe`, which Cargo adds (exe_names).
 	binaryRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 	// A feature as `--features` names it (FeatureValue's Display): `name`, `dep:name`,
-	// `package/name` or `package?/name`.
-	featureRe = regexp.MustCompile(`^(dep:)?[A-Za-z0-9_][A-Za-z0-9_+.-]*(\??/[A-Za-z0-9_][A-Za-z0-9_+.-]*)?$`)
+	// `package/name` or `package?/name`. `dep:` never combines with `/`.
+	featureRe = regexp.MustCompile(`^(dep:[A-Za-z0-9_][A-Za-z0-9_+.-]*|[A-Za-z0-9_][A-Za-z0-9_+.-]*(\??/[A-Za-z0-9_][A-Za-z0-9_+.-]*)?)$`)
 	// A profile name: `release`, `debug` or a custom profile's name.
 	profileRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
 	// A target triple. A path to a target specification file is outside it.
@@ -415,8 +415,10 @@ type installDetails struct {
 
 // detailRecord is one InstallInfo, keyed by its PackageId.
 type detailRecord struct {
-	id                             packageID
-	profile, target                string
+	id              packageID
+	profile, target string
+	// hasTarget is set when `target` is a string, the empty string included.
+	hasTarget                      bool
 	features                       []string
 	allFeatures, noDefaultFeatures bool
 	// featuresKnown is false for a feature list past its cap, and dropped is true when a value
@@ -484,7 +486,7 @@ func parseInstallDetails(data []byte) installDetails {
 		if !validProfile(record.profile) {
 			record.profile, dropped = "", true
 		}
-		if record.target != "" && !validTarget(record.target) {
+		if record.hasTarget && !validTarget(record.target) {
 			record.target, dropped = "", true
 		}
 		features, known := installValues(record.features, maxFeatures, validFeature)
@@ -657,7 +659,7 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 				record.profile = value
 				record.recorded = record.recorded || value != "release"
 			case "target":
-				record.target = value
+				record.target, record.hasTarget = value, isString
 			}
 			if field != "profile" && token != nil {
 				record.recorded = true
