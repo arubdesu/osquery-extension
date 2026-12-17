@@ -628,7 +628,9 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	// as Cargo writes them. A key with a part missing, or with a source outside the allowlist or
 	// on this disk, is matched by rules that depend on the workspace.
 	byKey := make(map[string][]int, len(records))
+	names, versions := make(map[string]bool, len(records)), make(map[string]bool, len(records))
 	for index, record := range records {
+		names[record.name], versions[record.name+"\x00"+record.version] = true, true
 		if record.hasSource && !record.source.Path && !record.source.Unchecked {
 			key := record.name + "\x00" + record.version + "\x00" + record.source.Key
 			byKey[key] = append(byKey[key], index)
@@ -649,6 +651,11 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	assigned := make(map[int]checksumFor)
 	for _, key := range keys {
 		id := key.id
+		// lookup_id finds no package for a key whose name, or name and version, no record has,
+		// so Cargo skips the key whatever its source.
+		if !names[id.name] || (id.hasVersion && !versions[id.name+"\x00"+id.version]) {
+			continue
+		}
 		if !id.hasVersion || !id.hasSource || id.source.Path || id.source.Unchecked {
 			return unknown()
 		}

@@ -296,6 +296,16 @@ func TestMetadataChecksums(t *testing.T) {
 	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || !idna.ChecksumUnknown || idna.LockfileVersion != "1" {
 		t.Errorf("a key with no source: %+v, want checksums unknown", result)
 	}
+	// lookup_id finds nothing for a key whose name and version no record has, so Cargo skips it,
+	// whatever its source, and the other keys still assign their checksums.
+	for _, stale := range []string{"gone 1.0.0", "gone", "gone 1.0.0 (path+file:///srv/gone)", "idna 9.9.9"} {
+		result = parseText(plain("idna", "1.0.3") + plain("six", "1.16.0") + "[metadata]\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" +
+			testChecksum + "\"\n\"checksum " + stale + "\" = \"" + other + "\"\n")
+		if idna, _ = entryNamed(result, "idna"); result.ChecksumsIgnored || idna.ChecksumUnknown ||
+			idna.Checksum != testChecksum || idna.LockfileVersion != "1" {
+			t.Errorf("a key for %s, which no record has: %+v, want idna's checksum", stale, result)
+		}
+	}
 	// A key with a version and no source that names one registry package makes the file format 2.
 	result = parseText(plain("idna", "1.0.3") + "[metadata]\n\"checksum idna 1.0.3\" = \"" + testChecksum + "\"\n")
 	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || idna.ChecksumUnknown || idna.LockfileVersion != "2" {
