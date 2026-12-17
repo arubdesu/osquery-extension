@@ -67,7 +67,7 @@ const (
 // maxURLLen bounds the distributionUrl this table reads. Longer values are counted as dropped.
 const maxURLLen = 2048
 
-// maxHostLen is the longest host name a DNS resolver accepts.
+// maxHostLen is the longest host name a DNS resolver accepts, without the root's trailing dot.
 const maxHostLen = 253
 
 // credentialWords are the parameter names, in any case, that make a URL's credential column 1.
@@ -424,7 +424,7 @@ func javaServerHost(authority string) (string, bool) {
 		}
 		hostPort = name + ":" + written
 	}
-	if name == "" || len(name) > maxHostLen || redact.Secret(name) != name {
+	if name == "" || len(strings.TrimSuffix(name, ".")) > maxHostLen || redact.Secret(name) != name {
 		return "", false
 	}
 	if onlyChars(name, "0123456789.") && javaIPv4(name) {

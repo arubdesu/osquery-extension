@@ -21,6 +21,10 @@ const gradle85Hash = "5t9huq95ubn472n8rpzujfbqh"
 // TestReadURLKeepsOnlyTheHost: the host is reported only for a URL java.net.URI reads as written,
 // and the Gradle directory name only when safeUri rebuilds the same string. A credential anywhere
 // sets the credential bit and never reaches a kept field.
+// longHost is a host name of 253 bytes, the longest a DNS resolver accepts.
+var longHost = strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." +
+	strings.Repeat("d", 61)
+
 func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 	skipWithoutMD5(t)
 	for name, testCase := range map[string]struct {
@@ -71,6 +75,12 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 		"trailing dot": {raw: "https://services.gradle.org./distributions/gradle-8.5-bin.zip",
 			host: "services.gradle.org.", hash: "bo4xsa0aj25t4mv4xi9u1n4zx", segment: "gradle-8.5-bin.zip",
 			hierarchical: true},
+		// The 253-byte limit excludes the root's trailing dot.
+		"trailing dot past 253 bytes": {raw: "https://" + longHost + "./gradle-8.5-bin.zip", host: longHost + ".",
+			hash: gradleURLHash("https://" + longHost + "./gradle-8.5-bin.zip"), segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
+		"254 bytes without a trailing dot": {raw: "https://" + longHost + "a/gradle-8.5-bin.zip",
+			segment: "gradle-8.5-bin.zip", hierarchical: true},
 		"two trailing dots": {raw: "https://services.gradle.org../gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip",
 			hierarchical: true},
 		"IPv4 with a leading zero": {raw: "https://127.0.0.01/gradle-8.5-bin.zip", host: "127.0.0.01",
