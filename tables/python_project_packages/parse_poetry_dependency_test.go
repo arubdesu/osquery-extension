@@ -234,7 +234,7 @@ func TestPoetryDependenciesAreBounded(t *testing.T) {
 func TestPoetryRefusedExtraKeepsNoMarker(t *testing.T) {
 	for _, requirement := range []string{
 		`dep>=2,<1 ; os_name in "a"`,
-		`dep ; python_version in "3" and`,
+		`dep ; os_name in "a" and`,
 	} {
 		lock := poetryLock("2.1",
 			poetryPackage("first", "1.0", `groups = ["main"]`, "extras = {test = ['"+requirement+"']}", "files = []"),
