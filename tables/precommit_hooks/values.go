@@ -122,9 +122,11 @@ func repoLocation(raw string) (location, bool) {
 		return location{}, false
 	}
 	clean := credentialFree(raw)
-	if (onWindows && driveRe.MatchString(raw)) ||
-		strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, ".") ||
-		strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, "~") {
+	// git reads a location as a path when a `/` comes before its first colon
+	// (url_is_local_not_ssh in connect.c), so `./x:y` is a path and `.host:path` an scp-like
+	// address.
+	if (onWindows && (driveRe.MatchString(raw) || strings.HasPrefix(raw, `\`))) ||
+		strings.HasPrefix(raw, "/") {
 		return location{Kind: kindFile}, clean
 	}
 	scheme, rest, _ := strings.Cut(raw, ":")

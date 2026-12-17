@@ -560,7 +560,7 @@ func TestAnchoredQuotedScalarsReadTheSourceOnce(t *testing.T) {
 func TestWindowsDriveRelativePath(t *testing.T) {
 	defer func(saved bool) { onWindows = saved }(onWindows)
 	onWindows = true
-	for _, raw := range []string{"c:hooks", "c:/srv/hooks", `C:\hooks`} {
+	for _, raw := range []string{"c:hooks", "c:/srv/hooks", `C:\hooks`, `\\server\share:x`} {
 		if got, clean := repoLocation(raw); got.Kind != kindFile || got.Host != "" || !clean {
 			t.Errorf("repoLocation(%s) on Windows = %+v, %v; want a clean file location", raw, got,
 				clean)
@@ -614,6 +614,14 @@ func TestRepoLocation(t *testing.T) {
 		{"file:///srv/hooks?x", kindFile, "", false},
 		{"/srv/hooks", kindFile, "", true},
 		{"../hooks", kindFile, "", true},
+		{"./hooks:x", kindFile, "", true},
+		{"~/hooks", kindFile, "", true},
+		// With no `/` before the first colon, git reads a location as an scp-like address
+		// (url_is_local_not_ssh in connect.c), whatever its first character.
+		{".example.com:org/hooks", kindGit, "", false},
+		{"~example.com:org/hooks", kindGit, "", false},
+		{`\example.com:org/hooks`, kindGit, "", false},
+		{".build@git.example.com:org/hooks.git", kindGit, "git.example.com", false},
 		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
 		// 0 there), and a host in uppercase is left out.
 		{`C:\hooks`, kindGit, "", false},
