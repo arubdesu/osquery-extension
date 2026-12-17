@@ -1,12 +1,15 @@
 package rust_packages
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -363,6 +366,67 @@ cc = "1"
 		"rand07 = { package = \"rand\", version = \"0.7\" }\n"}, nil, 100))
 	if got["rand@0.7.3"] != "direct_root/" || got["rand@0.8.5"] != "direct_root/" {
 		t.Errorf("rows = %v, want no type for a name declared as prod and dev at two versions", got)
+	}
+}
+
+// TestRelationshipEdgeCases: a member's edge to a workspace member counts with the name it
+// shares, so a renamed registry package of that name declared in another kind of table has no
+// type, a replaced dependency is direct through its replacement, which Cargo builds in its place,
+// and relating thousands of renamed declarations takes time proportional to them.
+func TestRelationshipEdgeCases(t *testing.T) {
+	memberAndRegistry := cargoLock(
+		lockPackage("app", "0.1.0", "", "util 0.1.0", "util 0.2.0 ("+cratesIO+")"),
+		lockPackage("util", "0.1.0", ""),
+		registryPackage("util", "0.2.0"))
+	lock, got := related(t, memberAndRegistry, memoryReader(map[string]string{
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[workspace]\nmembers = [\"crates/util\"]\n" +
+			"[dependencies]\nutil = { path = \"crates/util\" }\n[dev-dependencies]\n" +
+			"util_ext = { package = \"util\", version = \"0.2.0\" }\n",
+		"crates/util/Cargo.toml": "[package]\nname = \"util\"\nversion = \"0.1.0\"\n",
+	}, nil, 100))
+	if !lock.related || got["util@0.2.0"] != "direct_root/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnDependencyTypeUnresolved {
+		t.Errorf("a member and a registry package of one name: rows = %v, findings = %v, want no type, counted",
+			got, lock.manifestFindings)
+	}
+
+	commit := strings.Repeat("a", 40)
+	replaced := cargoLock(
+		lockPackage("app", "0.1.0", "", "idna 1.0.3 ("+cratesIO+")"),
+		"[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\nsource = \""+cratesIO+"\"\n"+
+			"replace = \"idna 1.0.3 (git+https://code.example/idna#"+commit+")\"\n\n",
+		lockPackage("idna", "1.0.3", "git+https://code.example/idna#"+commit))
+	lock, got = related(t, replaced, memoryReader(map[string]string{
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = \"1\"\n" +
+			"[replace]\n\"idna:1.0.3\" = { git = \"https://code.example/idna\" }\n",
+	}, nil, 100))
+	if !lock.related || got["idna@1.0.3"] != "direct_root/prod" || len(lock.manifestFindings) != 0 {
+		t.Errorf("a replaced dependency: rows = %v, findings = %v, want its replacement direct_root/prod",
+			got, lock.manifestFindings)
+	}
+
+	elapsed := func(count int) time.Duration {
+		var manifest, edges, records strings.Builder
+		manifest.WriteString("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n")
+		for number := range count {
+			version := "1.0." + strconv.Itoa(number)
+			fmt.Fprintf(&manifest, "alias%d = { package = \"dep\", version = \"=%s\" }\n", number, version)
+			fmt.Fprintf(&edges, " \"dep %s\",\n", version)
+			records.WriteString(registryPackage("dep", version))
+		}
+		data := cargoLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n"+
+			edges.String()+"]\n\n", records.String())
+		start := time.Now()
+		lock, got := related(t, data, memoryReader(map[string]string{cargoManifestFile: manifest.String()}, nil, 100))
+		if !lock.related || len(got) != count || got["dep@1.0.0"] != "direct_root/prod" {
+			t.Fatalf("%d renamed declarations: related = %v, findings = %v", count, lock.related, lock.manifestFindings)
+		}
+		return time.Since(start)
+	}
+	elapsed(500)
+	small, large := elapsed(1000), elapsed(8000)
+	if large > 20*small+50*time.Millisecond {
+		t.Errorf("relating 8,000 declarations took %v, 1,000 took %v, want time proportional to them", large, small)
 	}
 }
 

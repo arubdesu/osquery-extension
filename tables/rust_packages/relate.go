@@ -92,45 +92,60 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		isMember[match], memberRecords[index] = true, match
 	}
 
+	index := newEdgeIndex(records)
 	relationships := make([]string, len(records))
 	declared := make([]map[string]bool, len(records))
 	typeUnknown := make([]bool, len(records))
-	for index, workspaceMember := range found.members {
-		record := records[memberRecords[index]]
-		// targets lists the packages the member's edges name, and perName counts them by name.
-		var targets []int
+	for position, workspaceMember := range found.members {
+		record := records[memberRecords[position]]
+		// targets lists the packages the member's edges name, each after the replacement Cargo
+		// builds in its place (`Resolve::deps`), with the name the member declares it by, and
+		// perName counts the edges by that name, a workspace member's included.
+		type target struct {
+			record int
+			name   string
+		}
+		var targets []target
 		perName := map[string]int{}
 		for _, edge := range record.dependencies {
-			target := resolveEdge(records, byName, edge)
-			if target < 0 {
+			found := index.resolve(edge)
+			if found < 0 {
 				unresolved()
 				return
 			}
-			if !isMember[target] {
-				targets = append(targets, target)
-				perName[records[target].name]++
+			name := records[found].name
+			if records[found].hasReplace {
+				if found = index.resolve(records[found].replace); found < 0 {
+					unresolved()
+					return
+				}
+			}
+			perName[name]++
+			if !isMember[found] {
+				targets = append(targets, target{record: found, name: name})
 			}
 		}
 		relationship := relationshipDirectWorkspace
 		if workspaceMember.dir == "." {
 			relationship = relationshipDirectRoot
 		}
-		for _, target := range targets {
-			if relationships[target] != relationshipDirectRoot {
-				relationships[target] = relationship
+		kindsByName := declaredKinds(workspaceMember.manifest)
+		for _, dependency := range targets {
+			if relationships[dependency.record] != relationshipDirectRoot {
+				relationships[dependency.record] = relationship
 			}
-			kinds := declaredKinds(workspaceMember.manifest, records[target].name)
+			kinds := kindsByName[dependency.name]
 			// A name the member declares in tables of different kinds, which its edges resolve to
 			// several packages, cannot be split between them.
-			if len(kinds) == 0 || (perName[records[target].name] > 1 && len(kinds) > 1) {
-				typeUnknown[target] = true
+			if len(kinds) == 0 || (perName[dependency.name] > 1 && len(kinds) > 1) {
+				typeUnknown[dependency.record] = true
 				continue
 			}
-			if declared[target] == nil {
-				declared[target] = map[string]bool{}
+			if declared[dependency.record] == nil {
+				declared[dependency.record] = map[string]bool{}
 			}
 			for kind := range kinds {
-				declared[target][kind] = true
+				declared[dependency.record][kind] = true
 			}
 		}
 	}
@@ -166,50 +181,81 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 	}
 }
 
-// declaredKinds returns the dependency types of a manifest's declarations of a package: prod, or
+// declaredKinds returns, for each package a manifest declares, its dependency types: prod, or
 // optional for an optional one, from [dependencies], build and dev from their tables, in any
 // [target] table too.
-func declaredKinds(manifest cargoManifest, name string) map[string]bool {
-	kinds := map[string]bool{}
+func declaredKinds(manifest cargoManifest) map[string]map[string]bool {
+	kinds := map[string]map[string]bool{}
 	for _, dep := range manifest.deps {
-		if dep.pkg != name {
-			continue
-		}
 		kind := dep.kind
 		if kind == dependencyTypeProd && dep.optional {
 			kind = dependencyTypeOptional
 		}
-		kinds[kind] = true
+		if kinds[dep.pkg] == nil {
+			kinds[dep.pkg] = map[string]bool{}
+		}
+		kinds[dep.pkg][kind] = true
 	}
 	return kinds
 }
 
-// resolveEdge returns the record a dependency edge names, as lookup_id finds it: the one record
-// with the edge's name, its version when it has one, and its source when it has one, compared as
+// edgeIndex finds the record a dependency edge names in constant time: the records by name and
+// version, by name, version and source key, the versions of each name, and the names and versions
+// with a record whose source has no key.
+type edgeIndex struct {
+	byVersion map[string][]int
+	byKey     map[string][]int
+	versions  map[string]map[string]bool
+	unkeyed   map[string]bool
+}
+
+func newEdgeIndex(records []cargoRecord) edgeIndex {
+	index := edgeIndex{byVersion: map[string][]int{}, byKey: map[string][]int{},
+		versions: map[string]map[string]bool{}, unkeyed: map[string]bool{}}
+	for position, record := range records {
+		identity := record.name + "\x00" + record.version
+		index.byVersion[identity] = append(index.byVersion[identity], position)
+		if index.versions[record.name] == nil {
+			index.versions[record.name] = map[string]bool{}
+		}
+		index.versions[record.name][record.version] = true
+		switch {
+		case !record.hasSource:
+		case record.source.Key == "":
+			index.unkeyed[identity] = true
+		default:
+			key := identity + "\x00" + record.source.Key
+			index.byKey[key] = append(index.byKey[key], position)
+		}
+	}
+	return index
+}
+
+// resolve returns the record a dependency edge names, as lookup_id finds it: the one record with
+// the edge's name, its version when it has one, and its source when it has one, compared as
 // SourceId compares them. It returns -1 when no record or several match, or when a source this
 // table does not canonicalize could match.
-func resolveEdge(records []cargoRecord, byName map[string][]int, id packageID) int {
-	found := -1
-	for _, index := range byName[id.name] {
-		record := records[index]
-		if id.hasVersion && record.version != id.version {
-			continue
-		}
-		if id.hasSource {
-			if !record.hasSource {
-				continue
-			}
-			if id.source.Key == "" || record.source.Key == "" {
-				return -1
-			}
-			if id.source.Key != record.source.Key {
-				continue
-			}
-		}
-		if found >= 0 {
+func (index edgeIndex) resolve(id packageID) int {
+	version := id.version
+	if !id.hasVersion {
+		versions := index.versions[id.name]
+		if len(versions) != 1 {
 			return -1
 		}
-		found = index
+		for only := range versions {
+			version = only
+		}
 	}
-	return found
+	identity := id.name + "\x00" + version
+	matches := index.byVersion[identity]
+	if id.hasSource {
+		if id.source.Key == "" || index.unkeyed[identity] {
+			return -1
+		}
+		matches = index.byKey[identity+"\x00"+id.source.Key]
+	}
+	if len(matches) != 1 {
+		return -1
+	}
+	return matches[0]
 }
