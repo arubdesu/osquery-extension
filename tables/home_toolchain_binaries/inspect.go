@@ -375,6 +375,16 @@ func (found *inspection) note(finding projectscan.Warning) {
 	found.complete = false
 }
 
+// noteBudget records that the query's byte budget stopped the reads, leaving the row incomplete
+// and uncached. It replaces an earlier finding, such as signature_no_matching_slice, which does
+// not say why the hash is missing, while the budget's does and is the one a later query can
+// clear.
+func (found *inspection) noteBudget(limit int64) {
+	found.finding = projectscan.Warning{Code: warnHashBudgetReached, Limit: limit}
+	found.complete = false
+	found.cacheable = false
+}
+
 // applyInspection copies an inspection's values to the entry.
 func (entry *binaryEntry) applyInspection(found inspection) {
 	entry.Format, entry.SHA256 = found.format, found.sha256
@@ -416,8 +426,7 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 		switch {
 		case counted.refused:
 			// The budget's refusal, which the parser can report as another failure.
-			found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
-			found.cacheable = false
+			found.noteBudget(query.maxHashBytes)
 			return found
 		case failure != nil:
 			// A read the file failed, which the parser can report as a malformed or undecided
@@ -437,8 +446,7 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 		case errors.Is(err, machosig.ErrUndecided):
 			found.note(projectscan.Warning{Code: warnSignatureUndecided})
 		case errors.Is(err, errBudgetReached):
-			found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
-			found.cacheable = false
+			found.noteBudget(query.maxHashBytes)
 			return found
 		default:
 			return inspection{format: found.format, finding: projectscan.Warning{
@@ -457,8 +465,7 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 		found.note(projectscan.Warning{Code: warnFileTooLargeToHash, Limit: query.maxHashSize})
 		return found
 	case query.hashedBytes+info.Size() > query.maxHashBytes:
-		found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
-		found.cacheable = false
+		found.noteBudget(query.maxHashBytes)
 		return found
 	}
 	digest := sha256.New()
@@ -555,8 +562,7 @@ func (query *queryState) readVersionRecording(file io.ReaderAt, size int64, foun
 	}
 	switch {
 	case counted.refused && budget <= query.maxVersionBytes:
-		found.note(projectscan.Warning{Code: warnHashBudgetReached, Limit: query.maxHashBytes})
-		found.cacheable = false
+		found.noteBudget(query.maxHashBytes)
 		return false
 	case counted.refused, parsed.refused:
 		found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxVersionBytes})

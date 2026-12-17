@@ -53,3 +53,42 @@ func TestASystemBinaryIsDescribed(t *testing.T) {
 		t.Errorf("row = %v, want the signature %+v", published, want)
 	}
 }
+
+// TestTheBudgetIsReportedWhenItStopsTheHash: a universal Mach-O with only a PowerPC slice gets
+// signature_no_slice, and when the byte budget then has too little left for the SHA-256, the
+// row says hash_budget_reached, the retryable reason its hash is missing, and is incomplete and
+// not cached. With the budget left, the row keeps signature_no_slice and has its hash.
+func TestTheBudgetIsReportedWhenItStopsTheHash(t *testing.T) {
+	content := make([]byte, 4096+32)
+	copy(content, "\xca\xfe\xba\xbe\x00\x00\x00\x01") // FAT_MAGIC, one slice
+	copy(content[8:], []byte{0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 32, 0, 0, 0, 12})
+	copy(content[4096:], "\xfe\xed\xfa\xce\x00\x00\x00\x12") // MH_MAGIC, CPU_TYPE_POWERPC
+	path := filepath.Join(t.TempDir(), "tool")
+	testutil.WriteFile(t, path, string(content))
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int64{1024, 1 << 20} {
+		state := settledState("darwin")
+		state.maxHashBytes = budget
+		found := state.inspectOpen(file, info)
+		if budget < int64(len(content)) {
+			if found.finding.Code != warnHashBudgetReached || found.complete || found.cacheable ||
+				found.sha256 != "" {
+				t.Errorf("budget %d: found %+v, want %s, incomplete and not cached", budget, found,
+					warnHashBudgetReached)
+			}
+			continue
+		}
+		if found.finding.Code != warnSignatureNoSlice || found.complete || found.sha256 == "" {
+			t.Errorf("budget %d: found %+v, want %s with the hash", budget, found,
+				warnSignatureNoSlice)
+		}
+	}
+}

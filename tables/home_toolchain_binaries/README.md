@@ -161,7 +161,7 @@ The warning column contains a fixed sentence for each code, integers and values 
 | `file_unreadable` | binary | the file could not be opened or read, with `reason=`, such as `owner_mismatch` or `cloud_placeholder` |
 | `file_changed_during_read` | binary | the file changed while it was read, so nothing read from it is reported |
 | `file_too_large_to_hash` | binary | the file is larger than the hash cap, with `limit=`, so `sha256` is empty |
-| `hash_budget_reached` | binary | the query read its byte budget for hashes, signatures and Go build information before this file, with `limit=` |
+| `hash_budget_reached` | binary | the query read its byte budget for hashes, signatures and Go build information before this file, with `limit=`. It replaces a warning found earlier in the same file, such as `signature_no_matching_slice`, since it is the reason the SHA-256 is missing and a later query can clear it |
 | `signature_no_matching_slice` | binary | a universal binary with no slice this Mac runs |
 | `signature_not_read` | binary | load commands, slices, a signature index, a code directory or constraint blobs past the parser's bounds |
 | `signature_undecided` | binary | whether macOS accepts the signature depends on whether it treats the binary as a platform binary, which the file does not say, so `signing_status` and the other signing columns are empty |
