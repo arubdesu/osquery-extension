@@ -920,7 +920,7 @@ func tomlLimits(data []byte) int {
 // maxTOMLDecodeBytes bounds what decoding a TOML lock file may allocate, as tomlDecodeBytes
 // estimates it before the file is decoded. The estimate is an upper bound on what BurntSushi/toml
 // v1.6.0 allocates, so no file that passes allocates more. apache/airflow's uv.lock, 3.3 MB and
-// the largest of 42 real lock files measured, is estimated at about 112 MiB and allocates about
+// the largest of 42 real lock files measured, is estimated at about 120 MiB and allocates about
 // 52 MiB.
 const maxTOMLDecodeBytes = 256 << 20
 

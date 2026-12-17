@@ -265,6 +265,9 @@ func TestPoetryEmptyHash(t *testing.T) {
 // TestPipenvMetaIsStreamed: an 8 MiB `_meta` of sources, valid or not, or of keys, is read in one
 // pass without a value kept for each element.
 func TestPipenvMetaIsStreamed(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
 	const size = 8 << 20
 	for name, testCase := range map[string]struct {
 		prefix, element, last string
@@ -282,7 +285,7 @@ func TestPipenvMetaIsStreamed(t *testing.T) {
 		if result.Malformed != testCase.malformed {
 			t.Errorf("%s: %+v, want malformed %v", name, result, testCase.malformed)
 		}
-		if !raceEnabled && allocated > 64<<20 {
+		if allocated > 64<<20 {
 			t.Errorf("%s: allocated %d bytes, want at most 64 MiB", name, allocated)
 		}
 	}

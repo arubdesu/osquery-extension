@@ -179,6 +179,9 @@ func TestPoetryMarkerUnchecked(t *testing.T) {
 // TestPoetryMarkerAllocation: a marker as long as the largest lock file this table reads, with a
 // comparison of millions of values, is read with allocation proportional to its length.
 func TestPoetryMarkerAllocation(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
 	count := maxLockfileSize / 2
 	for _, marker := range []string{
 		`python_version in "` + strings.Repeat("1 ", count) + `1"`,
@@ -196,7 +199,7 @@ func TestPoetryMarkerAllocation(t *testing.T) {
 		if !ok {
 			t.Errorf("%.40s: refused", marker)
 		}
-		if allocated := after.TotalAlloc - before.TotalAlloc; !raceEnabled && allocated > 64<<20 {
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
 			t.Errorf("%.40s: allocated %d MiB, want at most 64", marker, allocated>>20)
 		}
 		t.Logf("%.40s: %d MiB", marker, (after.TotalAlloc-before.TotalAlloc)>>20)

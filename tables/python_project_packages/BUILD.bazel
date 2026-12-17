@@ -34,6 +34,7 @@ go_test(
         "parse_poetry_dependency_test.go",
         "parse_poetry_marker_test.go",
         "parse_test.go",
+        "parse_uv_allocation_test.go",
         "python_project_packages_test.go",
         "race_test.go",
         "real_fixtures_test.go",
