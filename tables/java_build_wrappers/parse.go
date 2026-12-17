@@ -3,9 +3,13 @@ package java_build_wrappers
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
@@ -134,20 +138,27 @@ func mavenDistribution(name string) (distribution, bool) {
 
 // mavenURLDistribution reads the file name at the end of a Maven distributionUrl's path:
 // apache-maven-<version>-bin.zip or .tar.gz, maven-mvnd-<version>-bin.zip and
-// maven-mvnd-<version>-<platform>.zip.
+// maven-mvnd-<version>-<platform>.zip. mvnd publishes no .tar.gz under these names.
 func mavenURLDistribution(segment string) (distribution, bool) {
-	for _, extension := range []string{".zip", ".tar.gz"} {
-		if name, found := strings.CutSuffix(segment, extension); found {
-			found, ok := mavenDistribution(name)
-			// The URL names the file, which is the -bin one: the name without -bin is only the
-			// script's directory.
-			if ok && (found.tool == toolMvnd || found.kind == typeBin) {
-				return found, true
-			}
+	if name, found := strings.CutSuffix(segment, ".zip"); found {
+		found, ok := mavenDistribution(name)
+		// The URL names the file, which is the -bin one: the name without -bin is only the
+		// script's directory.
+		if ok && (found.tool == toolMvnd || found.kind == typeBin) {
+			return found, true
+		}
+	}
+	if name, found := strings.CutSuffix(segment, ".tar.gz"); found {
+		if found, ok := mavenDistribution(name); ok && found.tool == toolMaven && found.kind == typeBin {
+			return found, true
 		}
 	}
 	return distribution{}, false
 }
+
+// mvndPrefix starts the file name for which the only-script mvnw and mvnw.cmd run mvnd rather
+// than Maven, whatever follows it.
+const mvndPrefix = "maven-mvnd-"
 
 // parsed is what the parser kept of one source file.
 type parsed struct {
@@ -210,7 +221,7 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	if found, ok := gradleDistribution(name); ok && url.parsed {
 		entry.Version, entry.DistributionType = found.version, found.kind
 	}
-	dropped += readDistributionName(url, name, &entry)
+	dropped += readDistributionName(url, url.segment, name, &entry)
 	checksum, set := values[keyDistributionSHA256]
 	dropped += readChecksum(checksum, set, &entry.DistributionSHA256Recorded, &entry.DistributionSHA256)
 	// Boolean.parseBoolean: true in any case is true, and anything else false. Gradle 8.3 and
@@ -229,12 +240,12 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 // be reported, and returns 1 when a URL with a path has a name that is not reported. The segment
 // the name comes from is checked as well, because removing its extension can cut a credential,
 // such as a JWT's signature, down to a part no credential format matches.
-func readDistributionName(url distributionURL, name string, entry *wrapperEntry) int {
-	if url.parsed && validDistributionName(name) && !credentialLike(url.segment+"=") {
+func readDistributionName(url distributionURL, segment, name string, entry *wrapperEntry) int {
+	if url.parsed && validDistributionName(name) && !credentialLike(segment+"=") {
 		entry.DistributionName = name
 		return 0
 	}
-	if url.segment == "" {
+	if segment == "" {
 		return 0
 	}
 	return 1
@@ -267,55 +278,78 @@ func droppedFinding(dropped int) []projectscan.Warning {
 // wrapper jar with Properties.load (WrapperExecutor), the mvnw shell scripts with a `while
 // IFS="=" read -r key value` loop that removes every whitespace character from the value
 // (only-mvnw, and mvnw for wrapperUrl and wrapperSha256Sum), and mvnw.cmd with PowerShell's
-// ConvertFrom-StringData. A value is reported only when the jar's reading and the scripts' agree
-// and the line that sets it is one PowerShell reads the same way: the key once, followed by = and
-// no backslash. Any other key the table reads is counted in maven_wrapper_readers_differ and not
-// reported, and a recorded column for it is NULL. A file in which no reader finds a distributionUrl
-// that is not empty is refused, as the scripts stop and the jar resolves an empty one to the
-// wrapper's own directory, which it cannot download.
+// ConvertFrom-StringData, and with FOR /F for wrapperSha256Sum. A value is reported only when the
+// jar's reading and the scripts' agree and the line that sets it is one PowerShell reads the same
+// way: the key once, followed by = and no backslash. Any other key the table reads is counted in
+// maven_wrapper_readers_differ and not reported, and a recorded column for it is NULL. A file in
+// which no reader finds a distributionUrl that is not empty is refused, as the scripts stop and
+// the jar resolves an empty one to the wrapper's own directory, which it cannot download. A file
+// Java refuses or reads two ways in which a script finds a distributionUrl is listed with every
+// key counted as one the readers disagree on, because the only-script mvnw runs without Java.
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
+	shellURL, shellSet, _ := shellReading(data, keyDistributionURL, false)
+	scriptsFindURL := (shellSet && shellURL != "") || powerShellFindsValue(data, keyDistributionURL)
 	if status != propertiesRead {
-		return refusedOrUndecided(status)
+		if !scriptsFindURL {
+			return refusedOrUndecided(status)
+		}
+		entry := wrapperEntry{Tool: toolMaven, Source: sourceProject, SourceFile: mavenPropertiesFile,
+			URLCredential: readingsCredential(data, "", false)}
+		findings := refusedOrUndecided(status).Findings
+		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: len(mavenCheckedKeys)})
+		return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}
+	}
+	if values[keyDistributionURL] == "" && !scriptsFindURL {
+		return refusedOrUndecided(propertiesRefused)
 	}
 	differ := 0
 	// agreed returns a key's value and whether it is set, and ok when every reader reads it so.
 	agreed := func(key string) (value string, set, ok bool) {
 		javaValue, javaSet := values[key]
-		shellValue, shellSet, decided := shellReading(data, key)
-		if !decided || javaSet != shellSet || javaValue != shellValue || !powerShellPlain(data, key) {
+		// mvnw stops at the first wrapperSha256Sum, and only-mvnw takes the last of its keys.
+		shellValue, shellSet, decided := shellReading(data, key, key == keyWrapperSHA256)
+		ok = decided && javaSet == shellSet && javaValue == shellValue && powerShellPlain(data, key)
+		if key == keyWrapperSHA256 {
+			cmdValue, cmdSet := forFReading(data, key)
+			ok = ok && cmdSet == javaSet && cmdValue == javaValue
+		}
+		if !ok {
 			differ++
 			return "", false, false
 		}
 		return javaValue, javaSet, true
 	}
-	shellURL, shellSet, _ := shellReading(data, keyDistributionURL)
-	if values[keyDistributionURL] == "" && (!shellSet || shellURL == "") &&
-		!powerShellFindsValue(data, keyDistributionURL) {
-		return refusedOrUndecided(propertiesRefused)
-	}
 	entry := wrapperEntry{Tool: toolMaven, Source: sourceProject, SourceFile: mavenPropertiesFile}
 	dropped := 0
 	if rawURL, _, ok := agreed(keyDistributionURL); ok {
-		url := readURL(rawURL)
+		url := readMavenURL(rawURL)
 		entry.URLCredential = url.credential
 		entry.Host = url.host
 		if url.oversized || (url.hierarchical && url.host == "") {
 			dropped++
 		}
-		if found, ok := mavenURLDistribution(url.segment); ok && url.parsed {
+		if url.parsed && strings.HasPrefix(url.mavenSegment, mvndPrefix) {
+			entry.Tool = toolMvnd
+		}
+		if found, ok := mavenURLDistribution(url.mavenSegment); ok && url.parsed {
 			entry.Tool, entry.Version, entry.DistributionType = found.tool, found.version, found.kind
 		}
-		dropped += readDistributionName(url, mavenDistName(url.segment), &entry)
+		dropped += readDistributionName(url, url.mavenSegment, mavenDistName(url.mavenSegment), &entry)
 	} else {
-		// The credential column describes the text, so any reading of it counts.
-		entry.URLCredential = credentialLike(string(data)) || shellURLHasUserinfo(data)
+		// The credential column describes the URL, so every reader's value counts.
+		javaURL, javaSet := values[keyDistributionURL]
+		entry.URLCredential = readingsCredential(data, javaURL, javaSet)
 	}
+	// Every Maven reader treats an empty checksum as none and skips the check (Installer, only-mvnw,
+	// only-mvnw.cmd and mvnw), so an empty one is not recorded.
 	if checksum, set, ok := agreed(keyDistributionSHA256); ok {
-		dropped += readChecksum(checksum, set, &entry.DistributionSHA256Recorded, &entry.DistributionSHA256)
+		dropped += readChecksum(checksum, set && checksum != "", &entry.DistributionSHA256Recorded,
+			&entry.DistributionSHA256)
 	}
 	if checksum, set, ok := agreed(keyWrapperSHA256); ok {
-		dropped += readChecksum(checksum, set, &entry.WrapperSHA256Recorded, &entry.WrapperSHA256)
+		dropped += readChecksum(checksum, set && checksum != "", &entry.WrapperSHA256Recorded,
+			&entry.WrapperSHA256)
 	}
 	// wrapperVersion is what the wrapper plugin wrote. No wrapper reads it, so the jar's reading
 	// is used.
@@ -333,18 +367,85 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}
 }
 
-// shellURLHasUserinfo reports whether any line of the file has an @ in what follows a ://, so a
-// credential in a distributionUrl the readers disagree on still sets the credential column.
-func shellURLHasUserinfo(data []byte) bool {
-	for rest := data; len(rest) > 0; {
+// mavenCheckedKeys are the keys parseMaven checks every reader for.
+var mavenCheckedKeys = []string{keyDistributionURL, keyDistributionSHA256, keyWrapperSHA256}
+
+// readingsCredential reports whether any reader's distributionUrl looks like a credential: the
+// jar's, each line ended by a line feed that the scripts' loop reads as the key, and each value ConvertFrom-StringData
+// reads for a name that is the key in any case, with its backslash escapes applied. Only those
+// values are checked, each distinct one once, so a comment or another key does not set the
+// column, and the check costs no more than the values do.
+func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
+	var checked []string
+	// credential checks a value no reader's value so far equals. The comparisons convert
+	// nothing, so only a value that is checked is copied.
+	credential := func(value []byte, text string) bool {
+		for _, seen := range checked {
+			if (text == "" && string(value) == seen) || (text != "" && text == seen) {
+				return false
+			}
+		}
+		if text == "" {
+			text = string(value)
+		}
+		checked = append(checked, text)
+		return urlCredential(text)
+	}
+	if javaSet && javaValue != "" && credential(nil, javaValue) {
+		return true
+	}
+	// The scripts' loop does not see a last line without a line feed.
+	for rest := data; bytes.IndexByte(rest, '\n') >= 0; {
 		var line []byte
 		line, rest = nextLine(rest)
-		if authorityHasUserinfo(string(line)) {
+		lineKey, value, _ := bytes.Cut(line, []byte("="))
+		if string(lineKey) == keyDistributionURL && len(value) > 0 && credential(value, "") {
+			return true
+		}
+	}
+	text, _ := powerShellText(data)
+	for rest := text; len(rest) > 0; {
+		var line []byte
+		line, rest = nextLine(rest)
+		name, value, hasEquals := bytes.Cut(line, []byte("="))
+		if !hasEquals || !bytes.EqualFold(bytes.TrimSpace(name), []byte(keyDistributionURL)) {
+			continue
+		}
+		value = bytes.TrimSpace(value)
+		if len(value) > 0 && credential(value, "") {
+			return true
+		}
+		if bytes.IndexByte(value, '\\') >= 0 && credential(nil, unescape(value)) {
 			return true
 		}
 	}
 	return false
 }
+
+// unescape applies the backslash escapes Regex.Unescape and Properties.load share, \uXXXX and a
+// backslash before another character, for the credential check only.
+func unescape(value []byte) string {
+	var out strings.Builder
+	out.Grow(len(value))
+	for index := 0; index < len(value); index++ {
+		if value[index] != '\\' || index+1 == len(value) {
+			out.WriteByte(value[index])
+			continue
+		}
+		index++
+		if value[index] == 'u' && index+4 < len(value) && onlyChars(string(value[index+1:index+5]), hexDigits) {
+			code, _ := strconv.ParseUint(string(value[index+1:index+5]), 16, 16)
+			out.WriteRune(rune(code))
+			index += 4
+			continue
+		}
+		out.WriteByte(value[index])
+	}
+	return out.String()
+}
+
+// hexDigits are the characters of a \uXXXX escape.
+const hexDigits = "0123456789abcdefABCDEF"
 
 // nextLine splits data at its first line feed.
 func nextLine(data []byte) (line, rest []byte) {
@@ -358,10 +459,12 @@ func nextLine(data []byte) (line, rest []byte) {
 // without one at the end of the file being one `read` returns false for and the loop does not
 // see, split at its first =, and the key compared as it is. The value is what follows the first
 // =, with every whitespace character removed (trim, `tr -d '[:space:]'`), and the last line that
-// sets the key wins. decided is false when the shells may read the line differently: a value
-// that starts or ends with =, which POSIX shells split differently, a NUL byte, or a byte outside
-// ASCII, which `tr` classes by locale.
-func shellReading(data []byte, key string) (value string, set, decided bool) {
+// sets the key wins, or the first when first is set, as mvnw's loop for wrapperSha256Sum breaks
+// at it. decided is false when the shells may read the line differently: a value that starts or
+// ends with =, which POSIX shells split differently, a byte outside ASCII, which `tr` classes by
+// locale, or a NUL byte in a line that is the key without it, since shells drop a NUL or end the
+// line at it, so `wrapperSha256Sum<NUL>=x` can be an empty wrapperSha256Sum, which skips the check.
+func shellReading(data []byte, key string, first bool) (value string, set, decided bool) {
 	decided = true
 	for len(data) > 0 {
 		end := bytes.IndexByte(data, '\n')
@@ -370,6 +473,9 @@ func shellReading(data []byte, key string) (value string, set, decided bool) {
 		}
 		line := data[:end]
 		data = data[end+1:]
+		if bytes.IndexByte(line, 0) >= 0 && bytes.HasPrefix(bytes.ReplaceAll(line, []byte{0}, nil), []byte(key)) {
+			decided = false
+		}
 		lineKey, rest, _ := bytes.Cut(line, []byte("="))
 		if string(lineKey) != key {
 			continue
@@ -386,22 +492,96 @@ func shellReading(data []byte, key string) (value string, set, decided bool) {
 			return char
 		}, rest))
 		set = true
+		if first {
+			break
+		}
 	}
 	return value, set, decided
+}
+
+// forFReading reads key as mvnw.cmd's `FOR /F "usebackq tokens=1,2 delims=="` loop does at
+// maven-wrapper-3.3.4: each line without its carriage return, = at its start skipped, the first
+// token up to the next =, and the second token after the run of = that follows, up to the next =
+// or the end of the line. A line whose first token is the key, compared as it is, sets the value
+// to the second token, and the last one wins. A blank line, and one whose first token starts with
+// FOR's end-of-line character ;, are skipped.
+func forFReading(data []byte, key string) (value string, set bool) {
+	for rest := data; len(rest) > 0; {
+		var line []byte
+		line, rest = nextLine(rest)
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		line = bytes.TrimLeft(line, "=")
+		if len(line) == 0 || line[0] == ';' {
+			continue
+		}
+		token, after, _ := bytes.Cut(line, []byte("="))
+		if string(token) != key {
+			continue
+		}
+		second, _, _ := bytes.Cut(bytes.TrimLeft(after, "="), []byte("="))
+		value, set = string(second), true
+	}
+	return value, set
 }
 
 // utf8BOM is the byte order mark Get-Content removes from the start of a file.
 var utf8BOM = []byte("\xef\xbb\xbf")
 
+// powerShellText is the text Get-Content -Raw reads from the file, as UTF-8: the file without a
+// UTF-8 byte order mark, or the file decoded from UTF-16 or UTF-32 when it starts with that
+// encoding's byte order mark, which Get-Content detects (about_Character_Encoding).
+// transcoded is set for the second, which neither the jar nor the scripts read as PowerShell does.
+func powerShellText(data []byte) (text []byte, transcoded bool) {
+	switch {
+	case bytes.HasPrefix(data, []byte("\xff\xfe\x00\x00")):
+		return decodeUTF32(data[4:], binary.LittleEndian), true
+	case bytes.HasPrefix(data, []byte("\x00\x00\xfe\xff")):
+		return decodeUTF32(data[4:], binary.BigEndian), true
+	case bytes.HasPrefix(data, []byte("\xff\xfe")):
+		return decodeUTF16(data[2:], binary.LittleEndian), true
+	case bytes.HasPrefix(data, []byte("\xfe\xff")):
+		return decodeUTF16(data[2:], binary.BigEndian), true
+	}
+	return bytes.TrimPrefix(data, utf8BOM), false
+}
+
+func decodeUTF16(data []byte, order binary.ByteOrder) []byte {
+	units := make([]uint16, 0, len(data)/2)
+	for index := 0; index+1 < len(data); index += 2 {
+		units = append(units, order.Uint16(data[index:]))
+	}
+	return []byte(string(utf16.Decode(units)))
+}
+
+func decodeUTF32(data []byte, order binary.ByteOrder) []byte {
+	var out []byte
+	for index := 0; index+3 < len(data); index += 4 {
+		out = utf8.AppendRune(out, rune(order.Uint32(data[index:])))
+	}
+	return out
+}
+
 // powerShellPlain reports whether key is set by one line that mvnw.cmd reads as the other readers
-// do. only-mvnw.cmd reads the file with Get-Content -Raw, which removes a leading byte order mark,
-// and ConvertFrom-StringData, which trims each name and value, matches names in any case, refuses
-// a name set twice and a line without =, and unescapes backslashes. The line must be the key as
-// written at the start of the line, with no byte order mark before it, followed by =, with no
-// backslash, and no other line may have a name that, trimmed, is the key in any case. mvnw.cmd
-// reads wrapperSha256Sum with FOR /F split at =, which keeps whitespace after the =, so that
-// value must not start with whitespace. A file without the key in any case is plain.
+// do. only-mvnw.cmd reads the file with Get-Content -Raw, which removes a leading byte order mark
+// and decodes UTF-16 and UTF-32, and ConvertFrom-StringData, which trims each name and value,
+// matches names in any case, refuses a name set twice and a line without =, and unescapes
+// backslashes. The line must be the key as written at the start of the line, with no byte order
+// mark before it, followed by =, with no backslash, and no other line may have a name that,
+// trimmed, is the key in any case. A file without the key in any case is plain. In a file
+// PowerShell decodes, which the other readers read as ISO-8859-1 or bytes, any line setting the
+// key makes it not plain.
 func powerShellPlain(data []byte, key string) bool {
+	if text, transcoded := powerShellText(data); transcoded {
+		for rest := text; len(rest) > 0; {
+			var line []byte
+			line, rest = nextLine(rest)
+			if name, _, hasEquals := bytes.Cut(line, []byte("=")); hasEquals &&
+				bytes.EqualFold(bytes.TrimSpace(name), []byte(key)) {
+				return false
+			}
+		}
+		return true
+	}
 	count := 0
 	for rest, first := data, true; len(rest) > 0; first = false {
 		var line []byte
@@ -410,7 +590,7 @@ func powerShellPlain(data []byte, key string) bool {
 		if first {
 			read = bytes.TrimPrefix(line, utf8BOM)
 		}
-		name, value, hasEquals := bytes.Cut(read, []byte("="))
+		name, _, hasEquals := bytes.Cut(read, []byte("="))
 		if !bytes.EqualFold(bytes.TrimSpace(name), []byte(key)) {
 			continue
 		}
@@ -419,21 +599,19 @@ func powerShellPlain(data []byte, key string) bool {
 		if !hasEquals || string(written) != key || bytes.IndexByte(line, '\\') >= 0 {
 			return false
 		}
-		if key == keyWrapperSHA256 && len(value) > 0 && (value[0] == ' ' || value[0] == '\t') {
-			return false
-		}
 	}
 	return count <= 1
 }
 
 // powerShellFindsValue reports whether ConvertFrom-StringData, as only-mvnw.cmd runs it, reads a
 // value for key that is not empty: a line whose trimmed name is the key in any case, set once, in
-// a file with no line it refuses for lacking =. A name set twice elsewhere, which it also refuses,
+// a file with no line it refuses for lacking = or starting with it. A name set twice elsewhere, which it also refuses,
 // is not checked, so a file it refuses can be listed, with its values counted as readers that
 // differ and not reported.
 func powerShellFindsValue(data []byte, key string) bool {
 	found, count := false, 0
-	for rest := bytes.TrimPrefix(data, utf8BOM); len(rest) > 0; {
+	text, _ := powerShellText(data)
+	for rest := text; len(rest) > 0; {
 		var line []byte
 		line, rest = nextLine(rest)
 		line = bytes.TrimSpace(line)
@@ -441,7 +619,8 @@ func powerShellFindsValue(data []byte, key string) bool {
 			continue
 		}
 		name, value, hasEquals := bytes.Cut(line, []byte("="))
-		if !hasEquals {
+		// ConvertFrom-StringData throws on a line whose = is missing or its first character.
+		if !hasEquals || len(name) == 0 {
 			return false
 		}
 		if bytes.EqualFold(bytes.TrimSpace(name), []byte(key)) {

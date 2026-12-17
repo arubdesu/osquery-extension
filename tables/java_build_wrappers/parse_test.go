@@ -1,8 +1,12 @@
 package java_build_wrappers
 
 import (
+	"encoding/binary"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
@@ -16,6 +20,7 @@ const gradle85Hash = "5t9huq95ubn472n8rpzujfbqh"
 // and the Gradle directory name only when safeUri rebuilds the same string. A credential anywhere
 // sets the credential bit and never reaches a kept field.
 func TestReadURLKeepsOnlyTheHost(t *testing.T) {
+	skipWithoutMD5(t)
 	for name, testCase := range map[string]struct {
 		raw                      string
 		host, hash, segment      string
@@ -53,8 +58,27 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 		"port zero": {raw: "https://corp.example.com:0/gradle-8.5-bin.zip",
 			host: "corp.example.com:0", segment: "gradle-8.5-bin.zip", hierarchical: true,
 			hash: gradleURLHash("https://corp.example.com:0/gradle-8.5-bin.zip")},
-		"port above 65535": {raw: "https://corp.example.com:65536/gradle-8.5-bin.zip", hierarchical: true},
-		"signed port":      {raw: "https://corp.example.com:+443/gradle-8.5-bin.zip", hierarchical: true},
+		// Integer.parseInt reads it, and safeUri writes it back into the string getHash hashes.
+		"port above 65535": {raw: "https://corp.example.com:65536/gradle-8.5-bin.zip",
+			host: "corp.example.com:65536", hash: "5jha03as2f74tsm2lx9u4qypi", segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
+		"port past Integer.MAX_VALUE": {raw: "https://corp.example.com:2147483648/gradle-8.5-bin.zip",
+			hierarchical: true},
+		"trailing dot": {raw: "https://services.gradle.org./distributions/gradle-8.5-bin.zip",
+			host: "services.gradle.org.", hash: "bo4xsa0aj25t4mv4xi9u1n4zx", segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
+		"two trailing dots": {raw: "https://services.gradle.org../gradle-8.5-bin.zip", hierarchical: true},
+		"IPv4 with a leading zero": {raw: "https://127.0.0.01/gradle-8.5-bin.zip", host: "127.0.0.01",
+			hash: gradleURLHash("https://127.0.0.01/gradle-8.5-bin.zip"), segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
+		"IPv4 with a trailing dot": {raw: "https://127.0.0.1./gradle-8.5-bin.zip", hierarchical: true},
+		"IPv4 byte above 255":      {raw: "https://127.0.0.256/gradle-8.5-bin.zip", hierarchical: true},
+		"brackets in the query": {raw: "https://h/a.zip?x[]=1", host: "h",
+			hash: "enk73zj63gfgpnzwkxpfhh1u5", segment: "a.zip", hierarchical: true},
+		"brackets in the path": {raw: "https://corp.example.com/a[1].zip", hierarchical: true},
+		"encoded credential word in the query": {raw: "https://corp.example.com/a.zip?%74oken=x",
+			host: "corp.example.com", segment: "a.zip", credential: true, hierarchical: true},
+		"signed port": {raw: "https://corp.example.com:+443/gradle-8.5-bin.zip", hierarchical: true},
 		"? in the fragment": {raw: "https://services.gradle.org/distributions/gradle-8.5-bin.zip#foo?bar=1",
 			host: "services.gradle.org", segment: "gradle-8.5-bin.zip", hierarchical: true},
 		"fragment Java refuses": {raw: "https://corp.example.com/apache-maven-3.9.6-bin.zip#bad^frag",
@@ -64,11 +88,12 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 		"oversized URL with user information": {
 			raw:        "https://alice:hunter2@corp.example.com/" + strings.Repeat("a", maxURLLen) + "/x.zip",
 			credential: true},
-		"IPv4":                 {raw: "http://10.0.0.1/gradle-8.5-bin.zip", host: "10.0.0.1", segment: "gradle-8.5-bin.zip", hierarchical: true, hash: gradleURLHash("http://10.0.0.1/gradle-8.5-bin.zip")},
-		"IPv6 is not read":     {raw: "http://[::1]/gradle-8.5-bin.zip", hierarchical: true},
-		"space":                {raw: "https://corp.example.com/a b/gradle-8.5-bin.zip", hierarchical: true},
-		"relative path":        {raw: "../dists/gradle-8.5-bin.zip"},
-		"file URL has no host": {raw: "file:///opt/gradle-8.5-bin.zip"},
+		"IPv4":             {raw: "http://10.0.0.1/gradle-8.5-bin.zip", host: "10.0.0.1", segment: "gradle-8.5-bin.zip", hierarchical: true, hash: gradleURLHash("http://10.0.0.1/gradle-8.5-bin.zip")},
+		"IPv6 is not read": {raw: "http://[::1]/gradle-8.5-bin.zip", hierarchical: true},
+		"space":            {raw: "https://corp.example.com/a b/gradle-8.5-bin.zip", hierarchical: true},
+		"relative path":    {raw: "../dists/gradle-8.5-bin.zip"},
+		// getPath reads the path of a URL with no authority.
+		"file URL has no host": {raw: "file:///opt/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip"},
 		"two @ in authority":   {raw: "https://a@b@corp.example.com/x.zip", credential: true, hierarchical: true},
 	} {
 		got := readURL(testCase.raw)
@@ -149,6 +174,7 @@ func TestDistributionNames(t *testing.T) {
 // TestParseGradle: a Gradle properties file's row, values that are not reported counted, and a
 // file the wrapper refuses not listed.
 func TestParseGradle(t *testing.T) {
+	skipWithoutMD5(t)
 	sum := strings.Repeat("ab", 32)
 	parsedFile := parseGradle([]byte("distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip\n" +
 		"distributionSha256Sum=" + sum + "\nvalidateDistributionUrl=TRUE\n"))
@@ -250,6 +276,7 @@ func TestParseAllocations(t *testing.T) {
 // information still sets the credential bit, and a comment above a Maven URL the readers disagree
 // on does not make the credential bit 1.
 func TestURLValuesNotReported(t *testing.T) {
+	skipWithoutMD5(t)
 	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 	parsedFile := parseGradle([]byte("distributionUrl=https\\://corp.example.com/dl/" + jwt + "\n"))
 	entry := parsedFile.Value.entry
@@ -344,9 +371,11 @@ func TestMavenParseAllocations(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation counts")
 	}
-	for name, padding := range map[string]string{"line feeds": "\n", "query parts": "?a"} {
+	for name, padding := range map[string]string{"line feeds": "\n", "query parts": "?a",
+		// Benign assignments after the URL's line, which no reader reads as the URL.
+		"assignments on the next line": "-a=x "} {
 		head := "distributionUrl=https\\://example.com/a.zip"
-		if padding == "\n" {
+		if padding != "?a" {
 			head += "\n"
 		}
 		data := []byte(head + strings.Repeat(padding, (maxFileSize-len(head))/len(padding)))
@@ -354,5 +383,147 @@ func TestMavenParseAllocations(t *testing.T) {
 		if allocated > 16*maxFileSize {
 			t.Errorf("%s: parsing %d bytes allocated %d bytes", name, len(data), allocated)
 		}
+	}
+}
+
+// findingCodes returns the codes of a parse's findings, with their counts.
+func findingCodes(parsedFile projectscan.Parsed[parsed]) map[warnCode]int {
+	codes := map[warnCode]int{}
+	for _, finding := range parsedFile.Findings {
+		codes[finding.Code] = finding.Count
+	}
+	return codes
+}
+
+const mavenURL = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.zip"
+
+// TestMavenChecksumReadersDisagree: a wrapperSha256Sum that mvnw reads as empty, which skips the
+// check, or that mvnw.cmd's FOR /F reads as another value, is not reported as pinned, and an empty
+// checksum, which every Maven reader treats as none, is not recorded.
+func TestMavenChecksumReadersDisagree(t *testing.T) {
+	zeros, ones := strings.Repeat("0", 64), strings.Repeat("1", 64)
+	for name, data := range map[string]string{
+		"NUL before the = on an earlier line": "wrapperSha256Sum\x00=bad\nwrapperSha256Sum=" + zeros + "\n",
+		"FOR /F skips leading =":              "wrapperSha256Sum=" + zeros + "\n=wrapperSha256Sum=" + ones + "\n",
+		"form feed FOR /F keeps":              "wrapperSha256Sum=\f" + zeros + "\n",
+		"= inside the value":                  "wrapperSha256Sum=" + zeros + "=extra\n",
+	} {
+		parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\n" + data))
+		entry := parsedFile.Value.entry
+		if entry.WrapperSHA256Recorded != "" || entry.WrapperSHA256 != "" ||
+			findingCodes(parsedFile)[warnReadersDiffer] != 1 {
+			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+	parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\ndistributionSha256Sum=\nwrapperSha256Sum=\n"))
+	entry := parsedFile.Value.entry
+	if entry.DistributionSHA256Recorded != "0" || entry.WrapperSHA256Recorded != "0" || len(parsedFile.Findings) != 0 {
+		t.Errorf("empty checksums: got %+v, findings %v", entry, parsedFile.Findings)
+	}
+}
+
+// utf16LE encodes text as UTF-16LE with a byte order mark.
+func utf16LE(text string) []byte {
+	out := []byte{0xff, 0xfe}
+	for _, unit := range utf16.Encode([]rune(text)) {
+		out = binary.LittleEndian.AppendUint16(out, unit)
+	}
+	return out
+}
+
+// TestMavenScriptURLWithoutJava: a file Java refuses, or one in UTF-16 that only PowerShell
+// decodes, is still listed when a script reads a URL from it, with every key counted as one the
+// readers disagree on, and a file whose only URL is one PowerShell refuses to read is refused.
+func TestMavenScriptURLWithoutJava(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		data   []byte
+		status warnCode
+		// wrapperRecorded is 0 when every reader, PowerShell decoding the file, finds none.
+		wrapperRecorded string
+	}{
+		"Java refuses another key": {[]byte("other=\\uZZ\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\n"),
+			warnPropertiesRefused, ""},
+		"UTF-16LE": {utf16LE("distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\r\n" +
+			"distributionSha256Sum=" + strings.Repeat("ab", 32) + "\r\n"), "", "0"},
+	} {
+		parsedFile := parseMaven(testCase.data)
+		entry := parsedFile.Value.entry
+		codes := findingCodes(parsedFile)
+		_, statusFound := codes[testCase.status]
+		if parsedFile.Unusable || !parsedFile.Value.present || entry.Tool != toolMaven ||
+			entry.Host != "" || entry.Version != "" || entry.DistributionSHA256Recorded != "" ||
+			entry.DistributionSHA256 != "" || entry.WrapperSHA256Recorded != testCase.wrapperRecorded || codes[warnReadersDiffer] == 0 ||
+			(testCase.status != "" && !statusFound) {
+			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+	if parsedFile := parseMaven([]byte("=foo\nDistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\n")); !parsedFile.Unusable ||
+		parsedFile.Findings[0].Code != warnPropertiesRefused {
+		t.Errorf("a line PowerShell refuses: got %+v, want refused", parsedFile)
+	}
+}
+
+// TestEscapedCredentials: user information or a credential word that a Properties escape, a
+// continuation or a percent escape hides from the text still sets the credential column.
+func TestEscapedCredentials(t *testing.T) {
+	for name, data := range map[string]string{
+		"\\u0040 user information":        "distributionUrl=https://u:p\\u0040h.example.com/a.zip\n",
+		"\\u003a before user information": "distributionUrl=https\\u003a//alice:hunter2@corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"continuation before the @":       "distributionUrl=https://alice:hunter2\\\n@corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"\\u0074oken parameter":           "distributionUrl=https://corp.example.com/apache-maven-3.9.6-bin.zip?\\u0074oken=secret\n",
+		"line after a carriage return":    "other=https://a.example.com/\rdistributionUrl=https://alice:hunter2@corp.example.com/apache-maven-3.9.6-bin.zip\n",
+	} {
+		if parsedFile := parseMaven([]byte(data)); !parsedFile.Value.entry.URLCredential {
+			t.Errorf("maven %s: got %+v, findings %v", name, parsedFile.Value.entry, parsedFile.Findings)
+		}
+	}
+	if parsedFile := parseGradle([]byte("distributionUrl=https://h.example.com/a.zip?%74oken=x\n")); !parsedFile.Value.entry.URLCredential {
+		t.Errorf("gradle percent escape: got %+v", parsedFile.Value.entry)
+	}
+	parsedFile := parseMaven([]byte("# token=abc\nother=https://u:p@h.example.com/\ndistributionUrl=https\\://h.example.com/apache-maven-3.9.6-bin.zip\n"))
+	if parsedFile.Value.entry.URLCredential {
+		t.Errorf("another key's credential set the column: %+v", parsedFile.Value.entry)
+	}
+}
+
+// TestMavenNamesAsTheJarTakesThem: the jar takes the file name of a file: URL and of a path with
+// a trailing slash, mvnd is the tool for any maven-mvnd- name, and mvnd has no .tar.gz rule.
+func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		url, tool, version, kind, distName string
+	}{
+		"file URL":       {"file:///tmp/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"trailing slash": {"https://h.example.com/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"custom mvnd":    {"https://h.example.com/maven-mvnd-corp-linux-amd64.zip", toolMvnd, "", "", "maven-mvnd-corp-linux-amd64"},
+		"mvnd tar.gz":    {"https://h.example.com/maven-mvnd-1.0.2-bin.tar.gz", toolMvnd, "", "", "maven-mvnd-1.0.2-bin.tar"},
+	} {
+		entry := parseMaven([]byte("distributionUrl=" + testCase.url + "\n")).Value.entry
+		if entry.Tool != testCase.tool || entry.Version != testCase.version ||
+			entry.DistributionType != testCase.kind || entry.DistributionName != testCase.distName {
+			t.Errorf("%s: got %+v", name, entry)
+		}
+	}
+}
+
+// TestFIPSOnlyKeepsRows: with GODEBUG=fips140=only MD5 is refused, so a Gradle row is listed
+// without its directory name, counted in values_dropped, and a Maven row is unaffected. The
+// mode is fixed at startup, so the test runs itself again with it set.
+func TestFIPSOnlyKeepsRows(t *testing.T) {
+	if os.Getenv("JAVA_BUILD_WRAPPERS_FIPS_CHILD") == "" {
+		command := exec.Command(os.Args[0], "-test.run=^TestFIPSOnlyKeepsRows$", "-test.count=1")
+		command.Env = append(os.Environ(), "GODEBUG=fips140=only", "JAVA_BUILD_WRAPPERS_FIPS_CHILD=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("the FIPS-only run failed: %v\n%s", err, output)
+		}
+		return
+	}
+	gradle := parseGradle([]byte("distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip\n"))
+	if gradle.Value.entry.Hash != "" || gradle.Value.entry.Version != "8.5" ||
+		findingCodes(gradle)[warnValuesDropped] != 1 {
+		t.Errorf("gradle: got %+v, findings %v", gradle.Value.entry, gradle.Findings)
+	}
+	maven := parseMaven([]byte("distributionUrl=" + mavenURL + "\n"))
+	if maven.Value.entry.Version != "3.9.6" || len(maven.Findings) != 0 {
+		t.Errorf("maven: got %+v, findings %v", maven.Value.entry, maven.Findings)
 	}
 }
