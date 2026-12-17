@@ -423,8 +423,10 @@ type detailRecord struct {
 	id              packageID
 	profile, target string
 	// hasTarget is set when `target` is a string, the empty string included.
-	hasTarget                      bool
-	features                       []string
+	hasTarget bool
+	features  []string
+	// bins are the executables the record lists, which sync_v1 replaces with .crates.toml's.
+	bins                           []string
 	allFeatures, noDefaultFeatures bool
 	// featuresKnown is false for a feature list past its cap, and dropped is true when a value
 	// failed its check.
@@ -638,6 +640,8 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 			if field == "features" {
 				record.features = values
 				record.recorded = record.recorded || len(values) > 0
+			} else {
+				record.bins = values
 			}
 			return err
 		case "all_features", "no_default_features":
@@ -675,6 +679,24 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 		return skipValue(decoder, 4)
 	}, fields, installInfoRequired)
 	return record, err
+}
+
+// binsRecorded reports whether every executable an installed package lists is in a .crates2.json
+// record's bins. A package whose executables are not known has none established.
+func binsRecorded(entry lockEntry, bins []string) bool {
+	if !entry.BinariesKnown {
+		return false
+	}
+	recorded := make(map[string]bool, len(bins))
+	for _, bin := range bins {
+		recorded[bin] = true
+	}
+	for _, bin := range entry.Binaries {
+		if !recorded[bin] {
+			return false
+		}
+	}
+	return true
 }
 
 // readStrings reads a JSON array of strings.
@@ -771,6 +793,12 @@ func matchDetails(installs []installed, records map[string]detailRecord) (unmatc
 		case matches == 1 && !record.recorded:
 			// Cargo wrote this record without knowing how the package was built
 			// (InstallInfo::from_v1), so its defaults are not the build settings.
+		case matches == 1 && !binsRecorded(install.entry, record.bins):
+			// .crates.toml lists an executable this record does not, as when a later install of
+			// the package saved .crates.toml and not .crates2.json, or a Cargo before 1.41 wrote
+			// only .crates.toml. sync_v1 keeps these details beside .crates.toml's executables,
+			// but they may describe an earlier build.
+			unmatched++
 		case matches == 1:
 			install.entry.Details = true
 			install.entry.Profile, install.entry.Target = record.profile, record.target

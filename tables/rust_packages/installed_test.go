@@ -221,7 +221,7 @@ func TestInstallDetailsMatchByPackageID(t *testing.T) {
 	installs, _ := parseInstallRecord([]byte(record))
 	info := installInfo(`"x"`, `"f"`, "release")
 	details := parseInstallDetails([]byte(`{"installs":{` +
-		`"ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index/)":` + info + `,` +
+		`"ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index/)":` + installInfo(`"rg","x"`, `"f"`, "release") + `,` +
 		`"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)":` + info + `,` +
 		`"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index)":` + info + `,` +
 		`"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index/)":` + info + `}}`))
@@ -539,6 +539,24 @@ func TestAnUndecidedInstallKeyWithholdsTheGroupsHosts(t *testing.T) {
 	for _, install := range installs {
 		if install.entry.Host != "" || install.entry.BinariesKnown {
 			t.Errorf("install = %+v, want no host and no executables", install)
+		}
+	}
+}
+
+// TestInstallDetailsListingFewerExecutables: a .crates2.json record that lacks an executable
+// .crates.toml lists may describe an earlier build, as when a later install saved .crates.toml and
+// not .crates2.json, so the package has no build details and is counted. Extra executables in the
+// record alone still match.
+func TestInstallDetailsListingFewerExecutables(t *testing.T) {
+	const key = "tool 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"
+	installs, _ := parseInstallRecord([]byte("[v1]\n\"" + key + "\" = [\"a\", \"b\"]\n"))
+	for bins, want := range map[string]bool{`"a"`: false, `"a","b"`: true, `"a","b","c"`: true} {
+		attempt := slices.Clone(installs)
+		details := parseInstallDetails([]byte(`{"installs":{"` + key + `":` + installInfo(bins, `"f"`, "debug") + `}}`))
+		unmatched, _ := matchDetails(attempt, details.Records)
+		if attempt[0].entry.Details != want || (unmatched == 1) == want {
+			t.Errorf("record bins %s: details = %v, unmatched = %d, want details %v", bins,
+				attempt[0].entry.Details, unmatched, want)
 		}
 	}
 }
