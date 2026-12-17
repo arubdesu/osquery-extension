@@ -75,6 +75,18 @@ func TestUVDecodeAndParseAllocation(t *testing.T) {
 	}
 }
 
+// uvOutcome is what parseUV gives for an allocation fixture, so each fixture is checked to reach
+// the code it measures.
+type uvOutcome struct {
+	malformed                bool
+	entries, dropped, values int
+}
+
+// outcome is result's uvOutcome.
+func outcome(result parseResult) uvOutcome {
+	return uvOutcome{result.Malformed, len(result.Entries), result.Dropped, result.DroppedValues}
+}
+
 // TestUVLongVersionAllocation: a long version, in a package and in many wheel file names, and a
 // wheel file name of many `-`, are read a part at a time, so reading them allocates at most twice
 // the decode estimate. Splitting them into slices, and reading a wheel's filename twice,
@@ -97,20 +109,26 @@ func TestUVLongVersionAllocation(t *testing.T) {
 		return slices.Repeat([]string{"a-" + version + "-py3-none-any.whl"}, count)
 	}
 	short, long := "1."+strings.Repeat("0.", 380)+"1", "1."+strings.Repeat("0.", 500000)+"1"
-	for name, data := range map[string][]byte{
-		"many wheels":    lock(short, wheels(short, 10000)...),
-		"one long wheel": lock(long, wheels(long, 1)...),
-		"many hyphens":   lock("1.0", "a"+strings.Repeat("-", 4<<20)+".whl"),
+	// The long versions are past the version length this table reports, so the pin is dropped,
+	// and a wheel file name of hyphens is one uv refuses.
+	for name, testCase := range map[string]struct {
+		data []byte
+		want uvOutcome
+	}{
+		"many wheels":    {lock(short, wheels(short, 10000)...), uvOutcome{dropped: 1}},
+		"one long wheel": {lock(long, wheels(long, 1)...), uvOutcome{dropped: 1}},
+		"many hyphens":   {lock("1.0", "a"+strings.Repeat("-", 4<<20)+".whl"), uvOutcome{malformed: true}},
 	} {
+		data := testCase.data
 		estimate := tomlDecodeBytes(data)
 		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes {
 			t.Fatalf("%s: past a limit, want one that is decoded", name)
 		}
 		result, allocated := allocatedBy(parseUV, data)
 		t.Logf("%s: %d MiB estimated, %d MiB allocated", name, estimate>>20, allocated>>20)
-		if len(result.Entries) != 0 || allocated > 2*uint64(estimate) {
-			t.Errorf("%s: %d entries, %d bytes allocated, want none listed and at most %d",
-				name, len(result.Entries), allocated, 2*estimate)
+		if got := outcome(result); got != testCase.want || allocated > 2*uint64(estimate) {
+			t.Errorf("%s: %+v, %d bytes allocated, want %+v and at most %d",
+				name, got, allocated, testCase.want, 2*estimate)
 		}
 	}
 }
@@ -123,20 +141,28 @@ func TestUVLongLocalAndPathAllocation(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation, so the run without it checks these")
 	}
-	for name, data := range map[string][]byte{
-		"local label": []byte("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
+	// The long version is dropped, and the long directory is listed without its location.
+	for name, testCase := range map[string]struct {
+		data []byte
+		want uvOutcome
+	}{
+		"local label": {[]byte("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
 			"version = \"1+" + strings.Repeat("a.", 3<<20) + "a\"\nsource = { registry = \"https://pypi.org/simple\" }\n"),
-		"directory": []byte("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
+			uvOutcome{dropped: 1}},
+		"directory": {[]byte("version = 1\nrequires-python = \">=3.9\"\n\n[[package]]\nname = \"a\"\n" +
 			"version = \"1.0\"\nsource = { directory = \"" + strings.Repeat("a/", 3<<20) + "a\" }\n"),
+			uvOutcome{entries: 1, values: 1}},
 	} {
+		data := testCase.data
 		estimate := tomlDecodeBytes(data)
 		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes || len(data) > maxLockfileSize {
 			t.Fatalf("%s: past a limit, want one that is decoded", name)
 		}
 		result, allocated := allocatedBy(parseUV, data)
 		t.Logf("%s: %d entries, %d bytes estimated, %d bytes allocated", name, len(result.Entries), estimate, allocated)
-		if allocated > 2*uint64(estimate) {
-			t.Errorf("%s: %d bytes allocated, want at most %d", name, allocated, 2*estimate)
+		if got := outcome(result); got != testCase.want || allocated > 2*uint64(estimate) {
+			t.Errorf("%s: %+v, %d bytes allocated, want %+v and at most %d", name, got, allocated,
+				testCase.want, 2*estimate)
 		}
 	}
 }
@@ -190,11 +216,16 @@ func TestUVLongSpecifierListAllocation(t *testing.T) {
 		return []byte("version = 1\nrequires-python = \">=3.9\"\n\n[manifest]\n\n[[manifest.dependency-metadata]]\n" +
 			"name = \"b\"\nrequires-dist = [\"" + requirement + "\"]\n")
 	}
-	for name, data := range map[string][]byte{
-		"requires-python": []byte("version = 1\nrequires-python = \">=1" + strings.Repeat(",>=1", 1_900_000) + "\"\n"),
-		"commas":          metadata("b>=1" + strings.Repeat(",", 7_000_000)),
-		"separators":      metadata("b; '" + strings.Repeat("::", 3_500_000) + "' in variant_features"),
+	// The specifiers are ones uv reads, and the commas and the separators are refused.
+	for name, testCase := range map[string]struct {
+		data      []byte
+		malformed bool
+	}{
+		"requires-python": {[]byte("version = 1\nrequires-python = \">=1" + strings.Repeat(",>=1", 1_900_000) + "\"\n"), false},
+		"commas":          {metadata("b>=1" + strings.Repeat(",", 7_000_000)), true},
+		"separators":      {metadata("b; '" + strings.Repeat("::", 3_500_000) + "' in variant_features"), true},
 	} {
+		data := testCase.data
 		estimate := tomlDecodeBytes(data)
 		if tomlLimits(data) != 0 || estimate > maxTOMLDecodeBytes || len(data) > maxLockfileSize {
 			t.Fatalf("%s: past a limit, want one that is decoded", name)
@@ -202,8 +233,10 @@ func TestUVLongSpecifierListAllocation(t *testing.T) {
 		result, allocated := allocatedBy(parseUV, data)
 		t.Logf("%s: %d MiB estimated, %d MiB allocated, malformed %v", name, estimate>>20, allocated>>20,
 			result.Malformed)
-		if allocated > 2*uint64(estimate) {
-			t.Errorf("%s: %d bytes allocated, want at most %d", name, allocated, 2*estimate)
+		if want := (uvOutcome{malformed: testCase.malformed}); outcome(result) != want ||
+			allocated > 2*uint64(estimate) {
+			t.Errorf("%s: %+v, %d bytes allocated, want %+v and at most %d", name, outcome(result),
+				allocated, want, 2*estimate)
 		}
 	}
 }
