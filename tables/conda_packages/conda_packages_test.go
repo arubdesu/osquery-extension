@@ -194,7 +194,8 @@ func TestEnvironmentFindingsMarkItIncomplete(t *testing.T) {
 		`{"name": "zlib", "version": "1.3.1", "build": "h8359307_2"}`)
 	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "xz-5.6.3-h0_0.json"), `{"name": "xz",`)
 	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "tk-8.6.13-h0_0.json"),
-		`{"name": "tk", "version": "8.6.13", "build": "h0_0", "subdir": "osx-arm64", "md5": "NOTHEX"}`)
+		`{"name": "tk", "version": "8.6.13", "build": "h0_0", "build_number": 0, "subdir": "osx-arm64",
+		  "md5": "NOTHEX"}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{"tk@8.6.13 home_location  0", "zlib@1.3.1 home_location  0"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {

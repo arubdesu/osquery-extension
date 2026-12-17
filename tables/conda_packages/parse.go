@@ -99,7 +99,8 @@ const (
 	recordIgnored
 	// recordUnparsed is one this table cannot read as conda would: not a JSON object it parses,
 	// nested deeper than maxJSONDepth, a file name without two hyphens, no name, version or
-	// build key, or a subdir, url, md5 or sha256 that is an object or an array.
+	// build key, a build_number that is absent, null or not an integer, or a subdir, url, md5 or
+	// sha256 that is an object or an array.
 	recordUnparsed
 	// recordDropped is one whose name, version or build is outside the grammar, longer than this
 	// table reports, or contains a known credential format.
@@ -169,6 +170,15 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		}
 		stated[index] = value
 	}
+	// PackageRecord's build_number is an IntegerField, required and not nullable, so conda cannot
+	// build a record without one, with a null one, or with one json.loads does not read as an int or
+	// a bool (Field.validate and Entity.__init__ in conda/auxlib/entity.py at 26.11.0), and this
+	// table does not list it.
+	buildNumber := wanted["build_number"]
+	if jsonNull(buildNumber) || !(jsonIntegerRe.Match(buildNumber) ||
+		bytes.Equal(buildNumber, []byte("true")) || bytes.Equal(buildNumber, []byte("false"))) {
+		return parsedRecord{outcome: recordUnparsed}
+	}
 	// PrefixRecord's subdir, url, md5 and sha256 are StringFields, which raise ValidationError for
 	// an object or an array (Field.validate in conda/auxlib/entity.py at 26.11.0), so conda cannot
 	// build the record, and this table does not list it.
@@ -194,12 +204,15 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	result := parsedRecord{entry: condaEntry{Name: name, Version: version, Build: build,
 		RecordFile: fileName}}
 	drop := func() { result.droppedValues++ }
-	if raw := wanted["build_number"]; !jsonNull(raw) {
-		if numberRe.Match(raw) {
-			result.entry.BuildNumber = string(raw)
-		} else {
-			drop()
-		}
+	// An int is its digits, with `-0` as `0`. A negative one, one longer than the column holds, and
+	// a bool, which conda reads as an int, are not reported.
+	switch {
+	case bytes.Equal(buildNumber, []byte("-0")):
+		result.entry.BuildNumber = "0"
+	case numberRe.Match(buildNumber):
+		result.entry.BuildNumber = string(buildNumber)
+	default:
+		drop()
 	}
 	// A channel that is absent, or null, which Entity.__init__ leaves unset, is derived from the
 	// download URL (ChannelField.__get__ in conda/models/records.py at 26.11.0), with the channel

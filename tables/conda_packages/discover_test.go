@@ -172,7 +172,7 @@ func TestAMissingSubdirIsCounted(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	env := filepath.Join(home, ".conda", "envs", "old")
 	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "openssl-3.4.0-h0_0.json"),
-		`{"name": "openssl", "version": "3.4.0", "build": "h0_0", "channel": "conda-forge",
+		`{"name": "openssl", "version": "3.4.0", "build": "h0_0", "build_number": 0, "channel": "conda-forge",
 		  "url": "https://conda.anaconda.org/conda-forge/noarch/openssl-3.4.0-h0_0.conda"}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if got := packages(rows); len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" {

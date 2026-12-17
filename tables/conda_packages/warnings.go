@@ -49,8 +49,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"they are not listed",
 	warnRecordsUnparsed: "package records in this environment's conda-meta are not UTF-8 JSON " +
 		"objects this table parses, are nested deeper than it reads, have a file name without " +
-		"a version and a build, have no name, version or build, or state a subdir, url or " +
-		"digest as an object or array, which conda cannot read, so they are not listed",
+		"a version and a build, have no name, version or build, have no integer build number, " +
+		"or state a subdir, url or digest as an object or array, which conda cannot read, so " +
+		"they are not listed",
 	warnRecordsSameName: "package records in this environment's conda-meta state the same " +
 		"package name, and conda keeps the one it reads last, in an order this table cannot " +
 		"know, so each is listed and which one conda reports is not established",
