@@ -20,8 +20,8 @@
 // download URL is reported as a kind and a host only, so its user information, path, query and
 // fragment never reach a column, and its auth field is never read. A channel is reported as the
 // record writes it only when it is a name or an http or https URL with none of user information,
-// a query, a fragment or the `t` segment an anaconda.org token follows, and is otherwise counted
-// as a dropped value. The project and environment paths have no grammar, because a user names
+// a query, a fragment, `/t/` anywhere or a `t` segment, where an anaconda.org token goes, and is
+// otherwise counted as a dropped value. The project and environment paths have no grammar, because a user names
 // their directories, and follow the rule pkg/projectscan applies to project_path. The warning
 // rows about a path a project_path constraint names contain that path as the query wrote it.
 package conda_packages

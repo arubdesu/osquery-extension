@@ -306,13 +306,17 @@ func validRecordFile(name string) bool {
 
 // validChannel reports whether a record's channel can be reported as written: a name of path
 // segments, such as `conda-forge` or `pkgs/main`, or an http or https URL with a host and such a
-// path, an optional trailing slash included, as rattler writes one. A URL with user information,
-// a query or a fragment, or with a `t` segment, which is where conda's URL grammar places an
-// anaconda.org token (split_anaconda_token in conda/common/url.py at 26.11.0), is not reported
-// and is counted as a dropped value, because removing the credential would report a channel the
-// record does not state.
+// path, an optional trailing slash included, as rattler writes one. A channel that could carry an
+// anaconda.org token under any reading is not reported, and is counted as a dropped value,
+// because removing the credential would report a channel the record does not state: one
+// containing `/t/` anywhere, which is where conda's split_anaconda_token finds a token
+// (re.search(r"/t/([a-zA-Z0-9-]*)", url) in conda/common/url.py at 26.11.0), a host named `t`
+// included, and one with a `t` path segment, which the channel alias and the subdir conda joins
+// to a name or URL would turn into `/t/`. libmamba (token_prefix in libmamba/src/specs/conda_url.cpp
+// at mamba 2.10.0) and rattler (rattler_redaction) also match `t` case-sensitively, so `T` is a
+// path segment. A URL with user information, a query or a fragment is not reported either.
 func validChannel(channel string) bool {
-	if len(channel) > maxChannelLen || !credentialFree(channel) {
+	if len(channel) > maxChannelLen || !credentialFree(channel) || strings.Contains(channel, "/t/") {
 		return false
 	}
 	path := channel

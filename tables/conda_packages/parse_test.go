@@ -118,6 +118,12 @@ func TestParseRecordDropsValues(t *testing.T) {
 	}{
 		"a channel token": {map[string]string{"channel": `"https://conda.corp.example.com/t/tk-0123-4567/corp/osx-arm64"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a token after a host named t": {map[string]string{"channel": `"https://t/tk-0123-4567/corp"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"a name a token could follow": {map[string]string{"channel": `"corp/t"`},
+			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
+		"an uppercase T is no token": {map[string]string{"channel": `"https://conda.example.com/T/chan"`},
+			func(entry condaEntry) bool { return entry.Channel == "https://conda.example.com/T/chan" }, 0},
 		"a channel with user information": {map[string]string{"channel": `"https://alice:pw@conda.corp.example.com/corp"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a channel with a query": {map[string]string{"channel": `"https://conda.corp.example.com/corp?token=x"`},

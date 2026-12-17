@@ -96,7 +96,7 @@ JOIN python_packages p
 
 ### Credentials
 
-Every column has a value from a closed set, an integer, a value checked against its grammar, the account's identifiers or a path. A channel is reported only as a name or an http or https URL with no user information, query, fragment or `t` segment, which is where an anaconda.org token goes (`split_anaconda_token` in `conda/common/url.py` at 26.11.0). Any other channel is not reported and is counted in `values_dropped`, because removing the token would report a channel the record does not state. The download URL is reported as a kind and a host only. A value with a known credential format is never reported.
+Every column has a value from a closed set, an integer, a value checked against its grammar, the account's identifiers or a path. A channel is reported only as a name or an http or https URL with no user information, query or fragment, and only when no reading of it could carry an anaconda.org token: it does not contain `/t/` anywhere, which is where `split_anaconda_token` finds one (`re.search(r"/t/([a-zA-Z0-9-]*)", url)` in `conda/common/url.py` at 26.11.0), so a host named `t` counts too, and it has no `t` path segment, which the channel alias or the subdir conda joins to it would turn into `/t/`. conda, libmamba and rattler all match `t` case-sensitively, so a `T` segment is reported. Any other channel is not reported and is counted in `values_dropped`, because removing the token would report a channel the record does not state. The download URL is reported as a kind and a host only. A value with a known credential format is never reported.
 
 ### Warning codes
 
