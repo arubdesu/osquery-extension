@@ -377,11 +377,26 @@ func validRecordFile(name string) bool {
 // to a name or URL would turn into `/t/`. libmamba (token_prefix in libmamba/src/specs/conda_url.cpp
 // at mamba 2.10.0) and rattler (rattler_redaction) also match `t` case-sensitively, so `T` is a
 // path segment. A host is compared without case, as conda lowercases it. A URL with user information, a query or a fragment is not reported either.
+//
+// A channel conda does not read as a name or URL of the channel as written is not reported
+// either: one without `://` that starts with `..`, which is_path reads as a relative path
+// (PATH_MATCH_REGEX in conda/common/path/__init__.py at 26.11.0 matches `..` with no separator
+// after it, so `..local` is a path), and one ending, in any case, in `.conda` or `.tar.bz2`, which
+// Channel.from_value reads as a package file (has_package_extension in conda/plugins/manager.py
+// and the conda package extractor in conda/plugins/package_extractors/conda.py). The other path
+// forms is_path reads, `./`, `~`, `/`, `//`, `\\` and a drive letter, are not a name of segments.
 func validChannel(channel string) bool {
 	if len(channel) > maxChannelLen || !credentialFree(channel) || strings.Contains(channel, "/t/") {
 		return false
 	}
+	lower := strings.ToLower(channel)
+	if strings.HasSuffix(lower, ".conda") || strings.HasSuffix(lower, ".tar.bz2") {
+		return false
+	}
 	path := channel
+	if !strings.Contains(channel, "://") && strings.HasPrefix(channel, "..") {
+		return false
+	}
 	if scheme, rest, isURL := strings.Cut(channel, "://"); isURL {
 		if scheme != "http" && scheme != "https" {
 			return false
