@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -82,10 +83,23 @@ func writeClaudeProjects(t *testing.T, home string, projects ...string) {
 // writeRecord writes a package record conda would read into an environment's conda-meta.
 func writeRecord(t *testing.T, env, name, version, build string) {
 	t.Helper()
-	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, name+"-"+version+"-"+build+".json"),
+	path := filepath.Join(env, condaMetaDir, name+"-"+version+"-"+build+".json")
+	testutil.WriteFile(t, path,
 		`{"name": "`+name+`", "version": "`+version+`", "build": "`+build+`", "build_number": 0,
 		  "channel": "https://conda.anaconda.org/conda-forge", "subdir": "osx-arm64",
 		  "url": "https://conda.anaconda.org/conda-forge/osx-arm64/`+name+`.conda", "files": []}`)
+	backdate(t, path)
+}
+
+// backdate sets the modification time of the file at path an hour back, so a history a test
+// writes after it is later on a file system with coarse times too, where a record with the
+// history's time keeps no linked_by.
+func backdate(t *testing.T, path string) {
+	t.Helper()
+	earlier := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, earlier, earlier); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // packages returns "<name>@<version> <source> <linked_by> <scan_complete>" for each package row.

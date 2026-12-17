@@ -105,7 +105,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"reinstall, so which tool last linked them is not established and their linked_by is " +
 		"empty",
 	warnHistoryOlderThanRecord: "package records in this environment were modified later than " +
-		"its conda-meta/history, or their time or the history's could not be read, so the " +
+		"its conda-meta/history or at the same time, no longer hold the bytes they were read " +
+		"with, or their time or the history's could not be read, so the " +
 		"revision that linked them may not be written yet, which tool linked them is not " +
 		"established, and their linked_by is empty",
 	warnHistoryChanged: "this environment's conda-meta/history or pixi marker changed, or the " +

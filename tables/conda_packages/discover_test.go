@@ -1041,6 +1041,7 @@ func TestAHistorySubdirForARecordWithNoneIsCounted(t *testing.T) {
 		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
 			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, "channel": "conda-forge"`+
 				testCase.subdir+`}`)
+		backdate(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"))
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
 			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+testCase.channel+"::demo-1.0-0\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -1523,6 +1524,7 @@ func TestALocalChannelLineForARecordWithNoSubdirStatesNone(t *testing.T) {
 		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
 			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, "channel": "conda-forge"`+
 				testCase.subdir+`}`)
+		backdate(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"))
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
 			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+testCase.channel+"::demo-1.0-0\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -1627,35 +1629,81 @@ func TestProgramDataLocations(t *testing.T) {
 // TestARecordNewerThanTheHistoryHasNoTool: conda writes a package's record before it appends the
 // revision that links it, and a forced reinstall writes the record again under the same name, so
 // a record modified later than the history may be one whose revision is not written yet. Its
-// linked_by is withheld and counted, and a record no newer than the history keeps its tool.
+// linked_by is withheld and counted, as it is for a record with the history's time, which a file
+// system with coarse times gives a record written just after the history. A record older than
+// the history keeps its tool.
 func TestARecordNewerThanTheHistoryHasNoTool(t *testing.T) {
 	noSystem(t)
-	for _, recordLater := range []bool{true, false} {
+	earlier, later := time.Now().Add(-time.Hour), time.Now()
+	for name, testCase := range map[string]struct {
+		recordTime, historyTime time.Time
+		counted                 bool
+	}{
+		"record later":   {later, earlier, true},
+		"same time":      {later, later, true},
+		"record earlier": {earlier, later, false},
+	} {
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
 		writeRecord(t, env, "zlib", "1.3.1", "0")
 		history := filepath.Join(env, historyFile)
 		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
 			"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n+zlib-1.3.1-0\n")
-		earlier, later := time.Now().Add(-time.Hour), time.Now()
-		recordTime, historyTime := earlier, later
-		if recordLater {
-			recordTime, historyTime = later, earlier
-		}
-		if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json"), recordTime, recordTime); err != nil {
+		if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json"), testCase.recordTime,
+			testCase.recordTime); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(history, historyTime, historyTime); err != nil {
+		if err := os.Chtimes(history, testCase.historyTime, testCase.historyTime); err != nil {
 			t.Fatal(err)
 		}
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
-		want, counted := "zlib@1.3.1 home_location mamba 1", false
-		if recordLater {
-			want, counted = "zlib@1.3.1 home_location  0", true
+		want := "zlib@1.3.1 home_location mamba 1"
+		if testCase.counted {
+			want = "zlib@1.3.1 home_location  0"
 		}
-		if len(got) != 1 || got[0] != want || strings.Contains(warned, "modified later") != counted {
-			t.Errorf("record later %v: packages %q, warnings %q, want %q", recordLater, got, warned, want)
+		if len(got) != 1 || got[0] != want || strings.Contains(warned, "modified later") != testCase.counted {
+			t.Errorf("%s: packages %q, warnings %q, want %q", name, got, warned, want)
 		}
+	}
+}
+
+// TestARecordReplacedAfterItWasReadHasNoTool: the time a record's linked_by is checked with is
+// that of a file holding the bytes the row came from. A record replaced after it was read, such
+// as by an older record a rollback restored under the same name, whose time is older than the
+// history's, does not lend its time to the row read from the record it replaced.
+func TestARecordReplacedAfterItWasReadHasNoTool(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	record := filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	history := filepath.Join(env, historyFile)
+	testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n+zlib-1.3.1-0\n")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	historyReads := 0
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		// The history is read a second time after the records, when the record is replaced by
+		// another one with other bytes, older than the history.
+		if filepath.Base(file.Name()) == filepath.Base(historyFile) {
+			if historyReads++; historyReads == 2 {
+				restored := record + ".restored"
+				testutil.WriteFile(t, restored, `{"name": "zlib", "version": "1.3.1", "build": "0", "build_number": 0}`)
+				backdate(t, restored)
+				if err := os.Rename(restored, record); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+	if historyReads != 2 || len(got) != 1 || got[0] != "zlib@1.3.1 home_location  0" ||
+		!strings.Contains(warned, "modified later") {
+		t.Errorf("history read %d times, packages %q, warnings %q, want zlib without linked_by and counted",
+			historyReads, got, warned)
 	}
 }

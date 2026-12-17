@@ -3,7 +3,9 @@ package conda_packages
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -874,6 +876,50 @@ func modTime(root, rel string) (time.Time, bool) {
 	return info.ModTime(), true
 }
 
+// recordContent is the length and SHA-256 digest of a record file's bytes as they were parsed.
+type recordContent struct {
+	size int64
+	sum  [sha256.Size]byte
+}
+
+// recordModTime returns the modification time of the record file at rel below root, opened with
+// links refused at every component, when the open file holds the bytes parsed, content, and
+// whether it could be read. The bytes were read by an earlier open, so the file at rel now may be
+// another one, such as an older record a rollback restored under the same name, and its time says
+// nothing about the record the row came from. The open file is read again and compared with what
+// was parsed, and its time is taken from that open file, before and after the read, so the time
+// reported is that of a file holding the bytes the row came from. A file that is not regular, is a
+// cloud placeholder, whose read could fetch it, or differs in length, bytes or time is not read as
+// the record.
+func recordModTime(root, rel string, content recordContent) (time.Time, bool) {
+	file, err := fsscan.OpenBeneath(root, rel)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer func() { _ = file.Close() }()
+	before, err := file.Stat()
+	if err != nil || !before.Mode().IsRegular() || before.Size() != content.size {
+		return time.Time{}, false
+	}
+	placeholder := seams.CloudPlaceholder
+	if placeholder == nil {
+		placeholder = fsscan.IsCloudPlaceholder
+	}
+	if cloud, err := placeholder(file); err != nil || cloud {
+		return time.Time{}, false
+	}
+	digest := sha256.New()
+	if read, err := io.Copy(digest, io.LimitReader(file, content.size+1)); err != nil || read != content.size ||
+		!bytes.Equal(digest.Sum(nil), content.sum[:]) {
+		return time.Time{}, false
+	}
+	after, err := file.Stat()
+	if err != nil || !after.ModTime().Equal(before.ModTime()) {
+		return time.Time{}, false
+	}
+	return before.ModTime(), true
+}
+
 // equal reports whether two reads of one file gave the same result.
 func (read metaRead) equal(other metaRead) bool {
 	return read.absent == other.absent && read.failed == other.failed &&
@@ -1073,6 +1119,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		projectPath = env.project
 	}
 	var listed []condaEntry
+	// contents holds what was parsed for each listed record with a linked_by, by record file, so
+	// its time is taken from a file holding those bytes, see recordModTime.
+	contents := make(map[string]recordContent)
 	// undecided counts the listed records conda may refuse, a finding like any other count, so
 	// no row of the environment is complete, as conda may not list any of them.
 	undecided := 0
@@ -1118,6 +1167,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		}
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
 		parsed.entry.LinkedBy = linkedBy(parsed.entry)
+		if parsed.entry.LinkedBy != "" {
+			contents[name] = recordContent{size: int64(len(data)), sum: sha256.Sum256(data)}
+		}
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
 	}
@@ -1142,7 +1194,11 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// the history does not establish who linked it. The history is stated before it is read
 	// again, so a revision appended after the second read is never taken for one that covers a
 	// record, and each attributed record is stated after that, its linked_by withheld and counted
-	// when it was modified later than the history, or when either time could not be read. A stop
+	// when it was modified later than the history, or when either time could not be read. A
+	// record with the same time as the history is withheld too: file systems keep coarse times,
+	// such as Linux's, taken from a clock that advances once a scheduler tick, and FAT's, two
+	// seconds apart, so a record written just after the history was can have the history's time.
+	// The record's time is that of a file holding the bytes parsed, see recordModTime. A stop
 	// leaves the rest withheld, with the stop as the reason.
 	historyOlder := 0
 	if attributed > 0 {
@@ -1171,8 +1227,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				stopped = true
 				listed[index].LinkedBy = ""
 			default:
-				recordTime, recordStated := modTime(root, filepath.Join(metaRel, listed[index].RecordFile))
-				if !historyStated || !recordStated || recordTime.After(historyTime) {
+				recordTime, recordStated := recordModTime(root,
+					filepath.Join(metaRel, listed[index].RecordFile), contents[listed[index].RecordFile])
+				if !historyStated || !recordStated || !recordTime.Before(historyTime) {
 					listed[index].LinkedBy = ""
 					historyOlder++
 				}
