@@ -383,7 +383,8 @@ func validRecordFile(name string) bool {
 // (PATH_MATCH_REGEX in conda/common/path/__init__.py at 26.11.0 matches `..` with no separator
 // after it, so `..local` is a path), and one ending, in any case, in `.conda` or `.tar.bz2`, which
 // Channel.from_value reads as a package file (has_package_extension in conda/plugins/manager.py
-// and the conda package extractor in conda/plugins/package_extractors/conda.py). The other path
+// and the conda package extractor in conda/plugins/package_extractors/conda.py), or with a path
+// segment ending so anywhere, see packageFileSegment. The other path
 // forms is_path reads, `./`, `~`, `/`, `//`, `\\` and a drive letter, are not a name of segments.
 func validChannel(channel string) bool {
 	if len(channel) > maxChannelLen || !credentialFree(channel) || strings.Contains(channel, "/t/") {
@@ -418,11 +419,23 @@ func validChannel(channel string) bool {
 		return false
 	}
 	for _, segment := range strings.Split(path, "/") {
-		if segment == "t" || segment == "." || segment == ".." || !segmentRe.MatchString(segment) {
+		if segment == "t" || segment == "." || segment == ".." || !segmentRe.MatchString(segment) ||
+			packageFileSegment(segment) {
 			return false
 		}
 	}
 	return true
+}
+
+// packageFileSegment reports whether a channel's path segment ends, in any case, in `.conda` or
+// `.tar.bz2`. conda strips a trailing slash and a trailing subdir from a URL before it looks for
+// a package file name (split_anaconda_token, split_platform and strip_pkg_extension, which
+// split_conda_url_easy_parts calls in conda/common/url.py at 26.11.0), so
+// `https://example.com/pkg-1.0-0.conda/linux-64` is a package file too. A channel with such a
+// segment anywhere is not reported, rather than modeling which positions conda reads as one.
+func packageFileSegment(segment string) bool {
+	lower := strings.ToLower(segment)
+	return strings.HasSuffix(lower, ".conda") || strings.HasSuffix(lower, ".tar.bz2")
 }
 
 // localChannel reports whether a channel is a local one, which conda writes for a package from a
