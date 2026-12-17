@@ -446,7 +446,8 @@ func gradleFileName(entry, name string) (string, bool) {
 // directory's name derives from counts. With several, each names a URL that used the directory,
 // and a marker for some of them and not others leaves installed undecided. A lock that cannot be
 // inspected may be one that names a marker, so a marker found without it leaves installed
-// undecided. A marker that counts and cannot be inspected leaves installed undecided as well,
+// undecided, and so may a regular lock without the owner write bit, which Gradle may be unable to
+// open for writing. A marker that counts and cannot be inspected leaves installed undecided as well,
 // even beside a regular one, as Gradle opens only the one its URL names. stored is set when a
 // lock or a marker that counts, of any type or one that cannot be inspected, is in the
 // directory, which shows that Gradle keeps its archive and marker there.
@@ -465,6 +466,12 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, store
 				return
 			}
 			regular := found && mode.IsRegular()
+			// Gradle opens the lock with RandomAccessFile(lockFile, "rw") and stops when that
+			// fails. A lock with no owner write bit may be one it cannot open, depending on the
+			// account, its ACLs and the platform, so it is undecided rather than reusable.
+			if regular && mode.Perm()&0o200 == 0 {
+				regular, unsure = false, true
+			}
 			stored = stored || found || unsure
 			lockUndecided = lockUndecided || unsure
 			regularLock = regularLock || regular

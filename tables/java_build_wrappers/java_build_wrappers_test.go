@@ -934,6 +934,32 @@ func TestAnUnreadLockIsUndecided(t *testing.T) {
 	}
 }
 
+// TestAReadOnlyLockIsUndecided: Gradle opens the lock with RandomAccessFile(lockFile, "rw") before
+// it checks the marker and stops when that fails, so a regular lock without the owner write bit
+// beside a marker leaves installed NULL, and one with it is reused.
+func TestAReadOnlyLockIsUndecided(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{
+		g + "aaa111/gradle-8.5-bin.zip.lck": "", g + "aaa111/gradle-8.5-bin.zip.ok": "",
+		g + "bbb222/gradle-8.5-bin.zip.lck": "", g + "bbb222/gradle-8.5-bin.zip.ok": "",
+	}
+	for _, hash := range []string{"aaa111", "bbb222"} {
+		maps.Copy(layout, gradleLib(t, g+hash+"/gradle-8.5", "8.5", "8.5"))
+	}
+	homeLayout(t, home, layout)
+	path := filepath.Join(home, filepath.FromSlash(g+"aaa111/gradle-8.5-bin.zip.lck"))
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111  0,bbb222 1 1" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestMavenCoreJarNameOutsideTheGrammar: the maven-core jar whose build.properties is read must
 // state its version in its name, even one outside the version grammar.
 func TestMavenCoreJarNameOutsideTheGrammar(t *testing.T) {
