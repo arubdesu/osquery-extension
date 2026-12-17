@@ -1044,7 +1044,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	reference, referenceOK := text("ref")
 	file, fileOK := text("file")
 	localPath, pathOK := text("path")
-	index, indexOK := text("index")
+	index, _ := text("index")
 	subdirectory, subdirectoryOK := text("subdirectory")
 	// vcs is the first key of pipenv's VCS_LIST (pipenv/utils/constants.py) the entry has, which
 	// `requirement_from_lockfile` (pipenv/utils/dependencies.py) takes whatever its value, and
@@ -1062,7 +1062,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	if !filePresent {
 		local = localPath
 	}
-	// Every source's name is a string, so only a string `index` can name one.
+	// `requirement_from_lockfile` does not read `index`, and `batch_install` reads it only with
+	// `install_search_all_sources` off, where every source's name is a string, so an `index`
+	// that is not a string names no source and does not drop the entry.
 	indexValue, indexPresent := entry.fields["index"]
 	indexString := jsonFirst(indexValue) == '"'
 	// `requirement_from_lockfile` returns for a repository, file or path package before it reads
@@ -1080,7 +1082,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	case pathPresent:
 		selectedOK = pathOK
 	}
-	if !versionOK || !selectedOK || !indexOK || !hashesOK ||
+	if !versionOK || !selectedOK || !hashesOK ||
 		!pipenvJoinedFields(entry.fields, vcs == "" && (filePresent || pathPresent)) {
 		gathered.drop()
 		return

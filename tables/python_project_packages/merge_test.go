@@ -3078,3 +3078,33 @@ func TestBackslashAuthorityHost(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvNonStringIndex: an `index` that is not a string names no source, as every source's
+// name is a string, so an index package is withheld and counted with the setting off, takes the
+// sole source with it on, and a repository package keeps its host.
+func TestPipenvNonStringIndex(t *testing.T) {
+	for entry, want := range map[string]struct {
+		mode pipenvListing
+		host string
+	}{
+		`{"version": "==1.0", "index": 42}`:                                      {pipenvListOff, ""},
+		`{"version": "==1.0", "index": []}`:                                      {pipenvListOff, ""},
+		`{"version": "==1.0", "index": 42}, "x": {"version": "==2.0"}`:           {pipenvListOn, "pypi.org"},
+		`{"version": "==1.0", "git": "https://github.com/o/r.git", "index": 42}`: {pipenvListOff, "github.com"},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+			`{"name": "", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` + entry + `}}`))
+		if want.mode == pipenvListOn && result.SearchAll != nil {
+			result = *result.SearchAll
+		}
+		found := byName(result)["demo@1.0"]
+		dropped := 0
+		if want.host == "" {
+			dropped = 1
+		}
+		if result.Malformed || result.Dropped != 0 || found.Host != want.host ||
+			result.DroppedValues != dropped {
+			t.Errorf("%s: %+v, want demo with host %q", entry, result, want.host)
+		}
+	}
+}
