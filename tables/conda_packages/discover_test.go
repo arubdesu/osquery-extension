@@ -1148,6 +1148,35 @@ func TestANamedHomeEnvironmentPastTheCapGetsTheCap(t *testing.T) {
 	}
 }
 
+// TestAHomeEnvironmentIsOpenedWithoutFollowingALink: a home read as an environment is opened with
+// its symbolic link refused, so a link in its place, swapped in after probeDir, is a refused link
+// rather than followed, and a home that is a directory is opened and keyed.
+func TestAHomeEnvironmentIsOpenedWithoutFollowingALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	parent := t.TempDir()
+	target := filepath.Join(parent, "elsewhere")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "home")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := directoryIdentity(link, "."); fsscan.ClassifyError(err) != fsscan.ClassRefusedPath {
+		t.Errorf("home that is a link: error %v (%s), want a refused link", err, fsscan.ClassifyError(err))
+	}
+	if home, err := directoryIdentity(target, "."); err != nil || !home.keyed || !home.info.IsDir() {
+		t.Errorf("home that is a directory: %+v, %v, want it opened and keyed", home, err)
+	}
+	file := filepath.Join(parent, "file")
+	testutil.WriteFile(t, file, "x")
+	if _, err := directoryIdentity(file, "."); fsscan.ClassifyError(err) != fsscan.ClassNotRegular {
+		t.Errorf("home that is a file: error %v, want not regular", err)
+	}
+}
+
 // TestAnOpenedEnvironmentHasAKey: an environment directory opened beneath its root has a key, on
 // Windows its volume serial number and file index, so identities finds it in one lookup. The same
 // directory has the same key, another directory another, and the same directory recorded once

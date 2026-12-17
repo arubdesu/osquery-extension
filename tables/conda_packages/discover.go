@@ -817,31 +817,17 @@ func absent(err error) bool {
 // directoryIdentity returns what the filesystem says the directory at rel, below root, is, opened
 // with symbolic links refused. rel is "." for an environment whose prefix is root itself, such as
 // a home environments.txt records, which has no component to open beneath root. probeDir opened
-// root then with its symbolic link refused, and root is stated without following a link, so one
-// replaced by a link or a file since is refused. root is then opened for identityKey, which on
-// Windows needs an open handle for the 128-bit file ID, and the open directory is used only when
-// it is the one stated, so a link swapped in between is never taken for root. Otherwise, or when
-// root cannot be opened, the stated information alone is compared.
+// root then with its symbolic link refused, and root is opened again here with openRootDir, which
+// refuses a symbolic link swapped in since rather than following it, and never blocks on a FIFO.
+// A refusal is returned, so it is reported as a refused link and the environment is not read.
 func directoryIdentity(root, rel string) (directory, error) {
+	var dir *os.File
+	var err error
 	if filepath.Clean(rel) == "." {
-		info, err := os.Lstat(root)
-		if err == nil && !info.IsDir() {
-			return directory{}, &os.PathError{Op: "lstat", Path: root, Err: fsscan.ErrNotRegular}
-		}
-		if err != nil {
-			return directory{}, err
-		}
-		if dir, openErr := os.Open(root); openErr == nil {
-			defer func() { _ = dir.Close() }()
-			if opened, statErr := dir.Stat(); statErr == nil && os.SameFile(info, opened) {
-				key, keyed := identityKey(dir, opened)
-				return directory{info: opened, key: key, keyed: keyed}, nil
-			}
-		}
-		key, keyed := identityKey(nil, info)
-		return directory{info: info, key: key, keyed: keyed}, nil
+		dir, err = openRootDir(root)
+	} else {
+		dir, err = fsscan.OpenBeneath(root, rel)
 	}
-	dir, err := fsscan.OpenBeneath(root, rel)
 	if err != nil {
 		return directory{}, err
 	}

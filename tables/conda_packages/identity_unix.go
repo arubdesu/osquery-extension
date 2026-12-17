@@ -3,9 +3,34 @@
 package conda_packages
 
 import (
+	"errors"
 	"os"
 	"syscall"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 )
+
+// openRootDir opens root, a directory, as fsscan opens the base of a path it reads beneath: with
+// O_NOFOLLOW, so a symbolic link swapped in for root is refused rather than followed, and with
+// O_DIRECTORY, so a file, a FIFO included, is refused rather than opened, which for a FIFO would
+// block until a writer opens it. O_NONBLOCK keeps the open from blocking on anything else. macOS
+// reports ENOTDIR for a symbolic link opened with O_DIRECTORY and O_NOFOLLOW, which is reported
+// as the ELOOP a refused link gets elsewhere, and a file that is not a directory is reported as
+// not regular.
+func openRootDir(root string) (*os.File, error) {
+	fd, err := syscall.Open(root,
+		syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err == nil {
+		return os.NewFile(uintptr(fd), root), nil
+	}
+	if errors.Is(err, syscall.ENOTDIR) {
+		err = fsscan.ErrNotRegular
+		if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			err = syscall.ELOOP
+		}
+	}
+	return nil, &os.PathError{Op: "open", Path: root, Err: err}
+}
 
 // identityKey is the device and inode a directory's information states, which the filesystem
 // gives each directory once, so identities finds a directory read before in one map lookup. The

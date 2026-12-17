@@ -7,8 +7,41 @@ import (
 	"os"
 	"unsafe"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"golang.org/x/sys/windows"
 )
+
+// openRootDir opens root, a directory, as fsscan opens the base of a path it reads beneath on
+// Windows: root is stated without following a reparse point, one that is a symbolic link, a
+// junction or another reparse point is refused, and the directory opened must be the one
+// stated, so a link swapped in between is refused rather than taken for root. A refusal is
+// ERROR_CANT_ACCESS_FILE, which fsscan.ClassifyError reports as a refused path, as it does for a
+// reparse point it refuses.
+func openRootDir(root string) (*os.File, error) {
+	refused := &os.PathError{Op: "open", Path: root, Err: windows.ERROR_CANT_ACCESS_FILE}
+	before, err := os.Lstat(root)
+	switch {
+	case err != nil:
+		return nil, err
+	case before.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0:
+		return nil, refused
+	case !before.IsDir():
+		return nil, &os.PathError{Op: "open", Path: root, Err: fsscan.ErrNotRegular}
+	}
+	dir, err := os.Open(root)
+	if err != nil {
+		return nil, err
+	}
+	after, err := dir.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		_ = dir.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, refused
+	}
+	return dir, nil
+}
 
 // fileIDInfo is FILE_ID_INFO (winbase.h): the volume serial number and the 128-bit file ID.
 type fileIDInfo struct {
