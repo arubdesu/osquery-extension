@@ -672,6 +672,37 @@ func TestEscapedCredentials(t *testing.T) {
 	}
 }
 
+// TestNestedUserinfo: a URL with user information inside the query, the fragment or the path is
+// requested from the URL's own host as written, so its password is in the request, and the
+// credential column is 1 while the host and the name stay the outer URL's.
+func TestNestedUserinfo(t *testing.T) {
+	for name, suffix := range map[string]string{
+		"URL in the query":       "?next=https://user:pass@evil.example.com/x",
+		"escaped URL in a query": "?next=https%3A%2F%2Fuser%3Apass%40evil.example.com%2Fx",
+		"URL in the fragment":    "#https://user:pass@evil.example.com/x",
+		"bare user information":  "?next=user:pass@evil.example.com",
+	} {
+		gradle := parseGradle([]byte("distributionUrl=https://example.com/gradle-8.5-bin.zip" + suffix + "\n")).Value.entry
+		if !gradle.URLCredential || gradle.Host != "example.com" || gradle.Version != "8.5" {
+			t.Errorf("gradle %s: got %+v", name, gradle)
+		}
+		maven := parseMaven([]byte("distributionUrl=https://example.com/apache-maven-3.9.6-bin.zip" + suffix + "\n")).Value.entry
+		if !maven.URLCredential || maven.Host != "example.com" {
+			t.Errorf("maven %s: got %+v", name, maven)
+		}
+	}
+	gradle := parseGradle([]byte("distributionUrl=https://example.com/user:pass@evil.example.com/gradle-8.5-bin.zip\n")).Value.entry
+	if !gradle.URLCredential || gradle.Host != "example.com" {
+		t.Errorf("gradle user information in the path: got %+v", gradle)
+	}
+	for _, url := range []string{"https://services.gradle.org/distributions/gradle-8.5-bin.zip",
+		"https://corp.example.com:8443/a/@scope/gradle-8.5-bin.zip?x=a:b"} {
+		if entry := parseGradle([]byte("distributionUrl=" + url + "\n")).Value.entry; entry.URLCredential {
+			t.Errorf("%s: credential set: %+v", url, entry)
+		}
+	}
+}
+
 // TestMavenNamesAsTheJarTakesThem: the jar takes the file name of a file: URL and of a path with
 // a trailing slash, mvnd is the tool for any maven-mvnd- name, and an mvnd .tar.gz has a version
 // only with a platform, as mvnd publishes it.

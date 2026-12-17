@@ -84,8 +84,8 @@ func JavaBuildWrappersColumns() []table.ColumnDefinition {
 		table.TextColumn("distribution_name"),
 		// The host of distributionUrl, with its port when it has one. Empty on a home row.
 		table.TextColumn("distribution_host"),
-		// 1 when distributionUrl has user information, a known credential format or a parameter
-		// named like a credential, 0 when it has none, NULL on a home row.
+		// 1 when distributionUrl has user information anywhere in it, a known credential format or
+		// a parameter named like a credential, 0 when it has none, NULL on a home row.
 		table.IntegerColumn("distribution_url_credential"),
 		// The name of the directory the Gradle wrapper keeps the distribution in, which it
 		// derives from the URL, on a Gradle project row, and the directory's name on a home row.

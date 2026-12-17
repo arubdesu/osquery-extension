@@ -20,7 +20,7 @@ type distributionURL struct {
 	host string
 	// hierarchical is set when the URL has a scheme and an authority, so it names a host.
 	hierarchical bool
-	// credential is set when the URL has user information, a known credential format, or a
+	// credential is set when the URL has user information anywhere, a known credential format, or a
 	// parameter whose name is a credential word, wherever it is.
 	credential bool
 	// gradleHash is the directory name the Gradle wrapper derives from the URL, or empty when
@@ -163,11 +163,12 @@ func parseURL(raw string, gradle bool) distributionURL {
 // decoded, looks like a credential: getQuery and getPath decode the escapes before safeUri
 // writes the URL back, so ?%74oken=x is requested as ?token=x.
 func urlCredential(raw string) bool {
-	if credentialLike(raw) || authorityHasUserinfo(raw) {
+	if credentialLike(raw) || userinfoLike(raw) {
 		return true
 	}
 	if strings.Contains(raw, "%") {
-		return credentialLike(decodeEscapes(raw))
+		decoded := decodeEscapes(raw)
+		return credentialLike(decoded) || userinfoLike(decoded)
 	}
 	return false
 }
@@ -199,17 +200,38 @@ func lastSegmentStart(path string) int {
 	return start
 }
 
-// authorityHasUserinfo reports whether text has an @ in what follows its first :// up to the next
-// /, ? or #, which is user information in a URL.
-func authorityHasUserinfo(text string) bool {
-	_, after, found := strings.Cut(text, "://")
-	if !found {
-		return false
+// userinfoLike reports whether text has user information anywhere in it: an @ in what follows
+// any :// up to the next /, ? or #, which is the user information of the URL or of a URL inside
+// its path, query or fragment, or a part between /, ?, #, &, ;, = and line breaks with a : that
+// has text before it and an @ after it, as user:password@host has. A URL in a query value is
+// sent to the URL's own host as written, so its password reaches that host whichever reader runs.
+func userinfoLike(text string) bool {
+	for rest := text; ; {
+		_, after, found := strings.Cut(rest, "://")
+		if !found {
+			break
+		}
+		authority := after
+		if end := strings.IndexAny(after, "/?#"); end >= 0 {
+			authority = after[:end]
+		}
+		if strings.IndexByte(authority, '@') >= 0 {
+			return true
+		}
+		rest = after
 	}
-	if end := strings.IndexAny(after, "/?#"); end >= 0 {
-		after = after[:end]
+	for rest := text; rest != ""; {
+		part := rest
+		if end := strings.IndexAny(rest, "/?#&;=\n\r"); end >= 0 {
+			part, rest = rest[:end], rest[end+1:]
+		} else {
+			rest = ""
+		}
+		if colon := strings.IndexByte(part, ':'); colon > 0 && strings.IndexByte(part[colon+1:], '@') >= 0 {
+			return true
+		}
 	}
-	return strings.IndexByte(after, '@') >= 0
+	return false
 }
 
 // gradleURLHash is PathAssembler.getHash at Gradle v9.9.4: the MD5 of the UTF-8 string, as an
