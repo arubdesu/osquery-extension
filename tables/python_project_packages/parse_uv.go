@@ -1215,6 +1215,22 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 			return false
 		}
 	}
+	// A build constraint's `hashes`, when present, is a list of strings
+	// (`NameRequirementSpecification` in crates/uv-distribution-types/src/specified_requirement.rs).
+	buildConstraints, _ := tableList(manifest["build-constraints"])
+	for _, table := range buildConstraints {
+		if hashes, present := table["hashes"]; present {
+			list, ok := hashes.([]any)
+			if !ok {
+				return false
+			}
+			for _, hash := range list {
+				if _, ok := hash.(string); !ok {
+					return false
+				}
+			}
+		}
+	}
 	// A list of tables may be written as an array of tables, which the decoder returns as a list
 	// of tables, and uv reads either.
 	overrides, ok := uvList(manifest["overrides"])
