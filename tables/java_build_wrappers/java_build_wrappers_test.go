@@ -623,6 +623,24 @@ func TestGradleVersionsThatDisagree(t *testing.T) {
 	}
 }
 
+// TestGradleReceiptDiffersAndLaterUnread: a receipt that disagrees with its jar's name and a later
+// candidate that is not a zip count in both distribution_version_differs and
+// distribution_install_undecided.
+func TestGradleReceiptDiffersAndLaterUnread(t *testing.T) {
+	lib := ".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5/lib/"
+	got, found := homeRows(t, map[string]string{
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.ok": "",
+		lib + "gradle-launcher-8.5.jar":      "",
+		lib + "gradle-base-services-8.5.jar": jarWith(t, gradleReceiptEntry, "baseVersion=8.4\nversionNumber=8.5\n"),
+		lib + "gradle-core-8.5.jar":          "not a zip",
+	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111   1 0" ||
+		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=1]") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestGradleUnreadContent: a lib that is a symbolic link is counted once, and a URL directory whose
 // listing refused a link and has no marker or lock is undecided, since its files were not read
 // and its marker can be in another zipStorePath.

@@ -361,14 +361,17 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		entry.Installed = ""
 		unsure = true
 	}
-	switch {
-	case content.differs:
+	// The files can both contradict each other and leave a later one unread, which counts in
+	// both warnings.
+	if content.differs {
 		// The files contradict each other, so the name's version may be the wrong one as well.
 		entry.Version = ""
 		differs = true
-	case content.undecided:
+	}
+	if content.undecided {
 		unsure = true
-	default:
+	}
+	if !content.differs && !content.undecided {
 		entry.DistributionVersion = content.version
 	}
 	// The name's version, the files' version, the top directory's name and the jars' names are
