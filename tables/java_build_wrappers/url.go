@@ -33,6 +33,9 @@ type distributionURL struct {
 	// after trailing slashes are removed, as Paths.get removes them, or empty when the jar cannot
 	// take one.
 	mavenSegment string
+	// segmentUnread is set when the last segment of the path has an escape percentDecode refuses,
+	// so the file name is not read.
+	segmentUnread bool
 	// parsed is set when the URL is in the form readURL reads exactly.
 	parsed bool
 	// oversized is set when the URL is longer than maxURLLen, so nothing but the credential bit
@@ -128,6 +131,8 @@ func parseURL(raw string, gradle bool) distributionURL {
 	}
 	segment, ok := percentDecode(path[lastSegmentStart(path):])
 	if !ok {
+		// java.net.URI accepts the escape, so the host is the one the URL names.
+		result.host, result.segmentUnread = host, true
 		return result
 	}
 	result.host, result.segment, result.parsed = host, segment, true

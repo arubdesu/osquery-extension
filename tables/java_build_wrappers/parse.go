@@ -246,7 +246,7 @@ func readDistributionName(url distributionURL, segment, name string, entry *wrap
 		entry.DistributionName = name
 		return 0
 	}
-	if segment == "" {
+	if segment == "" && !url.segmentUnread {
 		return 0
 	}
 	return 1

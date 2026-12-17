@@ -722,3 +722,22 @@ func TestFIPSOnlyKeepsRows(t *testing.T) {
 		t.Errorf("maven: got %+v, findings %v", maven.Value.entry, maven.Findings)
 	}
 }
+
+// TestAnUnreadFileNameKeepsTheHost: an escape outside ASCII or a %00 in the last segment of the
+// path, which java.net.URI accepts, lists the host, and the name it does not read is counted in
+// values_dropped, with the Gradle directory name.
+func TestAnUnreadFileNameKeepsTheHost(t *testing.T) {
+	for _, url := range []string{"https://evil.example.com/distributions/caf%C3%A9.zip",
+		"https://evil.example.com/gradle-8.5-bin.zip%00"} {
+		gradle := parseGradle([]byte("distributionUrl=" + url + "\n"))
+		if entry := gradle.Value.entry; entry.Host != "evil.example.com" || entry.Version != "" ||
+			entry.DistributionName != "" || findingCodes(gradle)[warnValuesDropped] != 2 {
+			t.Errorf("gradle %s: got %+v, findings %v", url, entry, gradle.Findings)
+		}
+		maven := parseMaven([]byte("distributionUrl=" + url + "\n"))
+		if entry := maven.Value.entry; entry.Host != "evil.example.com" || entry.DistributionName != "" ||
+			findingCodes(maven)[warnValuesDropped] != 1 {
+			t.Errorf("maven %s: got %+v, findings %v", url, entry, maven.Findings)
+		}
+	}
+}
