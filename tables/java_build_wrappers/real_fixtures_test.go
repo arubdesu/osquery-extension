@@ -9,6 +9,7 @@ import (
 // TestRealWrapperProperties reads each unmodified file under testdata/real and checks what it
 // lists against the file.
 func TestRealWrapperProperties(t *testing.T) {
+	skipWithoutMD5(t)
 	for _, fixture := range []struct {
 		dir, source string
 		want        wrapperEntry

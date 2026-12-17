@@ -38,7 +38,9 @@ import (
 //     depends on which rule ends it: Java 8's LineReader keeps the backslash state of a comment
 //     line, and decides a comment by "first character of the logical line" rather than "nothing
 //     read yet", so `\` and a line break followed by `#x` is a comment from Java 9 and a key from
-//     Java 8.
+//     Java 8. The kept backslash state changes how a line ends only when the line is nothing but
+//     backslashes: the first other character clears it in both. A blank line after the emptied
+//     continuation starts a new logical line in both, so a comment after it is a comment in both.
 
 // propertiesStatus is how a properties file reads.
 type propertiesStatus int
@@ -104,8 +106,10 @@ func (reader *lineReader) next() ([]byte, bool) {
 	continued := false
 	// commentBackslash is the backslash state Java 8's LineReader has after the comments read in
 	// this call: it appends a comment's characters, flipping the state at each backslash and
-	// clearing it at any other character, and keeps the state for the next line.
-	commentBackslash := false
+	// clearing it at any other character, and keeps the state for the next line. carried is
+	// that state when the line's first character is read, and onlyBackslashes whether every
+	// character of the line so far is a backslash.
+	commentBackslash, carried, onlyBackslashes := false, false, true
 	data := reader.data
 	for {
 		if reader.offset >= len(data) {
@@ -113,6 +117,7 @@ func (reader *lineReader) next() ([]byte, bool) {
 			if len(line) == 0 {
 				return nil, false
 			}
+			reader.undecided = reader.undecided || (carried && onlyBackslashes)
 			if precedingBackslash {
 				line = line[:len(line)-1]
 			}
@@ -148,20 +153,23 @@ func (reader *lineReader) next() ([]byte, bool) {
 			continue
 		}
 		if char != '\n' && char != '\r' {
-			if len(line) == 0 && commentBackslash && char == '\\' {
-				// Java 8 starts this line with the comment's backslash state, so whether it
-				// continues can differ.
-				reader.undecided = true
+			if len(line) == 0 && !continued {
+				// Java 8 starts this line with the comment's backslash state.
+				carried = commentBackslash
 			}
+			onlyBackslashes = onlyBackslashes && char == '\\'
 			line = append(line, char)
 			precedingBackslash = char == '\\' && !precedingBackslash
 			continue
 		}
 		// A line break.
 		if len(line) == 0 {
-			skipWhiteSpace = true
+			// Java 8 starts a new logical line here, as Java 9 does.
+			skipWhiteSpace, continued = true, false
 			continue
 		}
+		// Whether a line of backslashes ends here or continues depends on the kept state.
+		reader.undecided = reader.undecided || (carried && onlyBackslashes)
 		if reader.offset >= len(data) {
 			reader.buffer = line
 			if precedingBackslash {

@@ -3,7 +3,6 @@ package java_build_wrappers
 import (
 	"crypto/md5" //nolint:gosec // Gradle names a distribution's directory by the MD5 of its URL.
 	"math/big"
-	"net/netip"
 	"strconv"
 	"strings"
 
@@ -26,8 +25,12 @@ type distributionURL struct {
 	// readURL cannot derive it exactly.
 	gradleHash string
 	// segment is the last segment of the path, percent-decoded as URI.getPath decodes it, or
-	// empty when the path cannot be read exactly.
+	// empty when the path cannot be read exactly. It is the file name the Gradle wrapper takes.
 	segment string
+	// mavenSegment is the file name the Maven wrapper jar takes from the path: the last segment
+	// after trailing slashes are removed, as Paths.get removes them, or empty when the jar cannot
+	// take one.
+	mavenSegment string
 	// parsed is set when the URL is in the form readURL reads exactly.
 	parsed bool
 	// oversized is set when the URL is longer than maxURLLen, so nothing but the credential bit
@@ -38,16 +41,17 @@ type distributionURL struct {
 // The characters of each part of a URL that readURL accepts. Each is a subset of the characters
 // java.net.URI (RFC 2396 with its own additions) accepts in that part and that the constructor
 // Download.safeUri calls never quotes, so a URL of these characters is the same string after
-// URI parses it and safeUri rebuilds it without its user information. A percent sign followed
-// by two hexadecimal digits is accepted in a path, query, fragment and user information, and
-// makes the Gradle directory name underivable, because getPath decodes it and the constructor
-// quotes the result differently. A fragment is checked against the query's characters, and makes
-// the directory name underivable as well.
+// URI parses it and safeUri rebuilds it without its user information. The query and fragment
+// accept [ and ], which java.net.URI adds to RFC 2396's reserved characters. A percent sign
+// followed by two hexadecimal digits is accepted in a path, query, fragment and user
+// information, and makes the Gradle directory name underivable, because getPath decodes it and
+// the constructor quotes the result differently. A fragment is checked against the query's
+// characters, and makes the directory name underivable as well.
 const (
 	alphanumeric  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	unreserved    = alphanumeric + "-_.!~*'()"
 	pathChars     = unreserved + ";:@&=+$,/"
-	queryChars    = pathChars + "?"
+	queryChars    = pathChars + "?[]"
 	userinfoChars = unreserved + ";:&=+$,"
 	schemeChars   = alphanumeric + "+-."
 )
@@ -62,10 +66,21 @@ const maxHostLen = 253
 var credentialWords = []string{"token", "secret", "password", "passwd", "pwd", "auth", "key",
 	"sig", "credential", "session", "jwt", "bearer"}
 
-// readURL reads a distributionUrl. Only what the fields of distributionURL name is kept.
+// readURL reads a Gradle distributionUrl. Only what the fields of distributionURL name is kept.
 func readURL(raw string) distributionURL {
+	return parseURL(raw, true)
+}
+
+// readMavenURL reads a Maven distributionUrl, for which no Gradle directory name is derived.
+func readMavenURL(raw string) distributionURL {
+	return parseURL(raw, false)
+}
+
+// parseURL reads a distributionUrl, and derives the Gradle directory name when gradle is set.
+// A URL with no authority, such as file:///tmp/a.zip, has a path and no host.
+func parseURL(raw string, gradle bool) distributionURL {
 	var result distributionURL
-	result.credential = credentialLike(raw) || authorityHasUserinfo(raw)
+	result.credential = urlCredential(raw)
 	if raw == "" {
 		return result
 	}
@@ -78,26 +93,33 @@ func readURL(raw string) distributionURL {
 		// No scheme: the wrappers resolve the value as a path beside the properties file.
 		return result
 	}
-	if !strings.HasPrefix(rest, "//") {
+	authority, hasAuthority := "", strings.HasPrefix(rest, "//")
+	switch {
+	case hasAuthority:
+		rest = rest[2:]
+		authorityEnd := strings.IndexAny(rest, "/?#")
+		if authorityEnd < 0 {
+			authorityEnd = len(rest)
+		}
+		authority, rest = rest[:authorityEnd], rest[authorityEnd:]
+	case !strings.HasPrefix(rest, "/"):
+		// An opaque URI, such as mailto:x, has no path for the wrappers to read.
 		return result
 	}
-	rest = rest[2:]
-	authorityEnd := strings.IndexAny(rest, "/?#")
-	if authorityEnd < 0 {
-		authorityEnd = len(rest)
-	}
-	authority, rest := rest[:authorityEnd], rest[authorityEnd:]
 	result.hierarchical = authority != ""
-	if userinfo, hostPort, hasUserinfo := strings.Cut(authority, "@"); hasUserinfo {
-		result.credential = true
-		if !onlyCharsOrEscapes(userinfo, userinfoChars) {
+	host := ""
+	if authority != "" {
+		if userinfo, hostPort, hasUserinfo := strings.Cut(authority, "@"); hasUserinfo {
+			result.credential = true
+			if !onlyCharsOrEscapes(userinfo, userinfoChars) {
+				return result
+			}
+			authority = hostPort
+		}
+		var ok bool
+		if host, ok = javaServerHost(authority); !ok {
 			return result
 		}
-		authority = hostPort
-	}
-	host, ok := javaServerHost(authority)
-	if !ok {
-		return result
 	}
 	// java.net.URI ends the fragment at the first #, and the query at the first ? before it.
 	rest, fragment, hasFragment := strings.Cut(rest, "#")
@@ -111,9 +133,15 @@ func readURL(raw string) distributionURL {
 		return result
 	}
 	result.host, result.segment, result.parsed = host, segment, true
+	// PathAssembler in the Maven wrapper jar passes a file: URL to Paths.get, which refuses one
+	// with an authority, a query or a fragment, and any other URL's getPath.
+	if decoded, ok := percentDecode(path); ok && (scheme != "file" || (authority == "" && !hasQuery && !hasFragment)) {
+		trimmed := strings.TrimRight(decoded, "/")
+		result.mavenSegment = trimmed[strings.LastIndex(trimmed, "/")+1:]
+	}
 	// safeUri keeps the scheme, host, port, path, query and fragment, and drops the user
-	// information.
-	if !hasFragment && !strings.Contains(path+query, "%") {
+	// information. Without a host it writes no authority, which is not derived here.
+	if gradle && host != "" && !hasFragment && !strings.Contains(path+query, "%") {
 		rebuilt := scheme + "://" + host + path
 		if hasQuery {
 			rebuilt += "?" + query
@@ -121,6 +149,34 @@ func readURL(raw string) distributionURL {
 		result.gradleHash = gradleURLHash(rebuilt)
 	}
 	return result
+}
+
+// urlCredential reports whether a distributionUrl, as written or with its percent escapes
+// decoded, looks like a credential: getQuery and getPath decode the escapes before safeUri
+// writes the URL back, so ?%74oken=x is requested as ?token=x.
+func urlCredential(raw string) bool {
+	if credentialLike(raw) || authorityHasUserinfo(raw) {
+		return true
+	}
+	if strings.Contains(raw, "%") {
+		return credentialLike(decodeEscapes(raw))
+	}
+	return false
+}
+
+// decodeEscapes decodes every percent escape of two hexadecimal digits in text and keeps every
+// other byte, for the credential check only.
+func decodeEscapes(text string) string {
+	decoded := make([]byte, 0, len(text))
+	for index := 0; index < len(text); index++ {
+		if text[index] == '%' && index+2 < len(text) && isHex(text[index+1]) && isHex(text[index+2]) {
+			decoded = append(decoded, hexValue(text[index+1])<<4|hexValue(text[index+2]))
+			index += 2
+			continue
+		}
+		decoded = append(decoded, text[index])
+	}
+	return string(decoded)
 }
 
 // lastSegmentStart is where the last segment of a path onlyCharsOrEscapes accepted starts, after
@@ -149,39 +205,44 @@ func authorityHasUserinfo(text string) bool {
 }
 
 // gradleURLHash is PathAssembler.getHash at Gradle v9.9.4: the MD5 of the UTF-8 string, as an
-// unsigned number in base 36 with no leading zeros.
+// unsigned number in base 36 with no leading zeros. It is empty when MD5 is not available, as
+// with GODEBUG=fips140=only, where Write fails and Sum panics.
 func gradleURLHash(url string) string {
-	sum := md5.Sum([]byte(url)) //nolint:gosec // Gradle's own directory name, not a security use.
-	return new(big.Int).SetBytes(sum[:]).Text(36)
+	digest := md5.New() //nolint:gosec // Gradle's own directory name, not a security use.
+	if _, err := digest.Write([]byte(url)); err != nil {
+		return ""
+	}
+	return new(big.Int).SetBytes(digest.Sum(nil)).Text(36)
 }
 
 // javaServerHost returns host[:port] as safeUri writes them back when java.net.URI parses
-// authority as a server-based authority: a dotted-decimal IPv4 address with no leading zeros, or a
-// host name whose labels are letters, digits and inner hyphens and whose last label starts with a
-// letter when there are several (parseHostname), with no trailing dot. java.net.URI reads the
-// port with Integer.parseInt, so leading zeros are dropped, and an empty port is no port, as
-// safeUri writes them. A port above 65535, which no connection can use, is not read. An IPv6
-// literal is not read.
+// authority as a server-based authority at jdk-21-ga (parseServer): four dot-separated runs of
+// digits that each read as at most 255, leading zeros included (scanIPv4Address), or a host name
+// whose labels are letters, digits and inner hyphens and whose last label starts with a letter
+// when there are several, with one trailing dot allowed (parseHostname). getHost returns either
+// as written. java.net.URI reads the port with Integer.parseInt, so leading zeros are dropped, a
+// port up to 2147483647 is read, and an empty port is no port, as safeUri writes them. An IPv6
+// literal and a host name of one numeric label are not read.
 func javaServerHost(authority string) (string, bool) {
 	name, port, hasPort := strings.Cut(authority, ":")
 	hostPort := name
 	if hasPort && port != "" {
-		number, err := strconv.Atoi(port)
-		if err != nil || number > 65535 || !onlyChars(port, "0123456789") {
+		number, err := strconv.ParseInt(port, 10, 32)
+		if err != nil || !onlyChars(port, "0123456789") {
 			return "", false
 		}
-		hostPort = name + ":" + strconv.Itoa(number)
+		hostPort = name + ":" + strconv.FormatInt(number, 10)
 	}
 	if name == "" || len(name) > maxHostLen || redact.Secret(name) != name {
 		return "", false
 	}
-	if address, err := netip.ParseAddr(name); err == nil {
-		if !address.Is4() || address.String() != name {
+	if onlyChars(name, "0123456789.") {
+		if !javaIPv4(name) {
 			return "", false
 		}
 		return hostPort, true
 	}
-	labels := strings.Split(name, ".")
+	labels := strings.Split(strings.TrimSuffix(name, "."), ".")
 	for _, label := range labels {
 		if label == "" || len(label) > 63 || !onlyChars(label, alphanumeric+"-") ||
 			label[0] == '-' || label[len(label)-1] == '-' {
@@ -191,10 +252,25 @@ func javaServerHost(authority string) (string, bool) {
 	if len(labels) > 1 && !isLetter(labels[len(labels)-1][0]) {
 		return "", false
 	}
-	if len(labels) == 1 && onlyChars(name, "0123456789") {
-		return "", false
-	}
 	return hostPort, true
+}
+
+// javaIPv4 reports whether name, of digits and dots, is an IPv4 address scanIPv4Address reads:
+// four runs of digits separated by dots, each at most 255 as Integer.parseInt reads it. Any other
+// name of digits and dots is not a host name parseHostname reads either, apart from one numeric
+// label, which is not read.
+func javaIPv4(name string) bool {
+	parts := strings.Split(name, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	for _, part := range parts {
+		number, err := strconv.ParseInt(part, 10, 32)
+		if part == "" || err != nil || number > 255 {
+			return false
+		}
+	}
+	return true
 }
 
 // credentialLike reports whether any part of a URL looks like a credential: a known credential
