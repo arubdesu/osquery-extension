@@ -724,12 +724,15 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 		if !dep.hasPath {
 			continue
 		}
+		// Cargo makes a path dependency outside the root a member when its own manifest names this
+		// root with `package.workspace` (find_path_deps and find_root), which this table does not
+		// read, so the members are not established.
 		target, outside, ok := resolvePath(finder.reader.root, base, dep.path)
-		if !ok {
+		if !ok || outside {
 			finder.verdict = manifestUnresolved
 			return false
 		}
-		if !outside && !finder.add(target, true) {
+		if !finder.add(target, true) {
 			return false
 		}
 	}
@@ -737,9 +740,10 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 	return true
 }
 
-// resolve returns a path dependency's directory relative to the project root, as a clean
-// slash-separated path, lexically as normalize_path does, or reports it outside the root, which
-// Cargo does not make a member. A path that is not plain relative segments (relativePath, `..`
+// resolvePath returns a path dependency's directory relative to the project root, as a clean
+// slash-separated path, lexically as normalize_path does, or reports it outside the root. Cargo
+// makes an outside path a workspace member only when its manifest names the workspace root with
+// `package.workspace`, which needs that manifest read. A path that is not plain relative segments (relativePath, `..`
 // allowed) is not resolved, nor is one whose `..` segments go above the filesystem root, where
 // normalize_path stops, nor one that leaves the root and comes back into it, which Cargo
 // compares by the root's absolute path. The comparison folds case, so a path that may come back

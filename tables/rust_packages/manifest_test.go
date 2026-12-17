@@ -3,6 +3,7 @@ package rust_packages
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,7 +259,7 @@ func TestWorkspaceMembers(t *testing.T) {
 		"crates/core/Cargo.toml":  member("core", "[dependencies]\nutil = { path = \"../../util\" }\n"),
 		"crates/cli/Cargo.toml":   member("cli", "[dependencies]\ncore = { path = \"../core\" }\n"),
 		"crates/old/Cargo.toml":   member("old", ""),
-		"util/Cargo.toml":         member("util", "[dependencies]\noutside = { path = \"../../elsewhere\" }\n"),
+		"util/Cargo.toml":         member("util", ""),
 		"tools/gen/Cargo.toml":    member("gen", ""),
 		"tools/gen/src/main.rs":   "",
 		"docs/README/placeholder": "",
@@ -294,6 +295,13 @@ func TestWorkspaceMembers(t *testing.T) {
 	if found := findMembers(root, memoryReader(files, nil, 1)); !found.stopped {
 		t.Errorf("a budget that runs out: %+v, want stopped", found)
 	}
+	// A path dependency outside the root is a member when its own manifest names this root with
+	// package.workspace, which is not read.
+	outside := maps.Clone(files)
+	outside["util/Cargo.toml"] = member("util", "[dependencies]\noutside = { path = \"../../elsewhere\" }\n")
+	if found := findMembers(root, memoryReader(outside, nil, 100)); found.verdict != manifestUnresolved {
+		t.Errorf("an outside path dependency: verdict = %d, want unresolved", found.verdict)
+	}
 	standalone, _ := parseManifest([]byte(member("app", "[dependencies]\nlocal = { path = \"local\" }\n")))
 	if found := findMembers(standalone, memoryReader(files, nil, 100)); len(found.members) != 1 ||
 		found.members[0].dir != "." {
@@ -306,9 +314,8 @@ func TestWorkspaceMembers(t *testing.T) {
 // is no member listed, and what leaves the relationships unresolved.
 func TestRelationships(t *testing.T) {
 	lockData := cargoLock(
-		lockPackage("app", "1.0.0", "", "core", "local", "json-x", "serde", "tempfile", "cc"),
+		lockPackage("app", "1.0.0", "", "core", "json-x", "serde", "tempfile", "cc"),
 		lockPackage("core", "1.0.0", "", "libc", "serde"),
-		lockPackage("local", "0.3.0", ""),
 		registryPackage("json-x", "1.0.0"),
 		registryPackage("serde", "1.0.200"),
 		registryPackage("tempfile", "3.10.0"),
@@ -326,7 +333,6 @@ members = ["core"]
 
 [dependencies]
 core = { path = "core" }
-local = { path = "../local" }
 json = { package = "json-x", version = "1", optional = true }
 serde = "1"
 
@@ -341,7 +347,7 @@ cc = "1"
 	}
 	lock, got := related(t, lockData, memoryReader(files, nil, 100))
 	want := map[string]string{
-		"local@0.3.0": "direct_root/prod", "json-x@1.0.0": "direct_root/optional",
+		"json-x@1.0.0":  "direct_root/optional",
 		"serde@1.0.200": "direct_root/prod", "tempfile@3.10.0": "direct_root/dev",
 		"cc@1.0.90": "direct_root/build", "libc@0.2.150": "direct_workspace/prod",
 		"memchr@2.7.0": "indirect/",
@@ -360,7 +366,7 @@ cc = "1"
 		"core/Cargo.toml": files["core/Cargo.toml"]}
 	lock, got = related(t, lockData, memoryReader(undeclared, nil, 100))
 	if !lock.related || got["serde@1.0.200"] != "direct_root/" || len(lock.manifestFindings) != 1 ||
-		lock.manifestFindings[0].Code != warnDependencyTypeUnresolved || lock.manifestFindings[0].Count != 5 {
+		lock.manifestFindings[0].Code != warnDependencyTypeUnresolved || lock.manifestFindings[0].Count != 4 {
 		t.Errorf("rows = %v, findings = %v, want the undeclared edges with no type, counted", got, lock.manifestFindings)
 	}
 
@@ -900,11 +906,12 @@ func TestPathDependenciesThisTableDoesNotResolve(t *testing.T) {
 		"[dependencies]\nsub = { path = \"sub\" }\nother = { path = \"../other\" }\n"
 	lockData = cargoLock(lockPackage("app", "0.1.0", "", "sub", "other"), lockPackage("sub", "0.1.0", "", "idna"),
 		lockPackage("other", "0.2.0", ""), registryPackage("idna", "1.0.3"))
+	// The sibling is a member when its own manifest names this root with package.workspace, which
+	// is outside the project and not read, so the members are not established.
 	lock, got := related(t, lockData, memoryReader(files, nil, 100))
-	if !lock.related || got["idna@1.0.3"] != "direct_workspace/prod" || got["other@0.2.0"] != "direct_root/prod" ||
-		len(got) != 2 {
-		t.Errorf("a member and a sibling: rows = %v, findings = %v, want idna direct and the sibling listed",
-			got, lock.manifestFindings)
+	if lock.related || got["idna@1.0.3"] != "/" || got["other@0.2.0"] != "/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("a member and a sibling: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
 	}
 }
 
