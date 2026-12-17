@@ -202,10 +202,10 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 		}
 		switch {
 		case loc.quiet:
-		case len(found) > 0 || len(entryFindings) > 0:
+		case len(found) > 0 || len(entryFindings) > 0 || subDropped > 0:
 			unfollowed += refused
 		case sawLink:
-			unfollowed++
+			unfollowed += max(refused, 1)
 		default:
 			homeless++
 		}
@@ -388,8 +388,9 @@ func isSeparator(r rune) bool {
 // entry looks for the runtime in one entry of a folder: at each of the location's homes, and,
 // for a nested location with none, at each home of each subdirectory. sawLink reports a link
 // refused on the way, refused the subdirectories with no runtime whose release file, or a
-// directory on the way to it, is a link the read refused, dropped the subdirectories whose names
-// are not reported, and stopped a stop for the budget.
+// directory on the way to it, is a link the read refused, and, where a subdirectory has a runtime
+// or a finding, the links beside the subdirectories that strayLinks counts. dropped is the
+// subdirectories whose names are not reported, and stopped a stop for the budget.
 func (rd reader) entry(loc location, entryRel string) (found []row, findings []projectscan.Warning,
 	sawLink bool, refused, dropped int, stopped bool) {
 	for _, home := range loc.homes {
@@ -452,7 +453,63 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		}
 		sawLink = sawLink || subLink
 	}
+	if links > 0 && (len(found) > 0 || len(findings) > 0) {
+		stray, halted := rd.strayLinks(entryRel, subdirs, links)
+		refused += stray
+		if halted {
+			return found, findings, sawLink, refused, dropped, true
+		}
+	}
 	return found, findings, sawLink, refused, dropped, false
+}
+
+// strayLinks counts the links, of the given number, beside subdirs in entryRel that do not name a
+// path in one of subdirs. A Zulu macOS archive's top directory has links into the bundle beside
+// them, such as `bin -> zulu-8.jdk/Contents/Home/bin`, which are passed over as an alias is. Any
+// other link names something this scan does not read. A link whose text cannot be read, as on
+// Windows, is counted. stopped reports that the budget ran out first, and every link not read is
+// counted.
+func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count int, stopped bool) {
+	if !rd.proceed() {
+		return links, true
+	}
+	names, _, err := fsscan.ListDirNamesCapped(rd.base, entryRel, maxNested)
+	if err != nil {
+		return links, false
+	}
+	entryPath := filepath.Join(rd.base, entryRel)
+	forwarding := 0
+	for _, name := range names {
+		if slices.Contains(subdirs, name) {
+			continue
+		}
+		if !rd.proceed() {
+			return links - forwarding, true
+		}
+		target, err := fsscan.ReadLinkBeneath(rd.base, entryRel, name)
+		if err == nil && forwardsInto(entryPath, target, subdirs) {
+			forwarding++
+		}
+	}
+	return max(links-forwarding, 0), false
+}
+
+// forwardsInto reports whether a link's text, relative or absolute, names a path in one of dirs,
+// the directories beside the link in entryPath. Text with a ".." element names none, as for
+// besideName.
+func forwardsInto(entryPath, target string, dirs []string) bool {
+	if slices.Contains(strings.FieldsFunc(target, isSeparator), "..") {
+		return false
+	}
+	rel := filepath.Clean(target)
+	if filepath.IsAbs(rel) {
+		var err error
+		if rel, err = filepath.Rel(entryPath, rel); err != nil {
+			return false
+		}
+	}
+	first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	return slices.Contains(dirs, first)
 }
 
 // runtime reads the release file in one candidate home and, for a bundle home, the Info.plist

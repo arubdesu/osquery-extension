@@ -334,3 +334,70 @@ func TestASocketIsNotADirectory(t *testing.T) {
 		t.Errorf("rows %+v, want the runtime, complete", rows)
 	}
 }
+
+// TestNestedLinksBesideARuntime: in a nested location, a link beside a subdirectory that has a
+// runtime is counted unless it names a path in a directory beside it, as a Zulu archive's
+// top-level links do, and subdirectories whose release file is a link are each counted when no
+// sibling has a runtime.
+func TestNestedLinksBesideARuntime(t *testing.T) {
+	gradle := location{kind: locationGradle, folder: filepath.Join(".gradle", "jdks"),
+		homes: toolHomes, nested: true}
+	for name, testCase := range map[string]struct {
+		runtime    bool
+		links      map[string]string
+		releases   []string
+		unfollowed int
+	}{
+		"an outside link beside a runtime": {runtime: true,
+			links: map[string]string{"b": "/nonexistent/runtime"}, unfollowed: 1},
+		"links into the runtime's directory": {runtime: true,
+			links: map[string]string{"bin": "a/bin", "alias": "a"}, unfollowed: 0},
+		"two linked release files and no runtime": {links: map[string]string{},
+			releases: []string{"s1", "s2"}, unfollowed: 2},
+	} {
+		root := t.TempDir()
+		home := filepath.Join(root, "alice")
+		entry := filepath.Join(home, gradle.folder, "jdk-17")
+		if err := os.MkdirAll(entry, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if testCase.runtime {
+			testutil.WriteFile(t, filepath.Join(entry, "a", releaseFile), zuluRelease)
+		}
+		testutil.WriteFile(t, filepath.Join(root, "outside"), zuluRelease)
+		for _, sub := range testCase.releases {
+			if err := os.MkdirAll(filepath.Join(entry, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testCase.links[filepath.Join(sub, releaseFile)] = filepath.Join(root, "outside")
+		}
+		for link, target := range testCase.links {
+			if err := os.Symlink(target, filepath.Join(entry, link)); err != nil {
+				t.Skipf("symlinks unavailable here: %v", err)
+			}
+		}
+		got, listed, complete := 0, 0, false
+		for _, r := range readFolder(t, home, gradle) {
+			if r.Entry.Found {
+				listed++
+				complete = r.ScanComplete
+			}
+			if r.Warning.Code == warnLinksNotFollowed {
+				got = r.Warning.Count
+			}
+		}
+		if got != testCase.unfollowed || listed != btoi(testCase.runtime) ||
+			(testCase.runtime && complete != (testCase.unfollowed == 0)) {
+			t.Errorf("%s: %d links counted, %d listed, complete %v, want %d counted", name, got,
+				listed, complete, testCase.unfollowed)
+		}
+	}
+}
+
+// btoi is 1 for true and 0 for false.
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

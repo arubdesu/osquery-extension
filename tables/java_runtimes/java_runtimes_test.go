@@ -212,6 +212,19 @@ func TestNestedHomesAndBundles(t *testing.T) {
 	if strings.Join(codes, " ") != "entries_dropped=1 java_home_not_found=1" {
 		t.Errorf("findings %v, want one dropped name and one directory with no release file", codes)
 	}
+
+	// An entry whose only subdirectory has a name that is dropped is counted as dropped only.
+	testutil.WriteFile(t, filepath.Join(folder, "only-dropped", ".hidden", releaseFile), zuluRelease)
+	rows, _ = rd.read(gradle)
+	codes = nil
+	for _, r := range rows {
+		if !r.Warning.Empty() {
+			codes = append(codes, string(r.Warning.Code)+"="+strconv.Itoa(r.Warning.Count))
+		}
+	}
+	if strings.Join(codes, " ") != "entries_dropped=2 java_home_not_found=1" {
+		t.Errorf("findings %v, want two dropped names and one directory with no release file", codes)
+	}
 }
 
 // TestReleaseFindingsAreAboutTheirRuntime: a JDK 8 release file, one with no JAVA_VERSION, one
