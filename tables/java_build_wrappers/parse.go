@@ -458,7 +458,8 @@ var mavenCheckedKeys = []string{keyDistributionURL, keyDistributionSHA256, keyWr
 
 // readingsCredential reports whether any reader's distributionUrl looks like a credential: the
 // jar's, each line ended by a line feed that the scripts' loop reads as the key, with its NUL
-// bytes removed, as written and with its whitespace removed as trim removes it, and each value
+// bytes removed, as written and with its whitespace removed as trim removes it, any of them with a
+// byte outside ASCII counting as a credential, and each value
 // ConvertFrom-StringData reads for a name that is the key in any case, with its backslash
 // escapes applied. Only those
 // values are checked, each distinct one once, so a comment or another key does not set the
@@ -491,7 +492,11 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 		if string(lineKey) != keyDistributionURL || len(value) == 0 {
 			continue
 		}
-		if credential(value, "") {
+		// `tr -d '[:space:]'` removes the white space of the locale, which in a UTF-8 locale
+		// includes characters such as U+2003, so ?to<U+2003>ken=x is requested as ?token=x.
+		// Which bytes outside ASCII a locale classes as white space is not modeled: any of them
+		// may join a credential, so the column is 1.
+		if !ascii(value) || credential(value, "") {
 			return true
 		}
 		if trimmed := withoutSpace(value); len(trimmed) != len(value) && credential(trimmed, "") {

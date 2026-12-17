@@ -653,6 +653,7 @@ func TestEscapedCredentials(t *testing.T) {
 		"\\u0074oken parameter":           "distributionUrl=https://corp.example.com/apache-maven-3.9.6-bin.zip?\\u0074oken=secret\n",
 		"line after a carriage return":    "other=https://a.example.com/\rdistributionUrl=https://alice:hunter2@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 		"space the scripts remove":        "distributionUrl=https://example.com/a?to ken=x\n",
+		"U+2003 a UTF-8 tr removes":       "distributionUrl=https://example.com/maven-bin.zip?to\u2003ken=x-bin.zip\n",
 		"space before the authority":      "distributionUrl=https: //alice:hunter2@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 		"PowerShell \\x escape":           "distributionUrl=https://example.com/a?\\x74oken=x\n",
 		"PowerShell octal escape":         "DistributionUrl=https://alice:hunter2\\100corp.example.com/apache-maven-3.9.6-bin.zip\n",
