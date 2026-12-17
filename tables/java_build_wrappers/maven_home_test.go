@@ -41,15 +41,20 @@ func TestMavenInstalledTable(t *testing.T) {
 		// downloads again when it is gone (Installer.createDist).
 		{"bin/mvn.cmd at 8 digits, bin alone", []string{"bin/mvn.cmd"}, "apache-maven-3.9.6", "1a1a1a1a", "", false},
 		{"bin alone", []string{"bin/mvn"}, "apache-maven-3.9.6", "1a1a1a1a", "", false},
-		// The jar alone, as a file the jar writes is there: Files.notExists(localZipFile).
+		// The jar alone, as its archive is beside its one directory: Files.notExists(localZipFile).
 		{"archive and one directory", []string{"apache-maven-3.9.6-bin.zip", "apache-maven-3.9.6/"},
 			"apache-maven-3.9.6-bin", "1a2b3c4d", "1", true},
+		// A file the jar writes beside any other set of directories can also be part of a root
+		// an interrupted move of only-mvnw left, which it reuses, while the jar unpacks again,
+		// fails or downloads.
 		{"archive and no directory", []string{"apache-maven-3.9.6-bin.zip"}, "apache-maven-3.9.6-bin",
-			"1a2b3c4d", "0", true},
+			"1a2b3c4d", "", false},
 		{"archive and two directories", []string{"apache-maven-3.9.6-bin.zip", "a/", "b/"},
-			"apache-maven-3.9.6-bin", "1a2b3c4d", "0", true},
+			"apache-maven-3.9.6-bin", "1a2b3c4d", "", false},
+		{"a root's file at the archive's name with lib and licenses", []string{"corp-maven-bin.txt", "lib/",
+			"licenses/"}, "corp-maven-bin", "1a2b3c4d", "", false},
 		{"unfinished download beside the old directory", []string{"apache-maven-3.9.6-bin.zip.part",
-			"apache-maven-3.9.6/"}, "apache-maven-3.9.6-bin", "1a2b3c4d", "0", true},
+			"apache-maven-3.9.6/"}, "apache-maven-3.9.6-bin", "1a2b3c4d", "", false},
 		{"two archives", []string{"corp-maven.zip", "corp-maven.7z", "corp-maven-3.9.6/"},
 			"corp-maven", "1a2b3c4d", "", false},
 		{"a download of another archive", []string{"corp-maven.zip", "corp-maven.7z.part",
@@ -159,22 +164,24 @@ func TestMavenCustomNameUnderAHashNoWrapperWrites(t *testing.T) {
 }
 
 // TestMavenWhoRuns: only-mvnw.cmd alone names a directory with 64 hex digits, a bin directory
-// beside another directory excludes the jar, and a file the jar writes excludes only-mvnw.
+// beside another directory excludes the jar, a file the jar writes includes the jar, and only the
+// jar's layout, its archive beside one directory, excludes only-mvnw.
 func TestMavenWhoRuns(t *testing.T) {
 	for _, test := range []struct {
-		windows, bin, jarFiles, unsure bool
-		jar, script                    bool
+		windows, bin, jarFiles, jarLayout, unsure bool
+		jar, script                               bool
 	}{
 		{windows: true, script: true},
 		{windows: true, bin: true, jarFiles: true, script: true},
 		{bin: true, script: true},
-		{jarFiles: true, jar: true},
+		{jarFiles: true, jarLayout: true, jar: true},
+		{jarFiles: true, jar: true, script: true},
 		{jar: true, script: true},
 		{bin: true, jarFiles: true, jar: true, script: true},
 		{bin: true, unsure: true, jar: true, script: true},
-		{jarFiles: true, unsure: true, jar: true},
+		{jarFiles: true, unsure: true, jar: true, script: true},
 	} {
-		jar, script := mavenWhoRuns(test.windows, test.bin, test.jarFiles, test.unsure)
+		jar, script := mavenWhoRuns(test.windows, test.bin, test.jarFiles, test.jarLayout, test.unsure)
 		if jar != test.jar || script != test.script {
 			t.Errorf("%+v: jar %v script %v", test, jar, script)
 		}

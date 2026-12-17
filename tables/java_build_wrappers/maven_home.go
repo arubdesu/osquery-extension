@@ -26,8 +26,10 @@ import (
 //
 // A directory with 64 lowercase hex digits (ToString("x2")) is only-mvnw.cmd's. For one of at
 // most 8, a bin directory beside another directory is a distribution's root, which the jar
-// never unpacks to, so the jar does not run against it, and a file the jar writes, the archive
-// or its download, is never part of a root, so only-mvnw does not. A bin directory that is the
+// never unpacks to, so the jar does not run against it. A file the jar writes, the archive or its
+// download, includes the jar, and rules out only-mvnw only beside exactly one directory, as an
+// interrupted move can leave a root's file of that name beside any other set of directories,
+// where only-mvnw reuses what is there. A bin directory that is the
 // only directory observed can be the jar's one directory, unpacked from an archive whose top
 // directory is bin, so it excludes neither, even when a symbolic link this scan refuses is beside
 // it. With neither, or both, either can run. A name no wrapper writes is not known to be any
@@ -49,13 +51,16 @@ const (
 
 // mavenWhoRuns reports whether the jar and a script can run against a Maven URL directory:
 // windows when its name is 64 hex digits, bin when a directory named bin is beside another
-// directory, jarFiles when a file the jar writes is in it, and unsure when the files in it are
-// not all known.
-func mavenWhoRuns(windows, bin, jarFiles, unsure bool) (jar, script bool) {
+// directory, jarFiles when a file the jar writes is in it, jarLayout when that is an archive
+// beside exactly one directory in a listing that is complete, and unsure when the files in it
+// are not all known. A file named as the jar writes it can also be part of a distribution's root
+// that only-mvnw moved, so it rules out only-mvnw only in the jar's own layout, where only-mvnw
+// would reuse the directory too and installed is the same either way.
+func mavenWhoRuns(windows, bin, jarFiles, jarLayout, unsure bool) (jar, script bool) {
 	if windows {
 		return false, true
 	}
-	return !bin || jarFiles || unsure, bin || !jarFiles
+	return !bin || jarFiles || unsure, bin || !jarLayout
 }
 
 // mavenInstalled is the reading every wrapper that can run shares, or readingUnknown.
@@ -127,7 +132,8 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 			return false, content, false
 		}
 	}
-	jarRuns, scriptRuns := mavenWhoRuns(windows, bin, len(archives)+len(temps) > 0, filesUnsure)
+	jarLayout := listed && !filesUnsure && len(dirs) == 1 && len(archives) > 0
+	jarRuns, scriptRuns := mavenWhoRuns(windows, bin, len(archives)+len(temps) > 0, jarLayout, filesUnsure)
 	var readings []mavenReading
 	if scriptRuns {
 		readings = append(readings, readingReuses)
