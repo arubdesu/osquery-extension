@@ -200,11 +200,15 @@ func lastSegmentStart(path string) int {
 	return start
 }
 
-// userinfoLike reports whether text has user information anywhere in it: an @ in what follows
+// userinfoLike reports whether text has user information anywhere in it, by a conservative rule
+// that may report user information where there is none and never misses it: an @ in what follows
 // any :// up to the next /, ? or #, which is the user information of the URL or of a URL inside
-// its path, query or fragment, or a part between /, ?, #, &, ;, = and line breaks with a : that
-// has text before it and an @ after it, as user:password@host has. A URL in a query value is
-// sent to the URL's own host as written, so its password reaches that host whichever reader runs.
+// its path, query or fragment, or an @ after a : that has text before it, both in one part
+// between /, ?, # and line breaks, as user:password@host has. Those are the only separators,
+// because user information can contain every other character java.net.URI accepts in a query,
+// including , ; & = + and $, so user:pa;ss@host and a=1,user:pass@host are user information. A
+// URL in a query value is sent to the URL's own host as written, so its password reaches that
+// host whichever reader runs.
 func userinfoLike(text string) bool {
 	for rest := text; ; {
 		_, after, found := strings.Cut(rest, "://")
@@ -222,7 +226,7 @@ func userinfoLike(text string) bool {
 	}
 	for rest := text; rest != ""; {
 		part := rest
-		if end := strings.IndexAny(rest, "/?#&;=\n\r"); end >= 0 {
+		if end := strings.IndexAny(rest, "/?#\n\r"); end >= 0 {
 			part, rest = rest[:end], rest[end+1:]
 		} else {
 			rest = ""
@@ -451,30 +455,29 @@ func javaIPv4(name string) bool {
 }
 
 // credentialLike reports whether any part of a URL looks like a credential: a known credential
-// format or credential-named assignment, as pkg/redact finds them, or a `name=` parameter in the
-// path or query whose name contains a credential word. A line break ends a part as well, so a
-// comment above a line in a whole file is not read as part of its key. User information is
-// checked by readURL.
+// format or credential-named assignment, as pkg/redact finds them, or a name before any = whose
+// text contains a credential word. The name of each = is the text after the previous ?, &, ;, /,
+// #, = or line break, so a separator this table does not know, such as the , in ?a=1,token=x, is
+// part of the name and its credential word is still found. A line break ends a name, so a comment
+// above a line in a whole file is not read as part of its key. User information is checked by
+// userinfoLike.
 func credentialLike(raw string) bool {
 	if redact.Secret(raw) != raw || redact.ContainsDistinctiveToken(raw) {
 		return true
 	}
-	for rest := raw; rest != ""; {
-		part := rest
-		if end := strings.IndexAny(rest, "?&;/#\n\r"); end >= 0 {
-			part, rest = rest[:end], rest[end+1:]
-		} else {
-			rest = ""
-		}
-		equals := strings.IndexByte(part, '=')
-		if equals < 0 {
-			continue
-		}
-		name := strings.ToLower(part[:equals])
-		for _, word := range credentialWords {
-			if strings.Contains(name, word) {
-				return true
+	start := 0
+	for index := 0; index < len(raw); index++ {
+		switch raw[index] {
+		case '=':
+			name := strings.ToLower(raw[start:index])
+			for _, word := range credentialWords {
+				if strings.Contains(name, word) {
+					return true
+				}
 			}
+			start = index + 1
+		case '?', '&', ';', '/', '#', '\n', '\r':
+			start = index + 1
 		}
 	}
 	return false

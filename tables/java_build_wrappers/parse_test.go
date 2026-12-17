@@ -718,6 +718,35 @@ func TestNestedUserinfo(t *testing.T) {
 	}
 }
 
+// TestCredentialBehindAnySeparator: a credential word or user information behind a character
+// java.net.URI accepts in a query, such as , ; & = or +, still sets the credential column, as
+// written and decoded, and the host and version stay the URL's.
+func TestCredentialBehindAnySeparator(t *testing.T) {
+	for name, suffix := range map[string]string{
+		"comma before a credential word":   "?a=1,token=secret",
+		"plus before a credential word":    "?a=1+password=secret",
+		"encoded comma before a word":      "?a=1%2Ctoken=secret",
+		"semicolon in user information":    "?next=user:pa;ss@evil.example.com",
+		"equals in user information":       "?next=user:p=w@evil.example.com",
+		"ampersand in user information":    "?next=us&er:pw@evil.example.com",
+		"comma before user information":    "?a=1,user:pass@evil.example.com",
+		"encoded semicolon in user info":   "?next=user:pa%3Bss%40evil.example.com",
+		"user information in a path param": ";x=user:pass@evil.example.com",
+	} {
+		gradle := parseGradle([]byte("distributionUrl=https://example.com/a/gradle-8.5-bin.zip" + suffix + "\n")).Value.entry
+		if !gradle.URLCredential {
+			t.Errorf("gradle %s: got %+v", name, gradle)
+		}
+		maven := parseMaven([]byte("distributionUrl=https://example.com/apache-maven-3.9.6-bin.zip" + suffix + "\n")).Value.entry
+		if !maven.URLCredential {
+			t.Errorf("maven %s: got %+v", name, maven)
+		}
+	}
+	if gradle := parseGradle([]byte("distributionUrl=https://example.com/a/gradle-8.5-bin.zip?a=1,token=secret\n")).Value.entry; gradle.Host != "example.com" || gradle.Version != "8.5" {
+		t.Errorf("comma case kept the host and version: got %+v", gradle)
+	}
+}
+
 // TestMavenNamesAsTheJarTakesThem: the jar takes the file name of a file: URL and of a path with
 // a trailing slash, mvnd is the tool for any maven-mvnd- name, and an mvnd .tar.gz has a version
 // only with a platform, as mvnd publishes it.
