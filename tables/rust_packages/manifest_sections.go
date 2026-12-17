@@ -162,7 +162,8 @@ func checkProfile(value any, override bool) manifestVerdict {
 }
 
 // checkPatches checks [patch]: for crates-io or a source URL, a table of dependencies by package
-// name. Another key names a registry in Cargo's configuration, which this table does not read.
+// name. Another key names a registry in Cargo's configuration, which this table does not read, and
+// a dependency name outside the package name grammar is not resolved.
 func checkPatches(value any) manifestVerdict {
 	return tableOf(value, func(source string, patches any) manifestVerdict {
 		verdict := manifestRead
@@ -170,7 +171,11 @@ func checkPatches(value any) manifestVerdict {
 			verdict = manifestUnresolved
 		}
 		return worse(verdict, tableOf(patches, func(name string, dep any) manifestVerdict {
-			return worse(checkName(name), checkDependency(name, dep))
+			verdict := checkDependency(name, dep)
+			if checkName(name) != manifestRead {
+				verdict = worse(verdict, manifestUnresolved)
+			}
+			return verdict
 		}))
 	})
 }
@@ -187,8 +192,7 @@ func checkReplace(value any) manifestVerdict {
 }
 
 // checkPlatform checks a [target] key as Platform::from_str reads it: a target name of letters,
-// digits, `_`, `-` and `.`, or a cfg expression. A cfg expression this table does not parse, an
-// empty key and a non-ASCII one are not resolved, and any other key is refused.
+// digits, `_`, `-` and `.`, or a cfg expression this table parses. Any other key is not resolved.
 func checkPlatform(platform string) manifestVerdict {
 	if inner, isCfg := strings.CutPrefix(platform, "cfg("); isCfg && strings.HasSuffix(inner, ")") {
 		parser := cfgParser{text: inner[:len(inner)-1]}
@@ -199,9 +203,6 @@ func checkPlatform(platform string) manifestVerdict {
 	}
 	if platform != "" && strings.Trim(platform, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") == "" {
 		return manifestRead
-	}
-	if platform != "" && isASCII(platform) && !strings.HasPrefix(platform, "cfg(") {
-		return manifestMalformed
 	}
 	return manifestUnresolved
 }

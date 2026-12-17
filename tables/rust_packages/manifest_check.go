@@ -8,9 +8,10 @@ import (
 // Cargo deserializes the whole manifest before it reads any of it, and refuses one with a value
 // of the wrong type or a name outside its grammar, then validates more of it. A refused manifest
 // establishes nothing, so each table Cargo reads is checked here: a value of a type serde refuses
-// is manifestMalformed, and a value this table does not check strictly, such as a non-ASCII name,
-// an unstable key, a cfg expression it does not parse or a setting whose effect depends on Cargo's
-// configuration, is manifestUnresolved. The types are those of TomlManifest, TomlPackage,
+// is manifestMalformed, and so is an ASCII package or dependency name outside Cargo's grammar. A
+// value this table does not check strictly, such as a non-ASCII name, a feature name or reference,
+// a [target] key, an unstable key or a setting whose effect depends on Cargo's configuration, is
+// manifestUnresolved. The types are those of TomlManifest, TomlPackage,
 // TomlWorkspace, InheritablePackage, TomlTarget, TomlProfile and TomlLints in
 // crates/cargo-util-schemas/src/manifest/mod.rs, the grammars those of validate_package_name and
 // validate_feature_name in restricted_names.rs, and the feature references those
@@ -83,7 +84,6 @@ func versionRequirement(text string) bool {
 var (
 	anyValue    valueCheck = func(any) manifestVerdict { return manifestRead }
 	unresolvedV valueCheck = func(any) manifestVerdict { return manifestUnresolved }
-	malformedV  valueCheck = func(any) manifestVerdict { return manifestMalformed }
 	stringV     valueCheck = func(value any) manifestVerdict { return verdictOf(isString(value)) }
 	boolV       valueCheck = func(value any) manifestVerdict { _, ok := value.(bool); return verdictOf(ok) }
 	stringsV    valueCheck = func(value any) manifestVerdict { _, ok := stringList(value); return verdictOf(ok) }
@@ -144,18 +144,15 @@ func matching(pattern *regexp.Regexp) valueCheck {
 	}
 }
 
-// inheritable checks an InheritableField: the value, or `{ workspace = true }`, which Cargo
-// requires and refuses `false` in. Another key beside it is not checked here.
+// inheritable checks an InheritableField: the value, or `{ workspace = true }`. A table with no
+// `workspace = true`, or another key beside it, is not checked here.
 func inheritable(check valueCheck) valueCheck {
 	return func(value any) manifestVerdict {
 		table, isTable := value.(map[string]any)
 		if !isTable {
 			return check(value)
 		}
-		if inherit, isBool := table["workspace"].(bool); !isBool || !inherit {
-			return manifestMalformed
-		}
-		if len(table) != 1 {
+		if inherit, isBool := table["workspace"].(bool); !isBool || !inherit || len(table) != 1 {
 			return manifestUnresolved
 		}
 		return manifestRead
@@ -188,9 +185,15 @@ func fields(table map[string]any, checks map[string]valueCheck) manifestVerdict 
 }
 
 var (
-	editionV     = oneOf("2015", "2018", "2021", "2024")
-	rustVersionV = matching(rustVersionRe)
-	resolverV    = oneOf("1", "2", "3")
+	editionV = oneOf("2015", "2018", "2021", "2024")
+	// rustVersionV is unresolved for any value outside the grammar, a non-string included.
+	rustVersionV valueCheck = func(value any) manifestVerdict {
+		if text, isString := value.(string); isString && rustVersionRe.MatchString(text) {
+			return manifestRead
+		}
+		return manifestUnresolved
+	}
+	resolverV = oneOf("1", "2", "3")
 	// buildV is a build script: a path or a boolean. A list is the unstable multiple build
 	// scripts.
 	buildV valueCheck = func(value any) manifestVerdict {
@@ -215,7 +218,7 @@ var packageFields = map[string]valueCheck{
 	"readme": inheritable(stringBoolV), "keywords": inheritable(stringsV),
 	"categories": inheritable(stringsV), "license": inheritable(stringV),
 	"license-file": inheritable(stringV), "repository": inheritable(stringV),
-	"resolver": resolverV, "metadata": anyValue, "cargo-features": malformedV,
+	"resolver": resolverV, "metadata": anyValue, "cargo-features": unresolvedV,
 }
 
 // inheritablePackageFields are InheritablePackage's keys other than version, which
@@ -331,12 +334,13 @@ func checkDetailedValues(table map[string]any) manifestVerdict {
 	return verdict
 }
 
-// checkFeatures checks [features]: each key a feature name, each value a list of strings, and each
-// string a reference build_feature_map accepts: a feature, which includes the implicit feature of
-// an optional dependency no `dep:` names when implicit is set, `dep:` and an optional
-// dependency, or a dependency, `?` only for an optional one, then `/` and a feature. A reference
-// only an implicit feature satisfies is not resolved when implicit is not set, as the 2024 edition
-// has none. A feature of a dependency that only dev-dependencies declare is not resolved.
+// checkFeatures checks [features]: each value must be a list of strings, which serde requires.
+// Each key must be in the ASCII feature name grammar and each string a reference this table takes
+// as build_feature_map accepts it, or the manifest is not resolved, as those rules are not
+// verified here: a feature, which includes the implicit feature of an optional dependency no
+// `dep:` names when implicit is set (the 2024 edition has none), `dep:` and an optional
+// dependency, or a dependency other than a dev-dependency, `?` only for an optional one, then `/`
+// and a feature with no `/`.
 func checkFeatures(value any, deps []manifestDep, implicit bool) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
@@ -356,8 +360,6 @@ func checkFeatures(value any, deps []manifestDep, implicit bool) manifestVerdict
 	for name, entry := range table {
 		switch {
 		case featureNameRe.MatchString(name) && !strings.HasPrefix(name, "dep:"):
-		case isASCII(name):
-			return manifestMalformed
 		default:
 			verdict = worse(verdict, manifestUnresolved)
 		}
@@ -379,26 +381,21 @@ func checkFeatures(value any, deps []manifestDep, implicit bool) manifestVerdict
 				info, isDep := byKey[name]
 				switch {
 				case strings.Contains(feature, "/"), strings.HasPrefix(depPart, "dep:"), !isDep,
-					weak && !info.optional:
-					return manifestMalformed
-				case !info.normal:
+					weak && !info.optional, !info.normal:
 					verdict = worse(verdict, manifestUnresolved)
 				}
 				continue
 			}
 			if dep, found := strings.CutPrefix(reference, "dep:"); found {
 				if !byKey[dep].optional {
-					return manifestMalformed
+					verdict = worse(verdict, manifestUnresolved)
 				}
 				continue
 			}
 			if _, isFeature := lists[reference]; isFeature {
 				continue
 			}
-			if !byKey[reference].optional || explicit[reference] {
-				return manifestMalformed
-			}
-			if !implicit {
+			if !byKey[reference].optional || explicit[reference] || !implicit {
 				verdict = worse(verdict, manifestUnresolved)
 			}
 		}

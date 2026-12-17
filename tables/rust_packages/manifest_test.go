@@ -699,8 +699,9 @@ func TestLiteralMemberComponentsCountAsGlobWork(t *testing.T) {
 }
 
 // TestManifestValuesCargoRefusesOrThisTableDoesNotCheck: a value serde refuses in any table Cargo
-// deserializes is malformed, and a value this table does not check strictly is unresolved, so
-// neither establishes relationships. A shadowed [project] with no name is read, as Cargo reads it.
+// deserializes, and an ASCII package or dependency name outside Cargo's grammar, is malformed, and
+// a value this table does not check strictly, feature names and references, [target] keys and
+// [patch] names included, is unresolved, so neither establishes relationships. A shadowed [project] with no name is read, as Cargo reads it.
 func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
 	for text, want := range map[string]manifestVerdict{
@@ -710,20 +711,20 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 		pkg + "edition = 2018\n":                                                  manifestMalformed,
 		pkg + "edition = \"2027\"\n":                                              manifestUnresolved,
 		pkg + "authors = \"alice\"\n":                                             manifestMalformed,
-		pkg + "rust-version = 1\n":                                                manifestMalformed,
+		pkg + "rust-version = 1\n":                                                manifestUnresolved,
 		pkg + "rust-version = \"1.70-beta\"\n":                                    manifestUnresolved,
 		pkg + "resolver = 2\n":                                                    manifestMalformed,
-		pkg + "cargo-features = [\"x\"]\n":                                        manifestMalformed,
+		pkg + "cargo-features = [\"x\"]\n":                                        manifestUnresolved,
 		pkg + "publish = \"no\"\n":                                                manifestMalformed,
 		pkg + "[dependencies]\n1idna = \"1\"\n":                                   manifestMalformed,
 		pkg + "[dependencies]\nidna = \"not a version\"\n":                        manifestUnresolved,
 		pkg + "[dependencies]\nidna = { version = \"1\", registry = \"corp\" }\n": manifestUnresolved,
 		pkg + "[dependencies]\nidna = { version = \"1\", package = \"9x\" }\n":    manifestMalformed,
-		pkg + "[features]\n\"+bad\" = []\n":                                       manifestMalformed,
+		pkg + "[features]\n\"+bad\" = []\n":                                       manifestUnresolved,
 		pkg + "[features]\na = \"b\"\n":                                           manifestMalformed,
-		pkg + "[features]\na = [\"missing\"]\n":                                   manifestMalformed,
-		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"dep:idna\"]\n":    manifestMalformed,
-		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"idna?/std\"]\n":   manifestMalformed,
+		pkg + "[features]\na = [\"missing\"]\n":                                   manifestUnresolved,
+		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"dep:idna\"]\n":    manifestUnresolved,
+		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"idna?/std\"]\n":   manifestUnresolved,
 		pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\na = [\"idna\"]\n": manifestUnresolved,
 		"[workspace]\nresolver = 2\n":                                     manifestMalformed,
 		"[workspace]\nresolver = \"4\"\n":                                 manifestUnresolved,
@@ -736,8 +737,10 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 		pkg + "[profile.release]\nrustflags = [\"-C\"]\n":                 manifestUnresolved,
 		pkg + "[lints.rust]\nunsafe_code = \"loud\"\n":                    manifestUnresolved,
 		pkg + "[target.'cfg(unix'.dependencies]\nlibc = \"0.2\"\n":        manifestUnresolved,
-		pkg + "[target.'bad target'.dependencies]\nlibc = \"0.2\"\n":      manifestMalformed,
+		pkg + "[target.'bad target'.dependencies]\nlibc = \"0.2\"\n":      manifestUnresolved,
 		pkg + "[patch.corp]\nidna = { path = \"idna\" }\n":                manifestUnresolved,
+		pkg + "[patch.crates-io]\n1idna = { path = \"idna\" }\n":          manifestUnresolved,
+		pkg + "license = { workspace = false }\n":                         manifestUnresolved,
 		pkg + "[project]\ndescription = \"legacy\"\n":                     manifestRead,
 		pkg + "edition = \"2024\"\n[project]\ndescription = \"legacy\"\n": manifestUnresolved,
 		"[project]\nname = \"app\"\n":                                     manifestRead,
