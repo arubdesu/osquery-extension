@@ -1,4 +1,4 @@
-package build_wrappers
+package java_build_wrappers
 
 import (
 	"archive/zip"
@@ -151,8 +151,8 @@ func TestListsProjectWrappers(t *testing.T) {
 			}
 		}
 	}
-	if len(got[0]) != len(BuildWrappersColumns()) {
-		t.Errorf("a row has %d columns, the schema %d", len(got[0]), len(BuildWrappersColumns()))
+	if len(got[0]) != len(JavaBuildWrappersColumns()) {
+		t.Errorf("a row has %d columns, the schema %d", len(got[0]), len(JavaBuildWrappersColumns()))
 	}
 }
 

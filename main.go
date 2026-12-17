@@ -9,13 +9,13 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/macadmins/osquery-extension/tables/alt_system_info"
-	buildwrappers "github.com/macadmins/osquery-extension/tables/build_wrappers"
 	"github.com/macadmins/osquery-extension/tables/chromeuserprofiles"
 	"github.com/macadmins/osquery-extension/tables/crowdstrike_falcon"
 	"github.com/macadmins/osquery-extension/tables/energyimpact"
 	"github.com/macadmins/osquery-extension/tables/fileline"
 	"github.com/macadmins/osquery-extension/tables/filevaultusers"
 	gomodules "github.com/macadmins/osquery-extension/tables/go_modules"
+	javabuildwrappers "github.com/macadmins/osquery-extension/tables/java_build_wrappers"
 	jspackages "github.com/macadmins/osquery-extension/tables/js_packages"
 	"github.com/macadmins/osquery-extension/tables/localnetworkpermissions"
 	macosprofiles "github.com/macadmins/osquery-extension/tables/macos_profiles"
@@ -121,9 +121,9 @@ func main() {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
 			}))
 		plugins = append(plugins, newTable(
-			"build_wrappers", buildwrappers.BuildWrappersColumns(),
+			"java_build_wrappers", javabuildwrappers.JavaBuildWrappersColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
-				return buildwrappers.BuildWrappersGenerate(ctx, queryContext, *flSocketPath)
+				return javabuildwrappers.JavaBuildWrappersGenerate(ctx, queryContext, *flSocketPath)
 			}))
 	}
 

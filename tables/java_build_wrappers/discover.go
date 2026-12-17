@@ -1,4 +1,4 @@
-package build_wrappers
+package java_build_wrappers
 
 import (
 	"github.com/macadmins/osquery-extension/pkg/devclients"

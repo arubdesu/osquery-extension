@@ -1,4 +1,4 @@
-package build_wrappers
+package java_build_wrappers
 
 import (
 	"archive/zip"

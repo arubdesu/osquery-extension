@@ -1,4 +1,4 @@
-# `build_wrappers`
+# `java_build_wrappers`
 
 One row per Gradle or Maven wrapper that a project on this host configures, and one per Gradle, Maven or mvnd distribution that a wrapper downloaded into an account's home. `gradlew` and `mvnw` run a jar or script committed to the project, and that code downloads a build tool distribution from the URL in the project's properties file into the account's home and runs it, outside any package manager the host's management tools see. Security uses the table to find projects whose wrapper downloads from an unexpected host, distributions with no SHA-256 pinned, committed wrapper jars that do not match a known checksum, and the distributions already on disk when an advisory names a build tool version.
 
@@ -179,7 +179,7 @@ Projects whose wrapper downloads from a host other than the official ones:
 
 ```sql
 SELECT user, project_path, tool, version, distribution_host, distribution_url_credential
-FROM build_wrappers
+FROM java_build_wrappers
 WHERE source = 'project'
   AND distribution_host NOT IN ('services.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org');
 ```
@@ -188,7 +188,7 @@ Wrappers with no distribution checksum pinned:
 
 ```sql
 SELECT user, project_path, tool, version, distribution_host
-FROM build_wrappers
+FROM java_build_wrappers
 WHERE source = 'project' AND distribution_sha256_recorded = 0;
 ```
 
@@ -197,8 +197,8 @@ Gradle distributions on disk with the projects that configure them, joined on th
 ```sql
 SELECT home.user, home.distribution_name, home.version, home.distribution_version, home.installed,
   project.project_path, project.distribution_host
-FROM build_wrappers AS home
-LEFT JOIN build_wrappers AS project
+FROM java_build_wrappers AS home
+LEFT JOIN java_build_wrappers AS project
   ON project.source = 'project' AND project.tool = 'gradle'
   AND project.distribution_hash != '' AND project.distribution_hash = home.distribution_hash
   AND project.user = home.user
@@ -209,7 +209,7 @@ Committed Gradle wrapper jars, to compare with the checksums Gradle lists:
 
 ```sql
 SELECT wrapper_jar_sha256, COUNT(*) AS projects
-FROM build_wrappers
+FROM java_build_wrappers
 WHERE source = 'project' AND tool = 'gradle' AND wrapper_jar_sha256 != ''
 GROUP BY wrapper_jar_sha256;
 ```

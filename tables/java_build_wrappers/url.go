@@ -1,4 +1,4 @@
-package build_wrappers
+package java_build_wrappers
 
 import (
 	"crypto/md5" //nolint:gosec // Gradle names a distribution's directory by the MD5 of its URL.
