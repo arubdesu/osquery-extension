@@ -27,6 +27,16 @@ import (
 // wantUID is the uid column the test account reports.
 var wantUID, _ = testutil.Account()
 
+// wantUserID is the user_id column the test account reports: its uuid SID on Windows, else its
+// uid.
+var wantUserID = func() string {
+	uid, uuid := testutil.Account()
+	if uuid != "" {
+		return uuid
+	}
+	return uid
+}()
+
 // roster answers the users query with one login account per home, each the account running the
 // test, which owns the files under it.
 func roster(homes map[string]string) utils.OsqueryClienter {
@@ -130,31 +140,37 @@ func TestListsProjectWrappers(t *testing.T) {
 		t.Fatalf("rows = %v", rows)
 	}
 	want := []map[string]string{{
-		"tool": "gradle", "version": "8.5", "distribution_type": "bin",
-		"distribution_host": "services.gradle.org", "distribution_url_credential": "0",
+		"tool": "gradle", "version": "8.5", "distribution_version": "", "distribution_type": "bin",
+		"distribution_name": "gradle-8.5-bin", "distribution_host": "services.gradle.org", "distribution_url_credential": "0",
 		"distribution_hash": gradle85Hash, "distribution_sha256_recorded": "0", "distribution_sha256": "",
 		"validate_distribution_url": "1", "wrapper_jar_sha256": sha256Hex(syntheticJar),
 		"wrapper_sha256_recorded": "", "wrapper_sha256": "", "wrapper_version": "", "installed": "",
 		"source": "project", "source_file": gradlePropertiesFile, "project_path": project,
-		"user": "alice", "uid": wantUID, "scan_complete": "1", "warning": "",
+		"user": "alice", "uid": wantUID, "user_id": wantUserID, "scan_complete": "1", "warning": "",
 	}, {
-		"tool": "maven", "version": "3.9.6", "distribution_type": "bin",
-		"distribution_host": "repo.maven.apache.org", "distribution_url_credential": "0",
+		"tool": "maven", "version": "3.9.6", "distribution_version": "", "distribution_type": "bin",
+		"distribution_name": "apache-maven-3.9.6-bin", "distribution_host": "repo.maven.apache.org", "distribution_url_credential": "0",
 		"distribution_hash": "", "distribution_sha256_recorded": "0", "distribution_sha256": "",
 		"validate_distribution_url": "", "wrapper_jar_sha256": "", "wrapper_sha256_recorded": "0",
 		"wrapper_sha256": "", "wrapper_version": "3.3.4", "installed": "", "source": "project",
 		"source_file": mavenPropertiesFile, "project_path": project, "user": "alice",
-		"uid": wantUID, "scan_complete": "1", "warning": "",
+		"uid": wantUID, "user_id": wantUserID, "scan_complete": "1", "warning": "",
 	}}
+	// Every column of the schema is compared on both rows, empty ones included.
 	for index, wanted := range want {
-		for column, value := range wanted {
-			if got[index][column] != value {
-				t.Errorf("row %d column %s = %q, want %q", index, column, got[index][column], value)
+		for _, column := range JavaBuildWrappersColumns() {
+			value, named := wanted[column.Name]
+			if !named {
+				t.Errorf("row %d: the test names no value for column %s", index, column.Name)
+			}
+			if got[index][column.Name] != value {
+				t.Errorf("row %d column %s = %q, want %q", index, column.Name, got[index][column.Name], value)
 			}
 		}
-	}
-	if len(got[0]) != len(JavaBuildWrappersColumns()) {
-		t.Errorf("a row has %d columns, the schema %d", len(got[0]), len(JavaBuildWrappersColumns()))
+		if len(got[index]) != len(JavaBuildWrappersColumns()) || len(wanted) != len(got[index]) {
+			t.Errorf("row %d has %d columns, the test %d and the schema %d", index, len(got[index]), len(wanted),
+				len(JavaBuildWrappersColumns()))
+		}
 	}
 }
 
