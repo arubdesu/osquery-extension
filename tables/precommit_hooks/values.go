@@ -25,9 +25,6 @@ var (
 	// A DNS name in lowercase or an IPv4 address, with an optional port. An IPv6 literal is not a
 	// host this table reports, and a host in another case is dropped rather than lowercased.
 	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
-	// An scp-like address, which git reads as ssh: an optional user, a host and a colon, with no
-	// slash before the colon (git's url.c, is_url and parse_connect_url).
-	scpRe = regexp.MustCompile(`^(?:([^@/:]+)@)?([^@/:]+):`)
 	// A URL scheme as git's is_url reads one: a letter or digit, then letters, digits, `+`, `.`
 	// and `-` (is_urlschemechar in url.c).
 	schemeRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
@@ -129,7 +126,7 @@ func repoLocation(raw string) (location, bool) {
 		strings.HasPrefix(raw, "/") {
 		return location{Kind: kindFile}, clean
 	}
-	scheme, rest, _ := strings.Cut(raw, ":")
+	scheme, rest, hasColon := strings.Cut(raw, ":")
 	// git hands a location that starts with a scheme, or with nothing, and `::` to the remote
 	// helper of that name, and the text after the `::` to the helper (transport_get in
 	// transport.c). git-remote-http and git-remote-https fetch that text as an http or https URL,
@@ -149,13 +146,15 @@ func repoLocation(raw string) (location, bool) {
 	// git reads a URL only when the text before the first colon is a scheme and `//` follows
 	// the colon (is_url in url.c).
 	if !schemeRe.MatchString(scheme) || !strings.HasPrefix(rest, "//") {
-		match := scpRe.FindStringSubmatch(raw)
-		if match == nil {
+		if !hasColon || strings.Contains(scheme, "/") {
 			// A relative path, which git.init_repo makes absolute when it is a directory.
 			return location{Kind: kindFile}, clean
 		}
-		user := match[1]
-		return locate(kindGit, match[2], clean && (user == "" || user == "git"))
+		// An scp-like address, which git reads as ssh with the text before the colon as the host
+		// (parse_connect_url in connect.c), and ssh splits into a user and a host at its last `@`.
+		at := strings.LastIndexByte(scheme, '@')
+		user, host := scheme[:max(at, 0)], scheme[at+1:]
+		return locate(kindGit, host, clean && (at < 0 || user == "git"))
 	}
 	var kind string
 	switch strings.ToLower(scheme) {

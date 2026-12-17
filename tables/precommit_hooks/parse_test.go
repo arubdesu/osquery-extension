@@ -641,6 +641,13 @@ func TestRepoLocation(t *testing.T) {
 		{"~example.com:org/hooks", kindGit, "", false},
 		{`\example.com:org/hooks`, kindGit, "", false},
 		{".build@git.example.com:org/hooks.git", kindGit, "git.example.com", false},
+		// ssh splits the user from the host at the last `@`, and an empty user or host is still
+		// an scp-like address.
+		{"alice@corp.com@example.com:org/repo", kindGit, "example.com", false},
+		{"git@git@example.com:org/repo", kindGit, "example.com", false},
+		{"@example.com:org/repo", kindGit, "example.com", false},
+		{":org/repo", kindGit, "", false},
+		{"git@:org/repo", kindGit, "", false},
 		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
 		// 0 there), and a host in uppercase is left out.
 		{`C:\hooks`, kindGit, "", false},
