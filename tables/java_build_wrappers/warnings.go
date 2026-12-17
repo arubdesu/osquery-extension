@@ -33,11 +33,13 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Unread:  "its wrapper files were not read",
 }, map[warnCode]string{
 	warnPropertiesRefused: "the wrapper refuses this properties file, because Java cannot load " +
-		"it or it sets no distributionUrl, so none of its values are reported, and it is listed " +
-		"only when it is a Maven file in which an mvnw script still finds a distributionUrl",
+		"it or it sets no distributionUrl, so its URL and checksum values are not reported, and " +
+		"it is listed only when it is a Maven file in which an mvnw script still finds a " +
+		"distributionUrl, with distribution_url_credential read from the scripts' URLs",
 	warnPropertiesUndecided: "the Java releases a wrapper can run on read this properties file " +
-		"differently, so none of its values are reported, and it is listed only when it is a " +
-		"Maven file in which an mvnw script still finds a distributionUrl",
+		"differently, so its URL and checksum values are not reported, and it is listed only " +
+		"when it is a Maven file in which an mvnw script still finds a distributionUrl, with " +
+		"distribution_url_credential read from the scripts' URLs",
 	warnReadersDiffer: "the wrapper jar, the mvnw script and mvnw.cmd read some of the values " +
 		"this table reports from this file differently, so those values are not reported",
 	warnValuesDropped: "values in this file, or names on disk, are not in a form this table " +
