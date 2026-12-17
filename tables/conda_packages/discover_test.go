@@ -1184,11 +1184,15 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 	}
 	saved := seams
 	t.Cleanup(func() { seams = saved })
+	otherRead := false
 	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		if filepath.Base(file.Name()) == "pkg3-1.0-0.json" {
+		switch filepath.Base(file.Name()) {
+		case "pkg3-1.0-0.json":
 			if err := os.Remove(history); err != nil && !os.IsNotExist(err) {
 				t.Error(err)
 			}
+		case "other-1.0-0.json":
+			otherRead = true
 		}
 		return false, nil
 	}
@@ -1207,13 +1211,26 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 		}
 	}
 	writeHistory()
+	otherRead = false
 	rows, _ := newQuery(named).systemRows(context.Background(), deadline,
 		projectscan.Limits{Rows: maxRows, Bytes: size + 5})
 	var at []warnCode
+	var firstRows []string
 	for _, r := range rows {
 		if r.ProjectPath == secondAbs && r.NamedPath {
 			at = append(at, r.Warning.Code)
 		}
+		if r.Entry.Listed() && r.Entry.Environment == firstAbs {
+			firstRows = append(firstRows, r.Entry.Name+" "+r.Entry.LinkedBy)
+		}
+	}
+	// The second location's record was read, so the cap at its path is the one its row met, not
+	// one the first location's provisional linked_by bytes reached before it was opened.
+	if !otherRead {
+		t.Errorf("other-1.0-0.json was not read, want the second location read up to the cap")
+	}
+	if want := []string{"pkg1 ", "pkg2 ", "pkg3 "}; !reflect.DeepEqual(firstRows, want) {
+		t.Errorf("first location rows %q, want %q, each kept with linked_by withheld", firstRows, want)
 	}
 	if !reflect.DeepEqual(at, []warnCode{warnSystemOutputSize}) {
 		t.Errorf("rows at %s = %v, all rows %+v, want the output size cap", secondAbs, at, rows)

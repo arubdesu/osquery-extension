@@ -41,7 +41,13 @@ func identityKey(dir *os.File, _ os.FileInfo) (key [3]uint64, ok bool) {
 	}); err != nil || callErr != nil {
 		return key, false
 	}
+	return information.key(), true
+}
+
+// key is the volume serial number and the two 64-bit halves of the file ID, low half first, as
+// FILE_ID_128 stores its bytes in little-endian order on Windows, each kept whole.
+func (information fileIDInfo) key() [3]uint64 {
 	return [3]uint64{information.VolumeSerialNumber,
 		binary.LittleEndian.Uint64(information.FileID[:8]),
-		binary.LittleEndian.Uint64(information.FileID[8:])}, true
+		binary.LittleEndian.Uint64(information.FileID[8:])}
 }
