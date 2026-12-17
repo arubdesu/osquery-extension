@@ -793,14 +793,16 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 // a system whose file name encoding cannot represent it, and a path with a NUL anywhere, which
 // Paths.get refuses on every system, list no name and are counted in values_dropped, so the row
 // is incomplete. So does a path Paths.get on Windows refuses or reads with another file name: a
-// colon, a backslash, a segment ending in a space, or a leading //. Gradle's java.io.File refuses
+// colon, a backslash, a segment ending in a space, a leading //, or a file: drive with no / after
+// it or nothing after its slashes. Gradle's java.io.File refuses
 // a file name with a NUL, so that lists no version.
 func TestMavenURLWithoutAFileName(t *testing.T) {
 	for _, url := range []string{"https://h.example.com/repo:mirror/apache-maven-3.9.6-bin.zip",
 		"https://h.example.com/a%5Capache-maven-3.9.6-bin.zip", "https://h.example.com/a%20/apache-maven-3.9.6-bin.zip",
 		"https://h.example.com//share/apache-maven-3.9.6-bin.zip", "file:///tmp/a*/apache-maven-3.9.6-bin.zip",
 		"../apache-maven-3.9.6-bin.zip", "https://h.example.com/caf%C3%A9/apache-maven-3.9.6-bin.zip",
-		"https://h.example.com/a%00/apache-maven-3.9.6-bin.zip", "https://h.example.com/apache-maven-3.9.6-bin.zip%00"} {
+		"https://h.example.com/a%00/apache-maven-3.9.6-bin.zip", "https://h.example.com/apache-maven-3.9.6-bin.zip%00",
+		"file:///C:apache-maven-3.9.6-bin.zip", "file:///C:/", "file:///C:", "file:///C://"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		if entry := parsedFile.Value.entry; entry.DistributionName != "" || entry.Version != "" ||
 			findingCodes(parsedFile)[warnValuesDropped] != 1 {
@@ -818,7 +820,7 @@ func TestMavenURLWithoutAFileName(t *testing.T) {
 // tools, and its tool is empty, as nothing shows they choose the same one.
 func TestMvndURLWithoutAFileName(t *testing.T) {
 	for _, url := range []string{"https://[::1x]/maven-mvnd-1.0.2-bin.zip",
-		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip"} {
+		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip", "file:///C:maven-mvnd-1.0.2-bin.zip"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		codes := findingCodes(parsedFile)
 		if entry := parsedFile.Value.entry; entry.Version != "" || codes[warnValuesDropped] != 1 ||

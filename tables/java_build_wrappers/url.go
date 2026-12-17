@@ -252,14 +252,20 @@ func gradleURLHash(url string) string {
 // windowsPathDiffers reports whether Paths.get on Windows refuses a decoded path, or takes another
 // file name from it than on macOS and Linux, at jdk-21-ga (WindowsPathParser): a character below
 // U+0020 or one of <>:"|?*, a segment that ends in a space, a backslash, which separates segments
-// there, or a leading //, which starts a UNC path. WindowsUriSupport removes the / before a file:
-// URL's drive, as in /C:/, so /C://a is the absolute path C:\a there.
+// there, or a leading //, which starts a UNC path. WindowsUriSupport.fromUri removes the / before
+// a file: URL's drive, as in /C:/, so /C://a is the absolute path C:\a there. A drive without a
+// / after it, as in /C:name, is the drive-relative path C:name, whose file name on Windows is
+// name, and a drive with nothing after its slashes, as in /C: or /C:/, is a root with no file
+// name, so both differ.
 func windowsPathDiffers(path string, file bool) bool {
 	if strings.HasPrefix(path, "//") {
 		return true
 	}
 	if file && len(path) > 2 && path[0] == '/' && isLetter(path[1]) && path[2] == ':' {
 		path = path[3:]
+		if !strings.HasPrefix(path, "/") || strings.TrimLeft(path, "/") == "" {
+			return true
+		}
 	}
 	for index := 0; index < len(path); index++ {
 		if path[index] < 0x20 || strings.IndexByte(`<>:"|?*\`, path[index]) >= 0 {
