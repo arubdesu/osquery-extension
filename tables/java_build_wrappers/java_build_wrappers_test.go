@@ -956,3 +956,26 @@ func TestMavenHashSelectsTheScript(t *testing.T) {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// TestUndecidedWarningsSayWhatTheRowHas: the undecided properties warning says the credential
+// column is NULL without a credential in a script's URL, as the row has it, and the undecided
+// install warning covers files this table reads but that do not settle the answer, such as a
+// receipt jar that is not a zip, not only links and read failures.
+func TestUndecidedWarningsSayWhatTheRowHas(t *testing.T) {
+	parsedFile := parseMaven([]byte("# a\\\n\\\\\ndistributionUrl=" + mavenURL + "\n"))
+	if !parsedFile.Value.entry.URLCredentialUnknown || len(parsedFile.Findings) == 0 ||
+		parsedFile.Findings[0].Code != warnPropertiesUndecided ||
+		!strings.Contains(warnSentences[warnPropertiesUndecided], "NULL otherwise") {
+		t.Errorf("undecided properties: %+v, %q", parsedFile, warnSentences[warnPropertiesUndecided])
+	}
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/abc123/"
+	got, found := homeRows(t, map[string]string{
+		g + "gradle-8.5-bin.zip.ok":                       "",
+		g + "gradle-8.5/lib/gradle-launcher-8.5.jar":      "",
+		g + "gradle-8.5/lib/gradle-base-services-8.5.jar": "not a zip",
+	}, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "abc123 1 0" || !strings.Contains(found, warnSentences[warnInstallUndecided]) ||
+		!strings.Contains(warnSentences[warnInstallUndecided], "not a zip") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}

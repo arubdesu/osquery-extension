@@ -39,7 +39,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnPropertiesUndecided: "the Java releases a wrapper can run on read this properties file " +
 		"differently, so its URL and checksum values are not reported, and it is listed only " +
 		"when it is a Maven file in which an mvnw script still finds a distributionUrl, with " +
-		"distribution_url_credential read from the scripts' URLs",
+		"distribution_url_credential 1 when a script's URL has a credential and NULL otherwise",
 	warnReadersDiffer: "the wrapper jar, the mvnw script and mvnw.cmd read some of the values " +
 		"this table reports from this file differently, so those values are not reported",
 	warnValuesDropped: "values in this file, or names on disk, are not in a form this table " +
@@ -48,8 +48,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnEntriesTruncated: "this folder has more entries than this scan reads, so distributions " +
 		"past the limit are not listed",
 	warnInstallUndecided: "a distribution directory in this folder has a marker, directory or " +
-		"jar that is a symbolic link or could not be read, so whether the wrapper reuses it, or " +
-		"the version its files state, is not reported",
+		"jar that is a symbolic link or could not be read, or files that do not settle the " +
+		"answer, such as markers for only some of its locks, two jars of one kind, or a jar that " +
+		"is not a zip, so whether the wrapper reuses it, or the version its files state, is not " +
+		"reported",
 	warnVersionDiffers: "a distribution in this folder has names or files that state different " +
 		"versions, so the versions that disagree are not reported",
 	warnDistsElsewhere: "recorded project distributions in this folder are stored with a cloud " +
