@@ -241,20 +241,16 @@ func (parser *poetryMarkerParser) item() bool {
 			parser.unchecked = true
 		}
 		if operator == "in" || operator == "not in" {
-			// The comparison as `SingleMarker._key` holds it, with a bit for each side the string
-			// is on. `os_name in " a"` is written `in  a`, whose value `_CONSTRAINT_RE_PATTERN_1`
-			// takes after `\s*`, so with leading white space removed, while `" a" in os_name` is
-			// written `" a" in`, whose value `STR_CMP_CONSTRAINT` takes between the quotes as
-			// written.
+			// The comparison as `SingleMarker._key` holds it, with white space trimmed at both
+			// ends so that two values read alike are never missed, and a bit for each side the
+			// string is on. `_CONSTRAINT_RE_PATTERN_1` drops leading white space and a final line
+			// feed, and keeps one space of a value of only white space, so a key that follows it
+			// exactly may miss a collision, while this key may only flag one Poetry does not have.
 			canonical := name
 			if alias, found := poetryMarkerAliases[name]; found {
 				canonical = alias
 			}
-			captured := value
-			if nameFirst {
-				captured = strings.TrimLeftFunc(value, pyIsSpace)
-			}
-			key := canonical + "\x00" + operator + "\x00" + captured
+			key := canonical + "\x00" + operator + "\x00" + strings.TrimFunc(value, pyIsSpace)
 			form := uint8(1)
 			if !nameFirst {
 				form = 2

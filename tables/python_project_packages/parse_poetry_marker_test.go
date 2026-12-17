@@ -243,19 +243,31 @@ func TestPoetryMarkerSharedForms(t *testing.T) {
 			t.Errorf("after %q: unchecked %v, want %v", first, unchecked, want)
 		}
 	}
-	// `SingleMarker._key` holds `os_name in " a"` with its leading white space removed and
-	// `" a" in os_name` as written, so only values read alike share a key (CodeRabbit).
+	// The key trims white space at both ends, so every pair `SingleMarker._key` reads alike is
+	// flagged, a value with a final line feed or of only white space included (Gemini), and a
+	// pair Poetry tells apart by white space is flagged too.
 	for pair, want := range map[[2]string]bool{
 		{`os_name in " a"`, `"a" in os_name`}:  true,
 		{`os_name in "a "`, `"a " in os_name`}: true,
-		{`os_name in "a"`, `" a" in os_name`}:  false,
-		{`os_name in "a"`, `"a " in os_name`}:  false,
+		{"os_name in 'a\n'", `"a" in os_name`}: true,
+		{`os_name in "   "`, `" " in os_name`}: true,
+		{`os_name in "a"`, `" a" in os_name`}:  true,
+		{`os_name in "a"`, `"a " in os_name`}:  true,
+		{`os_name in "a"`, `"b" in os_name`}:   false,
 	} {
 		forms := map[string]uint8{}
 		poetryMarkerShared(pair[0], forms)
 		if _, unchecked := poetryMarkerShared(pair[1], forms); unchecked != want {
 			t.Errorf("%q after %q: unchecked %v, want %v", pair[1], pair[0], unchecked, want)
 		}
+	}
+	result := parsePoetry([]byte(poetryLock("2.1",
+		poetryPackage("a", "1.0", `groups = ["main"]`, "files = []",
+			`markers = "os_name in 'a\n' and os_name == 'ab'"`),
+		poetryPackage("b", "1.0", `groups = ["main"]`, "files = []",
+			`markers = '"a" in os_name and os_name == "ab"'`))))
+	if result.Malformed || len(result.Entries) != 2 || result.Unchecked != 1 {
+		t.Errorf("final line feed: %+v, want two rows and one unchecked", result)
 	}
 }
 
