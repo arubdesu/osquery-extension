@@ -1121,8 +1121,9 @@ func TestADeclarationWithNoLockEdge(t *testing.T) {
 
 // TestRound6ManifestNarrowing: forms the allowlist read as complete, or as malformed, that Cargo
 // refuses or reads by rules this table does not port, each unresolved now: `build = true` or a
-// list, `all()` and `any()` with no expression, features that reference each other in a cycle,
-// and a member inheriting `readme = false`.
+// list, features that reference each other in a cycle, and a member inheriting `readme = false`.
+// `all()` and `any()` with no expression are complete, since cargo-platform's Parser::expr reads
+// them.
 func TestRound6ManifestNarrowing(t *testing.T) {
 	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
 	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
@@ -1131,9 +1132,8 @@ func TestRound6ManifestNarrowing(t *testing.T) {
 		"build = true":           pkg + "build = true\n" + dep,
 		"build as a list":        "cargo-features = [\"multiple-build-scripts\"]\n" + pkg + "build = [\"a.rs\", \"b.rs\"]\n" + dep,
 		"build as a list alone":  pkg + "build = [\"a.rs\"]\n" + dep,
-		"cfg(all())":             pkg + "[target.'cfg(all())'.dependencies]\nidna = \"1\"\n",
-		"cfg(any())":             pkg + "[target.'cfg(any())'.dependencies]\nidna = \"1\"\n",
-		"cfg(not(any()))":        pkg + "[target.'cfg(not(any()))'.dependencies]\nidna = \"1\"\n",
+		"cfg(all(,))":            pkg + "[target.'cfg(all(,))'.dependencies]\nidna = \"1\"\n",
+		"cfg(any(unix,,))":       pkg + "[target.'cfg(any(unix,,))'.dependencies]\nidna = \"1\"\n",
 		"a feature on itself":    pkg + "[features]\ndefault = [\"default\"]\n" + dep,
 		"a two-feature cycle":    pkg + "[features]\na = [\"b\"]\nb = [\"a\"]\n" + dep,
 		"a cycle past a feature": pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = [\"c\"]\nc = [\"a\"]\n" + dep,
@@ -1151,6 +1151,9 @@ func TestRound6ManifestNarrowing(t *testing.T) {
 		"build = false":            pkg + "build = false\n" + dep,
 		"build as a path":          pkg + "build = \"build.rs\"\n" + dep,
 		"cfg(all(unix,))":          pkg + "[target.'cfg(all(unix,))'.dependencies]\nidna = \"1\"\n",
+		"cfg(all())":               pkg + "[target.'cfg(all())'.dependencies]\nidna = \"1\"\n",
+		"cfg(any())":               pkg + "[target.'cfg(any())'.dependencies]\nidna = \"1\"\n",
+		"cfg(not(any()))":          pkg + "[target.'cfg(not(any()))'.dependencies]\nidna = \"1\"\n",
 		"cfg(any(unix, windows))":  pkg + "[target.'cfg(any(unix, windows))'.dependencies]\nidna = \"1\"\n",
 		"features in a chain":      pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = []\n" + dep,
 		"inheriting a readme path": pkg + "readme.workspace = true\n" + dep + "[workspace]\n[workspace.package]\nreadme = \"README.md\"\n",

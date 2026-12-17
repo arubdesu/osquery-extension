@@ -484,7 +484,7 @@ const maxCfgDepth = 32
 
 // cfgParser reads the cfg expressions of cargo-platform's CfgExpr that this table takes: an
 // ASCII identifier, an identifier `=` a double-quoted string with no escape, `all(...)` and
-// `any(...)` of at least one expression separated by commas, with an optional trailing comma, and
+// `any(...)` of expressions separated by commas, none included, with an optional trailing comma, and
 // `not(...)` of exactly one expression, with spaces between tokens.
 type cfgParser struct {
 	text     string
@@ -537,20 +537,20 @@ func (parser *cfgParser) expression(depth int) bool {
 	case "not":
 		return parser.accept('(') && parser.expression(depth+1) && parser.accept(')')
 	case "all", "any":
-		// cargo-platform's parser reads an expression before it looks for the closing
-		// parenthesis, so `all()` and `any()` are refused.
+		// The loop follows cargo-platform's Parser::expr, which looks for the closing
+		// parenthesis before each expression, so `all()` and `any()` are read.
 		if !parser.accept('(') {
 			return false
 		}
 		for {
+			if parser.accept(')') {
+				return true
+			}
 			if !parser.expression(depth + 1) {
 				return false
 			}
 			if !parser.accept(',') {
 				return parser.accept(')')
-			}
-			if parser.accept(')') {
-				return true
 			}
 		}
 	case "true", "false", "r":
