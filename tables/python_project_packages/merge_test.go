@@ -593,7 +593,9 @@ func TestPipenvSourceNameRepeatedNull(t *testing.T) {
 // TestPipenvRepositories: a pinned Mercurial, Subversion or Bazaar entry reports its URL's host
 // when it is an `http` or `https` URL and counts its credentials whatever its scheme, a
 // repository field that is not a string drops the entry, an empty one with no version drops the
-// entry, and a subdirectory is part of a repository's identity.
+// entry, and a subdirectory is part of a repository's identity. An https repository with user
+// information and an `svn://` one are outside the version control allowlist, so their kind and
+// host are withheld and counted.
 func TestPipenvRepositories(t *testing.T) {
 	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
@@ -609,9 +611,9 @@ func TestPipenvRepositories(t *testing.T) {
 		}
 	}
 	pkg := byName(result)["pkg@1.0"]
-	if pkg.Kind != kindRemote || pkg.Host != "hg.example.com" || result.DroppedValues != 2 ||
+	if pkg.Kind != "" || pkg.Host != "" || result.DroppedValues != 2 ||
 		result.Dropped != 2 || subs != 2 {
-		t.Errorf("%+v, want pkg from hg.example.com, two values and two entries dropped, two sub", result)
+		t.Errorf("%+v, want pkg withheld, two values and two entries dropped, two sub", result)
 	}
 }
 
@@ -1854,7 +1856,8 @@ func TestPipenvDependencyGroupsMarker(t *testing.T) {
 // `os_markers` that Python reads as true as `f"({part})"` before joining them, which reads any
 // type, so an entry with both is listed, while one alone that is not a string fails the join.
 // `_pip_marker` reads a true `markers` first, and fails on a number or boolean, and on a list or
-// object that names "dependency_groups".
+// object that names "dependency_groups". A listed entry with a true marker that is not a string is
+// outside the version control allowlist, so its kind and host are withheld and counted.
 func TestPipenvMarkersBothTrue(t *testing.T) {
 	for fields, listed := range map[string]bool{
 		`"markers": "sys_platform == 'linux'", "os_markers": 1`:                 true,
@@ -1874,8 +1877,11 @@ func TestPipenvMarkersBothTrue(t *testing.T) {
 			`"sources": []}, "default": {"foo": {"version": "==1.0.0", "git": ` +
 			`"https://github.com/org/repo.git", "editable": true, ` + fields + `}}, "develop": {}}`))
 		entry, found := byName(result)["foo@1.0.0"]
-		if found != listed || (listed && (entry.Kind != kindGit || entry.Host != "github.com" ||
-			result.Dropped != 0)) || (!listed && result.Dropped != 1) {
+		located := !strings.Contains(fields, ": 1") && !strings.Contains(fields, ": [") &&
+			!strings.Contains(fields, ": {")
+		if found != listed || (listed && result.Dropped != 0) || (!listed && result.Dropped != 1) ||
+			(listed && located && (entry.Kind != kindGit || entry.Host != "github.com")) ||
+			(listed && !located && (entry.Kind != "" || entry.Host != "" || result.DroppedValues != 1)) {
 			t.Errorf("%s: %+v, want listed %v", fields, result, listed)
 		}
 	}
@@ -3440,8 +3446,8 @@ func TestPipfileByteOrderMarks(t *testing.T) {
 }
 
 // TestLongFileLocationKind: a `file:` location longer than this table reads is still local, in a
-// uv registry, a Pipfile.lock index and a Pipfile.lock repository, a repository with no scheme
-// has no kind, and an `svn` repository at `svn://` is remote with no host.
+// uv registry and a Pipfile.lock index, and a Pipfile.lock repository at a long `file:` location,
+// with no scheme, or at `svn://` is outside the version control allowlist and has no kind.
 func TestLongFileLocationKind(t *testing.T) {
 	long := "file:///" + strings.Repeat("a", maxLocationLen)
 	uv := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
@@ -3462,44 +3468,99 @@ func TestLongFileLocationKind(t *testing.T) {
 	if entry := byName(both)["demo@1.0"]; entry.Kind != kindLocal {
 		t.Errorf("pipenv search-all: %+v, want demo local", both)
 	}
-	for repository, want := range map[string]string{"hg:" + long: kindLocal, "hg:/srv/repo": "",
-		"svn:svn://svn.example.com/repo": kindRemote} {
+	for _, repository := range []string{"hg:" + long, "hg:/srv/repo", "svn:svn://svn.example.com/repo"} {
 		vcs, url, _ := strings.Cut(repository, ":")
 		result := pipenv("", `{"`+vcs+`": "`+url+`", "version": "==1.0"}`)
-		if entry, listed := byName(result)["demo@1.0"]; !listed || entry.Kind != want || entry.Host != "" {
-			t.Errorf("pipenv %.20s: listed %v %+v, want kind %q", repository, listed, entry, want)
+		if entry, listed := byName(result)["demo@1.0"]; !listed || entry.Kind != "" || entry.Host != "" ||
+			result.DroppedValues != 1 {
+			t.Errorf("pipenv %.20s: listed %v %+v, want no kind and a dropped value", repository,
+				listed, entry)
 		}
 	}
 }
 
-// TestPipenvVersionControlSchemes: pip reads a repository at `{vcs}+` and a scheme its backend
-// lists, and `requirement_from_lockfile` adds the prefix unless `{vcs}+` is already in the URL,
-// so an `hg+`, `svn+` or `bzr+` URL in a repository entry or a `file` or `path` is read at the
-// scheme after its prefix, and a URL with the prefix elsewhere, a transport this table does not
-// read, such as `ftp`, `static-http` or `lp`, or a scheme the backend does not list is withheld
-// and counted.
-func TestPipenvVersionControlSchemes(t *testing.T) {
+// TestPipenvVersionControlAllowlist: a Pipfile.lock repository entry, or a `file` or `path` with a
+// `{vcs}+` prefix, reports its kind and host only for `{vcs}+http://`, `https://` or `ssh://`, with
+// the prefix that matches the key or, for a key, none, a host and path of printable ASCII,
+// user information only for `ssh`, a `ref` and `subdirectory` of plain characters, extras that are
+// PEP 508 names and markers pip's requirements file reading keeps. Anything else is withheld and
+// counted, and a `file` or `path` without the prefix keeps its own reading.
+func TestPipenvVersionControlAllowlist(t *testing.T) {
 	type want struct {
 		kind, host string
 		dropped    int
 	}
+	withheld := want{"", "", 1}
 	for entry, expected := range map[string]want{
-		`"path": "hg+https://evil.example/repo"`:                 {kindRemote, "evil.example", 0},
-		`"file": "bzr+ssh://evil.example/repo"`:                  {kindRemote, "evil.example", 0},
-		`"path": "hg+file:///tmp/repo"`:                          {kindLocal, "", 0},
-		`"path": "ftp://evil.example/demo-1.0-py3-none-any.whl"`: {"", "", 1},
-		`"path": "hg+static-http://evil.example/repo"`:           {"", "", 1},
-		`"hg": "hg+https://evil.example/repo"`:                   {kindRemote, "evil.example", 0},
-		`"hg": "HG+https://evil.example/repo"`:                   {kindRemote, "evil.example", 0},
-		`"hg": "hg+file:///tmp/repo"`:                            {kindLocal, "", 0},
-		`"hg": "https://evil.example/hg+repo"`:                   {"", "", 1},
-		`"hg": "https://evil.example/repo", "ref": "hg+1"`:       {"", "", 1},
-		`"hg": "svn://evil.example/repo"`:                        {"", "", 1},
-		`"bzr": "lp:demo"`:                                       {"", "", 1},
-		`"git": "https://evil.example/git+repo"`:                 {"", "", 1},
-		`"git": "git+https://evil.example/repo"`:                 {kindGit, "evil.example", 0},
-		`"svn": "svn+ssh://evil.example/repo"`:                   {kindRemote, "evil.example", 0},
-		`"svn": "https://evil.example/repo"`:                     {kindRemote, "evil.example", 0},
+		// The allowlisted forms.
+		`"git": "https://evil.example/org/repo.git"`:                        {kindGit, "evil.example", 0},
+		`"git": "git+https://evil.example/repo"`:                            {kindGit, "evil.example", 0},
+		`"git": "ssh://git@evil.example/org/repo.git", "ref": "v1.0/x_y-z"`: {kindGit, "evil.example", 0},
+		`"git": "git+ssh://alice@evil.example/repo"`:                        {kindGit, "evil.example", 1},
+		`"git": "http://evil.example:8080/repo", "subdirectory": "src/pkg"`: {kindGit, "evil.example:8080", 0},
+		`"hg": "hg+https://evil.example/repo"`:                              {kindRemote, "evil.example", 0},
+		`"svn": "svn+ssh://evil.example/repo"`:                              {kindRemote, "evil.example", 0},
+		`"svn": "https://evil.example/repo"`:                                {kindRemote, "evil.example", 0},
+		`"bzr": "bzr+https://evil.example/repo"`:                            {kindRemote, "evil.example", 0},
+		`"path": "hg+https://evil.example/repo"`:                            {kindRemote, "evil.example", 0},
+		`"file": "bzr+ssh://evil.example/repo"`:                             {kindRemote, "evil.example", 0},
+		`"file": "git+https://evil.example/repo"`:                           {kindGit, "evil.example", 0},
+		`"git": "https://evil.example/repo", "extras": ["socks", "a.b-c"]`:  {kindGit, "evil.example", 0},
+		`"git": "https://evil.example/repo", "markers": "os_name == 'nt'"`:  {kindGit, "evil.example", 0},
+		`"git": "https://evil.example/repo", "ref": false`:                  {kindGit, "evil.example", 0},
+		// Git's scp shorthand, in any backend, with or without a ref (Sol 1, Grok).
+		`"hg": "git@repo.example:org/demo"`:                   withheld,
+		`"svn": "git@repo.example:org/demo"`:                  withheld,
+		`"git": "git@github.com:org/repo.git"`:                withheld,
+		`"git": "git@github.com:org/repo.git", "ref": "main"`: withheld,
+		`"git": "git+git@github.com:org/repo.git"`:            withheld,
+		`"file": "git+git@github.com:org/repo.git"`:           withheld,
+		// `file:` repositories, which pipenv rewrites (Grok), and schemeless values.
+		`"git": "git+file:///tmp/repo"`:  withheld,
+		`"file": "git+file:/tmp/repo"`:   withheld,
+		`"path": "hg+file:///tmp/repo"`:  withheld,
+		`"hg": "hg+file:///tmp/repo"`:    withheld,
+		`"hg": "/srv/repo"`:              withheld,
+		`"git": "evil.example/repo.git"`: withheld,
+		// White space and control bytes that urlparse strips (Gemini 1).
+		`"git": " https://evil.example/repo"`:      withheld,
+		`"hg": "ht\ttps://evil.example/repo"`:      withheld,
+		`"hg": " file:///tmp/repo"`:                withheld,
+		`"git": "https://evil.example/re\npo"`:     withheld,
+		`"file": "https://evil.example/g\tit+r"`:   withheld,
+		`"file": " git+https://evil.example/repo"`: withheld,
+		// Other schemes, a misplaced or mismatched prefix, case and escapes.
+		`"hg": "HG+https://evil.example/repo"`:             withheld,
+		`"hg": "git+https://evil.example/repo"`:            withheld,
+		`"hg": "https://evil.example/hg+repo"`:             withheld,
+		`"hg": "https://evil.example/repo", "ref": "hg+1"`: withheld,
+		`"git": "https://evil.example/git+repo"`:           withheld,
+		`"hg": "svn://evil.example/repo"`:                  withheld,
+		`"git": "git://evil.example/repo"`:                 withheld,
+		`"bzr": "lp:demo"`:                                 withheld,
+		`"path": "hg+static-http://evil.example/repo"`:     withheld,
+		`"git": "https://evil.example/repo#egg=demo"`:      withheld,
+		`"git": "https://evil.example/repo?x=1"`:           withheld,
+		`"git": "https://alice@evil.example/repo"`:         withheld,
+		`"git": "https://Evil.example/repo"`:               withheld,
+		`"git": "https://evil.example/a/../repo"`:          withheld,
+		// A ref, subdirectory, extras or marker that could change the line (Gemini 2 and 3).
+		`"git": "https://evil.example/repo.whl", "ref": ["\u0067it+"], "subdirectory": "x"`:   withheld,
+		`"git": "https://evil.example/repo", "ref": "main@x"`:                                 withheld,
+		`"git": "https://evil.example/repo", "ref": "a b"`:                                    withheld,
+		`"git": "https://evil.example/repo", "subdirectory": "a&b=c"`:                         withheld,
+		`"git": "https://good.example/repo", "extras": ["x] @ https://evil.example/d.whl #"]`: withheld,
+		`"git": "https://evil.example/repo", "extras": ["-x"]`:                                withheld,
+		`"file": "git+https://evil.example/repo", "extras": ["x y"]`:                          withheld,
+		`"git": "https://evil.example/repo", "markers": "os_name == 'a' #"`:                   withheld,
+		`"git": "https://evil.example/repo", "markers": "os_name == 'a -e x'"`:                withheld,
+		`"git": "https://evil.example/repo", "os_markers": "os_name == '${X}'"`:               withheld,
+		// A file or path without the prefix keeps its own reading, and an https value with no
+		// `//` after its scheme has no host taken from its path (Sol 2).
+		`"path": "ftp://evil.example/demo-1.0-py3-none-any.whl"`: withheld,
+		`"file": "https:git@repo.example:org/demo"`:              withheld,
+		`"file": "https://files.example/demo-1.0.whl"`:           {kindRemote, "files.example", 0},
+		`"path": "./vendor/demo"`:                                {kindLocal, "", 0},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
@@ -3659,8 +3720,8 @@ func TestPipenvNonStringIndex(t *testing.T) {
 
 // TestPipenvNonStringRepositoryFields: pipenv joins a repository's `ref` and `subdirectory` with
 // Python's `str` when Python reads them as true, and leaves them out otherwise, so neither drops
-// the entry: a false one is empty, a true one is part of the identity, and a true `ref` of another
-// type is counted as a withheld location value, while the host still comes from the URL.
+// the entry: a false one is empty, a true one is part of the identity, and a true one of another
+// type is outside the version control allowlist, so the kind and host are withheld and counted.
 func TestPipenvNonStringRepositoryFields(t *testing.T) {
 	for fields, withheld := range map[string]bool{
 		`"ref": 1`:                     true,
@@ -3668,7 +3729,7 @@ func TestPipenvNonStringRepositoryFields(t *testing.T) {
 		`"ref": true`:                  true,
 		`"ref": 0`:                     false,
 		`"ref": false`:                 false,
-		`"subdirectory": 1`:            false,
+		`"subdirectory": 1`:            true,
 		`"subdirectory": []`:           false,
 		`"ref": "v1"`:                  false,
 		`"ref": {}, "subdirectory": 0`: false,
@@ -3678,13 +3739,13 @@ func TestPipenvNonStringRepositoryFields(t *testing.T) {
 				`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
 				`{"version": "==1.0", "` + vcs + `": "https://example.com/r", ` + fields + `}}}`))
 			found := byName(result)["demo@1.0"]
-			dropped := 0
+			dropped, host := 0, "example.com"
 			if withheld {
-				dropped = 1
+				dropped, host = 1, ""
 			}
-			if result.Malformed || result.Dropped != 0 || found.Host != "example.com" ||
+			if result.Malformed || result.Dropped != 0 || found.Host != host ||
 				result.DroppedValues != dropped {
-				t.Errorf("%s %s: %+v, want demo from example.com, %d dropped", vcs, fields, result,
+				t.Errorf("%s %s: %+v, want demo from %q, %d dropped", vcs, fields, result, host,
 					dropped)
 			}
 		}

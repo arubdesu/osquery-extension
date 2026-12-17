@@ -556,67 +556,115 @@ func pipURL(location string) bool {
 	return slices.Contains(pipURLSchemes, strings.ToLower(scheme))
 }
 
-// pipenvVCSTarget returns the URL whose location a `git`, `svn`, `hg` or `bzr` entry's pip
-// fetches from, and whether this table reads it. `requirement_from_lockfile` adds `{vcs}+` before
-// the URL unless `{vcs}+` is already in it after `_vcs_url_with_ref` joins the `ref`, where
-// `urlparse` writes the scheme back in lowercase, so a URL that has it anywhere but at the start
-// of its scheme reaches pip without the prefix, which is not followed here. pip then reads the
-// line as a repository only when `{vcs}+` and the scheme after it are one of that backend's
-// schemes (pipURLSchemes), and fetches over `http`, `https`, `ssh`, `git` or `file`, which the
-// location reading follows, or `svn`, which reports no host. `static-http`, `sftp`, `ftp`, `lp`
-// and a scheme the backend does not list are not read. A value with no scheme is returned as
-// written.
-func pipenvVCSTarget(vcs, repository, reference string) (string, bool) {
-	prefix := vcs + "+"
-	scheme, _, _ := strings.Cut(repository, ":")
-	scheme = strings.ToLower(scheme)
-	transport, prefixed := strings.CutPrefix(scheme, prefix)
-	if !prefixed && (strings.Contains(repository, prefix) || strings.Contains(reference, prefix)) {
-		return "", false
+// pipenvVCSKeys are the version control keys of pipenv's VCS_LIST (pipenv/utils/constants.py),
+// in its order.
+var pipenvVCSKeys = []string{"git", "svn", "hg", "bzr"}
+
+// pipenvVCSPrefixed returns the version control system of a `file` or `path` value whose scheme,
+// in any case and after leading white space, starts with `git+`, `svn+`, `hg+` or `bzr+`, or ""
+// for any other value.
+func pipenvVCSPrefixed(location string) string {
+	scheme, _, found := strings.Cut(strings.TrimLeft(location, " \t\r\n\f\v"), ":")
+	vcs, _, prefixed := strings.Cut(strings.ToLower(scheme), "+")
+	if !found || !prefixed || !slices.Contains(pipenvVCSKeys, vcs) {
+		return ""
 	}
-	if !urlSchemeRe.MatchString(repository) {
-		return repository, true
-	}
-	if !prefixed {
-		transport = scheme
-	}
-	if !slices.Contains(pipURLSchemes, prefix+transport) || !pipReadTransport(transport) {
-		return "", false
-	}
-	if prefixed {
-		return repository[len(prefix):], true
-	}
-	return repository, true
+	return vcs
 }
 
-// pipReadTransport reports whether the location reading follows a version control transport.
-func pipReadTransport(transport string) bool {
-	switch transport {
-	case "http", "https", "ssh", "git", "file", "svn":
-		return true
+// pipenvVCSRefChars are the characters of a `ref` or `subdirectory` in the allowlist.
+const pipenvVCSRefChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-"
+
+// pipenvVCSLocation reads the location of a version control entry: a `git`, `svn`, `hg` or `bzr`
+// key's value, or a `file` or `path` value with a `{vcs}+` prefix (prefixRequired). The kind
+// and host are reported only for an allowlist of forms pip fetches from as written, and any other
+// form is withheld, so this table does not follow how pipenv and pip rewrite the rest. The URL,
+// with the `{vcs}+` prefix that matches the key, or for a key's value without it, as pipenv adds
+// it, is `http://`, `https://` or `ssh://`, a host and a path that plainURL accepts, so printable
+// ASCII with no white space, query or fragment, and user information only for `ssh`. An
+// unprefixed value has no `{vcs}+` anywhere in it, as pipenv then leaves the prefix out. A `ref`
+// or `subdirectory` Python reads as true, which pipenv joins, is a string of pipenvVCSRefChars,
+// `extras` is a list of PEP 508 names, and a `markers` or `os_markers` Python reads as true is
+// printable ASCII with no `#`, `\`, `$` or word that starts with `-`, which pip's requirements
+// file reading would change. pipenv joins those into the requirement line
+// (`requirement_from_lockfile` in pipenv/utils/dependencies.py at v2026.12.6), and in these forms
+// `_vcs_url_with_ref`, `add_ssh_scheme_to_git_uri` and `get_link_from_line` keep the URL as
+// written. A git repository is kind git, and another is remote.
+func pipenvVCSLocation(entry pipenvEntry, vcs, value string, prefixRequired bool) (resolution, bool) {
+	withheld := resolution{}
+	rest, prefixed := strings.CutPrefix(value, vcs+"+")
+	if !prefixed && (prefixRequired || strings.Contains(value, vcs+"+")) {
+		return withheld, false
 	}
-	return false
+	scheme, _, ok := plainURL(rest, false)
+	if !ok || scheme == "file" || (scheme != "ssh" && hasUserinfo(rest)) {
+		return withheld, false
+	}
+	if !prefixRequired {
+		for _, key := range []string{"ref", "subdirectory"} {
+			raw, present := entry.fields[key]
+			if !present || jsonFalsy(raw) {
+				continue
+			}
+			var text string
+			if json.Unmarshal(raw, &text) != nil || strings.Trim(text, pipenvVCSRefChars) != "" {
+				return withheld, false
+			}
+		}
+	}
+	if raw, present := entry.fields["extras"]; present {
+		var extras []string
+		if json.Unmarshal(raw, &extras) != nil || slices.ContainsFunc(extras, func(extra string) bool {
+			return !nameRe.MatchString(extra)
+		}) {
+			return withheld, false
+		}
+	}
+	for _, key := range []string{"markers", "os_markers"} {
+		raw, present := entry.fields[key]
+		if !present || jsonFalsy(raw) {
+			continue
+		}
+		var text string
+		if json.Unmarshal(raw, &text) != nil || !pipenvVCSMarkerKeeps(text) {
+			return withheld, false
+		}
+	}
+	found, clean := remoteLocation(rest, nil)
+	found.Kind = kindRemote
+	if vcs == "git" {
+		found.Kind = kindGit
+	}
+	return found, clean
 }
 
-// pipURLLocation reads a `file` or `path` value pip's `is_url` reads as a URL. `http`, `https`,
-// `file` and `git+` URLs are read by the location reading, and an `hg+`, `svn+` or `bzr+` URL is
-// read at the transport after its prefix, `local` for `file` and otherwise `remote`. `ftp` and a
-// transport pipReadTransport does not follow are withheld.
+// pipenvVCSMarkerKeeps reports whether pip's requirements file reading keeps a marker string as
+// written: printable ASCII with no `#`, which may start a comment, `\`, which may join lines, `$`,
+// which may start a variable, and no word that starts with `-`, which may start an option.
+func pipenvVCSMarkerKeeps(marker string) bool {
+	if strings.ContainsFunc(marker, func(char rune) bool {
+		return char < ' ' || char >= 0x7f || char == '#' || char == '\\' || char == '$'
+	}) {
+		return false
+	}
+	return !strings.HasPrefix(marker, "-") && !strings.Contains(marker, " -")
+}
+
+// pipURLLocation reads a `file` or `path` value pip's `is_url` reads as a URL and that has no
+// `{vcs}+` prefix (pipenvVCSPrefixed). `http`, `https` and `file` URLs are read by the location
+// reading. `ftp`, and an `http` or `https` value with no `//` after its scheme, whose path pip
+// keeps as written, which may look like an address, are withheld.
 func pipURLLocation(location string) (resolution, bool) {
-	scheme, _, _ := strings.Cut(location, ":")
-	scheme = strings.ToLower(scheme)
-	vcs, transport, prefixed := strings.Cut(scheme, "+")
-	switch {
-	case !prefixed && scheme == "ftp", prefixed && !pipReadTransport(transport):
+	scheme, rest, _ := strings.Cut(location, ":")
+	switch strings.ToLower(scheme) {
+	case "ftp":
 		return resolution{}, false
-	case !prefixed || vcs == "git":
-		return remoteLocation(location, nil)
+	case "http", "https":
+		if !strings.HasPrefix(rest, "//") {
+			return resolution{}, false
+		}
 	}
-	found, ok := remoteLocation(location[len(vcs)+1:], nil)
-	if found.Kind != kindLocal {
-		found.Kind = kindRemote
-	}
-	return found, ok
+	return remoteLocation(location, nil)
 }
 
 // isASCIILetter reports whether a byte is an ASCII letter.
@@ -1507,7 +1555,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	// `requirement_from_lockfile` (pipenv/utils/dependencies.py) takes whatever its value, and
 	// repository its URL. After the repositories it takes `file` before `path` the same way.
 	vcs, repository, vcsOK := "", "", true
-	for _, key := range []string{"git", "svn", "hg", "bzr"} {
+	for _, key := range pipenvVCSKeys {
 		if _, present := entry.fields[key]; present && vcs == "" {
 			vcs = key
 			repository, vcsOK = text(key)
@@ -1622,23 +1670,15 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		// package from is not known.
 		found.location, found.locationOK = resolution{}, false
 	case vcs != "":
-		target, known := pipenvVCSTarget(vcs, repository, reference)
-		found.location, found.locationOK = resolution{}, false
-		if known {
-			found.location, found.locationOK = remoteLocation(target, nil)
-			// A git repository is kind git, and another is remote unless it is a `file:` location
-			// or a value with no scheme, which pip does not read as a repository URL.
-			switch {
-			case vcs == "git":
-				found.location.Kind = kindGit
-			case found.location.Kind == "" && !urlSchemeRe.MatchString(repository):
-			case found.location.Kind != kindLocal:
-				found.location.Kind = kindRemote
-			}
-		}
+		found.location, found.locationOK = pipenvVCSLocation(entry, vcs, repository, false)
 		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
 		found.identity = vcs + "+" + strconv.Quote(repository) + "\x00" + referenceIdentity + "\x00" +
 			subdirectoryIdentity
+	case (filePresent || pathPresent) && pipenvVCSPrefixed(local) != "":
+		// A `file` or `path` with a `{vcs}+` prefix is read as a repository location is.
+		found.location, found.locationOK = pipenvVCSLocation(entry, pipenvVCSPrefixed(local), local,
+			true)
+		found.identity = local
 	case (filePresent || pathPresent) && !pipLineKeeps(entry, local):
 		// pip's requirements file reading may change the line before it reads the location.
 		found.location, found.locationOK = resolution{}, false
