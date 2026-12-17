@@ -119,7 +119,11 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 	}
 	content.launcher = launchers == 1
 	for _, prefix := range receiptJarPrefixes {
-		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-\d.+\.jar$`)
+		// WrapperDistributionCleanupAction's pattern, `-\d.+.jar$` after the prefix, matched over the
+		// whole name (RegexFileFilter), where Java's . matches any character but a line
+		// terminator, including the one before jar.
+		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) +
+			`-[0-9][^\n\r\x{85}\x{2028}\x{2029}]+[^\n\r\x{85}\x{2028}\x{2029}]jar$`)
 		var jars []string
 		for _, name := range names {
 			if pattern.MatchString(name) {

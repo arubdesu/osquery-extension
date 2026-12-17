@@ -515,14 +515,21 @@ func TestGradleVersionsThatDisagree(t *testing.T) {
 	add("bbb222", "gradle-8.5", "gradle-base-services-8.4.jar", "baseVersion=8.4\nversionNumber=8.5\n")
 	add("ccc333", "gradle-8.5", "gradle-base-services-8.4.jar", "versionNumber=8.5\n")
 	add("ddd444", "gradle-8.5", "gradle-base-services-8.5.jar", "baseVersion=8.5\nversionNumber=8.5\n")
-	layout[".gradle/wrapper/dists/gradle-8.5-bin/ddd444/gradle-8.5/lib/gradle-base-services-8.5Xjar"] = ""
 	add("eee555", "gradle-8.6-rc-1", "gradle-base-services-8.6.jar", "baseVersion=8.6\nversionNumber=8.6-rc-1\n")
+	// Gradle's cleanup matches the receipt jar with `-\d.+.jar$`, whose last . is any character
+	// but a line terminator, so a second name ending in Xjar is a second receipt and gives no
+	// version, and one with a carriage return is not a receipt.
+	add("fff666", "gradle-8.5", "gradle-base-services-8.5.jar", "baseVersion=8.5\nversionNumber=8.5\n")
+	layout[".gradle/wrapper/dists/gradle-8.5-bin/fff666/gradle-8.5/lib/gradle-base-services-8.5Xjar"] =
+		jarWith(t, gradleReceiptEntry, "baseVersion=8.4\nversionNumber=8.4\n")
+	add("ggg777", "gradle-8.5", "gradle-base-services-8.5.jar", "baseVersion=8.5\nversionNumber=8.5\n")
+	layout[".gradle/wrapper/dists/gradle-8.5-bin/ggg777/gradle-8.5/lib/gradle-base-services-8.4\r.jar"] = ""
 	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
 		"scan_complete")
 	want := []string{"aaa111   1 0", "bbb222   1 0", "ccc333   1 0", "ddd444 8.5 8.5 1 1",
-		"eee555 8.6-rc-1 8.6-rc-1 1 1"}
+		"eee555 8.6-rc-1 8.6-rc-1 1 1", "fff666 8.5  1 0", "ggg777 8.5 8.5 1 1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") || !strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=3]") ||
-		strings.Contains(found, warnSentences[warnInstallUndecided]) {
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
 		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
 	}
 }
