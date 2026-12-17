@@ -900,3 +900,18 @@ func TestSecondByteOrderMark(t *testing.T) {
 		t.Errorf("%%TAG after two marks: %d bytes allocated for %d bytes read", allocated, len(data))
 	}
 }
+
+// TestEmptyHookID: pre-commit loads a hook whose id is the empty string, written quoted or as an
+// empty scalar tagged `!`, as cfgv.check_string accepts any str. The table drops the hook and
+// counts it, as for any id outside the grammar, so no row has an empty hook_id that could be read
+// as a withheld one.
+func TestEmptyHookID(t *testing.T) {
+	for _, id := range []string{"''", "!", "! #c"} {
+		data := "repos:\n- repo: local\n  hooks:\n  - id: " + id +
+			"\n    name: a\n    entry: e\n    language: system\n"
+		result := parseConfig([]byte(data))
+		if result.Malformed || len(result.Entries) != 0 || result.Dropped != 1 {
+			t.Errorf("id: %s: result %+v, want the hook dropped and counted", id, result)
+		}
+	}
+}
