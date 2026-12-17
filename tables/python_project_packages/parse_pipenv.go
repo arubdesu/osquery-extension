@@ -294,9 +294,9 @@ type pipenvHashes struct {
 }
 
 // strictOK reports whether an index package's requirement line, which joins the hashes, reads
-// the value: absent, or a list of strings.
+// the value: absent, a list of strings, or an object, whose names Python's `join` reads.
 func (hashes *pipenvHashes) strictOK() bool {
-	return hashes == nil || (hashes.first == '[' && !hashes.nonString)
+	return hashes == nil || hashes.first == '{' || (hashes.first == '[' && !hashes.nonString)
 }
 
 // strict returns the hashes of an index package whose value strictOK reads.
@@ -337,22 +337,9 @@ func readPipenvHashes(raw json.RawMessage) *pipenvHashes {
 		hashes.first = 0
 		return hashes
 	}
-	if hashes.first == '{' {
-		for decoder.PeekKind() == '"' {
-			name, err := decoder.ReadToken()
-			if err != nil {
-				break
-			}
-			hashes.prefetch = hashes.prefetch || pipenvPrefetchHash(name.String())
-			if decoder.SkipValue() != nil {
-				break
-			}
-		}
-		return hashes
-	}
 	var valid []string
 	items, invalid := 0, false
-	for kind := decoder.PeekKind(); kind != ']' && kind != 0; kind = decoder.PeekKind() {
+	for kind := decoder.PeekKind(); kind != ']' && kind != '}' && kind != 0; kind = decoder.PeekKind() {
 		items++
 		if kind != '"' {
 			hashes.nonString = true
@@ -365,7 +352,11 @@ func readPipenvHashes(raw json.RawMessage) *pipenvHashes {
 		if err != nil {
 			break
 		}
+		// An object's names are its hashes, as Python iterates them, and its values are not read.
 		hash := item.String()
+		if hashes.first == '{' && decoder.SkipValue() != nil {
+			break
+		}
 		hashes.prefetch = hashes.prefetch || pipenvPrefetchHash(hash)
 		if validHash(hash) {
 			valid = append(valid, hash)

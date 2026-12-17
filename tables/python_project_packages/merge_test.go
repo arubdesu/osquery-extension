@@ -3179,3 +3179,17 @@ func TestPipenvLocalSourcesWithheld(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvHashesObject: pipenv joins an index package's `hashes` with Python's `join`, which
+// reads an object's names, so an object lists the package with its names as the hashes.
+func TestPipenvHashesObject(t *testing.T) {
+	hash := "sha256:" + strings.Repeat("a", 64)
+	result := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
+		`{"version": "==1.0", "hashes": {"` + hash + `": 1, "md5:x": null}}}}`))
+	found := byName(result)["demo@1.0"]
+	if result.Dropped != 0 || !slices.Equal(found.Hashes, []string{hash}) ||
+		result.DroppedValues != 1 {
+		t.Errorf("%+v, want demo with %s and the invalid name dropped", result, hash)
+	}
+}
