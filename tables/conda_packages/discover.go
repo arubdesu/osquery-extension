@@ -798,9 +798,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxRecordsPerEnvironment}))
 	}
 	// The history and pixi's marker are opened by name rather than looked for in the listing,
-	// which stops at maxMetaEntries in the order the directory returns its entries.
+	// which stops at maxMetaEntries in the order the directory returns its entries. A stop keeps
+	// the findings collected so far, as the loop over the records does.
 	if !cont() {
-		return nil, true
+		return findings, true
 	}
 	var history historyResult
 	hasHistory, historyRead := true, false
@@ -820,7 +821,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		findings = append(findings, diag(historyFile, readFailure(readErr, maxHistorySize)))
 	}
 	if !cont() {
-		return nil, true
+		return findings, true
 	}
 	// pixi is a marker that is pixi's EnvironmentFile. A marker that is there and was not read, or
 	// that pixiMarkerValid does not accept, is a finding, and leaves linked_by empty rather than

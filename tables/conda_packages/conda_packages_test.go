@@ -317,3 +317,20 @@ func TestAStopLeavesTheEnvironmentIncomplete(t *testing.T) {
 		t.Errorf("stopped after one record: rows = %+v, stopped %v, want one incomplete row", rows, stopped)
 	}
 }
+
+// TestAStopKeepsTheFindingsCollected: a stop after the history was read, before pixi's marker,
+// keeps the history's finding rather than dropping it with the environment's rows.
+func TestAStopKeepsTheFindingsCollected(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n\xff\n")
+	calls := 0
+	rows, stopped := environmentRows(home, "", fsscan.ClassNone,
+		environment{rel: filepath.Join(".conda", "envs", "e"), abs: env, source: sourceHomeLocation},
+		func() bool { calls++; return calls <= 4 }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+	if !stopped || len(rows) != 1 || rows[0].Warning.Code != warnHistoryUndecided {
+		t.Errorf("rows = %+v, stopped %v, want the history finding and the stop", rows, stopped)
+	}
+}
