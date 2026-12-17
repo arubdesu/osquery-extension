@@ -1289,7 +1289,8 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 // location that no row has as its project_path, and the named paths at a system location, which
 // the system rows answer instead of the warning that a path is in no scanned home. Such a path
 // gets the findings in reasons that left it or its base location unread, or else, unless it is in
-// checked, the stop and cap findings that left it unread, or else warnSystemPathNoRows. A named
+// checked, the stop and cap findings that left it unread, or else warnSystemPathNoRows, unless an
+// account answered it with project_path_without_rows, which says the same. A named
 // path that has rows and is in short, an environment the stop or a cap left incomplete, also gets
 // the stop and cap findings, which otherwise have no project_path the constraint keeps.
 func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
@@ -1345,6 +1346,11 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 			unread = stops
 		}
 		if len(unread) == 0 {
+			// An account whose home holds the path answered it with project_path_without_rows
+			// already, which says the same, so only a finding the system scan adds is reported.
+			if _, said := q.accountNoRows[path]; said {
+				continue
+			}
 			unread = []row{{Home: root, Warning: projectscan.Warning{Code: warnSystemPathNoRows}}}
 		}
 		for _, reason := range unread {

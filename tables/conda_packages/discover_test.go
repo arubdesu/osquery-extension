@@ -1309,3 +1309,26 @@ func TestANamedHomeEnvironmentAStopLeftUnreadGetsTheStop(t *testing.T) {
 		t.Errorf("rows at %s = %q, want the warning that it has no rows, as it was found absent", absent, got)
 	}
 }
+
+// TestAnEmptySystemLocationInAHomeHasOneAnswer: a project_path constraint naming a system location
+// that is also a base location in a home at /opt, with no package in it, is answered once, by the
+// account's project_path_without_rows, not also by system_path_without_rows.
+func TestAnEmptySystemLocationInAHomeHasOneAnswer(t *testing.T) {
+	root := t.TempDir()
+	systemAt(t, root, filepath.Join("opt", "miniconda3"))
+	home := filepath.Join(root, "opt")
+	base := filepath.Join(home, "miniconda3")
+	if err := os.MkdirAll(filepath.Join(base, condaMetaDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", base))
+	var at []string
+	for _, r := range rows {
+		if r["project_path"] == base {
+			at = append(at, r["user"]+": "+r["warning"])
+		}
+	}
+	if len(at) != 1 || !strings.HasPrefix(at[0], "alice: no package row matches") {
+		t.Errorf("rows at %s = %q, want only alice's project_path_without_rows", base, at)
+	}
+}
