@@ -2,6 +2,8 @@ package python_project_packages
 
 import (
 	"bytes"
+	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -60,9 +62,24 @@ func parsePoetry(data []byte) parseResult {
 	// Poetry indexes it by name only for a package that needs it, so one that is not a table
 	// fails only such a package (poetrySharedFiles.hashes).
 	sharedFiles, _ := metadata["files"].(map[string]any)
-	tables, ok := tableList(document["package"])
-	if !ok || document["package"] == nil {
+	// `locked_repository` reads `lock_data["package"]`, which must be present, and returns no
+	// packages for a value Python reads as false. `locked_packages`, which lock-version 2.1 runs,
+	// iterates it, which a number or boolean fails, while an empty string or table gives nothing.
+	packagesValue, present := document["package"]
+	if !present {
 		return malformed
+	}
+	tables, ok := tableList(packagesValue)
+	if !ok {
+		switch typed := packagesValue.(type) {
+		case string, map[string]any:
+			ok = !pythonTrue(typed)
+		case bool, int64, float64:
+			ok = !pythonTrue(typed) && version != poetryGroupsVersion
+		}
+		if !ok {
+			return malformed
+		}
 	}
 	// `Installer._do_install` reads each name in a top-level `extras` with `canonicalize_name`, so
 	// it is a table, a list of strings or a string.
@@ -87,12 +104,11 @@ func parsePoetry(data []byte) parseResult {
 		if !budget.record() {
 			break
 		}
-		found, ok := readPoetryPackage(table, version, &cache, &emptiness, forms)
+		found, groups, ok := readPoetryPackage(table, version, &cache, &emptiness, forms)
 		if !ok {
 			return malformed
 		}
 		if version == poetryGroupsVersion {
-			groups, _ := stringList(table["groups"])
 			parsed, flagged := poetryMarkerStrings(table["markers"], groups, forms)
 			if !parsed {
 				return malformed
@@ -110,58 +126,70 @@ func parsePoetry(data []byte) parseResult {
 	return result
 }
 
-// readPoetryPackage reads one `[[package]]` table and reports whether Poetry reads it: a string
-// name, version and python-versions, a boolean optional, groups in lock-version 2.1, and its file
-// hashes from its own `files` or, failing that, from [metadata.files].
+// readPoetryPackage reads one `[[package]]` table, returns its groups as Poetry reads them, and
+// reports whether Poetry reads it: a string name, version and python-versions, an optional key,
+// groups in lock-version 2.1, and the source fields Poetry parses (poetrySource). Its file hashes
+// come from its own `files` or, failing that, from [metadata.files]. Poetry 2.5.3 stores
+// `optional`, `files` and the source's other fields without checking them
+// (`Locker._get_locked_package`) and never reads `category`, so a value of another type is
+// read past, and the column it would give is withheld and counted.
 func readPoetryPackage(table map[string]any, version string,
-	cache *poetrySharedFiles, emptiness *int64, forms map[string]uint8) (candidate, bool) {
+	cache *poetrySharedFiles, emptiness *int64, forms map[string]uint8) (candidate, []string, bool) {
 	var found candidate
 	var ok bool
 	if found.name, ok = table["name"].(string); !ok {
-		return found, false
+		return found, nil, false
 	}
 	if found.version, ok = table["version"].(string); !ok {
-		return found, false
+		return found, nil, false
 	}
 	// Poetry parses the version (`Package._set_version`) and `python-versions`
 	// (`Package.python_versions`, which also refuses an empty constraint) of every package.
 	versionOK, versionUnchecked := poetryPackageVersion(found.version)
 	pythonVersions, ok := table["python-versions"].(string)
 	if !ok || !versionOK {
-		return found, false
+		return found, nil, false
 	}
 	pythonOK, pythonUnchecked := poetryPythonConstraint(pythonVersions, emptiness, true)
 	if !pythonOK {
-		return found, false
+		return found, nil, false
 	}
 	found.unchecked = versionUnchecked || pythonUnchecked
 	// `Installer._do_install` calls `locked_repository` for every lock-version, which calls
 	// `.items()` on a package's `dependencies` and on an `extras` Python reads as true.
 	if _, isTable := table["dependencies"].(map[string]any); !isTable && table["dependencies"] != nil {
-		return found, false
+		return found, nil, false
 	}
 	if _, isTable := table["extras"].(map[string]any); !isTable && pythonTrue(table["extras"]) {
-		return found, false
+		return found, nil, false
 	}
 	dependenciesOK, dependenciesUnchecked := poetryDependencies(table, forms, emptiness)
 	if !dependenciesOK {
-		return found, false
+		return found, nil, false
 	}
 	found.unchecked = found.unchecked || dependenciesUnchecked
-	optional, ok := table["optional"].(bool)
-	if !ok {
-		return found, false
+	// `package.optional = info["optional"]` needs the key and keeps any value.
+	optionalValue, present := table["optional"]
+	if !present {
+		return found, nil, false
 	}
-	source, ok := poetrySource(table["source"])
+	optional, optionalKnown := optionalValue.(bool)
+	source, typed, ok := poetrySource(table["source"])
 	if !ok {
-		return found, false
+		return found, nil, false
 	}
 	found.location, found.locationOK, found.identity = poetryLocation(source)
+	if !typed {
+		// A type or url of another type is kept by Poetry, which may then fetch the package from
+		// anywhere or fail to, so the kind and host are withheld and counted.
+		found.location, found.locationOK = resolution{}, false
+		found.identity = "\x01" + fmt.Sprint(table["source"])
+	}
 	// `PackageSpecification` parses a git source's URL with `ParsedUrl.parse` and keeps the URL
 	// `ParsedUrl.url` writes, and Poetry fetches an index or an archive at its URL, so a URL
 	// outside the allowlist, whose host may differ or which Poetry may refuse, has its host
 	// withheld and is counted as unchecked.
-	if source.url != "" && source.kind != "file" && source.kind != "directory" {
+	if typed && source.url != "" && source.kind != "file" && source.kind != "directory" {
 		plain := false
 		if source.kind == "git" {
 			_, plain = poetryPlainGit(source.url)
@@ -175,36 +203,28 @@ func readPoetryPackage(table map[string]any, version string,
 	if source.kind == "legacy" {
 		found.index = source.url
 	}
-	files, ok := tableList(table["files"])
-	if !ok {
-		return found, false
-	}
-	if table["files"] != nil {
-		var hashes []string
-		if hashes, ok = poetryHashes(files); !ok {
-			return found, false
-		}
-		found.hashes = checkHashes(hashes)
+	if files, present := table["files"]; present {
+		found.hashes = poetryOwnHashes(files)
 	} else if _, none := poetryNoFiles[source.kind]; !none {
 		var sharedUnchecked bool
 		if found.hashes, ok, sharedUnchecked = cache.hashes(found.name, source.kind == "file",
 			source.url); !ok {
-			return found, false
+			return found, nil, false
 		}
 		found.unchecked = found.unchecked || sharedUnchecked
 	}
 	var groups []string
+	categoryKnown := true
 	if version == poetryGroupsVersion {
-		if groups, ok = stringList(table["groups"]); !ok || table["groups"] == nil ||
+		if groups, ok = poetryGroups(table["groups"]); !ok ||
 			!poetryMarkers(table["markers"], groups) {
-			return found, false
+			return found, nil, false
 		}
 	} else if category, present := table["category"]; present {
-		text, ok := category.(string)
-		if !ok {
-			return found, false
+		var text string
+		if text, categoryKnown = category.(string); categoryKnown {
+			groups = []string{text}
 		}
-		groups = []string{text}
 	}
 	found.groups = checkGroups(groups)
 	// Poetry 2.1 reads groups with `canonicalize_name`, so `Main` is the main group. Python lowers
@@ -224,7 +244,42 @@ func readPoetryPackage(table map[string]any, version string,
 	if optional && found.dependencyType == dependencyTypeProd {
 		found.dependencyType = dependencyTypeOptional
 	}
-	return found, true
+	// A main-group package whose optional is not a boolean may be prod or optional.
+	if !optionalKnown && found.dependencyType == dependencyTypeProd {
+		found.dependencyType, found.declarationWithheld = "", true
+	}
+	// A category of another type gives no group this table can report.
+	if !categoryKnown {
+		found.groups = checkedList{dropped: true}
+		found.dependencyType, found.declarationWithheld = "", true
+	}
+	return found, groups, true
+}
+
+// poetryGroups returns a lock-version 2.1 package's groups as `set(info["groups"])` in
+// `Locker.locked_packages` reads them, and reports whether Poetry reads them: the key is required,
+// a list's items must be strings, which `canonicalize_name` then reads, a table gives its keys and
+// a string its characters, and a value Python cannot iterate fails.
+func poetryGroups(value any) ([]string, bool) {
+	switch typed := value.(type) {
+	case []any:
+		return stringList(typed)
+	case []map[string]any:
+		return nil, len(typed) == 0
+	case map[string]any:
+		return slices.Sorted(maps.Keys(typed)), true
+	case string:
+		seen := map[rune]struct{}{}
+		var groups []string
+		for _, character := range typed {
+			if _, repeat := seen[character]; !repeat {
+				seen[character] = struct{}{}
+				groups = append(groups, string(character))
+			}
+		}
+		return groups, true
+	}
+	return nil, false
 }
 
 // poetryMarkers reports whether Poetry reads a package's `markers` for its groups
@@ -291,10 +346,11 @@ func poetryMarkerStrings(value any, groups []string, forms map[string]uint8) (pa
 	return true, unchecked
 }
 
-// poetryHashes returns the `hash` of each file that has one, and reports whether each is a
-// string. A hash that is present and empty is kept, so it is counted as a dropped value.
+// poetryHashes returns the `hash` of each file that has a string one, and reports whether every
+// hash is a string. A hash that is present and empty is kept, so it is counted as a dropped value.
 func poetryHashes(files []map[string]any) ([]string, bool) {
 	var hashes []string
+	allText := true
 	for _, file := range files {
 		value, present := file["hash"]
 		if !present {
@@ -302,11 +358,29 @@ func poetryHashes(files []map[string]any) ([]string, bool) {
 		}
 		hash, ok := value.(string)
 		if !ok {
-			return nil, false
+			allText = false
+			continue
 		}
 		hashes = append(hashes, hash)
 	}
-	return hashes, true
+	return hashes, allText
+}
+
+// poetryOwnHashes returns the checked hashes of a package's own `files`, which Poetry keeps
+// without checking and reads only to install that package, compared against the hashes of the
+// archive it fetches. A hash that is not a string, or a value that is not a list of tables, gives
+// no hash this table can report, so it is dropped and counted.
+func poetryOwnHashes(value any) checkedList {
+	files, ok := tableList(value)
+	if !ok {
+		return checkedList{dropped: true}
+	}
+	raw, allText := poetryHashes(files)
+	checked := checkHashes(raw)
+	if !allText {
+		checked.dropped, checked.recorded = true, true
+	}
+	return checked
 }
 
 // poetrySharedFiles is the [metadata.files] of lock-version 1.0 and 1.1, keyed by package name,
@@ -329,7 +403,9 @@ type poetryNameFiles struct {
 	hashed      bool
 	hashedNames map[string]struct{}
 	all         []map[string]any
-	whole       *checkedList
+	// listed is whether the value is a list of tables, or an empty value Poetry iterates as one.
+	listed bool
+	whole  *checkedList
 	// wholeOK is whether each hash of the list is a string.
 	wholeOK bool
 }
@@ -347,8 +423,19 @@ func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (ch
 	if !seen {
 		files = &poetryNameFiles{}
 		shared.byName[name] = files
+		// Poetry indexes [metadata.files] by name, which fails when the name is missing. An
+		// index package keeps the value without checking it, so one that is not a list of tables
+		// has no hashes this table can report. A `file` source iterates it and reads each item's
+		// `file`, which fails unless it is a list of tables or an empty string or table.
 		if listed, present := shared.files[name]; present {
-			files.all, files.ok = tableList(listed)
+			files.ok = true
+			if files.all, files.listed = tableList(listed); !files.listed &&
+				!pythonTrue(listed) {
+				switch listed.(type) {
+				case string, map[string]any:
+					files.listed = true
+				}
+			}
 		}
 		for _, each := range files.all {
 			_, named := each["file"]
@@ -363,16 +450,22 @@ func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (ch
 			}
 		}
 	}
-	if !files.ok || (file && files.unnamed) {
+	if !files.ok || (file && (files.unnamed || !files.listed)) {
 		return checkedList{}, false, false
+	}
+	if !files.listed {
+		return checkedList{dropped: true}, true, false
 	}
 	if files.whole == nil {
 		raw, ok := poetryHashes(files.all)
 		whole := checkHashes(raw)
+		if !ok {
+			whole.dropped, whole.recorded = true, true
+		}
 		files.whole, files.wholeOK = &whole, ok
 	}
 	if !file {
-		return *files.whole, files.wholeOK, false
+		return *files.whole, true, false
 	}
 	if !files.hashed {
 		return checkedList{}, true, false
@@ -396,35 +489,52 @@ type poetryPackageSource struct {
 	kind, url, reference, subdirectory string
 }
 
-// poetrySource reads a package's [package.source] table: its type, url, resolved reference and
-// subdirectory, each a string when present, and a url for a `file` or `directory` source, which
-// Poetry joins to the lock file's directory (`Locker._get_locked_package`) and fails without.
-func poetrySource(value any) (poetryPackageSource, bool) {
-	var source poetryPackageSource
+// poetrySource reads a package's [package.source] table, which Poetry reads with `.get`, so it must
+// be a table, and reports whether its type and url are strings or absent and whether Poetry reads
+// it (`Locker._get_locked_package` and poetry-core 2.5.0's `PackageSpecification`). A `file` or
+// `directory` source's url is joined to the lock file's directory, which fails unless it is a
+// string, and a git source's url Python reads as true is parsed with `ParsedUrl.parse`, which
+// fails unless it is a string. Poetry keeps every other field as written, so a reference or
+// subdirectory of another type tells packages apart by its value as written.
+func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
 	if value == nil {
-		return source, true
+		return source, true, true
 	}
 	table, isTable := value.(map[string]any)
 	if !isTable {
-		return source, false
+		return source, false, false
 	}
+	typed = true
 	var requested string
 	for key, field := range map[string]*string{"type": &source.kind, "url": &source.url,
 		"resolved_reference": &source.reference, "reference": &requested,
 		"subdirectory": &source.subdirectory} {
-		text, ok := optionalString(table[key])
-		if !ok {
-			return source, false
+		text, isText := optionalString(table[key])
+		if !isText {
+			text = "\x01" + fmt.Sprint(table[key])
+			if key == "type" || key == "url" {
+				typed, text = false, ""
+			}
 		}
 		*field = text
+	}
+	_, urlIsText := table["url"].(string)
+	switch source.kind {
+	case "file", "directory":
+		if !urlIsText {
+			return source, typed, false
+		}
+	case "git":
+		if !urlIsText && pythonTrue(table["url"]) {
+			return source, typed, false
+		}
 	}
 	// Poetry 1.0 writes the commit it resolved as `reference`, and later versions as
 	// `resolved_reference`, keeping `reference` for the one requested.
 	if _, resolved := table["resolved_reference"]; !resolved {
 		source.reference = requested
 	}
-	_, hasURL := table["url"]
-	return source, hasURL || (source.kind != "file" && source.kind != "directory")
+	return source, typed, true
 }
 
 // poetryLocation reads a package's source as a kind and a host, with the source as written as its

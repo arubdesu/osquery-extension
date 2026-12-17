@@ -66,8 +66,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"format, or are not structured as the format writes an entry, and are not listed",
 	warnValuesDropped: "values in this lock file, a package's location, file hashes or group " +
 		"names, or a uv.lock package's relationship, dependency type or groups from a manifest " +
-		"requirement that may name another package of that name, or none, are outside their " +
-		"grammar, longer than this table reports, or contain a known credential format, a query, " +
+		"requirement that may name another package of that name, or none, or a poetry.lock " +
+		"package's dependency type or groups, are outside their grammar or of a type the tool " +
+		"keeps without reading, longer than this table reports, or contain a known credential format, a query, " +
 		"a password or a user name other than git, or are a host the tool may not fetch the " +
 		"package from, so they are not reported, and the packages are listed without them, and a " +
 		"location's kind and host are still reported when they pass their checks",

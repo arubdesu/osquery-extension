@@ -932,7 +932,7 @@ func TestPoetryVersions(t *testing.T) {
 			"malformed"},
 		"1.1 with no shared files": {poetryLock("1.1", poetryPackage("requests", "2.32.3")), "malformed"},
 		"a hash not a string": {poetryLock("2.1", strings.Replace(body, `hash = "`+sdistHash+`"`,
-			"hash = 1", 1)), "malformed"},
+			"hash = 1", 1)), "read"},
 	} {
 		result := parsePoetry([]byte(testCase.content))
 		got := "read"
@@ -2383,6 +2383,101 @@ func TestPoetrySharedFileDotParts(t *testing.T) {
 			`[{file = "wheel-1.0-py3-none-any.whl", hash = "` + sdistHash + `"}]` + "\n"))
 		if entry, listed := byName(result)["wheel@1.0"]; !listed || !entry.HashesRecorded {
 			t.Errorf("%s: %+v, want wheel@1.0 with hashes recorded", location, result)
+		}
+	}
+}
+
+// TestPoetryFieldsPoetryKeeps: Poetry 2.5.3 keeps `optional`, `files` and the source's other
+// fields without checking them and never reads `category`, and reads `groups` with Python's
+// `set`, so a value of another type is listed, with the column it would give withheld and counted,
+// while a value Poetry fails on still makes the file malformed.
+func TestPoetryFieldsPoetryKeeps(t *testing.T) {
+	hash := "sha256:" + strings.Repeat("0", 64)
+	type want struct {
+		malformed bool
+		groups    []string
+		depType   string
+		kind      string
+		host      string
+		hashes    []string
+		dropped   int
+	}
+	for name, testCase := range map[string]struct {
+		lock string
+		want want
+	}{
+		"optional 0": {poetryLock("2.1", strings.Replace(poetryPackage("foo", "1.0",
+			`groups = ["main"]`, `files = []`), "optional = false", "optional = 0", 1)),
+			want{groups: []string{"main"}, kind: kindRemote, dropped: 1}},
+		"optional 0 in dev": {poetryLock("2.1", strings.Replace(poetryPackage("foo", "1.0",
+			`groups = ["dev"]`, `files = []`), "optional = false", "optional = 0", 1)),
+			want{groups: []string{"dev"}, depType: dependencyTypeDev, kind: kindRemote}},
+		"groups table": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = { main = 1 }`,
+			`files = []`)), want{groups: []string{"main"}, depType: dependencyTypeProd,
+			kind: kindRemote}},
+		"groups string": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = "main"`,
+			`files = []`)), want{groups: []string{"a", "i", "m", "n"}, depType: dependencyTypeDev,
+			kind: kindRemote}},
+		"groups number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = 1`,
+			`files = []`)), want{malformed: true}},
+		"groups list of numbers": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = [1]`,
+			`files = []`)), want{malformed: true}},
+		"category number": {poetryLock("2.0", poetryPackage("foo", "1.0", `category = 123`,
+			`files = []`)), want{kind: kindRemote, dropped: 2}},
+		"files number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = 123`)), want{groups: []string{"main"}, depType: dependencyTypeProd,
+			kind: kindRemote, dropped: 1}},
+		"files hash number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = [{file = "foo-1.0-py3-none-any.whl", hash = "`+hash+`"}, `+
+				`{file = "foo-1.0.tar.gz", hash = 123}]`)), want{groups: []string{"main"},
+			depType: dependencyTypeProd, kind: kindRemote, hashes: []string{hash}, dropped: 1}},
+		"shared files number": {poetryLock("1.1", poetryPackage("foo", "1.0",
+			`category = "main"`)) + "[metadata.files]\nfoo = 123\n", want{groups: []string{"main"},
+			depType: dependencyTypeProd, kind: kindRemote, dropped: 1}},
+		"shared hash number": {poetryLock("1.1", poetryPackage("foo", "1.0",
+			`category = "main"`)) + "[metadata.files]\nfoo = [{file = \"foo-1.0.tar.gz\", hash = 123}]\n",
+			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote, dropped: 1}},
+		"shared files number for a file source": {poetryLock("1.1", poetryPackage("foo", "1.0",
+			`category = "main"`, "[package.source]\ntype = \"file\"\nurl = \"foo-1.0.tar.gz\"")) +
+			"[metadata.files]\nfoo = 123\n", want{malformed: true}},
+		"legacy url number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\ntype = \"legacy\"\nurl = 123")),
+			want{groups: []string{"main"}, depType: dependencyTypeProd, dropped: 1}},
+		"git url false": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\ntype = \"git\"\nurl = false")),
+			want{groups: []string{"main"}, depType: dependencyTypeProd, dropped: 1}},
+		"type number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\ntype = 123\nurl = 456")),
+			want{groups: []string{"main"}, depType: dependencyTypeProd, dropped: 1}},
+		"subdirectory number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\ntype = \"url\"\nurl = \"https://example.com/foo-1.0.tar.gz\"\n"+
+				"subdirectory = 123")), want{groups: []string{"main"}, depType: dependencyTypeProd,
+			kind: kindRemote, host: "example.com"}},
+		"git url number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\ntype = \"git\"\nurl = 1")), want{malformed: true}},
+		"directory url number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
+			`files = []`, "[package.source]\ntype = \"directory\"\nurl = 1")), want{malformed: true}},
+		"package empty table":  {"package = {}\n" + poetryLock("2.1"), want{}},
+		"package false in 2.0": {"package = false\n" + poetryLock("2.0"), want{}},
+		"package false in 2.1": {"package = false\n" + poetryLock("2.1"), want{malformed: true}},
+	} {
+		result := parsePoetry([]byte(testCase.lock))
+		if result.Malformed != testCase.want.malformed {
+			t.Errorf("%s: malformed %v, want %v", name, result.Malformed, testCase.want.malformed)
+			continue
+		}
+		if testCase.want.malformed || strings.HasPrefix(name, "package ") {
+			if len(result.Entries) != 0 {
+				t.Errorf("%s: %+v, want no entries", name, result)
+			}
+			continue
+		}
+		found, listed := byName(result)["foo@1.0"]
+		if !listed || !slices.Equal(found.Groups, testCase.want.groups) ||
+			found.DependencyType != testCase.want.depType || found.Kind != testCase.want.kind ||
+			found.Host != testCase.want.host || !slices.Equal(found.Hashes, testCase.want.hashes) ||
+			result.DroppedValues != testCase.want.dropped {
+			t.Errorf("%s: %+v, want %+v", name, result, testCase.want)
 		}
 	}
 }
