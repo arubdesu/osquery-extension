@@ -315,7 +315,7 @@ Every file is read the way every file in this family of tables is: from the acco
 | `.git/FETCH_HEAD` | 1 MiB | the clone lists nothing, with a `precommit_git_file_unreadable` row |
 | `.git/HEAD` | 1 KiB | as for FETCH_HEAD |
 | `.install_state_v1` | 64 KiB | the environment is undecided and not listed, with a `precommit_clone_incomplete` row, and the clone's rows are incomplete |
-| hook rows in one query | 50,000 | the user being read stops: the project or the clone it stops in keeps the rows that fit, marked incomplete, no clone after it is read, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
+| hook rows in one query | 50,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, and no project after it is read. The cache is read whole after the projects and its rows count against the cap together: when they do not all fit, the cache rows that fit are kept, all marked incomplete. A `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
 | bytes of hook rows in one query, each row measured as the table reports it, at the most it takes as a JSON object | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 | recorded projects per account, and the client lists | as in [go_modules](../go_modules/README.md#size-caps) | as in go_modules |
 
@@ -323,7 +323,7 @@ The YAML parser builds a tree of the whole document, which takes up to about 130
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read, and before each clone in the cache and each hook environment's install state in a clone, and it does not interrupt an operation already under way. The cache is read after the projects, so a budget the projects use up leaves the cache unread, with a `budget_exhausted_during_home` row. A clone the budget stops partway lists the environments read so far, marked incomplete, with that row and its `cache_path`, and no clone after it is read.
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read, and before each clone in the cache and each hook environment's install state in a clone, and it does not interrupt an operation already under way. The cache is read after the projects, so a budget the projects use up leaves the cache unread, with a `budget_exhausted_during_home` row. The budget is also checked before the cache directory is listed. A clone the budget stops partway lists the environments read so far, marked incomplete, no clone after it is read, and a `budget_exhausted_during_home` or `cancelled_during_home` row with an empty `cache_path` reports the stop.
 
 ## Accounts that share a home
 

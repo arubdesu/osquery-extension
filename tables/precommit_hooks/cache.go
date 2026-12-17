@@ -2,13 +2,11 @@ package precommit_hooks
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -83,53 +81,51 @@ var environmentDirs = map[string]string{
 }
 
 // cacheRows lists one row per installed hook environment in each clone in an account's
-// pre-commit store, and one row for a clone with none, passing each clone's rows to emit as it
-// reads them and stopping when emit returns false. It is the scanner's HomeRows.
-func cacheRows(ctx context.Context, account fsscan.UserHome, _ fsscan.ErrClass,
-	deadline time.Time, emit func([]row) bool) {
-	home, owner := account.Path, account.OwnerID()
+// pre-commit store, and one row for a clone with none. It is the scanner's HomeRows. Its rows
+// keep an empty ProjectPath, because they belong to no project, so it reads nothing when a
+// project_path constraint does not name the empty path. It calls scope.Continue before the
+// store's listing, before each clone and before each environment's install state, and once that
+// returns false stops: the scan then reports the stop.
+func cacheRows(scope projectscan.HomeScope) []row {
+	if !scope.Wanted("") || !scope.Continue() {
+		return nil
+	}
+	home, owner := scope.Home, scope.Owner
 	names, links, truncated, err := fsscan.ListSubdirNames(home, cacheRel, maxCacheEntries)
 	if err != nil {
-		emit([]row{{Warning: projectscan.Warning{Code: warnCacheUnreadable,
-			Class: fsscan.ClassifyError(err)}}})
-		return
+		return []row{{Warning: projectscan.Warning{Code: warnCacheUnreadable,
+			Class: fsscan.ClassifyError(err)}}}
 	}
-	if links > 0 && !emit([]row{{Warning: projectscan.Warning{Code: warnCacheLinks, Count: links}}}) {
-		return
+	var rows []row
+	if links > 0 {
+		rows = append(rows, row{Warning: projectscan.Warning{Code: warnCacheLinks, Count: links}})
 	}
-	if truncated && !emit([]row{{Warning: projectscan.Warning{Code: warnCacheTruncated,
-		Limit: maxCacheEntries}}}) {
-		return
+	if truncated {
+		rows = append(rows, row{Warning: projectscan.Warning{Code: warnCacheTruncated,
+			Limit: maxCacheEntries}})
 	}
 	for _, name := range names {
 		if !cloneNameRe.MatchString(name) {
 			continue
 		}
-		if !fsscan.BudgetRemains(ctx, deadline) {
-			emit([]row{{Warning: projectscan.Warning{Code: budgetCode(ctx)}}})
-			return
+		if !scope.Continue() {
+			break
 		}
-		rows, stopped := cloneRows(ctx, deadline, home, owner, filepath.Join(cacheRel, name))
-		if !emit(rows) || stopped {
-			return
+		cloned, stopped := cloneRows(scope.Continue, home, owner, filepath.Join(cacheRel, name))
+		rows = append(rows, cloned...)
+		if stopped {
+			break
 		}
 	}
-}
-
-// budgetCode is the warning for a read stopped by the query budget or a cancelled query.
-func budgetCode(ctx context.Context) projectscan.Code {
-	if ctx.Err() != nil {
-		return projectscan.WarnCancelledInHome
-	}
-	return projectscan.WarnBudgetExhaustedInHome
+	return rows
 }
 
 // cloneRows lists one clone. A finding about one of its files is a row with the clone's path, and
 // the clone's rows read scan_complete = 0. A clone whose git files pre-commit and git would not
-// have written lists nothing. The budget is checked before each environment's install state is
-// read, and stopped is set when it ran out, with a finding and the environments read so far.
-func cloneRows(ctx context.Context, deadline time.Time, home, owner, cloneRel string) (
-	rows []row, stopped bool) {
+// have written lists nothing. proceed, HomeScope.Continue, is called before each environment's
+// install state is read, and stopped is set when it returned false, with the environments read so
+// far, incomplete.
+func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, stopped bool) {
 	cachePath := filepath.Join(home, cloneRel)
 	note := func(file string, w projectscan.Warning) []row {
 		return []row{{SourceFile: file, Entry: hookEntry{CachePath: cachePath}, Warning: w}}
@@ -179,11 +175,6 @@ func cloneRows(ctx context.Context, deadline time.Time, home, owner, cloneRel st
 	}
 	dropped, unread := 0, false
 	for _, name := range names {
-		if !fsscan.BudgetRemains(ctx, deadline) {
-			stopped = true
-			findings = append(findings, note("", projectscan.Warning{Code: budgetCode(ctx)})...)
-			break
-		}
 		language, version, isEnvironment := environmentOf(name)
 		if !isEnvironment {
 			// An environment directory with an empty version is the first directory of one whose
@@ -192,6 +183,10 @@ func cloneRows(ctx context.Context, deadline time.Time, home, owner, cloneRel st
 			// look.
 			unread = unread || isPathEnvironment(name)
 			continue
+		}
+		if !proceed() {
+			stopped = true
+			break
 		}
 		envRel := filepath.Join(cloneRel, name)
 		isInstalled, known := installed(home, owner, envRel)
@@ -219,7 +214,7 @@ func cloneRows(ctx context.Context, deadline time.Time, home, owner, cloneRel st
 	if len(rows) == 0 {
 		rows = []row{{Entry: entry}}
 	}
-	complete := len(findings) == 0
+	complete := len(findings) == 0 && !stopped
 	for index := range rows {
 		rows[index].ScanComplete = complete
 	}

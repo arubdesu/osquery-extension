@@ -1,13 +1,11 @@
 package precommit_hooks
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -125,32 +123,52 @@ func TestInstallStateV1(t *testing.T) {
 }
 
 // TestCloneStopsWhenTheBudgetRunsOut: a clone whose read the query budget or a cancellation
-// stops before an environment's install state is read lists what it read, incomplete, with the
-// warning for the stop, and reports that it stopped, so no further clone is read.
+// stops before an environment's install state is read lists what it read, incomplete, and
+// reports that it stopped, so no further clone is read. The scan reports the stop itself.
 func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
 	cloneRel := filepath.Join(cacheRel, "repoaaaaaaaa")
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	for name, testCase := range map[string]struct {
-		ctx      context.Context
-		deadline time.Time
-		code     projectscan.Code
-	}{
-		"cancelled": {cancelled, time.Now().Add(time.Hour), projectscan.WarnCancelledInHome},
-		"budget":    {context.Background(), time.Now(), projectscan.WarnBudgetExhaustedInHome},
-	} {
-		rows, stopped := cloneRows(testCase.ctx, testCase.deadline, home, "", cloneRel)
-		if !stopped || len(rows) != 2 || rows[0].Entry.Language != "" || rows[0].ScanComplete ||
-			rows[1].Warning.Code != testCase.code {
-			t.Errorf("%s: rows = %+v, stopped %v, want the clone incomplete and %s", name, rows,
-				stopped, testCase.code)
-		}
+	rows, stopped := cloneRows(func() bool { return false }, home, "", cloneRel)
+	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
+		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
-	rows, stopped := cloneRows(context.Background(), time.Now().Add(time.Hour), home, "", cloneRel)
+	rows, stopped = cloneRows(func() bool { return true }, home, "", cloneRel)
 	if stopped || len(rows) != 1 || rows[0].Entry.Language != "python" || !rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the environment listed in full", rows, stopped)
+	}
+}
+
+// TestCacheRowsFollowTheScope: the cache is not read when the scope does not want the empty
+// project path, nor when Continue refuses the first read, and a refusal after the first clone
+// leaves the next clone unread.
+func TestCacheRowsFollowTheScope(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n", "node_env-default")
+	all := func(string) bool { return true }
+	always := func() bool { return true }
+	if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: func(dir string) bool {
+		return dir != ""
+	}, Continue: always}); len(rows) != 0 {
+		t.Errorf("rows = %+v, want none for a scope that does not want the empty path", rows)
+	}
+	if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: all,
+		Continue: func() bool { return false }}); len(rows) != 0 {
+		t.Errorf("rows = %+v, want none when the first read is refused", rows)
+	}
+	if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: all,
+		Continue: always}); len(rows) != 2 || !rows[0].ScanComplete || !rows[1].ScanComplete {
+		t.Errorf("rows = %+v, want both clones listed in full", rows)
+	}
+	// The store's listing, the first clone and its one environment are allowed.
+	allowed := 3
+	rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
+		allowed--
+		return allowed >= 0
+	}})
+	if len(rows) != 1 || rows[0].Entry.Language != "python" || !rows[0].ScanComplete {
+		t.Errorf("rows = %+v, want only the first clone, complete", rows)
 	}
 }
 
