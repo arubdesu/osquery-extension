@@ -48,7 +48,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"the version its files state, is not reported",
 	warnVersionDiffers: "a distribution in this folder has names or files that state different " +
 		"versions, so the versions that disagree are not reported",
-	warnDistsElsewhere: "this distribution folder is stored with a cloud storage provider, or on " +
-		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
-		"distributions in it are not listed",
+	warnDistsElsewhere: "recorded project distributions in this folder are stored with a cloud " +
+		"storage provider, or on a network or userspace filesystem unlike this account's home, and " +
+		"were not read, so they are not listed",
 })

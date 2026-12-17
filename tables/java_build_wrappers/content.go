@@ -45,11 +45,15 @@ const (
 )
 
 var (
-	// launcherJarRe is the name BootstrapMainStarter.findLauncherJar matches in lib at v9.9.4.
-	launcherJarRe = regexp.MustCompile(`^gradle-launcher-.*\.jar$`)
+	// launcherJarRe is the name BootstrapMainStarter.findLauncherJar matches in lib at v9.9.4,
+	// `gradle-launcher-.*\.jar`, where Java's . matches any character but a line terminator.
+	launcherJarRe = regexp.MustCompile(`^gradle-launcher-[^\n\r\x{85}\x{2028}\x{2029}]*\.jar$`)
+	// gradleJarVersionRe is a jar whose name states the distribution's base version: the
+	// launcher and the receipt jars.
+	gradleJarVersionRe = regexp.MustCompile(`^gradle-(?:launcher|base-services|version-info|core)-(\d.*)\.jar$`)
 	// receiptJarPrefixes are WrapperDistributionCleanupAction's, in its order.
 	receiptJarPrefixes = []string{"gradle-base-services", "gradle-version-info", "gradle-core"}
-	mavenCoreJarRe     = regexp.MustCompile(`^maven-core-.+\.jar$`)
+	mavenCoreJarRe     = regexp.MustCompile(`^maven-core-(.+)\.jar$`)
 	// distributionNameRe is the form of a distribution name this table reports.
 	distributionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	// jwtHeadRe is a JWT's header and payload, which a name is when removing the extension cut
@@ -65,6 +69,12 @@ type distributionContent struct {
 	// differs is set when two markers state different versions, and undecided when a marker
 	// could not be read or is not in the version grammar.
 	differs, undecided bool
+	// inner is the version the top directory's name states, and jars the versions the names of
+	// the jars that name one state, each only when it is in the tool's version grammar, so a
+	// custom name such as gradle-internal states none. They are compared with the name's version
+	// whether or not a receipt is read.
+	inner string
+	jars  []string
 }
 
 // validDistributionName reports whether a distribution's name, the last segment of a URL's path
@@ -97,8 +107,15 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		if launcherJarRe.MatchString(name) {
 			launchers++
 		}
+		if match := gradleJarVersionRe.FindStringSubmatch(name); match != nil &&
+			gradleVersionRe.MatchString(match[1]) {
+			content.jars = append(content.jars, match[1])
+		}
 	}
 	content.launcher = launchers == 1
+	if stated, named := strings.CutPrefix(inner, "gradle-"); named && gradleVersionRe.MatchString(stated) {
+		content.inner = stated
+	}
 	for _, prefix := range receiptJarPrefixes {
 		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-\d.+\.jar$`)
 		var jars []string
@@ -140,9 +157,6 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		} else if jarVersion != versionBase && jarVersion != version {
 			content.differs = true
 		}
-		if stated, named := strings.CutPrefix(inner, "gradle-"); named && stated != version {
-			content.differs = true
-		}
 		if !content.differs {
 			content.version = version
 		}
@@ -163,10 +177,16 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.undecided = true
 		return content
 	}
+	if stated, named := strings.CutPrefix(inner, "apache-maven-"); named && mavenVersionRe.MatchString(stated) {
+		content.inner = stated
+	}
 	var jars []string
 	for _, name := range names {
-		if mavenCoreJarRe.MatchString(name) {
+		if match := mavenCoreJarRe.FindStringSubmatch(name); match != nil {
 			jars = append(jars, name)
+			if mavenVersionRe.MatchString(match[1]) {
+				content.jars = append(content.jars, match[1])
+			}
 		}
 	}
 	switch {
@@ -187,15 +207,8 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.undecided = true
 		return content
 	}
-	if strings.TrimSuffix(strings.TrimPrefix(jars[0], "maven-core-"), ".jar") != version {
-		content.differs = true
-	}
-	if stated, named := strings.CutPrefix(inner, "apache-maven-"); named && stated != version {
-		content.differs = true
-	}
-	if !content.differs {
-		content.version = version
-	}
+	// The jar's name and the top directory's name are compared with the version by inspect.
+	content.version = version
 	return content
 }
 

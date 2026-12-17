@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -120,6 +121,7 @@ const (
 // TestListsProjectWrappers: a project with both wrappers has one row each, with every column the
 // table reports.
 func TestListsProjectWrappers(t *testing.T) {
+	skipWithoutMD5(t)
 	home, project := projectWith(t, map[string]string{gradlePropertiesFile: gradleProperties,
 		gradleJarFile: syntheticJar, mavenPropertiesFile: mavenProperties})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -159,6 +161,7 @@ func TestListsProjectWrappers(t *testing.T) {
 // TestAJarNotReadMakesTheRowIncomplete: a jar over the size cap is a finding about the jar, and
 // the wrapper row beside it is listed without a jar hash, incomplete.
 func TestAJarNotReadMakesTheRowIncomplete(t *testing.T) {
+	skipWithoutMD5(t)
 	home, _ := projectWith(t, map[string]string{gradlePropertiesFile: gradleProperties,
 		gradleJarFile: strings.Repeat("x", maxFileSize+1)})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -290,7 +293,9 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		"gradle 8.6  all gradle-8.6-all abc123 0 1 home .gradle/wrapper/dists",
 		// Without the launcher jar Gradle does not reuse the directory.
 		"gradle 8.7  bin gradle-8.7-bin jkl012 0 1 home .gradle/wrapper/dists",
-		"maven  3.9.11  corp-maven 0a0b0c0d 1 1 home .m2/wrapper/dists",
+		// The only-script mvnw names its directory from the text past the URL's last /, query
+		// included, so a name outside the official rule is not reported.
+		"maven  3.9.11   0a0b0c0d 1 0 home .m2/wrapper/dists",
 		"maven 3.9.6 3.9.6 bin apache-maven-3.9.6-bin 1a2b3c4d 1 1 home .m2/wrapper/dists",
 		"maven 3.9.9   apache-maven-3.9.9 7f8e9d0c 1 1 home .m2/wrapper/dists",
 	}
@@ -350,7 +355,8 @@ func TestDistributionFilesThatDoNotSettleAVersion(t *testing.T) {
 			r["distribution_version"], r["installed"], r["scan_complete"]}, " "))
 	}
 	sort.Strings(got)
-	want := []string{"0a0b0c0d   1 0", "aaa111 8.5  1 0", "bbb222 8.5  1 0", "ccc333 8.5  0 1"}
+	// aaa111's receipt jars are named 8.5 and 8.5.1, which state different versions.
+	want := []string{"0a0b0c0d   1 0", "aaa111   1 0", "bbb222 8.5  1 0", "ccc333 8.5  0 1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -501,7 +507,8 @@ func TestGradleVersionsThatDisagree(t *testing.T) {
 		}
 		g = ".gradle/wrapper/dists/" + name + "/"
 		layout[g+hash+"/"+name+".zip.ok"] = ""
-		layout[g+hash+"/"+dir+"/lib/gradle-launcher-8.5.jar"] = ""
+		base := strings.TrimSuffix(strings.TrimPrefix(jar, "gradle-base-services-"), ".jar")
+		layout[g+hash+"/"+dir+"/lib/gradle-launcher-"+base+".jar"] = ""
 		layout[g+hash+"/"+dir+"/lib/"+jar] = jarWith(t, gradleReceiptEntry, receipt)
 	}
 	add("aaa111", "gradle-8.5.1", "gradle-base-services-8.5.1.jar", "baseVersion=8.5.1\nversionNumber=8.5.1\n")
@@ -567,5 +574,168 @@ func TestADistributionStoredElsewhereIsDescriptive(t *testing.T) {
 	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
 	if strings.Join(got, ",") != "aaa111 0 1" || !strings.Contains(found, warnSentences[warnDistsElsewhere]) {
 		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestScriptLayoutNameFromAQuery: the only-script mvnw names its directory from the text past the
+// URL's last /, so for https://h/a.zip?token=/private123-bin.zip it creates private123. A name in
+// that layout outside the official rule is not reported, and is counted in values_dropped.
+func TestScriptLayoutNameFromAQuery(t *testing.T) {
+	got, found := homeRows(t, map[string]string{
+		".m2/wrapper/dists/private123/d860c766/bin/mvn":         "#!/bin/sh",
+		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin/mvn": "#!/bin/sh",
+	}, "distribution_name", "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != " d860c766 1 0,apache-maven-3.9.6 1a1a1a1a 1 1" ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=1]") || strings.Contains(found, "private123") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestGradleMarkerNamesTheArchive: Gradle opens `<file>.ok` for the URL's file name, which the
+// lock `<file>.lck` names, so a marker for another file name does not prove installation, and a
+// name the directory's name cannot be derived from never does.
+func TestGradleMarkerNamesTheArchive(t *testing.T) {
+	layout := map[string]string{}
+	for hash, files := range map[string][]string{
+		"aaa111": {"gradle-8.5-bin.zip.lck", "gradle-8.5-bin.ok"},
+		"bbb222": {"gradle-8.5-bin.zip.lck", "gradle-8.5-bin.rar.ok"},
+		"ccc333": {"gradle-8.5-bin.zip.lck", "gradle-8.5-bin.zip.ok"},
+		// Without a lock, any file name the directory's name derives from counts.
+		"ddd444": {"gradle-8.5-bin.rar.ok"},
+	} {
+		dir := ".gradle/wrapper/dists/gradle-8.5-bin/" + hash + "/"
+		for _, file := range files {
+			layout[dir+file] = ""
+		}
+		maps.Copy(layout, gradleLib(t, dir+"gradle-8.5", "8.5", "8.5"))
+	}
+	layout[".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6-bin"] = "no extension"
+	layout[".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6"] = "/"
+	got, _ := homeRows(t, layout, "distribution_hash", "installed")
+	if strings.Join(got, ",") != "1a1a1a1a 0,aaa111 0,bbb222 0,ccc333 1,ddd444 1" {
+		t.Errorf("rows = %v", got)
+	}
+}
+
+// caseInsensitive reports whether the filesystem under dir matches names in any case.
+func caseInsensitive(t *testing.T, dir string) bool {
+	testutil.WriteFile(t, filepath.Join(dir, "probe"), "")
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+// TestCaseOfMarkerAndCommand: the marker and the command are opened by the path Java and the
+// script open, so a filesystem that matches names in any case decides, as it does for them.
+func TestCaseOfMarkerAndCommand(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	layout := map[string]string{
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.OK": "",
+		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/BIN/MVN":             "#!/bin/sh",
+	}
+	maps.Copy(layout, gradleLib(t, ".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5", "8.5", "8.5"))
+	homeLayout(t, home, layout)
+	want := "0"
+	if caseInsensitive(t, home) {
+		want = "1"
+	}
+	got, _ := homeRowsIn(t, home, "distribution_hash", "installed")
+	if strings.Join(got, ",") != "1a1a1a1a "+want+",aaa111 "+want {
+		t.Errorf("rows = %v, want installed %s", got, want)
+	}
+}
+
+// TestMvndLayouts: the scripts run mvnd.sh or mvnd.cmd for a maven-mvnd- name, so bin/mvn alone
+// does not install it, a custom maven-mvnd- name is mvnd with no version, and a jar layout whose
+// one directory is named mvn is read as Maven.
+func TestMvndLayouts(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	got, _ := homeRows(t, map[string]string{
+		m + "maven-mvnd-1.0.2-linux-amd64/394eba24/bin/mvn":              "#!/bin/sh",
+		m + "maven-mvnd-corp-linux-amd64/0a0b0c0d/bin/mvnd.sh":           "#!/bin/sh",
+		m + "maven-mvnd-corp-linux-amd64/0a0b0c0d/mvn/bin":               "/",
+		m + "apache-maven-3.9.6-bin/1b1b1b1b/apache-maven-3.9.6-bin.zip": "zip",
+		m + "apache-maven-3.9.6-bin/1b1b1b1b/mvn/lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry,
+			"version=3.9.6\n"),
+	}, "distribution_hash", "tool", "version", "distribution_version", "installed")
+	want := []string{"0a0b0c0d mvnd   1", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestVersionStatementsWithoutAReceipt: a jar or top directory that states another version
+// clears both versions whether or not a receipt is read, and a top directory whose name has no
+// version, such as gradle-internal, states none.
+func TestVersionStatementsWithoutAReceipt(t *testing.T) {
+	g, m := ".gradle/wrapper/dists/gradle-8.5-bin/", ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	layout := map[string]string{}
+	for _, hash := range []string{"aaa111", "bbb222", "ccc333", "ddd444", "eee555", "fff666"} {
+		layout[g+hash+"/gradle-8.5-bin.zip.ok"] = ""
+	}
+	// A launcher named 8.4 beside an 8.5 receipt.
+	maps.Copy(layout, gradleLib(t, g+"aaa111/gradle-8.5", "8.5", "8.5"))
+	delete(layout, g+"aaa111/gradle-8.5/lib/gradle-launcher-8.5.jar")
+	layout[g+"aaa111/gradle-8.5/lib/gradle-launcher-8.4.jar"] = ""
+	// A core jar named 8.4 with its own receipt beside the base-services one.
+	maps.Copy(layout, gradleLib(t, g+"bbb222/gradle-8.5", "8.5", "8.5"))
+	layout[g+"bbb222/gradle-8.5/lib/gradle-core-8.4.jar"] = jarWith(t, gradleReceiptEntry, "baseVersion=8.4\nversionNumber=8.4\n")
+	// gradle-8.4 under gradle-8.5-bin with no receipt.
+	layout[g+"ccc333/gradle-8.4/lib/gradle-launcher-8.4.jar"] = ""
+	// A top directory with no version in its name.
+	maps.Copy(layout, gradleLib(t, g+"ddd444/gradle-internal", "8.5", "8.5"))
+	// A launcher with a line break in its name, which Java's . does not match, beside the real
+	// one and alone.
+	maps.Copy(layout, gradleLib(t, g+"eee555/gradle-8.5", "8.5", "8.5"))
+	if runtime.GOOS != "windows" {
+		layout[g+"eee555/gradle-8.5/lib/gradle-launcher-a\rb.jar"] = ""
+		layout[g+"fff666/gradle-8.5/lib/gradle-launcher-a\rb.jar"] = ""
+	}
+	layout[m+"1a1a1a1a/apache-maven-3.9.6-bin.zip"] = "zip"
+	layout[m+"1a1a1a1a/apache-maven-3.9.5/bin"] = "/"
+	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
+		"scan_complete")
+	want := []string{"1a1a1a1a   1 0", "aaa111   1 0", "bbb222   1 0", "ccc333   1 0", "ddd444 8.5 8.5 1 1",
+		"eee555 8.5 8.5 1 1", "fff666 8.5  0 1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") || !strings.Contains(found, warnSentences[warnVersionDiffers]) {
+		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
+	}
+}
+
+// stopAfter returns a HomeScope over home whose Continue returns false once stop reports true.
+func stopAfter(home string, stop func() bool) projectscan.HomeScope {
+	return projectscan.HomeScope{Home: home, Wanted: func(string) bool { return true },
+		Continue: func() bool { return !stop() }}
+}
+
+// TestAStopBeforeAListing: a stop after the folder's probe lists nothing, and a stop inside a
+// distribution directory counts none of its values as dropped, since its row is not listed.
+func TestAStopBeforeAListing(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{".gradle/wrapper/dists/gradle-8.5-bin/NOT_A_HASH/gradle-8.5": "/"})
+	saved := listSubdirNames
+	t.Cleanup(func() { listSubdirNames = saved })
+	var listings []string
+	listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+		listings = append(listings, filepath.ToSlash(rel))
+		return saved(base, rel, limit)
+	}
+	calls := 0
+	rows := distributionRows(stopAfter(home, func() bool { calls++; return calls > 1 }))
+	if len(rows) != 0 || len(listings) != 0 {
+		t.Errorf("stop after the probe: rows %v, listings %v", rows, listings)
+	}
+
+	listings, calls = nil, 0
+	rows = distributionRows(stopAfter(home, func() bool {
+		hashesListed := slices.Contains(listings, ".gradle/wrapper/dists/gradle-8.5-bin")
+		if hashesListed {
+			calls++
+		}
+		return calls > 1
+	}))
+	for _, r := range rows {
+		if r.Entry.Listed() || r.Warning.Code == warnValuesDropped {
+			t.Errorf("stop inside a distribution: row %+v", r)
+		}
 	}
 }
