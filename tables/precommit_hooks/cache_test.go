@@ -501,7 +501,14 @@ func TestParseFetchHead(t *testing.T) {
 		// git writes no note for HEAD.
 		{commitA + "\t\thttps://example.com/x\n", kindRemote, "example.com", "HEAD", 0, true},
 		{commitA + "\tnot-for-merge\thttps://example.com/x\n", kindRemote, "example.com", "", 0, true},
+		// One for-merge line among tags, as a shallow fetch with remote.origin.tagOpt --tags
+		// writes, gives its revision, which cloneRows keeps only for a shallow clone.
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\tnot-for-merge\ttag 'v2' of https://example.com/x\n",
+			kindRemote, "example.com", "v1", 0, true},
+		{commitB + "\tnot-for-merge\ttag 'v2' of https://example.com/x\n" + commitA + "\t\tbranch 'main' of https://example.com/x\n",
+			kindRemote, "example.com", "main", 0, true},
+		// Two for-merge lines give no revision.
+		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\t\ttag 'v2' of https://example.com/x\n",
 			kindRemote, "example.com", "", 0, true},
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\t\ttag 'v2' of https://example.com/y\n",
 			"", "", "", 0, false},
@@ -547,6 +554,29 @@ func TestParseFetchHead(t *testing.T) {
 			record.rev != testCase.rev || record.dropped != testCase.dropped {
 			t.Errorf("parseFetchHead(%q) = %+v, %v; want %s %q %q %d %v", testCase.data, record, ok,
 				testCase.kind, testCase.host, testCase.rev, testCase.dropped, testCase.ok)
+		}
+	}
+}
+
+// TestTheForMergeLineAmongTags: a FETCH_HEAD with one for-merge line and not-for-merge tags, as a
+// shallow fetch with remote.origin.tagOpt --tags writes, gives the revision only when .git/shallow
+// shows the fetch was shallow, because the fetch of every ref after a failed shallow fetch can
+// mark a configured branch for merge too.
+func TestTheForMergeLineAmongTags(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	fetchHead := commitA + "\t\tbranch 'main' of https://example.com/x\n" +
+		commitB + "\tnot-for-merge\ttag 'v2' of https://example.com/x\n"
+	shallow := writeClone(t, home, "repoaaaaaaaa", fetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(shallow, ".git", "shallow"), commitA+"\n")
+	complete := writeClone(t, home, "repobbbbbbbb", fetchHead, commitA+"\n")
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
+			" "+r["warning"])
+	}
+	for clone, want := range map[string]string{shallow: "main 1 ", complete: " 1 "} {
+		if got := byPath[clone]; len(got) != 1 || got[0] != want {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
 		}
 	}
 }

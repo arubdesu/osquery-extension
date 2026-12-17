@@ -185,7 +185,7 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // cloneRows lists one clone. Every row has the clone's directory as its ProjectPath and its
 // CachePath. A finding about one of its files is a row too, and the clone's rows read
 // scan_complete = 0. A clone whose git files pre-commit and git would not have written lists
-// nothing. scope.Continue is called before FETCH_HEAD and HEAD are read, and a clone it stops
+// nothing. scope.Continue is called before FETCH_HEAD, .git/shallow and HEAD are read, and a clone it stops
 // there has no rows. It is called again before each environment directory's storage check, its
 // install state and the listing of a Python environment with no install state, and stopped is set
 // when it returned false, with the environments read so far, incomplete. room is the most listed rows it returns: once it has
@@ -238,6 +238,17 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		fetched, finding := readFetchHead(home, owner, cloneRel)
 		if finding != nil {
 			return append(findings, note(fetchHeadFile, *finding)...), false
+		}
+		if fetched.shallowOnly && fetched.rev != "" {
+			if !scope.Continue() {
+				return nil, true
+			}
+			if shallow, known := isShallow(home, cloneRel); !shallow {
+				fetched.rev = ""
+				if !known {
+					fetched.dropped++
+				}
+			}
 		}
 		if !scope.Continue() {
 			return nil, true
@@ -330,6 +341,18 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 	return append(rows, findings...), stopped
 }
 
+// isShallow reports whether a clone has .git/shallow, which git writes when a fetch with --depth
+// leaves out a commit's parents, and known is false when that could not be decided. pre-commit's
+// fetch after a failed shallow fetch has no --depth, so it writes none.
+func isShallow(home, cloneRel string) (shallow, known bool) {
+	file, err := fsscan.OpenBeneath(home, filepath.Join(cloneRel, ".git", "shallow"))
+	if err != nil {
+		return false, fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	}
+	_ = file.Close()
+	return true, true
+}
+
 // isLocalRepo reports whether a clone directory with no .git has setup.py, which
 // _make_local_repo in pre_commit/store.py writes in the directory it makes for local hooks.
 func isLocalRepo(home, cloneRel string) bool {
@@ -420,6 +443,9 @@ type fetchRecord struct {
 	// dropped counts values not reported: a revision outside its grammar, or a location with
 	// something that could be a credential or a host this table does not report.
 	dropped int
+	// shallowOnly is set when rev comes from the one for-merge line among others, which is the
+	// revision pre-commit asked for only when the fetch was shallow.
+	shallowOnly bool
 }
 
 // readFetchHead reads a clone's FETCH_HEAD. A file absent, unreadable or not in the form git
@@ -438,14 +464,17 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 }
 
 // parseFetchHead reads FETCH_HEAD. Every line must be in git's form and name the same location.
-// The revision is reported only when there is one line and it is for merge: the shallow fetch of
-// the one revision pre-commit asked for, which git marks for merge because the command line names
-// it (get_ref_map in builtin/fetch.c). The fetch of every ref after a failed shallow fetch marks
-// each not-for-merge. git writes the note as `branch '<name>' of `, `tag '<name>' of ` or
+// The revision is the one line marked for merge: the shallow fetch of the one revision pre-commit
+// asked for, which git marks for merge because the command line names it (get_ref_map in
+// builtin/fetch.c). A remote.origin.tagOpt of --tags adds a not-for-merge line for each tag to
+// that fetch, and then the revision is reported only when .git/shallow shows the fetch was the
+// shallow one (shallowOnly). The fetch of every ref after a failed shallow fetch marks each line
+// not-for-merge. git writes the note as `branch '<name>' of `, `tag '<name>' of ` or
 // `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
-// for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from the location
-// it writes (transport_anonymize_url), and writes a line break in it as `\n`. A host that ends the
-// location is not reported (endsAtHost), and a location with a bracket has no host (repoLocation).
+// for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from
+// the location it writes (transport_anonymize_url), and writes a line break in it as `\n`. A host
+// that ends the location is not reported (endsAtHost), and a location with a bracket has no host
+// (repoLocation).
 func parseFetchHead(data []byte) (fetchRecord, bool) {
 	text := strings.TrimSuffix(string(data), "\n")
 	if text == "" {
@@ -453,7 +482,7 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 	}
 	var record fetchRecord
 	var firstLocation string
-	lines, forMerge, ambiguous := 0, false, false
+	lines, forMerge, ambiguous, mergeAmbiguous := 0, 0, false, false
 	// Every line is matched, a blank one after the last line feed included.
 	for more := true; more; {
 		var line string
@@ -469,21 +498,29 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 			// git always writes the location it fetched from.
 			return fetchRecord{}, false
 		}
-		if lines == 0 {
-			firstLocation, record.rev, forMerge = location, rev, match[2] == ""
+		if match[2] == "" {
+			forMerge++
+			record.rev, mergeAmbiguous = rev, !clear
 			if clear && location == match[3] {
 				record.rev = "HEAD"
 			}
+		}
+		if lines == 0 {
+			firstLocation = location
 		} else if location != firstLocation {
 			return fetchRecord{}, false
 		}
 		lines++
 	}
-	if lines > 1 || !forMerge {
+	switch {
+	case forMerge != 1:
 		record.rev = ""
-	} else if ambiguous {
+	case mergeAmbiguous:
 		// The revision of the one for-merge line is not read.
+		record.rev = ""
 		record.dropped++
+	default:
+		record.shallowOnly = lines > 1
 	}
 	if ambiguous {
 		firstLocation = ""
