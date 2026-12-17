@@ -5,8 +5,10 @@
 // SHA-256, a Go binary's build information and, on macOS, the CDHash, signature kind, signing
 // identifier and Team ID its embedded code signature states.
 //
-// It answers which binary a command name in a user's configuration names, such as the
-// command_basename of an mcp_servers row, and whether two computers have the same build of it.
+// It finds the candidate binaries for a command name in a user's configuration, such as the
+// command_basename of an mcp_servers row, in the scanned directories, and whether two computers
+// have the same build of one. It does not know which directory a client searches first, so a
+// name in two directories is two rows, and neither is known to be the one that runs.
 // Nothing is executed: a binary's identity comes from reading its bytes, and its signature is
 // parsed from the file rather than by running codesign, so it is not verified (see pkg/machosig).
 //
