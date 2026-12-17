@@ -1,32 +1,88 @@
 package rust_packages
 
 import (
+	"errors"
 	"path/filepath"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
+// errStoredElsewhere is a member directory the storage checks refused, which is not read.
+var errStoredElsewhere = errors.New("member directory stored elsewhere")
+
 // expandProject is the scanner's Expand: beside a lock file with entries, it reads the root
 // Cargo.toml and the member manifests it names, and sets each entry's relationship and
-// dependency type and whether it is a workspace member.
+// dependency type and whether it is a workspace member. Before it lists a directory below the
+// project root or reads a manifest in one, it probes the directory as a Nearest search probes
+// one above the root: one in a cloud storage provider's folder, or on a network or userspace
+// filesystem the home is not on, is refused and not read, and the budget is checked again after
+// the probe.
 func expandProject(scope projectscan.ProjectScope, values []parseResult) []parseResult {
 	if len(values) < 2 || len(values[0].Entries) == 0 {
 		return values
 	}
+	state := &readerState{}
+	probed := map[string]error{}
+	probe := func(dir string) error {
+		if dir == "." {
+			return nil
+		}
+		if err, done := probed[dir]; done {
+			return err
+		}
+		err := probeMemberDir(scope, filepath.Join(scope.Project.Rel, dir), state)
+		probed[dir] = err
+		return err
+	}
 	reader := workspaceReader{
 		read: func(rel string) ([]byte, error) {
+			if err := probe(filepath.Dir(rel)); err != nil {
+				return nil, err
+			}
 			return fsscan.ReadProjectFile(scope.Home, scope.Project.Rel, rel,
 				seams.ReadOpts(maxLockfileSize, scope.Owner))
 		},
 		list: func(rel string) ([]string, int, bool, error) {
+			if err := probe(filepath.Clean(rel)); err != nil {
+				return nil, 0, false, err
+			}
 			return fsscan.ListSubdirNames(scope.Home, filepath.Join(scope.Project.Rel, rel), maxListingEntries)
 		},
-		more: scope.Continue,
-		root: filepath.Join(scope.Home, scope.Project.Rel),
+		more:  scope.Continue,
+		root:  filepath.Join(scope.Home, scope.Project.Rel),
+		state: state,
 	}
 	relate(&values[0], values[1], reader)
 	return values
+}
+
+// probeMemberDir checks the storage of one directory, relative to the home, as nearestAt in
+// pkg/projectscan checks a directory above a project. A refusal is recorded in state, and a stop
+// of the budget after the probe too. Any other failure is left for the read, which reports it.
+func probeMemberDir(scope projectscan.ProjectScope, dir string, state *readerState) error {
+	refuse := func(class fsscan.ErrClass) error {
+		if state.refusal == fsscan.ClassNone {
+			state.refusal = class
+		}
+		return errStoredElsewhere
+	}
+	if seams.UnderCloudStorage(dir) {
+		return refuse(fsscan.ClassCloudPlaceholder)
+	}
+	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, dir)); storage {
+	case fsscan.ClassCloudPlaceholder:
+		return refuse(storage)
+	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
+		if storage != scope.Storage {
+			return refuse(storage)
+		}
+	}
+	if !scope.Continue() {
+		state.halted = true
+		return errStoredElsewhere
+	}
+	return nil
 }
 
 // relate sets the lock file's relationships from the manifests. Each workspace member is matched
@@ -59,10 +115,14 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		return
 	}
 	found := findMembers(root, reader)
-	if found.stopped {
+	switch {
+	case found.stopped, reader.state != nil && reader.state.halted:
 		return
-	}
-	if found.verdict != manifestRead {
+	case reader.state != nil && reader.state.refusal != fsscan.ClassNone:
+		lock.manifestFindings = append(lock.manifestFindings,
+			projectscan.Warning{Code: warnMemberStoredElsewhere, Class: reader.state.refusal})
+		return
+	case found.verdict != manifestRead:
 		unresolved()
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -533,6 +536,64 @@ func TestWorkspaceReachesTheTable(t *testing.T) {
 	for _, r := range rows {
 		if r["package_name"] != "" && (r["scan_complete"] != "0" || r["relationship"] != "") {
 			t.Errorf("row = %v, want it incomplete with no relationship", r)
+		}
+	}
+}
+
+// TestMemberReadsPassTheStorageChecks: a member directory, or one a members pattern lists, on a
+// network or userspace filesystem the home is not on, or in a cloud storage provider's folder, is
+// probed before it is read and refused, and the rows have no relationship, are incomplete and
+// have a warning that says why.
+func TestMemberReadsPassTheStorageChecks(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "1.0.0", "", "idna"), lockPackage("member", "1.0.0", "", "serde"),
+		registryPackage("idna", "1.0.3"), registryPackage("serde", "1.0.200"))
+	for name, layout := range map[string]struct{ members, dir, refused string }{
+		"a member":          {`["member"]`, "member", "member"},
+		"a members pattern": {`["crates/*"]`, "crates/member", "crates"},
+	} {
+		home, project := projectWith(t, map[string]string{cargoLockFile: lockData,
+			cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[workspace]\nmembers = " +
+				layout.members + "\n[dependencies]\nidna = \"1\"\n"})
+		testutil.WriteFile(t, filepath.Join(project, filepath.FromSlash(layout.dir), cargoManifestFile),
+			"[package]\nname = \"member\"\nversion = \"1.0.0\"\n[dependencies]\nserde = \"1\"\n")
+		rel, err := filepath.Rel(home, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for refusal, set := range map[string]func(saved projectscan.Seams, probes *[]string){
+			"network": func(saved projectscan.Seams, probes *[]string) {
+				seams.ProbeProject = func(base, dir string) error {
+					*probes = append(*probes, dir)
+					if dir == filepath.Join(rel, layout.refused) {
+						return fsscan.ErrNetworkFilesystem
+					}
+					return saved.ProbeProject(base, dir)
+				}
+			},
+			"cloud": func(saved projectscan.Seams, probes *[]string) {
+				seams.UnderCloudStorage = func(dir string) bool {
+					*probes = append(*probes, dir)
+					return dir == filepath.Join(rel, layout.refused)
+				}
+			},
+		} {
+			saved := seams
+			var probes []string
+			set(saved, &probes)
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			seams = saved
+			if !slices.Contains(probes, filepath.Join(rel, layout.refused)) {
+				t.Errorf("%s, %s: probes = %v, want the directory probed", name, refusal, probes)
+			}
+			if got := warnings(rows); len(packages(rows)) != 4 || len(got) != 1 ||
+				!strings.HasPrefix(got[0], cargoManifestFile+": "+warnSentences[warnMemberStoredElsewhere]) {
+				t.Errorf("%s, %s: rows = %v, want every package and one storage warning", name, refusal, rows)
+			}
+			for _, r := range rows {
+				if r["package_name"] != "" && (r["scan_complete"] != "0" || r["relationship"] != "") {
+					t.Errorf("%s, %s: row = %v, want it incomplete with no relationship", name, refusal, r)
+				}
+			}
 		}
 	}
 }

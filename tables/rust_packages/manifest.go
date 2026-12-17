@@ -3,6 +3,8 @@ package rust_packages
 import (
 	"path/filepath"
 	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 )
 
 // A Cargo.lock records which packages a workspace resolved, and each package record of a
@@ -438,6 +440,15 @@ type workspaceReader struct {
 	list func(rel string) (names []string, links int, truncated bool, err error)
 	more func() bool
 	root string
+	// state, when set, records why the storage checks refused a read.
+	state *readerState
+}
+
+// readerState is what the storage checks of one project's reads found: the class of the first
+// directory they refused, and whether the budget stopped them.
+type readerState struct {
+	refusal fsscan.ErrClass
+	halted  bool
 }
 
 // member is one workspace member: its directory relative to the project root, as a clean

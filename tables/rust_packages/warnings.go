@@ -30,10 +30,12 @@ const (
 	warnManifestMalformed        warnCode = "rust_manifest_malformed"
 	warnManifestUnresolved       warnCode = "rust_manifest_unresolved"
 	warnDependencyTypeUnresolved warnCode = "rust_dependency_type_unresolved"
-	warnEntriesTruncated         warnCode = "entries_truncated"
-	warnEntriesDropped           warnCode = "entries_dropped"
-	warnValuesDropped            warnCode = "values_dropped"
-	warnValuesUnchecked          warnCode = "values_unchecked"
+	// warnMemberStoredElsewhere is a workspace member directory stored where the scan does not read.
+	warnMemberStoredElsewhere warnCode = "rust_member_stored_elsewhere"
+	warnEntriesTruncated      warnCode = "entries_truncated"
+	warnEntriesDropped        warnCode = "entries_dropped"
+	warnValuesDropped         warnCode = "values_dropped"
+	warnValuesUnchecked       warnCode = "values_unchecked"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
@@ -85,6 +87,11 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"workspace member that no table of its Cargo.toml declares them in, or that declares one " +
 		"name in tables of different kinds which resolve to several packages, so their " +
 		"dependency_type is empty",
+	warnMemberStoredElsewhere: "a workspace member directory this Cargo.toml names is stored with " +
+		"a cloud storage provider, or on a network or userspace filesystem unlike this account's " +
+		"home, and was not read, so which packages are workspace members and which the workspace " +
+		"declares is not established, relationship and dependency_type are empty on the rows of " +
+		"this project's Cargo.lock, and its packages with no source are listed as local packages",
 	warnCargoHomeElsewhere: "this .cargo folder is stored with a cloud storage provider, or on " +
 		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
 		"packages installed with cargo install are not listed",
