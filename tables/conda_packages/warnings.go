@@ -20,6 +20,7 @@ const (
 	warnSubdirNotStated           warnCode = "subdir_not_stated"
 	warnChannelNotStated          warnCode = "channel_not_stated"
 	warnPixiMarkerUndecided       warnCode = "pixi_marker_undecided"
+	warnPixiLinkUnconfirmed       warnCode = "pixi_link_unconfirmed"
 	warnHistoryUndecided          warnCode = "conda_history_undecided"
 	warnHistoryVersionUnknown     warnCode = "conda_history_version_unknown"
 	warnHistorySubdirContradicted warnCode = "conda_history_subdir_contradicted"
@@ -78,6 +79,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnPixiMarkerUndecided: "this environment has a pixi marker that is not an environment file " +
 		"this table establishes pixi reads, so which tool linked its packages is not " +
 		"established and linked_by is empty",
+	warnPixiLinkUnconfirmed: "packages in this pixi environment have a record that was " +
+		"written after pixi last rewrote the environment's history, or whose time of writing " +
+		"could not be read, so pixi is not established as the tool that linked them and their " +
+		"linked_by is empty",
 	warnHistoryUndecided: "this environment's history is not UTF-8 text, which conda cannot " +
 		"read, or has a command line with a non-ASCII character or whitespace other than " +
 		"spaces and tabs, which this table does not split into words as conda does, or has more " +

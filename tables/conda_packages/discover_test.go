@@ -114,6 +114,7 @@ func TestPixiMarkerMustBePixis(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(other, condaMetaDir, pixiMarker), `{"environment_name": "x"}`)
 	marked := filepath.Join(home, ".conda", "envs", "marked")
 	writeRecord(t, marked, "tk", "8.6.13", "h5083fa2_1")
+	testutil.WriteFile(t, filepath.Join(marked, historyFile), pixiHistory)
 	testutil.WriteFile(t, filepath.Join(marked, condaMetaDir, pixiMarker), pixiMarkerJSON)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got := packages(rows)
@@ -1389,5 +1390,51 @@ func TestARecordAddedWhileReadLeavesItsEnvironmentIncomplete(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"demo@1.0 home_location  0"}) ||
 		!strings.Contains(warned, "added to or removed from") || !strings.Contains(warned, "[count=1]") {
 		t.Errorf("packages %q, warnings %q, want demo incomplete and one record counted as changed", got, warned)
+	}
+}
+
+// pixiHistory is the history pixi v0.87.0 writes after it links an environment's packages
+// (create_history_file in crates/pixi_core/src/environment/conda_metadata.rs).
+const pixiHistory = "// not relevant for pixi but for `conda run -p`"
+
+// TestAPixiRecordNewerThanTheHistoryIsNotPixis: in a pixi environment, a record modified after
+// pixi last rewrote the history, such as one conda wrote before appending its revision, does not
+// take pixi as its linked_by, and is counted, while a record older than the history does. With no
+// history, no record is established as pixi's.
+func TestAPixiRecordNewerThanTheHistoryIsNotPixis(t *testing.T) {
+	noSystem(t)
+	for _, withHistory := range []bool{true, false} {
+		home := filepath.Join(t.TempDir(), "alice")
+		env := filepath.Join(home, ".conda", "envs", "e")
+		writeRecord(t, env, "tk", "8.6.13", "h5083fa2_1")
+		writeRecord(t, env, "zlib", "1.3.1", "h8359307_2")
+		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, pixiMarker), pixiMarkerJSON)
+		pixiTime := time.Now().Add(-time.Hour)
+		for _, name := range []string{"tk-8.6.13-h5083fa2_1.json", "zlib-1.3.1-h8359307_2.json"} {
+			if err := os.Chtimes(filepath.Join(env, condaMetaDir, name), pixiTime, pixiTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if withHistory {
+			history := filepath.Join(env, historyFile)
+			testutil.WriteFile(t, history, pixiHistory)
+			if err := os.Chtimes(history, pixiTime, pixiTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		later := pixiTime.Add(time.Minute)
+		if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-h8359307_2.json"), later, later); err != nil {
+			t.Fatal(err)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+		want, count := []string{"tk@8.6.13 home_location pixi 0", "zlib@1.3.1 home_location  0"}, "[count=1]"
+		if !withHistory {
+			want, count = []string{"tk@8.6.13 home_location  0", "zlib@1.3.1 home_location  0"}, "[count=2]"
+		}
+		if !reflect.DeepEqual(got, want) || !strings.Contains(warned, "after pixi last rewrote") ||
+			!strings.Contains(warned, count) {
+			t.Errorf("history %v: packages %q, warnings %q, want %q and %s", withHistory, got, warned, want, count)
+		}
 	}
 }
