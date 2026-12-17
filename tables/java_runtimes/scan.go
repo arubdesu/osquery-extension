@@ -399,11 +399,12 @@ func isSeparator(r rune) bool {
 
 // entry looks for the runtime in one entry of a folder: at each of the location's homes, and,
 // for a nested location with none, at each home of each subdirectory. For a location with
-// bundles, the entry and each subdirectory are read by gradle.
-// sawLink reports a refused home of the entry's own, refused the subdirectories with no runtime
-// whose release file, or a directory on the way to it, is a link the read refused, and the links
-// that strayLinks counts. dropped is the subdirectories and bundles whose names are not reported,
-// and stopped a stop for the budget.
+// bundles, the entry and each subdirectory are read by gradle, which counts every refused link
+// in refused, so sawLink is false.
+// sawLink reports a refused home of the entry's own that is not behind a link strayLinks counts
+// or passes over, refused the subdirectories with no runtime whose release file, or a directory
+// on the way to it, is a link the read refused, and the links that strayLinks counts. dropped is
+// the subdirectories and bundles whose names are not reported, and stopped a stop for the budget.
 func (rd reader) entry(loc location, entryRel string) (found []row, findings []projectscan.Warning,
 	sawLink bool, refused, dropped int, stopped bool) {
 	unreadable := func(err error) projectscan.Warning {
@@ -418,16 +419,24 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		} else if err != nil {
 			return nil, []projectscan.Warning{unreadable(err)}, false, 0, 0, false
 		}
-		var done bool
-		found, findings, refused, dropped, sawLink, done, stopped = rd.gradle(loc, entryRel, dir)
-		// A bundled entry is one runtime directory, as Gradle reads it.
-		if stopped || done || dir.bundled || !loc.nested {
-			return found, findings, sawLink, refused, dropped, stopped
+		var link, done bool
+		found, findings, refused, dropped, link, done, stopped = rd.gradle(loc, entryRel, dir)
+		// A bundled entry, or one with a home of its own, is one runtime directory, as Gradle
+		// reads it.
+		if stopped || done || link || dir.bundled || !loc.nested {
+			return found, findings, false, refused, dropped, stopped
 		}
 		subdirs = dir.subdirs
-	} else {
+	}
+	// The first element of the path to each refused home of the entry's own, such as release or
+	// Contents.
+	var refusedAt []string
+	if !loc.bundles {
 		for _, home := range loc.homes {
 			rows, link, done, halted := rd.runtime(loc, filepath.Join(entryRel, home))
+			if link {
+				refusedAt = append(refusedAt, firstElement(home))
+			}
 			sawLink = sawLink || link
 			if done || halted {
 				return rows, nil, sawLink, 0, 0, halted
@@ -475,10 +484,10 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 				findings = append(findings, unreadable(err))
 				continue
 			}
-			rows, subFindings, subRefused, subDropped, link, _, halted := rd.gradle(loc, subRel, dir)
+			rows, subFindings, subRefused, subDropped, _, _, halted := rd.gradle(loc, subRel, dir)
 			found = append(found, rows...)
 			findings = append(findings, subFindings...)
-			refused += subRefused + btoi(link)
+			refused += subRefused
 			dropped += subDropped
 			if halted {
 				return found, findings, sawLink, refused, dropped, true
@@ -503,8 +512,14 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		refused += btoi(subLink)
 	}
 	if links > 0 {
-		stray, _, halted := rd.strayLinks(entryRel, subdirs, links)
+		stray, outside, forwarding, halted := rd.strayLinks(entryRel, subdirs, links)
 		refused += stray
+		// A refused home behind an outside link is counted with it, and one behind a link into a
+		// subdirectory is that subdirectory's, which is read in its own right, such as a Zulu
+		// archive's release -> zulu-17.jdk/Contents/Home/release.
+		sawLink = slices.ContainsFunc(refusedAt, func(first string) bool {
+			return !slices.Contains(outside, first) && !slices.Contains(forwarding, first)
+		})
 		if halted {
 			return found, findings, sawLink, refused, dropped, true
 		}
@@ -515,6 +530,13 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 // isBundle reports whether a directory's name is a macOS JDK bundle's, *.jdk.
 func isBundle(name string) bool {
 	return strings.HasSuffix(name, ".jdk")
+}
+
+// firstElement is the first element of the path from a home to its release file, such as
+// release for "." and Contents for Contents/Home.
+func firstElement(home string) string {
+	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Join(home, releaseFile)), "/")
+	return first
 }
 
 // btoi is 1 for true and 0 for false.
@@ -532,8 +554,10 @@ type gradleDir struct {
 	subdirs   []string
 	truncated bool
 	// outside is the links strayLinks counts, and outsideNames those of them whose text was read.
+	// forwarding is the links that name a path in a subdirectory.
 	outside      int
 	outsideNames []string
+	forwarding   []string
 	// bundled reports a *.jdk directory, or an outside link named *.jdk, which Gradle takes for a
 	// directory in it.
 	bundled bool
@@ -551,54 +575,49 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 	}
 	dir = gradleDir{subdirs: subdirs, truncated: truncated}
 	if links > 0 {
-		dir.outside, dir.outsideNames, stopped = rd.strayLinks(dirRel, subdirs, links)
+		dir.outside, dir.outsideNames, dir.forwarding, stopped = rd.strayLinks(dirRel, subdirs, links)
 	}
 	dir.bundled = slices.ContainsFunc(subdirs, isBundle) ||
 		slices.ContainsFunc(dir.outsideNames, isBundle)
 	return dir, nil, stopped
 }
 
-// counted reports whether a refused home of the directory's own is already among its outside
-// links: the first element of the path to its release file, such as Contents for Contents/Home,
-// is one of them.
-func (dir gradleDir) counted(home string) bool {
-	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Join(home, releaseFile)), "/")
-	return slices.Contains(dir.outsideNames, first)
+// classified reports whether a refused home of the directory's own is behind a link the survey
+// classified: the first element of the path to its release file, such as Contents for
+// Contents/Home, is an outside link, already counted, or a link into a subdirectory, which is
+// read in its own right.
+func (dir gradleDir) classified(home string) bool {
+	first := firstElement(home)
+	return slices.Contains(dir.outsideNames, first) || slices.Contains(dir.forwarding, first)
 }
 
 // gradle reads a macOS Gradle directory, an entry or a directory one level below one, from its
-// survey. A bundled directory is read in Gradle's order: its own Contents/Home, then each bundle's
-// Contents/Home, each one a runtime of its own, then the directory itself, only when nothing in it
-// was passed over: no bundle had a release file, was dropped for its name, was stored elsewhere or
-// had its release file behind a link, the listing was complete and no outside link was counted.
-// Any other directory is read at the location's homes. refused is the outside links, counted
-// whether or not a runtime is found, and the bundles whose release file is behind a link. link
-// reports a refused home of the directory's own that is not among the outside links, with no
-// runtime and no bundle counted. done reports a release file at the directory's own home, read or
-// not, and dropped the bundles whose names are not reported.
+// survey, in Gradle's order: its own Contents/Home, then, in a bundled directory, each bundle's
+// Contents/Home, each one a runtime of its own, then the directory itself. A refused home of the
+// directory's own, behind a link the survey did not classify, is counted, and the directory itself
+// is then not read, because Gradle would follow that link. In a bundled directory the directory
+// itself is read only when nothing in it was passed over: no bundle had a release file, was
+// dropped for its name, was stored elsewhere or had its release file behind a link, the listing
+// was complete and no outside link was counted. refused is the outside links, counted whether or
+// not a runtime is found, the bundles whose release file is behind a link and the refused home.
+// link reports that refused home, done a release file at the directory's own home, read or not,
+// and dropped the bundles whose names are not reported.
 func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row,
 	findings []projectscan.Warning, refused, dropped int, link, done, stopped bool) {
 	refused = dir.outside
 	if dir.truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
 	}
-	// own tries the directory's own homes in order until one has a release file.
-	own := func(homes []string) (halted bool) {
-		for _, home := range homes {
-			rows, refusedHome, homeDone, halted := rd.runtime(loc, filepath.Join(dirRel, home))
-			link = link || (refusedHome && !dir.counted(home))
-			if homeDone || halted {
-				found, done = append(found, rows...), homeDone
-				return halted
-			}
+	// own tries one home of the directory's own.
+	own := func(home string) (halted bool) {
+		rows, refusedHome, homeDone, halted := rd.runtime(loc, filepath.Join(dirRel, home))
+		link = refusedHome && !dir.classified(home)
+		if homeDone || halted {
+			found, done = append(found, rows...), homeDone
 		}
-		return false
+		return halted
 	}
-	if !dir.bundled {
-		stopped = own(loc.homes)
-		return found, findings, refused, 0, link && !done, done, stopped
-	}
-	if stopped = own([]string{bundleHome}); stopped || done {
+	if stopped = own(bundleHome); stopped || done {
 		return found, findings, refused, 0, false, done, stopped
 	}
 	passed := 0
@@ -611,7 +630,7 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 			continue
 		}
 		if !rd.proceed() {
-			return found, findings, refused + passed, dropped, false, false, true
+			return found, findings, refused + passed + btoi(link), dropped, link, false, true
 		}
 		bundleRel := filepath.Join(dirRel, name)
 		if rd.home {
@@ -628,50 +647,51 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir) (found []row
 			found = append(found, rows...)
 		}
 		if halted {
-			return found, findings, refused + passed, dropped, false, false, true
+			return found, findings, refused + passed + btoi(link), dropped, link, false, true
 		}
 	}
 	refused += passed
-	if len(found) == 0 && passed == 0 && dropped == 0 && len(findings) == 0 && dir.outside == 0 {
-		stopped = own([]string{"."})
+	if !link && (!dir.bundled || len(found) == 0 && passed == 0 && dropped == 0 &&
+		len(findings) == 0 && dir.outside == 0) {
+		stopped = own(".")
 	}
-	return found, findings, refused, dropped, link && len(found) == 0 && passed == 0, done, stopped
+	return found, findings, refused + btoi(link), dropped, link, done, stopped
 }
 
 // strayLinks counts the links, of the given number, beside subdirs in entryRel that do not name a
-// path in one of subdirs, and names those of them whose text was read. A Zulu macOS archive's top
-// directory has links into the bundle beside them, such as `bin -> zulu-8.jdk/Contents/Home/bin`,
-// which are passed over as an alias is. Any other link names something this scan does not read. A
-// link whose text cannot be read, as on Windows, is counted. stopped reports that the budget ran
-// out first, and every link not read is counted.
+// path in one of subdirs, and names those of them whose text was read, in outside, and the links
+// that name a path in one of subdirs, in forwarding. A Zulu macOS archive's top directory has
+// links into the bundle beside them, such as `bin -> zulu-8.jdk/Contents/Home/bin`, which are
+// passed over as an alias is. Any other link names something this scan does not read. A link
+// whose text cannot be read, as on Windows, is counted. stopped reports that the budget ran out
+// first, and every link not read is counted.
 func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count int,
-	names []string, stopped bool) {
+	outside, forwarding []string, stopped bool) {
 	if !rd.proceed() {
-		return links, nil, true
+		return links, nil, nil, true
 	}
 	listed, _, err := fsscan.ListDirNamesCapped(rd.base, entryRel, maxNested)
 	if err != nil {
-		return links, nil, false
+		return links, nil, nil, false
 	}
 	entryPath := filepath.Join(rd.base, entryRel)
-	forwarding := 0
 	for _, name := range listed {
 		if slices.Contains(subdirs, name) {
 			continue
 		}
 		if !rd.proceed() {
-			return links - forwarding, names, true
+			return links - len(forwarding), outside, forwarding, true
 		}
 		target, err := fsscan.ReadLinkBeneath(rd.base, entryRel, name)
 		switch {
 		case err != nil:
 		case forwardsInto(entryPath, target, subdirs):
-			forwarding++
+			forwarding = append(forwarding, name)
 		default:
-			names = append(names, name)
+			outside = append(outside, name)
 		}
 	}
-	return max(links-forwarding, 0), names, false
+	return max(links-len(forwarding), 0), outside, forwarding, false
 }
 
 // forwardsInto reports whether a link's text, relative or absolute, names a path in one of dirs,

@@ -21,10 +21,11 @@ const (
 // own top directory can be kept below the entry. With names, only those entries are read and the
 // folder is not listed. With suffix, only entries with that name suffix are read. A quiet folder
 // is shared with other software, so an entry with no release file, and a link, is passed over.
-// With bundles, an entry or a subdirectory with a macOS bundle in it, a directory named *.jdk or
-// a link named *.jdk that is not followed, is read in Gradle's order: its own Contents/Home, then
-// each bundle's Contents/Home, then the directory itself when no bundle has a release file, none
-// was passed over and no link in it is counted.
+// With bundles, homes is not used: an entry or a subdirectory is read in Gradle's order, its own
+// Contents/Home, then, with a macOS bundle in it, a directory named *.jdk or a link named *.jdk
+// that is not followed, each bundle's Contents/Home, then the directory itself. The directory
+// itself is not read when its own Contents/Home is behind a link, and in a bundled directory
+// only when no bundle has a release file, none was passed over and no link in it is counted.
 type location struct {
 	kind    string
 	folder  string
@@ -106,7 +107,7 @@ func homeLocations(goos string) []location {
 		// versions make it the entry. It holds the zulu-<major>.jdk bundle beside links into the
 		// bundle, release among them, and a link written as an empty file reads as a release file
 		// with no version. Gradle finds the home at <top>/Contents/Home, then at
-		// <top>/<bundle>/Contents/Home, then at <top>, so the bundle is tried before <top>.
+		// <top>/<bundle>/Contents/Home, then at <top>, so every directory is read in that order.
 		macGradle := gradle
 		macGradle.bundles = true
 		return []location{

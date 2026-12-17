@@ -785,12 +785,14 @@ func TestEveryOutsideLinkInAGradleEntryIsCounted(t *testing.T) {
 }
 
 // TestOneRuleForEachGradleDirectory: a macOS Gradle directory, an entry or a directory one level
-// below one, is read by one rule. A *.jdk directory or an outside link named *.jdk makes it a
-// bundled directory, read in Gradle's order, whose own release file is read only when nothing in
-// it was passed over, an outside link included. Every outside link in it is counted, beside a
-// runtime too, and a refused home of its own is counted unless that link is one of them. Links
-// that only point into its directories are not counted, so an entry with no runtime and only
-// those links is a directory with no release file.
+// below one, is read by one rule, its own Contents/Home first. A *.jdk directory or an outside
+// link named *.jdk makes it a bundled directory, whose own release file is read only when nothing
+// in it was passed over, an outside link included. Every outside link in it is counted, beside a
+// runtime too, and a refused home of its own is counted, beside a runtime or another finding too,
+// unless that link is an outside link or one into a directory beside it. A refused Contents/Home
+// of its own keeps its own release file from being read. Links that only point into its
+// directories are not counted, so an entry with no runtime and only those links is a directory
+// with no release file, in asdf too.
 func TestOneRuleForEachGradleDirectory(t *testing.T) {
 	gradle := homeLocations("darwin")[1]
 	asdf := homeLocations("darwin")[3]
@@ -838,6 +840,52 @@ func TestOneRuleForEachGradleDirectory(t *testing.T) {
 			top:      filepath.Join("download", "top"),
 			links:    map[string]string{"other": "/nonexistent/other", contentsRelease: "/nonexistent/release"},
 			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 2}}},
+		"8.9: an outside link beside a refused Contents/Home release": {loc: gradle, top: "top",
+			links:    map[string]string{"other": "/nonexistent/other", contentsRelease: "/nonexistent/release"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 2}}},
+		"8.9: an outside link and an empty bundle beside a refused Contents/Home release": {
+			loc: gradle, top: "top", dirs: []string{"empty.jdk"},
+			links:    map[string]string{"other": "/nonexistent/other", contentsRelease: "/nonexistent/release"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 2}}},
+		"8.9: a dropped bundle beside a refused Contents/Home release": {loc: gradle, top: "top",
+			dirs:  []string{".hidden.jdk"},
+			links: map[string]string{contentsRelease: "/nonexistent/release"},
+			findings: []projectscan.Warning{{Code: warnEntriesDropped, Count: 1},
+				{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a refused Contents/Home beside an empty bundle and a release file": {loc: gradle,
+			top: "top", files: map[string]string{releaseFile: zuluRelease},
+			dirs:     []string{"empty.jdk", "Contents"},
+			links:    map[string]string{bundleHome: "/nonexistent/jdk-21"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.8: a refused Contents/Home beside an empty bundle and a release file": {loc: gradle,
+			top: filepath.Join("download", "top"), files: map[string]string{releaseFile: zuluRelease},
+			dirs:     []string{"empty.jdk", "Contents"},
+			links:    map[string]string{bundleHome: "/nonexistent/jdk-21"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: a refused Contents/Home beside a bundle with a runtime": {loc: gradle, top: "top",
+			files:    map[string]string{filepath.Join("zulu-17.jdk", contentsRelease): zuluRelease},
+			dirs:     []string{"Contents"},
+			links:    map[string]string{bundleHome: "/nonexistent/jdk-21"},
+			homes:    []string{filepath.Join("zulu-17.jdk", bundleHome)},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"8.9: Contents/Home before the directory's own release file": {loc: gradle, top: "jdk-21",
+			files: map[string]string{releaseFile: "", contentsRelease: zuluRelease},
+			homes: []string{bundleHome}},
+		"8.8: a Contents link into the bundle beside an outside link": {loc: gradle,
+			top: filepath.Join("download", "zulu17"), dirs: []string{"zulu-17.jdk"},
+			links: map[string]string{"Contents": filepath.Join("zulu-17.jdk", "Contents"),
+				"other": "/nonexistent/other"},
+			findings: []projectscan.Warning{{Code: warnLinksNotFollowed, Count: 1}}},
+		"asdf: a forwarding release link into an empty bundle": {loc: asdf, top: "broken-zulu",
+			dirs: []string{"zulu-17.jdk"},
+			links: map[string]string{releaseFile: filepath.Join("zulu-17.jdk", contentsRelease),
+				"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin")},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
+		"gradle: a forwarding release link into an empty bundle": {loc: gradle, top: "broken-zulu",
+			dirs: []string{"zulu-17.jdk"},
+			links: map[string]string{releaseFile: filepath.Join("zulu-17.jdk", contentsRelease),
+				"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin")},
+			findings: []projectscan.Warning{{Code: warnHomeNotFound, Count: 1}}},
 		"asdf: only forwarding links into an empty bundle": {loc: asdf, top: "broken-zulu",
 			dirs:     []string{"zulu-17.jdk"},
 			links:    map[string]string{"bin": filepath.Join("zulu-17.jdk", bundleHome, "bin")},
