@@ -16,6 +16,7 @@ const (
 	warnRecordsSameName         warnCode = "conda_records_same_name"
 	warnRecordsVanished         warnCode = "conda_records_vanished"
 	warnSubdirNotStated         warnCode = "subdir_not_stated"
+	warnChannelNotStated        warnCode = "channel_not_stated"
 	warnPixiMarkerUndecided     warnCode = "pixi_marker_undecided"
 	warnHistoryUndecided        warnCode = "conda_history_undecided"
 	warnEntriesDropped          warnCode = "entries_dropped"
@@ -58,6 +59,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnSubdirNotStated: "package records in this environment state no subdir, which conda " +
 		"derives from the download URL or the platform, so it is not reported, and the " +
 		"packages are listed without it",
+	warnChannelNotStated: "package records in this environment state no channel, or a null " +
+		"one, which conda derives from the download URL with its configured channel aliases, " +
+		"so it is not reported, and the packages are listed without it",
 	warnPixiMarkerUndecided: "this environment has a pixi marker that is not an environment file " +
 		"this table establishes pixi reads, so which tool linked its packages is not " +
 		"established and linked_by is empty",

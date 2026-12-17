@@ -440,3 +440,33 @@ func TestAHistoryNotUTF8LeavesLinkedByEmpty(t *testing.T) {
 			"history finding", got, warned)
 	}
 }
+
+// TestAChannelCondaDerivesIsCounted: a record with a null channel, whose channel conda derives
+// from its download URL, is listed without a channel and leaves its environment incomplete, and a
+// legacy record's schannel is its channel.
+func TestAChannelCondaDerivesIsCounted(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "zlib-1.3.1-h8359307_2.json"),
+		`{"name": "zlib", "version": "1.3.1", "build": "h8359307_2", "build_number": 2,
+		  "subdir": "osx-arm64", "channel": null,
+		  "url": "https://conda.anaconda.org/conda-forge/osx-arm64/zlib-1.3.1-h8359307_2.conda"}`)
+	legacy := filepath.Join(home, ".conda", "envs", "legacy")
+	testutil.WriteFile(t, filepath.Join(legacy, condaMetaDir, "openssl-3.4.0-h39f12f2_0.json"),
+		`{"name": "openssl", "version": "3.4.0", "build": "h39f12f2_0", "build_number": 0,
+		  "subdir": "osx-arm64", "schannel": "conda-forge"}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"openssl@3.4.0 home_location  1", "zlib@1.3.1 home_location  0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %q, want %q", got, want)
+	}
+	for _, r := range rows {
+		if r["package_name"] == "openssl" && r["channel"] != "conda-forge" {
+			t.Errorf("legacy record channel = %q, want its schannel, conda-forge", r["channel"])
+		}
+	}
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "state no channel") {
+		t.Errorf("warnings = %q, want the derived channel counted", got)
+	}
+}

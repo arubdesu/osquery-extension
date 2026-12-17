@@ -113,6 +113,8 @@ type parsedRecord struct {
 	droppedValues int
 	// subdirMissing is a record that states no subdir, or a null one.
 	subdirMissing bool
+	// channelMissing is a record whose channel conda derives from its download URL.
+	channelMissing bool
 }
 
 // utf8BOM is the byte order mark json.loads skips at the start of a UTF-8 document it is given as
@@ -131,7 +133,7 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		return parsedRecord{outcome: recordUnparsed}
 	}
 	wanted := map[string][]byte{"name": nil, "version": nil, "build": nil, "build_number": nil,
-		"channel": nil, "subdir": nil, "url": nil, "md5": nil, "sha256": nil}
+		"channel": nil, "schannel": nil, "subdir": nil, "url": nil, "md5": nil, "sha256": nil}
 	if !jsonMembers(data, func(key string, value []byte) bool {
 		if _, keep := wanted[key]; keep {
 			wanted[key] = value
@@ -175,6 +177,16 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 			return parsedRecord{outcome: recordUnparsed}
 		}
 	}
+	// Entity.__init__ reads the channel field's alias, schannel, only when channel is absent, and a
+	// null schannel then raises KeyError, as it looks up the channel key to decide whether to
+	// re-raise the ValidationError the null raised (conda/auxlib/entity.py at 26.11.0).
+	channelRaw, channelStated := wanted["channel"], wanted["channel"] != nil
+	if !channelStated && wanted["schannel"] != nil {
+		if jsonNull(wanted["schannel"]) {
+			return parsedRecord{outcome: recordUnparsed}
+		}
+		channelRaw, channelStated = wanted["schannel"], true
+	}
 	name, version, build := stated[0], stated[1], stated[2]
 	if !validName(name) || !validVersion(version) || !validBuild(build) {
 		return parsedRecord{outcome: recordDropped}
@@ -189,10 +201,20 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 			drop()
 		}
 	}
-	if raw := wanted["channel"]; !jsonNull(raw) {
-		channel, isString := jsonString(raw)
+	// A channel that is absent, or null, which Entity.__init__ leaves unset, is derived from the
+	// download URL (ChannelField.__get__ in conda/models/records.py at 26.11.0), with the channel
+	// aliases and custom channels conda is configured with. Without a URL it is Channel(None), the
+	// unknown channel, reported as no channel. With one it is not reported, and the record is
+	// counted, so its environment is not complete.
+	if !channelStated || jsonNull(channelRaw) {
+		result.channelMissing = !jsonNull(wanted["url"])
+	} else {
+		channel, isString := jsonString(channelRaw)
 		switch {
-		case isString && channel == unknownChannel:
+		case isString && (channel == unknownChannel || channel == "None:///<unknown>" ||
+			channel == "None"):
+			// Channel.from_value reads each of these as the unknown channel
+			// (conda/models/channel.py at 26.11.0).
 		case isString && validChannel(channel):
 			result.entry.Channel = channel
 		case isString && localChannel(channel):

@@ -49,9 +49,9 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		// name, version, channel and subdir they identify one package file in a channel.
 		table.TextColumn("build"),
 		table.BigIntColumn("build_number"),
-		// The channel as the record writes it, a name such as `conda-forge` or an http or https
-		// URL, empty when the record has none, `<unknown>`, or a local channel, and the subdir,
-		// such as `osx-arm64` or `noarch`.
+		// The channel as the record writes it, or its legacy schannel, a name such as
+		// `conda-forge` or an http or https URL, empty when the record has none, the unknown
+		// channel, or a local channel, and the subdir, such as `osx-arm64` or `noarch`.
 		table.TextColumn("channel"),
 		table.TextColumn("subdir"),
 		// remote for an http, https, ftp or s3 download URL, local for a file URL, and the host

@@ -664,7 +664,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	}
 	var listed []condaEntry
 	outcomes := make(map[recordOutcome]int)
-	droppedValues, vanished, subdirMissing := 0, 0, 0
+	droppedValues, vanished, subdirMissing, channelMissing := 0, 0, 0, 0
 	capped := false
 	failures := make(map[projectscan.Warning]int)
 	for _, name := range records {
@@ -697,6 +697,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		if parsed.subdirMissing {
 			subdirMissing++
 		}
+		if parsed.channelMissing {
+			channelMissing++
+		}
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
 		parsed.entry.LinkedBy = linkedBy(parsed.entry)
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
@@ -722,7 +725,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	}{{warnRecordsIgnored, outcomes[recordIgnored]}, {warnRecordsUnparsed, outcomes[recordUnparsed]},
 		{warnEntriesDropped, outcomes[recordDropped]}, {warnRecordsSameName, sameName},
 		{warnRecordsVanished, vanished}, {warnValuesDropped, droppedValues},
-		{warnSubdirNotStated, subdirMissing}} {
+		{warnSubdirNotStated, subdirMissing}, {warnChannelNotStated, channelMissing}} {
 		if counted.count > 0 {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))

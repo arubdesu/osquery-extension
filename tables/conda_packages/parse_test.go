@@ -30,7 +30,7 @@ func record(members map[string]string) string {
 	}
 	var parts []string
 	for _, key := range []string{"auth", "build", "build_number", "channel", "files", "md5", "name",
-		"paths_data", "sha256", "subdir", "url", "version", "extra"} {
+		"paths_data", "schannel", "sha256", "subdir", "url", "version", "extra"} {
 		if value := base[key]; value != "" {
 			parts = append(parts, `"`+key+`": `+value)
 		}
@@ -109,6 +109,29 @@ func TestParseRecordDropsValues(t *testing.T) {
 		if got := parseRecord(opensslFile, []byte(record(map[string]string{"subdir": raw}))); got.outcome != recordListed ||
 			got.entry.Subdir != "" || got.droppedValues != 1 {
 			t.Errorf("subdir %s: %+v, want listed with the subdir dropped", raw, got)
+		}
+	}
+	for name, testCase := range map[string]struct {
+		members map[string]string
+		channel string
+		missing bool
+		outcome recordOutcome
+	}{
+		"schannel when channel is absent": {map[string]string{"channel": "", "schannel": `"conda-forge"`}, "conda-forge", false, recordListed},
+		"channel over schannel":           {map[string]string{"schannel": `"pkgs/main"`}, "https://conda.anaconda.org/conda-forge/osx-arm64", false, recordListed},
+		"a null channel with a url":       {map[string]string{"channel": "null"}, "", true, recordListed},
+		"no channel with a url":           {map[string]string{"channel": ""}, "", true, recordListed},
+		"a null channel and schannel":     {map[string]string{"channel": "null", "schannel": `"pkgs/main"`}, "", true, recordListed},
+		"no channel and no url":           {map[string]string{"channel": "", "url": ""}, "", false, recordListed},
+		"no channel and a null url":       {map[string]string{"channel": "", "url": "null"}, "", false, recordListed},
+		"a channel conda reads as None":   {map[string]string{"channel": `"None"`}, "", false, recordListed},
+		"no channel and a null schannel":  {map[string]string{"channel": "", "schannel": "null"}, "", false, recordUnparsed},
+	} {
+		got := parseRecord(opensslFile, []byte(record(testCase.members)))
+		if got.outcome != testCase.outcome || got.entry.Channel != testCase.channel ||
+			got.channelMissing != testCase.missing || (got.outcome == recordListed && got.droppedValues != 0) {
+			t.Errorf("%s: %+v, want outcome %d, channel %q, derived %v", name, got, testCase.outcome,
+				testCase.channel, testCase.missing)
 		}
 	}
 	for name, testCase := range map[string]struct {

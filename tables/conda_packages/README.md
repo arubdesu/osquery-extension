@@ -18,6 +18,7 @@ The schema is conda's `PrefixRecord`, which extends `PackageRecord` (`conda/mode
 - conda keeps one record per package name, the one it reads last in the order `os.scandir` returns the entries, which this table cannot know. Each record of a name two records state is listed, the environment is not complete, and the records are counted in `conda_records_same_name`.
 - A record that is listed and removed before it is read, because the environment changed during the scan, is counted in `conda_records_vanished`.
 - A record that states no `subdir`, or a null one, is listed with an empty `subdir` and counted in `subdir_not_stated`. conda derives both from the download URL or the legacy `platform` and `arch` keys (`SubdirField` in `conda/models/records.py`), as `Entity.__init__` in `conda/auxlib/entity.py` leaves a field that is not required unset for a null value. A `subdir` that is a JSON integer is read as conda's `StringField` reads it, as `str()` of the int, such as `64`. Any other number, and a boolean, is not reported and is counted in `values_dropped`.
+- A record with no `channel` takes its legacy `schannel`, as `Entity.__init__` reads a field's alias only when the field is absent, and a null `schannel` then raises `KeyError`, so that record is counted in `conda_records_unparsed`. A `channel` that is absent with no `schannel`, or null, is derived by conda from the download URL with its configured channel aliases (`ChannelField.__get__` in `conda/models/records.py`), so it is listed with an empty `channel` and counted in `channel_not_stated`. Without a download URL it is the unknown channel, an empty `channel` that is not counted, as are `<unknown>`, `None` and `None:///<unknown>`, which `Channel.from_value` reads as the unknown channel.
 - A record whose `subdir`, `url`, `md5` or `sha256` is an object or an array is one conda cannot build, as each is a `StringField` whose validation raises `ValidationError` for it, and is counted in `conda_records_unparsed`.
 
 Each counted record or value leaves every row of its environment with `scan_complete = 0`.
@@ -80,7 +81,7 @@ JOIN python_packages p
 | `version` | TEXT | Its version |
 | `build` | TEXT | Its build string, such as `py312h7e3f9b1_0` |
 | `build_number` | BIGINT | Its build number, NULL when the record has none |
-| `channel` | TEXT | The channel as the record writes it, a name such as `conda-forge` or an http or https URL. Empty when the record has none, writes `<unknown>`, or names a local channel, which `url_kind = 'local'` then shows |
+| `channel` | TEXT | The channel as the record writes it, or its legacy `schannel`, a name such as `conda-forge` or an http or https URL. Empty when the record has none, writes the unknown channel, or names a local channel, which `url_kind = 'local'` then shows |
 | `subdir` | TEXT | The platform subdirectory, such as `osx-arm64` or `noarch` |
 | `url_kind` | TEXT | `remote` for an http, https, ftp or s3 download URL, `local` for a file URL |
 | `url_host` | TEXT | The host of a remote download URL, with its port. The URL itself is never reported |
@@ -107,6 +108,7 @@ Every column has a value from a closed set, an integer, a value checked against 
 | `conda_records_same_name` | Records that state a package name another record states, each listed, with a count |
 | `conda_records_vanished` | Records listed and removed before they were read, with a count |
 | `subdir_not_stated` | Records that state no subdir, which conda derives, with a count |
+| `channel_not_stated` | Records with no channel, or a null one, which conda derives from the download URL, with a count |
 | `conda_history_undecided` | A `conda-meta/history` that is not UTF-8, which leaves `linked_by` empty |
 | `pixi_marker_undecided` | A `conda-meta/pixi` this table does not establish as pixi's environment file, which leaves `linked_by` empty |
 | `entries_dropped` | Records whose name, version or build is not reported, with a count |
