@@ -324,8 +324,18 @@ func TestOversizedHookValuesAreNotHashed(t *testing.T) {
 			t.Fatal(err)
 		}
 		readErr := reader.read(document)
+		// The long id drops every hook and the file is read to the end. The long language
+		// version and location are left out of each listed hook, and the key comparisons reach
+		// the work budget after more than a hundred thousand hooks.
+		if asID && (readErr != nil || reader.result.seen != 520*500) {
+			t.Fatalf("id: read = %v after %d hooks, want all 260000 read", readErr, reader.result.seen)
+		}
+		if !asID && (limitOf(readErr) != maxKeysScanned || reader.result.seen < 100000) {
+			t.Fatalf("value: read = %v after %d hooks, want the work budget after 100000",
+				readErr, reader.result.seen)
+		}
 		bound := reader.result.seen * (maxHookIDLen + maxRevLen + maxLanguageVersionLen + maxRepoLen)
-		if reader.result.seen == 0 || reader.keyBytes > bound {
+		if reader.keyBytes > bound {
 			t.Errorf("id %v: read = %v, %d hooks, %d key bytes hashed, want at most %d", asID,
 				readErr, reader.result.seen, reader.keyBytes, bound)
 		}
