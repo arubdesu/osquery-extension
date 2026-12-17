@@ -88,6 +88,10 @@ type checkedScalar struct {
 type pairList struct {
 	items     []*yaml.Node
 	gap, hole int
+	// merged is set on the list flatten_mapping binds a mapping to when it merges, which is a
+	// new Python list. A list copied for an in-place change stands for the list the mapping was
+	// written with.
+	merged bool
 }
 
 // length is the number of nodes in the list.
@@ -326,7 +330,7 @@ func (build *construction) list(node *yaml.Node) *pairList {
 // string, and binds the mapping to the merged pairs followed by its own list as it then is. 6.0.3
 // collects a sequence's mappings in reverse, each as its list is once all are flattened, so the
 // first mapping's value wins. 6.0.4 collects each in order as soon as it is flattened, dropping a
-// pair whose key is the same Python string object as an earlier one's (keyIdentity), so the first
+// pair whose key is the same Python object as an earlier one's (keyIdentity), so the first
 // wins only for such keys and the last for the others. Python follows a merge by recursion, so a
 // chain past this scan's depth is one it does not decide.
 func (build *construction) flatten(node *yaml.Node, depth int) error {
@@ -411,7 +415,7 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 		}
 	}
 	if len(merge) > 0 {
-		build.pairs[node] = &pairList{items: append(merge, build.items(node)...)}
+		build.pairs[node] = &pairList{items: append(merge, build.items(node)...), merged: true}
 	} else {
 		build.current(node).compact()
 	}
@@ -429,7 +433,7 @@ func (build *construction) collect(merge []*yaml.Node, seen map[any]struct{},
 		seen = map[any]struct{}{}
 	}
 	for index := 0; index+1 < len(items); index += 2 {
-		identity := keyIdentity(items[index])
+		identity := build.keyIdentity(items[index])
 		if _, merged := seen[identity]; !merged {
 			seen[identity] = struct{}{}
 			merge = append(merge, items[index], items[index+1])
@@ -442,14 +446,18 @@ func (build *construction) collect(merge []*yaml.Node, seen map[any]struct{},
 // Each key node has its own object, which an alias shares because it is the same node, except
 // that CPython returns one shared object for the empty string and for each one-character string
 // below U+0100, which is what both PyYAML loaders give for such a key, plain, quoted, escaped or
-// block, so equal keys of that kind are the same object.
-func keyIdentity(key *yaml.Node) any {
+// block, so equal keys of that kind are the same object. A mapping key's object is its pair list,
+// a new one each time flatten_mapping merges into it.
+func (build *construction) keyIdentity(key *yaml.Node) any {
 	key = resolve(key)
 	if key.Kind == yaml.ScalarNode {
 		first, size := utf8.DecodeRuneInString(key.Value)
 		if key.Value == "" || (size == len(key.Value) && first < 0x100) {
 			return key.Value
 		}
+	}
+	if list, bound := build.pairs[key]; bound && list.merged {
+		return list
 	}
 	return key
 }

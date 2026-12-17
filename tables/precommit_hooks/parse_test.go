@@ -180,6 +180,9 @@ func TestParseConfigMergeOrder(t *testing.T) {
 			"hooks: [{id: b}]}]}]\n", ambiguous: 1, want: []hookSpot{}},
 		{name: "id through a nested merge", data: "a: &a {id: x}\nb: &b {<<: *a, language: python}\n" +
 			"c: &c {id: y}\nrepos:\n" + repo + "  - <<: [*b, *c]\n", ambiguous: 1, want: []hookSpot{}},
+		{name: "a key mapping a merge binds to a new list", data: "key: &k !!str {=: id, <<: {x: y}}\n" +
+			"repos:\n" + repo + "  - <<: [{*k : first}, {<<: *k, *k : second}]\n", ambiguous: 1,
+			want: []hookSpot{}},
 		{name: "language one version refuses", data: "repos:\n" + repo +
 			"  - id: a\n    <<: [{language: python}, {language: cobol}]\n", undecided: true},
 		{name: "constructor only 6.0.3 runs", data: "repos:\n" + repo +
