@@ -143,7 +143,13 @@ func TestListsHomeEnvironments(t *testing.T) {
 		!strings.Contains(got[1], "not usable absolute paths, so those environments are not read [count=1]") {
 		t.Errorf("warnings = %q, want one outside the home and one malformed", got)
 	}
-	uid, _ := testutil.Account()
+	uid, uuid := testutil.Account()
+	// user_id is the account's uuid where osquery reports one, the SID on Windows, and its uid
+	// elsewhere.
+	userID := uuid
+	if userID == "" {
+		userID = uid
+	}
 	for _, r := range rows {
 		if r["package_name"] != "openssl" {
 			continue
@@ -153,7 +159,7 @@ func TestListsHomeEnvironments(t *testing.T) {
 			"subdir": "osx-arm64", "url_kind": "remote", "url_host": "conda.anaconda.org", "md5": "",
 			"sha256": "", "linked_by": "conda", "environment_path": base, "source": "home_location",
 			"source_file": "conda-meta/openssl-3.4.0-h39f12f2_0.json", "project_path": base,
-			"user": "alice", "uid": utils.PublishedUID(uid), "user_id": r["user_id"],
+			"user": "alice", "uid": utils.PublishedUID(uid), "user_id": userID,
 			"scan_complete": "1", "warning": ""}
 		if !reflect.DeepEqual(r, want) {
 			t.Errorf("openssl row = %v, want %v", r, want)

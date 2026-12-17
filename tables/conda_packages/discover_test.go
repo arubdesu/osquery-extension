@@ -989,8 +989,11 @@ func TestAHistoryLineOfAnotherSubdirIsCounted(t *testing.T) {
 			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"+test.line+"\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), warnings(rows)
-		counted := strings.HasSuffix(test.want, " 0")
-		if len(got) != 1 || got[0] != test.want || (len(warned) == 1) != counted ||
+		counted, wantWarnings := strings.HasSuffix(test.want, " 0"), 0
+		if counted {
+			wantWarnings = 1
+		}
+		if len(got) != 1 || got[0] != test.want || len(warned) != wantWarnings ||
 			(counted && !strings.Contains(warned[0], "another subdir")) {
 			t.Errorf("%s: packages %q, warnings %q, want %q", test.line, got, warned, test.want)
 		}

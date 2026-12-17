@@ -163,7 +163,7 @@ FROM conda_packages
 WHERE scan_complete = 1 AND package_name IN ('openssl', 'libcurl', 'cuda-version', 'nodejs');
 ```
 
-Packages from a channel other than the public ones:
+Packages downloaded from a host other than the two public ones, which leaves out a private channel on anaconda.org, as its packages download from `conda.anaconda.org` too:
 
 ```sql
 SELECT user, environment_path, package_name, version, url_host
