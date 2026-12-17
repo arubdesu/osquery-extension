@@ -79,7 +79,7 @@ var reportedValue = regexp.MustCompile(`^(?:"([^"]*)"|([^"]*))$`)
 var (
 	vendorGrammar         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .,&()'/+_-]{0,79}$`)
 	vendorVersionGrammar  = regexp.MustCompile(`^[!#-~]{1,80}$`)
-	javaVersionGrammar    = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,6}){0,5}(_[0-9]{1,4})?(-[A-Za-z0-9.]{1,16})?$`)
+	javaVersionGrammar    = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,6}){0,6}(_[0-9]{1,4})?(-[A-Za-z0-9.]{1,16})?$`)
 	runtimeVersionGrammar = regexp.MustCompile(`^[0-9]{1,4}[0-9A-Za-z.+_-]{0,79}$`)
 	osNameGrammar         = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
 	osArchGrammar         = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
@@ -183,23 +183,62 @@ var plistKeys = map[string]*regexp.Regexp{
 var plistValues = map[string]bool{"array": true, "data": true, "date": true, "dict": true,
 	"real": true, "integer": true, "string": true, "true": true, "false": true}
 
+// The forms of a skipped scalar value's text that CoreFoundation's XML property list parser
+// accepts (parseDateTag, parseIntegerTag and parseRealTag in CFPropertyList.c in
+// apple-oss-distributions/CF), narrowed to what it certainly accepts: a date with no white space,
+// a decimal or hexadecimal integer that fits in 64 bits, and a decimal real or one of the names
+// parseRealTag knows.
+var (
+	plistDate    = regexp.MustCompile(`^-?[0-9]*-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+	plistInteger = regexp.MustCompile(`^[+-]?(?:0[xX][0-9A-Fa-f]{1,15}|[0-9]{1,18})$`)
+	plistReal    = regexp.MustCompile(`^(?i:[+-]?[0-9]{1,30}(?:\.[0-9]{1,30})?(?:e[+-]?[0-9]{1,3})?|nan|[+-]?inf(?:inity)?)$`)
+)
+
 // errPlistForm is a property list that is not an XML plist element with a dictionary at its top.
 var errPlistForm = errors.New("not an XML property list with a top-level dictionary")
+
+// Where a token is read, relative to the plist element: before it, inside it, or after its end.
+const (
+	beforePlist = iota
+	inPlist
+	afterPlist
+)
+
+// plistDecoder reads the tokens of an Info.plist and keeps the source text of the last one, so
+// a token can be checked the way CoreFoundation reads that text, which an XML decoder does not.
+type plistDecoder struct {
+	*xml.Decoder
+	data []byte
+	// raw is the source text of the token last read, empty for the end of an element written
+	// as <name/>.
+	raw []byte
+}
+
+// token returns the next token and keeps its source text in raw.
+func (d *plistDecoder) token() (xml.Token, error) {
+	start := d.InputOffset()
+	token, err := d.Token()
+	d.raw = d.data[start:d.InputOffset()]
+	return token, err
+}
 
 // parsePlist reads a bundle's identifier and version into found, and reports whether the data is
 // an XML property list with a dictionary at its top. The JDK build writes Info.plist as XML text
 // from a template (make/MacBundles.gmk in openjdk/jdk). A binary property list is not read: its
 // objects can be shared, so a few kilobytes can describe a tree many megabytes large. Only the
 // top dictionary's two reported keys are kept. Every other value is checked against the DTD's
-// structure, element by element, and nothing of it is kept. A reported value that is not a string or fails its grammar, or a key
-// that appears twice with different values, is counted in plistDropped.
+// structure, element by element, and nothing of it is kept. A document macOS reads as no property
+// list, as CoreFoundation's parser reads it, is refused, so its values are not reported. A
+// reported value that is not a string or fails its grammar, or a key that appears twice with
+// different values, is counted in plistDropped.
 func parsePlist(data []byte, found *release) bool {
 	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("bplist")) {
 		return false
 	}
 	// XML allows a UTF-8 byte order mark before the document, which the decoder reads as text.
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	values, invalid, err := topDictionary(xml.NewDecoder(bytes.NewReader(data)))
+	values, invalid, err := topDictionary(&plistDecoder{
+		Decoder: xml.NewDecoder(bytes.NewReader(data)), data: data})
 	if err != nil {
 		return false
 	}
@@ -221,27 +260,29 @@ func parsePlist(data []byte, found *release) bool {
 // topDictionary reads the plist element and the dictionary at its top, keeping the string value
 // of each reported key, then the plist element's end and the end of the document. invalid is a
 // reported key whose value is not a string, or that appears twice with different values.
-func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[string]bool,
+func topDictionary(decoder *plistDecoder) (values map[string]string, invalid map[string]bool,
 	err error) {
-	for _, name := range []string{"plist", "dict"} {
-		start, isStart, err := nextElement(decoder)
+	for i, name := range []string{"plist", "dict"} {
+		start, isStart, err := nextElement(decoder, beforePlist+i)
 		if err != nil || !isStart || start.Name.Local != name {
 			return nil, nil, errPlistForm
 		}
 	}
 	values, invalid = map[string]string{}, map[string]bool{}
 	for {
-		keyStart, isStart, err := nextElement(decoder)
+		keyStart, isStart, err := nextElement(decoder, inPlist)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !isStart {
 			// The dictionary's end. The plist element's end is next, and after it only white space,
-			// comments and declarations, so a truncated document or a second value is refused.
-			if _, isStart, err := nextElement(decoder); err != nil || isStart {
+			// comments, processing instructions and declarations, so a truncated document or a
+			// second value is refused, although CoreFoundation reads nothing after the plist
+			// element's end.
+			if _, isStart, err := nextElement(decoder, inPlist); err != nil || isStart {
 				return nil, nil, errPlistForm
 			}
-			if _, _, err := nextElement(decoder); !errors.Is(err, io.EOF) {
+			if _, _, err := nextElement(decoder, afterPlist); !errors.Is(err, io.EOF) {
 				return nil, nil, errPlistForm
 			}
 			return values, invalid, nil
@@ -254,7 +295,7 @@ func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[
 			return nil, nil, err
 		}
 		// A key with no value, followed by the next key, is not a property list.
-		valueStart, isStart, err := nextElement(decoder)
+		valueStart, isStart, err := nextElement(decoder, inPlist)
 		if err != nil || !isStart || !plistValues[valueStart.Name.Local] {
 			return nil, nil, errPlistForm
 		}
@@ -279,35 +320,73 @@ func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[
 	}
 }
 
-// nextElement returns the next start or end element, passing over the XML declaration, a
-// DOCTYPE, comments and white space. Other text between elements is not a property list.
-func nextElement(decoder *xml.Decoder) (start xml.StartElement, isStart bool, err error) {
+// nextElement returns the next start or end element, passing over comments, processing
+// instructions and white space, which CoreFoundation passes over too (getContentObject and
+// parseXMLPropertyList in CFPropertyList.c). A DOCTYPE declaration is passed over before the plist
+// element, where CoreFoundation's skipDTD reads one, and after its end, and refused inside it,
+// where CoreFoundation refuses one, and so is a CDATA section between elements. Other text
+// between elements is not a property list. A tag is refused unless CoreFoundation reads the same
+// name from it: one with a prefix, such as <x:key>, which CoreFoundation does not know, and one
+// with a ">" inside an attribute value, where CoreFoundation ends the tag.
+func nextElement(decoder *plistDecoder, place int) (start xml.StartElement, isStart bool,
+	err error) {
 	for {
-		token, err := decoder.Token()
+		token, err := decoder.token()
 		if err != nil {
 			return xml.StartElement{}, false, err
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
+			if !sameTag(decoder.raw, "<", token.Name.Local) {
+				return xml.StartElement{}, false, errPlistForm
+			}
 			return token, true, nil
 		case xml.EndElement:
+			if len(decoder.raw) > 0 && !sameTag(decoder.raw, "</", token.Name.Local) {
+				return xml.StartElement{}, false, errPlistForm
+			}
 			return xml.StartElement{}, false, nil
 		case xml.CharData:
-			if len(bytes.TrimSpace(token)) > 0 {
+			// Only the white space CoreFoundation's skipWhitespace passes over, not Unicode's.
+			if len(bytes.Trim(token, " \t\r\n")) > 0 ||
+				place != afterPlist && bytes.HasPrefix(decoder.raw, []byte("<![CDATA[")) {
+				return xml.StartElement{}, false, errPlistForm
+			}
+		case xml.Directive:
+			if place == inPlist || place == beforePlist && (!bytes.HasPrefix(token, []byte("DOCTYPE")) ||
+				bytes.IndexByte(decoder.raw, '>') != len(decoder.raw)-1) {
 				return xml.StartElement{}, false, errPlistForm
 			}
 		}
 	}
 }
 
+// sameTag reports whether raw, the source text of a tag that starts with open, names local as
+// CoreFoundation reads it: the name runs to the first white space, "/" or ">", and the tag ends
+// at its first ">" (parseXMLElement and checkForCloseTag in CFPropertyList.c).
+func sameTag(raw []byte, open, local string) bool {
+	if !bytes.HasPrefix(raw, []byte(open)) || bytes.IndexByte(raw, '>') != len(raw)-1 {
+		return false
+	}
+	name := raw[len(open):]
+	if end := bytes.IndexAny(name, " \t\r\n/>"); end >= 0 {
+		name = name[:end]
+	}
+	return string(name) == local
+}
+
 // skipValue checks the value element just started, named name, up to its end, and keeps nothing
 // of it: a dictionary holds keys each followed by a value element, an array holds value elements,
 // true and false are empty, and every other value element holds only text (PropertyList-1.0.dtd).
-func skipValue(decoder *xml.Decoder, name string) error {
+// A date, an integer or a real must also be text CoreFoundation reads as one, so a property list
+// it refuses for one of them is refused here too.
+func skipValue(decoder *plistDecoder, name string) error {
+	// An element written as <name/>, which CoreFoundation refuses for data, date, real and integer.
+	selfClosed := bytes.HasSuffix(decoder.raw, []byte("/>"))
 	switch name {
 	case "dict", "array":
 		for {
-			start, isStart, err := nextElement(decoder)
+			start, isStart, err := nextElement(decoder, inPlist)
 			if err != nil || !isStart {
 				return err
 			}
@@ -318,7 +397,7 @@ func skipValue(decoder *xml.Decoder, name string) error {
 				if err := readText(decoder, nil); err != nil {
 					return err
 				}
-				if start, isStart, err = nextElement(decoder); err != nil || !isStart {
+				if start, isStart, err = nextElement(decoder, inPlist); err != nil || !isStart {
 					return errPlistForm
 				}
 			}
@@ -330,28 +409,81 @@ func skipValue(decoder *xml.Decoder, name string) error {
 			}
 		}
 	case "true", "false":
-		if _, isStart, err := nextElement(decoder); err != nil || isStart {
+		// CoreFoundation reads the end tag right after the start tag, with no white space.
+		token, err := decoder.token()
+		if err != nil {
+			return err
+		}
+		if _, isEnd := token.(xml.EndElement); !isEnd ||
+			len(decoder.raw) > 0 && !sameTag(decoder.raw, "</", name) {
 			return errPlistForm
 		}
 		return nil
+	case "string":
+		return readText(decoder, nil)
 	}
-	return readText(decoder, nil)
+	if selfClosed {
+		return errPlistForm
+	}
+	var text []byte
+	for {
+		token, err := decoder.token()
+		if errors.Is(err, io.EOF) {
+			return errPlistForm
+		}
+		if err != nil {
+			return err
+		}
+		switch token.(type) {
+		case xml.CharData:
+			// CoreFoundation reads these elements' source text, so a CDATA section is refused.
+			if bytes.HasPrefix(decoder.raw, []byte("<![CDATA[")) {
+				return errPlistForm
+			}
+			text = append(text, decoder.raw...)
+			continue
+		case xml.EndElement:
+			if !sameTag(decoder.raw, "</", name) {
+				return errPlistForm
+			}
+		default:
+			return errPlistForm
+		}
+		break
+	}
+	switch name {
+	case "date":
+		if !plistDate.Match(text) {
+			return errPlistForm
+		}
+	case "integer":
+		if !plistInteger.Match(text) {
+			return errPlistForm
+		}
+	case "real":
+		if !plistReal.Match(text) {
+			return errPlistForm
+		}
+	}
+	// CoreFoundation passes over every character of data that is not base64.
+	return nil
 }
 
 // elementText returns the text of the element just started, up to its end, and an error for an
 // element, a comment, a processing instruction or a directive inside it, which the text on either
 // side would otherwise hide.
-func elementText(decoder *xml.Decoder) (string, error) {
+func elementText(decoder *plistDecoder) (string, error) {
 	var text strings.Builder
 	err := readText(decoder, &text)
 	return text.String(), err
 }
 
 // readText reads the text of the element just started, up to its end, into text, or passes over
-// it when text is nil, with elementText's errors.
-func readText(decoder *xml.Decoder, text *strings.Builder) error {
+// it when text is nil, with elementText's errors. A CDATA section is text, as CoreFoundation's
+// parseStringTag reads it.
+func readText(decoder *plistDecoder, text *strings.Builder) error {
 	for {
-		token, err := decoder.Token()
+		token, err := decoder.token()
 		if errors.Is(err, io.EOF) {
 			return errPlistForm
 		}
@@ -364,6 +496,9 @@ func readText(decoder *xml.Decoder, text *strings.Builder) error {
 				text.Write(token)
 			}
 		case xml.EndElement:
+			if len(decoder.raw) > 0 && !sameTag(decoder.raw, "</", token.Name.Local) {
+				return errPlistForm
+			}
 			return nil
 		default:
 			return errPlistForm

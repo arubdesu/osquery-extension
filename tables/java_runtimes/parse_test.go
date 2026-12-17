@@ -47,6 +47,12 @@ func TestReleaseLines(t *testing.T) {
 	}{
 		"unquoted value jlink writes as given": {`JAVA_VERSION=21.0.2`,
 			release{javaVersion: "21.0.2"}, true},
+		// The build's version number has up to seven positions, the last three set by
+		// --with-version-extra1 to 3 (make/autoconf/jdk-version.m4 in openjdk/jdk21u), and jlink
+		// writes every position (ReleaseInfoPlugin.java). An eighth is not one the build writes.
+		"seven version positions": {`JAVA_VERSION="21.0.2.0.0.0.1"`,
+			release{javaVersion: "21.0.2.0.0.0.1"}, true},
+		"eight version positions": {`JAVA_VERSION="21.0.2.0.0.0.1.1"`, release{dropped: 1}, true},
 		"CR LF line ends": {"JAVA_VERSION=\"21\"\r\nOS_ARCH=\"aarch64\"\r\n",
 			release{javaVersion: "21", osArch: "aarch64"}, true},
 		"a line in neither form": {"JAVA_VERSION=\"21\"\nIMPLEMENTOR=\"a\"b\"\n# comment\n",
@@ -94,7 +100,7 @@ func TestInfoPlist(t *testing.T) {
 	}
 	var found release
 	if !parsePlist(data, &found) || found.bundleID != "net.java.openjdk.jdk" ||
-		found.bundleVersion != "13" || found.dropped != 0 {
+		found.bundleVersion != "13" || found.plistDropped != 0 {
 		t.Errorf("parsed %+v, want net.java.openjdk.jdk 13", found)
 	}
 	found = release{}
@@ -127,9 +133,58 @@ func TestInfoPlist(t *testing.T) {
 		"<plist><dict><key>Other</key><array><text>A</text></array></dict></plist>",
 		"<plist><dict><key>Other</key><string>a<b/>c</string></dict></plist>",
 		"<plist><dict><key>Other</key><true>yes</true></dict></plist>",
-		"<plist><dict><key>Other</key><dict><string>A</string></dict></dict></plist>"} {
+		"<plist><dict><key>Other</key><dict><string>A</string></dict></dict></plist>",
+		// What CoreFoundation's XML parser refuses (CFPropertyList.c in apple-oss-distributions/CF):
+		// a prefixed tag, which it does not know, a ">" in an attribute value, where it ends the
+		// tag, a DOCTYPE or a CDATA section between elements inside the plist element, content in
+		// true, and a date, integer or real it cannot read.
+		"<plist><dict><key>CFBundleVersion</key><p:string xmlns:p=\"urn:x\">13</p:string></dict></plist>",
+		"<plist><dict><p:key xmlns:p=\"urn:x\">CFBundleVersion</p:key><string>13</string></dict></plist>",
+		"<plist><p:dict xmlns:p=\"urn:x\"><key>CFBundleVersion</key><string>13</string></p:dict></plist>",
+		"<plist xmlns=\"urn:x\" xmlns:p=\"urn:x\"><dict><key>CFBundleVersion</key><string>13</p:string>" +
+			"</dict></plist>",
+		"<plist><dict><key>CFBundleVersion</key><string a=\">\">13</string></dict></plist>",
+		"<plist><dict><!DOCTYPE plist><key>CFBundleVersion</key><string>13</string></dict></plist>",
+		"<!ENTITY x \"y\"><plist><dict><key>CFBundleVersion</key><string>13</string></dict></plist>",
+		"<!DOCTYPE plist [<!ENTITY x \"y\">]><plist><dict><key>CFBundleVersion</key><string>13</string>" +
+			"</dict></plist>",
+		"<plist><dict><![CDATA[ ]]><key>CFBundleVersion</key><string>13</string></dict></plist>",
+		"<plist><dict><key>Other</key><true> </true><key>CFBundleVersion</key><string>13</string>" +
+			"</dict></plist>",
+		"<plist><dict><key>Other</key><date>2024-01-01</date><key>CFBundleVersion</key>" +
+			"<string>13</string></dict></plist>",
+		"<plist><dict><key>Other</key><integer>12a</integer><key>CFBundleVersion</key>" +
+			"<string>13</string></dict></plist>",
+		"<plist><dict><key>Other</key><integer/><key>CFBundleVersion</key><string>13</string>" +
+			"</dict></plist>",
+		"<plist><dict><key>Other</key><real>1.5x</real><key>CFBundleVersion</key><string>13</string>" +
+			"</dict></plist>",
+		"<plist><dict><key>Other</key><data/><key>CFBundleVersion</key><string>13</string>" +
+			"</dict></plist>",
+		"<plist><dict><key>Other</key><integer><![CDATA[1]]></integer><key>CFBundleVersion</key>" +
+			"<string>13</string></dict></plist>",
+		// A no-break space between elements, which is Unicode white space but not CoreFoundation's.
+		"<plist><dict>\u00a0<key>CFBundleVersion</key><string>13</string></dict></plist>"} {
 		if parsePlist([]byte(notPlist), &release{}) {
 			t.Errorf("%q was parsed as a property list", notPlist)
+		}
+	}
+	// What CoreFoundation reads: anything after the plist element's end, which it does not read,
+	// a default namespace, whose tags it reads by name, processing instructions inside the plist
+	// element, CDATA and character references in a string, and the scalar values it accepts.
+	for _, plist := range []string{
+		"<plist><dict><key>CFBundleVersion</key><string>13</string></dict></plist>" +
+			"<!DOCTYPE plist SYSTEM \"http://example.invalid/x.dtd\"><?pi x?><!-- c -->",
+		"<plist xmlns=\"urn:x\"><dict><key>CFBundleVersion</key><string>13</string></dict></plist>",
+		"<plist><dict><?pi x?><key>CFBundleVersion</key><string>1<![CDATA[3]]></string></dict></plist>",
+		"<plist><dict><key>Other</key><true/><key>A</key><false></false><key>B</key>" +
+			"<date>2024-01-01T00:00:00Z</date><key>C</key><integer>-0x1F</integer><key>D</key>" +
+			"<real>-1.5e3</real><key>E</key><real>NaN</real><key>F</key><data>AAEC\n</data>" +
+			"<key>G</key><data></data><key>CFBundleVersion</key><string>&#49;3</string></dict></plist>",
+	} {
+		found = release{}
+		if !parsePlist([]byte(plist), &found) || found.bundleVersion != "13" || found.plistDropped != 0 {
+			t.Errorf("%q parsed as %+v, want bundle version 13", plist, found)
 		}
 	}
 }
@@ -201,7 +256,12 @@ func TestParseReleaseBoundsItsAllocations(t *testing.T) {
 		t.Skip("the race detector changes allocation counts")
 	}
 	line := "MODULES=\"" + strings.Repeat("java.base ", 60) + "\"\n"
-	data := []byte(strings.Repeat(line, maxReleaseSize/len(line)))
+	last := "JAVA_VERSION=\"21.0.2\"\n"
+	data := []byte(strings.Repeat(line, (maxReleaseSize-len(last))/len(line)) + last)
+	if found, ok := parseRelease(data); !ok || found.javaVersion != "21.0.2" {
+		t.Fatalf("parsed %+v (ok %v) from a %d byte file, want JAVA_VERSION 21.0.2", found, ok,
+			len(data))
+	}
 	allocations := testing.AllocsPerRun(5, func() { parseRelease(data) })
 	if allocations > 2000 {
 		t.Errorf("%v allocations parsing a %d byte file, want at most 2000", allocations, len(data))
