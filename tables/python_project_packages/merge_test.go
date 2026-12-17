@@ -2998,9 +2998,9 @@ func TestUVMarkedRequirementOnOnePackage(t *testing.T) {
 
 // TestPipenvPipArgsFromAnEarlierLine: `_pip_args_for_dependency` also takes `pip_args` from an
 // earlier entry of the category whose requirement line is the package's, which this table does
-// not build, so a package after a `file` or `path` entry with `pip_args` pipenv uses has neither
-// kind nor host. An index or repository entry's line starts with its own name, so a package after
-// one keeps its host (CodeRabbit).
+// not build, so a package after any entry with `pip_args` pipenv uses has neither kind nor host.
+// An index entry's key is not always the name its line starts with, so one such as `foo[extra]`
+// or `fo` with a `version` of `o==1.0` may write a later package's line (Sol, Gemini).
 func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 	args := `"pip_args": ["--index-url", "https://other.example/simple"]`
 	foo := `"foo": {"version": "==1.0"}`
@@ -3009,9 +3009,12 @@ func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 		dropped       int
 	}{
 		"path alias before":  {`"alias": {"path": "foo==1.0", ` + args + `}, ` + foo, "", 1},
-		"index entry before": {`"bar": {"version": "==2.0", ` + args + `}, ` + foo, "pypi.org", 1},
+		"index entry before": {`"bar": {"version": "==2.0", ` + args + `}, ` + foo, "", 2},
+		"extras key before": {`"foo[extra]": {"version": "==1.0", ` + args + `}, "foo": {"version": "==1.0", ` +
+			`"extras": ["extra"]}`, "", 1},
+		"split version before": {`"fo": {"version": "o==1.0", ` + args + `}, ` + foo, "", 1},
 		"repository entry before": {`"bar": {"version": "==2.0", "git": "https://x.example/r", ` + args + `}, ` + foo,
-			"pypi.org", 0},
+			"", 1},
 		"file entry before": {`"alias": {"file": "foo==1.0", ` + args + `}, ` + foo, "", 1},
 		"alias after":       {foo + `, "alias": {"path": "foo==1.0", ` + args + `}`, "pypi.org", 0},
 		"ignored pip_args": {`"alias": {"path": "foo==1.0", "pip_args": [1]}, ` + foo,

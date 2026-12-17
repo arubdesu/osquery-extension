@@ -1135,11 +1135,11 @@ func pletteCategory(decoder *json.Decoder, data []byte) (bool, bool) {
 // pipenvPipArgs sets each entry's pipArgs as `_pip_args_for_dependency` (pipenv/routines/
 // install.py) finds them: from the first entry of the category whose name, in lowercase with `-`
 // and `.` as `_`, is the entry's, or whose requirement line (`requirement_from_lockfile`, with no
-// hashes or markers) is the entry's, with none when that entry is not an object. A repository or
-// index entry's line starts with its own name, so only a `file` or `path` entry's line, which is
-// its location, can be another entry's line. This table does not build requirement lines, so an
-// entry whose first spelling comes after a `file` or `path` entry with `pip_args` pipenv uses, or
-// after one replaced past the budget, may take them too. Each entry's value is read once.
+// hashes or markers) is the entry's, with none when that entry is not an object. An index entry's
+// key is not always the name its line starts with, such as `demo[extra]` or a `version` of
+// `x==1.0`, so any entry's line may be another's. This table does not build requirement lines, so
+// an entry whose first spelling comes after any entry with `pip_args` pipenv uses, or after one
+// replaced past the budget, may take them too. Each entry's value is read once.
 func pipenvPipArgs(entries []pipenvEntry) {
 	first := make(map[string]bool, len(entries))
 	earlier := false
@@ -1160,9 +1160,7 @@ func pipenvPipArgs(entries []pipenvEntry) {
 			first[key] = answer
 		}
 		entries[index].pipArgs = answer
-		local := !pipenvHasAnyKey(entries[index].fields, pipenvVCSKeys...) &&
-			pipenvHasAnyKey(entries[index].fields, "file", "path")
-		earlier = earlier || entries[index].replaced || (used && local)
+		earlier = earlier || used
 	}
 }
 
