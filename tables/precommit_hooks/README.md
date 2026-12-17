@@ -6,7 +6,7 @@ Core osquery has no pre-commit reader.
 
 ## What a row establishes
 
-A configuration row, `source = 'config'`, records what a configuration states, not what ran. A cache row, `source = 'cache'`, records what pre-commit cloned and installed for the account, not that a configuration still uses it. Treat a row as a candidate to confirm, and confirm it by reading the configuration, or running `pre-commit run --all-files`, in that project.
+A configuration row, `source = 'config'`, records what a configuration states, not what ran. A cache row, `source = 'cache'`, records what pre-commit cloned and installed for the account, not that a configuration still uses it. Treat a row as a candidate to confirm, and confirm it without running a hook: read the configuration in that project, or run `pre-commit validate-config` there, which loads the configuration and runs nothing, and for a cache row read the clone's `.git/FETCH_HEAD` and `.git/HEAD`. Do not confirm a row with `pre-commit run` or `pre-commit install-hooks`: they clone and install each hook at its pinned revision, and `pre-commit run` then runs it, so for a row an advisory names they run the code the query found, as the account that runs the command.
 
 - pre-commit runs only where a user ran `pre-commit install` in the repository, or runs it by hand, and the configuration can change before the next run. A configuration row does not say pre-commit has ever run there.
 - `rev` on a configuration row is the revision as written. A tag or branch can move, and pre-commit never updates a clone once it exists (pre-commit warns about a mutable revision, `WarnMutableRev` in `pre_commit/clientlib.py`). `commit_id` on a cache row is the commit pre-commit checked out for that revision.
