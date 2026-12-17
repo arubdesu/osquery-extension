@@ -21,14 +21,17 @@ const (
 // own top directory can be kept below the entry. With names, only those entries are read and the
 // folder is not listed. With suffix, only entries with that name suffix are read. A quiet folder
 // is shared with other software, so an entry with no release file, and a link, is passed over.
+// With bundles, each subdirectory's macOS bundles, the directories in it named *.jdk, are tried
+// at their Contents/Home before the subdirectory's own homes.
 type location struct {
-	kind   string
-	folder string
-	homes  []string
-	nested bool
-	names  []string
-	suffix string
-	quiet  bool
+	kind    string
+	folder  string
+	homes   []string
+	nested  bool
+	names   []string
+	suffix  string
+	quiet   bool
+	bundles bool
 }
 
 // bundleHome is the home below a macOS bundle, beside the bundle's Contents/Info.plist.
@@ -97,10 +100,16 @@ func homeLocations(goos string) []location {
 	jabba := location{kind: locationJabba, folder: filepath.Join(".jabba", "jdk"), homes: toolHomes}
 	switch goos {
 	case "darwin":
+		// Gradle 8.8 and earlier keep a Zulu archive's top directory below the entry, and the
+		// zulu-<major>.jdk bundle in it beside links into the bundle, release among them, and a
+		// link written as an empty file reads as a release file with no version. Gradle finds the
+		// home at <top>/<bundle>/Contents/Home, so the bundle is tried first.
+		macGradle := gradle
+		macGradle.bundles = true
 		return []location{
 			{kind: locationIntelliJ, folder: filepath.Join("Library", "Java", "JavaVirtualMachines"),
 				homes: toolHomes},
-			gradle,
+			macGradle,
 			{kind: locationSDKMAN, folder: filepath.Join(".sdkman", "candidates", "java"),
 				homes: toolHomes, nested: true},
 			{kind: locationAsdf, folder: filepath.Join(".asdf", "installs", "java"),

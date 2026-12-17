@@ -433,8 +433,16 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 				continue
 			}
 		}
+		homes := loc.homes
+		if loc.bundles {
+			bundles, halted := rd.bundleHomes(subRel)
+			if halted {
+				return found, findings, sawLink, refused, dropped, true
+			}
+			homes = append(bundles, homes...)
+		}
 		subLink := false
-		for _, home := range loc.homes {
+		for _, home := range homes {
 			rows, link, done, halted := rd.runtime(loc, filepath.Join(subRel, home))
 			subLink = subLink || link
 			if done || halted {
@@ -461,6 +469,25 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		}
 	}
 	return found, findings, sawLink, refused, dropped, false
+}
+
+// bundleHomes returns the Contents/Home of each macOS bundle in subRel, a directory named *.jdk
+// whose name is reported, relative to subRel, for a location with bundles. stopped reports that
+// the budget ran out first.
+func (rd reader) bundleHomes(subRel string) (homes []string, stopped bool) {
+	if !rd.proceed() {
+		return nil, true
+	}
+	subdirs, _, _, err := fsscan.ListSubdirNames(rd.base, subRel, maxNested)
+	if err != nil {
+		return nil, false
+	}
+	for _, name := range subdirs {
+		if strings.HasSuffix(name, ".jdk") && validName(name) {
+			homes = append(homes, filepath.Join(name, bundleHome))
+		}
+	}
+	return homes, false
 }
 
 // strayLinks counts the links, of the given number, beside subdirs in entryRel that do not name a

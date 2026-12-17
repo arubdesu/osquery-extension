@@ -401,3 +401,29 @@ func btoi(b bool) int {
 	}
 	return 0
 }
+
+// TestGradle88ZuluBundle: Gradle 8.8 and earlier keep a Zulu macOS archive's top directory below
+// the entry, with zulu-8.jdk in it beside a release link, or an empty release file where the tar
+// reader wrote the link as a file. The runtime is the bundle's, with its version.
+func TestGradle88ZuluBundle(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	for _, wrapper := range []string{"link", "empty file"} {
+		home := filepath.Join(t.TempDir(), "alice")
+		top := filepath.Join(home, gradle.folder, "zulu8.76.0.17-ca-jdk8.0.402-macosx_aarch64",
+			"zulu8.76.0.17-ca-jdk8.0.402-macosx_aarch64")
+		javaHome := filepath.Join(top, "zulu-8.jdk", bundleHome)
+		testutil.WriteFile(t, filepath.Join(javaHome, releaseFile), `JAVA_VERSION="1.8.0_402"`)
+		if wrapper == "empty file" {
+			testutil.WriteFile(t, filepath.Join(top, releaseFile), "")
+		} else if err := os.Symlink(filepath.Join("zulu-8.jdk", bundleHome, releaseFile),
+			filepath.Join(top, releaseFile)); err != nil {
+			t.Skipf("symlinks unavailable here: %v", err)
+		}
+		rows := readFolder(t, home, gradle)
+		if len(rows) != 2 || rows[0].Entry.JavaHome != javaHome ||
+			rows[0].Entry.JavaVersion != "1.8.0_402" || rows[1].Warning.Code != warnReleaseLegacy {
+			t.Errorf("%s: rows %+v, want the bundle's runtime and its JDK 8 finding only", wrapper,
+				rows)
+		}
+	}
+}
