@@ -523,7 +523,10 @@ func TestGradleVersionsThatDisagree(t *testing.T) {
 	layout[".gradle/wrapper/dists/gradle-8.5-bin/fff666/gradle-8.5/lib/gradle-base-services-8.5Xjar"] =
 		jarWith(t, gradleReceiptEntry, "baseVersion=8.4\nversionNumber=8.4\n")
 	add("ggg777", "gradle-8.5", "gradle-base-services-8.5.jar", "baseVersion=8.5\nversionNumber=8.5\n")
-	layout[".gradle/wrapper/dists/gradle-8.5-bin/ggg777/gradle-8.5/lib/gradle-base-services-8.4\r.jar"] = ""
+	// Windows refuses a carriage return in a file name.
+	if runtime.GOOS != "windows" {
+		layout[".gradle/wrapper/dists/gradle-8.5-bin/ggg777/gradle-8.5/lib/gradle-base-services-8.4\r.jar"] = ""
+	}
 	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
 		"scan_complete")
 	want := []string{"aaa111   1 0", "bbb222   1 0", "ccc333   1 0", "ddd444 8.5 8.5 1 1",
