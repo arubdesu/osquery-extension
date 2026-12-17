@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -372,8 +373,8 @@ func hasSubdirectory(home, dirRel string) bool {
 // reads .install_state_v1, which pre-commit 2.x and earlier wrote alone, with json.load, and
 // takes it only when it is {"additional_dependencies": [...]}, the hook's own list, which the
 // cache does not record. JSON of another form is never installed. A marker this scan refuses to
-// open, such as a symbolic link, or cannot read, and a v1 marker that is not JSON, on which
-// json.load raises, are ones it cannot decide.
+// open, such as a symbolic link, or cannot read, and a v1 marker that is not UTF-8 or not JSON, on
+// which pre-commit's read raises, are ones it cannot decide.
 func installed(home, owner, envRel string) (isInstalled, known bool) {
 	file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, installStateV2File))
 	if err == nil {
@@ -385,6 +386,11 @@ func installed(home, owner, envRel string) (isInstalled, known bool) {
 	data, err := fsscan.ReadProjectFile(home, envRel, installStateV1File, opts)
 	if err != nil {
 		return false, known && fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	}
+	// pre-commit reads the file as UTF-8 text, which raises on bytes that are not UTF-8, while
+	// Go's json replaces them.
+	if !utf8.Valid(data) {
+		return false, false
 	}
 	var state map[string]json.RawMessage
 	if json.Unmarshal(data, &state) != nil {

@@ -109,6 +109,7 @@ func TestInstallStateV1(t *testing.T) {
 		filepath.Join(decided, "py_env-python3.10"):   `{"additional_dependencies": ["a", null]}`,
 		filepath.Join(undecided, "py_env-python3"):    "not json",
 		filepath.Join(undecided, "py_env-python3.14"): `{"additional_dependencies": NaN}`,
+		filepath.Join(undecided, "py_env-python3.13"): "{\"additional_dependencies\": [\"\xff\"]}",
 	} {
 		testutil.WriteFile(t, filepath.Join(environment, installStateV1File), state)
 	}
