@@ -407,6 +407,30 @@ func TestPublishedValuesAreChecked(t *testing.T) {
 	}
 }
 
+// TestNoSentenceNamesAProject: this table has no projects, so no sentence it can render names
+// one. The scan's sentences about project lists and named project paths are not reachable here.
+func TestNoSentenceNamesAProject(t *testing.T) {
+	unreachable := map[warnCode]bool{}
+	for _, code := range []warnCode{projectscan.WarnNamedPathNotPublished,
+		projectscan.WarnNamedPathOutsideHomes, projectscan.WarnNamedPathNoRows,
+		projectscan.WarnAppDataUndetermined, projectscan.WarnAppDataRedirectedOut,
+		projectscan.WarnProjectListUnreadable, projectscan.WarnProjectListTruncated,
+		projectscan.WarnWorkspaceListUnreadable, projectscan.WarnWorkspaceListTruncated,
+		projectscan.WarnWorkspaceRecordUnreadable, projectscan.WarnWorkspaceRecordMalformed,
+		projectscan.WarnWorkspaceRecordsOlder, projectscan.WarnProjectOutsideHome,
+		projectscan.WarnProjectRemoteOrigin, projectscan.WarnProjectMalformed,
+		projectscan.WarnProjectInCloudStorage, projectscan.WarnProjectOnNetworkFS,
+		projectscan.WarnProjectOnUserspaceFS, projectscan.WarnProjectDirUnreadable,
+		projectscan.WarnSourceUnusable} {
+		unreachable[code] = true
+	}
+	for code, sentence := range warnSentences {
+		if !unreachable[code] && strings.Contains(sentence, "project") {
+			t.Errorf("%s: %q names a project", code, sentence)
+		}
+	}
+}
+
 // TestValuesDroppedNamesItsFile: a value dropped from a release file, and one dropped from an
 // Info.plist, are each a finding prefixed with the file's name.
 func TestValuesDroppedNamesItsFile(t *testing.T) {

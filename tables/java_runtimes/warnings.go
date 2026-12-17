@@ -30,8 +30,14 @@ const (
 	warnSystemRootUndetermined warnCode = "java_system_root_undetermined"
 )
 
+// fileUnread ends the sentences of the findings about one file, which are prefixed with the
+// file's name: what a release file or an Info.plist that was not read leaves out.
+const fileUnread = "so the runtime is not listed when it is a release file, and is listed " +
+	"without its bundle identifier and version when it is an Info.plist"
+
 // warnSentences has the one sentence each code renders as: the scan's, worded for runtimes, and
-// this table's own.
+// this table's own. The scan's sentences that name projects, which this table has none of, are
+// replaced with ones that name runtimes.
 var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Row:     "runtime row",
 	Rows:    "runtime rows",
@@ -41,6 +47,27 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Sources: "release file",
 	Unread:  "its release files were not read",
 }, map[warnCode]string{
+	projectscan.WarnRosterUnreachable: "osquery could not be reached to list user accounts, so " +
+		"no account's home was inspected",
+	projectscan.WarnHomeUnreadable: "this account's home directory could not be opened, so " +
+		"none of its runtimes are listed",
+	projectscan.WarnBudgetExhaustedPreHome: "the query budget was exhausted before this " +
+		"account was scanned, so none of its runtimes are listed",
+	projectscan.WarnCancelledPreHome: "the query was cancelled before this account was " +
+		"scanned, so none of its runtimes are listed",
+	projectscan.WarnBudgetExhaustedInHome: "the query budget was exhausted part way through " +
+		"this account, so some of its runtimes may not be listed",
+	projectscan.WarnCancelledInHome: "the query was cancelled part way through this account, " +
+		"so some of its runtimes may not be listed",
+	projectscan.WarnSourceUnreadable:  "this file could not be read, " + fileUnread,
+	projectscan.WarnSourceLinkRefused: "this file is a symbolic link this scan did not follow, " + fileUnread,
+	projectscan.WarnSourceTooLarge:    "this file is larger than the limit this scan reads, " + fileUnread,
+	projectscan.WarnSourceCloudPlaceholder: "the content of this file is stored by a cloud " +
+		"storage provider and was not read, " + fileUnread,
+	projectscan.WarnSourceUserspaceFS: "this file is on a filesystem implemented in userspace, " +
+		"where a read may fetch its contents on demand, and was not read, " + fileUnread,
+	projectscan.WarnProjectRefused: "this file was refused by a safety check rather than being " +
+		"absent, so it exists and was deliberately not read, " + fileUnread,
 	warnReleaseMalformed: "this release file is not text in the KEY=\"value\" form the JDK " +
 		"build writes, so the runtime it describes is not listed",
 	warnReleaseLinesUnread: "lines in this release file are not in the KEY=\"value\" form the " +
@@ -52,8 +79,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnReleaseNoVersion: "this release file has no JAVA_VERSION, which every JDK 9 and later " +
 		"image and the OpenJDK 8 build write, so which Java version the runtime is cannot be " +
 		"established from it",
-	warnPlistMalformed: "this Info.plist could not be parsed as a property list, so the " +
-		"runtime is listed without its bundle identifier and version",
+	warnPlistMalformed: "this Info.plist is not an XML property list with a dictionary at its " +
+		"top, the form the JDK build writes, so the runtime is listed without its bundle " +
+		"identifier and version",
 	warnHomeNotFound: "directories in this folder have no release file at the paths this table " +
 		"reads, so whether they contain a runtime is not established and they are not listed",
 	warnLinksNotFollowed: "entries in this folder are symbolic links this scan did not " +
@@ -78,8 +106,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"so some of their runtimes may not be listed",
 	warnSystemCancelled: "the query was cancelled part way through the system locations, so " +
 		"some of their runtimes may not be listed",
-	warnFolderUnreadable: "this folder, or a runtime directory in it, could not be opened, so " +
-		"the runtimes in it are not listed",
+	warnFolderUnreadable: "this folder, or runtime directories in it, could not be opened, so " +
+		"the runtimes in them are not listed",
 	warnSystemRootUndetermined: "the Program Files folder could not be determined, so the " +
 		"runtimes installed there are not listed",
 })

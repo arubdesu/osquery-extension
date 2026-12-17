@@ -17,7 +17,7 @@ A row records what the runtime's `release` file states. Every JDK 9 and later bu
 
 ### JDK 8
 
-The OpenJDK 8 build writes only `JAVA_VERSION`, `OS_NAME`, `OS_VERSION`, `OS_ARCH` and `SOURCE`, with the legacy architecture names, such as `amd64`. Vendors add keys of their own to some JDK 8 builds and not others. A release file whose `JAVA_VERSION` starts `1.` is listed with what it states, marked `scan_complete = 0`, beside a `java_release_jdk8_format` row, so the vendor and runtime version columns of a JDK 8 row are never taken as complete.
+The OpenJDK 8 build writes only `JAVA_VERSION`, `OS_NAME`, `OS_VERSION`, `OS_ARCH` and `SOURCE`, with the legacy architecture names, such as `amd64`. Vendors add keys of their own to some JDK 8 builds and not others. A release file whose `JAVA_VERSION` starts `1.`, whether the value is reported or dropped, is listed with what it states, marked `scan_complete = 0`, beside a `java_release_jdk8_format` row, so the vendor and runtime version columns of a JDK 8 row are never taken as complete.
 
 ## Sources
 
@@ -57,9 +57,9 @@ Each tool's folder can be moved by an environment variable, such as `GRADLE_USER
 
 ## Links
 
-A link is read, never followed. A link in a folder that names a directory beside it, by a relative or an absolute path, is an alias for a runtime listed in its own right and is passed over: mise's `17 -> ./17.0.2` and `latest`, SDKMAN's `current`, jabba's `default` and a Linux package's alternative name beside its directory in `/usr/lib/jvm`. Any other link, such as SDKMAN's `sdk install java <name> <path>` for a runtime elsewhere, jabba's `system@` links, or a link through `/etc/alternatives`, is counted in a `java_runtime_links_not_followed` row and marks the folder's rows incomplete. On Windows, fsscan has no link reader, so every junction in a folder, mise's version aliases included, is counted.
+A link is read, never followed. A link in a folder that names a directory beside it, by a relative or an absolute path, is an alias for a runtime listed in its own right and is passed over: mise's `17 -> ./17.0.2` and `latest`, SDKMAN's `current`, jabba's `default` and a Linux package's alternative name beside its directory in `/usr/lib/jvm`. A link's text names a directory beside it when, cleaned, it is one name, so `17.0.2/` and `./17.0.2/.` do and `17.0.2/Contents/Home` does not. A link can name another link beside it, as Debian's `default-java` names `java-1.21.0-openjdk-amd64`, itself a link to `java-21-openjdk-amd64`. Each link's text is read in turn, up to 4 links, and the chain is an alias when it ends at a directory beside them. A longer chain, or one that comes back to a link it passed, is not. The folder is listed once, and the links compared with its directories are the ones in that listing, so a link past the 1000-entry cap is neither listed nor counted. Any other link, such as SDKMAN's `sdk install java <name> <path>` for a runtime elsewhere, jabba's `system@` links, or a link through `/etc/alternatives`, is counted in a `java_runtime_links_not_followed` row and marks the folder's rows incomplete. On Windows, fsscan has no link reader, so every junction in a folder, mise's version aliases included, is counted.
 
-A release file, or a directory on the way to it, that is a link is not read. An entry whose only release file is behind a link is counted the same way.
+A release file, or a directory on the way to it, that is a link is not read. An entry whose only release file is behind a link is counted the same way, and so is a subdirectory one level below an entry, in a location listed one level further, whose release file is behind a link, even when another subdirectory of the entry has a runtime.
 
 ## Columns
 
@@ -86,11 +86,11 @@ A finding about one runtime has its `java_home`, `location` and `location_path`.
 
 ### What `scan_complete` means
 
-`WHERE scan_complete = 1` selects the runtimes whose listing is complete. A runtime row is 0 when its `release` file had a line not in the `KEY="value"` form, no `JAVA_VERSION`, the JDK 8 form, or a value that was dropped, when its `Info.plist` could not be read or parsed, or when its folder had a finding: more entries than the cap, a name that was dropped, a directory with no release file, a link not followed, a runtime directory that could not be opened, or a stop for the budget or a cap. Every finding row is 0.
+`WHERE scan_complete = 1` selects the runtimes whose listing is complete. A runtime row is 0 when its `release` file had a line not in the `KEY="value"` form, no `JAVA_VERSION`, the JDK 8 form, or a value that was dropped, when its `Info.plist` could not be read or parsed, or when its folder had a finding: more entries than the cap, a name that was dropped, a directory with no release file, a link not followed, a runtime directory that could not be opened, in a system folder or a home, or a stop for the budget or a cap. Every finding row is 0.
 
 ### How a value is checked
 
-Every reported value is checked against its grammar when the file is parsed and again when the row is reported, and a value that contains a known credential format is dropped. A value that fails is counted in a `values_dropped` row and the runtime is listed without it. A key that appears twice with different values is dropped too, because a reader could take either.
+Every reported value is checked against its grammar when the file is parsed and again when the row is reported, and a value that contains a known credential format is dropped. A value that fails is counted in a `values_dropped` row and the runtime is listed without it. A key that appears twice with different values is dropped too, because a reader could take either, in a release file and in an `Info.plist`. An `Info.plist` value that is not a string is dropped and counted the same way.
 
 - `vendor`: letters, digits, spaces and `. , & ( ) ' / + _ -`, at most 80 characters.
 - `vendor_version`: printable ASCII with no space or quote, at most 80 characters, as the JDK's configure script requires.
@@ -102,33 +102,35 @@ Every reported value is checked against its grammar when the file is parsed and 
 
 `location_path` is one of the fixed folders in the sources table. For a home folder, the home part comes from the roster, and is redacted for known token formats and emptied unless the folder is inside that home, as `project_path` is in the other tables built on `pkg/projectscan`. A system folder is reported only when it is one this table reads on this platform.
 
-The `release` file format: one `KEY="value"` line per key, as `make/ReleaseFile.gmk` in openjdk/jdk writes them, or `KEY=value` with no quotes, as jlink writes a `--release-info` value it was given unquoted (`ReleaseInfoPlugin.java`). Lines can end in CR LF. A value cannot contain a quote. A blank line is passed over, and keys this table does not report, such as `MODULES`, `SOURCE` and the keys vendors add, are not read.
+The `release` file format: one `KEY="value"` line per key, as `make/ReleaseFile.gmk` in openjdk/jdk writes them, or `KEY=value` with no quotes, as jlink writes a `--release-info` value it was given unquoted (`ReleaseInfoPlugin.java`). Lines can end in CR LF, and the line feed that ends the last line starts no line of its own. A key is the text before a line's first `=`: a letter, then letters, digits, `_`, `.` or `-`, in either case. A line with no `=` or another key is counted in `java_release_lines_unread`. A blank line is passed over, and so is a line whose key this table does not report, such as `MODULES`, `SOURCE` and the keys vendors add, such as GraalVM's `COMMIT_INFO`, whose value is unquoted JSON, and lower-case ones such as `component_catalog`. Their values are not read, so their form is not checked. A reported key's value cannot contain a quote, and a reported key whose value is in neither form is counted in `java_release_lines_unread`.
+
+The `Info.plist` format: the JDK build writes it as XML text from a template (`make/MacBundles.gmk` in openjdk/jdk). Only an XML property list whose top element is a dictionary is read, and only that dictionary's `CFBundleIdentifier` and `CFBundleVersion`. Every other value is skipped element by element and nothing of it is kept. A binary property list is not read, because its objects can be shared, so a few kilobytes can describe a tree many megabytes large, and is reported as `java_info_plist_malformed`.
 
 ### Warning codes
 
 | Code | Scope | Meaning |
 | --- | --- | --- |
 | `java_release_malformed` | runtime | The release file is not text, contains a NUL byte or has more than 1000 lines, and the runtime is not listed |
-| `java_release_lines_unread` | runtime | Lines not in either form were not read, with a count |
+| `java_release_lines_unread` | runtime | Lines with no key, or a reported key whose value is in neither form, were not read, with a count |
 | `java_release_jdk8_format` | runtime | The release file is in the JDK 8 form, see [JDK 8](#jdk-8) |
 | `java_release_version_missing` | runtime | The release file has no `JAVA_VERSION` |
-| `java_info_plist_malformed` | runtime | The `Info.plist` is not a property list |
-| `values_dropped` | runtime | Values failed their grammar, were recorded twice, or contain a credential, with a count |
+| `java_info_plist_malformed` | runtime | The `Info.plist` is not an XML property list with a dictionary at its top, a binary property list included |
+| `values_dropped` | runtime | Values failed their grammar, were recorded twice, are not a string, or contain a credential, with a count, one finding for the release file and one for the `Info.plist` |
 | `java_home_not_found` | folder | Directories with no release file at the paths this table reads, with a count. Microsoft's Program Files folder and the app folders are shared with other software, so they are not counted there |
 | `java_runtime_links_not_followed` | folder | Links that do not name a directory beside them, with a count |
 | `entries_dropped` | folder | Directory names outside the grammar, with a count |
-| `entries_truncated` | folder | The folder has more than 1000 entries, or a runtime directory listed one level further has more than 16 |
+| `entries_truncated` | folder | The folder has more than 1000 entries, or a runtime directory listed one level further has more than 64 |
 | `java_folder_stored_elsewhere` | folder | The home folder is stored with a cloud provider, or on a network or userspace filesystem the home is not on, and was not read |
-| `java_folder_unreadable` | folder | The folder, or a runtime directory in it, could not be opened, with the reason |
+| `java_folder_unreadable` | folder | The folder could not be opened, with the reason, or runtime directories in it could not be opened, with the reason and their count |
 | `java_system_root_undetermined` | system | The Program Files folder could not be determined |
 | `budget_exhausted_system`, `cancelled_system` | system | The query budget ran out, or the query was cancelled, while the system locations were read |
 | `row_limit_reached_system`, `output_size_reached_system` | system | A cap was reached while the system rows were added |
 
-The findings `pkg/projectscan` reports about a file (`source_link_refused`, `source_unreadable`, `source_too_large`, `source_cloud_placeholder`, `source_userspace_filesystem` and `project_read_refused`) are prefixed with the file's name, `release:` or `Info.plist:` and a space. The account, budget and cap findings in a home are those of the other tables built on `pkg/projectscan`.
+The findings about one runtime's file, this table's own and those `pkg/projectscan` reports (`source_link_refused`, `source_unreadable`, `source_too_large`, `source_cloud_placeholder`, `source_userspace_filesystem` and `project_read_refused`), are prefixed with the file's name, `release:` or `Info.plist:` and a space. The account, budget and cap findings in a home are those of the other tables built on `pkg/projectscan`. This table words the shared sentences that name projects for runtimes, since it has no projects: a release file that was not read leaves its runtime unlisted, and an `Info.plist` that was not read leaves the runtime listed without its bundle identifier and version.
 
 ## Containment and reads
 
-Every read goes through `pkg/fsscan`: each path component is opened with symbolic links refused, a file with more than one hard link is refused, and a file in a home must be owned by that account or a privileged owner. A file in a system location belongs to no account, so the owner check does not apply there, and the hard link refusal does. A home folder, and each runtime directory in it, is probed before it is listed, so one stored with a cloud provider or on a network or userspace filesystem the home is not on is reported and not read.
+Every read goes through `pkg/fsscan`: each path component is opened with symbolic links refused, a file with more than one hard link is refused, and a file in a home must be owned by that account or a privileged owner. A file in a system location belongs to no account, so the owner check does not apply there, and the hard link refusal does. A home folder, each runtime directory in it, and each subdirectory one level below a runtime directory in a location listed one level further, is probed before it is listed, so one stored with a cloud provider or on a network or userspace filesystem the home is not on is reported and not read. Each entry of a system folder is opened the same way before it is read, so a link is told from a directory, and a runtime directory that cannot be opened is counted, but a system folder's directories are read wherever they are stored.
 
 On Windows, Program Files is the folder the shell reports for `FOLDERID_ProgramFiles`, not an environment variable.
 
@@ -140,13 +142,13 @@ On Windows, Program Files is the folder the shell reports for `FOLDERID_ProgramF
 | `Info.plist` | 256 KiB |
 | Lines in a `release` file | 1000 |
 | Entries listed in one folder | 1000 |
-| Entries listed one level below a runtime directory | 16 |
+| Entries listed one level below a runtime directory | 64 |
 | Runtime rows per query | 10000 |
 | Bytes of runtime rows per query | 16 MiB |
 
 ## Query budget
 
-The homes are read first within the query budget `pkg/fsscan` sets, then the system locations within a budget of their own, so one query can take up to twice the budget. A stop leaves the folder being read incomplete and the rest unread, and is reported.
+The homes are read first within the query budget `pkg/fsscan` sets, then the system locations within a budget of their own, so one query can take up to twice the budget. The budget is checked before each read: a folder's listing, each entry, the links' text and a bundle's `Info.plist`. A stop leaves the folder being read incomplete and the rest unread, and is reported.
 
 ## Narrowing by user
 
