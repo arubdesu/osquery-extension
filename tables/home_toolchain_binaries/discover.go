@@ -178,6 +178,8 @@ func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserH
 			// Not a regular file or a symbolic link: a directory, a FIFO, socket or device, or on
 			// Windows a junction, which only names a directory.
 			continue
+		case query.notExecutable(entry):
+			continue
 		case !validName(entry.Name):
 			dropped++
 			continue

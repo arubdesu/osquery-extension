@@ -259,8 +259,8 @@ func TestThePrefixBudgetStopNamesEveryUnreadOwner(t *testing.T) {
 	// The deadline passes while the prefix is listed.
 	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
 		time.Sleep(time.Until(deadline) + time.Millisecond)
-		return []fsscan.ListedEntry{{Name: "brew", Owner: "501"}, {Name: "jq", Owner: "501"},
-			{Name: "rg", Owner: "502"}}, false, nil
+		return []fsscan.ListedEntry{{Name: "brew", Owner: "501", Perm: 0o755},
+			{Name: "jq", Owner: "501", Perm: 0o755}, {Name: "rg", Owner: "502", Perm: 0o755}}, false, nil
 	}
 	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
 		{Name: "bob", UID: "502", ID: "502"}, {Name: "carol", UID: "503", ID: "503"}}
@@ -330,8 +330,9 @@ func TestPrefixDirectoryFindingsNameAccounts(t *testing.T) {
 	state := newQueryState(nil, testSeams(), "linux")
 	state.prefix = homebrewFixture(t)
 	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
-		return []fsscan.ListedEntry{{Name: "bad name", Owner: "501"}, {Name: "bad\tname", Owner: "501"},
-			{Name: "also bad", Owner: "502"}, {Name: "bad too", Owner: "0"}}, true, nil
+		return []fsscan.ListedEntry{{Name: "bad name", Owner: "501", Perm: 0o755},
+			{Name: "bad\tname", Owner: "501", Perm: 0o755}, {Name: "also bad", Owner: "502", Perm: 0o755},
+			{Name: "bad too", Owner: "0", Perm: 0o755}}, true, nil
 	}
 	accounts := []fsscan.UserHome{{Name: "alice", UID: "501", ID: "501"},
 		{Name: "bob", UID: "502", ID: "502"}, {Name: "carol", UID: "503", ID: "503"}}

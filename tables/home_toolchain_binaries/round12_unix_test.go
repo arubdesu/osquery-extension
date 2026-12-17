@@ -351,3 +351,26 @@ func TestAFileReplacedWithAnotherOwnerIsReportedChanged(t *testing.T) {
 		t.Errorf("row %+v, want file_changed_during_read with nothing read", result)
 	}
 }
+
+// TestADataFileWithAnUnlistableNameGivesNoRow: a regular file with no execute bit is skipped
+// before its name is checked, in a home and in the Homebrew prefix, so a data file named outside
+// the grammar gives no entries_dropped row.
+func TestADataFileWithAnUnlistableNameGivesNoRow(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	prefix := filepath.Join(t.TempDir(), "homebrew")
+	for _, path := range []string{filepath.Join(home, "bin", "notes copy.txt"),
+		filepath.Join(prefix, "bin", "notes copy.txt")} {
+		testutil.WriteFile(t, path, "data\n")
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "notes copy.txt")) {
+		t.Skip("root owns the fixture, and root's prefix entries are not attributed")
+	}
+	for _, published := range prefixQuery(t, home, "", prefix) {
+		if published["warning"] != "" {
+			t.Errorf("row = %v, want no diagnostic for a data file", published)
+		}
+	}
+}

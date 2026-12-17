@@ -142,7 +142,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		switch {
 		case len(owned) == 0, strings.HasPrefix(entry.Name, "."):
 			continue
-		case entry.Kind != 0 && entry.Kind != os.ModeSymlink:
+		case entry.Kind != 0 && entry.Kind != os.ModeSymlink, query.notExecutable(entry):
 			continue
 		case !validName(entry.Name):
 			for _, owner := range owned {

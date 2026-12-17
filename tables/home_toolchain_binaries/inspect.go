@@ -142,7 +142,7 @@ func currentHost() machosig.Host {
 // owner_mismatch row, and the open file's own mode is checked again after the open.
 func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fsscan.ErrClass,
 	dir string, entry fsscan.ListedEntry) (row, bool) {
-	if entry.Kind == 0 && query.goos != "windows" && entry.Perm&0o111 == 0 {
+	if query.notExecutable(entry) {
 		return row{}, false
 	}
 	result := row{Entry: binaryEntry{Directory: dir, Name: entry.Name, Type: typeFile}}
@@ -166,6 +166,12 @@ func (query *queryState) inspectEntry(account fsscan.UserHome, homeStorage fssca
 	}
 	result, listed := query.inspectFile(account, homeStorage, rel, listedOwner, result)
 	return withValuesChecked(result), listed
+}
+
+// notExecutable reports whether a listed entry is a regular file whose listing has no execute
+// bit, which gives no row and no diagnostic. Windows has no execute bit.
+func (query *queryState) notExecutable(entry fsscan.ListedEntry) bool {
+	return entry.Kind == 0 && query.goos != "windows" && entry.Perm&0o111 == 0
 }
 
 // withValuesChecked drops the values of a row that fail their grammar, and marks the row

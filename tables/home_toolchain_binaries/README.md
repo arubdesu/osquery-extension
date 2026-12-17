@@ -60,7 +60,7 @@ Those tables report no account (core osquery's `file` table has the `uid`). On o
 
 ### What is listed in a directory
 
-- A regular file with an execute bit on macOS and Linux, and every regular file on Windows, which has no execute bit. A regular file with no execute bit, such as the `env` script uv writes into `~/.local/bin`, is not a command and is not listed. The execute bits come from the directory listing's `lstat`, before the file is opened, so such a file gives no row even when another account owns it, and the open file's mode is checked again.
+- A regular file with an execute bit on macOS and Linux, and every regular file on Windows, which has no execute bit. A regular file with no execute bit, such as the `env` script uv writes into `~/.local/bin`, is not a command and is not listed. The execute bits come from the directory listing's `lstat`, before the file is opened, so such a file gives no row even when another account owns it, is not counted in `entries_dropped` nor in a budget or cancellation row, and the open file's mode is checked again.
 - A symbolic link, whatever it names (see "Symbolic links").
 - A hidden file, such as `.DS_Store`, a directory, a FIFO, a socket, a device and on Windows a junction are not listed.
 - A name outside the grammar in "What reaches a column" is counted in an `entries_dropped` row for the directory and not listed.
