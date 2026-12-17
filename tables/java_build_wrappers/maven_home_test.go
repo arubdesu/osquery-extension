@@ -269,22 +269,22 @@ func TestMavenPartFileCase(t *testing.T) {
 
 // TestMavenDecidedListingTruncatedAndLink: a 64-digit directory is installed whatever it holds,
 // so a listing past its cap that also refused a link leaves the row incomplete with both
-// findings, and the truncation sentence names the directory, not only the folder.
+// findings, and the truncation sentence names the directory, not only the folder. The listing is
+// stubbed, as which entries fall within the cap depends on the filesystem's order.
 func TestMavenDecidedListingTruncatedAndLink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("creating a symbolic link needs a privilege the test account may not have")
-	}
 	home := filepath.Join(t.TempDir(), "alice")
-	dir := ".m2/wrapper/dists/apache-maven-3.9.6/" + strings.Repeat("a", 64) + "/"
-	layout := map[string]string{dir + "bin/mvn.cmd": "@echo off", "elsewhere": "",
+	dir := ".m2/wrapper/dists/apache-maven-3.9.6/" + strings.Repeat("a", 64)
+	homeLayout(t, home, map[string]string{dir + "/bin/mvn.cmd": "@echo off",
 		".m2/wrapper/dists/apache-maven-3.9.9/7f8e9d0c/bin/mvn": "#!/bin/sh",
-		".m2/wrapper/dists/apache-maven-3.9.9/7f8e9d0c/lib":     "/"}
-	for index := 0; index <= maxHashEntries; index++ {
-		layout[fmt.Sprintf("%sf%04d", dir, index)] = ""
-	}
-	homeLayout(t, home, layout)
-	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(dir+"000_link"))); err != nil {
-		t.Fatal(err)
+		".m2/wrapper/dists/apache-maven-3.9.9/7f8e9d0c/lib":     "/"})
+	saved := listSubdirNames
+	t.Cleanup(func() { listSubdirNames = saved })
+	listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+		names, links, truncated, err := saved(base, rel, limit)
+		if filepath.ToSlash(rel) == dir {
+			return names, links + 1, true, err
+		}
+		return names, links, truncated, err
 	}
 	got, found := homeRowsIn(t, home, "version", "installed", "scan_complete")
 	if strings.Join(got, ",") != "3.9.6 1 0,3.9.9 1 1" || !strings.Contains(found, "symbolic link") ||
