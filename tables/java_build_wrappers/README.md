@@ -69,7 +69,7 @@ Of `distributionUrl` the table reports the host, whether a part looks like a cre
 
 | Tool | Version forms |
 | --- | --- |
-| `gradle` | releases, release candidates, milestones and nightly snapshots: `8.5`, `8.6-rc-1`, `8.6-milestone-1`, `8.6-20231120230000+0000` |
+| `gradle` | releases, release candidates, milestones and nightly snapshots: `8.5`, `8.6-rc-1`, `8.6-milestone-1`, `8.6-20231120230000+0000`, and `1.0-milestone-8a`, the one published version outside those forms |
 | `maven` | releases and pre-releases: `3.9.6`, `4.0.0-rc-4`, `4.0.0-alpha-13`, `3.9.7-SNAPSHOT` |
 | `mvnd` | `1.0.2`, `2.0.0-rc-3`, `1.0-m8-m39` |
 
