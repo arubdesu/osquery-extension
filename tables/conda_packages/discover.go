@@ -537,10 +537,7 @@ func (q *query) namedStops(home string, rows []row, found *environmentSet, check
 	if q.pathFilter == nil {
 		return nil
 	}
-	code := projectscan.WarnBudgetExhaustedInHome
-	if q.ctx != nil && q.ctx.Err() != nil {
-		code = projectscan.WarnCancelledInHome
-	}
+	code := q.homeStopCode()
 	answered := make(map[string]struct{}, len(rows))
 	for _, r := range rows {
 		answered[r.ProjectPath] = struct{}{}
@@ -568,6 +565,15 @@ func (q *query) namedStops(home string, rows []row, found *environmentSet, check
 	return stops
 }
 
+// homeStopCode is the finding pkg/projectscan reports for a stop part way through a home:
+// cancelled_during_home when the query was cancelled, and budget_exhausted_during_home otherwise.
+func (q *query) homeStopCode() projectscan.Code {
+	if q.ctx != nil && q.ctx.Err() != nil {
+		return projectscan.WarnCancelledInHome
+	}
+	return projectscan.WarnBudgetExhaustedInHome
+}
+
 // projectRows lists the packages of the environments pixi keeps in a project's .pixi/envs, one
 // directory per environment the project's manifest defines (ENVIRONMENTS_DIR in
 // crates/pixi_consts/src/consts.rs at pixi v0.87.0). An environment pixi was configured to keep
@@ -579,8 +585,18 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 	note := func(_, sourceFile string, w projectscan.Warning) {
 		rows = append(rows, row{SourceFile: sourceFile, Warning: w})
 	}
+	// pkg/projectscan reports a stop with no project_path, which a project_path constraint does
+	// not keep, so with a constraint the stop finding is added here too, where the scan sets the
+	// project's root as its project_path, beside any rows the stop left incomplete, rather than
+	// leaving the project answered with project_path_without_rows or with no finding.
+	stop := func() []row {
+		if q.pathFilter != nil {
+			rows = append(rows, row{Warning: projectscan.Warning{Code: q.homeStopCode()}})
+		}
+		return rows
+	}
 	if !scope.Continue() {
-		return nil
+		return stop()
 	}
 	dir := filepath.Join(project.Rel, ".pixi", "envs")
 	found := newEnvironmentSet(home, nil)
@@ -598,7 +614,7 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 			scope.Continue, read, &q.out)
 		rows = append(rows, environment...)
 		if stopped {
-			break
+			return stop()
 		}
 	}
 	return rows
@@ -780,7 +796,10 @@ func absent(err error) bool {
 // with symbolic links refused. rel is "." for an environment whose prefix is root itself, such as
 // a home environments.txt records, which has no component to open beneath root. probeDir opened
 // root then with its symbolic link refused, and root is stated without following a link, so one
-// replaced by a link or a file since is refused.
+// replaced by a link or a file since is refused. root is then opened for identityKey, which on
+// Windows needs an open handle for the 128-bit file ID, and the open directory is used only when
+// it is the one stated, so a link swapped in between is never taken for root. Otherwise, or when
+// root cannot be opened, the stated information alone is compared.
 func directoryIdentity(root, rel string) (directory, error) {
 	if filepath.Clean(rel) == "." {
 		info, err := os.Lstat(root)
@@ -789,6 +808,13 @@ func directoryIdentity(root, rel string) (directory, error) {
 		}
 		if err != nil {
 			return directory{}, err
+		}
+		if dir, openErr := os.Open(root); openErr == nil {
+			defer func() { _ = dir.Close() }()
+			if opened, statErr := dir.Stat(); statErr == nil && os.SameFile(info, opened) {
+				key, keyed := identityKey(dir, opened)
+				return directory{info: opened, key: key, keyed: keyed}, nil
+			}
 		}
 		key, keyed := identityKey(nil, info)
 		return directory{info: info, key: key, keyed: keyed}, nil

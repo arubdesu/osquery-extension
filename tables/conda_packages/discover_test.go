@@ -1495,3 +1495,53 @@ func TestALocalChannelLineForARecordWithNoSubdirStatesNone(t *testing.T) {
 		}
 	}
 }
+
+// TestANamedProjectAStopInterruptsGetsTheStop: a project_path constraint naming a project whose
+// .pixi/envs read is cancelled part way gets the cancellation at the project, beside the row the
+// stop left incomplete, or alone when it came before any record was read, rather than no finding
+// or the warning that the path has no rows.
+func TestANamedProjectAStopInterruptsGetsTheStop(t *testing.T) {
+	noSystem(t)
+	for _, cancelAt := range []string{filepath.Base(historyFile), "beta-1.0.0-0.json"} {
+		home := filepath.Join(t.TempDir(), "alice")
+		project := filepath.Join(home, "work", "app")
+		env := filepath.Join(project, ".pixi", "envs", "default")
+		writeRecord(t, env, "alpha", "1.0.0", "0")
+		writeRecord(t, env, "beta", "1.0.0", "0")
+		testutil.WriteFile(t, filepath.Join(env, historyFile), pixiHistory)
+		writeClaudeProjects(t, home, project)
+		ctx, cancel := context.WithCancel(context.Background())
+		saved := seams
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			if filepath.Base(file.Name()) == cancelAt {
+				cancel()
+			}
+			return false, nil
+		}
+		rows, err := generate(ctx, constrained("project_path", project),
+			roster(map[string]string{"alice": home}))
+		seams = saved
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var at []string
+		for _, r := range rows {
+			if r["project_path"] == project {
+				at = append(at, r["package_name"]+r["scan_complete"]+":"+r["warning"])
+			}
+		}
+		cancelled := "0:the query was cancelled part way through this account"
+		want := 1
+		if cancelAt != filepath.Base(historyFile) {
+			want = 3
+		}
+		last := ""
+		if len(at) > 0 {
+			last = at[len(at)-1]
+		}
+		if len(at) != want || !strings.HasPrefix(last, cancelled) {
+			t.Errorf("cancelled at %s: rows at the project %q, want %d ending with the cancellation", cancelAt, at, want)
+		}
+	}
+}

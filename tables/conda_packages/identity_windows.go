@@ -22,9 +22,9 @@ type fileIDInfo struct {
 // (sameFile in os/types_windows.go), is not guaranteed to be unique on ReFS, which has 128-bit file
 // IDs (BY_HANDLE_FILE_INFORMATION in the Win32 documentation), so two environments on a ReFS
 // volume, such as a Dev Drive, could share it and the second would be taken for the first. ok is
-// false when there is no open directory, such as for a home read as an environment, which is only
-// stated, or the call fails, as on a file system without file IDs, and identities then compares
-// with os.SameFile.
+// false when there is no open directory, such as for a home read as an environment that could not
+// be opened as the directory stated, or the call fails, as on a file system without file IDs, and
+// identities then compares with os.SameFile.
 func identityKey(dir *os.File, _ os.FileInfo) (key [3]uint64, ok bool) {
 	if dir == nil {
 		return key, false

@@ -52,3 +52,25 @@ func TestIdentityKeyKeepsAllThreeWords(t *testing.T) {
 		t.Errorf("keys of IDs differing only in their high half are equal, %#x", other.key())
 	}
 }
+
+// TestAHomeReadAsAnEnvironmentHasAKey: an environment whose prefix is its root, such as a home
+// environments.txt records, is opened for its 128-bit file ID, so it is not compared with another
+// environment by the 64-bit file index, which is not unique on ReFS.
+func TestAHomeReadAsAnEnvironmentHasAKey(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "home")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home, err := directoryIdentity(root, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := directoryIdentity(parent, "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !home.keyed || !opened.keyed || home.key != opened.key {
+		t.Errorf("home %+v, opened beneath its parent %+v, want both keyed with one key", home, opened)
+	}
+}
