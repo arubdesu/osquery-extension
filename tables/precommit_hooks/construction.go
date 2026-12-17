@@ -495,7 +495,9 @@ func (build *construction) tagOf(node *yaml.Node) string {
 	if len(node.Value) > longScalar {
 		build.tags[node] = tag
 		build.longTypings++
-	} else if (!isPlain || node.Value == "") && node.Anchor != "" {
+	} else if !isPlain || node.Value == "" {
+		// A scalar whose tag is read from the source is typed once, however many aliases or
+		// merge keys reach it, its own anchor or a mapping's around it.
 		build.tags[node] = tag
 	}
 	return tag

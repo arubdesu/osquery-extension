@@ -159,3 +159,40 @@ func hooksNamingOneLocation() string {
 	return "d: &d {id: a}\nh: &h {<<: *d}\nl: &l [" + aliases("h") + "]\nr: &r {repo: https://example.com/" +
 		strings.Repeat("a", 2000) + ", rev: v1, hooks: *l}\nrepos: [" + aliases("r") + "]\n"
 }
+
+// doublingMerges is mappings m1 to m<count>, each merging the one before it twice, the first
+// merging the anchored mapping a, so the pairs of a are visited 2^count times.
+func doublingMerges(count int) string {
+	var merges strings.Builder
+	merges.WriteString("m1: &m1 {<<: [*a, *a]}\n")
+	for index := 2; index <= count; index++ {
+		fmt.Fprintf(&merges, "m%d: &m%d {<<: [*m%d, *m%d]}\n", index, index, index-1, index-1)
+	}
+	return merges.String()
+}
+
+// TestEmptyTaggedScalarsUnderMergeKeysReadTheSourceOnce: an empty plain scalar tagged `!` with no
+// anchor of its own, in a mapping that merge keys visit tens of thousands of times, has its tag
+// read from the source once in each construction, so the spaces after the tag are not scanned
+// again for each visit.
+func TestEmptyTaggedScalarsUnderMergeKeysReadTheSourceOnce(t *testing.T) {
+	data := "a: &a\n  k: !" + strings.Repeat(" ", 100000) + "\n" + doublingMerges(15) + "repos: []\n"
+	if len(data) > maxConfigFileSize {
+		t.Fatalf("%d bytes, over the %d-byte cap", len(data), maxConfigFileSize)
+	}
+	var builds []*construction
+	start := time.Now()
+	result := parseDocument([]byte(data), &builds)
+	elapsed := time.Since(start)
+	reads := 0
+	for _, build := range builds {
+		reads += build.sourceReads
+	}
+	if result.Malformed || len(builds) == 0 || reads > len(builds) {
+		t.Errorf("result %+v, %d constructions read the source %d times, want once each", result,
+			len(builds), reads)
+	}
+	if !raceEnabled && elapsed > 2*time.Second {
+		t.Errorf("parse took %v", elapsed)
+	}
+}
