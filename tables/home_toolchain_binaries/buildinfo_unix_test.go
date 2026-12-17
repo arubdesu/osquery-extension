@@ -70,9 +70,11 @@ func TestAGoBinaryReportsItsBuildInformation(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	toolchain := buildGo(t, "example.com/tool", runtime.GOARCH,
 		filepath.Join(home, "go", "bin", "tool"))
+	names := []string{"script"}
 	if content, err := os.ReadFile("/usr/bin/true"); err == nil {
 		testutil.WriteFile(t, filepath.Join(home, "go", "bin", "true"), string(content))
 		makeExecutable(t, filepath.Join(home, "go", "bin", "true"))
+		names = append(names, "true")
 	}
 	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "script"), "#!/bin/sh\n")
 	makeExecutable(t, filepath.Join(home, "go", "bin", "script"))
@@ -85,12 +87,9 @@ func TestAGoBinaryReportsItsBuildInformation(t *testing.T) {
 		t.Errorf("tool = %v, want (devel), example.com/tool, %s and go_buildinfo", tool,
 			toolchain)
 	}
-	for _, name := range []string{"true", "script"} {
+	for _, name := range names {
 		published := named["go/bin/"+name]
-		if published == nil {
-			continue
-		}
-		if published["version"] != "" || published["module_path"] != "" ||
+		if published == nil || published["version"] != "" || published["module_path"] != "" ||
 			published["go_version"] != "" || published["version_source"] != "" ||
 			published["warning"] != "" {
 			t.Errorf("%s = %v, want no version columns and no warning", name, published)
@@ -100,10 +99,14 @@ func TestAGoBinaryReportsItsBuildInformation(t *testing.T) {
 	state := settledState(runtime.GOOS)
 	listDir(state, goAccount(home), fsscan.ClassNone, "go/bin")
 	state = settledState(runtime.GOOS)
-	for _, cached := range listDir(state, goAccount(home), fsscan.ClassNone, "go/bin") {
-		if cached.Entry.Name == "tool" && cached.Entry.ModulePath != "example.com/tool" {
-			t.Errorf("cached tool = %+v, want its module path", cached.Entry)
+	var cached *binaryEntry
+	for _, listed := range listDir(state, goAccount(home), fsscan.ClassNone, "go/bin") {
+		if listed.Entry.Name == "tool" {
+			cached = &listed.Entry
 		}
+	}
+	if cached == nil || cached.ModulePath != "example.com/tool" {
+		t.Errorf("cached tool = %+v, want a row with its module path", cached)
 	}
 	if state.hashedBytes != 0 {
 		t.Errorf("a later query read %d bytes, want everything from the cache", state.hashedBytes)

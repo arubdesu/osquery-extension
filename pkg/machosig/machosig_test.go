@@ -1103,10 +1103,9 @@ func (recorder *rangeRecorder) ReadAt(buffer []byte, offset int64) (int, error) 
 	return recorder.file.ReadAt(buffer, offset)
 }
 
-// TestReadReadsOnlyTheHeadersAndTheSignature: in a 1 GiB file, sparse, whose signature lies
-// 512 MiB in, past a gap standing for the code, Read requests only the universal header and
-// slice table, the slice's header and load commands, and the signature, and HasSection only the
-// header and load commands.
+// TestReadReadsOnlyTheHeadersAndTheSignature: in a 1 GiB thin file, sparse, whose signature lies
+// 512 MiB in, past a gap standing for the code, Read requests only the header and load commands
+// and the signature, and HasSection only the header and load commands.
 func TestReadReadsOnlyTheHeadersAndTheSignature(t *testing.T) {
 	const signatureAt, size = 512 << 20, 1 << 30
 	signature := superblob(slotBlob{slotCodeDirectory, codeDirectoryBlob(0x20400, flagAdhoc, 2,

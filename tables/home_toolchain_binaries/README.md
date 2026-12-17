@@ -121,7 +121,7 @@ WHERE b.name = 'claude' AND b.format = 'mach_o';
 | `link_target` | TEXT | A link's text as written, empty for a file |
 | `link_status` | TEXT | `followed`, `not_followed` or `dangling` for a link, empty for a file |
 | `format` | TEXT | `mach_o`, `elf`, `pe`, `script` (a `#!` line) or `other`, from the file's first bytes. A Java class file, and a universal file with 64-bit offsets, which the kernel does not run, are `other` |
-| `signing_status` | TEXT | macOS only, for a Mach-O: what its embedded signature is, not whether macOS would run the binary. A binary the kernel refuses for reasons in the image itself, such as a segment's file or memory range, can still read `adhoc` or `cms`. See "Code signatures on macOS" |
+| `signing_status` | TEXT | macOS only, for a Mach-O: what its embedded signature is, not whether macOS would run the binary. A binary the kernel refuses for reasons in the image itself, such as a segment's page alignment or memory range, can still read `adhoc` or `cms`. See "Code signatures on macOS" |
 | `signing_id` | TEXT | macOS only: the code directory's identifier |
 | `team_id` | TEXT | macOS only, for `cms`: the Team ID the code directory states |
 | `version` | TEXT | A Go binary's main module version as written, such as `v1.4.2`, a pseudo-version, or `(devel)` for a build outside a tagged module |
