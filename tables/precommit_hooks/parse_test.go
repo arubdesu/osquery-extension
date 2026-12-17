@@ -122,6 +122,12 @@ func TestParseConfigLists(t *testing.T) {
 		// CSafeLoader constructs "", a string, at the end of the file too.
 		{"empty scalars with the non-specific tag", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: &e !<!> # c\n    language: system\n    alias: !",
 			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
+		// A tag on a line after the anchor is the scalar's when it is not a mapping key's.
+		{"empty scalar tagged on the line after its anchor", "x: [&b # c\n  ! , y]\nrepos:\n- repo: local\n  hooks:\n  - id: check\n    name: &a\n      !\n    entry: *b\n    language: system\n",
+			[]hookSpot{{"check", kindLocal, "", "", "system", ""}}},
+		// An empty mapping key tagged `!` is the string "", which a repos item may have.
+		{"empty key with the non-specific tag", "repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n",
+			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
 		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
@@ -303,6 +309,12 @@ func TestParseConfigMalformed(t *testing.T) {
 		// an anchor is the tag of the next key, so the anchored value is null.
 		{"quoted_empty_non_specific", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: ! ''\n    entry: a\n    language: system\n"},
 		{"anchored_empty_then_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: &x\n    ! : 1\n    entry: a\n    language: system\n"},
+		// An empty scalar with no tag is null when yaml.v3 places it at the tag of the next
+		// key, or of the next flow item after its anchor.
+		{"empty_then_tagged_quoted_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! 'foo': 1\n"},
+		{"empty_then_tagged_plain_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    ! foo: 1\n"},
+		{"empty_then_anchored_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: e\n    language: system\n    ? name\n    &x ! 'foo': 1\n"},
+		{"anchored_empty_flow_item_then_tagged_item", "x: [&n, ! 'yes']\nrepos:\n- repo: local\n  hooks:\n  - id: a\n    name: *n\n    entry: e\n    language: system\n"},
 		{"empty_then_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: a\n    language: system\n    ? name\n    ! : 1\n"},
 		{"escaped_non_specific_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21> '123'}]\n"},
 		{"verbatim_local_tag_after_anchor", "x: &x # c\n  !<!!map> {}\nrepos: []\n"},

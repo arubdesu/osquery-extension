@@ -56,6 +56,10 @@ type construction struct {
 	// scalar costs no more to type and check again.
 	tags       map[*yaml.Node]string
 	constructs map[checkedScalar]bool
+	// root is the document's root node, and emptyKeys has the empty plain scalars in it that are
+	// mapping keys, filled the first time one is needed.
+	root      *yaml.Node
+	emptyKeys map[*yaml.Node]bool
 	// explicit has the tag of each node yaml.v3 gives a tag starting with `!!`, read once.
 	explicit map[*yaml.Node]string
 	// prefixes has the prefix of each tag handle (tagPrefixes), read the first time a tag is.
@@ -161,6 +165,7 @@ func (build *construction) charge(count int) error {
 
 // run constructs the document from its root, level by level.
 func (build *construction) run(root *yaml.Node) error {
+	build.root = root
 	queue := []*yaml.Node{}
 	if err := build.construct(root, false, &queue); err != nil {
 		return err
@@ -507,9 +512,19 @@ func (build *construction) nonSpecific(node *yaml.Node) bool {
 // emptyNonSpecific reports whether an empty plain scalar is written with the non-specific tag `!`.
 // libyaml gives such a scalar no implicit resolution (parse_node in parser.c: implicit is 0 when
 // the node has a tag and no text), so CSafeLoader constructs it as the string "", where a plain
-// empty scalar with no tag is null. yaml.v3 places an empty scalar with no tag or anchor at the
-// token after it, which can be the tag of a mapping key that follows, so a tag followed by `:` is
-// not read, and after an anchor only a tag on the same line is. Such a scalar is read as null.
+// empty scalar with no tag is null.
+//
+// yaml.v3 places a node with an anchor or tag at its first one. It places an empty scalar with
+// neither at the token after it, which is a `!` only when that `!` starts a mapping key that
+// follows, as when `? name` with no value is followed by `! foo: 1`: the key token libyaml's
+// scanner inserts before a simple key is the only token placed at a tag, and a simple key ends
+// with `:` on its own line.
+// An empty key with no tag is placed at a `:` or `?`, never at a `!`. So a `!` at the scalar is
+// its own tag when the scalar is a mapping key, or when nothing but a comment or a flow indicator
+// follows on the line, and is not when an anchor the scalar does not have or any text follows.
+// An anchor and a tag on one line are one node's. A tag on a line after the anchor is the
+// scalar's only when nothing but a comment or a flow indicator follows it on its line, as
+// otherwise it starts a simple key.
 func (build *construction) emptyNonSpecific(node *yaml.Node) bool {
 	build.sourceReads++
 	offset, ok := build.offsetOf(node.Line, node.Column)
@@ -517,20 +532,91 @@ func (build *construction) emptyNonSpecific(node *yaml.Node) bool {
 		return false
 	}
 	text := build.data[offset:]
-	if bytes.HasPrefix(text, []byte("&")) {
-		text = bytes.TrimLeft(text[bytesUntil(text, separators):], " \t")
+	if text[0] == '&' {
+		if node.Anchor == "" {
+			return false
+		}
+		text = bytes.TrimLeft(text[1+anchorLength(text[1:]):], " \t")
+		if !bytes.HasPrefix(text, []byte("!")) {
+			text = skipSpace(text)
+			if !bytes.HasPrefix(text, []byte("!")) {
+				return false
+			}
+			if !lineEnds(afterTag(text)) {
+				return false
+			}
+		}
+		return build.nonSpecificText(text)
 	}
-	if !bytes.HasPrefix(text, []byte("!")) {
+	if text[0] != '!' {
 		return false
 	}
-	end := bytesUntil(text, separators)
-	if bytes.HasPrefix(bytes.TrimLeft(text[end:], " \t"), []byte(":")) {
+	switch after := afterTag(text); {
+	case bytes.HasPrefix(after, []byte("&")):
+		if node.Anchor == "" {
+			return false
+		}
+	case build.emptyKey(node), lineEnds(after):
+	default:
 		return false
 	}
+	return build.nonSpecificText(text)
+}
+
+// nonSpecificText reports whether the tag text starts with expands to the non-specific tag `!`.
+func (build *construction) nonSpecificText(text []byte) bool {
 	if build.prefixes == nil {
 		build.prefixes = tagPrefixes(build.data)
 	}
-	return expandTag(text[:end], build.prefixes) == "!"
+	return expandTag(text[:bytesUntil(text, separators)], build.prefixes) == "!"
+}
+
+// anchorLength returns the length of the anchor name text starts with: the letters, digits, `_`
+// and `-` libyaml's scan_anchor takes.
+func anchorLength(text []byte) int {
+	for index, char := range text {
+		if !(char >= '0' && char <= '9' || char >= 'A' && char <= 'Z' ||
+			char >= 'a' && char <= 'z' || char == '_' || char == '-') {
+			return index
+		}
+	}
+	return len(text)
+}
+
+// afterTag returns the text after the tag text starts with and the spaces and tabs that follow.
+func afterTag(text []byte) []byte {
+	return bytes.TrimLeft(text[bytesUntil(text, separators):], " \t")
+}
+
+// lineEnds reports whether text is at a line break, a comment, the end of the file, or a flow
+// indicator that ends a node.
+func lineEnds(text []byte) bool {
+	return len(text) == 0 || strings.IndexByte("#,]}", text[0]) >= 0 ||
+		bytesUntil(text, lineBreaks) == 0
+}
+
+// emptyKey reports whether an empty plain scalar is a mapping key. The document is walked the
+// first time.
+func (build *construction) emptyKey(node *yaml.Node) bool {
+	if build.emptyKeys == nil {
+		build.emptyKeys = map[*yaml.Node]bool{}
+		stack := []*yaml.Node{build.root}
+		for len(stack) > 0 {
+			parent := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if parent == nil || parent.Kind == yaml.AliasNode {
+				continue
+			}
+			for index, child := range parent.Content {
+				if parent.Kind == yaml.MappingNode && index%2 == 0 &&
+					child.Kind == yaml.ScalarNode && child.Value == "" && plain(child) {
+					build.emptyKeys[child] = true
+				}
+				stack = append(stack, child)
+			}
+		}
+	}
+	return build.emptyKeys[node]
 }
 
 // bytesUntil returns the offset of the first of chars in text, or the length of text.
