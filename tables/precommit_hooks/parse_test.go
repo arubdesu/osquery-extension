@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // hookSpot is one listed hook, compared field by field.
@@ -732,18 +733,32 @@ func TestBinaryDecoders(t *testing.T) {
 }
 
 // TestParseConfigPythonDependent: a !!binary value that one Python release decodes and another
-// refuses lists nothing, and a file refused for another reason after it is refused with no line,
+// refuses, or an !!int or !!float value with a digit only later Unicode versions have, lists
+// nothing, and a file refused for another reason after it is refused with no line,
 // as the line pre-commit names depends on the runtime too.
 func TestParseConfigPythonDependent(t *testing.T) {
 	hooks := "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: check}]\n"
 	for name, data := range map[string]string{
 		"scalar":  "extra: !!binary YQ==x\n" + hooks,
 		"mapping": "extra: !!binary {=: YQ==x}\n" + hooks,
+		// U+10D40 is a digit from Unicode 16.0 on, CPython 3.14, and U+11F50 from 15.0, 3.12.
+		"int with a later digit":   "extra: !!int \"\\U00010D40\"\n" + hooks,
+		"float with a later digit": "extra: !!float \"1.\\U00011F50\"\n" + hooks,
 	} {
 		if result := parseConfig([]byte(data)); !result.PythonDependent || result.Malformed ||
 			len(result.Entries) != 0 {
 			t.Errorf("%s: result = %+v, want undecided by the Python version", name, result)
 		}
+	}
+	// U+16AC0 is a digit from Unicode 14.0 on, which every supported release has.
+	if result := parseConfig([]byte("extra: !!int \"\\U00016AC0\"\n" + hooks)); result.PythonDependent ||
+		result.Malformed || len(result.Entries) != 1 {
+		t.Errorf("Unicode 14 digit: result = %+v, want the hook listed", result)
+	}
+	// A later digit in text int() refuses anyway is refused on every release.
+	if result := parseConfig([]byte("extra: !!int \"\\U00010D40x\"\n" + hooks)); !result.Malformed ||
+		result.PythonDependent {
+		t.Errorf("refused later digit: result = %+v, want refused", result)
 	}
 	result := parseConfig([]byte("extra: !!binary YQ==x\nbad: !!int x\n" + hooks))
 	if !result.Malformed || result.ErrorLine != 0 || result.PythonDependent {
@@ -759,5 +774,15 @@ func TestParseConfigPythonDependent(t *testing.T) {
 	parsed := parseFile("", []byte("extra: !!binary YQ==x\n"+hooks))
 	if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnPythonDependent {
 		t.Errorf("parsed = %+v, want one %s finding", parsed, warnPythonDependent)
+	}
+}
+
+// TestUnicodeVersion: Go's Unicode tables are those of CPython 3.15, the newest release
+// pre-commit supports, so every decimal digit asciiDigits reads outside laterDigits is one
+// CPython 3.11 reads too. A toolchain with another Unicode version needs laterDigits reviewed.
+func TestUnicodeVersion(t *testing.T) {
+	if unicode.Version != "17.0.0" {
+		t.Errorf("unicode.Version = %s, want 17.0.0, the version laterDigits is built for",
+			unicode.Version)
 	}
 }

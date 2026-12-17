@@ -661,8 +661,8 @@ var scalarTags = map[string]struct{}{"!!str": {}, "!!null": {}, "!!bool": {}, "!
 
 // scalarConstructs reports whether the constructor for a scalar's tag accepts its text. A merge
 // key has no constructor where it is constructed, and a `=` key only once it is retagged. A
-// !!binary text that one CPython release decodes and another refuses sets pythonDependent and is
-// read on, so a refusal later in the document still refuses the file.
+// !!binary, !!int or !!float text that one CPython release accepts and another refuses sets
+// pythonDependent and is read on, so a refusal later in the document still refuses the file.
 func (build *construction) scalarConstructs(value, tag string) bool {
 	switch tag {
 	case "!!str", "!!null":
@@ -670,10 +670,16 @@ func (build *construction) scalarConstructs(value, tag string) bool {
 	case "!!bool":
 		_, known := pyYAMLBools[strings.ToLower(value)]
 		return known
-	case "!!int":
-		return pyYAMLInt(value)
-	case "!!float":
-		return pyYAMLFloat(value)
+	case "!!int", "!!float":
+		construct := pyYAMLInt
+		if tag == "!!float" {
+			construct = pyYAMLFloat
+		}
+		accepted := construct(value)
+		if accepted && strings.ContainsFunc(value, isLaterDigit) {
+			build.pythonDependent = true
+		}
+		return accepted
 	case "!!timestamp":
 		return pyYAMLTimestamp(value)
 	case "!!binary":

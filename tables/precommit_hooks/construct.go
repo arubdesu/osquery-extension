@@ -103,6 +103,27 @@ func asciiDigits(text string) string {
 	}, text)
 }
 
+// laterDigits are the decimal digits (category Nd) of Unicode 17.0, which CPython 3.15 uses, that
+// Unicode 14.0, which CPython 3.11 uses, does not have (UNIDATA_VERSION in
+// Modules/unicodedata_db.h). pre-commit 4.7.0 supports Python 3.11 and later, so int() and float()
+// read these as digits on some supported releases and refuse them on others. Every other digit
+// Go's table has is a digit on every supported release, which TestUnicodeVersion keeps true.
+var laterDigits = &unicode.RangeTable{R32: []unicode.Range32{
+	{Lo: 0x10D40, Hi: 0x10D49, Stride: 1}, {Lo: 0x116D0, Hi: 0x116E3, Stride: 1},
+	{Lo: 0x11BF0, Hi: 0x11BF9, Stride: 1}, {Lo: 0x11DE0, Hi: 0x11DE9, Stride: 1},
+	{Lo: 0x11F50, Hi: 0x11F59, Stride: 1}, {Lo: 0x16130, Hi: 0x16139, Stride: 1},
+	{Lo: 0x16D70, Hi: 0x16D79, Stride: 1}, {Lo: 0x1CCF0, Hi: 0x1CCF9, Stride: 1},
+	{Lo: 0x1E4F0, Hi: 0x1E4F9, Stride: 1}, {Lo: 0x1E5F1, Hi: 0x1E5FA, Stride: 1},
+}}
+
+// isLaterDigit reports whether a character is one of laterDigits. int() and float() refuse a text
+// with a character that is not a digit, a space, a sign or part of the number's form, so a text
+// accepted with such a digit is refused on a release whose Unicode lacks it, and a text refused
+// with it is refused on every release.
+func isLaterDigit(char rune) bool {
+	return char >= 0x10000 && unicode.Is(laterDigits, char)
+}
+
 // maxIntDigits is CPython's default limit on the digits of a decimal integer conversion.
 const maxIntDigits = 4300
 
