@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -109,7 +110,27 @@ func pixiPlatformDataValid(raw []byte) bool {
 		}
 	}
 	return fields["virtual_packages"] != nil && jsonStrings(fields["virtual_packages"],
-		pixiVirtualPackageRe.MatchString)
+		pixiVirtualPackage)
+}
+
+// pixiVirtualPackage reports whether rattler reads value as a GenericVirtualPackage: it matches
+// pixiVirtualPackageRe, and each numeral of its version fits in a u64, as rattler's numeral_parser
+// refuses a larger one (crates/rattler_conda_version/src/version/parse.rs at
+// rattler_conda_types-v0.60.0).
+func pixiVirtualPackage(value string) bool {
+	if !pixiVirtualPackageRe.MatchString(value) {
+		return false
+	}
+	parts := strings.SplitN(value, "=", 3)
+	if len(parts) < 2 {
+		return true
+	}
+	for _, numeral := range strings.Split(parts[1], ".") {
+		if _, err := strconv.ParseUint(numeral, 10, 64); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // pixiRequiredPlatformValid reports whether a marker's minimum_supported_platform deserializes as

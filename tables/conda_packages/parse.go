@@ -359,7 +359,8 @@ func validChannel(channel string) bool {
 			return false
 		}
 		host, below, _ := strings.Cut(rest, "/")
-		if !validHost(host) {
+		// A host named t is `/t/` once conda joins a subdir to the URL.
+		if host == "t" || !validHost(host) {
 			return false
 		}
 		if below == "" {
@@ -379,17 +380,32 @@ func validChannel(channel string) bool {
 	return true
 }
 
-// localChannel reports whether a channel is a local one, a file URL or an absolute path, which
-// conda writes for a package from a channel on this computer's disk. Its path is not reported,
-// because it names a directory of the user's, and url_kind is then `local`.
+// localChannel reports whether a channel is a local one, which conda writes for a package from a
+// channel on this computer's disk: a `file://` URL, or a path starting with `/` or an ASCII drive
+// letter, a colon and a separator with no `://` in it (Channel.from_value in
+// conda/models/channel.py, has_scheme in conda/common/url.py and is_path in
+// conda/common/path/__init__.py at 26.11.0). Its path is not reported, because it names a
+// directory of the user's, and url_kind is then `local`. conda reads `file:x` and `1:/x` as
+// channel names, and `c://x` as a URL of the scheme c, so they are not local channels. The other
+// relative forms is_path accepts, such as `./x` and `~/x`, are not reported and are counted.
 func localChannel(channel string) bool {
-	return strings.HasPrefix(channel, "file:") || strings.HasPrefix(channel, "/") ||
-		(len(channel) > 2 && channel[1] == ':' && (channel[2] == '\\' || channel[2] == '/'))
+	if strings.HasPrefix(channel, "file://") {
+		return true
+	}
+	if strings.Contains(channel, "://") {
+		return false
+	}
+	driveLetter := len(channel) > 2 && ((channel[0] >= 'A' && channel[0] <= 'Z') ||
+		(channel[0] >= 'a' && channel[0] <= 'z')) && channel[1] == ':' &&
+		(channel[2] == '\\' || channel[2] == '/')
+	return strings.HasPrefix(channel, "/") || driveLetter
 }
 
 // validHost reports whether a host, with an optional port, can be reported: DNS labels of letters,
 // digits and hyphens, and a port from 1 to 65535. An IPv6 literal, a label that starts with
-// `xn--`, whose meaning depends on an IDNA implementation, and a known credential format are not
+// `xn--`, whose meaning depends on an IDNA implementation, an IPv4 address in any form but four
+// decimal numbers from 0 to 255 without leading zeros, such as `127.1` or `0x7f.0.0.1`, which a
+// URL reader takes for an address the text does not spell, and a known credential format are not
 // reported.
 func validHost(host string) bool {
 	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
@@ -402,13 +418,36 @@ func validHost(host string) bool {
 	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
 		return false
 	}
-	for _, label := range strings.Split(name, ".") {
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
 		if strings.HasPrefix(strings.ToLower(label), "xn--") {
+			return false
+		}
+	}
+	// A host whose last label is a number, decimal or `0x` hexadecimal, is an IPv4 address to a
+	// URL reader (the ends-in-a-number checker of the WHATWG URL standard, and inet_aton, which
+	// getaddrinfo uses).
+	last := strings.ToLower(labels[len(labels)-1])
+	if !decimalRe.MatchString(last) && !hexNumberRe.MatchString(last) {
+		return true
+	}
+	if len(labels) != 4 {
+		return false
+	}
+	for _, label := range labels {
+		if number, err := strconv.Atoi(label); err != nil || number > 255 ||
+			strconv.Itoa(number) != label {
 			return false
 		}
 	}
 	return true
 }
+
+// decimalRe and hexNumberRe are a host label that is a decimal or a `0x` hexadecimal number.
+var (
+	decimalRe   = regexp.MustCompile(`^[0-9]+$`)
+	hexNumberRe = regexp.MustCompile(`^0x[0-9a-f]*$`)
+)
 
 // locationParts returns the kind and host of a record's url, and whether both were reported as
 // the record states them. An http, https, ftp or s3 URL is remote, with its host, which for S3 is
