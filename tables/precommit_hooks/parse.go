@@ -183,7 +183,7 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	if !utf8.Valid(data) {
 		return configResult{Malformed: true}
 	}
-	data = devclients.StripBOM(data)
+	data = secondBOM(devclients.StripBOM(data))
 	data = textMode(data)
 	data = asYAML11(data)
 	if tagPrefixBytes(data) > maxTagPrefixBytes {
@@ -244,6 +244,21 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		reader.result.Truncated, reader.result.TruncatedLimit = true, maxEntriesPerFile
 	}
 	return reader.result
+}
+
+// secondBOM rewrites a byte order mark left at the start once the first is stripped as one space.
+// cfgv reads the file as UTF-8 and keeps both marks in the text PyYAML encodes for libyaml, whose
+// reader drops the first (yaml_parser_determine_encoding) and whose scanner skips the second as a
+// mark that starts a line, counting it as a column (yaml_parser_scan_to_next_token). yaml.v3's
+// reader would drop it as the first, so its columns, the source the construction reads and the
+// %TAG check would be one character off. A third mark is then past the first column, where neither
+// parser skips it. The data is copied only when it has a second mark.
+func secondBOM(data []byte) []byte {
+	const bom = "\xef\xbb\xbf"
+	if !bytes.HasPrefix(data, []byte(bom)) {
+		return data
+	}
+	return append([]byte{' '}, data[len(bom):]...)
 }
 
 // refused is the result for a file pre-commit refuses.
