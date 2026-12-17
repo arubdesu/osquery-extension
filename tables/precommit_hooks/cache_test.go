@@ -139,8 +139,33 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 		return projectscan.HomeScope{Home: home, Continue: proceed}
 	}
 	rows, stopped := cloneRows(scope(func() bool { return false }), "", cloneRel, maxRows+1)
+	if !stopped || len(rows) != 0 {
+		t.Errorf("rows = %+v, stopped %v, want no rows before FETCH_HEAD is read", rows, stopped)
+	}
+	allowed := 1
+	rows, stopped = cloneRows(scope(func() bool { allowed--; return allowed >= 0 }), "", cloneRel,
+		maxRows+1)
+	if !stopped || len(rows) != 0 {
+		t.Errorf("rows = %+v, stopped %v, want no rows before HEAD is read", rows, stopped)
+	}
+	allowed = 2
+	rows, stopped = cloneRows(scope(func() bool { allowed--; return allowed >= 0 }), "", cloneRel,
+		maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
+	}
+	// A Python environment with no install state is listed only when Continue allows it.
+	if err := os.MkdirAll(filepath.Join(home, cloneRel, "py_env-python3.9", "lib"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	rows, stopped = cloneRows(scope(func() bool { reads++; return reads <= 6 }), "", cloneRel,
+		maxRows+1)
+	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
+		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the listing", rows, stopped)
+	}
+	if err := os.RemoveAll(filepath.Join(home, cloneRel, "py_env-python3.9")); err != nil {
+		t.Fatal(err)
 	}
 	rows, stopped = cloneRows(scope(func() bool { return true }), "", cloneRel, maxRows+1)
 	if stopped || len(rows) != 1 || rows[0].Entry.Language != "python" || !rows[0].ScanComplete {
@@ -164,8 +189,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 6 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 6 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 8 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 8 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -186,9 +211,9 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		Continue: always}); len(rows) != 2 || !rows[0].ScanComplete || !rows[1].ScanComplete {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
-	// The store's probe and listing, the first clone's probe and read, and its one environment's
-	// probe and install state are allowed.
-	allowed := 6
+	// The store's probe and listing, the first clone's probe, listing, FETCH_HEAD and HEAD, and its
+	// one environment's probe and install state are allowed.
+	allowed := 8
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -540,10 +565,11 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 	if got := describe(rows); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("cap 1: rows = %q, want %q", got, want)
 	}
-	// The store's probe and listing, and for each clone its probe, its read and its environments'
-	// probes and install states: the first clone's one, and the second clone's first.
-	if reads != 10 {
-		t.Errorf("cap 1: %d reads, want 10", reads)
+	// The store's probe and listing, and for each clone its probe, its listing, FETCH_HEAD, HEAD
+	// and its environments' probes and install states: the first clone's one, and the second
+	// clone's first.
+	if reads != 14 {
+		t.Errorf("cap 1: %d reads, want 14", reads)
 	}
 
 }

@@ -184,9 +184,10 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // cloneRows lists one clone. Every row has the clone's directory as its ProjectPath and its
 // CachePath. A finding about one of its files is a row too, and the clone's rows read
 // scan_complete = 0. A clone whose git files pre-commit and git would not have written lists
-// nothing. scope.Continue is called before each environment directory's storage check and again
-// before its install state is read, and stopped is set when it returned false, with the
-// environments read so far, incomplete. room is the most listed rows it returns: once it has
+// nothing. scope.Continue is called before FETCH_HEAD and HEAD are read, and a clone it stops
+// there has no rows. It is called again before each environment directory's storage check, its
+// install state and the listing of a Python environment with no install state, and stopped is set
+// when it returned false, with the environments read so far, incomplete. room is the most listed rows it returns: once it has
 // that many it reads no more environments, and its rows are incomplete.
 func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (rows []row,
 	stopped bool) {
@@ -230,9 +231,15 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		entry.RepoKind = kindLocal
 	}
 	if hasGit {
+		if !scope.Continue() {
+			return nil, true
+		}
 		fetched, finding := readFetchHead(home, owner, cloneRel)
 		if finding != nil {
 			return append(findings, note(fetchHeadFile, *finding)...), false
+		}
+		if !scope.Continue() {
+			return nil, true
 		}
 		commit, finding := readHead(home, owner, cloneRel)
 		if finding != nil {
@@ -278,8 +285,14 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 			break
 		}
 		isInstalled, known := installed(home, owner, envRel)
-		unread = unread || !known || (!isInstalled && language == "python" &&
-			hasSubdirectory(home, envRel))
+		unread = unread || !known
+		if !isInstalled && known && language == "python" && !unread {
+			if !scope.Continue() {
+				stopped = true
+				break
+			}
+			unread = hasSubdirectory(home, envRel)
+		}
 		if !isInstalled {
 			continue
 		}
