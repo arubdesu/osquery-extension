@@ -198,12 +198,16 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	if err == nil {
 		err = checkAnchors(document, map[string]struct{}{}, 0)
 	}
+	first := newConstruction(data)
+	if err == nil {
+		err = first.checkEscapes(document)
+	}
 	if err != nil {
 		return refused(err)
 	}
 	// The document is constructed as PyYAML 6.0.3 does, and again as 6.0.4 does when it has a
 	// merge key, the only thing whose construction the two versions differ in.
-	builds := []*construction{newConstruction(data).sized(document)}
+	builds := []*construction{first.sized(document)}
 	reader := configReader{builds: builds}
 	*ran = builds
 	errs := []error{builds[0].run(document)}
@@ -383,6 +387,54 @@ func checkAnchors(node *yaml.Node, anchors map[string]struct{}, depth int) error
 	for _, child := range node.Content {
 		if err := checkAnchors(child, anchors, depth+1); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkEscapes refuses a document with `\'` in a double-quoted scalar, which yaml.v3 3.0.1 reads
+// as `'` and libyaml 0.2.5 refuses ("found unknown escape character" in
+// yaml_parser_scan_flow_scalar), as PyYAML's pure-Python scanner does. Each double-quoted scalar's
+// source is read once from its opening quote, after any anchor, tag and comments before it, to its
+// closing quote, so the scan is linear in the file. Aliases are not followed. checkAnchors has
+// bounded the depth.
+func (build *construction) checkEscapes(root *yaml.Node) error {
+	stack := []*yaml.Node{root}
+	for len(stack) > 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if node.Kind == yaml.AliasNode {
+			continue
+		}
+		stack = append(stack, node.Content...)
+		if node.Kind != yaml.ScalarNode || node.Style&yaml.DoubleQuotedStyle == 0 {
+			continue
+		}
+		offset, ok := build.offsetOf(node.Line, node.Column)
+		if !ok {
+			continue
+		}
+		text := build.data[offset:]
+		// An anchor and a tag, in either order, end at white space or, for a tag, at the quote,
+		// which no tag character is.
+		for range 2 {
+			if len(text) > 0 && (text[0] == '&' || text[0] == '!') {
+				text = skipSpace(text[bytesUntil(text, separators+"\""):])
+			}
+		}
+		if len(text) == 0 || text[0] != '"' {
+			continue
+		}
+		for index := 1; index < len(text); index++ {
+			switch text[index] {
+			case '"':
+				index = len(text)
+			case '\\':
+				if index+1 < len(text) && text[index+1] == '\'' {
+					return malformedAt(node)
+				}
+				index++
+			}
 		}
 	}
 	return nil

@@ -242,9 +242,12 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		if !scope.Continue() {
 			return nil, true
 		}
-		commit, finding := readHead(home, owner, cloneRel)
+		commit, reftable, finding := readHead(home, owner, cloneRel)
 		if finding != nil {
 			return append(findings, note(headFile, *finding)...), false
+		}
+		if reftable {
+			findings = append(findings, note(headFile, projectscan.Warning{Code: warnGitReftable})...)
 		}
 		entry.RepoKind, entry.RepoHost, entry.Rev, entry.Commit = fetched.kind, fetched.host,
 			fetched.rev, commit
@@ -540,20 +543,51 @@ func splitNote(text string) (rev, location string, clear bool) {
 }
 
 // readHead reads the commit a clone has checked out. A HEAD that names a branch, as after a
-// complete clone of a branch name, gives no commit and no finding.
-func readHead(home, owner, cloneRel string) (string, *projectscan.Warning) {
+// complete clone of a branch name, gives no commit and no finding. The branch must be a name git
+// accepts (validRefName), as git never writes another. reftable is true for the HEAD git writes
+// in a repository that keeps its refs in the reftable format, `ref: refs/heads/.invalid`
+// (reftable_be_create in refs/reftable-backend.c), whose real HEAD, a commit or a branch, is in
+// the reftable files this table does not read.
+func readHead(home, owner, cloneRel string) (commit string, reftable bool, finding *projectscan.Warning) {
 	data, err := fsscan.ReadProjectFile(home, cloneRel, headFile, seams.ReadOpts(maxHeadSize, owner))
 	if err != nil {
-		return "", readFinding(err, maxHeadSize)
+		return "", false, readFinding(err, maxHeadSize)
 	}
 	head := string(bytes.TrimSuffix(data, []byte("\n")))
 	if commitRe.MatchString(head) {
-		return head, nil
+		return head, false, nil
 	}
-	if strings.HasPrefix(head, "ref: refs/") && !strings.ContainsAny(head, "\n\r") {
-		return "", nil
+	if head == "ref: refs/heads/.invalid" {
+		return "", true, nil
 	}
-	return "", &projectscan.Warning{Code: warnGitFileMalformed}
+	if name, symbolic := strings.CutPrefix(head, "ref: "); symbolic &&
+		strings.HasPrefix(name, "refs/") && validRefName(name) {
+		return "", false, nil
+	}
+	return "", false, &projectscan.Warning{Code: warnGitFileMalformed}
+}
+
+// validRefName reports whether a full ref name passes git's check_refname_format with no flags
+// (refs.c in git 2.52.0): no component starts with `.` or ends with `.lock`, no `..`, `@{`,
+// `//`, control character, space, `~`, `^`, `:`, `?`, `*`, `[` or `\`, and the name neither ends
+// with `/` or `.` nor is `@`.
+func validRefName(name string) bool {
+	if name == "" || name == "@" || strings.HasSuffix(name, "/") || strings.HasSuffix(name, ".") ||
+		strings.Contains(name, "..") || strings.Contains(name, "@{") {
+		return false
+	}
+	for _, component := range strings.Split(name, "/") {
+		if component == "" || component[0] == '.' || strings.HasSuffix(component, ".lock") {
+			return false
+		}
+	}
+	for index := 0; index < len(name); index++ {
+		char := name[index]
+		if char < 0x20 || char == 0x7f || strings.IndexByte(" ~^:?*[\\", char) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // readFinding is the finding for a git file that could not be read. An absent one is a finding

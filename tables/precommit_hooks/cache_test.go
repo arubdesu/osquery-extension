@@ -353,6 +353,42 @@ func TestCacheFindings(t *testing.T) {
 	}
 }
 
+// TestSymbolicHead: a HEAD naming a branch gives no commit, a HEAD naming a ref git refuses is
+// not in git's form, and reftable's HEAD, which names no real branch, lists the clone incomplete
+// with no commit.
+func TestSymbolicHead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	clones := map[string]string{}
+	for name, head := range map[string]string{
+		"repoaaaaaaaa": "ref: refs/heads/main\n",
+		"repobbbbbbbb": "ref: refs/heads/main..old\n",
+		"repocccccccc": "ref: refs/\n",
+		"repodddddddd": "ref: refs/heads/a.lock\n",
+		"repoeeeeeeee": "ref: refs/heads/a b\n",
+		"repoffffffff": "ref: refs/heads/.invalid\n",
+	} {
+		clones[name] = writeClone(t, home, name, shallowFetchHead, head)
+	}
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["source"]+" "+r["rev"]+" "+
+			r["commit_id"]+" "+r["scan_complete"]+" "+r["warning"])
+	}
+	malformed := []string{"   0 " + headFile + ": " + warnSentences[warnGitFileMalformed]}
+	for name, want := range map[string][]string{
+		"repoaaaaaaaa": {"cache v1.25.1  1 "},
+		"repobbbbbbbb": malformed,
+		"repocccccccc": malformed,
+		"repodddddddd": malformed,
+		"repoeeeeeeee": malformed,
+		"repoffffffff": {"cache v1.25.1  0 ", "   0 " + headFile + ": " + warnSentences[warnGitReftable]},
+	} {
+		if got := byPath[clones[name]]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", name, got, want)
+		}
+	}
+}
+
 // TestCacheEntriesThisScanCannotDecide: a .git that is a symbolic link or a file is read as a
 // clone, so its FETCH_HEAD is a finding and the clone lists nothing rather than reading as local,
 // a Python environment with no install state and a directory in it may be one named with a path,

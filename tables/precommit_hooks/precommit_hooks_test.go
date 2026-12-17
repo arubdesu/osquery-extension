@@ -228,7 +228,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 	for _, code := range []warnCode{warnConfigMalformed, warnEntriesTruncated, warnEntriesDropped,
 		warnValuesDropped, warnMergeOrder, warnPythonDependent, warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
 		warnCloneUnreadable, warnCloneIncomplete, warnGitFileMissing, warnGitFileUnreadable,
-		warnGitFileMalformed,
+		warnGitFileMalformed, warnGitReftable,
 		projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)

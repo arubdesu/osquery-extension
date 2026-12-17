@@ -27,6 +27,7 @@ const (
 	warnGitFileMissing    warnCode = "precommit_git_file_missing"
 	warnGitFileUnreadable warnCode = "precommit_git_file_unreadable"
 	warnGitFileMalformed  warnCode = "precommit_git_file_malformed"
+	warnGitReftable       warnCode = "precommit_git_reftable"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for hooks, and
@@ -84,4 +85,6 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"this hook repository is listed",
 	warnGitFileMalformed: "this file is not in the form git writes it, so nothing of this hook " +
 		"repository is listed",
+	warnGitReftable: "this hook repository keeps its refs in git's reftable format, which this " +
+		"scan does not read, so the commit it has checked out is not reported",
 })
