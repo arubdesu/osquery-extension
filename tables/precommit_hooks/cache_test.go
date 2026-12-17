@@ -453,8 +453,8 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	}
 	incomplete := "   0 " + warnSentences[warnCloneIncomplete]
 	for clone, want := range map[string][]string{
-		linkedGit: {incomplete + " [count=1]", "   0 " + fetchHeadFile + ": " +
-			warnSentences[warnGitFileUnreadable] + " [reason=refused_path]"},
+		linkedGit: {"   0 " + fetchHeadFile + ": " + warnSentences[warnGitFileUnreadable] +
+			" [reason=refused_path]"},
 		gitFile: {"   0 " + fetchHeadFile + ": " + warnSentences[warnGitFileUnreadable] +
 			" [reason=refused_path]"},
 		linkedState:     {"cache remote  0 ", incomplete},
@@ -468,6 +468,42 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
+// TestOnlyInventoryLinksAreReported: a symbolic link in a clone makes it incomplete only when it
+// is named as a hook environment, and one in the cache directory is reported only when it is
+// named as a clone, so a link a hook repository tracks leaves its rows complete.
+func TestOnlyInventoryLinksAreReported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	outside := t.TempDir()
+	tracked := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	environment := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n",
+		"py_env-python3")
+	store := filepath.Join(home, cacheRel)
+	for _, link := range []string{filepath.Join(tracked, "docs-link"),
+		filepath.Join(environment, "node_env-default"), filepath.Join(store, "notes"),
+		filepath.Join(store, "repocccccccc")} {
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["project_path"]] = append(byPath[r["project_path"]], r["language"]+" "+
+			r["scan_complete"]+" "+r["warning"])
+	}
+	for path, want := range map[string][]string{
+		tracked:     {"python 1 "},
+		environment: {"python 0 ", " 0 " + warnSentences[warnCloneIncomplete] + " [count=1]"},
+		store:       {" 0 " + warnSentences[warnCacheLinks] + " [count=1]"},
+	} {
+		if got := byPath[path]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)
 		}
 	}
 }

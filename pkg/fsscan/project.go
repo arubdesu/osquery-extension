@@ -670,7 +670,8 @@ func ListDirNamesCapped(base, rel string, limit int) (names []string, truncated 
 // refusal is an error, as in ListDirNamesCapped.
 func ListRecentDirNames(base, rel string, keep, readLimit int) (names []string, older, links int,
 	truncated bool, err error) {
-	listed, links, truncated, err := listDirectories(base, rel, readLimit)
+	listed, linkNames, truncated, err := listDirectories(base, rel, readLimit)
+	links = len(linkNames)
 	if err != nil || listed == nil {
 		return nil, 0, links, truncated, err
 	}
@@ -703,6 +704,14 @@ func ListRecentDirNames(base, rel string, keep, readLimit int) (names []string, 
 // refusal is an error.
 func ListSubdirNames(base, rel string, readLimit int) (names []string, links int, truncated bool,
 	err error) {
+	names, linkNames, truncated, err := ListSubdirNamesAndLinks(base, rel, readLimit)
+	return names, len(linkNames), truncated, err
+}
+
+// ListSubdirNamesAndLinks is ListSubdirNames with the names of the symlinks and junctions in place
+// of their count, so a caller can report only the links whose names it would have read.
+func ListSubdirNamesAndLinks(base, rel string, readLimit int) (names, links []string,
+	truncated bool, err error) {
 	listed, links, truncated, err := listDirectories(base, rel, readLimit)
 	if err != nil || listed == nil {
 		return nil, links, truncated, err
@@ -723,29 +732,29 @@ type datedName struct {
 
 // listDirectories reads at most readLimit entries directly inside rel and returns the ones that
 // are directories in their own right, each entry's type and time read relative to the open
-// directory without following a symlink. links counts the symlinks and junctions, and truncated
+// directory without following a symlink. links names the symlinks and junctions, and truncated
 // reports more entries than readLimit. An absent directory, or one with a regular file partway
 // down its path, returns nothing and no error.
-func listDirectories(base, rel string, readLimit int) (dirs []datedName, links int, truncated bool,
-	err error) {
+func listDirectories(base, rel string, readLimit int) (dirs []datedName, links []string,
+	truncated bool, err error) {
 	dir, err := OpenBeneath(base, rel)
 	if err != nil {
 		if ClassifyError(err) == ClassAbsent || IsNotDirectory(err) {
-			return nil, 0, false, nil
+			return nil, nil, false, nil
 		}
-		return nil, 0, false, err
+		return nil, nil, false, err
 	}
 	defer func() { _ = dir.Close() }()
 	info, err := dir.Stat()
 	if err != nil {
-		return nil, 0, false, err
+		return nil, nil, false, err
 	}
 	if !info.IsDir() {
-		return nil, 0, false, fmt.Errorf("%w: not a directory", ErrNotRegular)
+		return nil, nil, false, fmt.Errorf("%w: not a directory", ErrNotRegular)
 	}
 	entries, err := dir.ReadDir(readLimit + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, 0, false, err
+		return nil, nil, false, err
 	}
 	if len(entries) > readLimit {
 		entries, truncated = entries[:readLimit], true
@@ -756,7 +765,7 @@ func listDirectories(base, rel string, readLimit int) (dirs []datedName, links i
 		switch {
 		case !present:
 		case redirectsElsewhere(kind):
-			links++
+			links = append(links, entry.Name())
 		case kind.IsDir():
 			dirs = append(dirs, datedName{entry.Name(), modified})
 		}

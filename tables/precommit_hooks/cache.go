@@ -114,10 +114,18 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 	if !scope.Continue() {
 		return nil
 	}
-	names, links, truncated, err := fsscan.ListSubdirNames(home, cacheRel, maxCacheEntries)
+	names, linkNames, truncated, err := fsscan.ListSubdirNamesAndLinks(home, cacheRel,
+		maxCacheEntries)
 	if err != nil {
 		return []row{{ProjectPath: store, Warning: projectscan.Warning{Code: warnCacheUnreadable,
 			Class: fsscan.ClassifyError(err)}}}
+	}
+	// Only a link named as a clone stands for one this scan does not read.
+	links := 0
+	for _, name := range linkNames {
+		if cloneNameRe.MatchString(name) {
+			links++
+		}
 	}
 	var rows []row
 	if links > 0 {
@@ -200,10 +208,20 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		return []row{{ProjectPath: cachePath, SourceFile: file, Entry: hookEntry{CachePath: cachePath},
 			Warning: w}}
 	}
-	names, links, truncated, err := fsscan.ListSubdirNames(home, cloneRel, maxCloneEntries)
+	names, linkNames, truncated, err := fsscan.ListSubdirNamesAndLinks(home, cloneRel,
+		maxCloneEntries)
 	if err != nil {
 		unreadable := projectscan.Warning{Code: warnCloneUnreadable, Class: fsscan.ClassifyError(err)}
 		return note("", unreadable), false
+	}
+	// Only a link named as a hook environment stands for one this scan does not read. A link the
+	// hook repository tracks, such as a documentation link, is not part of the cache inventory,
+	// and a linked .git is reported when it is opened below.
+	links := 0
+	for _, name := range linkNames {
+		if _, _, isEnvironment := environmentOf(name); isEnvironment || isPathEnvironment(name) {
+			links++
+		}
 	}
 	var findings []row
 	if links > 0 || truncated {
