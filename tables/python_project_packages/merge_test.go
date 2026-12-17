@@ -339,6 +339,7 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 	hash := func(digit string) string {
 		return `files = [{file = "demo-1.0.tar.gz", hash = "sha256:` + strings.Repeat(digit, 64) + `"}]`
 	}
+	// A want key is the name, and after `@` a tag, or `=` and the version the row must have.
 	type want struct {
 		groups, dependencyType, hash string
 	}
@@ -360,15 +361,15 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 		"capital pre-release label": {[]string{
 			poetryPackage("demo", "1.0A1", `groups = ["main"]`, `files = []`),
 			poetryPackage("demo", "1.0a1", `groups = ["dev"]`, `files = []`)},
-			map[string]want{"demo@1": {"main", dependencyTypeProd, ""}, "demo@2": {"dev", dependencyTypeDev, ""}}, 0},
+			map[string]want{"demo@=1.0A1": {"main", dependencyTypeProd, ""}, "demo@=1.0a1": {"dev", dependencyTypeDev, ""}}, 0},
 		"capital development label": {[]string{
 			poetryPackage("demo", "1.0DEV", `groups = ["main"]`, `files = []`),
 			poetryPackage("demo", "1.0dev0", `groups = ["dev"]`, `files = []`)},
-			map[string]want{"demo@1": {"main", dependencyTypeProd, ""}, "demo@2": {"dev", dependencyTypeDev, ""}}, 0},
+			map[string]want{"demo@=1.0DEV": {"main", dependencyTypeProd, ""}, "demo@=1.0dev0": {"dev", dependencyTypeDev, ""}}, 0},
 		"capital post-release label": {[]string{
 			poetryPackage("demo", "1.0.POST1", `groups = ["main"]`, `files = []`),
 			poetryPackage("demo", "1.0.post1", `groups = ["dev"]`, `files = []`)},
-			map[string]want{"demo@1": {"main", dependencyTypeProd, ""}, "demo@2": {"dev", dependencyTypeDev, ""}}, 0},
+			map[string]want{"demo@=1.0.POST1": {"main", dependencyTypeProd, ""}, "demo@=1.0.post1": {"dev", dependencyTypeDev, ""}}, 0},
 		"capital labels spelled alike": {[]string{
 			poetryPackage("demo", "1.0A1", `groups = ["main"]`, `files = []`),
 			poetryPackage("demo", "1.0.A01", `groups = ["dev"]`, `files = []`)},
@@ -395,14 +396,14 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				git("https://github.com/o/r.git", `reference = "v1"`+"\nresolved_reference = \"abc\""))},
 			map[string]want{"demo": {"dev", dependencyTypeDev, ""}}, 0},
 		"first equal key in order": {[]string{
-			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
 				git("https://github.com/o/r.git", `reference = "abc"`)),
 			poetryPackage("other", "1.0", `groups = ["main"]`, `files = []`),
-			poetryPackage("demo", "1.0", `groups = ["dev"]`, `files = []`,
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("b"),
 				git("https://github.com/o/r.git", `reference = "abd"`)),
-			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("c"),
 				git("https://github.com/o/r.git", `reference = "ab"`))},
-			map[string]want{"demo@abc": {"test", dependencyTypeDev, ""}, "demo@abd": {"dev", dependencyTypeDev, ""},
+			map[string]want{"demo@abc": {"test", dependencyTypeDev, "a"}, "demo@abd": {"dev", dependencyTypeDev, "b"},
 				"other": {"main", dependencyTypeProd, ""}}, 0},
 		"empty and missing subdirectory": {[]string{
 			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
@@ -416,6 +417,16 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
 				git("https://github.com//o/r.git", `resolved_reference = "abc"`))},
 			map[string]want{"demo@1": {"", "", ""}, "demo@2": {"", "", ""}}, 4},
+		// A later record certainly equal to the first replaces its groups again, whatever an
+		// undecided record between them did.
+		"certain replacement after an undecided one": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				git("https://github.com/o/a.git", `resolved_reference = "abc"`)),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("b"),
+				git("https://github.com/o/b.git", `resolved_reference = "abc"`)),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("c"),
+				git("https://github.com/o/a.git", `resolved_reference = "abc"`))},
+			map[string]want{"demo@a": {"test", dependencyTypeDev, "a"}, "demo@b": {"", "", "b"}}, 2},
 		"directory urls written differently": {[]string{
 			poetryPackage("demo", "1.0", `groups = ["main"]`,
 				"[package.source]\ntype = \"directory\"\nurl = \"demo\""),
@@ -430,22 +441,27 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				len(testCase.want), testCase.dropped)
 			continue
 		}
+		// Each row matches one expectation of its name, and each expectation is matched once.
+		used := map[string]bool{}
 		for _, entry := range result.Entries {
-			matched := false
+			matched := ""
 			for key, expected := range testCase.want {
-				if !strings.HasPrefix(key, entry.Name) {
-					continue
-				}
+				keyName, tag, _ := strings.Cut(key, "@")
+				version, versioned := strings.CutPrefix(tag, "=")
 				hashOK := (expected.hash == "") == (len(entry.Hashes) == 0) &&
 					(expected.hash == "" || strings.HasSuffix(entry.Hashes[0], expected.hash))
-				if strings.Join(entry.Groups, ",") == expected.groups &&
+				if keyName == entry.Name && !used[key] && (!versioned ||
+					entry.Version == version) &&
+					strings.Join(entry.Groups, ",") == expected.groups &&
 					entry.DependencyType == expected.dependencyType && hashOK {
-					matched = true
+					matched = key
+					break
 				}
 			}
-			if !matched {
+			if matched == "" {
 				t.Errorf("%s: entry %+v, want one of %+v", name, entry, testCase.want)
 			}
+			used[matched] = true
 		}
 	}
 }

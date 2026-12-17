@@ -50,8 +50,13 @@ type poetryRecord struct {
 	groups                  []string
 	optional, optionalKnown bool
 	key                     poetryPackageKey
-	// withheld is set when which record's groups the package takes is not known.
+	// withheld is set when whether the record is a package of its own is not known, as it may
+	// be equal to an earlier one.
 	withheld bool
+	// replaceable is set when a later record this table cannot compare with it may have replaced
+	// its groups. A later record certainly equal to it, with no undecided package before it,
+	// replaces them again and clears it.
+	replaceable bool
 }
 
 // poetryKeyOf reads the key of a record whose name and version Poetry reads.
@@ -273,7 +278,7 @@ func newPoetryPackages() *poetryPackages {
 // add keys one record: the first stored package equal to it takes its groups, and a record equal
 // to none is a package of its own. When a stored package before the first equal one is
 // undecided, the record may give its groups to any of them or be a package of its own, so each
-// of those has its groups withheld.
+// of those has its groups withheld until a later record certainly replaces them.
 func (keyed *poetryPackages) add(record poetryRecord) {
 	name := record.key.name
 	if keyed.undecided[name] {
@@ -302,15 +307,16 @@ func (keyed *poetryPackages) add(record poetryRecord) {
 		}
 	}
 	for _, index := range undecided {
-		keyed.packages[index].withheld = true
+		keyed.packages[index].replaceable = true
 	}
 	switch {
 	case target >= 0 && len(undecided) > 0:
-		keyed.packages[target].withheld = true
+		keyed.packages[target].replaceable = true
 	case target >= 0:
 		stored := &keyed.packages[target]
 		stored.groups = record.groups
 		stored.found.groups = record.found.groups
+		stored.replaceable = false
 	case len(undecided) > 0:
 		record.withheld = true
 		keyed.store(record)
@@ -332,7 +338,7 @@ func (keyed *poetryPackages) candidates() []candidate {
 	found := make([]candidate, 0, len(keyed.packages))
 	for _, record := range keyed.packages {
 		each := record.found
-		if record.withheld || keyed.undecided[record.key.name] {
+		if record.withheld || record.replaceable || keyed.undecided[record.key.name] {
 			each.groups = checkedList{dropped: true}
 			each.dependencyType, each.declarationWithheld, each.typeWithheld = "", true, true
 		} else {
