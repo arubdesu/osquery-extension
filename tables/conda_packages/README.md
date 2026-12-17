@@ -17,7 +17,8 @@ The schema is conda's `PrefixRecord`, which extends `PackageRecord` (`conda/mode
 - A record whose name, version or build is outside the grammar, longer than this table reports or contains a known credential format is counted in `entries_dropped`.
 - conda keeps one record per package name, the one it reads last in the order `os.scandir` returns the entries, which this table cannot know. Each record of a name two records state is listed, the environment is not complete, and the records are counted in `conda_records_same_name`.
 - A record that is listed and removed before it is read, because the environment changed during the scan, is counted in `conda_records_vanished`.
-- A record that states no `subdir`, or a null one, is listed with an empty `subdir` and counted in `subdir_not_stated`. conda derives an absent one from the download URL or the legacy `platform` and `arch` keys (`SubdirField` in `conda/models/records.py`), and raises for a null one.
+- A record that states no `subdir`, or a null one, is listed with an empty `subdir` and counted in `subdir_not_stated`. conda derives both from the download URL or the legacy `platform` and `arch` keys (`SubdirField` in `conda/models/records.py`), as `Entity.__init__` in `conda/auxlib/entity.py` leaves a field that is not required unset for a null value. A `subdir` that is a JSON integer is read as conda's `StringField` reads it, as `str()` of the int, such as `64`. Any other number, and a boolean, is not reported and is counted in `values_dropped`.
+- A record whose `subdir`, `url`, `md5` or `sha256` is an object or an array is one conda cannot build, as each is a `StringField` whose validation raises `ValidationError` for it, and is counted in `conda_records_unparsed`.
 
 Each counted record or value leaves every row of its environment with `scan_complete = 0`.
 

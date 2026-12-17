@@ -98,8 +98,8 @@ const (
 	// it states.
 	recordIgnored
 	// recordUnparsed is one this table cannot read as conda would: not a JSON object it parses,
-	// nested deeper than maxJSONDepth, a file name without two hyphens, or no name, version or
-	// build key.
+	// nested deeper than maxJSONDepth, a file name without two hyphens, no name, version or
+	// build key, or a subdir, url, md5 or sha256 that is an object or an array.
 	recordUnparsed
 	// recordDropped is one whose name, version or build is outside the grammar, longer than this
 	// table reports, or contains a known credential format.
@@ -167,6 +167,14 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		}
 		stated[index] = value
 	}
+	// PrefixRecord's subdir, url, md5 and sha256 are StringFields, which raise ValidationError for
+	// an object or an array (Field.validate in conda/auxlib/entity.py at 26.11.0), so conda cannot
+	// build the record, and this table does not list it.
+	for _, key := range []string{"subdir", "url", "md5", "sha256"} {
+		if raw := wanted[key]; len(raw) > 0 && (raw[0] == '{' || raw[0] == '[') {
+			return parsedRecord{outcome: recordUnparsed}
+		}
+	}
 	name, version, build := stated[0], stated[1], stated[2]
 	if !validName(name) || !validVersion(version) || !validBuild(build) {
 		return parsedRecord{outcome: recordDropped}
@@ -192,12 +200,15 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 			drop()
 		}
 	}
-	// conda derives an absent subdir from the download URL or the legacy platform and arch keys
-	// (SubdirField in conda/models/records.py at 26.11.0), and raises for a null one. Neither is
-	// reported, and the record is counted, so its environment is not complete.
+	// conda derives an absent or null subdir from the download URL or the legacy platform and arch
+	// keys (SubdirField in conda/models/records.py at 26.11.0, and Entity.__init__ in
+	// conda/auxlib/entity.py, which leaves a field that is not required unset for None). It is not
+	// reported, and the record is counted, so its environment is not complete. A number is read as
+	// str() of it (StringField.box), which for an integer is its decimal digits, and any other
+	// number or a boolean is not reported.
 	if raw := wanted["subdir"]; jsonNull(raw) {
 		result.subdirMissing = true
-	} else if subdir, isString := jsonString(raw); isString && validSubdir(subdir) {
+	} else if subdir, isString := jsonStringField(raw); isString && validSubdir(subdir) {
 		result.entry.Subdir = subdir
 	} else {
 		drop()
@@ -230,6 +241,26 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		}
 	}
 	return result
+}
+
+// jsonIntegerRe is a JSON number json.loads reads as an int: no fraction and no exponent.
+var jsonIntegerRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+// jsonStringField returns the value a conda StringField holds for a raw JSON value, and whether it
+// holds one this table reports: a string as it is, and an integer as Python's str() writes the int
+// json.loads reads, which is its digits, with `-0` as `0`. A float, whose str() form depends on
+// Python's float formatting, and a boolean, which str() writes as `True` or `False`, are not.
+func jsonStringField(raw []byte) (string, bool) {
+	if value, isString := jsonString(raw); isString {
+		return value, true
+	}
+	if !jsonIntegerRe.Match(raw) {
+		return "", false
+	}
+	if string(raw) == "-0" {
+		return "0", true
+	}
+	return string(raw), true
 }
 
 // credentialFree reports whether no value contains a known credential format.

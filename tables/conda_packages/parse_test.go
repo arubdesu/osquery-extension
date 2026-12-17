@@ -79,6 +79,10 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"an escaped name equal to file": {opensslFile, record(map[string]string{"name": `"open\u0073sl"`}), recordListed},
 		"another name and no version":   {opensslFile, record(map[string]string{"name": `"other"`, "version": ""}), recordUnparsed},
 		"a UTF-8 byte order mark":       {opensslFile, "\xef\xbb\xbf" + record(nil), recordListed},
+		"an object subdir":              {opensslFile, record(map[string]string{"subdir": `{"a": 1}`}), recordUnparsed},
+		"an array url":                  {opensslFile, record(map[string]string{"url": `["https://x"]`}), recordUnparsed},
+		"an object md5":                 {opensslFile, record(map[string]string{"md5": `{}`}), recordUnparsed},
+		"a number subdir is read":       {opensslFile, record(map[string]string{"subdir": `64`}), recordListed},
 	} {
 		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
 			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)
@@ -96,6 +100,16 @@ func TestParseRecordDropsValues(t *testing.T) {
 	}
 	if got := parseRecord(opensslFile, []byte(record(map[string]string{"subdir": "null"}))); !got.subdirMissing {
 		t.Errorf("a null subdir: %+v, want it counted as missing", got)
+	}
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"subdir": "64"}))); got.entry.Subdir != "64" ||
+		got.droppedValues != 0 {
+		t.Errorf("an integer subdir: %+v, want it read as str() of it, \"64\"", got)
+	}
+	for _, raw := range []string{"64.0", "true", "-1"} {
+		if got := parseRecord(opensslFile, []byte(record(map[string]string{"subdir": raw}))); got.outcome != recordListed ||
+			got.entry.Subdir != "" || got.droppedValues != 1 {
+			t.Errorf("subdir %s: %+v, want listed with the subdir dropped", raw, got)
+		}
 	}
 	for name, testCase := range map[string]struct {
 		members map[string]string
