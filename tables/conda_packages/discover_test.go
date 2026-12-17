@@ -763,3 +763,60 @@ func TestANamedSystemPathGetsOnlyItsOwnReasons(t *testing.T) {
 		}
 	}
 }
+
+// TestAnEnvironmentInAHomeAndASystemLocationIsListedOnce: an environment at a system location
+// that is also in an account's home, such as one whose home is /opt, is listed once, for the
+// account, and a project_path constraint naming it is answered by that row alone.
+func TestAnEnvironmentInAHomeAndASystemLocationIsListedOnce(t *testing.T) {
+	root := t.TempDir()
+	systemAt(t, root, filepath.Join("opt", "miniforge3"))
+	home := filepath.Join(root, "opt")
+	base := filepath.Join(home, "miniforge3")
+	writeRecord(t, base, "openssl", "3.4.0", "h39f12f2_0")
+	clienter := roster(map[string]string{"alice": home})
+	rows := run(t, clienter, table.QueryContext{})
+	want := []string{"openssl@3.4.0 home_location  1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("packages %q, warnings %q, want %q once and no warning", got, warnings(rows), want)
+	}
+	rows = run(t, clienter, constrained("project_path", base))
+	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("project_path = the base: packages %q, warnings %q, want %q and no warning", got,
+			warnings(rows), want)
+	}
+}
+
+// TestAnUnreadableEnvironmentFoundTwiceIsReportedOnce: an environment whose conda-meta is a file,
+// in a project's .pixi/envs and recorded in environments.txt, has one finding, under the project.
+func TestAnUnreadableEnvironmentFoundTwiceIsReportedOnce(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "app")
+	env := filepath.Join(project, ".pixi", "envs", "default")
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir), "not a directory")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	testutil.WriteFile(t, filepath.Join(home, environmentsListFile), env+"\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var found []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			found = append(found, r["source"]+" "+r["warning"])
+		}
+	}
+	if len(found) != 1 || !strings.HasPrefix(found[0], sourceProject+" "+condaMetaDir+": ") {
+		t.Errorf("findings = %q, want one about conda-meta under the project", found)
+	}
+}
+
+// TestEnvironmentsWhoseNamesDifferInCaseAreEachKept: two directories whose names differ only in
+// case, which a case-sensitive directory holds, are two environments, and one path is kept once.
+// On Windows, path keys folded case before.
+func TestEnvironmentsWhoseNamesDifferInCaseAreEachKept(t *testing.T) {
+	found := newEnvironmentSet(t.TempDir(), nil)
+	found.add(filepath.Join(envsDir, "ml"), sourceHomeLocation)
+	found.add(filepath.Join(envsDir, "ML"), sourceHomeLocation)
+	found.add(filepath.Join(envsDir, "ml"), sourceHomeLocation)
+	if len(found.environments) != 2 {
+		t.Errorf("environments = %+v, want ml and ML", found.environments)
+	}
+}

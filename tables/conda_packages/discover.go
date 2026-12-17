@@ -180,6 +180,13 @@ type query struct {
 	// an environment pixi keeps in a project and environments.txt records is read once.
 	account string
 	read    identities
+	// accountsRead is every environment read for any account, which the system scan does not read
+	// again, so an environment at a system location that is also in a home, such as one whose home
+	// is /opt, is listed once, for the account. accountPaths is the project_path of each row the
+	// accounts returned, which generate sets before the system scan, so a named system path the
+	// accounts answered is not also answered as having no rows.
+	accountsRead identities
+	accountPaths map[string]struct{}
 	// out is what the rows collected so far left of the output caps.
 	out budget
 }
@@ -220,7 +227,7 @@ func publishableNamedPath(path string) bool {
 // when the scan moved on to another account.
 func (q *query) identities(scope projectscan.HomeScope) *identities {
 	if key := scope.Home + "\x00" + scope.Owner; key != q.account {
-		q.account, q.read = key, identities{}
+		q.account, q.read = key, identities{shared: &q.accountsRead}
 	}
 	return &q.read
 }
@@ -247,14 +254,27 @@ func (q *query) wantsChildOf(dir string) bool {
 // identities are the environment directories read, each compared by what the filesystem says it
 // is, so a prefix written in two ways, such as in another case on a case-insensitive volume, is
 // read once. A directory is found by its device and inode in keys, and where identityKey has none,
-// on Windows, by os.SameFile against each of others.
+// on Windows, by os.SameFile against each of others. shared, when not nil, also records each
+// directory recorded here.
 type identities struct {
 	keys   map[[2]uint64]struct{}
 	others []os.FileInfo
+	shared *identities
 }
 
-// first reports whether info is a directory not read before, and records it.
+// first reports whether info is a directory not read before, and records it, in shared as well.
 func (ids *identities) first(info os.FileInfo) bool {
+	if !ids.record(info) {
+		return false
+	}
+	if ids.shared != nil {
+		ids.shared.record(info)
+	}
+	return true
+}
+
+// record is first without shared.
+func (ids *identities) record(info os.FileInfo) bool {
 	if key, ok := identityKey(info); ok {
 		if _, seen := ids.keys[key]; seen {
 			return false
@@ -467,22 +487,24 @@ func (set *environmentSet) add(rel, source string) {
 	if set.wanted != nil && !set.wanted(abs) {
 		return
 	}
-	key := fsscan.SamePathKey(rel)
-	if _, seen := set.seen[key]; seen {
+	// Compared by the path's exact text: two spellings of one directory are read once by its
+	// identity, see identities, and two directories whose names differ only in case, which a
+	// case-sensitive directory on Windows or macOS can hold, are each read.
+	if _, seen := set.seen[rel]; seen {
 		return
 	}
 	if len(set.environments) >= maxEnvironmentsPerHome {
 		set.truncated = true
 		return
 	}
-	set.seen[key] = struct{}{}
+	set.seen[rel] = struct{}{}
 	set.environments = append(set.environments, environment{rel: rel, abs: abs, source: source})
 }
 
 // skip records rel, below the set's root, as found, without listing it, for a directory a finding
 // was already reported about.
 func (set *environmentSet) skip(rel string) {
-	set.seen[fsscan.SamePathKey(rel)] = struct{}{}
+	set.seen[rel] = struct{}{}
 }
 
 // listEnvironments adds each directory in dir, relative to root, as an environment, once dir
@@ -632,18 +654,20 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// not a directory (PrefixData.load in conda/core/prefix_data.py at 26.11.0), so a conda-meta
 	// that is a file is a finding rather than no environment.
 	readable, notDirectory, finding := probeDirKind(root, metaRel, storage)
+	if !readable && finding == nil && !notDirectory {
+		return nil, false
+	}
+	// Recorded only once conda-meta is there, so a directory that is no environment is not kept,
+	// and before a finding about conda-meta, so an environment found twice is reported once.
+	if !read.first(identity) {
+		return nil, false
+	}
 	switch {
 	case finding != nil:
 		return []row{diag(condaMetaDir, *finding)}, false
 	case notDirectory:
 		return []row{diag(condaMetaDir, projectscan.Warning{Code: projectscan.WarnSourceUnreadable,
 			Class: fsscan.ClassNotRegular})}, false
-	case !readable:
-		return nil, false
-	}
-	// Recorded only once conda-meta is there, so a directory that is no environment is not kept.
-	if !read.first(identity) {
-		return nil, false
 	}
 	if !cont() {
 		return nil, true
@@ -847,7 +871,8 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 	remaining projectscan.Limits) (rows []row, answered map[string]struct{}) {
 	root, rels := systemLocations()
 	out := budget{rows: remaining.Rows, bytes: remaining.Bytes}
-	var ids identities
+	// Seeded with every environment the accounts read, which is listed for its account.
+	ids := &q.accountsRead
 	stopped := false
 	cont := func() bool {
 		stopped = stopped || !fsscan.BudgetRemains(ctx, deadline)
@@ -937,7 +962,7 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 				break
 			}
 			environment, envStopped := environmentRows(root, owner, fsscan.ClassNone, env, cont,
-				&ids, &out)
+				ids, &out)
 			for index := range environment {
 				environment[index].Home = root
 			}
@@ -969,7 +994,10 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 	if q.pathFilter == nil {
 		return rows, answered
 	}
-	withRows := make(map[string]struct{})
+	withRows := make(map[string]struct{}, len(q.accountPaths))
+	for path := range q.accountPaths {
+		withRows[path] = struct{}{}
+	}
 	var stops []row
 	for _, r := range rows {
 		withRows[r.ProjectPath] = struct{}{}

@@ -135,6 +135,12 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 				remaining.Bytes = 0
 			}
 		}
+		q.accountPaths = make(map[string]struct{})
+		for _, r := range found {
+			if r.ProjectPath != "" && !r.NamedPath {
+				q.accountPaths[r.ProjectPath] = struct{}{}
+			}
+		}
 		system, read := q.systemRows(ctx, deadline, remaining)
 		found = append(withoutSystemOutsideHomes(found, read), system...)
 	}
