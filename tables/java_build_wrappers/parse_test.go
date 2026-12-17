@@ -478,6 +478,12 @@ func TestMavenScriptURLWithoutJava(t *testing.T) {
 			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
 		}
 	}
+	// The row is listed, so neither warning says that nothing is.
+	for _, code := range []warnCode{warnPropertiesRefused, warnPropertiesUndecided} {
+		if strings.Contains(warnSentences[code], "not listed") {
+			t.Errorf("%s: %q says the listed row is not listed", code, warnSentences[code])
+		}
+	}
 	if parsedFile := parseMaven([]byte("=foo\nDistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\n")); !parsedFile.Unusable ||
 		parsedFile.Findings[0].Code != warnPropertiesRefused {
 		t.Errorf("a line PowerShell refuses: got %+v, want refused", parsedFile)
