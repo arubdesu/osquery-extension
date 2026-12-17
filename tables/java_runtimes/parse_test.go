@@ -119,7 +119,15 @@ func TestInfoPlist(t *testing.T) {
 		"<plist><dict><key>A</key><key>B</key><key>CFBundleVersion</key><string>13</string>" +
 			"</dict></plist>",
 		"<plist><dict><key>CFBundleVersion</key><text>13</text></dict></plist>",
-		"<plist><dict><key>CFBundleVersion</key><string>13<?pi ghp_x?></string></dict></plist>"} {
+		"<plist><dict><key>CFBundleVersion</key><string>13<?pi ghp_x?></string></dict></plist>",
+		// The same faults inside a value that is skipped.
+		"<plist><dict><key>Other</key><dict><key>missing_value</key></dict>" +
+			"<key>CFBundleVersion</key><string>13</string></dict></plist>",
+		"<plist><dict><key>Other</key><array><key>A</key></array></dict></plist>",
+		"<plist><dict><key>Other</key><array><text>A</text></array></dict></plist>",
+		"<plist><dict><key>Other</key><string>a<b/>c</string></dict></plist>",
+		"<plist><dict><key>Other</key><true>yes</true></dict></plist>",
+		"<plist><dict><key>Other</key><dict><string>A</string></dict></dict></plist>"} {
 		if parsePlist([]byte(notPlist), &release{}) {
 			t.Errorf("%q was parsed as a property list", notPlist)
 		}

@@ -190,8 +190,8 @@ var errPlistForm = errors.New("not an XML property list with a top-level diction
 // an XML property list with a dictionary at its top. The JDK build writes Info.plist as XML text
 // from a template (make/MacBundles.gmk in openjdk/jdk). A binary property list is not read: its
 // objects can be shared, so a few kilobytes can describe a tree many megabytes large. Only the
-// top dictionary's two reported keys are kept. Every other value is skipped, element by element,
-// and nothing of it is kept. A reported value that is not a string or fails its grammar, or a key
+// top dictionary's two reported keys are kept. Every other value is checked against the DTD's
+// structure, element by element, and nothing of it is kept. A reported value that is not a string or fails its grammar, or a key
 // that appears twice with different values, is counted in plistDropped.
 func parsePlist(data []byte, found *release) bool {
 	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("bplist")) {
@@ -260,7 +260,7 @@ func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[
 		}
 		_, reported := plistKeys[key]
 		if !reported || valueStart.Name.Local != "string" {
-			if err := decoder.Skip(); err != nil {
+			if err := skipValue(decoder, valueStart.Name.Local); err != nil {
 				return nil, nil, err
 			}
 			if reported {
@@ -300,26 +300,73 @@ func nextElement(decoder *xml.Decoder) (start xml.StartElement, isStart bool, er
 	}
 }
 
+// skipValue checks the value element just started, named name, up to its end, and keeps nothing
+// of it: a dictionary holds keys each followed by a value element, an array holds value elements,
+// true and false are empty, and every other value element holds only text (PropertyList-1.0.dtd).
+func skipValue(decoder *xml.Decoder, name string) error {
+	switch name {
+	case "dict", "array":
+		for {
+			start, isStart, err := nextElement(decoder)
+			if err != nil || !isStart {
+				return err
+			}
+			if name == "dict" {
+				if start.Name.Local != "key" {
+					return errPlistForm
+				}
+				if err := readText(decoder, nil); err != nil {
+					return err
+				}
+				if start, isStart, err = nextElement(decoder); err != nil || !isStart {
+					return errPlistForm
+				}
+			}
+			if !plistValues[start.Name.Local] {
+				return errPlistForm
+			}
+			if err := skipValue(decoder, start.Name.Local); err != nil {
+				return err
+			}
+		}
+	case "true", "false":
+		if _, isStart, err := nextElement(decoder); err != nil || isStart {
+			return errPlistForm
+		}
+		return nil
+	}
+	return readText(decoder, nil)
+}
+
 // elementText returns the text of the element just started, up to its end, and an error for an
 // element, a comment, a processing instruction or a directive inside it, which the text on either
 // side would otherwise hide.
 func elementText(decoder *xml.Decoder) (string, error) {
 	var text strings.Builder
+	err := readText(decoder, &text)
+	return text.String(), err
+}
+
+// readText reads the text of the element just started, up to its end, into text, or passes over
+// it when text is nil, with elementText's errors.
+func readText(decoder *xml.Decoder, text *strings.Builder) error {
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
-			return "", errPlistForm
+			return errPlistForm
 		}
 		if err != nil {
-			return "", err
+			return err
 		}
 		switch token := token.(type) {
 		case xml.CharData:
-			text.Write(token)
+			if text != nil {
+				text.Write(token)
+			}
 		case xml.EndElement:
-			return text.String(), nil
+			return nil
 		default:
-			return "", errPlistForm
+			return errPlistForm
 		}
 	}
 }
