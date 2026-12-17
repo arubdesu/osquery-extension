@@ -107,6 +107,13 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"+Infinity, which json.loads refuses":    {opensslFile, record(map[string]string{"subdir": `+Infinity`}), recordUnparsed},
 		"nan in lowercase":                       {opensslFile, record(map[string]string{"subdir": `nan`}), recordUnparsed},
 		"NaN with more invalid JSON":             {opensslFile, `{"name": NaN,`, recordUnparsed},
+		"--Infinity, which json.loads refuses":   {opensslFile, record(map[string]string{"subdir": `--Infinity`}), recordUnparsed},
+		"a number followed by NaN":               {opensslFile, record(map[string]string{"subdir": `1NaN`}), recordUnparsed},
+		"Infinity as an exponent":                {opensslFile, record(map[string]string{"subdir": `1eInfinity`}), recordUnparsed},
+		"NaN followed by a fraction":             {opensslFile, record(map[string]string{"subdir": `NaN.5`}), recordUnparsed},
+		"Infinity followed by a letter":          {opensslFile, record(map[string]string{"subdir": `Infinityx`}), recordUnparsed},
+		"a minus sign apart from Infinity":       {opensslFile, record(map[string]string{"subdir": `- Infinity`}), recordUnparsed},
+		"NaN in an array with no spaces":         {opensslFile, record(map[string]string{"extra": `[NaN,-Infinity]`}), recordUnsupported},
 	} {
 		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
 			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)

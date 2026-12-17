@@ -914,8 +914,11 @@ func jsonTooDeep(data []byte) bool {
 
 // jsonValidWithNonFinite reports whether data is valid JSON once each NaN, Infinity and
 // -Infinity outside a string, the literals json.loads accepts besides JSON's (Lib/json/scanner.py
-// in CPython), is read as a number. A NaN after a minus sign, which json.loads refuses, is left
-// as it is, so the document stays invalid. data is copied only when it has such a literal.
+// in CPython), is read as null. Only a whole value token is replaced: one with a JSON delimiter,
+// whitespace or the document's start before it and a delimiter, whitespace or the end after it.
+// Text such as `--Infinity`, `1NaN`, `1eInfinity` or `-NaN`, which json.loads refuses, is left
+// as it is, so the document stays invalid, and null cannot join a number next to it as a digit
+// would. data is copied only when it has such a literal.
 func jsonValidWithNonFinite(data []byte) bool {
 	var out []byte
 	inString, escaped, last := false, false, 0
@@ -943,12 +946,16 @@ func jsonValidWithNonFinite(data []byte) bool {
 			literal = len("-Infinity")
 		case bytes.HasPrefix(data[index:], []byte("Infinity")):
 			literal = len("Infinity")
-		case bytes.HasPrefix(data[index:], []byte("NaN")) && (index == 0 || data[index-1] != '-'):
+		case bytes.HasPrefix(data[index:], []byte("NaN")):
 			literal = len("NaN")
 		default:
 			continue
 		}
-		out = append(append(out, data[last:index]...), '0')
+		if (index > 0 && !jsonDelimiter(data[index-1])) ||
+			(index+literal < len(data) && !jsonDelimiter(data[index+literal])) {
+			continue
+		}
+		out = append(append(out, data[last:index]...), "null"...)
 		index += literal - 1
 		last = index + 1
 	}
@@ -956,6 +963,16 @@ func jsonValidWithNonFinite(data []byte) bool {
 		return false
 	}
 	return json.Valid(append(out, data[last:]...))
+}
+
+// jsonDelimiter reports whether a byte can stand next to a whole JSON value: JSON whitespace or a
+// structural character.
+func jsonDelimiter(char byte) bool {
+	switch char {
+	case ' ', '\t', '\n', '\r', ',', ':', '[', ']', '{', '}':
+		return true
+	}
+	return false
 }
 
 // jsonMembers calls visit with the key and the raw value of each member of the JSON object data,
