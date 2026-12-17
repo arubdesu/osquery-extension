@@ -155,6 +155,9 @@ func TestLinkChainsAndTargets(t *testing.T) {
 			"default-java": "java-1.17.0-openjdk-amd64"}, 0},
 		"a link into the directory": {map[string]string{"inner": "17.0.2/Contents/Home"}, 1},
 		"a cycle":                   {map[string]string{"a": "b", "b": "a"}, 2},
+		// ".." after a link resolves from the link's target, so it is never cleaned away.
+		"a parent after a link": {map[string]string{"ext": "/nonexistent/sub", "sneaky": "ext/../17.0.2"}, 2},
+		"a parent after a name": {map[string]string{"sneaky": "missing/../17.0.2"}, 1},
 		"a chain past the hop limit": {map[string]string{"l1": "l2", "l2": "l3", "l3": "l4", "l4": "l5",
 			"l5": "17.0.2"}, 1},
 	} {

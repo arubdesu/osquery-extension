@@ -3,6 +3,7 @@ package java_runtimes
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -356,8 +358,13 @@ func (rd reader) aliases(folder string, dirs map[string]bool, links []string) (c
 }
 
 // besideName is the entry of folderPath a link's text names, by a relative or an absolute path,
-// and "" when the text names anything other than one entry beside the link.
+// and "" when the text names anything other than one entry beside the link. Text with a ".."
+// element names none: the system resolves ".." from where the name before it leads, which can be
+// a link elsewhere, and cleaning the text would remove both.
 func besideName(folderPath, target string) string {
+	if slices.Contains(strings.FieldsFunc(target, isSeparator), "..") {
+		return ""
+	}
 	name := filepath.Clean(target)
 	if filepath.IsAbs(name) {
 		rel, err := filepath.Rel(folderPath, name)
@@ -370,6 +377,12 @@ func besideName(folderPath, target string) string {
 		return ""
 	}
 	return name
+}
+
+// isSeparator reports whether r separates the elements of a path on this system: "/", and on
+// Windows "\" too.
+func isSeparator(r rune) bool {
+	return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r))
 }
 
 // entry looks for the runtime in one entry of a folder: at each of the location's homes, and,
