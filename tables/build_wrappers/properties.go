@@ -24,11 +24,16 @@ import (
 //   - A later key replaces an earlier one.
 //
 // Properties.load throws on \u followed by four characters that are not all hexadecimal, so the
-// wrapper refuses that file. Two constructs are read differently by the Java releases a wrapper
-// can run on, and make the file undecided:
+// wrapper refuses that file. \u with fewer than four characters after it is refused as well when
+// one of the characters that follow it on the logical line is not hexadecimal: Java 9 and later
+// throw on any short escape, and Java 8's loadConvert reads the characters in order, so it throws
+// at that character before it reaches the end of the line. A key's escape is followed by the
+// separator, which is never hexadecimal. Two constructs are read differently by the Java releases
+// a wrapper can run on, and make the file undecided:
 //
-//   - \u with fewer than four characters after it in the logical line: Java 9 and later throw,
-//     and Java 8's loadConvert reads past the end of the line into its reused buffer.
+//   - \u whose characters up to the end of the logical line are all hexadecimal and fewer than
+//     four: Java 9 and later throw, and Java 8's loadConvert reads past the end of the line into
+//     its reused line buffer, whose stale characters decide whether it throws.
 //   - A comment, or a logical line that a continuation left empty, before a line whose reading
 //     depends on which rule ends it: Java 8's LineReader keeps the backslash state of a comment
 //     line, and decides a comment by "first character of the logical line" rather than "nothing
@@ -61,12 +66,12 @@ func readProperties(data []byte, wanted map[string]struct{}) (map[string]string,
 			return nil, propertiesUndecided
 		}
 		keyEnd, valueStart := splitLogicalLine(line)
-		key, status := loadConvert(line[:keyEnd], true)
+		key, status := loadConvert(line[:keyEnd], line[keyEnd:], true)
 		if status != propertiesRead {
 			return nil, status
 		}
 		_, keep := wanted[key]
-		value, status := loadConvert(line[valueStart:], keep)
+		value, status := loadConvert(line[valueStart:], nil, keep)
 		if status != propertiesRead {
 			return nil, status
 		}
@@ -207,9 +212,10 @@ func splitLogicalLine(line []byte) (keyEnd, valueStart int) {
 }
 
 // loadConvert applies loadConvert's escapes to text, whose bytes are ISO-8859-1 characters, and
-// returns the result as UTF-8 when keep is set. A UTF-16 surrogate from \uXXXX becomes U+FFFD,
+// returns the result as UTF-8 when keep is set. following is the rest of the logical line after
+// text, which Java 8 reads when a \u escape runs past the end of text. A UTF-16 surrogate from \uXXXX becomes U+FFFD,
 // which no value this table reports contains.
-func loadConvert(text []byte, keep bool) (string, propertiesStatus) {
+func loadConvert(text, following []byte, keep bool) (string, propertiesStatus) {
 	var out strings.Builder
 	plain := true
 	for _, char := range text {
@@ -253,7 +259,7 @@ func loadConvert(text []byte, keep bool) (string, propertiesStatus) {
 			continue
 		}
 		if index+4 > len(text) {
-			return "", propertiesUndecided
+			return "", shortEscape(append(text[index:len(text):len(text)], following...))
 		}
 		value := rune(0)
 		for _, digit := range text[index : index+4] {
@@ -274,4 +280,18 @@ func loadConvert(text []byte, keep bool) (string, propertiesStatus) {
 		}
 	}
 	return out.String(), propertiesRead
+}
+
+// shortEscape is the status of a \u escape with fewer than four characters after it in its key
+// or value, given the characters that follow it on the logical line. Java 9 and later throw.
+// Java 8 reads the characters in order and throws at the first that is not hexadecimal, so the
+// file is refused when one is, and undecided when Java 8 reaches the end of the line and reads
+// its stale line buffer.
+func shortEscape(rest []byte) propertiesStatus {
+	for index := 0; index < len(rest) && index < 4; index++ {
+		if !isHex(rest[index]) {
+			return propertiesRefused
+		}
+	}
+	return propertiesUndecided
 }

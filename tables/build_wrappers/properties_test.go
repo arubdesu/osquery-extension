@@ -47,21 +47,27 @@ func TestReadPropertiesAsJavaDoes(t *testing.T) {
 }
 
 // TestReadPropertiesRefusedAndUndecided: \u with four characters that are not all hexadecimal
-// throws in every Java release, and the constructs Java 8 and Java 21 read differently are
-// undecided.
+// throws in every Java release, and so does a short \u followed on its line by a character that is
+// not hexadecimal, which Java 8 reaches before the end of the line. The constructs Java 8 and
+// Java 21 read differently, including a short \u whose characters to the end of the line are all
+// hexadecimal, are undecided.
 func TestReadPropertiesRefusedAndUndecided(t *testing.T) {
 	wanted := map[string]struct{}{"a": {}}
 	for name, testCase := range map[string]struct {
 		data string
 		want propertiesStatus
 	}{
-		"bad hex in a kept value":                      {"a=\\u00zz\n", propertiesRefused},
-		"bad hex in another key":                       {"other=\\uXYZW\na=1\n", propertiesRefused},
-		"bad hex in a key":                             {"\\u12g4=1\n", propertiesRefused},
-		"truncated escape":                             {"a=\\u00\n", propertiesUndecided},
-		"truncated escape in a key":                    {"o\\u1=2\n", propertiesUndecided},
-		"comment after an emptied continuation":        {"\\\n#a=1\n", propertiesUndecided},
-		"backslash line after a comment ending in one": {"#x\\\n\\\na=1\n", propertiesUndecided},
+		"bad hex in a kept value":                        {"a=\\u00zz\n", propertiesRefused},
+		"bad hex in another key":                         {"other=\\uXYZW\na=1\n", propertiesRefused},
+		"bad hex in a key":                               {"\\u12g4=1\n", propertiesRefused},
+		"truncated escape":                               {"a=\\u00\n", propertiesUndecided},
+		"truncated escape at the end of a value":         {"a=\\u\n", propertiesUndecided},
+		"truncated escape with a non-hex character":      {"a=x\\uZZ\n", propertiesRefused},
+		"truncated escape before a non-hex character":    {"a=\\u0G\n", propertiesRefused},
+		"truncated escape in a key before its separator": {"o\\u1=2\n", propertiesRefused},
+		"truncated escape in a key that ends the line":   {"o\\u1\n", propertiesUndecided},
+		"comment after an emptied continuation":          {"\\\n#a=1\n", propertiesUndecided},
+		"backslash line after a comment ending in one":   {"#x\\\n\\\na=1\n", propertiesUndecided},
 	} {
 		if _, status := readProperties([]byte(testCase.data), wanted); status != testCase.want {
 			t.Errorf("%s: status %v, want %v", name, status, testCase.want)
