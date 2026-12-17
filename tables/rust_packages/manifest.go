@@ -75,6 +75,9 @@ type manifestDep struct {
 	// workspace root for an inherited one.
 	path    string
 	hasPath bool
+	// source is the dependency's source as written, which Cargo requires to be the same for every
+	// declaration of one key.
+	source string
 }
 
 // workspaceDep is one [workspace.dependencies] entry: the package it names and its path.
@@ -92,20 +95,41 @@ type cargoManifest struct {
 	hasPackage       bool
 	name, version    string
 	versionInherited bool
+	// edition and rustVersion are the package's own, empty when absent, and inherits the keys it
+	// takes from [workspace.package], which findMembers checks the workspace defines.
+	edition, rustVersion string
+	inherits             []string
 	// workspaceKey is set when [package] names its workspace root (`package.workspace`).
 	workspaceKey bool
 	// hasWorkspace is set for a manifest with [workspace], whose members, exclude, inherited
-	// version and dependencies are read.
+	// package keys and dependencies are read.
 	hasWorkspace     bool
 	members, exclude []string
 	workspaceVersion string
+	workspacePackage map[string]any
 	workspaceDeps    map[string]workspaceDep
 	deps             []manifestDep
 }
 
-// parseManifest reads a Cargo.toml. A TOML error or a value of a type Cargo's deserializer
-// refuses is manifestMalformed, and a value whose effect this table does not resolve, such as a
-// path base or an unstable dependency kind, is manifestUnresolved.
+// topLevelTables are the manifest tables this table takes, and virtualRefused the ones Cargo
+// refuses in a manifest with no package (TomlManifest::requires_package).
+var (
+	topLevelTables = map[string]bool{
+		"package": true, "project": true, "workspace": true, "dependencies": true,
+		"dev-dependencies": true, "build-dependencies": true, "target": true, "features": true,
+		"profile": true, "lib": true, "bin": true,
+	}
+	virtualRefused = []string{"badges", "features", "lib", "bin", "example", "test", "bench",
+		"dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies",
+		"build_dependencies", "target", "lints", "hints"}
+	dependencyTables = map[string]string{"dependencies": dependencyTypeProd,
+		"dev-dependencies": dependencyTypeDev, "build-dependencies": dependencyTypeBuild}
+)
+
+// parseManifest reads a Cargo.toml in the subset described in manifest_check.go. A TOML error, a
+// manifest with neither [package] nor [workspace], a section Cargo refuses in a manifest with no
+// package, and a value of a type Cargo's deserializer refuses are manifestMalformed. Anything
+// outside the subset is manifestUnresolved.
 func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 	document, refused, ok := decodeTOML(data)
 	if !ok {
@@ -115,36 +139,41 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 		return cargoManifest{}, manifestUnresolved
 	}
 	var manifest cargoManifest
-	verdict := manifestRead
-	packageValue, present := document["package"]
-	if project, both := document["project"]; present && both {
-		// Cargo deserializes both and reads [package], so [project] must have its types too, though
-		// only the table Cargo reads needs a name.
-		verdict = worse(verdict, readPackageTable(project, &cargoManifest{}, false))
-	} else if !present {
-		packageValue, present = project, both
-	}
-	if present {
-		verdict = worse(verdict, readPackageTable(packageValue, &manifest, true))
-	}
-	if value, present := document["workspace"]; present {
-		verdict = worse(verdict, readWorkspaceTable(value, &manifest))
-	}
+	packageValue, hasPackage := document["package"]
+	_, hasProject := document["project"]
+	workspaceValue, hasWorkspace := document["workspace"]
 	switch {
-	case !manifest.hasPackage && !manifest.hasWorkspace:
+	case !hasPackage && !hasProject && !hasWorkspace:
 		return manifest, manifestMalformed
-	// Cargo refuses `package.workspace` beside [workspace].
-	case manifest.hasWorkspace && manifest.workspaceKey:
-		return manifest, manifestMalformed
-	}
-	// A virtual manifest may not have dependency tables (requires_package).
-	if !manifest.hasPackage {
-		for _, name := range []string{"dependencies", "dev-dependencies", "dev_dependencies",
-			"build-dependencies", "build_dependencies", "target"} {
+	case !hasPackage && !hasProject:
+		for _, name := range virtualRefused {
 			if _, present := document[name]; present {
 				return manifest, manifestMalformed
 			}
 		}
+	case hasPackage && hasProject:
+		return manifest, manifestUnresolved
+	case hasProject:
+		packageValue, hasPackage = document["project"], true
+	}
+	for key := range document {
+		if !topLevelTables[key] {
+			return manifest, manifestUnresolved
+		}
+	}
+	verdict := manifestRead
+	if hasPackage {
+		verdict = worse(verdict, readPackageTable(packageValue, &manifest))
+	}
+	if hasWorkspace {
+		verdict = worse(verdict, readWorkspaceTable(workspaceValue, &manifest))
+	}
+	if verdict == manifestMalformed {
+		return manifest, verdict
+	}
+	if manifest.hasWorkspace && manifest.workspaceKey {
+		// Cargo refuses `package.workspace` beside [workspace].
+		return manifest, manifestMalformed
 	}
 	verdict = worse(verdict, readDependencyTables(document, &manifest.deps))
 	if targets, present := document["target"]; present {
@@ -152,309 +181,331 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 		if !isTable {
 			return manifest, manifestMalformed
 		}
-		for _, platform := range platforms {
-			tables, isTable := platform.(map[string]any)
+		for platform, value := range platforms {
+			tables, isTable := value.(map[string]any)
 			if !isTable {
 				return manifest, manifestMalformed
+			}
+			verdict = worse(verdict, checkPlatform(platform))
+			for name := range tables {
+				if dependencyTables[name] == "" {
+					verdict = worse(verdict, manifestUnresolved)
+				}
 			}
 			verdict = worse(verdict, readDependencyTables(tables, &manifest.deps))
 		}
 	}
-	return manifest, worse(verdict, checkManifest(document, manifest.deps))
+	verdict = worse(verdict, checkSections(document, manifest, hasProject))
+	return manifest, verdict
 }
 
-// readPackageTable reads [package]: a name in the package name grammar, required when
-// requireName is set, and a version that is a semantic version, `{ workspace = true }` or absent.
-func readPackageTable(value any, manifest *cargoManifest, requireName bool) manifestVerdict {
+// checkSections checks what parseManifest does not read: Cargo's rules across keys, [features],
+// [profile], [lib] and [[bin]].
+func checkSections(document map[string]any, manifest cargoManifest, hasProject bool) manifestVerdict {
+	verdict := manifestRead
+	// Cargo refuses a resolver in both [package] and [workspace], and [project] from the 2024
+	// edition on. A key declared in several tables must name one source in each.
+	packageTable, _ := document["package"].(map[string]any)
+	if hasProject {
+		packageTable, _ = document["project"].(map[string]any)
+	}
+	workspaceTable, _ := document["workspace"].(map[string]any)
+	_, packageResolver := packageTable["resolver"]
+	_, workspaceResolver := workspaceTable["resolver"]
+	inheritedEdition := slices.Contains(manifest.inherits, "edition")
+	legacy := !inheritedEdition && manifest.edition != "2024"
+	if packageResolver && workspaceResolver || hasProject && !legacy {
+		return manifestUnresolved
+	}
+	sources := map[string]string{}
+	for _, dep := range manifest.deps {
+		if source, seen := sources[dep.key]; seen && source != dep.source {
+			return manifestUnresolved
+		}
+		sources[dep.key] = dep.source
+	}
+	features, present := document["features"]
+	if !present {
+		features = map[string]any{}
+	}
+	verdict = worse(verdict, checkFeatures(features, manifest.deps, legacy))
+	if profiles, present := document["profile"]; present {
+		verdict = worse(verdict, checkProfiles(profiles))
+	}
+	if lib, present := document["lib"]; present {
+		verdict = worse(verdict, checkTarget(lib, true, nil))
+	}
+	if bins, present := document["bin"]; present {
+		list, isList := tableList(bins)
+		if !isList {
+			return manifestMalformed
+		}
+		seen := map[string]bool{}
+		for _, bin := range list {
+			verdict = worse(verdict, checkTarget(bin, false, seen))
+		}
+	}
+	return verdict
+}
+
+// readPackageTable reads [package]: a name in the package name grammar, a version that is a
+// semantic version, `{ workspace = true }` or absent, `package.workspace`, any `metadata`, and the
+// keys packageFields names, each its value or `{ workspace = true }` for one inheritableFields
+// names. Cargo refuses `publish` other than false without a version.
+func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
 		return manifestMalformed
 	}
-	verdict := manifestRead
-	nameValue, named := table["name"]
-	name, isString := nameValue.(string)
-	switch {
-	case named && !isString, !named && requireName:
+	name, isString := table["name"].(string)
+	if !isString {
 		return manifestMalformed
-	case named:
-		if verdict = checkName(name); verdict == manifestMalformed {
-			return verdict
-		}
 	}
+	verdict := checkName(name)
 	manifest.hasPackage, manifest.name, manifest.version = true, name, defaultMemberValue
-	switch version := table["version"].(type) {
-	case nil:
-	case string:
-		// Cargo trims the version before it parses it (InheritableSemverVersion).
-		version = strings.TrimSpace(version)
-		if !semverVersion(version) {
-			return manifestMalformed
+	for key, field := range table {
+		inherit, isTable := field.(map[string]any)
+		switch {
+		case key == "name", key == "metadata":
+		case key == "workspace":
+			manifest.workspaceKey = true
+			verdict = worse(verdict, stringV(field))
+		case isTable && inheritableFields[key]:
+			if len(inherit) != 1 || inherit["workspace"] != true {
+				return manifestUnresolved
+			}
+			manifest.inherits = append(manifest.inherits, key)
+			if key == "version" {
+				manifest.version, manifest.versionInherited = "", true
+			}
+		case key == "version":
+			version, isString := field.(string)
+			// Cargo trims the version before it parses it (InheritableSemverVersion).
+			if version = strings.TrimSpace(version); !isString || !semverVersion(version) {
+				return manifestMalformed
+			}
+			manifest.version = version
+		case packageFields[key] == nil, isTable:
+			verdict = worse(verdict, manifestUnresolved)
+		default:
+			verdict = worse(verdict, packageFields[key](field))
 		}
-		manifest.version = version
-	case map[string]any:
-		if inherit, isBool := version["workspace"].(bool); !isBool || !inherit {
-			return manifestMalformed
-		}
-		manifest.version, manifest.versionInherited = "", true
-	default:
-		return manifestMalformed
 	}
-	_, manifest.workspaceKey = table["workspace"]
+	manifest.edition, _ = table["edition"].(string)
+	manifest.rustVersion, _ = table["rust-version"].(string)
+	if _, hasVersion := table["version"]; !hasVersion {
+		if publish, present := table["publish"]; present && publish != false {
+			verdict = worse(verdict, manifestUnresolved)
+		}
+	}
 	return verdict
 }
 
-// readWorkspaceTable reads [workspace]: members and exclude as arrays of strings, the inherited
-// version and the inherited dependencies.
+// readWorkspaceTable reads [workspace]: members and exclude as arrays of strings, a resolver, any
+// `metadata`, the keys [workspace.package] may give members and [workspace.dependencies].
 func readWorkspaceTable(value any, manifest *cargoManifest) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
 		return manifestMalformed
 	}
 	manifest.hasWorkspace = true
-	var membersOK, excludeOK bool
-	manifest.members, membersOK = stringList(table["members"])
-	manifest.exclude, excludeOK = stringList(table["exclude"])
-	if !membersOK || !excludeOK {
-		return manifestMalformed
-	}
-	if inheritable, present := table["package"]; present {
-		fields, isTable := inheritable.(map[string]any)
-		if !isTable {
-			return manifestMalformed
-		}
-		switch version := fields["version"].(type) {
-		case nil:
-		case string:
-			if !semverVersion(version) {
+	verdict := manifestRead
+	for key, field := range table {
+		var ok bool
+		switch key {
+		case "members":
+			manifest.members, ok = stringList(field)
+			verdict = worse(verdict, verdictOf(ok))
+		case "exclude":
+			manifest.exclude, ok = stringList(field)
+			verdict = worse(verdict, verdictOf(ok))
+		case "resolver":
+			verdict = worse(verdict, resolverV(field))
+		case "metadata":
+		case "package":
+			verdict = worse(verdict, readWorkspacePackage(field, manifest))
+		case "dependencies":
+			entries, isTable := field.(map[string]any)
+			if !isTable {
 				return manifestMalformed
 			}
-			manifest.workspaceVersion = version
+			manifest.workspaceDeps = make(map[string]workspaceDep, len(entries))
+			for key, entry := range entries {
+				dep := manifestDep{key: key, pkg: key}
+				verdict = worse(verdict, worse(checkName(key), readDependency(entry, &dep, true)))
+				manifest.workspaceDeps[key] = workspaceDep{pkg: dep.pkg, path: dep.path, hasPath: dep.hasPath}
+			}
 		default:
-			return manifestMalformed
+			verdict = worse(verdict, manifestUnresolved)
 		}
 	}
-	dependencies, present := table["dependencies"]
-	if !present {
-		return manifestRead
-	}
-	entries, isTable := dependencies.(map[string]any)
+	return verdict
+}
+
+// readWorkspacePackage reads [workspace.package]: the keys inheritableFields names, each of the
+// type [package] requires.
+func readWorkspacePackage(value any, manifest *cargoManifest) manifestVerdict {
+	table, isTable := value.(map[string]any)
 	if !isTable {
 		return manifestMalformed
 	}
-	manifest.workspaceDeps = make(map[string]workspaceDep, len(entries))
+	manifest.workspacePackage = table
 	verdict := manifestRead
-	for key, entry := range entries {
-		dep := manifestDep{key: key}
-		verdict = worse(verdict, checkName(key))
-		switch typed := entry.(type) {
-		case string:
-			dep.pkg = key
-			if !versionRequirement(typed) {
-				verdict = worse(verdict, manifestUnresolved)
-			}
-		case map[string]any:
-			verdict = worse(verdict, readDetailedDep(typed, &dep))
-			// Cargo refuses an optional or public workspace dependency.
-			if typed["optional"] == true || typed["public"] == true {
+	for key, field := range table {
+		switch {
+		case key == "version":
+			version, isString := field.(string)
+			if !isString || !semverVersion(version) {
 				return manifestMalformed
 			}
+			manifest.workspaceVersion = version
+		case inheritableFields[key]:
+			verdict = worse(verdict, packageFields[key](field))
 		default:
-			return manifestMalformed
+			verdict = worse(verdict, manifestUnresolved)
 		}
-		manifest.workspaceDeps[key] = workspaceDep{pkg: dep.pkg, path: dep.path, hasPath: dep.hasPath}
 	}
 	return verdict
 }
 
 // readDependencyTables reads the dependency tables of a manifest or of one [target] platform:
-// dependencies, dev-dependencies and build-dependencies, each read in place of its old
-// underscored name when both are present, as Cargo reads them. Cargo deserializes both, so the
-// one it does not read must have the types it requires too.
+// dependencies, dev-dependencies and build-dependencies.
 func readDependencyTables(tables map[string]any, into *[]manifestDep) manifestVerdict {
 	verdict := manifestRead
-	for _, kinds := range []struct {
-		names []string
-		kind  string
-	}{
-		{[]string{"dependencies"}, dependencyTypeProd},
-		{[]string{"dev-dependencies", "dev_dependencies"}, dependencyTypeDev},
-		{[]string{"build-dependencies", "build_dependencies"}, dependencyTypeBuild},
-	} {
-		read := false
-		for _, name := range kinds.names {
-			value, present := tables[name]
-			if !present {
-				continue
-			}
-			if read {
-				var ignored []manifestDep
-				verdict = worse(verdict, readDependencyTable(value, kinds.kind, &ignored))
-				continue
-			}
-			verdict, read = worse(verdict, readDependencyTable(value, kinds.kind, into)), true
-		}
-	}
-	return verdict
-}
-
-// readDependencyTable reads one dependency table. An entry is a version string, a table with
-// `workspace = true`, which inherits from [workspace.dependencies], or a detailed table.
-func readDependencyTable(value any, kind string, into *[]manifestDep) manifestVerdict {
-	entries, isTable := value.(map[string]any)
-	if !isTable {
-		return manifestMalformed
-	}
-	verdict := manifestRead
-	for key, entry := range entries {
-		dep := manifestDep{key: key, pkg: key, kind: kind}
-		verdict = worse(verdict, checkName(key))
-		switch typed := entry.(type) {
-		case string:
-			if !versionRequirement(typed) {
-				verdict = worse(verdict, manifestUnresolved)
-			}
-		case map[string]any:
-			workspace, inheritsKey := typed["workspace"]
-			inherit, isBool := workspace.(bool)
-			switch {
-			case inheritsKey && !isBool:
-				// Cargo reads it as a detailed dependency whose source this table does not follow.
-				verdict = worse(verdict, manifestUnresolved)
-				if !fieldTypesOK(typed, detailedFields) {
-					return manifestMalformed
-				}
-			case isBool && !inherit:
-				return manifestMalformed
-			case isBool:
-				// Cargo refuses `builtin` beside `workspace = true`.
-				if _, builtin := typed["builtin"]; builtin || !fieldTypesOK(typed, inheritedFields) {
-					return manifestMalformed
-				}
-				dep.inherited, dep.pkg = true, ""
-				dep.optional, _ = optionalBool(typed["optional"])
-			default:
-				verdict = worse(verdict, readDetailedDep(typed, &dep))
-			}
-		default:
-			return manifestMalformed
-		}
-		// Cargo refuses an optional dev dependency.
-		if dep.optional && kind == dependencyTypeDev {
-			verdict = worse(verdict, manifestUnresolved)
-		}
-		*into = append(*into, dep)
-	}
-	return verdict
-}
-
-// readDetailedDep reads a detailed dependency's package, optional and path keys. A path base, a
-// path beside a git repository, and the unstable builtin and artifact keys are not resolved.
-func readDetailedDep(table map[string]any, dep *manifestDep) manifestVerdict {
-	dep.pkg = dep.key
-	verdict := manifestRead
-	if !fieldTypesOK(table, detailedFields) {
-		return manifestMalformed
-	}
-	verdict = worse(verdict, checkDetailedValues(table))
-	if verdict == manifestMalformed {
-		return verdict
-	}
-	if value, present := table["package"]; present {
-		name, isString := value.(string)
-		if !isString {
-			return manifestMalformed
-		}
-		dep.pkg = name
-	}
-	optional, ok := optionalBool(table["optional"])
-	if !ok {
-		return manifestMalformed
-	}
-	dep.optional = optional
-	if value, present := table["path"]; present {
-		path, isString := value.(string)
-		if !isString {
-			return manifestMalformed
-		}
-		dep.path, dep.hasPath = path, true
-		if _, git := table["git"]; git {
-			verdict = worse(verdict, manifestUnresolved)
-		}
-	}
-	for _, unresolved := range []string{"base", "builtin", "artifact"} {
-		if _, present := table[unresolved]; present {
-			verdict = worse(verdict, manifestUnresolved)
-		}
-	}
-	return verdict
-}
-
-// fieldType is the type Cargo's deserializer requires of a dependency key.
-type fieldType int
-
-const (
-	fieldString fieldType = iota
-	fieldBool
-	fieldStrings
-	fieldStringOrStrings
-	fieldTrue
-)
-
-// detailedFields and inheritedFields are the keys of TomlDetailedDependency and
-// TomlInheritedDependency in crates/cargo-util-schemas/src/manifest/mod.rs and their types. Other
-// keys are any value, as Cargo only warns about them.
-var (
-	detailedFields = map[string]fieldType{
-		"version": fieldString, "registry": fieldString, "registry-index": fieldString,
-		"path": fieldString, "base": fieldString, "git": fieldString, "branch": fieldString,
-		"tag": fieldString, "rev": fieldString, "builtin": fieldTrue, "features": fieldStrings,
-		"optional": fieldBool, "default-features": fieldBool, "default_features": fieldBool,
-		"package": fieldString, "public": fieldBool, "artifact": fieldStringOrStrings,
-		"lib": fieldBool, "target": fieldString,
-	}
-	inheritedFields = map[string]fieldType{
-		"workspace": fieldBool, "features": fieldStrings, "default-features": fieldBool,
-		"default_features": fieldBool, "optional": fieldBool, "public": fieldBool,
-	}
-)
-
-// fieldTypesOK reports whether each key of a dependency table that fields names has the type
-// Cargo requires.
-func fieldTypesOK(table map[string]any, fields map[string]fieldType) bool {
-	for key, value := range table {
-		want, known := fields[key]
-		if !known {
+	for name, kind := range dependencyTables {
+		value, present := tables[name]
+		if !present {
 			continue
 		}
-		ok := false
-		switch want {
-		case fieldString:
-			_, ok = value.(string)
-		case fieldBool:
-			_, ok = value.(bool)
-		case fieldTrue:
-			ok = value == true
-		case fieldStrings:
-			_, ok = stringList(value)
-		case fieldStringOrStrings:
-			_, isString := value.(string)
-			_, isList := stringList(value)
-			ok = isString || isList
+		entries, isTable := value.(map[string]any)
+		if !isTable {
+			return manifestMalformed
 		}
-		if !ok {
-			return false
+		for key, entry := range entries {
+			dep := manifestDep{key: key, pkg: key, kind: kind}
+			verdict = worse(verdict, worse(checkName(key), readDependency(entry, &dep, false)))
+			// Cargo refuses an optional dev dependency.
+			if dep.optional && kind == dependencyTypeDev {
+				verdict = worse(verdict, manifestUnresolved)
+			}
+			*into = append(*into, dep)
 		}
 	}
-	return true
+	return verdict
 }
 
-// optionalBool returns a value that is a boolean or absent, and reports whether it is one.
-func optionalBool(value any) (bool, bool) {
-	if value == nil {
-		return false, true
+// readDependency reads one dependency: a version requirement, `{ workspace = true }` with
+// `features`, `optional` and `default-features`, outside [workspace.dependencies], or a table of
+// `version`, `path`, `git` and one of `branch`, `tag` and `rev`, `features`, `default-features`,
+// `package` and, outside [workspace.dependencies], `optional`. It needs a version, a path or a
+// git URL, and not both of the last two, as Cargo requires. Any other key, `registry` and
+// `artifact` included, is unresolved.
+func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdict {
+	table, isTable := entry.(map[string]any)
+	if !isTable {
+		text, isString := entry.(string)
+		switch {
+		case !isString:
+			return manifestMalformed
+		case !versionRequirement(text):
+			return manifestUnresolved
+		}
+		dep.source = "registry"
+		return manifestRead
 	}
-	flag, ok := value.(bool)
-	return flag, ok
+	verdict := manifestRead
+	if workspace, inherits := table["workspace"]; inherits && !inWorkspace {
+		if workspace != true {
+			return manifestUnresolved
+		}
+		for key, value := range table {
+			switch key {
+			case "workspace":
+			case "features":
+				verdict = worse(verdict, checkDepFeatures(value))
+			case "optional", "default-features":
+				verdict = worse(verdict, boolV(value))
+			default:
+				return manifestUnresolved
+			}
+		}
+		dep.inherited, dep.pkg, dep.source = true, "", "inherited"
+		dep.optional = table["optional"] == true
+		return verdict
+	}
+	references := 0
+	for key, value := range table {
+		text, isString := value.(string)
+		switch key {
+		case "version":
+			if isString && !versionRequirement(text) {
+				verdict = worse(verdict, manifestUnresolved)
+			}
+		case "path":
+			dep.path, dep.hasPath = text, true
+		case "git":
+			if isString && !gitURL(text) {
+				verdict = worse(verdict, manifestUnresolved)
+			}
+		case "branch", "tag", "rev":
+			references++
+		case "package":
+			if isString {
+				dep.pkg = text
+				verdict = worse(verdict, checkName(text))
+			}
+		case "features":
+			verdict = worse(verdict, checkDepFeatures(value))
+			continue
+		case "optional":
+			if inWorkspace {
+				verdict = worse(verdict, manifestUnresolved)
+			}
+			fallthrough
+		case "default-features":
+			flag, isBool := value.(bool)
+			verdict = worse(verdict, verdictOf(isBool))
+			dep.optional = dep.optional || key == "optional" && flag
+			continue
+		default:
+			return manifestUnresolved
+		}
+		verdict = worse(verdict, verdictOf(isString))
+	}
+	_, hasVersion := table["version"]
+	git, hasGit := table["git"].(string)
+	switch {
+	case !hasVersion && !dep.hasPath && !hasGit, dep.hasPath && hasGit, references > 1,
+		references > 0 && !hasGit:
+		return worse(verdict, manifestUnresolved)
+	case dep.hasPath:
+		dep.source = "path " + dep.path
+	case hasGit:
+		dep.source = "git " + git
+		for _, key := range []string{"branch", "tag", "rev"} {
+			if reference, present := table[key].(string); present {
+				dep.source += " " + key + " " + reference
+			}
+		}
+	default:
+		dep.source = "registry"
+	}
+	return verdict
+}
+
+// checkDepFeatures checks a dependency's `features`: a list of strings, each a feature name, so
+// no `/` or `dep:`, which Cargo refuses there.
+func checkDepFeatures(value any) manifestVerdict {
+	features, isList := stringList(value)
+	if !isList {
+		return manifestMalformed
+	}
+	for _, feature := range features {
+		if !featureNameRe.MatchString(feature) {
+			return manifestUnresolved
+		}
+	}
+	return manifestRead
 }
 
 // workspaceReader reads the files of one project: a file relative to the project root, the
@@ -501,16 +552,19 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 		if root.workspaceKey {
 			return workspaceResult{verdict: manifestUnresolved}
 		}
-		// An inherited dependency needs a workspace, and Cargo refuses one without.
+		// An inherited dependency or key needs a workspace, and Cargo refuses one without.
 		for _, dep := range root.deps {
 			if dep.inherited {
 				return workspaceResult{verdict: manifestUnresolved}
 			}
 		}
+		if !packageResolved(root, cargoManifest{}) {
+			return workspaceResult{verdict: manifestUnresolved}
+		}
 		return workspaceResult{members: []member{{dir: ".", manifest: root}}}
 	}
 	for _, entry := range append(slices.Clone(root.members), root.exclude...) {
-		if !plainWorkspacePath(entry) {
+		if !workspacePath(entry) {
 			return workspaceResult{verdict: manifestUnresolved}
 		}
 	}
@@ -540,42 +594,57 @@ type memberFinder struct {
 	listings int
 	verdict  manifestVerdict
 	stopped  bool
-	// excludes and memberPrefixes are the exclude and members entries as clean slash-separated
-	// paths, and globWork the glob steps taken.
+	// excludes and memberPrefixes are the exclude and members entries, and globWork the glob
+	// steps taken.
 	excludes, memberPrefixes map[string]bool
 	globWork                 int
 }
 
-// plainWorkspacePath reports whether a members or exclude entry is a relative path whose clean
-// form Cargo compares as this table does. Cargo joins the entry to the root with Path::join, which
-// an absolute, root-relative or drive path replaces or changes, and compares it with
-// Path::starts_with, which does not resolve `..`, and it compares an exclude with the member's
-// Cargo.toml path, so a Cargo.toml component can match. The glob crate refuses a `**` that is not
-// a whole component and a run of three `*`, and a backslash is a separator only on Windows. An
-// entry with any of those is not resolved.
-func plainWorkspacePath(entry string) bool {
-	native := filepath.FromSlash(entry)
-	switch {
-	case strings.HasPrefix(entry, "/"), strings.ContainsRune(entry, '\\'), filepath.IsAbs(native),
-		filepath.VolumeName(native) != "", len(entry) >= 2 && entry[1] == ':':
+// workspacePath reports whether a members or exclude entry is one this table compares as Cargo
+// does: plain relative segments (relativePath) with no `..`, `**` or Cargo.toml segment. Cargo
+// joins the entry to the root with Path::join and compares it with the member's Cargo.toml path by
+// Path::starts_with, which keeps `.` segments, repeated and trailing separators and `..`, so such
+// an entry is not compared as written, the glob crate refuses a `**` that is not a whole segment,
+// and an exclude can match a Cargo.toml segment.
+func workspacePath(entry string) bool {
+	if !relativePath(entry, false) {
 		return false
 	}
-	for component := range strings.SplitSeq(entry, "/") {
-		if component == ".." || strings.Contains(component, "**") ||
-			strings.EqualFold(component, cargoManifestFile) {
+	for segment := range strings.SplitSeq(entry, "/") {
+		if strings.Contains(segment, "**") || strings.EqualFold(segment, cargoManifestFile) {
 			return false
 		}
 	}
 	return true
 }
 
-// prefixSet returns paths as clean slash-separated paths.
+// prefixSet returns entries as a set.
 func prefixSet(entries []string) map[string]bool {
 	set := make(map[string]bool, len(entries))
 	for _, entry := range entries {
-		set[filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry)))] = true
+		set[entry] = true
 	}
 	return set
+}
+
+// packageResolved reports whether each key a package inherits is one workspace's [workspace.package]
+// defines, which Cargo requires, and its edition and rust-version, its own or inherited, are ones
+// editionAllows takes.
+func packageResolved(manifest, workspace cargoManifest) bool {
+	edition, rustVersion := manifest.edition, manifest.rustVersion
+	for _, key := range manifest.inherits {
+		value, defined := workspace.workspacePackage[key]
+		if !defined {
+			return false
+		}
+		switch key {
+		case "edition":
+			edition, _ = value.(string)
+		case "rust-version":
+			rustVersion, _ = value.(string)
+		}
+	}
+	return editionAllows(edition, rustVersion)
 }
 
 func (finder *memberFinder) result() workspaceResult {
@@ -589,9 +658,6 @@ func (finder *memberFinder) result() workspaceResult {
 // dependencies. It reports false once the search cannot go on.
 func (finder *memberFinder) add(dir string, pathDep bool) bool {
 	if finder.seen[dir] {
-		return true
-	}
-	if pathDep && (dir == ".." || strings.HasPrefix(dir, "../")) {
 		return true
 	}
 	if finder.excluded(dir) {
@@ -623,6 +689,10 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 	if !manifest.hasPackage {
 		return true
 	}
+	if !packageResolved(manifest, finder.root) {
+		finder.verdict = manifestUnresolved
+		return false
+	}
 	for index, dep := range manifest.deps {
 		base := dir
 		if dep.inherited {
@@ -637,12 +707,12 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 		if !dep.hasPath {
 			continue
 		}
-		target, ok := finder.resolve(base, dep.path)
+		target, outside, ok := finder.resolve(base, dep.path)
 		if !ok {
 			finder.verdict = manifestUnresolved
 			return false
 		}
-		if !finder.add(target, true) {
+		if !outside && !finder.add(target, true) {
 			return false
 		}
 	}
@@ -651,18 +721,40 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 }
 
 // resolve returns a path dependency's directory relative to the project root, as a clean
-// slash-separated path, lexically as normalize_path does. An absolute path is made relative to
-// the project's absolute path.
-func (finder *memberFinder) resolve(base, path string) (string, bool) {
-	native := filepath.FromSlash(path)
-	if filepath.IsAbs(native) {
-		rel, err := filepath.Rel(finder.reader.root, native)
-		if err != nil {
-			return "", false
-		}
-		return filepath.ToSlash(filepath.Clean(rel)), true
+// slash-separated path, lexically as normalize_path does, or reports it outside the root, which
+// Cargo does not make a member. A path that is not plain relative segments (relativePath, `..`
+// allowed) is not resolved, nor is one that leaves the root and comes back into it, which Cargo
+// compares by the root's absolute path.
+func (finder *memberFinder) resolve(base, path string) (dir string, outside, ok bool) {
+	if !relativePath(path, true) {
+		return "", false, false
 	}
-	return filepath.ToSlash(filepath.Clean(filepath.Join(filepath.FromSlash(base), native))), true
+	depth, left := 0, false
+	if base != "." {
+		depth = strings.Count(base, "/") + 1
+	}
+	rootName := filepath.Base(finder.reader.root)
+	for segment := range strings.SplitSeq(path, "/") {
+		switch {
+		case segment == "..":
+			depth--
+			left = left || depth < 0
+		case depth == -1 && (finder.reader.root == "" || segment == rootName):
+			// In the root's parent, the root's own name goes back into it.
+			return "", false, false
+		default:
+			depth++
+		}
+	}
+	if left {
+		return "", true, true
+	}
+	return path2slash(base, path), false, true
+}
+
+// path2slash joins a slash-separated directory and a relative path and cleans the result.
+func path2slash(base, path string) string {
+	return filepath.ToSlash(filepath.Clean(filepath.Join(filepath.FromSlash(base), filepath.FromSlash(path))))
 }
 
 // excluded reports whether `exclude` covers dir and no `members` entry, as written, starts it,
@@ -689,26 +781,18 @@ func (finder *memberFinder) excluded(dir string) bool {
 
 // expand returns the directories a `members` pattern names, as members_paths does with the glob
 // crate: a component with `*` or `?` matches the names of the directories in its parent, `*`
-// matching a leading dot too, and a pattern with neither names one path. A pattern with no
-// match, `**`, a character class, `..`, an absolute path, a link among the directories a
-// component could match, or a listing past its cap is not resolved: Cargo either refuses the
+// matching a leading dot too, and a pattern with neither names one path. A pattern workspacePath
+// refuses, a character class or `{`, no match, a link among the directories a component could
+// match, or a listing past its cap is not resolved: Cargo either refuses the
 // workspace or reads it in a way this table does not follow.
 func (finder *memberFinder) expand(pattern string) ([]string, manifestVerdict, bool) {
-	native := filepath.FromSlash(pattern)
-	if pattern == "" || filepath.IsAbs(native) || strings.ContainsAny(pattern, "[]{}\\") {
+	if !workspacePath(pattern) || strings.ContainsAny(pattern, "[]{}") {
 		return nil, manifestUnresolved, false
 	}
 	dirs := []string{"."}
 	wildcard := false
-	for _, component := range strings.FieldsFunc(filepath.ToSlash(native), func(char rune) bool {
-		return char == '/'
-	}) {
-		switch {
-		case component == ".":
-			continue
-		case component == ".." || component == "**":
-			return nil, manifestUnresolved, false
-		case !strings.ContainsAny(component, "*?"):
+	for component := range strings.SplitSeq(pattern, "/") {
+		if !strings.ContainsAny(component, "*?") {
 			// Each join copies the path, so its bytes count toward the bound as glob steps do.
 			for index, dir := range dirs {
 				finder.globWork += len(dir) + len(component) + 1

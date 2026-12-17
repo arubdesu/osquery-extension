@@ -2,55 +2,57 @@ package rust_packages
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-// Cargo deserializes the whole manifest before it reads any of it, and refuses one with a value
-// of the wrong type or a name outside its grammar, then validates more of it. A refused manifest
-// establishes nothing, so each table Cargo reads is checked here: a value of a type serde refuses
-// is manifestMalformed, and so is an ASCII package or dependency name outside Cargo's grammar. A
-// value this table does not check strictly, such as a non-ASCII name, a feature name or reference,
-// a [target] key, an unstable key or a setting whose effect depends on Cargo's configuration, is
-// manifestUnresolved. The types are those of TomlManifest, TomlPackage,
-// TomlWorkspace, InheritablePackage, TomlTarget, TomlProfile and TomlLints in
-// crates/cargo-util-schemas/src/manifest/mod.rs, the grammars those of validate_package_name and
-// validate_feature_name in restricted_names.rs, and the feature references those
-// build_feature_map in src/cargo/core/summary.rs checks.
+// A manifest establishes relationships only when it is in a small subset this table checks
+// strictly: the tables, keys and value forms below, each checked against Cargo 0.101.0's source.
+// Anything outside the subset is manifestUnresolved, whether or not Cargo reads it, so no rule of
+// Cargo's that this table does not port can make a reported relationship wrong. A value of a type
+// serde refuses on a key in the subset, and an ASCII package or dependency name outside Cargo's
+// grammar, is manifestMalformed, as Cargo refuses the manifest. The types are those of
+// TomlManifest, TomlPackage, TomlWorkspace and TomlDetailedDependency in
+// crates/cargo-util-schemas/src/manifest/mod.rs, and the later checks those of
+// src/workspace/parser/mod.rs, src/workspace/parser/targets.rs and build_feature_map in
+// src/workspace/summary.rs.
 
 // valueCheck returns the verdict for one value.
 type valueCheck func(value any) manifestVerdict
 
 var (
 	// packageNameRe is the ASCII part of validate_package_name's grammar: a letter or `_`, then
-	// letters, digits, `_` and `-`. A name with other ASCII characters is refused, and one with
-	// non-ASCII characters is not checked here.
+	// letters, digits, `_` and `-`.
 	packageNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 	// featureNameRe is the ASCII part of validate_feature_name's grammar.
 	featureNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_+.-]*$`)
 	// rustVersionRe is a rust-version RustVersion reads: one to three numbers, no pre-release.
 	rustVersionRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){0,2}$`)
 	// comparatorRe is one comparator of a version requirement in the form the semver crate reads:
-	// an operator and a full or partial version, or a version ending in `*` with no operator.
-	comparatorRe = regexp.MustCompile(`^(?:(?:=|>=?|<=?|~|\^)? *(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-9]{0,8})` +
-		`(?:\.(0|[1-9][0-9]{0,8})(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?)?` +
-		`|\*|(0|[1-9][0-9]{0,8})\.\*|(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.\*)$`)
-	// targetNameRe and libNameRe are target names this table takes as Cargo validates them.
+	// an operator and a full or partial version, or a version ending in `*` with no operator. A
+	// numeric pre-release identifier has no leading zero.
+	comparatorRe = regexp.MustCompile(`^(?:(?:=|>=?|<=?|~|\^)? *` + number + `(?:\.` + number +
+		`(?:\.` + number + `(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?)?)?` +
+		`|\*|` + number + `\.\*|` + number + `\.` + number + `\.\*)$`)
+	// targetNameRe and libNameRe are the target names this table takes.
 	targetNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	libNameRe    = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-	// urlKeyRe is a `[patch]` key that is a URL, and specRe a `[replace]` key that is a package
-	// spec of a name and an optional version.
-	urlKeyRe = regexp.MustCompile(`^(https?|ssh|git|file)://[^\s]+$`)
-	specRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*([:@](0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){0,2})?$`)
-	// gitURLRe is a dependency `git` URL this table takes as one rust-url reads.
-	gitURLRe = regexp.MustCompile(`^(https?|ssh|git|file)://[^\s]+$`)
 )
 
-// checkName returns the verdict for a package name or dependency key.
+// number is a version number, and prereleaseIdentifier a pre-release identifier: a number with no
+// leading zero, or digits, letters and `-` with at least one letter or `-`.
+const (
+	number               = `(0|[1-9][0-9]{0,8})`
+	prereleaseIdentifier = `(?:0|[1-9][0-9]{0,8}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
+)
+
+// checkName returns the verdict for a package name or dependency key. A name with `:`, which the
+// unstable open-namespaces feature reads, and a non-ASCII name are not checked here.
 func checkName(name string) manifestVerdict {
 	switch {
 	case packageNameRe.MatchString(name):
 		return manifestRead
-	case isASCII(name):
+	case isASCII(name) && !strings.Contains(name, ":"):
 		return manifestMalformed
 	}
 	return manifestUnresolved
@@ -80,13 +82,35 @@ func versionRequirement(text string) bool {
 	return true
 }
 
-// Value checks for serde's types.
+// gitURL reports whether a dependency's git URL is one this table takes: `https://`, a DNS host
+// with an optional numeric port, and a path, with no user, query or fragment, in the URL
+// allowlist.
+func gitURL(text string) bool {
+	scheme, _, ok := plainURL(text, false)
+	return ok && scheme == "https" && !strings.Contains(text, "@")
+}
+
+// relativePath reports whether a path is plain relative segments separated by single `/`: no
+// empty or `.` segment, so no leading or trailing separator, no backslash and no `:`, so no
+// Windows drive or root-relative form, and `..` only when parents is set.
+func relativePath(path string, parents bool) bool {
+	if path == "" || strings.ContainsAny(path, `\:`) {
+		return false
+	}
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == "" || segment == "." || (segment == ".." && !parents) {
+			return false
+		}
+	}
+	return true
+}
+
+// Value checks for serde's types: a value of another type is manifestMalformed.
 var (
-	anyValue    valueCheck = func(any) manifestVerdict { return manifestRead }
-	unresolvedV valueCheck = func(any) manifestVerdict { return manifestUnresolved }
-	stringV     valueCheck = func(value any) manifestVerdict { return verdictOf(isString(value)) }
-	boolV       valueCheck = func(value any) manifestVerdict { _, ok := value.(bool); return verdictOf(ok) }
-	stringsV    valueCheck = func(value any) manifestVerdict { _, ok := stringList(value); return verdictOf(ok) }
+	stringV  valueCheck = func(value any) manifestVerdict { return verdictOf(isString(value)) }
+	boolV    valueCheck = func(value any) manifestVerdict { _, ok := value.(bool); return verdictOf(ok) }
+	stringsV valueCheck = func(value any) manifestVerdict { _, ok := stringList(value); return verdictOf(ok) }
+	// stringBoolV and stringsBoolV are StringOrBool and VecStringOrBool.
 	stringBoolV valueCheck = func(value any) manifestVerdict {
 		_, ok := value.(bool)
 		return verdictOf(ok || isString(value))
@@ -96,10 +120,22 @@ var (
 		_, isList := stringList(value)
 		return verdictOf(isBool || isList)
 	}
-	badgesV valueCheck = func(value any) manifestVerdict {
-		return tableOf(value, func(_ string, badge any) manifestVerdict {
-			return tableOf(badge, func(_ string, field any) manifestVerdict { return stringV(field) })
-		})
+	editionV  = oneOf("2015", "2018", "2021", "2024")
+	resolverV = oneOf("1", "2", "3")
+	// rustVersionV is unresolved for any value outside the grammar, a non-string included.
+	rustVersionV valueCheck = func(value any) manifestVerdict {
+		if text, isString := value.(string); isString && rustVersionRe.MatchString(text) {
+			return manifestRead
+		}
+		return manifestUnresolved
+	}
+	// buildV is a build script: a boolean, or a plain relative path, which has the file stem
+	// validate_build_name requires.
+	buildV valueCheck = func(value any) manifestVerdict {
+		if text, isString := value.(string); isString && !relativePath(text, false) {
+			return manifestUnresolved
+		}
+		return stringBoolV(value)
 	}
 )
 
@@ -130,218 +166,53 @@ func oneOf(values ...string) valueCheck {
 	}
 }
 
-// matching checks a string against a grammar this table takes: another string is unresolved.
-func matching(pattern *regexp.Regexp) valueCheck {
-	return func(value any) manifestVerdict {
-		text, ok := value.(string)
-		if !ok {
-			return manifestMalformed
-		}
-		if !pattern.MatchString(text) {
-			return manifestUnresolved
-		}
-		return manifestRead
-	}
-}
-
-// inheritable checks an InheritableField: the value, or `{ workspace = true }`. A table with no
-// `workspace = true`, or another key beside it, is not checked here.
-func inheritable(check valueCheck) valueCheck {
-	return func(value any) manifestVerdict {
-		table, isTable := value.(map[string]any)
-		if !isTable {
-			return check(value)
-		}
-		if inherit, isBool := table["workspace"].(bool); !isBool || !inherit || len(table) != 1 {
-			return manifestUnresolved
-		}
-		return manifestRead
-	}
-}
-
-// tableOf checks a table, each entry with check.
-func tableOf(value any, check func(key string, value any) manifestVerdict) manifestVerdict {
-	table, isTable := value.(map[string]any)
-	if !isTable {
-		return manifestMalformed
-	}
-	verdict := manifestRead
-	for key, entry := range table {
-		verdict = worse(verdict, check(key, entry))
-	}
-	return verdict
-}
-
-// fields checks the keys of a table that checks names. Other keys are any value, as Cargo only
-// warns about them.
-func fields(table map[string]any, checks map[string]valueCheck) manifestVerdict {
-	verdict := manifestRead
-	for key, value := range table {
-		if check, known := checks[key]; known {
-			verdict = worse(verdict, check(value))
-		}
-	}
-	return verdict
-}
-
+// packageFields are the [package] keys this table takes other than name, version, workspace and
+// metadata, which readPackageTable reads, and their types. inheritableFields are the ones
+// [workspace.package] may give a member with `{ workspace = true }`, version included.
 var (
-	editionV = oneOf("2015", "2018", "2021", "2024")
-	// rustVersionV is unresolved for any value outside the grammar, a non-string included.
-	rustVersionV valueCheck = func(value any) manifestVerdict {
-		if text, isString := value.(string); isString && rustVersionRe.MatchString(text) {
-			return manifestRead
-		}
-		return manifestUnresolved
+	packageFields = map[string]valueCheck{
+		"edition": editionV, "rust-version": rustVersionV, "authors": stringsV, "keywords": stringsV,
+		"categories": stringsV, "exclude": stringsV, "include": stringsV, "description": stringV,
+		"homepage": stringV, "documentation": stringV, "license": stringV, "license-file": stringV,
+		"repository": stringV, "readme": stringBoolV, "publish": stringsBoolV, "build": buildV,
+		"autolib": boolV, "autobins": boolV, "autoexamples": boolV, "autotests": boolV,
+		"autobenches": boolV, "resolver": resolverV,
 	}
-	resolverV = oneOf("1", "2", "3")
-	// buildV is a build script: a path or a boolean. A list is the unstable multiple build
-	// scripts.
-	buildV valueCheck = func(value any) manifestVerdict {
-		if _, isList := value.([]any); isList {
-			return manifestUnresolved
-		}
-		return stringBoolV(value)
+	inheritableFields = map[string]bool{
+		"version": true, "edition": true, "rust-version": true, "authors": true, "keywords": true,
+		"categories": true, "exclude": true, "include": true, "description": true, "homepage": true,
+		"documentation": true, "license": true, "license-file": true, "repository": true,
+		"readme": true, "publish": true,
 	}
 )
 
-// packageFields are TomlPackage's keys other than name and version, which readPackageTable reads.
-// `cargo-features` there is always refused, and the unstable keys are not resolved.
-var packageFields = map[string]valueCheck{
-	"edition": inheritable(editionV), "rust-version": inheritable(rustVersionV),
-	"authors": inheritable(stringsV), "build": buildV, "metabuild": unresolvedV,
-	"default-target": unresolvedV, "forced-target": unresolvedV, "links": stringV,
-	"exclude": inheritable(stringsV), "include": inheritable(stringsV),
-	"publish": inheritable(stringsBoolV), "workspace": stringV, "im-a-teapot": unresolvedV,
-	"autolib": boolV, "autobins": boolV, "autoexamples": boolV, "autotests": boolV,
-	"autobenches": boolV, "default-run": stringV, "description": inheritable(stringV),
-	"homepage": inheritable(stringV), "documentation": inheritable(stringV),
-	"readme": inheritable(stringBoolV), "keywords": inheritable(stringsV),
-	"categories": inheritable(stringsV), "license": inheritable(stringV),
-	"license-file": inheritable(stringV), "repository": inheritable(stringV),
-	"resolver": resolverV, "metadata": anyValue, "cargo-features": unresolvedV,
+// editionMinimum is the minor Rust 1 version each edition needs, Edition::first_version.
+var editionMinimum = map[string]int{"2018": 31, "2021": 56, "2024": 85}
+
+// editionAllows reports whether a rust-version is one this table takes as compatible with an
+// edition: Cargo refuses a rust-version below the edition's first version. A rust-version of one
+// number, or another major version, is not checked here.
+func editionAllows(edition, rustVersion string) bool {
+	minimum, needs := editionMinimum[edition]
+	if rustVersion == "" || !needs {
+		return true
+	}
+	parts := strings.Split(rustVersion, ".")
+	if len(parts) < 2 || parts[0] != "1" {
+		return false
+	}
+	minor, err := strconv.Atoi(parts[1])
+	return err == nil && minor >= minimum
 }
 
-// inheritablePackageFields are InheritablePackage's keys other than version, which
-// readWorkspaceTable reads.
-var inheritablePackageFields = map[string]valueCheck{
-	"authors": stringsV, "description": stringV, "homepage": stringV, "documentation": stringV,
-	"readme": stringBoolV, "keywords": stringsV, "categories": stringsV, "license": stringV,
-	"license-file": stringV, "repository": stringV, "publish": stringsBoolV, "edition": editionV,
-	"badges": badgesV, "exclude": stringsV, "include": stringsV, "rust-version": rustVersionV,
-}
-
-// checkManifest checks the tables of a manifest that parseManifest does not read, and the
-// feature references against the dependencies it read.
-func checkManifest(document map[string]any, deps []manifestDep) manifestVerdict {
-	verdict := manifestRead
-	active, present := document["package"]
-	if !present {
-		active = document["project"]
-	}
-	for _, name := range []string{"package", "project"} {
-		if table, isTable := document[name].(map[string]any); isTable {
-			verdict = worse(verdict, fields(table, packageFields))
-		}
-	}
-	// The edition decides whether optional dependencies have implicit features, and Cargo refuses
-	// [project] from the 2024 edition on. An inherited edition is not known here.
-	edition := ""
-	if table, isTable := active.(map[string]any); isTable {
-		switch value := table["edition"].(type) {
-		case nil:
-		case string:
-			edition = value
-		default:
-			edition = "inherited"
-		}
-	}
-	legacy := edition == "" || edition == "2015" || edition == "2018" || edition == "2021"
-	if _, project := document["project"]; project && !legacy {
-		verdict = worse(verdict, manifestUnresolved)
-	}
-	if workspace, isTable := document["workspace"].(map[string]any); isTable {
-		verdict = worse(verdict, fields(workspace, map[string]valueCheck{
-			"default-members": stringsV, "resolver": resolverV, "metadata": anyValue,
-			"lints": func(value any) manifestVerdict { return checkLints(value, false) },
-			"package": func(value any) manifestVerdict {
-				table, _ := value.(map[string]any)
-				return fields(table, inheritablePackageFields)
-			},
-		}))
-	}
-	verdict = worse(verdict, fields(document, map[string]valueCheck{
-		"cargo-features": unresolvedV, "hints": unresolvedV, "badges": badgesV,
-		"lib":     func(value any) manifestVerdict { return checkTarget(value, true) },
-		"bin":     checkTargets,
-		"example": checkTargets,
-		"test":    checkTargets,
-		"bench":   checkTargets,
-		"lints":   func(value any) manifestVerdict { return checkLints(value, true) },
-		"profile": checkProfiles,
-		"patch":   checkPatches,
-		"replace": checkReplace,
-		"target": func(value any) manifestVerdict {
-			return tableOf(value, func(platform string, _ any) manifestVerdict { return checkPlatform(platform) })
-		},
-	}))
-	if features, present := document["features"]; present {
-		verdict = worse(verdict, checkFeatures(features, deps, legacy))
-	}
-	return verdict
-}
-
-// checkDependency checks a TomlDependency: a version requirement or a detailed table.
-func checkDependency(key string, value any) manifestVerdict {
-	switch typed := value.(type) {
-	case string:
-		if !versionRequirement(typed) {
-			return manifestUnresolved
-		}
-		return manifestRead
-	case map[string]any:
-		dep := manifestDep{key: key}
-		return readDetailedDep(typed, &dep)
-	}
-	return manifestMalformed
-}
-
-// checkDetailedValues checks the values of a detailed dependency that Cargo parses after it
-// deserializes them: the package name, the version requirement, the git URL, a registry, which
-// Cargo looks up in its configuration, and the features, each a feature name.
-func checkDetailedValues(table map[string]any) manifestVerdict {
-	verdict := manifestRead
-	if name, isString := table["package"].(string); isString {
-		verdict = worse(verdict, checkName(name))
-	}
-	if version, isString := table["version"].(string); isString && !versionRequirement(version) {
-		verdict = worse(verdict, manifestUnresolved)
-	}
-	if git, isString := table["git"].(string); isString && !gitURLRe.MatchString(git) {
-		verdict = worse(verdict, manifestUnresolved)
-	}
-	for _, key := range []string{"registry", "registry-index"} {
-		if _, present := table[key]; present {
-			verdict = worse(verdict, manifestUnresolved)
-		}
-	}
-	if features, isList := stringList(table["features"]); isList {
-		for _, feature := range features {
-			if !featureNameRe.MatchString(feature) {
-				verdict = worse(verdict, manifestUnresolved)
-			}
-		}
-	}
-	return verdict
-}
-
-// checkFeatures checks [features]: each value must be a list of strings, which serde requires.
-// Each key must be in the ASCII feature name grammar and each string a reference this table takes
-// as build_feature_map accepts it, or the manifest is not resolved, as those rules are not
-// verified here: a feature, which includes the implicit feature of an optional dependency no
-// `dep:` names when implicit is set (the 2024 edition has none), `dep:` and an optional
-// dependency, or a dependency other than a dev-dependency, `?` only for an optional one, then `/`
-// and a feature with no `/`.
-func checkFeatures(value any, deps []manifestDep, implicit bool) manifestVerdict {
+// checkFeatures checks [features] as build_feature_map does, in the subset this table takes: each
+// key in the ASCII feature name grammar and each value a list of strings, each a feature, an
+// optional dependency's implicit feature, `dep:` and an optional dependency, or a dependency other
+// than a dev-dependency, `?` only for an optional one, then `/` and a feature name. Each optional
+// dependency must be used. An implicit feature is taken only when legacy is set, an edition before
+// 2024 that the manifest writes, and in any other edition each optional dependency must have a
+// `dep:`. Anything else, a feature-metadata table included, is unresolved.
+func checkFeatures(value any, deps []manifestDep, legacy bool) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
 		return manifestMalformed
@@ -354,51 +225,270 @@ func checkFeatures(value any, deps []manifestDep, implicit bool) manifestVerdict
 		info.normal = info.normal || dep.kind != dependencyTypeDev
 		byKey[dep.key] = info
 	}
-	verdict := manifestRead
 	lists := make(map[string][]string, len(table))
-	explicit := map[string]bool{}
+	explicit, used := map[string]bool{}, map[string]bool{}
 	for name, entry := range table {
-		switch {
-		case featureNameRe.MatchString(name) && !strings.HasPrefix(name, "dep:"):
-		default:
-			verdict = worse(verdict, manifestUnresolved)
-		}
 		list, isList := stringList(entry)
-		if !isList {
-			return manifestMalformed
+		if !featureNameRe.MatchString(name) || !isList {
+			return manifestUnresolved
 		}
 		lists[name] = list
 		for _, reference := range list {
-			if dep, found := strings.CutPrefix(reference, "dep:"); found && !strings.Contains(dep, "/") {
+			if dep, found := strings.CutPrefix(reference, "dep:"); found {
 				explicit[dep] = true
 			}
 		}
+	}
+	// implicit reports whether an optional dependency has an implicit feature.
+	implicit := func(name string) bool {
+		_, isFeature := lists[name]
+		return legacy && byKey[name].optional && !isFeature && !explicit[name]
 	}
 	for _, list := range lists {
 		for _, reference := range list {
 			if depPart, feature, isDepFeature := strings.Cut(reference, "/"); isDepFeature {
 				name, weak := strings.CutSuffix(depPart, "?")
 				info, isDep := byKey[name]
-				switch {
-				case strings.Contains(feature, "/"), strings.HasPrefix(depPart, "dep:"), !isDep,
-					weak && !info.optional, !info.normal:
-					verdict = worse(verdict, manifestUnresolved)
+				if !isDep || !info.normal || (weak && !info.optional) || !featureNameRe.MatchString(feature) {
+					return manifestUnresolved
 				}
+				used[name] = true
 				continue
 			}
 			if dep, found := strings.CutPrefix(reference, "dep:"); found {
 				if !byKey[dep].optional {
-					verdict = worse(verdict, manifestUnresolved)
+					return manifestUnresolved
 				}
+				used[dep] = true
 				continue
 			}
 			if _, isFeature := lists[reference]; isFeature {
 				continue
 			}
-			if !byKey[reference].optional || explicit[reference] || !implicit {
-				verdict = worse(verdict, manifestUnresolved)
+			if !implicit(reference) {
+				return manifestUnresolved
 			}
 		}
 	}
+	for name, info := range byKey {
+		if info.optional && !used[name] && !implicit(name) || info.optional && !legacy && !explicit[name] {
+			return manifestUnresolved
+		}
+	}
+	return manifestRead
+}
+
+// checkProfiles checks [profile]: the built-in profiles, each with the settings this table takes
+// as Cargo validates them. A custom profile, `inherits`, a package or build-override profile and
+// any other key are not resolved.
+func checkProfiles(value any) manifestVerdict {
+	profiles, isTable := value.(map[string]any)
+	if !isTable {
+		return manifestMalformed
+	}
+	integer := func(low, high int64) func(any) bool {
+		return func(value any) bool {
+			number, isInt := value.(int64)
+			return isInt && number >= low && number <= high
+		}
+	}
+	// either takes a boolean when booleans is set, an integer numbers accepts, or one of words.
+	either := func(booleans bool, numbers func(any) bool, words ...string) valueCheck {
+		return func(value any) manifestVerdict {
+			_, isBool := value.(bool)
+			text, isString := value.(string)
+			switch {
+			case isBool && booleans, numbers != nil && numbers(value):
+				return manifestRead
+			case isString:
+				for _, word := range words {
+					if text == word {
+						return manifestRead
+					}
+				}
+			}
+			return manifestUnresolved
+		}
+	}
+	checks := map[string]valueCheck{
+		"opt-level":        either(false, integer(0, 3), "s", "z"),
+		"debug":            either(true, integer(0, 2), "none", "line-directives-only", "line-tables-only", "limited", "full"),
+		"lto":              either(true, nil, "thin", "fat", "off"),
+		"codegen-units":    either(false, integer(1, 1<<32-1)),
+		"debug-assertions": boolV, "rpath": boolV, "overflow-checks": boolV, "incremental": boolV,
+		"panic":           oneOf("unwind", "abort"),
+		"strip":           either(true, nil, "none", "debuginfo", "symbols"),
+		"split-debuginfo": oneOf("off", "packed", "unpacked"),
+	}
+	verdict := manifestRead
+	for name, profile := range profiles {
+		switch name {
+		case "dev", "release", "test", "bench":
+		default:
+			return manifestUnresolved
+		}
+		settings, isTable := profile.(map[string]any)
+		if !isTable {
+			return manifestMalformed
+		}
+		for key, setting := range settings {
+			check, known := checks[key]
+			if !known {
+				return manifestUnresolved
+			}
+			verdict = worse(verdict, check(setting))
+		}
+	}
 	return verdict
+}
+
+// targetFields are the keys of a [lib] or [[bin]] table this table takes other than name.
+var targetFields = map[string]valueCheck{
+	"path": stringV, "test": boolV, "doctest": boolV, "bench": boolV, "doc": boolV, "harness": boolV,
+}
+
+// checkTarget checks a [lib] table, or one [[bin]] table, whose name Cargo requires. A library's
+// name may be absent and has no `-`. A binary's name is not one of the build directory names
+// is_conflicting_artifact_name refuses, and seen holds the binary names before it, which Cargo
+// requires to be unique.
+func checkTarget(value any, lib bool, seen map[string]bool) manifestVerdict {
+	table, isTable := value.(map[string]any)
+	if !isTable {
+		return manifestMalformed
+	}
+	verdict := manifestRead
+	for key, setting := range table {
+		if check, known := targetFields[key]; known {
+			verdict = worse(verdict, check(setting))
+		} else if key != "name" {
+			return manifestUnresolved
+		}
+	}
+	nameValue, named := table["name"]
+	name, isString := nameValue.(string)
+	switch {
+	case !named && lib:
+		return verdict
+	case named && !isString:
+		return manifestMalformed
+	case lib && !libNameRe.MatchString(name), !lib && !targetNameRe.MatchString(name):
+		return manifestUnresolved
+	}
+	if !lib {
+		switch name {
+		case "deps", "examples", "build", "incremental":
+			return manifestUnresolved
+		}
+		if seen[name] {
+			return manifestUnresolved
+		}
+		seen[name] = true
+	}
+	return verdict
+}
+
+// checkPlatform checks a [target] key as Platform::from_str reads it: a target name of letters,
+// digits, `_`, `-` and `.`, or a cfg expression this table parses. Any other key is not resolved.
+func checkPlatform(platform string) manifestVerdict {
+	if inner, isCfg := strings.CutPrefix(platform, "cfg("); isCfg && strings.HasSuffix(inner, ")") {
+		parser := cfgParser{text: inner[:len(inner)-1]}
+		if parser.expression(0) && parser.end() {
+			return manifestRead
+		}
+		return manifestUnresolved
+	}
+	if platform != "" && strings.Trim(platform, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") == "" {
+		return manifestRead
+	}
+	return manifestUnresolved
+}
+
+// maxCfgDepth bounds the nesting of a cfg expression, so a crafted one cannot recurse without
+// limit.
+const maxCfgDepth = 32
+
+// cfgParser reads the cfg expressions of cargo-platform's CfgExpr that this table takes: an
+// ASCII identifier, an identifier `=` a double-quoted string with no escape, `all(...)` and
+// `any(...)` of expressions separated by commas, with an optional trailing comma, and `not(...)`
+// of exactly one expression, with spaces between tokens.
+type cfgParser struct {
+	text     string
+	position int
+}
+
+func (parser *cfgParser) spaces() {
+	for parser.position < len(parser.text) && parser.text[parser.position] == ' ' {
+		parser.position++
+	}
+}
+
+func (parser *cfgParser) end() bool {
+	parser.spaces()
+	return parser.position == len(parser.text)
+}
+
+func (parser *cfgParser) accept(char byte) bool {
+	parser.spaces()
+	if parser.position < len(parser.text) && parser.text[parser.position] == char {
+		parser.position++
+		return true
+	}
+	return false
+}
+
+func (parser *cfgParser) identifier() (string, bool) {
+	parser.spaces()
+	start := parser.position
+	for parser.position < len(parser.text) {
+		char := parser.text[parser.position]
+		letter := char == '_' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+		if !letter && (parser.position == start || char < '0' || char > '9') {
+			break
+		}
+		parser.position++
+	}
+	return parser.text[start:parser.position], parser.position > start
+}
+
+func (parser *cfgParser) expression(depth int) bool {
+	if depth > maxCfgDepth {
+		return false
+	}
+	name, ok := parser.identifier()
+	if !ok {
+		return false
+	}
+	switch name {
+	case "not":
+		return parser.accept('(') && parser.expression(depth+1) && parser.accept(')')
+	case "all", "any":
+		if !parser.accept('(') {
+			return false
+		}
+		for !parser.accept(')') {
+			if !parser.expression(depth + 1) {
+				return false
+			}
+			if !parser.accept(',') {
+				return parser.accept(')')
+			}
+		}
+		return true
+	case "true", "false", "r":
+		// Boolean literals and raw identifiers are newer forms this table does not take.
+		return false
+	}
+	if !parser.accept('=') {
+		return true
+	}
+	parser.spaces()
+	if parser.position >= len(parser.text) || parser.text[parser.position] != '"' {
+		return false
+	}
+	closing := strings.IndexAny(parser.text[parser.position+1:], "\"\\")
+	if closing < 0 || parser.text[parser.position+1+closing] != '"' {
+		return false
+	}
+	parser.position += closing + 2
+	return true
 }

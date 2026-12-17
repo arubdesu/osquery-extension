@@ -7,7 +7,6 @@ go_library(
         "installed.go",
         "manifest.go",
         "manifest_check.go",
-        "manifest_sections.go",
         "parse.go",
         "parse_cargo.go",
         "relate.go",

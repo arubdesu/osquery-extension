@@ -133,10 +133,7 @@ shared.workspace = true
 [dev-dependencies]
 tempfile = "3"
 
-[dev_dependencies]
-ignored = "1"
-
-[build_dependencies]
+[build-dependencies]
 cc = "1"
 
 [target.'cfg(unix)'.dependencies]
@@ -176,7 +173,7 @@ dependencies = { shared = { path = "shared", package = "shared-core" } }
 		"winres": "winres build",
 	}
 	if len(got) != len(want) {
-		t.Errorf("deps = %v, want %v (dev_dependencies ignored beside dev-dependencies)", got, want)
+		t.Errorf("deps = %v, want %v", got, want)
 	}
 	for key, value := range want {
 		if got[key] != value {
@@ -193,40 +190,41 @@ dependencies = { shared = { path = "shared", package = "shared-core" } }
 		t.Errorf("[project] = %+v, %d, want read as [package] with the default version", manifest, verdict)
 	}
 	for name, malformed := range map[string]string{
-		"not TOML":                      "[package\n",
-		"neither table":                 "[dependencies]\nserde = \"1\"\n",
-		"name missing":                  "[package]\nversion = \"1.0.0\"\n",
-		"version not semver":            "[package]\nname = \"a\"\nversion = \"1.0\"\n",
-		"workspace false":               "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = false }\n",
-		"dependency a number":           "[package]\nname = \"a\"\n[dependencies]\nb = 1\n",
-		"members not strings":           "[workspace]\nmembers = [1]\n",
-		"package not string":            "[package]\nname = \"a\"\n[dependencies]\nb = { package = 1 }\n",
-		"target not a table":            "target = 1\n[package]\nname = \"a\"\n",
-		"version not a string":          "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = { version = false }\n",
-		"features a string":             "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", features = \"x\" }\n",
-		"git a number":                  "[package]\nname = \"a\"\n[dependencies]\nb = { git = 1 }\n",
-		"builtin false":                 "[package]\nname = \"a\"\n[dependencies]\nb = { builtin = false }\n",
-		"inherited bad opt":             "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, optional = 1 }\n",
-		"inherited features":            "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, features = [1] }\n",
-		"inherited builtin":             "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, builtin = true }\n",
-		"underscored ignored a number":  "[package]\nname = \"a\"\n[dev-dependencies]\nb = \"1\"\n[dev_dependencies]\nc = 1\n",
-		"[project] beside [package]":    "[package]\nname = \"a\"\n[project]\nname = 1\n",
-		"virtual with dependencies":     "[workspace]\nmembers = [\"a\"]\n[dependencies]\nfoo = \"1.0\"\n",
-		"virtual with target":           "[workspace]\n[target.'cfg(unix)'.dependencies]\nfoo = \"1.0\"\n",
-		"optional workspace dependency": "[workspace]\n[workspace.dependencies]\nfoo = { version = \"1.0\", optional = true }\n",
-		"public workspace dependency":   "[workspace]\n[workspace.dependencies]\nfoo = { version = \"1.0\", public = true }\n",
-		"workspace key and table":       "[package]\nname = \"a\"\nversion = \"0.1.0\"\nworkspace = \"..\"\n[workspace]\n",
+		"not TOML":                  "[package\n",
+		"neither table":             "[dependencies]\nserde = \"1\"\n",
+		"name missing":              "[package]\nversion = \"1.0.0\"\n",
+		"version not semver":        "[package]\nname = \"a\"\nversion = \"1.0\"\n",
+		"dependency a number":       "[package]\nname = \"a\"\n[dependencies]\nb = 1\n",
+		"members not strings":       "[workspace]\nmembers = [1]\n",
+		"package not string":        "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", package = 1 }\n",
+		"target not a table":        "target = 1\n[package]\nname = \"a\"\n",
+		"version not a string":      "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = { version = false }\n",
+		"features a string":         "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", features = \"x\" }\n",
+		"git a number":              "[package]\nname = \"a\"\n[dependencies]\nb = { git = 1 }\n",
+		"inherited bad opt":         "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, optional = 1 }\n",
+		"inherited features":        "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = true, features = [1] }\n",
+		"virtual with dependencies": "[workspace]\nmembers = [\"a\"]\n[dependencies]\nfoo = \"1.0\"\n",
+		"virtual with target":       "[workspace]\n[target.'cfg(unix)'.dependencies]\nfoo = \"1.0\"\n",
+		"virtual with features":     "[workspace]\nmembers = [\"member\"]\n[features]\nfoo = []\n",
+		"virtual with lib":          "[workspace]\n[lib]\nname = \"invalid\"\n",
+		"virtual with lints":        "[workspace]\n[lints.rust]\nunsafe_code = \"deny\"\n",
+		"workspace key and table":   "[package]\nname = \"a\"\nversion = \"0.1.0\"\nworkspace = \"..\"\n[workspace]\n",
 	} {
 		if _, verdict := parseManifest([]byte(malformed)); verdict != manifestMalformed {
 			t.Errorf("%s: verdict = %d, want malformed", name, verdict)
 		}
 	}
 	for name, unresolved := range map[string]string{
-		"path base":          "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", base = \"x\" }\n",
-		"optional dev":       "[package]\nname = \"a\"\n[dev-dependencies]\nb = { version = \"1\", optional = true }\n",
-		"path and git":       "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", git = \"https://example.com/b\" }\n",
-		"artifact":           "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", artifact = \"bin\" }\n",
-		"workspace a string": "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = \"yes\" }\n",
+		"path base":                     "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", base = \"x\" }\n",
+		"optional dev":                  "[package]\nname = \"a\"\n[dev-dependencies]\nb = { version = \"1\", optional = true }\n",
+		"path and git":                  "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", git = \"https://example.com/b\" }\n",
+		"artifact":                      "[package]\nname = \"a\"\n[dependencies]\nb = { version = \"1\", artifact = \"bin\" }\n",
+		"workspace a string":            "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = \"yes\" }\n",
+		"workspace false":               "[package]\nname = \"a\"\n[dependencies]\nb = { workspace = false }\n",
+		"builtin":                       "[package]\nname = \"a\"\n[dependencies]\nb = { builtin = true }\n",
+		"underscored table":             "[package]\nname = \"a\"\n[dev_dependencies]\nb = \"1\"\n",
+		"package and project":           "[package]\nname = \"a\"\n[project]\nname = \"a\"\n",
+		"optional workspace dependency": "[workspace]\n[workspace.dependencies]\nfoo = { version = \"1.0\", optional = true }\n",
 	} {
 		if _, verdict := parseManifest([]byte(unresolved)); verdict != manifestUnresolved {
 			t.Errorf("%s: verdict = %d, want unresolved", name, verdict)
@@ -265,7 +263,7 @@ func TestWorkspaceMembers(t *testing.T) {
 		"tools/gen/src/main.rs":   "",
 		"docs/README/placeholder": "",
 	}
-	root, _ := parseManifest([]byte("[workspace]\nmembers = [\"crates/*\", \"./tools/gen\"]\nexclude = [\"crates/old\"]\n"))
+	root, _ := parseManifest([]byte("[workspace]\nmembers = [\"crates/*\", \"tools/gen\"]\nexclude = [\"crates/old\"]\n"))
 	found := findMembers(root, memoryReader(files, nil, 100))
 	var dirs []string
 	for _, workspaceMember := range found.members {
@@ -393,8 +391,8 @@ cc = "1"
 
 // TestRelationshipEdgeCases: a member's edge to a workspace member counts with the name it
 // shares, so a renamed registry package of that name declared in another kind of table has no
-// type, a replaced dependency is direct through its replacement, which Cargo builds in its place,
-// and relating thousands of renamed declarations takes time proportional to them.
+// type, a replaced dependency is not resolved, and relating thousands of renamed declarations
+// takes time proportional to them.
 func TestRelationshipEdgeCases(t *testing.T) {
 	memberAndRegistry := cargoLock(
 		lockPackage("app", "0.1.0", "", "util 0.1.0", "util 0.2.0 ("+cratesIO+")"),
@@ -418,18 +416,18 @@ func TestRelationshipEdgeCases(t *testing.T) {
 		"[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\nsource = \""+cratesIO+"\"\n"+
 			"replace = \"idna 1.0.3 (git+https://code.example/idna#"+commit+")\"\n\n",
 		lockPackage("idna", "1.0.3", "git+https://code.example/idna#"+commit))
-	lock, got = related(t, replaced, memoryReader(map[string]string{
-		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = \"1\"\n" +
+	// [replace] is outside the manifest subset, and a replaced package with a manifest that has
+	// none means the lock file lags it, so both leave every row unrelated.
+	for name, manifest := range map[string]string{
+		"with [replace]": "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = \"1\"\n" +
 			"[replace]\n\"idna:1.0.3\" = { git = \"https://code.example/idna\" }\n",
-	}, nil, 100))
-	if !lock.related || got["idna@1.0.3"] != "direct_root/prod" || len(lock.manifestFindings) != 0 {
-		t.Errorf("a replaced dependency: rows = %v, findings = %v, want its replacement direct_root/prod",
-			got, lock.manifestFindings)
-	}
-	// The registry record is replaced and not listed, so the one idna entry is the git replacement.
-	for _, entry := range lock.Entries {
-		if entry.Name == "idna" && (entry.Kind != kindGit || entry.Relationship != relationshipDirectRoot) {
-			t.Errorf("a replaced dependency: entry %+v, want only the git replacement, direct_root", entry)
+		"without [replace]": "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nidna = \"1\"\n",
+	} {
+		lock, got = related(t, replaced, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+		if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+			lock.manifestFindings[0].Code != warnManifestUnresolved {
+			t.Errorf("a replaced dependency, %s: rows = %v, findings = %v, want unresolved", name, got,
+				lock.manifestFindings)
 		}
 	}
 
@@ -649,20 +647,28 @@ func TestWorkspacePathsThisTableDoesNotResolve(t *testing.T) {
 		"crates/old/Cargo.toml": "[package]\nname = \"old\"\nversion = \"0.1.0\"\n",
 	}
 	for name, entries := range map[string][2]string{
-		"a ** in a component":       {`"crates/a**"`, ""},
-		"a ** after a name":         {`"crates/**b"`, ""},
-		"three stars":               {`"crates/***"`, ""},
-		"a root-relative member":    {`"/crates/ab"`, ""},
-		"a drive-relative member":   {`"C:crates/ab"`, ""},
-		"a member file":             {`"crates/ab/Cargo.toml"`, ""},
-		"an exclude with ..":        {`"crates/*"`, `"crates/old/../old"`},
-		"an exclude through ..":     {`"crates/*"`, `"foo/../crates/old"`},
-		"an exclude of ..":          {`"crates/*"`, `"crates/.."`},
-		"an absolute exclude":       {`"crates/*"`, `"/home/alice/project/crates/old"`},
-		"an exclude file":           {`"crates/*"`, `"crates/old/Cargo.toml"`},
-		"a drive exclude":           {`"crates/*"`, `"C:/crates/old"`},
-		"a backslash in an exclude": {`"crates/*"`, `"crates\\old"`},
-		"a ** in an exclude":        {`"crates/*"`, `"crates/**"`},
+		"a ** in a component":          {`"crates/a**"`, ""},
+		"a ** after a name":            {`"crates/**b"`, ""},
+		"three stars":                  {`"crates/***"`, ""},
+		"a root-relative member":       {`"/crates/ab"`, ""},
+		"a drive-relative member":      {`"C:crates/ab"`, ""},
+		"a member file":                {`"crates/ab/Cargo.toml"`, ""},
+		"an exclude with ..":           {`"crates/*"`, `"crates/old/../old"`},
+		"an exclude through ..":        {`"crates/*"`, `"foo/../crates/old"`},
+		"an exclude of ..":             {`"crates/*"`, `"crates/.."`},
+		"an absolute exclude":          {`"crates/*"`, `"/home/alice/project/crates/old"`},
+		"an exclude file":              {`"crates/*"`, `"crates/old/Cargo.toml"`},
+		"a drive exclude":              {`"crates/*"`, `"C:/crates/old"`},
+		"a backslash in an exclude":    {`"crates/*"`, `"crates\\old"`},
+		"a ** in an exclude":           {`"crates/*"`, `"crates/**"`},
+		"an exclude with ./":           {`"crates/*"`, `"./crates/old"`},
+		"an exclude with a trailing /": {`"crates/*"`, `"crates/old/"`},
+		"an exclude with a . segment":  {`"crates/*"`, `"crates/./old"`},
+		"an exclude with a doubled /":  {`"crates/*"`, `"crates//old"`},
+		"an exclude of .":              {`"crates/*"`, `"."`},
+		"an empty exclude":             {`"crates/*"`, `""`},
+		"a member with a trailing /":   {`"crates/ab/"`, ""},
+		"a member of .":                {`".", "crates/ab"`, ""},
 	} {
 		text := "[workspace]\nmembers = [" + entries[0] + "]\n"
 		if entries[1] != "" {
@@ -676,8 +682,8 @@ func TestWorkspacePathsThisTableDoesNotResolve(t *testing.T) {
 			t.Errorf("%s: %+v, want unresolved", name, found)
 		}
 	}
-	// A clean relative exclude still excludes.
-	root, _ := parseManifest([]byte("[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"./crates/old/\"]\n"))
+	// A plain relative exclude still excludes.
+	root, _ := parseManifest([]byte("[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/old\"]\n"))
 	if found := findMembers(root, memoryReader(files, nil, 100)); found.verdict != manifestRead ||
 		len(found.members) != 1 || found.members[0].dir != "crates/ab" {
 		t.Errorf("a clean exclude: %+v, want crates/ab alone", found)
@@ -721,7 +727,7 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 		pkg + "[dependencies]\nidna = { version = \"1\", registry = \"corp\" }\n": manifestUnresolved,
 		pkg + "[dependencies]\nidna = { version = \"1\", package = \"9x\" }\n":    manifestMalformed,
 		pkg + "[features]\n\"+bad\" = []\n":                                       manifestUnresolved,
-		pkg + "[features]\na = \"b\"\n":                                           manifestMalformed,
+		pkg + "[features]\na = \"b\"\n":                                           manifestUnresolved,
 		pkg + "[features]\na = [\"missing\"]\n":                                   manifestUnresolved,
 		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"dep:idna\"]\n":    manifestUnresolved,
 		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"idna?/std\"]\n":   manifestUnresolved,
@@ -741,7 +747,7 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 		pkg + "[patch.corp]\nidna = { path = \"idna\" }\n":                manifestUnresolved,
 		pkg + "[patch.crates-io]\n1idna = { path = \"idna\" }\n":          manifestUnresolved,
 		pkg + "license = { workspace = false }\n":                         manifestUnresolved,
-		pkg + "[project]\ndescription = \"legacy\"\n":                     manifestRead,
+		pkg + "[project]\ndescription = \"legacy\"\n":                     manifestUnresolved,
 		pkg + "edition = \"2024\"\n[project]\ndescription = \"legacy\"\n": manifestUnresolved,
 		"[project]\nname = \"app\"\n":                                     manifestRead,
 		pkg + "edition = \"2021\"\nrust-version = \"1.70\"\nlicense = \"MIT\"\n[lib]\nname = \"app_lib\"\n" +
@@ -749,8 +755,7 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 			"serde = { version = \"1.0.1-rc.1\", features = [\"derive\"] }\n[features]\ndefault = [\"idna\"]\n" +
 			"s = [\"serde/std\", \"idna?/std\"]\n[target.'cfg(all(unix, not(target_os = \"macos\")))'.dependencies]\n" +
 			"libc = \"0.2.*\"\n[profile.release]\nlto = \"thin\"\nopt-level = \"z\"\ndebug = 1\n" +
-			"[profile.dev.package.\"*\"]\nopt-level = 3\n[lints.rust]\nunsafe_code = { level = \"deny\", priority = -1 }\n" +
-			"[lints.clippy]\nall = \"warn\"\n[patch.crates-io]\nidna = { path = \"../idna\" }\n": manifestRead,
+			"[profile.dev]\nopt-level = 3\n": manifestRead,
 	} {
 		if _, verdict := parseManifest([]byte(text)); verdict != want {
 			t.Errorf("%q: verdict %d, want %d", text, verdict, want)
@@ -799,5 +804,148 @@ func TestAMemberFileStoredElsewhereIsReportedAsOne(t *testing.T) {
 	if got := warnings(rows); len(got) != 1 ||
 		!strings.HasPrefix(got[0], cargoManifestFile+": "+warnSentences[warnMemberStoredElsewhere]) {
 		t.Errorf("a member manifest that is a cloud placeholder: warnings = %v, want it stored elsewhere", got)
+	}
+}
+
+// TestManifestsOutsideTheSubsetAreUnresolved: each manifest here is one Cargo refuses, or reads by
+// a rule this table does not port, and that the round 2 check read as complete. Each leaves every
+// row unrelated and incomplete with one rust_manifest_unresolved row.
+func TestManifestsOutsideTheSubsetAreUnresolved(t *testing.T) {
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	const idna = "[dependencies]\nidna = \"1\"\n"
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
+	for name, manifest := range map[string]string{
+		"an inherited key the workspace lacks":                    pkg + "authors.workspace = true\n" + idna + "[workspace]\n",
+		"inherited lints":                                         pkg + idna + "[workspace]\n[lints]\nworkspace = true\n",
+		"a leading zero in a pre-release":                         pkg + "[dependencies]\nidna = \"1.0.0-01\"\n",
+		"a git URL with a bad port":                               pkg + "[dependencies]\nidna = { git = \"https://example.com:bad/repo\" }\n",
+		"a git URL with a user":                                   pkg + "[dependencies]\nidna = { git = \"https://git@example.com/repo\" }\n",
+		"feature metadata":                                        "cargo-features = [\"feature-metadata\"]\n" + pkg + idna + "[features]\nfoo = { enables = [], doc = \"x\" }\n",
+		"a namespaced name":                                       "[package]\nname = \"org::app\"\nversion = \"0.1.0\"\n" + idna,
+		"a resolver in both tables":                               pkg + "resolver = \"2\"\n" + idna + "[workspace]\nresolver = \"2\"\n",
+		"[patch] and [replace]":                                   pkg + idna + "[patch.crates-io]\n[replace]\n",
+		"a dependency with no source":                             pkg + "[dependencies]\nidna = {}\n",
+		"a branch without git":                                    pkg + "[dependencies]\nidna = { version = \"1\", branch = \"main\" }\n",
+		"a branch and a tag":                                      pkg + "[dependencies]\nidna = { git = \"https://example.com/idna\", branch = \"main\", tag = \"v1\" }\n",
+		"an underscored key":                                      pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", default_features = false }\n",
+		"an unused optional dependency":                           pkg + "[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\nidna = []\n",
+		"default-members":                                         pkg + idna + "[workspace]\ndefault-members = [\"missing\"]\n",
+		"not with a trailing comma":                               pkg + "[target.'cfg(not(unix,))'.dependencies]\nidna = \"1\"\n",
+		"an implicit feature in the 2024 edition":                 pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\ndefault = [\"idna\"]\n",
+		"an optional dependency with no dep: in the 2024 edition": pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n",
+		"lints":                              pkg + idna + "[lints.rust]\n\"rust::unsafe_code\" = \"deny\"\n",
+		"default-run":                        pkg + "default-run = \"missing\"\nautobins = false\n" + idna,
+		"a rust-version below the edition's": pkg + "edition = \"2024\"\nrust-version = \"1.56\"\n" + idna,
+		"an inherited workspace dependency in the workspace": pkg + idna + "[workspace]\n[workspace.dependencies]\nserde = { workspace = true }\n",
+		"a key with two sources":                             pkg + idna + "[target.'cfg(unix)'.dependencies]\nidna = { path = \"idna\" }\n",
+		"links":                                              pkg + "links = \"z\"\n" + idna,
+		"a library crate type":                               pkg + idna + "[lib]\ncrate-type = [\"dylib\", \"cdylib\"]\n",
+		"two binaries of one name":                           pkg + idna + "[[bin]]\nname = \"tool\"\n[[bin]]\nname = \"tool\"\n",
+		"a binary named build":                               pkg + idna + "[[bin]]\nname = \"build\"\n",
+		"a custom profile":                                   pkg + idna + "[profile.custom]\ninherits = \"release\"\n",
+		"a [workspace] key outside the subset":               pkg + idna + "[workspace]\n[workspace.lints.rust]\nunsafe_code = \"deny\"\n",
+	} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+		if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+			lock.manifestFindings[0].Code != warnManifestUnresolved {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+	// Cargo refuses `publish` other than false without a version.
+	if _, verdict := parseManifest([]byte("[package]\nname = \"app\"\npublish = true\n" + idna)); verdict != manifestUnresolved {
+		t.Errorf("publish without a version: verdict %d, want unresolved", verdict)
+	}
+}
+
+// TestPathDependenciesThisTableDoesNotResolve: a path dependency that is not plain relative
+// segments, or that leaves the project root and comes back into it, which Cargo compares by the
+// root's absolute path, leaves the workspace unresolved, and one that leaves it for a sibling is
+// no member.
+func TestPathDependenciesThisTableDoesNotResolve(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "sub"), lockPackage("sub", "0.1.0", "", "idna"),
+		registryPackage("idna", "1.0.3"))
+	// Each directory a path below names lexically has the member's manifest, so only the path
+	// decides.
+	sub := "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n[dependencies]\nidna = \"1\"\n"
+	files := map[string]string{"sub/Cargo.toml": sub, "a/sub/Cargo.toml": sub, "C:sub/Cargo.toml": sub,
+		`sub\x/Cargo.toml`: sub}
+	for name, path := range map[string]string{
+		"above the root and back":     "../project/sub",
+		"an absolute path":            "/home/alice/project/sub",
+		"a Windows drive":             "C:sub",
+		"a backslash":                 `sub\\x`,
+		"a trailing separator":        "sub/",
+		"a . segment":                 "./sub",
+		"a doubled separator":         "a//sub",
+		"far above the root and back": "../../alice/project/sub",
+	} {
+		files[cargoManifestFile] = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[workspace]\n" +
+			"[dependencies]\nsub = { path = \"" + path + "\" }\n"
+		lock, got := related(t, lockData, memoryReader(files, nil, 100))
+		if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+			lock.manifestFindings[0].Code != warnManifestUnresolved {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+	files[cargoManifestFile] = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[workspace]\n" +
+		"[dependencies]\nsub = { path = \"sub\" }\nother = { path = \"../other\" }\n"
+	lockData = cargoLock(lockPackage("app", "0.1.0", "", "sub", "other"), lockPackage("sub", "0.1.0", "", "idna"),
+		lockPackage("other", "0.2.0", ""), registryPackage("idna", "1.0.3"))
+	lock, got := related(t, lockData, memoryReader(files, nil, 100))
+	if !lock.related || got["idna@1.0.3"] != "direct_workspace/prod" || got["other@0.2.0"] != "direct_root/prod" ||
+		len(got) != 2 {
+		t.Errorf("a member and a sibling: rows = %v, findings = %v, want idna direct and the sibling listed",
+			got, lock.manifestFindings)
+	}
+}
+
+// TestMembersWithOneNameAreUnresolved: Cargo refuses a workspace with two members of one package
+// name, whatever their versions.
+func TestMembersWithOneNameAreUnresolved(t *testing.T) {
+	lockData := cargoLock(lockPackage("dup", "0.1.0", "", "idna"), lockPackage("dup", "0.2.0", ""),
+		registryPackage("idna", "1.0.3"))
+	lock, got := related(t, lockData, memoryReader(map[string]string{
+		cargoManifestFile: "[workspace]\nmembers = [\"a\", \"b\"]\n",
+		"a/Cargo.toml":    "[package]\nname = \"dup\"\nversion = \"0.1.0\"\n[dependencies]\nidna = \"1\"\n",
+		"b/Cargo.toml":    "[package]\nname = \"dup\"\nversion = \"0.2.0\"\n",
+	}, nil, 100))
+	if lock.related || got["idna@1.0.3"] != "/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
+	}
+}
+
+// TestInheritedPackageKeysTheWorkspaceDefines: a key a member inherits that [workspace.package]
+// defines is read, and the edition and rust-version are checked with their inherited values.
+func TestInheritedPackageKeysTheWorkspaceDefines(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
+	for workspacePackage, want := range map[string]bool{
+		"authors = [\"alice\"]\nedition = \"2021\"\nrust-version = \"1.70\"\n": true,
+		"authors = [\"alice\"]\nedition = \"2024\"\nrust-version = \"1.70\"\n": false,
+		"edition = \"2021\"\nrust-version = \"1.70\"\n":                        false,
+	} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+			"name = \"app\"\nversion = \"0.1.0\"\nauthors.workspace = true\nedition.workspace = true\n" +
+			"rust-version.workspace = true\n[dependencies]\nidna = \"1\"\n[workspace]\n[workspace.package]\n" +
+			workspacePackage}, nil, 100))
+		if lock.related != want || (want && got["idna@1.0.3"] != "direct_root/prod") {
+			t.Errorf("%q: related = %v, rows = %v, findings = %v, want related %v", workspacePackage,
+				lock.related, got, lock.manifestFindings, want)
+		}
+	}
+}
+
+// TestManifestNamesAndTablesCargoMayAccept: a feature-metadata table and a namespaced name, which
+// unstable features read, are unresolved, not malformed.
+func TestManifestNamesAndTablesCargoMayAccept(t *testing.T) {
+	for _, text := range []string{
+		"cargo-features = [\"feature-metadata\"]\n[package]\nname = \"app\"\n[features]\nfoo = { enables = [] }\n",
+		"cargo-features = [\"open-namespaces\"]\n[package]\nname = \"org::app\"\n",
+		"[package]\nname = \"app\"\n[features]\nfoo = { enables = [] }\n",
+		"[package]\nname = \"org::app\"\n",
+	} {
+		if _, verdict := parseManifest([]byte(text)); verdict != manifestUnresolved {
+			t.Errorf("%q: verdict %d, want unresolved", text, verdict)
+		}
 	}
 }

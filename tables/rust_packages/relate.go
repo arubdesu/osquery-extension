@@ -109,8 +109,9 @@ func probeMemberDir(scope projectscan.ProjectScope, dir string, state *readerSta
 	return nil
 }
 
-// relate sets the lock file's relationships from the manifests. Each workspace member is matched
-// to the one package record with no source and its name and version. Each edge of a member's
+// relate sets the lock file's relationships from the manifests. Two members with one name are not
+// resolved. Each workspace member is matched to the one package record with no source and its
+// name and version. Each edge of a member's
 // record names a package the member declares: direct_root when the member is the root package,
 // otherwise direct_workspace, and every other package is indirect. The member's manifest gives
 // the package's dependency type from the tables that declare it. Where the manifests leave the
@@ -157,8 +158,15 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 	}
 	isMember := make([]bool, len(records))
 	memberRecords := make([]int, len(found.members))
+	// Cargo refuses two members with one package name (validate_unique_names).
+	memberNames := make(map[string]bool, len(found.members))
 	for index, workspaceMember := range found.members {
 		manifest := workspaceMember.manifest
+		if memberNames[manifest.name] {
+			unresolved()
+			return
+		}
+		memberNames[manifest.name] = true
 		version := manifest.version
 		if manifest.versionInherited {
 			version = root.workspaceVersion
@@ -182,9 +190,8 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 	typeUnknown := make([]bool, len(records))
 	for position, workspaceMember := range found.members {
 		record := records[memberRecords[position]]
-		// targets lists the packages the member's edges name, each after the replacement Cargo
-		// builds in its place (`Resolve::deps`), with the name the member declares it by, and
-		// perName counts the edges by that name, a workspace member's included.
+		// targets lists the packages the member's edges name, with the name the member declares
+		// each by, and perName counts the edges by that name, a workspace member's included.
 		type target struct {
 			record int
 			name   string
@@ -197,13 +204,13 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 				unresolved()
 				return
 			}
-			name := records[found].name
+			// A manifest with [replace] is not resolved, so a replaced package means the lock file
+			// lags the manifests.
 			if replaced(records[found], index) {
-				if found = index.resolve(records[found].replace); found < 0 {
-					unresolved()
-					return
-				}
+				unresolved()
+				return
 			}
+			name := records[found].name
 			perName[name]++
 			if !isMember[found] {
 				targets = append(targets, target{record: found, name: name})
