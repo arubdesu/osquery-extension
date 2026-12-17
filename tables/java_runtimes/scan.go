@@ -754,7 +754,8 @@ func forwardsInto(entryPath, target string, dirs []string) bool {
 }
 
 // runtime reads the release file in one candidate home and, for a bundle home, the Info.plist
-// beside it. done reports a release file that is there, read or not, so no other home of the
+// beside it, or, for a directory whose Contents/Home link names the directory itself, the
+// Info.plist in its Contents. done reports a release file that is there, read or not, so no other home of the
 // entry is tried, and rows are its listed row and the findings about it. link reports a release
 // file, or a directory on the way to it, that is a link the read refused. stopped reports that
 // the budget ran out before the Info.plist was read, which leaves the listed row incomplete.
@@ -796,14 +797,22 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, 
 		findings = append(findings, about(releaseFile, projectscan.Warning{Code: warnValuesDropped,
 			Count: parsed.dropped}))
 	}
-	// A bundle's Info.plist is beside its Contents/Home. One that is not there leaves the bundle
-	// columns empty, which is what the bundle states.
-	bundle := filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents"
-	if bundle {
+	// A bundle's Info.plist is beside its Contents/Home. A directory whose Contents/Home link
+	// names the directory itself, as mise writes it, is a bundle whose home is the directory, and
+	// its Info.plist is in its Contents, read there without following the link. One that is not
+	// there leaves the bundle columns empty, which is what the bundle states.
+	plistDir := ""
+	switch {
+	case filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents":
+		plistDir = filepath.Dir(homeRel)
+	case rd.homeIsItself(homeRel):
+		plistDir = filepath.Join(homeRel, "Contents")
+	}
+	if plistDir != "" {
 		stopped = !rd.proceed()
 	}
-	if bundle && !stopped {
-		plistData, err := fsscan.ReadProjectFile(rd.base, filepath.Dir(homeRel), plistFile,
+	if plistDir != "" && !stopped {
+		plistData, err := fsscan.ReadProjectFile(rd.base, plistDir, plistFile,
 			seams.ReadOpts(maxPlistSize, rd.owner))
 		switch class := fsscan.ClassifyError(err); {
 		case err == nil:

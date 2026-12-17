@@ -1094,3 +1094,42 @@ func TestAGradleContentsHomeLinkIntoTheEntryIsNotProbedOrRead(t *testing.T) {
 		t.Errorf("probed %v, rows %+v, want only the link counted", probed, rows)
 	}
 }
+
+// TestTheInfoPlistOfADirectoryThatIsItsOwnHome: mise moves a macOS bundle's Contents/Home up,
+// keeps the rest of Contents, Info.plist included, and links Contents/Home back to the directory.
+// The runtime's Info.plist is read from Contents without following the link, in mise's folder and
+// on macOS Gradle, and one that cannot be read marks the row incomplete.
+func TestTheInfoPlistOfADirectoryThatIsItsOwnHome(t *testing.T) {
+	plist, err := os.ReadFile(filepath.Join("testdata", "synthetic", "openjdk-21-macos", plistFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	locations := homeLocations("darwin")
+	for _, loc := range []location{locations[1], locations[4]} {
+		t.Run(loc.kind, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			top := filepath.Join(home, loc.folder, "temurin-21")
+			testutil.WriteFile(t, filepath.Join(top, releaseFile), zuluRelease)
+			testutil.WriteFile(t, filepath.Join(top, "Contents", plistFile), string(plist))
+			if err := os.Symlink(top, filepath.Join(top, bundleHome)); err != nil {
+				t.Skipf("symlinks unavailable here: %v", err)
+			}
+			rows := readFolder(t, home, loc)
+			if len(rows) != 1 || !rows[0].ScanComplete || rows[0].Entry.JavaHome != top ||
+				rows[0].Entry.BundleID != "net.java.openjdk.jdk" || rows[0].Entry.BundleVersion != "13" {
+				t.Errorf("rows %+v, want the runtime with its Info.plist values, complete", rows)
+			}
+			if err := os.Chmod(filepath.Join(top, "Contents", plistFile), 0); err != nil {
+				t.Fatal(err)
+			}
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a file with no permissions")
+			}
+			rows = readFolder(t, home, loc)
+			if len(rows) != 2 || rows[0].ScanComplete || rows[0].Entry.BundleVersion != "" ||
+				rows[1].SourceFile != plistFile || rows[1].Warning.Code != projectscan.WarnSourceUnreadable {
+				t.Errorf("rows %+v, want the runtime incomplete and its Info.plist unreadable", rows)
+			}
+		})
+	}
+}
