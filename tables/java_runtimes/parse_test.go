@@ -97,6 +97,10 @@ func TestInfoPlist(t *testing.T) {
 		found.bundleVersion != "13" || found.dropped != 0 {
 		t.Errorf("parsed %+v, want net.java.openjdk.jdk 13", found)
 	}
+	found = release{}
+	if !parsePlist(append([]byte("\xef\xbb\xbf"), data...), &found) || found.bundleVersion != "13" {
+		t.Errorf("parsed %+v after a byte order mark, want 13", found)
+	}
 	odd := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>` +
 		`<key>CFBundleIdentifier</key><integer>4</integer>` +
 		`<key>CFBundleVersion</key><string>1 2</string></dict></plist>`

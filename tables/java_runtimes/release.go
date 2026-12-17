@@ -197,6 +197,8 @@ func parsePlist(data []byte, found *release) bool {
 	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("bplist")) {
 		return false
 	}
+	// XML allows a UTF-8 byte order mark before the document, which the decoder reads as text.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	values, invalid, err := topDictionary(xml.NewDecoder(bytes.NewReader(data)))
 	if err != nil {
 		return false
