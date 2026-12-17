@@ -396,7 +396,7 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				git("https://github.com/o/r.git", `reference = "main"`+"\nresolved_reference = \"abc\"")),
 			poetryPackage("demo", "1.0", `groups = ["dev"]`, `files = []`,
 				git("https://github.com/o/r.git", `reference = "v1"`+"\nresolved_reference = \"abc\""))},
-			map[string]want{"demo": {"dev", dependencyTypeDev, ""}}, 0},
+			map[string]want{"demo": {"", "", ""}}, 2},
 		"first equal key in order": {[]string{
 			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
 				git("https://github.com/o/r.git", `reference = "abc"`)),
@@ -405,8 +405,29 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				git("https://github.com/o/r.git", `reference = "abd"`)),
 			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("c"),
 				git("https://github.com/o/r.git", `reference = "ab"`))},
-			map[string]want{"demo@abc": {"test", dependencyTypeDev, "a"}, "demo@abd": {"dev", dependencyTypeDev, "b"},
-				"other": {"main", dependencyTypeProd, ""}}, 0},
+			map[string]want{"demo@a": {"", "", "a"}, "demo@b": {"", "", "b"}, "demo@c": {"", "", "c"},
+				"other": {"main", dependencyTypeProd, ""}}, 6},
+		// Gemini 3: a record equal to a withheld one, whose own key is not known, gives no other
+		// record its groups, and every record of the name and version keeps its hash row.
+		"prefix after a withheld record": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("0"),
+				"[package.source]\ntype = \"legacy\"\nurl = \"https://example.com/simple\"\nreference = \"ab\"\nresolved_reference = 1970-01-01T00:00:00Z"),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("1"),
+				"[package.source]\ntype = \"legacy\"\nurl = \"https://example.com/simple\"\nreference = \"xy\"\nresolved_reference = 1970-01-01T00:00:00Z"),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("2"),
+				"[package.source]\ntype = \"legacy\"\nurl = \"https://example.com/simple\"\nreference = \"xz\""),
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("3"),
+				"[package.source]\ntype = \"legacy\"\nurl = \"https://example.com/simple\"\nreference = \"x\"")},
+			map[string]want{"demo@0": {"", "", "0"}, "demo@1": {"", "", "1"}, "demo@2": {"", "", "2"},
+				"demo@3": {"", "", "3"}}, 8},
+		"equal commits, merged hash row kept": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("a"),
+				git("https://github.com/o/r.git", `reference = "ab"`+"\nresolved_reference = \"c1\"")),
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("b"),
+				git("https://github.com/o/r.git", `reference = "x"`+"\nresolved_reference = \"c1\"")),
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("c"),
+				git("https://github.com/o/r.git", `reference = "x"`))},
+			map[string]want{"demo@a": {"", "", "a"}, "demo@b": {"", "", "b"}, "demo@c": {"", "", "c"}}, 6},
 		"empty and missing subdirectory": {[]string{
 			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
 				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\""),
