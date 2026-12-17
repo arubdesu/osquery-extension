@@ -484,20 +484,81 @@ var pipArchiveExtensions = []string{".zip", ".whl", ".tar.bz2", ".tbz", ".tar.gz
 var pipExtrasRe = regexp.MustCompile(`^(.+)(\[[^\]]+\])$`)
 
 // pipNamedLine reports whether pip may read a `file` or `path` that is not a URL as a
-// requirement it takes from an index rather than as a path (`_get_url_from_path` in
+// requirement it takes from an index or a URL rather than as a path (`_get_url_from_path` in
 // pip/_internal/req/constructors.py): one that does not look like a path, with no `/`, no `\`,
 // which is a separator on Windows and fails a requirement elsewhere, and no leading `.`, unless
 // it is an archive, and an archive with an `@` after a part that does not look like a path, which
-// pip reads as a URL requirement when no such file exists.
+// pip reads as a URL requirement when no such file exists. pip reads a value that looks like a
+// path and is not an archive as a path only when it is a directory on the disk, and otherwise as
+// a requirement, which then fails unless it is one: only an `@`, before a URL, or `===`, before
+// any version text, lets a requirement have a `/` or a `\`.
 func pipNamedLine(location string) bool {
 	looksLikePath := func(text string) bool {
 		return strings.ContainsAny(text, "/\\") || strings.HasPrefix(text, ".")
 	}
 	if !pipArchive(location) {
-		return !looksLikePath(location)
+		return !looksLikePath(location) || strings.Contains(location, "@") ||
+			strings.Contains(location, "===")
 	}
 	before, _, at := strings.Cut(location, "@")
 	return at && !looksLikePath(before)
+}
+
+// pipLineKeeps reports whether pip reads a `file` or `path` entry's requirement line with its
+// location as written, apart from spaces at either end, which pip strips. pip reads the
+// requirements file pipenv writes after it splits it with `splitlines`, which splits on control
+// characters and, in the locale's encoding, may split on bytes of a non-ASCII character, joins a
+// line that ends in `\` to the next, removes a `#` at the start or after a space and everything
+// after it, and expands `${` (`preprocess` in pip/_internal/req/req_file.py). It then reads the
+// words before the first that starts with `-` as the requirement and the rest as options, where
+// `-e` gives the requirement when no word comes before it (`break_args_options`). A location that
+// is not a URL is cut at `;`, after which pip reads a marker (`parse_req_from_line`).
+// `_location_with_extras` writes a true `extras` after the location, or before a URL, so an
+// extra outside the extra name characters may close the brackets and add text pip reads.
+func pipLineKeeps(entry pipenvEntry, location string) bool {
+	if strings.ContainsFunc(location, func(char rune) bool {
+		return char < ' ' || char >= 0x7f
+	}) || strings.Contains(location, "${") || strings.HasSuffix(location, "\\") {
+		return false
+	}
+	trimmed := strings.Trim(location, " ")
+	if strings.HasPrefix(trimmed, "-") || strings.Contains(trimmed, " -") ||
+		strings.HasPrefix(trimmed, "#") || strings.Contains(trimmed, " #") ||
+		(!pipURL(trimmed) && strings.Contains(trimmed, ";")) {
+		return false
+	}
+	if raw, present := entry.fields["extras"]; present && !jsonFalsy(raw) {
+		found, ok := pipenvAnyString(raw, func(extra string) bool {
+			return strings.Trim(extra, pipenvExtraCharacters) != ""
+		})
+		return ok && !found
+	}
+	return true
+}
+
+// pipURLSchemes are the schemes pip reads as a URL (`is_url` in
+// pip/_internal/vcs/versioncontrol.py, with the schemes of each version control backend).
+var pipURLSchemes = []string{"http", "https", "file", "ftp", "git+http", "git+https", "git+ssh",
+	"git+git", "git+file", "hg+file", "hg+http", "hg+https", "hg+ssh", "hg+static-http", "svn+ssh",
+	"svn+http", "svn+https", "svn+svn", "svn+file", "bzr+http", "bzr+https", "bzr+ssh", "bzr+sftp",
+	"bzr+ftp", "bzr+lp", "bzr+file"}
+
+// pipURL reports whether pip's `is_url` reads a value as a URL: Python's `urlsplit` takes a scheme
+// of an ASCII letter followed by ASCII letters, digits, `+`, `-` and `.` before the first `:`,
+// in lowercase, and pip accepts one of pipURLSchemes. `git:`, `ssh:` and a scheme pip does not
+// list are read as a path.
+func pipURL(location string) bool {
+	scheme, _, found := strings.Cut(location, ":")
+	if !found || scheme == "" || !isASCIILetter(scheme[0]) ||
+		strings.Trim(scheme, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-.") != "" {
+		return false
+	}
+	return slices.Contains(pipURLSchemes, strings.ToLower(scheme))
+}
+
+// isASCIILetter reports whether a byte is an ASCII letter.
+func isASCIILetter(char byte) bool {
+	return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')
 }
 
 // pipArchive reports whether pip reads a path as an archive (`is_archive_file`): its extension,
@@ -1496,11 +1557,15 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
 		found.identity = vcs + "+" + strconv.Quote(repository) + "\x00" + referenceIdentity + "\x00" +
 			subdirectoryIdentity
-	case (filePresent || pathPresent) && urlSchemeRe.MatchString(local):
-		// pipenv gives pip a `file` or `path` the same way, so a URL in either is fetched.
-		found.location, found.locationOK = remoteLocation(local, nil)
+	case (filePresent || pathPresent) && !pipLineKeeps(entry, local):
+		// pip's requirements file reading may change the line before it reads the location.
+		found.location, found.locationOK = resolution{}, false
 		found.identity = local
-	case (filePresent || pathPresent) && pipNamedLine(local):
+	case (filePresent || pathPresent) && pipURL(strings.Trim(local, " ")):
+		// pipenv gives pip a `file` or `path` the same way, so a URL in either is fetched.
+		found.location, found.locationOK = remoteLocation(strings.Trim(local, " "), nil)
+		found.identity = local
+	case (filePresent || pathPresent) && pipNamedLine(strings.Trim(local, " ")):
 		// pip reads the line as a requirement it takes from an index, not as a path.
 		found.location, found.locationOK = resolution{}, false
 		found.identity = local

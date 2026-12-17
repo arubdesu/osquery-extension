@@ -1736,6 +1736,48 @@ func TestPipenvNamedLocalLine(t *testing.T) {
 	}
 }
 
+// TestPipenvLocalLineAsPipReads: pip reads a `file` or `path` from the requirements file pipenv
+// writes, which may cut or expand it or read options from it, and reads a value that looks like a
+// path as a requirement when it is not a directory, so only a value pip reads as a path is local,
+// a URL pip reads, after the spaces it strips, is remote, and another is withheld and counted.
+func TestPipenvLocalLineAsPipReads(t *testing.T) {
+	const withheld = "withheld"
+	for value, want := range map[string]string{
+		`"demo @ git+https://evil.example/repo.git"`:                  withheld,
+		`"demo==1.0; os_name != 'a/b'"`:                               withheld,
+		`"demo==1.0 # /foo"`:                                          withheld,
+		`"demo===1/2"`:                                                withheld,
+		`"-e git+https://evil.example/repo.git#egg=demo"`:             withheld,
+		`"./demo -e git+https://evil.example/repo.git"`:               withheld,
+		`"${REPO_URL}/pkg"`:                                           withheld,
+		`"./demo\\"`:                                                  withheld,
+		`"./de\nmo"`:                                                  withheld,
+		`" https://evil.example/demo-1.0-py3-none-any.whl"`:           "evil.example",
+		`"git+https://evil.example/repo.git"`:                         "evil.example",
+		`"git://github.com/o/r"`:                                      kindLocal,
+		`"./vendor/demo"`:                                             kindLocal,
+		`" ./vendor/demo "`:                                           kindLocal,
+		`"./vendor/demo#egg=demo"`:                                    kindLocal,
+		`"demo.whl", "extras": ["a] @ https://evil.example/d.whl #"]`: withheld,
+		`"./demo", "extras": ["socks"]`:                               kindLocal,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
+			`{"version": "==1.0", "path": ` + value + `}}}`))
+		entry, listed := byName(result)["demo@1.0"]
+		got := entry.Kind
+		switch {
+		case entry.Kind == "" && result.DroppedValues == 1:
+			got = withheld
+		case entry.Kind == kindRemote || entry.Kind == kindGit:
+			got = entry.Host
+		}
+		if !listed || got != want {
+			t.Errorf("path %s: %+v, want %s", value, result, want)
+		}
+	}
+}
+
 // TestPipenvMarkersBothTrue: `requirement_from_lockfile` writes each of a `markers` and an
 // `os_markers` that Python reads as true as `f"({part})"` before joining them, which reads any
 // type, so an entry with both is listed, while one alone that is not a string fails the join.
