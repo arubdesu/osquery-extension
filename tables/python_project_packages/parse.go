@@ -701,11 +701,9 @@ func (gathered *collector) countDropped(index int, dropped [droppedClasses]bool)
 // takes the most direct relationship, the broadest dependency type, every group up to the cap, the
 // first record's hash order, and hashes_recorded when any record has a hash. A dropped value is
 // counted once for a listed entry: its location, its hash list and its group list, each once,
-// whichever record it came from.
+// whichever record it came from. Once the file is truncated a record of a listed entry is still
+// merged into it, and a record of another entry is not listed.
 func (gathered *collector) add(found candidate) {
-	if gathered.result.Truncated {
-		return
-	}
 	if !validName(found.name) || !validVersion(found.version) {
 		gathered.drop()
 		return
@@ -725,7 +723,7 @@ func (gathered *collector) add(found candidate) {
 	key := strings.Join([]string{found.name, found.version, location.Kind, location.Host, identity,
 		found.hashes.key}, "\x00")
 	index, seen := gathered.byKey[key]
-	if !seen && len(gathered.result.Entries) >= maxEntriesPerFile {
+	if !seen && (gathered.result.Truncated || len(gathered.result.Entries) >= maxEntriesPerFile) {
 		gathered.result.Truncated = true
 		return
 	}

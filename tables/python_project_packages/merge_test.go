@@ -3247,6 +3247,31 @@ func TestPipenvRefusedPipfileChangesUnknownListing(t *testing.T) {
 	}
 }
 
+// TestMergeAfterEntryCap: once a file is truncated at the entry cap, a later record of a listed
+// entry is still merged into it, so the entry keeps every group and the broadest dependency type,
+// and a record of a new entry is not listed.
+func TestMergeAfterEntryCap(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+		`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "develop": {"demo": {"version": "==1.0"}`)
+	for index := range maxEntriesPerFile {
+		built.WriteString(`, "p` + strconv.Itoa(index) + `": {"version": "==1.0"}`)
+	}
+	built.WriteString(`}, "default": {"demo": {"version": "==1.0"}, "late": {"version": "==1.0"}}}`)
+	result := parsePipenv([]byte(built.String()))
+	entries := byName(result)
+	demo := entries["demo@1.0"]
+	if !result.Truncated || len(result.Entries) != maxEntriesPerFile ||
+		!slices.Equal(demo.Groups, []string{"default", "develop"}) ||
+		demo.DependencyType != dependencyTypeProd {
+		t.Errorf("truncated %v, %d entries, demo %+v, want demo in default and develop as prod",
+			result.Truncated, len(result.Entries), demo)
+	}
+	if _, listed := entries["late@1.0"]; listed {
+		t.Errorf("late listed past the entry cap")
+	}
+}
+
 // TestPipenvHashesObject: pipenv joins an index package's `hashes` with Python's `join`, which
 // reads an object's names, so an object lists the package with its names as the hashes.
 func TestPipenvHashesObject(t *testing.T) {
