@@ -1038,8 +1038,10 @@ func namesItself(dirPath, text string) bool {
 // that name a path in one of subdirs, with their text, in forwarding. A Zulu macOS archive's top
 // directory has links into the bundle beside them, such as `bin -> zulu-8.jdk/Contents/Home/bin`,
 // which are passed over as an alias is. Any other link names something this scan does not read.
-// A link whose text cannot be read, as on Windows, is counted. stopped reports that the budget ran
-// out first, and every link not read is counted.
+// A link whose text cannot be read, as on Windows, is counted. The links forwarding into subdirs
+// are taken from the given number, which an earlier listing counted, and the count is never less
+// than the outside links this listing read, so a link the two listings do not share cannot hide
+// one. stopped reports that the budget ran out first, and every link not read is counted.
 func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count int,
 	outside []string, forwarding map[string]string, stopped bool) {
 	if !rd.proceed() {
@@ -1055,7 +1057,7 @@ func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count
 			continue
 		}
 		if !rd.proceed() {
-			return links - len(forwarding), outside, forwarding, true
+			return max(links-len(forwarding), len(outside)), outside, forwarding, true
 		}
 		target, err := fsscan.ReadLinkBeneath(rd.base, entryRel, name)
 		switch {
@@ -1069,7 +1071,7 @@ func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count
 			outside = append(outside, name)
 		}
 	}
-	return max(links-len(forwarding), 0), outside, forwarding, false
+	return max(links-len(forwarding), len(outside)), outside, forwarding, false
 }
 
 // forwardsInto reports whether a link's text, relative or absolute, names a path in one of dirs,

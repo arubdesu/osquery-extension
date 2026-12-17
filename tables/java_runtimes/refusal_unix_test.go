@@ -441,6 +441,27 @@ func TestNestedLinksBesideARuntime(t *testing.T) {
 	}
 }
 
+// TestStrayLinksKeepsAnOutsideLinkTheEarlierCountMissed: the link count strayLinks is given comes
+// from an earlier listing, which can miss a forwarding link this listing reads, past a cap or
+// written in between. Taking that link from the count must not hide an outside link read here.
+func TestStrayLinksKeepsAnOutsideLinkTheEarlierCountMissed(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	entry := filepath.Join(home, "entry")
+	if err := os.MkdirAll(filepath.Join(entry, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"bin": "a/bin", "escape": "/nonexistent/jdk"} {
+		if err := os.Symlink(target, filepath.Join(entry, name)); err != nil {
+			t.Skipf("symlinks unavailable here: %v", err)
+		}
+	}
+	rd := reader{base: home, home: true, proceed: func() bool { return true }}
+	count, outside, _, _ := rd.strayLinks("entry", []string{"a"}, 1)
+	if count != 1 || !slices.Equal(outside, []string{"escape"}) {
+		t.Errorf("count %d outside %v, want 1 and [escape]", count, outside)
+	}
+}
+
 // TestGradleZuluBundle: Gradle 8.8 and earlier keep a Zulu macOS archive's top directory below
 // the entry, and Gradle 8.9 and later make that directory the entry itself. Either way zulu-8.jdk
 // is in it beside a release link, or an empty release file where the tar reader wrote the link as
