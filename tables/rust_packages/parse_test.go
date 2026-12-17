@@ -766,3 +766,23 @@ func TestACommentIsNotPartOfAKey(t *testing.T) {
 		t.Errorf("a %d-byte comment adds %d to the estimate, want at most its file bytes", len(comment), extra)
 	}
 }
+
+// TestAReplaceTargetPastTheRecordCap: the records past the cap are not read, so a record whose
+// `replace` target is among them may be replaced, and it is dropped and counted rather than
+// listed as built.
+func TestAReplaceTargetPastTheRecordCap(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	var built strings.Builder
+	built.WriteString("version = 4\n")
+	built.WriteString("[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\nsource = \"" + cratesIO + "\"\n" +
+		"replace = \"idna 1.0.3 (git+https://code.example/idna#" + commit + ")\"\n\n")
+	for index := range maxRecordsPerFile {
+		built.WriteString("[[package]]\nname = \"p" + strconv.Itoa(index) + "\"\nversion = \"x\"\n")
+	}
+	built.WriteString(lockPackage("idna", "1.0.3", "git+https://code.example/idna#"+commit))
+	result := parseText(built.String())
+	if _, listed := entryNamed(result, "idna"); listed || !result.RecordCapReached || result.Dropped != maxRecordsPerFile {
+		t.Errorf("a replace target past the cap: idna listed %v, dropped %d, record cap %v, want idna dropped",
+			listed, result.Dropped, result.RecordCapReached)
+	}
+}

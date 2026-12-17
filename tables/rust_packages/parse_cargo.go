@@ -349,14 +349,14 @@ func parseCargo(data []byte) parseResult {
 		}
 		identity := record.name + "\x00" + record.version + "\x00" + record.source.Key
 		recordIdentities[index] = identity
-		replacedIdentities[identity] = replacedIdentities[identity] || replaced(record, edges)
+		replacedIdentities[identity] = replacedIdentities[identity] || replaced(record, edges, result.RecordCapReached)
 		uncleanIdentities[identity] = uncleanIdentities[identity] || !record.source.Clean
 	}
 	identities := map[string]int{}
 	merged, checksumDroppedAt := map[int]bool{}, map[int]bool{}
 	for index, record := range records {
 		identity := recordIdentities[index]
-		if replaced(record, edges) || replacedIdentities[identity] || !validName(record.name) {
+		if replaced(record, edges, result.RecordCapReached) || replacedIdentities[identity] || !validName(record.name) {
 			result.Dropped++
 			continue
 		}
@@ -429,8 +429,10 @@ func parseCargo(data []byte) parseResult {
 // replaced reports whether Cargo builds another package in a record's place: the record has a
 // `replace` and the file may have the package it names. Cargo applies a replacement only when
 // `lookup_id` finds its target, so a record whose target is certainly absent is built itself.
-func replaced(record cargoRecord, edges edgeIndex) bool {
-	return record.hasReplace && !edges.absent(record.replace)
+// When capped is set the records past the cap were not read and any of them may be the target,
+// so every record with a `replace` may be replaced.
+func replaced(record cargoRecord, edges edgeIndex, capped bool) bool {
+	return record.hasReplace && (capped || !edges.absent(record.replace))
 }
 
 // undeclaredVersion returns the format a file with no version is read as: "2" when every reading

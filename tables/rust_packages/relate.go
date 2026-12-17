@@ -208,7 +208,7 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 			}
 			// A manifest with [replace] is not resolved, so a replaced package means the lock file
 			// lags the manifests.
-			if replaced(records[found], index) {
+			if replaced(records[found], index, lock.RecordCapReached) {
 				unresolved()
 				return
 			}
