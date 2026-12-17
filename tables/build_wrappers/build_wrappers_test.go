@@ -248,10 +248,10 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/bin":     "/",
 		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": jarWith(t,
 			mavenBuildEntry, "version=3.9.6\n"),
-		m + "apache-maven-3.9.9/7f8e9d0c/bin":      "/",
+		m + "apache-maven-3.9.9/7f8e9d0c/bin/mvn":  "#!/bin/sh",
 		m + "apache-maven-3.9.9/7f8e9d0c/lib":      "/",
 		m + "apache-maven-3.9.9/7f8e9d0c/mvnw.url": "https://never.read.example.com/",
-		m + "corp-maven/0a0b0c0d/bin":              "/",
+		m + "corp-maven/0a0b0c0d/bin/mvn.cmd":      "@echo off",
 		m + "corp-maven/0a0b0c0d/lib/maven-core-3.9.11.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.11\n"),
 	}
@@ -281,8 +281,9 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		}
 	}
 	want := []string{
+		// The name states 8.4 and the files 8.3, so neither is reported.
+		"gradle   bin gradle-8.4-bin def456 1 0 home .gradle/wrapper/dists",
 		"gradle   bin gradle-8.8-bin mno345 1 0 home .gradle/wrapper/dists",
-		"gradle  8.3 bin gradle-8.4-bin def456 1 0 home .gradle/wrapper/dists",
 		"gradle  8.5  corp-gradle-8.5-a1b2 ghi789 1 1 home .gradle/wrapper/dists",
 		"gradle 8.5  bin gradle-8.5-bin  0 0 home .gradle/wrapper/dists",
 		"gradle 8.5 8.5 bin gradle-8.5-bin " + gradle85Hash + " 1 1 home .gradle/wrapper/dists",
@@ -338,7 +339,7 @@ func TestDistributionFilesThatDoNotSettleAVersion(t *testing.T) {
 		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-launcher-8.5.jar":        "",
 		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-launcher-8.5-extra.jar":  "",
 		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-base-services-8.5.jar":   jarWith(t, "other", ""),
-		m + "apache-maven-3.9.6/0a0b0c0d/bin":                                     "/",
+		m + "apache-maven-3.9.6/0a0b0c0d/bin/mvn":                                 "#!/bin/sh",
 		m + "apache-maven-3.9.6/0a0b0c0d/lib/maven-core-3.9.5.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.6\n"),
 	})
@@ -399,5 +400,172 @@ func TestAFolderBehindALinkIsReported(t *testing.T) {
 	if len(listed(rows)) != 0 || strings.Join(warnings(rows), "") !=
 		".gradle/wrapper/dists: "+warnSentences[projectscan.WarnSourceLinkRefused] {
 		t.Errorf("rows = %v", rows)
+	}
+}
+
+// homeRows runs the table on a home with the given layout and returns each listed row's columns,
+// joined by spaces and sorted, and the warnings.
+func homeRows(t *testing.T, layout map[string]string, columns ...string) ([]string, string) {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, layout)
+	return homeRowsIn(t, home, columns...)
+}
+
+func homeRowsIn(t *testing.T, home string, columns ...string) ([]string, string) {
+	t.Helper()
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var got []string
+	for _, r := range listed(rows) {
+		var values []string
+		for _, column := range columns {
+			values = append(values, r[column])
+		}
+		got = append(got, strings.Join(values, " "))
+	}
+	sort.Strings(got)
+	return got, strings.Join(warnings(rows), "\n")
+}
+
+// TestMavenLayouts: a bin directory is the only-script layout only when it has the command the
+// script runs, a jar layout reuses its one directory only when the archive is beside it, and
+// that directory's files are read whatever its name.
+func TestMavenLayouts(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
+	got, _ := homeRows(t, map[string]string{
+		// The jar's one directory is named bin, and its files state 3.9.6.
+		m + "apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6-bin.zip":                  "zip",
+		m + "apache-maven-3.9.6-bin/1a1a1a1a/bin/lib/maven-core-3.9.6.jar":                core("3.9.6"),
+		m + "apache-maven-3.9.6-bin/2b2b2b2b/bin":                                         "/",
+		m + "apache-maven-3.9.6-bin/2b2b2b2b/lib/maven-core-9.9.9.jar":                    core("9.9.9"),
+		m + "apache-maven-3.9.6-bin/2b2b2b2b/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": core("3.9.6"),
+		// The archive is gone, so the jar downloads it again and replaces the directory.
+		m + "apache-maven-3.9.6-bin/3c3c3c3c/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": core("3.9.6"),
+		// A tar.gz names the directory apache-maven-3.9.6-bin.tar.
+		m + "apache-maven-3.9.6-bin.tar/4d4d4d4d/apache-maven-3.9.6-bin.tar.gz": "tgz",
+		m + "apache-maven-3.9.6-bin.tar/4d4d4d4d/apache-maven-3.9.6/lib":        "/",
+		// An mvnd distribution the only-script mvnw moved into place.
+		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/bin/mvnd.sh": "#!/bin/sh",
+		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/mvn/bin":     "/",
+	}, "distribution_name", "distribution_hash", "distribution_version", "installed", "scan_complete")
+	want := []string{
+		"apache-maven-3.9.6-bin 1a1a1a1a 3.9.6 1 1",
+		"apache-maven-3.9.6-bin 2b2b2b2b  0 1",
+		"apache-maven-3.9.6-bin 3c3c3c3c 3.9.6 0 1",
+		"apache-maven-3.9.6-bin.tar 4d4d4d4d  1 1",
+		"maven-mvnd-1.0.2-darwin-aarch64 5e5e5e5e  1 1",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestMavenLinksAreUndecided: a command or archive that is a symbolic link, which the script and
+// the jar follow and this scan does not, leaves installed NULL.
+func TestMavenLinksAreUndecided(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	m := filepath.Join(home, ".m2", "wrapper", "dists")
+	homeLayout(t, home, map[string]string{
+		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin":                    "/",
+		".m2/wrapper/dists/apache-maven-3.9.6-bin/2b2b2b2b/apache-maven-3.9.6": "/",
+		"elsewhere": "",
+	})
+	for _, link := range []string{"apache-maven-3.9.6/1a1a1a1a/bin/mvn",
+		"apache-maven-3.9.6-bin/2b2b2b2b/apache-maven-3.9.6-bin.zip"} {
+		if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(m, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "1a1a1a1a  0,2b2b2b2b  0" ||
+		strings.Count(found, warnSentences[warnInstallUndecided]) != 1 ||
+		!strings.Contains(found, "[count=2]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestGradleVersionsThatDisagree: when the name and the files state different versions neither
+// is reported, a receipt whose baseVersion or jar name disagrees with its versionNumber lists no
+// version, and a file whose name only looks like a receipt jar does not make the jar ambiguous.
+func TestGradleVersionsThatDisagree(t *testing.T) {
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{}
+	add := func(hash, dir, jar, receipt string) {
+		name := "gradle-" + strings.TrimPrefix(dir, "gradle-") + "-bin"
+		if !strings.HasPrefix(dir, "gradle-8.6") {
+			name = "gradle-8.5-bin"
+		}
+		g = ".gradle/wrapper/dists/" + name + "/"
+		layout[g+hash+"/"+name+".zip.ok"] = ""
+		layout[g+hash+"/"+dir+"/lib/gradle-launcher-8.5.jar"] = ""
+		layout[g+hash+"/"+dir+"/lib/"+jar] = jarWith(t, gradleReceiptEntry, receipt)
+	}
+	add("aaa111", "gradle-8.5.1", "gradle-base-services-8.5.1.jar", "baseVersion=8.5.1\nversionNumber=8.5.1\n")
+	add("bbb222", "gradle-8.5", "gradle-base-services-8.4.jar", "baseVersion=8.4\nversionNumber=8.5\n")
+	add("ccc333", "gradle-8.5", "gradle-base-services-8.4.jar", "versionNumber=8.5\n")
+	add("ddd444", "gradle-8.5", "gradle-base-services-8.5.jar", "baseVersion=8.5\nversionNumber=8.5\n")
+	layout[".gradle/wrapper/dists/gradle-8.5-bin/ddd444/gradle-8.5/lib/gradle-base-services-8.5Xjar"] = ""
+	add("eee555", "gradle-8.6-rc-1", "gradle-base-services-8.6.jar", "baseVersion=8.6\nversionNumber=8.6-rc-1\n")
+	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
+		"scan_complete")
+	want := []string{"aaa111   1 0", "bbb222   1 0", "ccc333   1 0", "ddd444 8.5 8.5 1 1",
+		"eee555 8.6-rc-1 8.6-rc-1 1 1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") || !strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=3]") ||
+		strings.Contains(found, warnSentences[warnInstallUndecided]) {
+		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
+	}
+}
+
+// TestGradleUnreadContent: a lib that is a symbolic link is counted once, and a URL directory whose
+// listing refused a link and has no marker is installed 0 but incomplete, since its files were not
+// read.
+func TestGradleUnreadContent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	g := filepath.Join(home, ".gradle", "wrapper", "dists", "gradle-8.5-bin")
+	homeLayout(t, home, map[string]string{
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.ok": "",
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5":            "/",
+		".gradle/wrapper/dists/gradle-8.5-bin/bbb222/gradle-8.5":            "/",
+		"real-lib": "/",
+	})
+	for link, target := range map[string]string{"aaa111/gradle-8.5/lib": "real-lib", "bbb222/extra": "real-lib"} {
+		if err := os.Symlink(filepath.Join(home, target), filepath.Join(g, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111  0,bbb222 0 0" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestADistributionStoredElsewhereIsDescriptive: a URL directory on a network filesystem is
+// reported and not read, and the rows that were read stay complete.
+func TestADistributionStoredElsewhereIsDescriptive(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{g + "aaa111/gradle-8.5-bin.zip.part": "", g + "bbb222/gradle-8.5-bin.zip.part": ""}
+	homeLayout(t, home, layout)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams = projectscan.DefaultSeams()
+	remote := filepath.Join(filepath.FromSlash(g), "bbb222")
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == remote {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111 0 1" || !strings.Contains(found, warnSentences[warnDistsElsewhere]) {
+		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }

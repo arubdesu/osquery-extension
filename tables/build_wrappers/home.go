@@ -28,13 +28,15 @@ import (
 //     <MAVEN_USER_HOME>/wrapper/dists/<name>/<hash>, ~/.m2 by default (MavenWrapperMain), where
 //     <name> is the URL's file name without its extension and <hash> the hexadecimal
 //     URI.hashCode of the URL (PathAssembler). It keeps the downloaded file there and unpacks it
-//     beside it, and runs the one directory there, failing when there is more than one
+//     beside it, and runs the one directory there, failing when there is more than one, and
+//     downloading the file again and replacing the directory when the file is gone
 //     (Installer.createDist).
 //   - The only-script mvnw at maven-wrapper-3.3.4 makes <hash> the distribution itself: it
 //     unpacks the file in a temporary directory and moves its top directory to
 //     ~/.m2/wrapper/dists/<name>/<hash>, where <name> also drops -bin and <hash> is a 32-bit
-//     hash of the URL in hexadecimal, and runs it whenever that directory exists. mvnw.cmd names
-//     it by the SHA-256 of the URL instead.
+//     hash of the URL in hexadecimal, and runs it whenever that directory exists. It moves only a
+//     directory whose bin has the command it runs. mvnw.cmd names it by the SHA-256 of the URL
+//     instead.
 //
 // GRADLE_USER_HOME, the gradle.user.home system property, which a project's gradle.properties
 // can set, and MAVEN_USER_HOME relocate these folders. They exist only in the environment and
@@ -116,18 +118,20 @@ func distributionRows(scope projectscan.HomeScope) []row {
 }
 
 // folderScan is what reading one folder gathered: its rows, the findings that make every row of
-// the folder incomplete, and the findings about one directory, counted.
+// the folder incomplete, the descriptive findings about directories stored elsewhere, which do
+// not, and the findings about one directory, counted.
 type folderScan struct {
-	scope   projectscan.HomeScope
-	folder  homeFolder
-	path    string
-	entries []wrapperEntry
-	partial []bool
-	shared  []projectscan.Warning
-	dropped int
-	unsure  int
-	differ  int
-	stopped bool
+	scope       projectscan.HomeScope
+	folder      homeFolder
+	path        string
+	entries     []wrapperEntry
+	partial     []bool
+	shared      []projectscan.Warning
+	descriptive []projectscan.Warning
+	dropped     int
+	unsure      int
+	differ      int
+	stopped     bool
 }
 
 // folderRowsFor reads one folder and reports whether a stop ended it.
@@ -220,14 +224,16 @@ func (scan *folderScan) listingFindings(links int, truncated bool, limit int) {
 }
 
 // elsewhere probes a directory in the folder and reports whether it was not read because it is
-// stored elsewhere or the probe failed, noting why.
+// stored elsewhere or the probe failed, noting why. A directory stored elsewhere is out of scope,
+// as a project stored elsewhere is, so its finding is descriptive and leaves the rows that were
+// read complete.
 func (scan *folderScan) elsewhere(rel string) bool {
 	probe := seams.ProbeProject(scan.scope.Home, rel)
 	switch storage := fsscan.ClassifyError(probe); {
 	case storage == fsscan.ClassCloudPlaceholder,
 		(storage == fsscan.ClassNetworkFilesystem || storage == fsscan.ClassUserspaceFilesystem) &&
 			storage != scan.scope.Storage:
-		scan.shared = append(scan.shared, projectscan.Warning{Code: warnDistsElsewhere, Class: storage})
+		scan.descriptive = append(scan.descriptive, projectscan.Warning{Code: warnDistsElsewhere, Class: storage})
 		return true
 	case storage == fsscan.ClassNone, storage == fsscan.ClassAbsent,
 		storage == fsscan.ClassRefusedPath, storage == scan.scope.Storage, fsscan.IsNotDirectory(probe):
@@ -273,23 +279,16 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	dirs, links, truncated, err := listSubdirNames(home, hashRel, maxHashEntries)
 	listed := err == nil && links == 0 && !truncated
 	undecided := !listed
+	// unsure is set when installed or the version the files state is not established, and
+	// differs when names or files state different versions. Each counts a distribution once.
+	unsure, differs := false, false
 	var content distributionContent
 	// An mvnd distribution embeds a Maven whose version is not the distribution's, so its files
 	// are not read for one.
 	mvnd := entry.Tool == toolMvnd || slices.Contains(dirs, "mvn")
-	switch {
-	case scan.folder.tool == toolMaven && listed && slices.Contains(dirs, "bin"):
-		// The only-script layout: the directory is the distribution, which mvnw runs.
-		entry.Installed, undecided = "1", false
-		if !mvnd {
-			content = scan.mavenContent(hashRel, "")
-		}
-	case scan.folder.tool == toolMaven:
-		entry.Installed = installedBit(len(dirs) == 1)
-		if listed && len(dirs) == 1 && !mvnd {
-			content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
-		}
-	default:
+	if scan.folder.tool == toolMaven {
+		undecided, content = scan.mavenLayout(name, hashRel, dirs, listed, mvnd, &entry)
+	} else {
 		ok, markerUndecided := scan.gradleMarker(name, hashRel)
 		if scan.stopped {
 			return
@@ -300,8 +299,10 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 			launcher = content.launcher
 		}
 		// Without the marker Gradle downloads the distribution again, whatever the directory has.
+		// A listing that was refused or cut short still leaves its files unread.
 		switch {
 		case !ok && !markerUndecided:
+			unsure = undecided
 			undecided = false
 		case listed && len(dirs) == 1:
 			undecided = markerUndecided || content.launcherUndecided
@@ -315,25 +316,29 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	}
 	if undecided {
 		entry.Installed = ""
-		scan.unsure++
-		partial = true
+		unsure = true
 	}
 	switch {
 	case content.differs:
 		// The files contradict each other, so the name's version may be the wrong one as well.
 		entry.Version = ""
-		scan.differ++
-		partial = true
+		differs = true
 	case content.undecided:
-		scan.unsure++
-		partial = true
+		unsure = true
 	default:
 		entry.DistributionVersion = content.version
 	}
 	// The name's version and the files' version are two statements about one distribution. When
-	// they differ, the name's is not reported.
+	// they differ, neither is established, so neither is reported.
 	if entry.Version != "" && entry.DistributionVersion != "" && entry.Version != entry.DistributionVersion {
-		entry.Version = ""
+		entry.Version, entry.DistributionVersion = "", ""
+		differs = true
+	}
+	if unsure {
+		scan.unsure++
+		partial = true
+	}
+	if differs {
 		scan.differ++
 		partial = true
 	}
@@ -341,32 +346,108 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	scan.partial = append(scan.partial, partial)
 }
 
-// gradleMarker reports whether the URL directory has the `<file>.ok` marker Gradle creates, as a
-// regular file, and whether that is undecided: a candidate that is a symbolic link, which Gradle's
-// File.isFile follows and this scan does not, or that cannot be inspected. The marker's name is
-// the URL's file name and ".ok", and the file name is the distribution's name, or the name, a dot
-// and an extension with no dot.
-func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
-	if scan.stopped = !scan.scope.Continue(); scan.stopped {
-		return false, false
+// mavenCommands are the commands the only-script mvnw and mvnw.cmd run from bin at
+// maven-wrapper-3.3.4, mvn or mvnDebug for Maven and mvnd.sh or mvnd.cmd for mvnd, which they
+// require as a file in the directory they move into place.
+var mavenCommands = []string{"mvn", "mvnDebug", "mvnd.sh", "mvn.cmd", "mvnDebug.cmd", "mvnd.cmd"}
+
+// mavenLayout decides which wrapper wrote a Maven URL directory, sets installed, and reads the
+// version its files state. It returns whether installed is undecided.
+//
+//   - The only-script mvnw moves a directory whose bin has the command it runs to the URL
+//     directory, and runs it whenever the URL directory exists. A bin directory with one of
+//     mavenCommands as a regular file is this layout, and installed is 1.
+//   - The wrapper jar keeps the archive it downloaded, named by the URL's file name, beside the
+//     one directory it unpacks. It downloads the archive again, and replaces the directory, when
+//     the archive is gone, and fails when there is more than one directory
+//     (Installer.createDist). installed is 1 when there is exactly one directory and one archive
+//     as a regular file.
+//
+// Anything else is 0: the script runs a directory without a command, and the jar downloads again
+// or fails. A candidate command or archive that is a symbolic link, which Files.notExists and
+// `[ -f ]` follow and this scan does not, or that cannot be inspected, leaves installed undecided.
+func (scan *folderScan) mavenLayout(name, hashRel string, dirs []string, listed, mvnd bool,
+	entry *wrapperEntry) (bool, distributionContent) {
+	undecided := !listed
+	var content distributionContent
+	if listed && slices.Contains(dirs, "bin") {
+		commands, commandUndecided := scan.regularFiles(filepath.Join(hashRel, "bin"), func(entry string) bool {
+			return slices.Contains(mavenCommands, entry)
+		})
+		if scan.stopped {
+			return false, content
+		}
+		if commands > 0 {
+			entry.Installed = "1"
+			if !mvnd {
+				content = scan.mavenContent(hashRel, "")
+			}
+			return false, content
+		}
+		if commandUndecided {
+			return true, content
+		}
 	}
-	entries, truncated, err := listDirNames(scan.scope.Home, hashRel, maxHashEntries)
+	entry.Installed = "0"
+	if len(dirs) != 1 {
+		return undecided, content
+	}
+	archives, archiveUndecided := scan.regularFiles(hashRel, func(entry string) bool {
+		return archiveName(entry, name)
+	})
+	if scan.stopped {
+		return false, content
+	}
+	entry.Installed = installedBit(archives == 1)
+	undecided = undecided || archiveUndecided || archives > 1
+	if listed && !mvnd {
+		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
+	}
+	return undecided, content
+}
+
+// archiveName reports whether entry can be the URL's file name for a distribution directory
+// named name: the name, or the name, a dot and an extension with no dot, which may be empty, since
+// both wrappers name the directory by removing the text from the file name's last dot.
+func archiveName(entry, name string) bool {
+	if entry == name {
+		return true
+	}
+	extension, dotted := strings.CutPrefix(entry, name+".")
+	return dotted && !strings.Contains(extension, ".")
+}
+
+// gradleMarker reports whether the URL directory has the `<file>.ok` marker Gradle creates, as a
+// regular file, and whether that is undecided. The marker's name is the URL's file name and
+// ".ok" (Install.createDist).
+func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
+	markers, undecided := scan.regularFiles(hashRel, func(entry string) bool {
+		base, isMarker := strings.CutSuffix(entry, ".ok")
+		return isMarker && archiveName(base, name)
+	})
+	return markers > 0, undecided && markers == 0
+}
+
+// regularFiles counts the entries of dirRel that match and are regular files, and reports whether
+// a match is undecided: a symbolic link, which Java's File.isFile and Files.exists follow and this
+// scan does not, or an entry that cannot be inspected. A listing that fails or is cut short is
+// undecided.
+func (scan *folderScan) regularFiles(dirRel string, match func(string) bool) (count int, undecided bool) {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return 0, false
+	}
+	entries, truncated, err := listDirNames(scan.scope.Home, dirRel, maxHashEntries)
 	if err != nil || truncated {
-		return false, true
+		return 0, true
 	}
 	for _, entry := range entries {
-		base, isMarker := strings.CutSuffix(entry, ".ok")
-		if !isMarker {
-			continue
-		}
-		extension, dotted := strings.CutPrefix(base, name+".")
-		if base != name && (!dotted || strings.Contains(extension, ".")) {
+		if !match(entry) {
 			continue
 		}
 		if scan.stopped = !scan.scope.Continue(); scan.stopped {
-			return false, false
+			return 0, false
 		}
-		file, err := fsscan.OpenBeneath(scan.scope.Home, filepath.Join(hashRel, entry))
+		file, err := fsscan.OpenBeneath(scan.scope.Home, filepath.Join(dirRel, entry))
 		if err != nil {
 			undecided = true
 			continue
@@ -377,10 +458,10 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 		case err != nil:
 			undecided = true
 		case info.Mode().IsRegular():
-			ok = true
+			count++
 		}
 	}
-	return ok, undecided && !ok
+	return count, undecided
 }
 
 // installedBit is the installed column for a condition.
@@ -410,6 +491,7 @@ func listFailure(err error) projectscan.Warning {
 // rows turns what the folder gathered into rows, one finding of each kind.
 func (scan *folderScan) rows() []row {
 	findings := append([]projectscan.Warning(nil), scan.shared...)
+	findings = append(findings, scan.descriptive...)
 	for _, counted := range []struct {
 		code  warnCode
 		count int

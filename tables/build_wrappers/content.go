@@ -100,7 +100,7 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 	}
 	content.launcher = launchers == 1
 	for _, prefix := range receiptJarPrefixes {
-		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-\d.+.jar$`)
+		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-\d.+\.jar$`)
 		var jars []string
 		for _, name := range names {
 			if pattern.MatchString(name) {
@@ -128,8 +128,16 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 			content.undecided = true
 			return content
 		}
+		// Gradle's baseVersion is versionNumber without the text from its first hyphen, such as
+		// 8.6 for 8.6-rc-1, and the jar's name has the base version. A receipt without
+		// baseVersion is checked against the jar's name, which may have either.
 		jarVersion := strings.TrimSuffix(strings.TrimPrefix(jars[0], prefix+"-"), ".jar")
-		if base, set := values["baseVersion"]; set && base != jarVersion {
+		versionBase, _, _ := strings.Cut(version, "-")
+		if base, set := values["baseVersion"]; set {
+			if base != jarVersion || base != versionBase {
+				content.differs = true
+			}
+		} else if jarVersion != versionBase && jarVersion != version {
 			content.differs = true
 		}
 		if stated, named := strings.CutPrefix(inner, "gradle-"); named && stated != version {
