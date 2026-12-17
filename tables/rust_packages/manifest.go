@@ -24,6 +24,10 @@ const (
 	maxMemberListings  = 64
 	maxListingEntries  = 1000
 	defaultMemberValue = "0.0.0"
+	// maxGlobWork bounds the steps of matching members patterns against directory names in one
+	// workspace, each step one pattern character against one name character, so a crafted
+	// pattern cannot hold the scan between budget checks.
+	maxGlobWork = 1 << 24
 )
 
 // The values of the dependency_type column, in the order a package declared several ways takes
@@ -484,7 +488,8 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 		}
 		return workspaceResult{members: []member{{dir: ".", manifest: root}}}
 	}
-	finder := memberFinder{root: root, reader: reader, seen: map[string]bool{}}
+	finder := memberFinder{root: root, reader: reader, seen: map[string]bool{},
+		excludes: prefixSet(root.exclude), memberPrefixes: prefixSet(root.members)}
 	for _, pattern := range root.members {
 		dirs, verdict, stopped := finder.expand(pattern)
 		if stopped || verdict != manifestRead {
@@ -509,6 +514,19 @@ type memberFinder struct {
 	listings int
 	verdict  manifestVerdict
 	stopped  bool
+	// excludes and memberPrefixes are the exclude and members entries as clean slash-separated
+	// paths, and globWork the glob steps taken.
+	excludes, memberPrefixes map[string]bool
+	globWork                 int
+}
+
+// prefixSet returns paths as clean slash-separated paths.
+func prefixSet(entries []string) map[string]bool {
+	set := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		set[filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry)))] = true
+	}
+	return set
 }
 
 func (finder *memberFinder) result() workspaceResult {
@@ -601,16 +619,23 @@ func (finder *memberFinder) resolve(base, path string) (string, bool) {
 // excluded reports whether `exclude` covers dir and no `members` entry, as written, starts it,
 // comparing whole path components as Path::starts_with does.
 func (finder *memberFinder) excluded(dir string) bool {
-	covered := func(entries []string) bool {
-		for _, entry := range entries {
-			prefix := filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry)))
-			if prefix == "." || dir == prefix || strings.HasPrefix(dir, prefix+"/") {
+	// Each of dir's leading paths, itself included, is looked up, so the work is its depth.
+	covered := func(prefixes map[string]bool) bool {
+		if prefixes["."] {
+			return true
+		}
+		for prefix := dir; ; {
+			if prefixes[prefix] {
 				return true
 			}
+			slash := strings.LastIndexByte(prefix, '/')
+			if slash < 0 {
+				return false
+			}
+			prefix = prefix[:slash]
 		}
-		return false
 	}
-	return covered(finder.root.exclude) && !covered(finder.root.members)
+	return covered(finder.excludes) && !covered(finder.memberPrefixes)
 }
 
 // expand returns the directories a `members` pattern names, as members_paths does with the glob
@@ -655,6 +680,10 @@ func (finder *memberFinder) expand(pattern string) ([]string, manifestVerdict, b
 				return nil, manifestUnresolved, false
 			}
 			for _, name := range names {
+				finder.globWork += (len(component) + 1) * (len(name) + 1)
+				if finder.globWork > maxGlobWork {
+					return nil, manifestUnresolved, false
+				}
 				if globMatch(component, name) {
 					next = append(next, joinSlash(dir, name))
 				}
@@ -680,11 +709,13 @@ func joinSlash(dir, name string) string {
 // character) and literal characters, case-sensitively, as the glob crate's default options do.
 func globMatch(pattern, name string) bool {
 	nameRunes := []rune(name)
-	// matches[i] is whether the pattern so far matches the first i characters of the name.
+	// matches[i] is whether the pattern so far matches the first i characters of the name. The
+	// two rows are reused for each pattern character.
 	matches := make([]bool, len(nameRunes)+1)
+	next := make([]bool, len(nameRunes)+1)
 	matches[0] = true
 	for _, char := range pattern {
-		next := make([]bool, len(nameRunes)+1)
+		clear(next)
 		switch char {
 		case '*':
 			next[0] = matches[0]
@@ -696,7 +727,7 @@ func globMatch(pattern, name string) bool {
 				next[index] = matches[index-1] && (char == '?' || char == nameRunes[index-1])
 			}
 		}
-		matches = next
+		matches, next = next, matches
 	}
 	return matches[len(nameRunes)]
 }

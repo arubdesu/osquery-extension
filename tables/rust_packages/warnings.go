@@ -97,8 +97,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"packages installed with cargo install are not listed",
 	warnEntriesDropped: "entries in this Cargo.lock or install record have a name or version " +
 		"outside the Rust package grammar, longer than this table reports, or containing a known " +
-		"credential format, or are replaced through a [replace] table, whose replacement is " +
-		"listed in its place when the file records it, and are not listed",
+		"credential format, or are replaced through a [replace] table by a package the file " +
+		"may record, which is listed in its place, and are not listed",
 	warnValuesDropped: "values in this Cargo.lock or install record, a package's source, " +
 		"checksum, executables, profile, target or features, are outside their grammar, longer " +
 		"or more numerous than this table reports, or contain a known credential format, a " +

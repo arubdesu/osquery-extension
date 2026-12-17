@@ -174,7 +174,7 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 				return
 			}
 			name := records[found].name
-			if records[found].hasReplace {
+			if replaced(records[found], index) {
 				if found = index.resolve(records[found].replace); found < 0 {
 					unresolved()
 					return
@@ -289,6 +289,24 @@ func newEdgeIndex(records []cargoRecord) edgeIndex {
 		}
 	}
 	return index
+}
+
+// absent reports whether no record can be the one an ID names, so lookup_id finds none: no record
+// has its name, or its version, or, where every record of that name and version with a source has
+// a key, its source key.
+func (index edgeIndex) absent(id packageID) bool {
+	if len(index.versions[id.name]) == 0 {
+		return true
+	}
+	if !id.hasVersion {
+		return false
+	}
+	identity := id.name + "\x00" + id.version
+	if len(index.byVersion[identity]) == 0 {
+		return true
+	}
+	return id.hasSource && id.source.Key != "" && !index.unkeyed[identity] &&
+		len(index.byKey[identity+"\x00"+id.source.Key]) == 0
 }
 
 // resolve returns the record a dependency edge names, as lookup_id finds it: the one record with

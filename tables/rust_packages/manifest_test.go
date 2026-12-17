@@ -597,3 +597,39 @@ func TestMemberReadsPassTheStorageChecks(t *testing.T) {
 		}
 	}
 }
+
+// TestMembersPatternWorkIsBounded: a long members pattern matched against a directory of long
+// names, and many exclude entries checked against every directory patterns list, take bounded
+// time, and a pattern past the glob work bound leaves the workspace unresolved.
+func TestMembersPatternWorkIsBounded(t *testing.T) {
+	files := map[string]string{}
+	for number := range maxListingEntries {
+		files[fmt.Sprintf("%0100d/Cargo.toml", number)] = "[package]\nname = \"m\"\n"
+	}
+	root := cargoManifest{hasWorkspace: true, members: []string{strings.Repeat("*a", 40000)}}
+	start := time.Now()
+	found := findMembers(root, memoryReader(files, nil, 100))
+	if found.verdict != manifestUnresolved || time.Since(start) > 2*time.Second {
+		t.Errorf("a long pattern: verdict = %d after %v, want unresolved quickly", found.verdict, time.Since(start))
+	}
+	// Every listed directory is excluded, so each of the 60 patterns checks all 1,000 again.
+	excludes := make([]string, 0, 50000+maxListingEntries)
+	for number := range 50000 {
+		excludes = append(excludes, fmt.Sprintf("x/%d", number))
+	}
+	files = map[string]string{}
+	for number := range maxListingEntries {
+		files[fmt.Sprintf("%d/Cargo.toml", number)] = "[package]\nname = \"m\"\nversion = \"1.0.0\"\n"
+		excludes = append(excludes, strconv.Itoa(number))
+	}
+	patterns := make([]string, 60)
+	for index := range patterns {
+		patterns[index] = "*"
+	}
+	root = cargoManifest{hasWorkspace: true, members: patterns, exclude: excludes}
+	start = time.Now()
+	found = findMembers(root, memoryReader(files, nil, 100000))
+	if elapsed := time.Since(start); elapsed > 2*time.Second || found.verdict != manifestRead || len(found.members) != 0 {
+		t.Errorf("many excludes: %+v after %v, want no member, quickly", found, elapsed)
+	}
+}

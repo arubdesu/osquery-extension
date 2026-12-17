@@ -331,8 +331,9 @@ func parseCargo(data []byte) parseResult {
 	// records, so none is reported.
 	identities := map[string]int{}
 	merged := map[int]bool{}
+	edges := newEdgeIndex(records)
 	for index, record := range records {
-		if record.hasReplace || !validName(record.name) {
+		if replaced(record, edges) || !validName(record.name) {
 			result.Dropped++
 			continue
 		}
@@ -394,6 +395,13 @@ func parseCargo(data []byte) parseResult {
 	}
 	result.records = records
 	return finish(result)
+}
+
+// replaced reports whether Cargo builds another package in a record's place: the record has a
+// `replace` and the file may have the package it names. Cargo applies a replacement only when
+// `lookup_id` finds its target, so a record whose target is certainly absent is built itself.
+func replaced(record cargoRecord, edges edgeIndex) bool {
+	return record.hasReplace && !edges.absent(record.replace)
 }
 
 // undeclaredVersion returns the format a file with no version is read as: "2" when every reading

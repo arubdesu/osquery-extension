@@ -44,8 +44,8 @@ func TestFormatVersions(t *testing.T) {
 		}
 		if got == "read" {
 			entry, _ := entryNamed(result, "idna")
-			if entry.LockfileVersion != "4" && entry.LockfileVersion != "3" {
-				t.Errorf("version = %s: lockfile_version %q", declared, entry.LockfileVersion)
+			if want := map[string]string{"3": "3", "4": "4", "0x4": "4"}[declared]; entry.LockfileVersion != want {
+				t.Errorf("version = %s: lockfile_version %q, want %q", declared, entry.LockfileVersion, want)
 			}
 		}
 	}
@@ -197,6 +197,13 @@ func TestReplacedPackagesAreDropped(t *testing.T) {
 			strings.Repeat("a", 40)+"\"\n"))
 	if result.Malformed || result.Dropped != 1 || len(result.Entries) != 1 || result.Entries[0].Kind != kindGit {
 		t.Errorf("result = %+v, want the git replacement listed and the replaced package dropped", result)
+	}
+	// Cargo applies a replacement only when it finds the target, so a package whose target the
+	// file does not have is built, and listed.
+	result = parseText(cargoLock(strings.Replace(registryPackage("demo", "1.0.0"), "checksum = \""+
+		testChecksum+"\"\n", "replace = \"demo 2.0.0\"\n", 1)))
+	if entry, found := entryNamed(result, "demo"); result.Malformed || result.Dropped != 0 || !found || entry.Kind != kindRemote {
+		t.Errorf("result = %+v, want a package whose replacement is absent listed", result)
 	}
 }
 
