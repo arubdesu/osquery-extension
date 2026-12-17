@@ -1090,3 +1090,23 @@ func TestATableOutsideTheSubsetDoesNotHideAValueCargoRefuses(t *testing.T) {
 		}
 	}
 }
+
+// TestADeclarationWithNoLockEdge: a package the manifest declares that the member's record has no
+// edge to means the lock file lags the manifest, so it is unresolved rather than indirect.
+func TestADeclarationWithNoLockEdge(t *testing.T) {
+	lockData := cargoLock(
+		lockPackage("app", "0.1.0", "", "serde_json 1.0.0 ("+cratesIO+")"),
+		lockPackage("serde_json", "1.0.0", cratesIO, "memchr 2.7.0 ("+cratesIO+")"),
+		lockPackage("memchr", "2.7.0", cratesIO))
+	manifest := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nserde_json = \"1\"\n"
+	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+	if !lock.related || got["memchr@2.7.0"] != "indirect/" || got["serde_json@1.0.0"] != "direct_root/prod" {
+		t.Errorf("agreeing files: rows = %v, findings = %v, want memchr indirect", got, lock.manifestFindings)
+	}
+	lock, got = related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest +
+		"memchr = \"2\"\n"}, nil, 100))
+	if lock.related || got["memchr@2.7.0"] != "/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("a declaration with no edge: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
+	}
+}

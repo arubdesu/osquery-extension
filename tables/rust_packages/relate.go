@@ -221,6 +221,15 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 			relationship = relationshipDirectRoot
 		}
 		kindsByName := declaredKinds(workspaceMember.manifest)
+		// Cargo writes the lock file from a resolve of every feature and platform, so each package
+		// the member declares has an edge from it. A declaration with no edge means the lock file
+		// lags the manifest, and the package's relationship is not established.
+		for name := range kindsByName {
+			if perName[name] == 0 {
+				unresolved()
+				return
+			}
+		}
 		for _, dependency := range targets {
 			if relationships[dependency.record] != relationshipDirectRoot {
 				relationships[dependency.record] = relationship
