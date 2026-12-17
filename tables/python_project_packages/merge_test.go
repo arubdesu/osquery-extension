@@ -3320,6 +3320,46 @@ func TestMergeAfterEntryCap(t *testing.T) {
 	}
 }
 
+// TestUVMergeAfterEntryCap: a uv.lock record of an already-listed artifact that comes after the
+// entry cap is still merged into it, so a production declaration of the later record makes the
+// entry prod, while a new package past the cap is not listed.
+func TestUVMergeAfterEntryCap(t *testing.T) {
+	hash := "sha256:" + strings.Repeat("a", 64)
+	demo := func(index string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { registry = " +
+			"\"https://example.com/" + index + "\" }\nsdist = { url = \"https://example.com/demo-1.0.tar.gz\", " +
+			"hash = \"" + hash + "\" }\n\n"
+	}
+	var built strings.Builder
+	built.WriteString(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
+		"source = { virtual = \".\" }\ndependencies = [{ name = \"demo\", version = \"1.0\", "+
+		"source = { registry = \"https://example.com/b\" } }]\n[package.dev-dependencies]\n"+
+		"dev = [{ name = \"demo\", version = \"1.0\", source = { registry = \"https://example.com/a\" } }]\n\n",
+		demo("a")))
+	filler := func(name string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"1.0\"\n" +
+			"source = { registry = \"https://pypi.org/simple\" }\n\n"
+	}
+	for index := range maxEntriesPerFile {
+		built.WriteString(filler("p" + strconv.Itoa(index)))
+	}
+	built.WriteString(demo("b"))
+	built.WriteString(filler("late"))
+	result := parseUV([]byte(built.String()))
+	entries := byName(result)
+	found := entries["demo@1.0"]
+	if result.Malformed || result.TooManyValues || !result.Truncated ||
+		len(result.Entries) != maxEntriesPerFile || found.DependencyType != dependencyTypeProd ||
+		!slices.Equal(found.Groups, []string{"dev"}) {
+		t.Errorf("malformed %v, too many values %v, truncated %v, %d entries, demo %+v, "+
+			"want demo prod in dev", result.Malformed, result.TooManyValues, result.Truncated,
+			len(result.Entries), found)
+	}
+	if _, listed := entries["late@1.0"]; listed {
+		t.Errorf("late listed past the entry cap")
+	}
+}
+
 // TestPipenvHashesObject: pipenv joins an index package's `hashes` with Python's `join`, which
 // reads an object's names, so an object lists the package with its names as the hashes.
 func TestPipenvHashesObject(t *testing.T) {

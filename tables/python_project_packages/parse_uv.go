@@ -2396,10 +2396,9 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			known = true
 		}
 	}
+	// Past the entry cap the collector still merges a record of an already-listed artifact and
+	// refuses a new one, so every record is offered to it.
 	for index, read := range packages {
-		if gathered.result.Truncated {
-			return
-		}
 		if own[index] || read.version == "" {
 			continue
 		}
