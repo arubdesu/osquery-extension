@@ -2155,7 +2155,8 @@ func uvReplacedKeys(names []string, position func(string) (int, bool)) (dropped,
 // appears in the document. It reads the decoder's key list, which is in document order, once and
 // only when a table has two keys that normalize to one name. A package is told apart by counting
 // the `[[package]]` headers, so the order is not known when the packages are written another way,
-// such as an inline array, and the count differs from the packages decoded.
+// such as an inline array, and the count differs from the packages decoded, while the manifest's
+// keys, which no other path has, keep their order.
 type uvKeyOrder struct {
 	meta      *toml.MetaData
 	array     string
@@ -2203,7 +2204,9 @@ func (order *uvKeyOrder) position(path uvKeyPath) (int, bool) {
 		order.read = true
 		order.index()
 	}
-	if !order.known {
+	// The manifest's keys are told apart by their path alone, so their order does not depend on
+	// how the packages are written.
+	if !order.known && path.element >= 0 {
 		return 0, false
 	}
 	at, found := order.positions[path]

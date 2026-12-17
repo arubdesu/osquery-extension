@@ -80,6 +80,23 @@ func TestUVManifestGroupKeysThatNormalizeAlike(t *testing.T) {
 	}
 }
 
+// TestUVManifestGroupKeysWithInlinePackages: the manifest's keys are found in the decoder's key list
+// whatever form the packages take, so with packages written as an inline array the later of two
+// manifest group keys that normalize alike is still the root's.
+func TestUVManifestGroupKeysWithInlinePackages(t *testing.T) {
+	data := []byte("version = 1\nrevision = 3\nrequires-python = \">=3.9\"\npackage = [" +
+		`{ name = "a", version = "1.0", source = { registry = "https://pypi.org/simple" } }, ` +
+		`{ name = "b", version = "1.0", source = { registry = "https://pypi.org/simple" } }]` + "\n\n" +
+		"[manifest.dependency-groups]\nDev = [{ name = \"a\" }]\ndev = [{ name = \"b\" }]\n")
+	result := parseUV(data)
+	entries := byName(result)
+	if result.Malformed || result.Unchecked != 0 ||
+		entries["b@1.0"].Relationship != relationshipDirectRoot ||
+		entries["a@1.0"].Relationship != relationshipIndirect {
+		t.Errorf("%+v, want b direct, a indirect and the file read", result)
+	}
+}
+
 // TestUVGroupKeysOrderUnknown: packages written as an inline array have no `[[package]]` headers
 // to tell them apart in the decoder's key list, so which of two keys that normalize to one name uv
 // keeps is not known. Both lists are kept as ones that may declare nothing: the file is unchecked
