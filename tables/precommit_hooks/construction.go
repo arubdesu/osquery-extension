@@ -48,13 +48,15 @@ type construction struct {
 	retagged map[*yaml.Node]bool
 	// constructed has the mappings and sequences already reached.
 	constructed map[*yaml.Node]bool
-	// tags has the resolved tag of each long scalar typed so far, and of each anchored quoted or
-	// block scalar, whose typing reads the source after its anchor, comments included. constructs
-	// has each long scalar and tag it was checked against, its own tag or that of a mapping that
+	// scalars has the resolved tag of each scalar typed so far whose typing runs a resolver's
+	// pattern or reads the source, and whether its constructor accepted its text. constructs has
+	// each other scalar and tag its constructor accepted, an explicit tag or that of a mapping that
 	// leads to it. So a scalar that aliases or merge keys reach many times is typed once and
-	// checked once for each tag, as PyYAML constructs an anchored node once. Any other short
-	// scalar costs no more to type and check again.
-	tags       map[*yaml.Node]string
+	// checked once for each tag, as PyYAML constructs an anchored node once, and the work a merge
+	// key bomb costs is the pairs the work budget counts. A plain scalar whose first character no
+	// resolver is registered for is a string, which is typed and checked with no work, and is not
+	// kept, so a dense document keeps no entry for each of its words.
+	scalars    map[*yaml.Node]typedScalar
 	constructs map[checkedScalar]bool
 	// root is the document's root node, and emptyPlaces has where each empty plain scalar in it
 	// is, filled the first time one is needed.
@@ -74,17 +76,42 @@ type construction struct {
 	// work counts the pairs flattened and constructed, and scanned the mapping keys the reader's
 	// lookups compared, each against maxKeysScanned.
 	work, scanned int
-	// longTypings and longChecks count the long scalars typed and checked, and sourceReads the
+	// typings and checks count the scalars typed and the constructors run, and sourceReads the
 	// scalars whose source was read for a non-specific tag, which tests read to show each is typed
 	// and checked once.
-	longTypings, longChecks, sourceReads int
+	typings, checks, sourceReads int
 }
 
-// checkedScalar is a long scalar and the tag it was checked against.
+// checkedScalar is a scalar and the tag its constructor accepted it for.
 type checkedScalar struct {
 	node *yaml.Node
 	tag  string
 }
+
+// typedScalar is a scalar's resolved tag, an index into resolvedTags, and whether its
+// constructor accepted its text for that tag.
+type typedScalar struct {
+	tag     uint8
+	checked bool
+}
+
+// resolvedTags are the tags tagOf resolves a scalar with no explicit tag to.
+var resolvedTags = [...]string{"!!str", "!!null", "!!bool", "!!float", "!!int", mergeTag,
+	"!!timestamp", valueTag, yamlTag}
+
+// resolvedTag returns the index of a tag in resolvedTags, and whether it is there.
+func resolvedTag(tag string) (uint8, bool) {
+	for index, known := range resolvedTags {
+		if known == tag {
+			return uint8(index), true
+		}
+	}
+	return 0, false
+}
+
+// resolverStarts are the first characters PyYAML 6.0.3 registers an implicit resolver for
+// (resolver.py). A plain scalar that starts with any other character is a string.
+const resolverStarts = "yYnNtTfFoO-+0123456789.<~=!&*"
 
 // pairList is one Python list of (key, value) pairs, written as key and value nodes in turn.
 // flatten_mapping deletes from it in place, and binds the mapping to a new list when it merges.
@@ -143,15 +170,39 @@ type errLimit struct{ limit int }
 
 func (err errLimit) Error() string { return "pre-commit configuration past this scan's limits" }
 
-// longScalar is the length past which a scalar's tag is memoized.
-const longScalar = 32
-
 func newConstruction(data []byte) *construction {
 	return &construction{data: data, pairs: map[*yaml.Node]*pairList{},
 		retagged: map[*yaml.Node]bool{}, constructed: map[*yaml.Node]bool{},
-		tags: map[*yaml.Node]string{}, constructs: map[checkedScalar]bool{},
+		scalars: map[*yaml.Node]typedScalar{}, constructs: map[checkedScalar]bool{},
 		explicit:     map[*yaml.Node]string{},
 		scalarValues: map[*yaml.Node]string{}}
+}
+
+// sized gives the construction room for the scalars of a document whose typing is kept, so the
+// table is allocated once rather than grown.
+func (build *construction) sized(document *yaml.Node) *construction {
+	build.scalars = make(map[*yaml.Node]typedScalar, keptScalars(document))
+	return build
+}
+
+// keptScalars counts the scalars under a node that tagOf keeps a tag for: every scalar but a
+// non-empty plain one whose first character no resolver is registered for. Aliases are not
+// followed. checkAnchors has bounded the depth.
+func keptScalars(node *yaml.Node) int {
+	switch {
+	case node == nil || node.Kind == yaml.AliasNode:
+		return 0
+	case node.Kind == yaml.ScalarNode:
+		if !plain(node) || node.Value == "" || strings.IndexByte(resolverStarts, node.Value[0]) >= 0 {
+			return 1
+		}
+		return 0
+	}
+	count := 0
+	for _, child := range node.Content {
+		count += keptScalars(child)
+	}
+	return count
 }
 
 // charge counts work, and returns errLimit once maxKeysScanned is spent.
@@ -193,15 +244,8 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 	tag := build.tagOf(node)
 	switch node.Kind {
 	case yaml.ScalarNode:
-		if build.constructs[checkedScalar{node, tag}] {
-			return nil
-		}
-		if !build.scalarConstructs(node.Value, tag) {
+		if !build.checkScalar(node, tag) {
 			return malformedAt(node)
-		}
-		if len(node.Value) > longScalar {
-			build.constructs[checkedScalar{node, tag}] = true
-			build.longChecks++
 		}
 		return nil
 	case yaml.MappingNode:
@@ -209,7 +253,7 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 			// construct_scalar reads a mapping as the value of its first `=` key, and constructs
 			// none of its pairs, so the mapping is hashable. construct_yaml_timestamp then
 			// matches node.value, a list, and raises TypeError. A mapping already constructed is
-			// not constructed again, and a long scalar that many such mappings lead to is checked
+			// not constructed again, and a scalar that many such mappings lead to is checked
 			// once for each tag.
 			if _, seen := build.scalarValues[node]; seen {
 				return nil
@@ -221,14 +265,8 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 			if tag == "!!timestamp" {
 				return malformedAt(node)
 			}
-			if !build.constructs[checkedScalar{value, tag}] {
-				if !build.scalarConstructs(value.Value, tag) {
-					return malformedAt(node)
-				}
-				if len(value.Value) > longScalar {
-					build.constructs[checkedScalar{value, tag}] = true
-					build.longChecks++
-				}
+			if !build.checkScalar(value, tag) {
+				return malformedAt(node)
 			}
 			build.scalarValues[node] = value.Value
 			return nil
@@ -252,6 +290,31 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 		*queue = append(*queue, node)
 	}
 	return nil
+}
+
+// checkScalar reports whether the constructor for tag accepts a scalar's text, running it once
+// for each scalar and tag. A string or null constructor accepts any text. A refusal is not kept,
+// as it refuses the file.
+func (build *construction) checkScalar(node *yaml.Node, tag string) bool {
+	if tag == "!!str" || tag == "!!null" {
+		return true
+	}
+	typed, own := build.scalars[node]
+	own = own && resolvedTags[typed.tag] == tag
+	if (own && typed.checked) || build.constructs[checkedScalar{node, tag}] {
+		return true
+	}
+	build.checks++
+	if !build.scalarConstructs(node.Value, tag) {
+		return false
+	}
+	if own {
+		typed.checked = true
+		build.scalars[node] = typed
+	} else {
+		build.constructs[checkedScalar{node, tag}] = true
+	}
+	return true
 }
 
 // fill resumes a container's constructor: a mapping's pairs after flatten_mapping, a sequence's
@@ -437,8 +500,9 @@ func (build *construction) collect(merge []*yaml.Node, seen map[any]struct{},
 		return append(merge, items...), seen
 	}
 	if seen == nil {
-		seen = map[any]struct{}{}
+		seen = make(map[any]struct{}, len(items)/2)
 	}
+	merge = slices.Grow(merge, len(items))
 	for index := 0; index+1 < len(items); index += 2 {
 		identity := build.keyIdentity(items[index])
 		if _, merged := seen[identity]; !merged {
@@ -483,22 +547,22 @@ func (build *construction) tagOf(node *yaml.Node) string {
 	if node.Kind != yaml.ScalarNode || node.Style&yaml.TaggedStyle != 0 {
 		return node.ShortTag()
 	}
-	if tag, typed := build.tags[node]; typed {
-		return tag
+	if typed, found := build.scalars[node]; found {
+		return resolvedTags[typed.tag]
 	}
 	tag, isPlain := "!!str", plain(node)
 	switch {
+	case isPlain && node.Value != "" && strings.IndexByte(resolverStarts, node.Value[0]) < 0:
+		return tag
 	case isPlain && node.Value == "" && build.emptyNonSpecific(node):
 	case isPlain || build.nonSpecific(node):
 		tag = implicitTag(node.Value)
 	}
-	if len(node.Value) > longScalar {
-		build.tags[node] = tag
-		build.longTypings++
-	} else if !isPlain || node.Value == "" {
-		// A scalar whose tag is read from the source is typed once, however many aliases or
-		// merge keys reach it, its own anchor or a mapping's around it.
-		build.tags[node] = tag
+	// The tag is kept, so the patterns and the source are read once for each scalar, however
+	// many aliases or merge keys reach it, its own anchor or a mapping's around it.
+	build.typings++
+	if index, known := resolvedTag(tag); known {
+		build.scalars[node] = typedScalar{tag: index}
 	}
 	return tag
 }

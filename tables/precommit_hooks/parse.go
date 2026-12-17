@@ -198,7 +198,7 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 	}
 	// The document is constructed as PyYAML 6.0.3 does, and again as 6.0.4 does when it has a
 	// merge key, the only thing whose construction the two versions differ in.
-	builds := []*construction{newConstruction(data)}
+	builds := []*construction{newConstruction(data).sized(document)}
 	reader := configReader{builds: builds}
 	*ran = builds
 	errs := []error{builds[0].run(document)}
@@ -206,7 +206,7 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		return configResult{Truncated: true, TruncatedLimit: limit}
 	}
 	if builds[0].merged {
-		latest := newConstruction(data)
+		latest := newConstruction(data).sized(document)
 		latest.dedupe = true
 		reader.builds = append(reader.builds, latest)
 		*ran = reader.builds

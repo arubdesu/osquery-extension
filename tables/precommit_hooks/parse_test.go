@@ -483,7 +483,7 @@ func utf16Config() string {
 }
 
 // TestAliasesAreCheckedOnce: a long plain scalar that many hooks name through an alias is typed
-// and checked once, and an anchored merge sequence that many mappings merge is charged to the work budget,
+// once, as is every other scalar, and checked once, and an anchored merge sequence that many mappings merge is charged to the work budget,
 // which stops the parse.
 func TestAliasesAreCheckedOnce(t *testing.T) {
 	var config strings.Builder
@@ -501,9 +501,9 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := reader.read(document); err != nil || len(reader.result.Entries) != 1300 ||
-		build.longTypings != 1 {
-		t.Errorf("read = %v, %d hooks, long scalars typed %d times, want 1300 hooks and once", err,
-			len(reader.result.Entries), build.longTypings)
+		build.typings > distinctScalars(document) {
+		t.Errorf("read = %v, %d hooks, %d typings for %d scalars, want 1300 hooks and one each",
+			err, len(reader.result.Entries), build.typings, distinctScalars(document))
 	}
 	// A long integer that many aliases name is checked once, as PyYAML constructs it once.
 	hex := "long: &n 0x" + strings.Repeat("f", 60000) + "\nrepos:\n- repo: local\n  hooks:\n" +
@@ -513,10 +513,11 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	build = newConstruction([]byte(hex))
-	if err := build.run(document); err != nil || build.longChecks != 1 {
-		t.Errorf("run = %v, long scalars checked %d times, want once", err, build.longChecks)
+	if err := build.run(document); err != nil || build.checks != 1 {
+		t.Errorf("run = %v, %d constructor checks, want one", err, build.checks)
 	}
-	// A long scalar that alternating tags reach is checked once for each tag.
+	// A long string that alternating tags reach is checked once as an integer, and needs no
+	// check as a string.
 	alternating := "long: &n '0x" + strings.Repeat("f", 60000) + "'\nx: [" +
 		strings.Repeat("!!int {=: *n}, *n, ", 1000) + "*n]\nrepos: []\n"
 	document, err = loadDocument([]byte(alternating))
@@ -524,8 +525,8 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	build = newConstruction([]byte(alternating))
-	if err := build.run(document); err != nil || build.longChecks != 2 {
-		t.Errorf("run = %v, long scalars checked %d times, want twice", err, build.longChecks)
+	if err := build.run(document); err != nil || build.checks != 1 {
+		t.Errorf("run = %v, %d constructor checks, want one", err, build.checks)
 	}
 	merged := "sources: &s [" + strings.Repeat("{},", 16000) + "{}]\nmerged: [" +
 		strings.Repeat("{<<: *s},", 9000) + "{}]\nrepos: []\n"

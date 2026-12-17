@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"gopkg.in/yaml.v3"
 )
 
 // maxBytesPerInputByte bounds what a parse allocates for each byte of the file. yaml.v3 builds a
@@ -39,6 +41,8 @@ func TestParseAllocationIsBounded(t *testing.T) {
 	}{
 		"flow sequence":  {dense("x: [", "a,", "a", "]\nrepos: []\n"), listed},
 		"block sequence": {dense("x:\n", "- a\n", "", "repos: []\n"), listed},
+		// Each scalar a resolver pattern types keeps its tag, in a table sized once.
+		"flow sequence of integers": {dense("x: [", "1,", "1", "]\nrepos: []\n"), listed},
 		"hooks": {dense("repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n",
 			"  - id: a\n", "", ""), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == maxEntriesPerFile
@@ -240,5 +244,59 @@ func TestAliasedHookValuesAreCheckedOnce(t *testing.T) {
 			t.Errorf("merge %v: truncated %v after %v, want truncated within 2s", merge,
 				result.Truncated, elapsed)
 		}
+	}
+}
+
+// smallScalarMergeBomb is mappings that merge an anchored mapping of short timestamp, integer,
+// float and boolean scalars through doubling merge keys, so about a million merged pairs name a
+// dozen scalars, each of 32 bytes or less.
+func smallScalarMergeBomb() string {
+	return "v: &v 2024-01-01 00:00:00.12345 +01:00\na: &a {*v: *v, 0x_1f: 1_000.5, 2024-02-02: yes, " +
+		"+1_2: .5e+3, on: 0b1_0}\n" + doublingMerges(16) + "x1: {<<: *m16}\nx2: {<<: *m16}\n" +
+		"x3: {<<: *m16}\nrepos: []\n"
+}
+
+// distinctScalars counts the scalar nodes a document is written with, each alias counted as the
+// node it names.
+func distinctScalars(node *yaml.Node) int {
+	if node == nil || node.Kind == yaml.AliasNode {
+		return 0
+	}
+	count := 0
+	if node.Kind == yaml.ScalarNode {
+		count++
+	}
+	for _, child := range node.Content {
+		count += distinctScalars(child)
+	}
+	return count
+}
+
+// TestSmallScalarMergeBombIsTypedOncePerNode: short scalars that aliases and merge keys visit
+// about a million times are each typed once and checked once for each tag, so the work a merge
+// key bomb costs is the pairs the work budget counts and not a typing and a constructor for each,
+// and the parse stops at the budget well within a second.
+func TestSmallScalarMergeBombIsTypedOncePerNode(t *testing.T) {
+	data := []byte(smallScalarMergeBomb())
+	document, err := loadDocument(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	distinct := distinctScalars(document)
+	var builds []*construction
+	start := time.Now()
+	result := parseDocument(data, &builds)
+	elapsed := time.Since(start)
+	if !result.Truncated || result.TruncatedLimit != maxKeysScanned || len(builds) == 0 {
+		t.Fatalf("result %+v, want the work budget reached", result)
+	}
+	for version, build := range builds {
+		if build.typings > distinct || build.checks > distinct {
+			t.Errorf("construction %d: %d typings and %d checks for %d scalars, want at most one each",
+				version, build.typings, build.checks, distinct)
+		}
+	}
+	if !raceEnabled && elapsed > time.Second {
+		t.Errorf("parse took %v", elapsed)
 	}
 }
