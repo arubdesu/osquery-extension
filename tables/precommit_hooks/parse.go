@@ -80,7 +80,9 @@ var (
 		`|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$`)
 	yamlIntRe = regexp.MustCompile(`^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)` +
 		`|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$`)
-	yamlNullRe      = regexp.MustCompile(`^(?:~|null|Null|NULL|)$`)
+	// The null resolver also matches the empty string, which implicitTag decides before any
+	// pattern, as PyYAML picks resolvers by the first character and the empty string has none.
+	yamlNullRe      = regexp.MustCompile(`^(?:~|null|Null|NULL)$`)
 	yamlTimestampRe = regexp.MustCompile(`^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]` +
 		`|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]` +
 		`:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$`)
@@ -225,14 +227,18 @@ func textMode(data []byte) []byte {
 // asYAML11 rewrites a `%YAML 1.2` directive in the prologue as `%YAML 1.1`, the same length, so
 // line numbers are unchanged. libyaml, which PyYAML's CSafeLoader uses, accepts a 1.1 or 1.2
 // directive and PyYAML types the document by YAML 1.1 either way, while yaml.v3 refuses 1.2. The
-// prologue is the lines before the document: blank lines, comments and directives. The data is
-// copied once, only when it has such a directive.
+// prologue is the lines before the document: blank lines, comments and directives, each ended by
+// any of the line breaks libyaml and yaml.v3 count. The data is copied once, only when it has
+// such a directive.
 func asYAML11(data []byte) []byte {
 	var rewritten []byte
 	for offset := 0; offset < len(data); {
-		end := bytes.IndexByte(data[offset:], '\n')
+		end := bytes.IndexAny(data[offset:], lineBreaks)
+		breakSize := 1
 		if end < 0 {
 			end = len(data) - offset
+		} else {
+			_, breakSize = utf8.DecodeRune(data[offset+end:])
 		}
 		line := data[offset : offset+end]
 		trimmed := bytes.TrimLeft(line, " \t\r")
@@ -252,7 +258,7 @@ func asYAML11(data []byte) []byte {
 			offset = len(data)
 			continue
 		}
-		offset += end + 1
+		offset += end + breakSize
 	}
 	if rewritten == nil {
 		return data
@@ -472,7 +478,9 @@ func (reader *configReader) isMapping(node *yaml.Node) bool {
 
 // stringValue returns a node's text when PyYAML constructs it as a Python str, which is what
 // cfgv.check_string requires: a scalar, or a mapping tagged !!str, which construct_scalar reads
-// through its `=` key.
+// through its `=` key. The text is the one recorded when the mapping was constructed, which is
+// what PyYAML returns for every alias to it. yaml.load constructs every node the reader reaches,
+// and a mapping with no recorded text is read through its `=` key as it is now.
 func (reader *configReader) stringValue(node *yaml.Node) (string, bool) {
 	node = resolve(node)
 	if node == nil || reader.build.tagOf(node) != "!!str" {
@@ -482,6 +490,9 @@ func (reader *configReader) stringValue(node *yaml.Node) (string, bool) {
 	case yaml.ScalarNode:
 		return node.Value, true
 	case yaml.MappingNode:
+		if text, constructed := reader.build.scalarValues[node]; constructed {
+			return text, true
+		}
 		text, err := reader.build.valueText(node)
 		return text, err == nil
 	}

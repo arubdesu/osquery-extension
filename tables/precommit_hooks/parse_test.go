@@ -45,6 +45,22 @@ func TestParseConfigLists(t *testing.T) {
 		{"extra keys", "ci: {autofix: true}\nunknown_top: 1\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  extra: 1\n  hooks:\n  - id: a\n    whatever: [1]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"no repos", "repos: []\n", []hookSpot{}},
+		// PyYAML returns the string it constructed for a mapping tagged !!str for every alias to
+		// it, though a later merge retags its `=` key.
+		{"aliased str mapping", "a: &m !!str {=: local}\nb: {<<: *m}\nrepos:\n- repo: *m\n  hooks:\n  - {id: lint, name: lint, entry: lint, language: system}\n",
+			[]hookSpot{{"lint", kindLocal, "", "", "system", ""}}},
+		// A line feed alone with the tag `!` is a string: PyYAML picks the resolvers by the
+		// first character, and none is registered for a line feed.
+		{"line feed with the tag !", "repos:\n- repo: local\n  hooks:\n  - {id: a, name: ! \"\\n\", entry: echo, language: system}\n",
+			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
+		// Python's float() reads a signed nan after the sign construct_yaml_float removes.
+		{"signed nan", "x: [!!float \" +nan\", !!float \" -nan\", !!float \"1:+nan\", !!float \"1:-NaN\"]\nrepos: []\n", []hookSpot{}},
+		// libyaml ends a line at NEL, LS and PS too, so a `%YAML 1.2` directive or a comment can
+		// end there.
+		{"directive ended by NEL", "%YAML 1.2\u0085---\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n",
+			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		{"directive after a comment ended by LS", "# comment\u2028%YAML 1.2\n---\nrepos: []\n", []hookSpot{}},
+		{"directive ended by PS after a comment", "%YAML 1.2 # x\u2029---\nrepos: []\n", []hookSpot{}},
 		{"str tag", "repos:\n- repo: https://example.com/a\n  rev: !!str 1.0\n  hooks: [{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "1.0", "", ""}}},
 		{"aliased repo", "repos:\n- &r\n  repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n- *r\n",
@@ -209,6 +225,14 @@ func TestParseConfigMergeOrder(t *testing.T) {
 func TestParseConfigMalformed(t *testing.T) {
 	for _, testCase := range []struct{ name, data string }{
 		{"empty", ""},
+		// `!`, `&` and `*` with the tag `!` resolve as !!yaml, which SafeConstructor has no
+		// constructor for.
+		{"yaml_bang", "x: ! '!'\nrepos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: a}]\n"},
+		{"yaml_ampersand", "x: ! '&'\nrepos: []\n"},
+		{"yaml_star", "x: ! \"*\"\nrepos: []\n"},
+		{"yaml_bang_line_feed", "x: ! \"!\\n\"\nrepos: []\n"},
+		// A directive after a comment that NEL ends is read, and libyaml refuses version 2.0.
+		{"directive_after_nel_comment", "# c\u0085%YAML 2.0\n---\nrepos: []\n"},
 		{"equals", "x: =\nrepos: []\n"},
 		{"hook_item_scalar", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [a]\n"},
 		{"hooks_missing", "repos:\n- repo: https://example.com/a\n  rev: v1\n"},

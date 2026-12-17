@@ -51,6 +51,10 @@ type construction struct {
 	// many times is typed and checked once, as PyYAML constructs an anchored node once. Any other
 	// short scalar costs no more to type and check again.
 	tags, constructs map[*yaml.Node]string
+	// scalarValues has the text of each mapping with a scalar tag constructed so far: the value
+	// of its `=` key when it was constructed. PyYAML keeps the object construct_object made for a
+	// node and returns it for every alias, so a `=` key a later merge retags does not change it.
+	scalarValues map[*yaml.Node]string
 	// charStarts has the offset of each character in data when data is not all ASCII, and
 	// lineChars the index in it of each line's first character.
 	charStarts, lineChars []int
@@ -122,7 +126,8 @@ const longScalar = 32
 func newConstruction(data []byte) *construction {
 	return &construction{data: data, pairs: map[*yaml.Node]*pairList{},
 		retagged: map[*yaml.Node]bool{}, constructed: map[*yaml.Node]bool{},
-		tags: map[*yaml.Node]string{}, constructs: map[*yaml.Node]string{}}
+		tags: map[*yaml.Node]string{}, constructs: map[*yaml.Node]string{},
+		scalarValues: map[*yaml.Node]string{}}
 }
 
 // charge counts work, and returns errLimit once maxKeysScanned is spent.
@@ -178,7 +183,11 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 		if _, scalar := scalarTags[tag]; scalar {
 			// construct_scalar reads a mapping as the value of its first `=` key, and constructs
 			// none of its pairs, so the mapping is hashable. construct_yaml_timestamp then
-			// matches node.value, a list, and raises TypeError.
+			// matches node.value, a list, and raises TypeError. A mapping already constructed is
+			// not constructed again.
+			if _, seen := build.scalarValues[node]; seen {
+				return nil
+			}
 			text, err := build.valueText(node)
 			if err != nil {
 				return err
@@ -186,6 +195,7 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 			if tag == "!!timestamp" || !scalarConstructs(text, tag) {
 				return malformedAt(node)
 			}
+			build.scalarValues[node] = text
 			return nil
 		}
 		if tag != "!!map" && tag != "!!set" {
@@ -555,12 +565,16 @@ func (build *construction) indexLines() {
 // implicitTag is the tag PyYAML's implicit resolvers (resolver.py at PyYAML 6.0.3) give a plain
 // scalar, the first resolver registered for its first character that matches it winning. The
 // patterns end in `$`, which in Python also matches before a final line break, which only a
-// block scalar with the tag `!` can have.
+// quoted or block scalar with the tag `!` can have. Only the empty string is null by the empty
+// alternative, as a line feed alone has no resolver registered for its first character. `!`,
+// `&` and `*` resolve as !!yaml, which SafeConstructor has no constructor for.
 func implicitTag(value string) string {
 	text := strings.TrimSuffix(value, "\n")
 	switch {
 	case value == "":
 		return "!!null"
+	case value == "\n":
+		return "!!str"
 	case yamlBoolRe.MatchString(text):
 		return "!!bool"
 	case yamlFloatRe.MatchString(text):
@@ -575,6 +589,8 @@ func implicitTag(value string) string {
 		return "!!timestamp"
 	case text == "=":
 		return valueTag
+	case text == "!" || text == "&" || text == "*":
+		return yamlTag
 	}
 	return "!!str"
 }

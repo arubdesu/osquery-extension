@@ -11,11 +11,13 @@ import (
 // The checks in this file decide whether a scalar constructor of PyYAML's SafeConstructor
 // (constructor.py at PyYAML 6.0.3) accepts a scalar's text.
 
-// The tags of YAML merge keys and of the `=` value key, which SafeConstructor resolves in a
-// mapping key and has no constructor for elsewhere.
+// Tags SafeConstructor resolves and has no constructor for: a YAML merge key and the `=` value
+// key, which it reads in a mapping key, and `!`, `&` or `*` with the tag `!`, which it never
+// constructs.
 const (
 	mergeTag = "!!merge"
 	valueTag = "!!value"
+	yamlTag  = "!!yaml"
 )
 
 // pyYAMLBools are the keys of SafeConstructor.bool_values, which construct_yaml_bool looks the
@@ -143,6 +145,10 @@ func pythonFloat(text string) bool {
 	text = strings.TrimFunc(asciiDigits(text), unicode.IsSpace)
 	if strings.ContainsAny(text, "xXpP") {
 		return false
+	}
+	// Python reads a signed nan, which strconv.ParseFloat refuses.
+	if len(text) == 4 && (text[0] == '+' || text[0] == '-') && strings.EqualFold(text[1:], "nan") {
+		return true
 	}
 	_, err := strconv.ParseFloat(text, 64)
 	return err == nil || errors.Is(err, strconv.ErrRange)

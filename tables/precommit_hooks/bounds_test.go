@@ -55,6 +55,10 @@ func TestParseAllocationIsBounded(t *testing.T) {
 			func(result configResult) bool {
 				return result.Truncated && len(result.Entries) == maxEntriesPerFile
 			}},
+		// A mapping with a scalar tag is constructed once, as PyYAML constructs it once, however
+		// many aliases name it.
+		"aliased scalar mapping": {"m: &m !!int {=: 0x" + strings.Repeat("1", 50000) + "_}\nx: [" +
+			strings.TrimSuffix(strings.Repeat("*m, ", 10000), ", ") + "]\nrepos: []\n", listed},
 		"aliases": {aliasBomb(), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == 0
 		}},
