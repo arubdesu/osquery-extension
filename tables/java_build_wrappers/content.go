@@ -183,11 +183,11 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 
 // mavenContent reads the lib directory of a Maven distribution. inner is the archive's top
 // directory, or empty for the only-script layout, where the URL directory is the distribution.
+// The jar runs the one directory whatever its name, so a top directory named maven-mvnd-* is read
+// too. The callers skip a distribution the URL directory's name makes mvnd, whose embedded Maven
+// is not the version that runs.
 func (scan *folderScan) mavenContent(distRel, inner string) distributionContent {
 	var content distributionContent
-	if strings.HasPrefix(inner, "maven-mvnd-") {
-		return content
-	}
 	if stated, named := strings.CutPrefix(inner, "apache-maven-"); named && mavenVersionRe.MatchString(stated) {
 		content.inner = stated
 	}

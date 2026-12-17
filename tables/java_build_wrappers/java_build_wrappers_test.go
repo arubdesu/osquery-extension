@@ -453,6 +453,10 @@ func TestMavenLayouts(t *testing.T) {
 		// A tar.gz names the directory apache-maven-3.9.6-bin.tar.
 		m + "apache-maven-3.9.6-bin.tar/4d4d4d4d/apache-maven-3.9.6-bin.tar.gz": "tgz",
 		m + "apache-maven-3.9.6-bin.tar/4d4d4d4d/apache-maven-3.9.6/lib":        "/",
+		// The jar runs its one directory whatever its name, so a Maven archive whose top
+		// directory is named like mvnd still states the Maven version.
+		m + "corp-maven/6f6f6f6f/corp-maven.zip":                             "zip",
+		m + "corp-maven/6f6f6f6f/maven-mvnd-custom/lib/maven-core-3.9.6.jar": core("3.9.6"),
 		// An mvnd distribution the only-script mvnw moved into place.
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/bin/mvnd.sh": "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/mvn/bin":     "/",
@@ -462,6 +466,7 @@ func TestMavenLayouts(t *testing.T) {
 		"apache-maven-3.9.6-bin 2b2b2b2b  0 1",
 		"apache-maven-3.9.6-bin 3c3c3c3c 3.9.6 0 1",
 		"apache-maven-3.9.6-bin.tar 4d4d4d4d  1 1",
+		"corp-maven 6f6f6f6f 3.9.6 1 1",
 		"maven-mvnd-1.0.2-darwin-aarch64 5e5e5e5e  1 1",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
