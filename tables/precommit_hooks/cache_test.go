@@ -122,12 +122,13 @@ func TestCacheRows(t *testing.T) {
 
 // TestInstallStateV1: with no .install_state_v2, an environment is installed when its
 // .install_state_v1 is the JSON pre-commit wrote, not when it is other JSON, and undecided when
-// json.load would raise on it.
+// json.load would raise on it, for an integer past 4,300 digits or nesting past maxJSONDepth.
 func TestInstallStateV1(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	decided := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
 	undecided := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
 	overlong := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n")
+	deep := writeClone(t, home, "repodddddddd", shallowFetchHead, commitA+"\n")
 	for environment, state := range map[string]string{
 		filepath.Join(decided, "py_env-python3"):    `{"additional_dependencies": []}`,
 		filepath.Join(decided, "py_env-python3.14"): `{"additional_dependencies": ["black==26.1"]}`,
@@ -141,6 +142,14 @@ func TestInstallStateV1(t *testing.T) {
 		// Python's json.load raises on an integer past 4,300 digits, wherever it is.
 		filepath.Join(overlong, "py_env-python3"): `{"additional_dependencies": [], "x": ` +
 			strings.Repeat("1", maxIntDigits+1) + `}`,
+		// Python's json.load raises RecursionError on deep nesting, 9,999 levels on CPython 3.13
+		// and about 1,000 on 3.11, so nesting past maxJSONDepth is undecided.
+		filepath.Join(deep, "py_env-python3"): strings.Repeat("[", 9999) + strings.Repeat("]", 9999),
+		filepath.Join(deep, "py_env-python3.14"): `{"additional_dependencies": [], "x": ` +
+			strings.Repeat(`{"a": `, maxJSONDepth) + "1" + strings.Repeat("}", maxJSONDepth) + `}`,
+		// Nesting of maxJSONDepth levels is read.
+		filepath.Join(decided, "node_env-22"): `{"additional_dependencies": [], "x": ` +
+			strings.Repeat("[", maxJSONDepth-1) + strings.Repeat("]", maxJSONDepth-1) + `}`,
 		// 4,300 digits after a sign, and a float of any length, are read.
 		filepath.Join(decided, "node_env-20"): `{"additional_dependencies": [], "x": -` +
 			strings.Repeat("1", maxIntDigits) + `, "y": 1.` + strings.Repeat("1", maxIntDigits+1) + `}`,
@@ -160,6 +169,7 @@ func TestInstallStateV1(t *testing.T) {
 		decided:   {"python3 1 ", "python3.14 1 "},
 		undecided: {" 0 ", " 0 " + warnSentences[warnCloneIncomplete]},
 		overlong:  {" 0 ", " 0 " + warnSentences[warnCloneIncomplete]},
+		deep:      {" 0 ", " 0 " + warnSentences[warnCloneIncomplete]},
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)

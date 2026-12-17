@@ -624,8 +624,9 @@ func installed(home, owner, envRel string, proceed func() bool) (isInstalled, kn
 	if !utf8.Valid(data) {
 		return false, false, false
 	}
-	// Python's json converts an integer with int(), which raises past CPython's digit limit.
-	if overlongInteger(data) {
+	// Python's json converts an integer with int(), which raises past CPython's digit limit, and
+	// raises RecursionError on deep nesting.
+	if pythonJSONRaises(data) {
 		return false, false, false
 	}
 	var state map[string]json.RawMessage
@@ -646,23 +647,40 @@ func installed(home, owner, envRel string, proceed func() bool) (isInstalled, kn
 	return false, known, false
 }
 
-// overlongInteger reports whether valid JSON data has an integer with more decimal digits than
-// CPython converts by default (maxIntDigits), on which Python's json.load raises ValueError.
-func overlongInteger(data []byte) bool {
+// pythonJSONRaises reports whether valid JSON data has an integer with more decimal digits than
+// CPython converts by default (maxIntDigits), on which Python's json.load raises ValueError, or
+// arrays and objects nested deeper than maxJSONDepth, on which it can raise RecursionError.
+func pythonJSONRaises(data []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
+	depth := 0
 	for {
 		token, err := decoder.Token()
 		if err != nil {
 			return false
 		}
-		number, isNumber := token.(json.Number)
-		if isNumber && !strings.ContainsAny(string(number), ".eE") &&
-			len(strings.TrimPrefix(string(number), "-")) > maxIntDigits {
-			return true
+		switch value := token.(type) {
+		case json.Delim:
+			if value == '[' || value == '{' {
+				if depth++; depth > maxJSONDepth {
+					return true
+				}
+			} else {
+				depth--
+			}
+		case json.Number:
+			if !strings.ContainsAny(string(value), ".eE") &&
+				len(strings.TrimPrefix(string(value), "-")) > maxIntDigits {
+				return true
+			}
 		}
 	}
 }
+
+// maxJSONDepth is the deepest nesting of arrays and objects an install state is read with.
+// Python's json.load recurses once for each level and raises RecursionError at about 1,000 levels
+// on CPython 3.11 and 9,999 on 3.13, and pre-commit writes two.
+const maxJSONDepth = 100
 
 // fetchRecord is what one clone's FETCH_HEAD records.
 type fetchRecord struct {
