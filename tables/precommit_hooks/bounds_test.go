@@ -300,3 +300,46 @@ func TestSmallScalarMergeBombIsTypedOncePerNode(t *testing.T) {
 		t.Errorf("parse took %v", elapsed)
 	}
 }
+
+// aliasedOversizedHooks is 520 repos items, each an alias to one repository whose hooks are 500
+// aliases to one hook, where one anchored scalar of 125,000 bytes is the hook's id, or its
+// language version and the repository's location.
+func aliasedOversizedHooks(asID bool) string {
+	aliases := func(name string, count int) string {
+		return strings.TrimSuffix(strings.Repeat("*"+name+", ", count), ", ")
+	}
+	data := "big: &big " + strings.Repeat("a", 125000) + "\n"
+	repo := "https://example.com/a"
+	if asID {
+		data += "h: &h {id: *big}\n"
+	} else {
+		data += "h: &h {id: a, language_version: *big}\n"
+		repo = "*big"
+	}
+	return data + "r: &r {repo: " + repo + ", rev: v1, hooks: [" + aliases("h", 500) +
+		"]}\nrepos: [" + aliases("r", 520) + "]\n"
+}
+
+// TestOversizedHookValuesAreNotHashed: a hook id, language version or repository location longer
+// than its cap is refused from its length, so the hundreds of thousands of hooks that name one
+// such value through aliases do not each hash it in full as a map key.
+func TestOversizedHookValuesAreNotHashed(t *testing.T) {
+	for _, asID := range []bool{true, false} {
+		data := aliasedOversizedHooks(asID)
+		document, err := loadDocument([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		build := newConstruction([]byte(data))
+		reader := configReader{builds: []*construction{build}}
+		if err := build.run(document); err != nil {
+			t.Fatal(err)
+		}
+		readErr := reader.read(document)
+		bound := reader.result.seen * (maxHookIDLen + maxRevLen + maxLanguageVersionLen + maxRepoLen)
+		if reader.result.seen == 0 || reader.keyBytes > bound {
+			t.Errorf("id %v: read = %v, %d hooks, %d key bytes hashed, want at most %d", asID,
+				readErr, reader.result.seen, reader.keyBytes, bound)
+		}
+	}
+}

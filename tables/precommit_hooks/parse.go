@@ -448,6 +448,9 @@ type configReader struct {
 	// valueChecks counts the checks run.
 	verdicts    map[checkedValue]bool
 	valueChecks int
+	// keyBytes counts the bytes of the values looked up in verdicts and locations, which a map
+	// lookup hashes in full.
+	keyBytes int
 }
 
 // checkedValue is a value and which of a hook's values it is.
@@ -472,9 +475,21 @@ var hookFieldChecks = [...]func(string) bool{
 	fieldLanguageVersion: validLanguageVersion,
 }
 
+// hookFieldMaxLen has the longest value each check accepts.
+var hookFieldMaxLen = [...]int{
+	fieldHookID:          maxHookIDLen,
+	fieldRev:             maxRevLen,
+	fieldLanguageVersion: maxLanguageVersionLen,
+}
+
 // valid reports whether a hook value can be reported, running its check once for each distinct
-// value.
+// value. A value longer than its check accepts is refused from its length before the lookup, so
+// one that many hooks name through aliases is not hashed in full for each.
 func (reader *configReader) valid(field hookField, value string) bool {
+	if len(value) > hookFieldMaxLen[field] {
+		return false
+	}
+	reader.keyBytes += len(value)
 	key := checkedValue{field: field, value: value}
 	verdict, found := reader.verdicts[key]
 	if !found {
@@ -943,7 +958,12 @@ func (reader *configReader) slotOf(hook configHook) hookSlot {
 	}
 	slot := hookSlot{listed: true, entry: hookEntry{Source: sourceConfig, HookID: hook.hookID,
 		Rev: hook.rev, Language: hook.language}}
-	read, found := reader.locations[hook.repo]
+	// A location longer than repoLocation reads is withheld from its length, before the lookup.
+	read, found := readLocation{}, len(hook.repo) > maxRepoLen
+	if !found {
+		reader.keyBytes += len(hook.repo)
+		read, found = reader.locations[hook.repo]
+	}
 	if !found {
 		read.location, read.clean = repoLocation(hook.repo)
 		if reader.locations == nil {
