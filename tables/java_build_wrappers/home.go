@@ -506,7 +506,7 @@ func mavenFileName(entry, name string) (string, bool) {
 // undecided.
 func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
 	var lock []string
-	lockUndecided := false
+	lockUndecided, regularLock := false, false
 	markers, undecided := scan.fileNamed(hashRel, func(entries []string) {
 		for _, entry := range entries {
 			base, found := cutSuffixFold(entry, ".lck")
@@ -519,11 +519,14 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 				return
 			}
 			lockUndecided = lockUndecided || unsure
-			if regular {
+			regularLock = regularLock || regular
+			if regular || unsure {
 				lock = append(lock, file+".ok")
 			}
 		}
-		if lockUndecided {
+		// Beside a regular lock only a lock's marker can count. Beside locks that all cannot be
+		// inspected, any marker the directory's name derives from may.
+		if lockUndecided && !regularLock {
 			lock = nil
 		}
 	}, func(entry string) (string, bool) {

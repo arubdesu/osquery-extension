@@ -817,7 +817,8 @@ func TestAnUnreadLibKeepsTheTopDirectoryVersion(t *testing.T) {
 }
 
 // TestAnUnreadLockIsUndecided: a lock that is a regular file and cannot be opened may be the one
-// that names the marker, so a marker that counts only without it leaves installed NULL.
+// that names the marker, so a marker that counts only without it leaves installed NULL. Beside a
+// regular lock, a marker no lock names does not count, so ccc333 is installed 0.
 func TestAnUnreadLockIsUndecided(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		t.Skip("a mode of 0 does not stop this account opening a file")
@@ -827,13 +828,16 @@ func TestAnUnreadLockIsUndecided(t *testing.T) {
 	layout := map[string]string{
 		g + "aaa111/gradle-8.5-bin.zip.lck": "", g + "aaa111/gradle-8.5-bin.rar.ok": "",
 		g + "bbb222/gradle-8.5-bin.zip.lck": "", g + "bbb222/gradle-8.5-bin.tar.lck": "",
-		g + "bbb222/gradle-8.5-bin.tar.ok": "",
+		g + "bbb222/gradle-8.5-bin.tar.ok":  "",
+		g + "ccc333/gradle-8.5-bin.zip.lck": "", g + "ccc333/gradle-8.5-bin.rar.lck": "",
+		g + "ccc333/gradle-8.5-bin.tar.ok": "",
 	}
-	for _, hash := range []string{"aaa111", "bbb222"} {
+	for _, hash := range []string{"aaa111", "bbb222", "ccc333"} {
 		maps.Copy(layout, gradleLib(t, g+hash+"/gradle-8.5", "8.5", "8.5"))
 	}
 	homeLayout(t, home, layout)
-	for _, lock := range []string{"aaa111/gradle-8.5-bin.zip.lck", "bbb222/gradle-8.5-bin.tar.lck"} {
+	for _, lock := range []string{"aaa111/gradle-8.5-bin.zip.lck", "bbb222/gradle-8.5-bin.tar.lck",
+		"ccc333/gradle-8.5-bin.rar.lck"} {
 		path := filepath.Join(home, filepath.FromSlash(g+lock))
 		if err := os.Chmod(path, 0); err != nil {
 			t.Fatal(err)
@@ -841,7 +845,7 @@ func TestAnUnreadLockIsUndecided(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
 	}
 	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != "aaa111  0,bbb222  0" ||
+	if strings.Join(got, ",") != "aaa111  0,bbb222  0,ccc333 0 1" ||
 		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
