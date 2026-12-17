@@ -775,10 +775,15 @@ func endsAtHost(location string) bool {
 // `'` in it as it is, so the name ends at the `' of ` git writes after it, the only one in the text
 // unless the name or the location contains one too. Then the split is not clear, no revision is
 // returned, and the location returned is the text after the last `' of `, which is the same on
-// every line that names the same location.
+// every line that names the same location. git writes a remote-tracking ref without its
+// `refs/remotes/` (store_updated_refs in builtin/fetch.c), and the name is returned with it, as
+// git's ref_rev_parse_rules resolve `upstream/main` alone to a tag or branch of that name before a
+// remote-tracking ref.
 func splitNote(text string) (rev, location string, clear bool) {
-	for _, prefix := range []string{"branch '", "tag '", "remote-tracking branch '", "'"} {
-		rest, found := strings.CutPrefix(text, prefix)
+	for _, kind := range []struct{ note, ref string }{
+		{"branch '", ""}, {"tag '", ""}, {"remote-tracking branch '", "refs/remotes/"}, {"'", ""},
+	} {
+		rest, found := strings.CutPrefix(text, kind.note)
 		if !found {
 			continue
 		}
@@ -787,7 +792,7 @@ func splitNote(text string) (rev, location string, clear bool) {
 			continue
 		case 1:
 			name, after, _ := strings.Cut(rest, "' of ")
-			return name, after, true
+			return kind.ref + name, after, true
 		}
 		return "", rest[strings.LastIndex(rest, "' of ")+len("' of "):], false
 	}

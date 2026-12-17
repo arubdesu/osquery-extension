@@ -572,6 +572,7 @@ func TestParseFetchHead(t *testing.T) {
 	}{
 		{shallowFetchHead, kindRemote, "github.com", "v1.25.1", 0, true},
 		{commitA + "\t\tbranch 'main' of https://example.com/x\n", kindRemote, "example.com", "main", 0, true},
+		{commitA + "\t\tremote-tracking branch 'upstream/main' of https://example.com/x\n", kindRemote, "example.com", "refs/remotes/upstream/main", 0, true},
 		{commitA + "\t\t'" + commitA + "' of git@github.com:org/x\n", kindGit, "github.com", commitA, 0, true},
 		// git removes the user from an scp-like location (transport_anonymize_url in transport.c).
 		{commitA + "\t\ttag 'v1' of github.com:org/hooks\n", kindGit, "github.com", "v1", 0, true},
