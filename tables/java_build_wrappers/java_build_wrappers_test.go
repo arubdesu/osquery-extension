@@ -729,6 +729,17 @@ func TestVersionStatementsWithoutAReceipt(t *testing.T) {
 	}
 }
 
+// TestJarVersionsWithoutAFullVersion: with no full version, jar names that state different full
+// versions disagree even though their bases are one version.
+func TestJarVersionsWithoutAFullVersion(t *testing.T) {
+	for jars, want := range map[string]bool{"8.6,8.6-rc-1": true, "8.6-rc-1,8.6-rc-1": true,
+		"8.6-rc-1,8.6-rc-2": false, "8.6-rc-1,8.6,8.6-rc-2": false, "8.6,8.7": false} {
+		if got := versionsAgree(toolGradle, []string{"", "", ""}, strings.Split(jars, ",")); got != want {
+			t.Errorf("%s: got %v, want %v", jars, got, want)
+		}
+	}
+}
+
 // stopAfter returns a HomeScope over home whose Continue returns false once stop reports true.
 func stopAfter(home string, stop func() bool) projectscan.HomeScope {
 	return projectscan.HomeScope{Home: home, Wanted: func(string) bool { return true },

@@ -360,7 +360,8 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 
 // versionsAgree reports whether the full versions that are set are one version, and every jar
 // version is that version or, for Gradle, whose jars are named by the base version, its base:
-// the text before its first hyphen. Without a full version the jars must state one base version.
+// the text before its first hyphen. Without a full version the jars must state one base version,
+// and the jar versions that are full versions must be one version.
 func versionsAgree(tool string, full, jars []string) bool {
 	if tool == toolMaven {
 		full = append(full, jars...)
@@ -377,15 +378,21 @@ func versionsAgree(tool string, full, jars []string) bool {
 		}
 	}
 	statedBase, _, _ := strings.Cut(stated, "-")
+	fullJar := ""
 	for _, jar := range jars {
-		jarBase, _, _ := strings.Cut(jar, "-")
+		jarBase, _, pre := strings.Cut(jar, "-")
 		switch {
 		case stated != "" && jar != stated && jar != statedBase:
 			return false
 		case stated == "" && jarBase != statedBase && statedBase != "":
 			return false
+		case stated == "" && pre && fullJar != "" && jar != fullJar:
+			return false
 		case stated == "":
 			statedBase = jarBase
+			if pre {
+				fullJar = jar
+			}
 		}
 	}
 	return true
