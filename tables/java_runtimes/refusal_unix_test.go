@@ -297,7 +297,8 @@ func TestUnreadableRuntimeDirectories(t *testing.T) {
 }
 
 // TestTheBudgetIsCheckedBeforeLinksAndInfoPlist: a stop before the links are read, or before a
-// bundle's Info.plist is read, leaves the runtime incomplete and is reported.
+// bundle's Info.plist is read, leaves the runtime incomplete and is reported. With one more call
+// the Info.plist is read before the stop, so its value is kept.
 func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	folder := filepath.Join(home, ".jdks")
@@ -316,9 +317,10 @@ func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
 		rows, stopped := rd.read(intellij)
 		if !stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete ||
-			(limit == 9 && rows[1].Entry.BundleVersion != "") {
-			t.Errorf("limit %d: stopped %v rows %+v, want a stop and both runtimes incomplete",
-				limit, stopped, rows)
+			(limit == 9 && rows[1].Entry.BundleVersion != "") ||
+			(limit == 10 && rows[1].Entry.BundleVersion != "1") {
+			t.Errorf("limit %d: stopped %v rows %+v, want a stop, both runtimes incomplete and the "+
+				"Info.plist value read only at limit 10", limit, stopped, rows)
 		}
 	}
 }
