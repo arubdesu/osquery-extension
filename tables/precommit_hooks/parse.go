@@ -227,6 +227,14 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		return refused(err)
 	}
 	if reader.refused != 0 {
+		// A version that refuses the file refuses it on every CPython release, so only the
+		// version that loads it can make the verdict depend on the release.
+		*ran = nil
+		for version, build := range reader.builds {
+			if reader.refused&(1<<version) == 0 {
+				*ran = append(*ran, build)
+			}
+		}
 		return configResult{Undecided: true}
 	}
 	if reader.capped {

@@ -702,6 +702,13 @@ func TestParseConfigPythonDependent(t *testing.T) {
 	if !result.Malformed || result.ErrorLine != 0 || result.PythonDependent {
 		t.Errorf("result = %+v, want refused with no line", result)
 	}
+	// PyYAML 6.0.3 reaches the !!binary value and then refuses the !!int one on every release,
+	// and 6.0.4 merges neither, so the verdict depends on the PyYAML version only.
+	result = parseConfig([]byte("m:\n  <<:\n  - {&k x: ok}\n  - {*k : !!int nope}\n" +
+		"  - {*k : !!binary YQ==x}\n" + hooks))
+	if !result.Undecided || result.PythonDependent || result.Malformed {
+		t.Errorf("result = %+v, want undecided by merge order", result)
+	}
 	parsed := parseFile("", []byte("extra: !!binary YQ==x\n"+hooks))
 	if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnPythonDependent {
 		t.Errorf("parsed = %+v, want one %s finding", parsed, warnPythonDependent)
