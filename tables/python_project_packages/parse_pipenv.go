@@ -474,6 +474,51 @@ func pipenvHasAnyKey(fields map[string]json.RawMessage, keys ...string) bool {
 	})
 }
 
+// pipArchiveExtensions are the extensions pip reads as an archive (ARCHIVE_EXTENSIONS in
+// pip/_internal/utils/filetypes.py, vendored at pipenv v2026.12.6).
+var pipArchiveExtensions = []string{".zip", ".whl", ".tar.bz2", ".tbz", ".tar.gz", ".tgz", ".tar",
+	".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma"}
+
+// pipExtrasRe is the trailing extras pip strips from a path before it reads its extension
+// (`strip_extras` in pip/_internal/req/constructors.py).
+var pipExtrasRe = regexp.MustCompile(`^(.+)(\[[^\]]+\])$`)
+
+// pipNamedLine reports whether pip may read a `file` or `path` that is not a URL as a
+// requirement it takes from an index rather than as a path (`_get_url_from_path` in
+// pip/_internal/req/constructors.py): one that does not look like a path, with no `/`, no `\`,
+// which is a separator on Windows and fails a requirement elsewhere, and no leading `.`, unless
+// it is an archive, and an archive with an `@` after a part that does not look like a path, which
+// pip reads as a URL requirement when no such file exists.
+func pipNamedLine(location string) bool {
+	looksLikePath := func(text string) bool {
+		return strings.ContainsAny(text, "/\\") || strings.HasPrefix(text, ".")
+	}
+	if !pipArchive(location) {
+		return !looksLikePath(location)
+	}
+	before, _, at := strings.Cut(location, "@")
+	return at && !looksLikePath(before)
+}
+
+// pipArchive reports whether pip reads a path as an archive (`is_archive_file`): its extension,
+// as Python's `posixpath.splitext` takes it after the extras are stripped, with `.tar` before it
+// taken too, is one of pipArchiveExtensions in any case.
+func pipArchive(path string) bool {
+	if match := pipExtrasRe.FindStringSubmatch(path); match != nil {
+		path = match[1]
+	}
+	name := path[strings.LastIndexByte(path, '/')+1:]
+	dot := strings.LastIndexByte(name, '.')
+	if dot <= 0 || strings.Trim(name[:dot], ".") == "" {
+		return false
+	}
+	base, extension := path[:len(path)-len(name)+dot], name[dot:]
+	if strings.HasSuffix(strings.ToLower(base), ".tar") {
+		extension = base[len(base)-4:] + extension
+	}
+	return slices.Contains(pipArchiveExtensions, strings.ToLower(extension))
+}
+
 // pipenvLineRenamed reports whether pipenv or pip may read another requirement than the entry's
 // from an index package's requirement line, which joins the name, extras, version, markers and
 // hashes as written, so the name and each string of those fields is checked. pipenv cuts the
@@ -1454,6 +1499,10 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	case (filePresent || pathPresent) && urlSchemeRe.MatchString(local):
 		// pipenv gives pip a `file` or `path` the same way, so a URL in either is fetched.
 		found.location, found.locationOK = remoteLocation(local, nil)
+		found.identity = local
+	case (filePresent || pathPresent) && pipNamedLine(local):
+		// pip reads the line as a requirement it takes from an index, not as a path.
+		found.location, found.locationOK = resolution{}, false
 		found.identity = local
 	case filePresent || pathPresent:
 		found.location, found.locationOK = localLocation(local)

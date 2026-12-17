@@ -1578,6 +1578,38 @@ func TestPipenvSearchAllEmptyExtraSource(t *testing.T) {
 	}
 }
 
+// TestPipenvNamedLocalLine: pip reads a `file` or `path` that does not look like a path and is
+// not an archive, or an archive with an `@` after a part that does not look like a path, as a
+// requirement from an index, so it is not local and its location is withheld.
+func TestPipenvNamedLocalLine(t *testing.T) {
+	for value, local := range map[string]bool{
+		"demo==1.0":            false,
+		"demo":                 false,
+		"demo-1.0.tar.zip":     false,
+		"demo @ demo-1.0.whl":  false,
+		"..whl":                true,
+		"./demo":               true,
+		"vendor/demo":          true,
+		`vendor\\demo`:         true,
+		"demo-1.0.tar.gz":      true,
+		"demo-1.0.TAR.LZ":      true,
+		"demo-1.0.whl[extra]":  true,
+		"./x@demo-1.0.whl":     true,
+		".hidden/demo-1.0.whl": true,
+	} {
+		for _, key := range []string{"path", "file"} {
+			result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+				`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
+				`{"version": "==1.0", "` + key + `": "` + value + `"}}}`))
+			entry, listed := byName(result)["demo@1.0"]
+			if !listed || (entry.Kind == kindLocal) != local ||
+				(!local && (entry.Kind != "" || result.DroppedValues != 1)) {
+				t.Errorf("%s %q: %+v, want local %v", key, value, result, local)
+			}
+		}
+	}
+}
+
 // TestPipenvMarkersBothTrue: `requirement_from_lockfile` writes each of a `markers` and an
 // `os_markers` that Python reads as true as `f"({part})"` before joining them, which reads any
 // type, so an entry with both is listed, while one alone that is not a string fails the join.
