@@ -755,16 +755,17 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 }
 
 // systemRows lists the packages of the environments at the system locations, with no user, and
-// the system paths it answers for, keyed by absolute path: each environment read and each path a
-// finding row is about. Each base location and each environment in its envs directory is read,
-// within remaining and the time budget deadline ends. A base none of whose environments a
-// project_path constraint names is not opened, and the constraint narrows the environments read
-// to those it names. Each file must belong to the base location's owner, or to root, see
-// systemOwner.
+// the paths a project_path constraint names that it answers for, keyed by absolute path. Each base
+// location and each environment in its envs directory is read, within remaining and the time
+// budget deadline ends. A base none of whose environments a project_path constraint names is not
+// opened, and the constraint narrows the environments read to those it names. Each file must
+// belong to the base location's owner, or to root, see systemOwner. Each named path at a system
+// location, a base or a directory in its envs directory, gets at least one row: its own rows, or
+// else the findings about its base, the stop or the cap that left it unread, or
+// warnSystemPathNoRows, each carrying the path as the query wrote it.
 func (q *query) systemRows(ctx context.Context, deadline time.Time,
-	remaining projectscan.Limits) (rows []row, read map[string]struct{}) {
+	remaining projectscan.Limits) (rows []row, answered map[string]struct{}) {
 	root, rels := systemLocations()
-	read = make(map[string]struct{})
 	out := budget{rows: remaining.Rows, bytes: remaining.Bytes}
 	var ids identities
 	stopped := false
@@ -776,26 +777,35 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		rows = append(rows, row{Home: root, ProjectPath: filepath.Join(root, dir),
 			SourceFile: sourceFile, Warning: w})
 	}
+	// ancestors are the findings about each base location and its envs directory, keyed by the
+	// base's absolute path, whether or not the constraint names the base itself.
+	ancestors := make(map[string][]row)
+	noteAncestor := func(base, dir, sourceFile string, w projectscan.Warning) {
+		abs := filepath.Join(root, base)
+		ancestors[abs] = append(ancestors[abs], row{Home: root, SourceFile: sourceFile, Warning: w})
+		if q.wants(filepath.Join(root, dir)) || q.pathFilter == nil {
+			note(dir, sourceFile, w)
+		}
+	}
 	for _, base := range rels {
 		envs := filepath.Join(base, envsDir)
 		listEnvs := q.wantsChildOf(filepath.Join(root, envs))
-		wantsBase := q.wants(filepath.Join(root, base))
-		if !wantsBase && !listEnvs {
+		if !q.wants(filepath.Join(root, base)) && !listEnvs {
 			continue
 		}
 		if out.full() || !cont() {
 			break
 		}
 		readable, finding := probeDir(root, base, fsscan.ClassNone)
-		if finding != nil && wantsBase {
-			note(base, "", *finding)
+		if finding != nil {
+			noteAncestor(base, base, "", *finding)
 		}
 		if !readable || !cont() {
 			continue
 		}
 		owner, present, err := systemOwner(root, base)
-		if err != nil && wantsBase {
-			note(base, "", readFailure(err, 0))
+		if err != nil {
+			noteAncestor(base, base, "", readFailure(err, 0))
 		}
 		if !present {
 			continue
@@ -805,10 +815,15 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		if listEnvs && cont() {
 			listEnvironments(root, envs, sourceSystemLocation, fsscan.ClassNone, found,
 				func(dir, sourceFile string, w projectscan.Warning) {
-					if q.wants(filepath.Join(root, dir)) || q.pathFilter == nil {
-						note(dir, sourceFile, w)
-					}
+					noteAncestor(base, dir, sourceFile, w)
 				})
+			// An environment the constraint names is read though the listing did not name it,
+			// so a link, which the listing counts and leaves out, is refused as itself.
+			for path := range q.pathFilter {
+				if filepath.Dir(path) == filepath.Join(root, envs) {
+					found.add(filepath.Join(envs, filepath.Base(path)), sourceSystemLocation)
+				}
+			}
 		}
 		if found.truncated {
 			note(envs, "", projectscan.Warning{Code: warnEnvironmentsTruncated,
@@ -818,7 +833,6 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 			if out.full() {
 				break
 			}
-			read[env.abs] = struct{}{}
 			environment, envStopped := environmentRows(root, owner, fsscan.ClassNone, env, cont,
 				&ids, &out)
 			for index := range environment {
@@ -837,12 +851,64 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		}
 		rows = append(rows, row{Home: root, Warning: projectscan.Warning{Code: code}})
 	}
+	kept := keepWithin(rows, remaining)
+	return q.answerNamedSystemPaths(kept, root, rels, ancestors)
+}
+
+// answerNamedSystemPaths returns rows with a row for each path the constraint names at a system
+// location that no row has as its project_path, and the named paths at a system location, which
+// the system rows answer instead of the warning that a path is in no scanned home. Such a path
+// gets the findings about its base location and envs directory, or else the stop and cap findings
+// that left it unread, or else warnSystemPathNoRows.
+func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
+	ancestors map[string][]row) ([]row, map[string]struct{}) {
+	answered := make(map[string]struct{})
+	if q.pathFilter == nil {
+		return rows, answered
+	}
+	withRows := make(map[string]struct{})
+	var stops []row
 	for _, r := range rows {
-		if r.ProjectPath != "" {
-			read[r.ProjectPath] = struct{}{}
+		withRows[r.ProjectPath] = struct{}{}
+		switch r.Warning.Code {
+		case warnSystemBudgetExhausted, warnSystemCancelled, warnSystemRowLimit, warnSystemOutputSize:
+			stops = append(stops, r)
 		}
 	}
-	return keepWithin(rows, remaining), read
+	paths := make([]string, 0, len(q.pathFilter))
+	for path := range q.pathFilter {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		base := ""
+		for _, rel := range rels {
+			abs := filepath.Join(root, rel)
+			if path == abs || filepath.Dir(path) == filepath.Join(abs, envsDir) {
+				base = abs
+				break
+			}
+		}
+		if base == "" {
+			continue
+		}
+		answered[path] = struct{}{}
+		if _, has := withRows[path]; has {
+			continue
+		}
+		reasons := ancestors[base]
+		if len(reasons) == 0 {
+			reasons = stops
+		}
+		if len(reasons) == 0 {
+			reasons = []row{{Home: root, Warning: projectscan.Warning{Code: warnSystemPathNoRows}}}
+		}
+		for _, reason := range reasons {
+			reason.ProjectPath, reason.NamedPath = path, true
+			rows = append(rows, reason)
+		}
+	}
+	return rows, answered
 }
 
 // keepWithin returns rows with every finding and the listed rows that fit remaining, in order,

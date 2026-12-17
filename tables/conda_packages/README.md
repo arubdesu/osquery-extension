@@ -42,7 +42,7 @@ A query with a `project_path` constraint does not open a location none of whose 
 
 Every directory passes the storage checks before it is listed or read: the location, its `envs` directory, each environment, its `conda-meta` and the `.conda` directory `environments.txt` is in. A directory a cloud storage provider stores, or on a network or userspace filesystem unlike the home, is reported in `conda_environment_stored_elsewhere` and not opened.
 
-A system location's rows have no user, and `project_path` is the environment. Each file must belong to the owner of the location's directory or to root, as only root, or an administrator through Homebrew, can create one. On Windows each file must belong to LocalSystem, Administrators or TrustedInstaller. A location whose owner could not be read, for a reason other than its absence, is a finding and not read. A query a `user` constraint narrows does not read the system locations. A query whose `project_path` names a system location, or an environment in its `envs` directory, gets the system rows and findings for it, without the warning that the path is in no scanned home.
+A system location's rows have no user, and `project_path` is the environment. Each file must belong to the owner of the location's directory or to root, as only root, or an administrator through Homebrew, can create one. On Windows each file must belong to LocalSystem, Administrators or TrustedInstaller. A location whose owner could not be read, for a reason other than its absence, is a finding and not read. A query a `user` constraint narrows does not read the system locations. A query whose `project_path` names a system location, or a directory in its `envs` directory, gets the system rows and findings for it, without the warning that the path is in no scanned home, and always gets at least one row carrying the path as the query wrote it. An environment the constraint names is read even when the `envs` listing left it out, so a link there is refused as itself. A named path with no row of its own gets the findings about its base location and `envs` directory, such as a base that is a refused link, or else the cap, time budget or cancellation finding that left it unread, or else `system_path_without_rows` when the directory is absent, has no `conda-meta` or lists no packages.
 
 ### What is not covered
 
@@ -120,6 +120,7 @@ Every column has a value from a closed set, an integer, a value checked against 
 | `conda_environment_stored_elsewhere` | A location, `envs` directory, environment or `conda-meta` in cloud storage, or on a network or userspace filesystem unlike the home, not read |
 | `system_row_limit_reached`, `system_output_size_reached` | The output caps stopped the system rows |
 | `system_budget_exhausted`, `system_cancelled` | The time budget or a cancellation stopped the system rows |
+| `system_path_without_rows` | No row matches a named system location or environment, which is absent, has no `conda-meta` or lists no packages |
 
 The codes pkg/projectscan reports, for the roster, the project lists, a file that could not be read, a symbolic link that was refused and the output caps, are the ones the other package tables report. A finding about an environment's records names `conda-meta`, one about its history `conda-meta/history`, and one about pixi's marker `conda-meta/pixi`.
 

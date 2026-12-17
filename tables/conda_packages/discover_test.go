@@ -1,6 +1,7 @@
 package conda_packages
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,10 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -468,5 +471,92 @@ func TestAChannelCondaDerivesIsCounted(t *testing.T) {
 	}
 	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "state no channel") {
 		t.Errorf("warnings = %q, want the derived channel counted", got)
+	}
+}
+
+// TestANamedSystemPathAlwaysHasARow: a project_path constraint naming a system environment gets a
+// row carrying that path when the cap or a cancellation left it unread, when its base location
+// or the environment is a refused link, and when it is absent, never the warning that the path is
+// in no scanned home.
+func TestANamedSystemPathAlwaysHasARow(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join("opt", "miniconda3")
+	systemAt(t, root, base)
+	named := filepath.Join(root, base)
+	writeRecord(t, named, "conda", "26.11.0", "py312hca03da5_0")
+	at := func(rows []row, path string, code warnCode) bool {
+		for _, r := range rows {
+			if r.ProjectPath == path && r.NamedPath && r.Warning.Code == code {
+				return true
+			}
+		}
+		return false
+	}
+	q := newQuery(map[string]struct{}{named: {}})
+	deadline := time.Now().Add(time.Minute)
+	rows, _ := q.systemRows(context.Background(), deadline, projectscan.Limits{Rows: 0, Bytes: maxOutputBytes})
+	if !at(rows, named, warnSystemRowLimit) {
+		t.Errorf("no rows left: rows = %+v, want the row cap at %s", rows, named)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	rows, _ = newQuery(map[string]struct{}{named: {}}).systemRows(cancelled, deadline,
+		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
+	if !at(rows, named, warnSystemCancelled) {
+		t.Errorf("cancelled: rows = %+v, want the cancellation at %s", rows, named)
+	}
+	absentEnv := filepath.Join(named, envsDir, "gone")
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := func(rows []map[string]string) bool {
+		for _, r := range rows {
+			if strings.Contains(r["warning"], "not inside the home of any account") {
+				return true
+			}
+		}
+		return false
+	}
+	result := run(t, roster(map[string]string{"alice": home}), constrained("project_path", absentEnv))
+	if got := warnings(result); outside(result) || len(got) != 1 || !strings.Contains(got[0], "envs directory") {
+		t.Errorf("absent environment: warnings %q, want only that no row matches it", got)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	real := filepath.Join(root, "real")
+	writeRecord(t, real, "zlib", "1.3.1", "h8359307_2")
+	if err := os.MkdirAll(filepath.Join(named, envsDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(named, envsDir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(named, envsDir, "linked")
+	result = run(t, roster(map[string]string{"alice": home}), constrained("project_path", linked))
+	if outside(result) || !strings.Contains(strings.Join(warnings(result), "\n"), "symbolic link") {
+		t.Errorf("linked environment: warnings %q, want the refused link and no outside-homes row",
+			warnings(result))
+	}
+	moved := filepath.Join(root, "moved")
+	if err := os.Rename(named, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, named); err != nil {
+		t.Fatal(err)
+	}
+	env := filepath.Join(named, envsDir, "ml")
+	writeRecord(t, filepath.Join(moved, envsDir, "ml"), "numpy", "2.1.3", "py312h0")
+	result = run(t, roster(map[string]string{"alice": home}), constrained("project_path", env))
+	var at2 []string
+	for _, r := range result {
+		if r["project_path"] == env {
+			at2 = append(at2, r["warning"])
+		}
+	}
+	if outside(result) || len(at2) != 1 || !strings.Contains(at2[0], "symbolic link") {
+		t.Errorf("linked base: rows at %s = %q, all warnings %q, want the base's refused link",
+			env, at2, warnings(result))
 	}
 }
