@@ -56,6 +56,8 @@ type construction struct {
 	// scalar costs no more to type and check again.
 	tags       map[*yaml.Node]string
 	constructs map[checkedScalar]bool
+	// explicit has the tag of each node yaml.v3 gives a tag starting with `!!`, read once.
+	explicit map[*yaml.Node]string
 	// scalarValues has the text of each mapping with a scalar tag constructed so far: the value
 	// of its `=` key when it was constructed. PyYAML keeps the object construct_object made for a
 	// node and returns it for every alias, so a `=` key a later merge retags does not change it.
@@ -138,6 +140,7 @@ func newConstruction(data []byte) *construction {
 	return &construction{data: data, pairs: map[*yaml.Node]*pairList{},
 		retagged: map[*yaml.Node]bool{}, constructed: map[*yaml.Node]bool{},
 		tags: map[*yaml.Node]string{}, constructs: map[checkedScalar]bool{},
+		explicit:     map[*yaml.Node]string{},
 		scalarValues: map[*yaml.Node]string{}}
 }
 
@@ -459,6 +462,9 @@ func (build *construction) tagOf(node *yaml.Node) string {
 	if build.retagged[node] {
 		return "!!str"
 	}
+	if node.Style&yaml.TaggedStyle != 0 && strings.HasPrefix(node.Tag, "!!") {
+		return build.explicitTag(node)
+	}
 	if node.Kind != yaml.ScalarNode || node.Style&yaml.TaggedStyle != 0 {
 		return node.ShortTag()
 	}
@@ -483,19 +489,7 @@ func (build *construction) tagOf(node *yaml.Node) string {
 // PyYAML's parser resolves such a scalar as a plain one (parse_node: implicit is (True, False)
 // when the tag is `!`).
 func (build *construction) nonSpecific(node *yaml.Node) bool {
-	build.sourceReads++
-	offset, ok := build.offsetOf(node.Line, node.Column)
-	if !ok {
-		return false
-	}
-	text := build.data[offset:]
-	if bytes.HasPrefix(text, []byte("&")) {
-		end := bytes.IndexAny(text, separators)
-		if end < 0 {
-			return false
-		}
-		text = skipSpace(text[end:])
-	}
+	text := build.tagText(node)
 	if bytes.HasPrefix(text, []byte("!<!>")) {
 		return true
 	}
@@ -504,6 +498,41 @@ func (build *construction) nonSpecific(node *yaml.Node) bool {
 	}
 	next, _ := utf8.DecodeRune(text[1:])
 	return strings.ContainsRune(separators, next)
+}
+
+// tagText returns the source from a node's tag on, after its anchor if it has one, and any
+// comments and line breaks between the two, or nil when the node has no tag there.
+func (build *construction) tagText(node *yaml.Node) []byte {
+	build.sourceReads++
+	offset, ok := build.offsetOf(node.Line, node.Column)
+	if !ok {
+		return nil
+	}
+	text := build.data[offset:]
+	if bytes.HasPrefix(text, []byte("&")) {
+		end := bytes.IndexAny(text, separators)
+		if end < 0 {
+			return nil
+		}
+		text = skipSpace(text[end:])
+	}
+	return text
+}
+
+// explicitTag returns the tag of a node yaml.v3 gives a tag starting with `!!`. That is a
+// standard tag such as `!!str`, or a verbatim one such as `!<!!str>`, which yaml.v3 does not
+// expand, and which PyYAML keeps as written, so no constructor takes it. The verbatim form is
+// read from the source, once for each node.
+func (build *construction) explicitTag(node *yaml.Node) string {
+	if tag, read := build.explicit[node]; read {
+		return tag
+	}
+	tag := node.ShortTag()
+	if bytes.HasPrefix(build.tagText(node), []byte("!<!!")) {
+		tag = "!<" + node.Tag + ">"
+	}
+	build.explicit[node] = tag
+	return tag
 }
 
 // separators are white space and the line breaks yaml.v3 and libyaml count: a line feed, NEL, LS
