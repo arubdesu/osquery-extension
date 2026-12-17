@@ -452,12 +452,31 @@ func TestReadReportsMalformedSignatures(t *testing.T) {
 			sha1Directory})), HostAppleSilicon); err != nil || got.CDHash != cdHashOf(valid()) {
 		t.Errorf("repeated weaker hash type: Read = %+v %v, want the SHA-256 CDHash", got, err)
 	}
-	// A 16 KiB page size is Apple silicon's, and the kernel of an Intel Mac refuses it.
-	if got, err := read(t, pageSize(14), HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
-		t.Errorf("page size 14 on Apple silicon: Read = %+v %v, want adhoc", got, err)
+	// A 16 KiB page size is Apple silicon's, so its kernel accepts it in an arm64 image and in an
+	// x86_64 image it runs with Rosetta. The kernel of an Intel Mac refuses it in an x86_64 image
+	// it runs, and never checks an arm64 image it cannot run, which is read with arm64's pages.
+	x86 := func(shift byte) []byte {
+		directory := valid()
+		directory[39] = shift
+		image := thinMachO(cpuTypeX86_64, superblob(slotBlob{slotCodeDirectory, directory}))
+		binary.LittleEndian.PutUint32(image[8:], cpuSubtypeX86All)
+		return image
 	}
-	if got, err := read(t, pageSize(14), HostIntel); err != nil || got.Status != StatusMalformed {
-		t.Errorf("page size 14 on Intel: Read = %+v %v, want malformed", got, err)
+	for _, test := range []struct {
+		name  string
+		image []byte
+		host  Host
+		want  Status
+	}{
+		{"16 KiB pages, arm64 on Apple silicon", pageSize(14), HostAppleSilicon, StatusAdhoc},
+		{"16 KiB pages, arm64 on Intel", pageSize(14), HostIntel, StatusAdhoc},
+		{"16 KiB pages, x86_64 on Apple silicon", x86(14), HostAppleSilicon, StatusAdhoc},
+		{"16 KiB pages, x86_64 on Intel", x86(14), HostIntel, StatusMalformed},
+		{"4 KiB pages, x86_64 on Intel", x86(12), HostIntel, StatusAdhoc},
+	} {
+		if got, err := read(t, test.image, test.host); err != nil || got.Status != test.want {
+			t.Errorf("%s: Read = %+v %v, want %s", test.name, got, err, test.want)
+		}
 	}
 }
 

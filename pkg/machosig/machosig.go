@@ -539,7 +539,9 @@ func sliceRank(host Host, cpuType, subtype uint32) int {
 	return 0
 }
 
-// readThin reads the signature of one thin Mach-O image of size bytes.
+// readThin reads the signature of one thin Mach-O image of size bytes. Its code directories'
+// page sizes are checked against host's, or against the image's CPU type's when host cannot run
+// it.
 func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 	var header [32]byte
 	if size < 28 {
@@ -608,7 +610,15 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 	if dataOffset+dataSize > math.MaxUint32 || dataOffset+dataSize > size {
 		return Signature{Status: StatusMalformed}, nil
 	}
-	return readSuperblob(io.NewSectionReader(image, dataOffset, dataSize), dataSize, host)
+	// The kernel checks the signature of an image it runs, with its own page size. It never
+	// checks a thin image of a CPU type it cannot run, such as arm64 on an Intel Mac, so that
+	// image is read as the kernel of its own CPU type would read it, with that CPU's page size.
+	pages := host
+	if sliceRank(host, binary.LittleEndian.Uint32(header[4:8]),
+		binary.LittleEndian.Uint32(header[8:12])) == 0 {
+		pages = Host{CPUType: binary.LittleEndian.Uint32(header[4:8])}
+	}
+	return readSuperblob(io.NewSectionReader(image, dataOffset, dataSize), dataSize, pages)
 }
 
 // codeDirectory is what readSuperblob keeps of one code directory.
