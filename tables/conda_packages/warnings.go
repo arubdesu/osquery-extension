@@ -83,8 +83,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"revision whose conda version is not one conda writes, so which tool linked them is not " +
 		"established and their linked_by is empty",
 	warnHistorySubdirContradicted: "packages in this environment were last linked by a history " +
-		"line naming another subdir than their record states, a package built for another " +
-		"platform, so which tool linked them is not established and their linked_by is empty",
+		"line naming another subdir than their record states, or one when their record states " +
+		"none, which may be a package built for another platform, so which tool linked them is " +
+		"not established and their linked_by is empty",
 	warnEntriesDropped: "package records in this environment have a name, version or build " +
 		"outside the conda package grammar, longer than this table reports, or containing a " +
 		"known credential format, or a file name containing one, and are not listed",

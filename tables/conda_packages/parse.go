@@ -385,17 +385,22 @@ func validRecordFile(name string) bool {
 // A channel conda does not read as a name or URL of the channel as written is not reported
 // either: one without `://` that starts with `..`, which is_path reads as a relative path
 // (PATH_MATCH_REGEX in conda/common/path/__init__.py at 26.11.0 matches `..` with no separator
-// after it, so `..local` is a path), and one ending, in any case, in `.conda` or `.tar.bz2`, which
-// Channel.from_value reads as a package file (has_package_extension in conda/plugins/manager.py
-// and the conda package extractor in conda/plugins/package_extractors/conda.py), or with a path
-// segment ending so anywhere, see packageFileSegment. The other path
-// forms is_path reads, `./`, `~`, `/`, `//`, `\\` and a drive letter, are not a name of segments.
+// after it, so `..local` is a path), and one with `.conda` or `.tar.bz2` anywhere in it, in any
+// case, host included. Channel.from_value reads a channel ending so as a package file
+// (has_package_extension in conda/plugins/manager.py and the conda package extractor in
+// conda/plugins/package_extractors/conda.py), and conda strips a trailing slash and a trailing
+// subdir from a URL before it looks for a package file name (split_anaconda_token, split_platform
+// and strip_pkg_extension, which split_conda_url_easy_parts calls in conda/common/url.py at
+// 26.11.0), so `https://example.com/pkg-1.0-0.conda/linux-64` and `https://foo.conda/linux-64`
+// are package files too. A channel with either text anywhere is not reported, rather than
+// modeling which positions conda reads as one. The other path forms is_path reads, `./`, `~`,
+// `/`, `//`, `\\` and a drive letter, are not a name of segments.
 func validChannel(channel string) bool {
 	if len(channel) > maxChannelLen || !credentialFree(channel) || strings.Contains(channel, "/t/") {
 		return false
 	}
 	lower := strings.ToLower(channel)
-	if strings.HasSuffix(lower, ".conda") || strings.HasSuffix(lower, ".tar.bz2") {
+	if strings.Contains(lower, ".conda") || strings.Contains(lower, ".tar.bz2") {
 		return false
 	}
 	path := channel
@@ -423,23 +428,11 @@ func validChannel(channel string) bool {
 		return false
 	}
 	for _, segment := range strings.Split(path, "/") {
-		if segment == "t" || segment == "." || segment == ".." || !segmentRe.MatchString(segment) ||
-			packageFileSegment(segment) {
+		if segment == "t" || segment == "." || segment == ".." || !segmentRe.MatchString(segment) {
 			return false
 		}
 	}
 	return true
-}
-
-// packageFileSegment reports whether a channel's path segment ends, in any case, in `.conda` or
-// `.tar.bz2`. conda strips a trailing slash and a trailing subdir from a URL before it looks for
-// a package file name (split_anaconda_token, split_platform and strip_pkg_extension, which
-// split_conda_url_easy_parts calls in conda/common/url.py at 26.11.0), so
-// `https://example.com/pkg-1.0-0.conda/linux-64` is a package file too. A channel with such a
-// segment anywhere is not reported, rather than modeling which positions conda reads as one.
-func packageFileSegment(segment string) bool {
-	lower := strings.ToLower(segment)
-	return strings.HasSuffix(lower, ".conda") || strings.HasSuffix(lower, ".tar.bz2")
 }
 
 // localChannel reports whether a channel is a local one, which conda writes for a package from a
@@ -514,7 +507,8 @@ var (
 // locationParts returns the kind and host of a record's url, and whether both were reported as
 // the record states them. Only two forms are reported: a lowercase `http://` or `https://` URL
 // with a host validHost accepts is remote, with that host, and a `file:///` URL, whose host is
-// empty, is local, with no host. Any other location has no kind and no host, and is counted: an
+// empty, followed by an absolute path, see localFileURL, is local, with no host. Any other
+// location has no kind and no host, and is counted: an
 // http or https URL whose host is not reported, an uppercase scheme, which conda's has_scheme
 // does not read as one (conda/common/url.py at 26.11.0), a file URL with a host, which conda's
 // url_to_path reads as a Windows UNC share for any host but localhost and the loopback addresses
@@ -526,13 +520,27 @@ func locationParts(location string) (kind, host string, ok bool) {
 	switch {
 	case err != nil:
 		return "", "", false
-	case strings.HasPrefix(location, "file:///") && parsed.Host == "":
+	case localFileURL(location) && parsed.Host == "":
 		return kindLocal, "", true
 	case (strings.HasPrefix(location, "http://") || strings.HasPrefix(location, "https://")) &&
 		validHost(parsed.Host):
 		return kindRemote, parsed.Host, true
 	}
 	return "", "", false
+}
+
+// localFileURL reports whether a download URL is `file:///` followed by a path with no host in
+// it: no other `/` right after the three slashes, no `//` anywhere after them, no backslash and no
+// percent-encoded slash or backslash. conda's url_to_path percent-decodes the path and keeps a
+// leading `//` or `\\` (conda/common/path/__init__.py and percent_decode in conda/common/url.py at
+// 26.11.0), so `file:////fileserver/share/x.conda`, `file:///%2ffileserver/share/x.conda` and
+// `file:///\\fileserver\share\x.conda` name a Windows UNC share, not this computer's disk.
+func localFileURL(location string) bool {
+	path, isFile := strings.CutPrefix(location, "file:///")
+	lower := strings.ToLower(path)
+	return isFile && path != "" && !strings.HasPrefix(path, "/") && !strings.Contains(path, "//") &&
+		!strings.Contains(path, `\`) && !strings.Contains(lower, "%2f") &&
+		!strings.Contains(lower, "%5c")
 }
 
 // The tools conda-meta/history can name as linking a package, the linked_by column's values.
@@ -640,8 +648,9 @@ func parseHistory(data []byte) historyResult {
 		linked   bool
 		// state is a dist a revision lists as part of the environment's whole state.
 		state bool
-		// subdir is the subdir the line states, or "".
-		subdir string
+		// subdir is the subdir the line states, see historySubdir, when subdirStated.
+		subdir       string
+		subdirStated bool
 	}
 	type revision struct {
 		cmd, version string
@@ -680,9 +689,9 @@ func parseHistory(data []byte) historyResult {
 			if diff {
 				dist = text[1:]
 			}
-			subdir := ""
+			subdir, subdirStated := "", false
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
-				subdir = historySubdir(dist[:cut])
+				subdir, subdirStated = historySubdir(dist[:cut])
 				dist = dist[cut+2:]
 			}
 			if _, seen := mentions[dist]; !seen && len(mentions) == maxHistoryEntries {
@@ -690,7 +699,7 @@ func parseHistory(data []byte) historyResult {
 				return
 			}
 			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
-				subdir: subdir}
+				subdir: subdir, subdirStated: subdirStated}
 		}
 	})
 	if unsplit || overflow {
@@ -718,7 +727,7 @@ func parseHistory(data []byte) historyResult {
 			}
 		}
 		result.linkedBy[dist] = tool
-		if last.subdir != "" {
+		if last.subdirStated {
 			result.subdir[dist] = last.subdir
 		}
 	}
@@ -740,25 +749,30 @@ func cmdSplittable(line string) bool {
 	return true
 }
 
-// knownSubdirs are the subdirs conda knows (KNOWN_SUBDIRS in conda/base/constants.py at 26.11.0).
-var knownSubdirs = map[string]bool{"noarch": true, "emscripten-wasm32": true, "wasi-wasm32": true,
-	"freebsd-64": true, "linux-32": true, "linux-64": true, "linux-aarch64": true,
-	"linux-armv6l": true, "linux-armv7l": true, "linux-ppc64": true, "linux-ppc64le": true,
-	"linux-riscv64": true, "linux-s390x": true, "osx-64": true, "osx-arm64": true, "win-32": true,
-	"win-64": true, "win-arm64": true, "zos-z": true}
+// subdirFreeChannels are the channel names with a `/` in them that conda writes before `::` for
+// a record with no subdir: the default channels and the default custom channel, `pkgs/main`,
+// `pkgs/r`, `pkgs/msys2` and `pkgs/pro` (DEFAULT_CHANNELS_WIN and DEFAULT_CUSTOM_CHANNELS in
+// conda/base/constants.py at 26.11.0), and `pkgs/free`, a default channel until conda 4.7
+// (conda/base/constants.py at 4.6.14).
+var subdirFreeChannels = map[string]bool{"pkgs/main": true, "pkgs/r": true, "pkgs/msys2": true,
+	"pkgs/pro": true, "pkgs/free": true}
 
-// historySubdir is the subdir a history dist states before its `::`, or "" when it states none.
-// conda writes the channel's canonical name, a name or a URL, then `/<subdir>` when the record
-// has one (PackageRecord.dist_str in conda/models/records.py at 26.11.0), and libmamba writes the
-// package's channel, which already ends in its subdir (PackageInfo::long_str in
-// libmamba/src/specs/package_info.cpp at mamba 2.10.0). The last path segment is the subdir when
-// it is one conda knows, so a channel such as `pkgs/main` written without one states none.
-func historySubdir(channel string) string {
-	last := channel[strings.LastIndexByte(channel, '/')+1:]
-	if knownSubdirs[last] {
-		return last
+// historySubdir returns the subdir a history line's text before `::` states, and whether it
+// states one. conda writes the channel's canonical name, a name or a URL, then `/<subdir>` when
+// the record has one (PackageRecord.dist_str in conda/models/records.py at 26.11.0), and libmamba
+// writes the package's channel, which ends in its subdir (PackageInfo::long_str in
+// libmamba/src/specs/package_info.cpp at mamba 2.10.0). A text with no `/`, such as
+// `conda-forge`, or one of subdirFreeChannels states none. Any other text states its last
+// `/`-separated part, whether or not it is a subdir conda knows, so a subdir conda does not list,
+// such as libmamba's `linux-riscv32`, or a channel name with a `/` and no subdir, such as
+// `conda-forge/label/dev`, is compared with the record's subdir and withholds linked_by when it
+// differs, rather than being taken for a line that states no subdir.
+func historySubdir(channel string) (string, bool) {
+	cut := strings.LastIndexByte(channel, '/')
+	if cut < 0 || subdirFreeChannels[channel] {
+		return "", false
 	}
-	return ""
+	return channel[cut+1:], true
 }
 
 // condaVersionRe is the conda versions a history revision's `# conda version:` line is accepted

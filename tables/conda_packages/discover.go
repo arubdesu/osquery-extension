@@ -851,8 +851,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// versionUnknown counts the listed packages whose linked_by the history would decide and
 	// leaves empty, as their revision states a conda version conda does not write.
 	// subdirContradicted counts those whose last history line states another subdir than the
-	// record, a line about a package built for another platform, which does not establish who
-	// linked this one.
+	// record, or states one for a record that states none, a line about a package built for
+	// another platform, which does not establish who linked this one.
 	versionUnknown, subdirContradicted := 0, 0
 	linkedBy := func(entry condaEntry) string {
 		switch {
@@ -864,8 +864,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				versionUnknown++
 			}
 			tool := history.linkedBy[dist]
-			if subdir, stated := history.subdir[dist]; tool != "" && stated &&
-				entry.Subdir != "" && subdir != entry.Subdir {
+			if subdir, stated := history.subdir[dist]; tool != "" && stated && subdir != entry.Subdir {
 				subdirContradicted++
 				return ""
 			}
