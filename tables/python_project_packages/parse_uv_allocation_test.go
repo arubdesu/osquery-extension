@@ -76,15 +76,18 @@ func TestUVDecodeAndParseAllocation(t *testing.T) {
 }
 
 // uvOutcome is what parseUV gives for an allocation fixture, so each fixture is checked to reach
-// the code it measures.
+// the code it measures. refused is any other refusal, which lists nothing, as a fixture that
+// lists nothing does.
 type uvOutcome struct {
-	malformed                bool
+	malformed, refused       bool
 	entries, dropped, values int
 }
 
 // outcome is result's uvOutcome.
 func outcome(result parseResult) uvOutcome {
-	return uvOutcome{result.Malformed, len(result.Entries), result.Dropped, result.DroppedValues}
+	return uvOutcome{result.Malformed,
+		result.Unsupported || result.TooManyValues || result.NumberUnreadable,
+		len(result.Entries), result.Dropped, result.DroppedValues}
 }
 
 // TestUVLongVersionAllocation: a long version, in a package and in many wheel file names, and a
