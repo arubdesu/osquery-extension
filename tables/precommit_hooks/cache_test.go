@@ -412,6 +412,10 @@ func TestParseFetchHead(t *testing.T) {
 		{commitA + "\t\ttag 'v1' of \n", "", "", "", 0, false},
 		{commitA + "\t\t\n", "", "", "", 0, false},
 		{"", "", "", "", 0, false},
+		// git ends each line with one line feed, so a blank line, a final one included, is not
+		// git's form.
+		{shallowFetchHead + "\n", "", "", "", 0, false},
+		{commitA + "\t\ttag 'v1' of https://example.com/x\n\n" + commitA + "\tnot-for-merge\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
 		{commitA + " tag 'v1' of https://example.com/x\n", "", "", "", 0, false},
 		{strings.ToUpper(commitA) + "\t\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
 	} {

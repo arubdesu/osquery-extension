@@ -429,9 +429,10 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 	var record fetchRecord
 	var firstLocation string
 	lines, forMerge := 0, false
-	for len(text) > 0 {
+	// Every line is matched, a blank one after the last line feed included.
+	for more := true; more; {
 		var line string
-		line, text, _ = strings.Cut(text, "\n")
+		line, text, more = strings.Cut(text, "\n")
 		match := fetchHeadLineRe.FindStringSubmatch(line)
 		if match == nil {
 			return fetchRecord{}, false
