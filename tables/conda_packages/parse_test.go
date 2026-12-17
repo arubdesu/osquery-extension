@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // record returns a package record for openssl 3.4.0 with members replaced or added: a value of
@@ -727,5 +728,34 @@ func TestPublishWithholdsAJoinedCredential(t *testing.T) {
 		if published[column] != "" {
 			t.Errorf("%s = %q, want it withheld", column, published[column])
 		}
+	}
+}
+
+// TestLocationPartsCopiesTheHost: the host reported for a url is a copy, not a slice of the url,
+// so a row does not keep a url of up to the 32 MiB record cap alive.
+func TestLocationPartsCopiesTheHost(t *testing.T) {
+	location := "https://conda.anaconda.org/conda-forge/osx-arm64/" + strings.Repeat("a", 1<<20) + ".conda"
+	kind, host, ok := locationParts(location)
+	if kind != kindRemote || host != "conda.anaconda.org" || !ok {
+		t.Fatalf("locationParts = %q, %q, %v, want remote conda.anaconda.org", kind, host, ok)
+	}
+	start := uintptr(unsafe.Pointer(unsafe.StringData(location)))
+	if at := uintptr(unsafe.Pointer(unsafe.StringData(host))); at >= start && at < start+uintptr(len(location)) {
+		t.Error("the host shares the url's memory, want a copy")
+	}
+}
+
+// TestALongChannelOrURLIsWithheld: a channel or url longer than maxLocationLen is not decoded or
+// parsed, and is withheld and counted, even in a form that is otherwise reported.
+func TestALongChannelOrURLIsWithheld(t *testing.T) {
+	long := strings.Repeat("a", maxLocationLen)
+	url := parseRecord(opensslFile, []byte(record(map[string]string{
+		"url": `"https://conda.anaconda.org/conda-forge/osx-arm64/` + long + `.conda"`})))
+	if url.outcome != recordListed || url.entry.URLKind != "" || url.entry.URLHost != "" || url.droppedValues != 1 {
+		t.Errorf("long url: %+v, want listed with no url_kind or url_host and one value dropped", url)
+	}
+	channel := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"/` + long + `"`})))
+	if channel.outcome != recordListed || channel.entry.Channel != "" || channel.droppedValues != 1 {
+		t.Errorf("long local channel: %+v, want listed with no channel and one value dropped", channel)
 	}
 }

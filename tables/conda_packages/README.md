@@ -24,6 +24,7 @@ The schema is conda's `PrefixRecord`, which extends `PackageRecord` (`conda/mode
 - A record with an integer of more than 4,300 digits outside a string, in any member, is counted in `conda_records_unparsed`, even when it also states `NaN` or `Infinity`. `json.loads` converts a number with no fraction and no exponent with `PyLong_FromString` (`_match_number_unicode` in `Modules/_json.c` in CPython), which raises `ValueError` past Python's default limit of 4,300 digits (`_PY_LONG_DEFAULT_MAX_STR_DIGITS`, in Python 3.11 and later and the 3.10.7, 3.9.14 and 3.8.14 security releases), so conda cannot read the whole record. The digits are counted without a leading minus sign. A number with a fraction or an exponent is a float, which has no such limit.
 - A record whose `subdir`, `url`, `md5` or `sha256` is an object or an array is one conda cannot build, as each is a `StringField` whose validation raises `ValidationError` for it, and is counted in `conda_records_unparsed`.
 - A record whose `channel`, or `schannel` in its place, is stated and is neither null nor a string is counted in `conda_records_unparsed`. The channel is a `ChannelField`, whose `ComposableField.box` passes a number or a boolean to `Channel`, and `Channel.from_value` then raises `TypeError` in `has_scheme`'s `re.match` (`conda/auxlib/entity.py`, `conda/models/channel.py` and `conda/common/url.py` at 26.11.0), which `Entity.__init__` does not catch. An object or an array is unpacked into `Channel`'s arguments, which raises for most of them, such as an unknown key or more than seven items, and otherwise builds a channel this table does not report, so this table does not list it either.
+- A `channel` or `url` longer than 4 KiB as JSON text, its quotes and escapes included, is not decoded or parsed. It is not reported and is counted in `values_dropped`, so a record at the 32 MiB read cap cannot make a URL parser or a lowercased copy cost its size. A channel or download URL conda writes is well under 1 KiB. The reported `channel` and `url_host` are copies, so a row never keeps the text of the record it came from in memory.
 
 Each counted record or value leaves every row of its environment with `scan_complete = 0`.
 
@@ -145,6 +146,7 @@ The codes pkg/projectscan reports, for the roster, the project lists, a file tha
 | `conda-meta/history` | 16 MiB |
 | `conda-meta/pixi` | 1 MiB |
 | `environments.txt` | 1 MiB |
+| A record's `channel` or `url`, as JSON text | 4 KiB |
 | Entries read in one `conda-meta` | 20,000 |
 | Records read in one environment | 10,000 |
 | Entries read in one `envs` directory | 1,000 |

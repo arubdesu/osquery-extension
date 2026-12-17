@@ -60,6 +60,11 @@ const (
 	maxChannelLen = 512
 	maxSubdirLen  = 32
 	maxHostLen    = 253
+	// maxLocationLen bounds a record's channel and url, as JSON text with its quotes, before
+	// either is decoded or parsed. A channel or a download URL conda writes is well under 1 KiB,
+	// and a longer value is withheld and counted rather than parsed, so a record of the 32 MiB
+	// read cap cannot make a URL parser or a lowercased copy cost its size.
+	maxLocationLen = 4 << 10
 )
 
 // The grammars of the values reported. A package name in a conda channel is lowercase letters,
@@ -232,10 +237,8 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// Entity.__init__ does not catch, so conda cannot build the record. An object or an array is
 	// unpacked into Channel's arguments, which raises for most of them and otherwise builds a
 	// channel this table does not report, so it is not listed either.
-	if channelStated && !jsonNull(channelRaw) {
-		if _, isString := jsonString(channelRaw); !isString {
-			return parsedRecord{outcome: recordUnparsed}
-		}
+	if channelStated && !jsonNull(channelRaw) && channelRaw[0] != '"' {
+		return parsedRecord{outcome: recordUnparsed}
 	}
 	name, version, build := stated[0], stated[1], stated[2]
 	// The name, version and build are reported in their own columns and joined as source_file, so
@@ -264,6 +267,9 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// counted, so its environment is not complete.
 	if !channelStated || jsonNull(channelRaw) {
 		result.channelMissing = !jsonNull(wanted["url"])
+	} else if len(channelRaw) > maxLocationLen {
+		// A channel longer than any conda writes is not decoded, see maxLocationLen.
+		drop()
 	} else {
 		// parseRecord returned already for a channel that is not a string.
 		channel, _ := jsonString(channelRaw)
@@ -311,10 +317,12 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		drop()
 	}
 	if raw := wanted["url"]; !jsonNull(raw) {
-		location, isString := jsonString(raw)
 		kind, host, ok := "", "", false
-		if isString {
-			kind, host, ok = locationParts(location)
+		// A url longer than any conda writes is not decoded or parsed, see maxLocationLen.
+		if len(raw) <= maxLocationLen {
+			if location, isString := jsonString(raw); isString {
+				kind, host, ok = locationParts(location)
+			}
 		}
 		result.entry.URLKind, result.entry.URLHost = kind, host
 		if !ok {
@@ -576,7 +584,9 @@ var (
 // url_to_path reads as a Windows UNC share for any host but localhost and the loopback addresses
 // (conda/common/path/__init__.py at 26.11.0), an opaque `file:` path, which url_to_path refuses,
 // and any other scheme, such as ftp or s3. The URL's user information, path, query and fragment
-// are never reported, so an anaconda.org token or a password in it never reaches a column.
+// are never reported, so an anaconda.org token or a password in it never reaches a column. The
+// host is returned as a copy: url.Parse slices it out of location, so a row keeping that slice
+// would keep the whole url alive.
 func locationParts(location string) (kind, host string, ok bool) {
 	parsed, err := url.Parse(location)
 	switch {
@@ -586,7 +596,7 @@ func locationParts(location string) (kind, host string, ok bool) {
 		return kindLocal, "", true
 	case (strings.HasPrefix(location, "http://") || strings.HasPrefix(location, "https://")) &&
 		validHost(parsed.Host):
-		return kindRemote, parsed.Host, true
+		return kindRemote, strings.Clone(parsed.Host), true
 	}
 	return "", "", false
 }
