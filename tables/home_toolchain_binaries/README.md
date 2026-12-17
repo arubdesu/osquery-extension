@@ -245,10 +245,10 @@ JOIN home_toolchain_binaries b ON b.name = m.command_basename AND b.user = m.use
 WHERE m.command_basename != '';
 ```
 
-Home-installed Mach-O binaries no Team ID can name, which a Santa TEAMID or SIGNINGID rule cannot cover and only a CDHASH rule can:
+Home-installed Mach-O binaries no Team ID can name, which a Santa TEAMID or SIGNINGID rule cannot cover. Santa matches a CDHASH rule only for a process with a valid signature whose pages the kernel enforces ([`SNTPolicyProcessor.mm`](https://github.com/northpolesec/santa/blob/5d9cfbfb72d8420867b5514ac8b8162fe4e526ee/Source/santad/SNTPolicyProcessor.mm#L874-L903)), with `CS_HARD` or `CS_KILL` set, so an `unsigned` or `malformed` binary needs a BINARY rule on its `sha256`, and an `adhoc` or `linker_signed` one a CDHASH rule on `cdhash` only when it runs with that enforcement, and otherwise a BINARY rule:
 
 ```sql
-SELECT user, directory, name, signing_status, signing_id, cdhash FROM home_toolchain_binaries
+SELECT user, directory, name, signing_status, signing_id, cdhash, sha256 FROM home_toolchain_binaries
 WHERE format = 'mach_o' AND signing_status IN ('unsigned', 'adhoc', 'linker_signed', 'malformed');
 ```
 
