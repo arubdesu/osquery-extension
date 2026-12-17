@@ -2972,3 +2972,35 @@ func TestPipfileByteOrderMarks(t *testing.T) {
 		}
 	}
 }
+
+// TestLongFileLocationKind: a `file:` location longer than this table reads is still local, in a
+// uv registry, a Pipfile.lock index and a Pipfile.lock repository, a repository with no scheme
+// has no kind, and one in another scheme is remote.
+func TestLongFileLocationKind(t *testing.T) {
+	long := "file:///" + strings.Repeat("a", maxLocationLen)
+	uv := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+		"source = { registry = \"" + long + "\" }\n\n")))
+	if entry := byName(uv)["demo@1.0"]; entry.Kind != kindLocal || entry.Host != "" {
+		t.Errorf("uv: %+v, want demo local", uv)
+	}
+	pipenv := func(sources, entry string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` + sources +
+			`]}, "default": {"demo": ` + entry + `}}`))
+	}
+	index := pipenv(`{"name": "a", "url": "`+long+`"}`, `{"version": "==1.0", "index": "a"}`)
+	if entry := byName(index)["demo@1.0"]; entry.Kind != kindLocal || index.DroppedValues != 1 {
+		t.Errorf("pipenv index: %+v, want demo local with the location counted", index)
+	}
+	both := *pipenv(`{"name": "a", "url": "`+long+`"}, {"name": "b", "url": "file:///srv/simple"}`,
+		`{"version": "==1.0", "index": "b"}`).SearchAll
+	if entry := byName(both)["demo@1.0"]; entry.Kind != kindLocal {
+		t.Errorf("pipenv search-all: %+v, want demo local", both)
+	}
+	for repository, want := range map[string]string{long: kindLocal, "/srv/repo": "",
+		"svn://svn.example.com/repo": kindRemote} {
+		result := pipenv("", `{"hg": "`+repository+`", "version": "==1.0"}`)
+		if entry, listed := byName(result)["demo@1.0"]; !listed || entry.Kind != want {
+			t.Errorf("pipenv hg %.20s: listed %v %+v, want kind %q", repository, listed, entry, want)
+		}
+	}
+}

@@ -402,6 +402,15 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		return resolution{}, true
 	}
 	if len(raw) > maxLocationLen {
+		// A location longer than this table reads still has the kind of a `file:` or `git+file:`
+		// scheme, so a caller that reads every other kind as remote does not read it as remote.
+		scheme, _, _ := strings.Cut(raw[:min(len(raw), len("git+file:"))], ":")
+		switch {
+		case strings.EqualFold(scheme, "file"):
+			return resolution{Kind: kindLocal}, false
+		case strings.EqualFold(scheme, "git+file"):
+			return resolution{Kind: kindGit}, false
+		}
 		return resolution{}, false
 	}
 	clean := credentialFree(raw)

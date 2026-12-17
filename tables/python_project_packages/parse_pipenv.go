@@ -1144,10 +1144,12 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		found.location, found.locationOK = resolution{}, false
 	case vcs != "":
 		found.location, found.locationOK = remoteLocation(repository, nil)
-		// A git repository is kind git, and another is remote unless it is a `file:` location.
+		// A git repository is kind git, and another is remote unless it is a `file:` location or
+		// a value with no scheme, which pip does not read as a repository URL.
 		switch {
 		case vcs == "git":
 			found.location.Kind = kindGit
+		case found.location.Kind == "" && !urlSchemeRe.MatchString(repository):
 		case found.location.Kind != kindLocal:
 			found.location.Kind = kindRemote
 		}
