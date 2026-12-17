@@ -73,7 +73,10 @@ func TestReadPropertiesRefusedAndUndecided(t *testing.T) {
 		"truncated escape before a non-hex character":      {"a=\\u0G\n", propertiesRefused},
 		"truncated escape in a key before its separator":   {"o\\u1=2\n", propertiesRefused},
 		"truncated escape in a key that ends the line":     {"o\\u1\n", propertiesUndecided},
-		"comment after an emptied continuation":            {"\\\n#a=1\n", propertiesUndecided},
+		"comment after an emptied continuation":            {"\\\n#a=1\n", propertiesRead},
+		"comment with a backslash after an emptied one":    {"\\\n#a=1\\\na=2\n", propertiesUndecided},
+		"comment with an escape after an emptied one":      {"\\\n#\\uZZZZ\na=2\n", propertiesUndecided},
+		"bang comment after an emptied continuation":       {"\\\n!a\na=2\n", propertiesRead},
 		"backslash line after a comment ending in one":     {"#x\\\n\\\na=1\n", propertiesUndecided},
 		"backslash line after a comment and a blank line":  {"#x\\\n\n\\\\\\\na=1\n", propertiesUndecided},
 		"backslash line after a comment Java 9 to 12 skip": {"# a\\\n#x\n\\\\\\\\\na=1\n", propertiesUndecided},
@@ -91,6 +94,15 @@ func TestReadPropertiesRefusedAndUndecided(t *testing.T) {
 	}
 	if _, status := readProperties([]byte(padding[2:]+"#x\n\\\\\\\\\na=1\n"), wanted); status != propertiesUndecided {
 		t.Errorf("a comment before the end of the read buffer: status %v, want undecided", status)
+	}
+	// Java 8 to 12 read #x=1 after an emptied continuation as the key #x and Java 13 and later as
+	// a comment, so both read the next line's a the same way.
+	if values, status := readProperties([]byte("\\\n#x=1\na=2\n"), wanted); status != propertiesRead || values["a"] != "2" {
+		t.Errorf("a key after a comment after an emptied continuation: %v %v, want read a=2", values, status)
+	}
+	if parsedFile := parseGradle([]byte("\\\n#x=1\ndistributionUrl=https://services.gradle.org/distributions/gradle-8.5-bin.zip\n")); parsedFile.Unusable ||
+		parsedFile.Value.entry.Version != "8.5" || len(parsedFile.Findings) != 0 {
+		t.Errorf("gradle row after a comment after an emptied continuation: got %+v", parsedFile)
 	}
 	// A backslash line after a comment whose state Java 8 clears reads the same in both.
 	if _, status := readProperties([]byte("#x\\y\n\\\na=1\n"), wanted); status != propertiesRead {

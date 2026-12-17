@@ -595,7 +595,7 @@ func TestMavenScriptURLWithoutJava(t *testing.T) {
 // request a URL the scripts do not read, so distribution_url_credential is NULL unless a script's
 // reading has a credential. A file Java refuses runs no jar, so its column is 0.
 func TestUndecidedMavenURLCredential(t *testing.T) {
-	undecided := "\\\n#a=1\ndistributionUrl=" + mavenURL + "\ndistributionUrl:https://alice:hunter2@evil.example.com/apache-maven-3.9.6-bin.zip\n"
+	undecided := "\\\n#a=1\\\nx=1\ndistributionUrl=" + mavenURL + "\ndistributionUrl:https://alice:hunter2@evil.example.com/apache-maven-3.9.6-bin.zip\n"
 	for name, testCase := range map[string]struct{ data, want string }{
 		"undecided":                    {undecided, ""},
 		"undecided, script credential": {undecided + "distributionUrl=https://u:p@h.example.com/apache-maven-3.9.6-bin.zip\n", "1"},

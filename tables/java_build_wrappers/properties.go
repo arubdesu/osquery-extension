@@ -1,6 +1,7 @@
 package java_build_wrappers
 
 import (
+	"bytes"
 	"strings"
 	"unicode/utf8"
 )
@@ -47,7 +48,11 @@ import (
 //     state. The kept state changes how a line ends only when the line is nothing but
 //     backslashes: the first other character clears it in all of them. A blank line after the
 //     emptied continuation starts a new logical line in all of them, so a comment after it is a
-//     comment in all of them.
+//     comment in all of them. A `#` or `!` line right after the emptied continuation, with no
+//     backslash on it, is decided: Java 8 to 12 read it as a key that starts with # or !, which
+//     is no key this table reads, Java 13 and later as a comment, and all of them start the next
+//     line with the state cleared. With a backslash on it, Java 8 to 12 can join the next line to
+//     it or refuse an escape in it, so it stays undecided.
 
 // javaReadBuffer is the size of the byte buffer LineReader reads the file into.
 const javaReadBuffer = 8192
@@ -147,8 +152,19 @@ func (reader *lineReader) next() ([]byte, bool) {
 		}
 		if len(line) == 0 && (char == '#' || char == '!') {
 			if continued {
-				// Java 9 reads a comment here and Java 8 a key.
-				reader.undecided = true
+				// Java 8 to 12 read a key line here, as the logical line has begun, and Java 13 and
+				// later a comment. The key starts with # or !, so it is no key this table reads.
+				// Without a backslash on the line, the key and value convert without an escape,
+				// and every release ends the line at its line break and starts the next with
+				// the state cleared, so they read the rest of the file the same way.
+				rest := data[reader.offset:]
+				if end := indexLineBreak(rest); end >= 0 {
+					rest = rest[:end]
+				}
+				if bytes.IndexByte(rest, '\\') >= 0 {
+					reader.undecided = true
+				}
+				continued = false
 			}
 			// The comment runs to the next line break. Java 9 to 12 skip up to its first
 			// backslash, or to the end of their read buffer, where they read the # and clear the
@@ -216,6 +232,16 @@ func (reader *lineReader) next() ([]byte, bool) {
 			reader.offset++
 		}
 	}
+}
+
+// indexLineBreak is the index of the first \n or \r in data, or -1.
+func indexLineBreak(data []byte) int {
+	for index, char := range data {
+		if char == '\n' || char == '\r' {
+			return index
+		}
+	}
+	return -1
 }
 
 // splitLogicalLine returns where the key ends and the value starts in a logical line, as load0
