@@ -4,8 +4,10 @@ import (
 	"encoding/binary"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -383,6 +385,25 @@ func TestMavenParseAllocations(t *testing.T) {
 		if allocated > 16*maxFileSize {
 			t.Errorf("%s: parsing %d bytes allocated %d bytes", name, len(data), allocated)
 		}
+	}
+}
+
+// TestManyDistinctURLsCheckedInLinearTime: a file at the size cap of distinct distributionUrl
+// lines the readers disagree on checks each value once, without comparing it with every earlier
+// one, which took seconds per file.
+func TestManyDistinctURLsCheckedInLinearTime(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector slows the parse")
+	}
+	var data strings.Builder
+	for index := 0; data.Len() < maxFileSize-64; index++ {
+		data.WriteString("distributionUrl=a" + strconv.Itoa(index) + "\n")
+	}
+	data.WriteString("DistributionUrl=x\n")
+	start := time.Now()
+	parseMaven([]byte(data.String()))
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("parsing %d bytes took %v", data.Len(), elapsed)
 	}
 }
 

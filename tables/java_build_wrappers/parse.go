@@ -379,19 +379,19 @@ var mavenCheckedKeys = []string{keyDistributionURL, keyDistributionSHA256, keyWr
 // values are checked, each distinct one once, so a comment or another key does not set the
 // column, and the check costs no more than the values do.
 func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
-	var checked []string
-	// credential checks a value no reader's value so far equals. The comparisons convert
-	// nothing, so only a value that is checked is copied.
+	checked := map[string]struct{}{}
+	// credential checks a value no reader's value so far equals, each in constant time. The
+	// lookup converts nothing, so only a value that is checked is copied.
 	credential := func(value []byte, text string) bool {
-		for _, seen := range checked {
-			if (text == "" && string(value) == seen) || (text != "" && text == seen) {
+		if text == "" {
+			if _, seen := checked[string(value)]; seen {
 				return false
 			}
-		}
-		if text == "" {
 			text = string(value)
+		} else if _, seen := checked[text]; seen {
+			return false
 		}
-		checked = append(checked, text)
+		checked[text] = struct{}{}
 		return urlCredential(text)
 	}
 	if javaSet && javaValue != "" && credential(nil, javaValue) {
