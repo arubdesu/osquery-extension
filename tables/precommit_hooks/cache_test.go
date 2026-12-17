@@ -1,6 +1,7 @@
 package precommit_hooks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,8 +75,8 @@ func TestCacheRows(t *testing.T) {
 	}
 	paths := map[string]bool{}
 	for _, r := range rows {
-		if r["scan_complete"] != "1" || r["project_path"] != "" || r["warning"] != "" {
-			t.Errorf("row = %v, want a complete cache row with no project_path", r)
+		if r["scan_complete"] != "1" || r["project_path"] != r["cache_path"] || r["warning"] != "" {
+			t.Errorf("row = %v, want a complete cache row with the clone as project_path", r)
 		}
 		paths[r["cache_path"]] = true
 	}
@@ -139,19 +140,34 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	}
 }
 
-// TestCacheRowsFollowTheScope: the cache is not read when the scope does not want the empty
-// project path, nor when Continue refuses the first read, and a refusal after the first clone
-// leaves the next clone unread.
+// TestCacheRowsFollowTheScope: a clone the scope does not want is not read, so a scope that
+// wants one clone's directory reads that clone alone and one that wants neither, nor the empty
+// path, reads none. The cache is not read when Continue refuses the first read, and a refusal
+// after the first clone leaves the next clone unread.
 func TestCacheRowsFollowTheScope(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
-	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	first := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
 	writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n", "node_env-default")
 	all := func(string) bool { return true }
 	always := func() bool { return true }
-	if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: func(dir string) bool {
-		return dir != ""
-	}, Continue: always}); len(rows) != 0 {
-		t.Errorf("rows = %+v, want none for a scope that does not want the empty path", rows)
+	reads := 0
+	counted := func() bool { reads++; return true }
+	rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: func(dir string) bool {
+		return dir == first
+	}, Continue: counted})
+	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
+		!rows[0].ScanComplete || reads != 3 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 3 reads", rows, reads)
+	}
+	for name, wanted := range map[string]func(string) bool{
+		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
+		"the empty path":    func(dir string) bool { return dir == "" },
+	} {
+		reads = 0
+		if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: wanted,
+			Continue: counted}); len(rows) != 0 || reads != 1 {
+			t.Errorf("%s: rows = %+v, %d reads, want none and only the store's listing", name, rows, reads)
+		}
 	}
 	if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: all,
 		Continue: func() bool { return false }}); len(rows) != 0 {
@@ -163,12 +179,60 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 	}
 	// The store's listing, the first clone and its one environment are allowed.
 	allowed := 3
-	rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
+	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
 	}})
 	if len(rows) != 1 || rows[0].Entry.Language != "python" || !rows[0].ScanComplete {
 		t.Errorf("rows = %+v, want only the first clone, complete", rows)
+	}
+}
+
+// TestANamedCloneIsReadAlone: a project_path constraint that names a clone's directory returns
+// that clone's cache rows and no other clone's, and one that names a project returns no cache
+// row.
+func TestANamedCloneIsReadAlone(t *testing.T) {
+	home, project := projectWithConfig(t, basicConfig)
+	named := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n", "node_env-default")
+	rows := run(t, roster(map[string]string{"alice": home}), onPath(named))
+	if got := hooks(rows); len(got) != 1 || len(warnings(rows)) != 0 ||
+		rows[0]["project_path"] != named || rows[0]["cache_path"] != named {
+		t.Errorf("rows = %v, want the named clone's one cache row", rows)
+	}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), onPath(project)) {
+		if r["source"] == sourceCache {
+			t.Errorf("row = %v, want no cache row for a constraint naming a project", r)
+		}
+	}
+}
+
+// TestTheCapsApplyToEachClone: when the row cap cuts the cache, a clone whose rows all fit keeps
+// its own scan_complete, the clone the cap cuts reads scan_complete = 0, and the store's
+// findings name the store.
+func TestTheCapsApplyToEachClone(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	first := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	cut := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n",
+		"node_env-default", "py_env-python3")
+	found := scanner.DiscoverWithin(context.Background(), roster(map[string]string{"alice": home}),
+		nil, nil, projectscan.Limits{Rows: 2, Bytes: 1 << 20})
+	complete := map[string][]bool{}
+	capped := false
+	for _, r := range found {
+		if r.Entry.Listed() {
+			complete[r.Entry.CachePath] = append(complete[r.Entry.CachePath], r.ScanComplete)
+		}
+		capped = capped || r.Warning.Code == projectscan.WarnRowLimitInHome
+	}
+	if got := complete[first]; len(got) != 1 || !got[0] {
+		t.Errorf("first clone: scan_complete %v, want one complete row", got)
+	}
+	if got := complete[cut]; len(got) != 1 || got[0] {
+		t.Errorf("clone the cap cuts: scan_complete %v, want one incomplete row", got)
+	}
+	if !capped {
+		t.Errorf("rows = %+v, want a %s row", found, projectscan.WarnRowLimitInHome)
 	}
 }
 

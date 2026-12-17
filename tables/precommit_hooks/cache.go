@@ -81,31 +81,35 @@ var environmentDirs = map[string]string{
 }
 
 // cacheRows lists one row per installed hook environment in each clone in an account's
-// pre-commit store, and one row for a clone with none. It is the scanner's HomeRows. Its rows
-// keep an empty ProjectPath, because they belong to no project, so it reads nothing when a
-// project_path constraint does not name the empty path. It calls scope.Continue before the
-// store's listing, before each clone and before each environment's install state, and once that
-// returns false stops: the scan then reports the stop.
+// pre-commit store, and one row for a clone with none. It is the scanner's HomeRows. Each row
+// about a clone, a finding included, has the clone's directory as its ProjectPath, so the scan's
+// row and output caps apply to each clone on its own, and a finding about the store has the
+// store's directory. The store is listed to learn the clones' names, which pre-commit chooses at
+// random, and a clone a project_path constraint does not name is not opened. It calls
+// scope.Continue before the store's listing, before each clone and before each environment's
+// install state, and once that returns false stops: the scan then reports the stop.
 func cacheRows(scope projectscan.HomeScope) []row {
-	if !scope.Wanted("") || !scope.Continue() {
+	if !scope.Continue() {
 		return nil
 	}
 	home, owner := scope.Home, scope.Owner
+	store := filepath.Join(home, cacheRel)
 	names, links, truncated, err := fsscan.ListSubdirNames(home, cacheRel, maxCacheEntries)
 	if err != nil {
-		return []row{{Warning: projectscan.Warning{Code: warnCacheUnreadable,
+		return []row{{ProjectPath: store, Warning: projectscan.Warning{Code: warnCacheUnreadable,
 			Class: fsscan.ClassifyError(err)}}}
 	}
 	var rows []row
 	if links > 0 {
-		rows = append(rows, row{Warning: projectscan.Warning{Code: warnCacheLinks, Count: links}})
+		rows = append(rows, row{ProjectPath: store,
+			Warning: projectscan.Warning{Code: warnCacheLinks, Count: links}})
 	}
 	if truncated {
-		rows = append(rows, row{Warning: projectscan.Warning{Code: warnCacheTruncated,
-			Limit: maxCacheEntries}})
+		rows = append(rows, row{ProjectPath: store,
+			Warning: projectscan.Warning{Code: warnCacheTruncated, Limit: maxCacheEntries}})
 	}
 	for _, name := range names {
-		if !cloneNameRe.MatchString(name) {
+		if !cloneNameRe.MatchString(name) || !scope.Wanted(filepath.Join(store, name)) {
 			continue
 		}
 		if !scope.Continue() {
@@ -120,15 +124,17 @@ func cacheRows(scope projectscan.HomeScope) []row {
 	return rows
 }
 
-// cloneRows lists one clone. A finding about one of its files is a row with the clone's path, and
-// the clone's rows read scan_complete = 0. A clone whose git files pre-commit and git would not
+// cloneRows lists one clone. Every row has the clone's directory as its ProjectPath and its
+// CachePath. A finding about one of its files is a row too, and the clone's rows read
+// scan_complete = 0. A clone whose git files pre-commit and git would not
 // have written lists nothing. proceed, HomeScope.Continue, is called before each environment's
 // install state is read, and stopped is set when it returned false, with the environments read so
 // far, incomplete.
 func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, stopped bool) {
 	cachePath := filepath.Join(home, cloneRel)
 	note := func(file string, w projectscan.Warning) []row {
-		return []row{{SourceFile: file, Entry: hookEntry{CachePath: cachePath}, Warning: w}}
+		return []row{{ProjectPath: cachePath, SourceFile: file, Entry: hookEntry{CachePath: cachePath},
+			Warning: w}}
 	}
 	names, links, truncated, err := fsscan.ListSubdirNames(home, cloneRel, maxCloneEntries)
 	if err != nil {
@@ -202,7 +208,7 @@ func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, s
 		} else {
 			dropped++
 		}
-		rows = append(rows, row{Entry: withEnvironment})
+		rows = append(rows, row{ProjectPath: cachePath, Entry: withEnvironment})
 	}
 	if dropped > 0 {
 		findings = append(findings, note("", projectscan.Warning{Code: warnValuesDropped,
@@ -212,7 +218,7 @@ func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, s
 		findings = append(findings, note("", projectscan.Warning{Code: warnCloneIncomplete})...)
 	}
 	if len(rows) == 0 {
-		rows = []row{{Entry: entry}}
+		rows = []row{{ProjectPath: cachePath, Entry: entry}}
 	}
 	complete := len(findings) == 0 && !stopped
 	for index := range rows {
