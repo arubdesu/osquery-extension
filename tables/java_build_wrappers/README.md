@@ -228,7 +228,7 @@ SELECT user, project_path, tool, version, distribution_host, distribution_url_cr
 FROM java_build_wrappers
 WHERE source = 'project'
   AND distribution_host <> ''
-  AND distribution_host NOT IN ('services.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org');
+  AND distribution_host NOT IN ('services.gradle.org', 'downloads.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org');
 ```
 
 Project wrappers whose host is not reported, such as a `file:` URL, an IPv6 literal or a URL whose readers disagree, to check by hand:
