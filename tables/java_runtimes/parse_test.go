@@ -111,6 +111,10 @@ func TestInfoPlist(t *testing.T) {
 		"<plist><dict><key>CFBundleVersion</key><string>13</string></dict>",
 		"<plist><dict></dict><dict><key>CFBundleVersion</key><string>99</string></dict></plist>",
 		"<plist><dict></dict></plist>trailing",
+		// A key with no value, and a value that is not a property list element.
+		"<plist><dict><key>A</key><key>B</key><key>CFBundleVersion</key><string>13</string>" +
+			"</dict></plist>",
+		"<plist><dict><key>CFBundleVersion</key><text>13</text></dict></plist>",
 		"<plist><dict><key>CFBundleVersion</key><string>13<?pi ghp_x?></string></dict></plist>"} {
 		if parsePlist([]byte(notPlist), &release{}) {
 			t.Errorf("%q was parsed as a property list", notPlist)

@@ -179,6 +179,10 @@ var plistKeys = map[string]*regexp.Regexp{
 	"CFBundleVersion":    bundleVersionGrammar,
 }
 
+// plistValues are the elements a dictionary value can be (PropertyList-1.0.dtd).
+var plistValues = map[string]bool{"array": true, "data": true, "date": true, "dict": true,
+	"real": true, "integer": true, "string": true, "true": true, "false": true}
+
 // errPlistForm is a property list that is not an XML plist element with a dictionary at its top.
 var errPlistForm = errors.New("not an XML property list with a top-level dictionary")
 
@@ -247,8 +251,9 @@ func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[
 		if err != nil {
 			return nil, nil, err
 		}
+		// A key with no value, followed by the next key, is not a property list.
 		valueStart, isStart, err := nextElement(decoder)
-		if err != nil || !isStart {
+		if err != nil || !isStart || !plistValues[valueStart.Name.Local] {
 			return nil, nil, errPlistForm
 		}
 		_, reported := plistKeys[key]
@@ -256,7 +261,9 @@ func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[
 			if err := decoder.Skip(); err != nil {
 				return nil, nil, err
 			}
-			invalid[key] = invalid[key] || reported
+			if reported {
+				invalid[key] = true
+			}
 			continue
 		}
 		value, err := elementText(decoder)
