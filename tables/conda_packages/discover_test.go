@@ -698,7 +698,17 @@ func TestANamedSystemPathNotReadForGetsNoSystemRow(t *testing.T) {
 	token := filepath.Join(named, envsDir, "ghp_"+strings.Repeat("a", 36))
 	long := filepath.Join(named, envsDir, strings.Repeat("a", 1100))
 	unclean := named + separator + envsDir + separator + ".."
+	// Each probe at the system root is recorded, so a rejected path that discovery opened before
+	// rejecting it fails, and the valid named path is the control that the recorder sees one.
+	var probed []string
+	probeWith(t, func(probeRoot, rel string) error {
+		if probeRoot == root {
+			probed = append(probed, rel)
+		}
+		return fsscan.ProbeProjectDir(probeRoot, rel)
+	})
 	for _, path := range []string{token, long, unclean} {
+		probed = nil
 		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", path))
 		for _, r := range rows {
 			if strings.Contains(r["project_path"], "ghp_") || len(r["project_path"]) > 1024 ||
@@ -706,6 +716,13 @@ func TestANamedSystemPathNotReadForGetsNoSystemRow(t *testing.T) {
 				t.Errorf("%.60s: row %v, want no system row", path, r)
 			}
 		}
+		if len(probed) != 0 {
+			t.Errorf("%.60s: probed %q at the system root, want nothing opened", path, probed)
+		}
+	}
+	probed = nil
+	if rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", named)); len(packages(rows)) != 1 || len(probed) == 0 {
+		t.Errorf("the named base: packages %q, probes %q, want its package and a probe", packages(rows), probed)
 	}
 	if got := newQuery(map[string]struct{}{token: {}, long: {}, unclean: {}, named: {}}).pathFilter; !reflect.DeepEqual(got, map[string]struct{}{named: {}}) {
 		t.Errorf("pathFilter = %v, want only the clean, unredacted path", got)
