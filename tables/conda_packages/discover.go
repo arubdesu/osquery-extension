@@ -143,6 +143,10 @@ func defaultSystemLocations() (root string, rels []string) {
 	return "/", []string{"opt/anaconda3", "opt/conda", "opt/miniconda3", "opt/miniforge3"}
 }
 
+// systemOwnerOf is systemOwner, a variable so a test on Windows, whose files belong to the account
+// running it rather than to LocalSystem or Administrators, can read a system location it wrote.
+var systemOwnerOf = systemOwner
+
 // seams are the storage checks the scan makes, a variable so tests can substitute them: a network
 // mount and a cloud placeholder cannot be created in a test.
 var seams = projectscan.DefaultSeams()
@@ -875,7 +879,7 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		if !readable || !cont() {
 			continue
 		}
-		owner, present, err := systemOwner(root, base)
+		owner, present, err := systemOwnerOf(root, base)
 		if err != nil {
 			noteBase(base, readFailure(err, 0))
 		}

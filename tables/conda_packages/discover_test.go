@@ -25,6 +25,45 @@ func systemAt(t *testing.T, root string, rels ...string) {
 	saved := systemLocations
 	systemLocations = func() (string, []string) { return root, rels }
 	t.Cleanup(func() { systemLocations = saved })
+	ownedByTest(t)
+}
+
+// ownedByTest lets the system scan read the files a test writes. On Windows they belong to the
+// account running the test, which the production check against LocalSystem refuses unless the
+// account is an elevated administrator, so the owner check is left out there. On macOS and Linux
+// the location's directory belongs to that account, which is the owner the check uses.
+func ownedByTest(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return
+	}
+	saved := systemOwnerOf
+	systemOwnerOf = func(root, rel string) (string, bool, error) {
+		_, present, err := systemOwner(root, rel)
+		return "", present, err
+	}
+	t.Cleanup(func() { systemOwnerOf = saved })
+}
+
+// TestSystemOwnerIsTheLocationsOrLocalSystem: the production owner check uses the location
+// directory's owner on macOS and Linux, and LocalSystem, which also admits Administrators and
+// TrustedInstaller, on Windows.
+func TestSystemOwnerIsTheLocationsOrLocalSystem(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "opt", "conda"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	owner, present, err := systemOwner(root, filepath.Join("opt", "conda"))
+	want := strconv.Itoa(os.Getuid())
+	if runtime.GOOS == "windows" {
+		want = "S-1-5-18"
+	}
+	if err != nil || !present || owner != want {
+		t.Errorf("systemOwner = %q, %v, %v, want %q present", owner, present, err, want)
+	}
+	if _, present, err := systemOwner(root, "absent"); present || err != nil {
+		t.Errorf("an absent location: present %v, error %v, want neither", present, err)
+	}
 }
 
 // probeWith substitutes the storage probe for one test.

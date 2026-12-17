@@ -229,6 +229,7 @@ func TestSystemLocations(t *testing.T) {
 	saved := systemLocations
 	systemLocations = func() (string, []string) { return root, []string{filepath.Join("opt", "miniconda3")} }
 	t.Cleanup(func() { systemLocations = saved })
+	ownedByTest(t)
 	base := filepath.Join(root, "opt", "miniconda3")
 	writeRecord(t, base, "conda", "26.11.0", "py312hca03da5_0")
 	shared := filepath.Join(base, envsDir, "shared")
