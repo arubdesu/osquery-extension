@@ -528,6 +528,7 @@ func TestMavenLinksAreUndecided(t *testing.T) {
 	m := filepath.Join(home, ".m2", "wrapper", "dists")
 	homeLayout(t, home, map[string]string{
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin":                    "/",
+		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/lib":                    "/",
 		".m2/wrapper/dists/apache-maven-3.9.6-bin/2b2b2b2b/apache-maven-3.9.6": "/",
 		"elsewhere": "",
 	})
@@ -657,11 +658,13 @@ func TestADistributionStoredElsewhereIsDescriptive(t *testing.T) {
 func TestScriptLayoutNameFromAQuery(t *testing.T) {
 	got, found := homeRows(t, map[string]string{
 		".m2/wrapper/dists/private123/d860c766/bin/mvn":         "#!/bin/sh",
+		".m2/wrapper/dists/private123/d860c766/lib":             "/",
 		".m2/wrapper/dists/private456/aabbccdd/bin/other":       "#!/bin/sh",
 		".m2/wrapper/dists/private456/aabbccdd/lib":             "/",
 		".m2/wrapper/dists/corp-maven/1b1b1b1b/corp-maven.zip":  "zip",
 		".m2/wrapper/dists/corp-maven/1b1b1b1b/corp-maven/lib":  "/",
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin/mvn": "#!/bin/sh",
+		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/lib":     "/",
 	}, "distribution_name", "distribution_hash", "installed", "scan_complete")
 	if strings.Join(got, ",") != " aabbccdd 1 0, d860c766 1 0,apache-maven-3.9.6 1a1a1a1a 1 1,corp-maven 1b1b1b1b 1 1" ||
 		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") ||
@@ -730,6 +733,7 @@ func TestCaseOfMarkerAndCommand(t *testing.T) {
 	layout := map[string]string{
 		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.OK": "",
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/BIN/MVN":             "#!/bin/sh",
+		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/lib":                 "/",
 	}
 	maps.Copy(layout, gradleLib(t, ".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5", "8.5", "8.5"))
 	homeLayout(t, home, layout)
@@ -750,6 +754,7 @@ func TestMvndLayouts(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	got, _ := homeRows(t, map[string]string{
 		m + "maven-mvnd-1.0.2-linux-amd64/394eba24/bin/mvn":              "#!/bin/sh",
+		m + "maven-mvnd-1.0.2-linux-amd64/394eba24/lib":                  "/",
 		m + "maven-mvnd-corp-linux-amd64/0a0b0c0d/bin/mvnd.sh":           "#!/bin/sh",
 		m + "maven-mvnd-corp-linux-amd64/0a0b0c0d/mvn/bin":               "/",
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/apache-maven-3.9.6-bin.zip": "zip",
@@ -972,8 +977,8 @@ func TestALayoutGradleRejectsDecidesAnUndecidedMarker(t *testing.T) {
 
 // TestMavenHashSelectsTheScript: only-mvnw.cmd names a URL directory with 64 hex digits and reuses
 // it whenever it is a directory, and the only-script mvnw and the jar name theirs with at most 8,
-// so every 64-digit directory is installed whatever it holds, and a bin directory with only a
-// .cmd command at 8 digits is the only-script mvnw's, which reuses it.
+// so every 64-digit directory is installed whatever it holds, and a bin directory beside lib with
+// only a .cmd command at 8 digits is the only-script mvnw's, which reuses it.
 func TestMavenHashSelectsTheScript(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	long := func(digit string) string { return strings.Repeat(digit, 64) }
@@ -981,6 +986,7 @@ func TestMavenHashSelectsTheScript(t *testing.T) {
 		m + "apache-maven-3.9.6/" + long("a") + "/bin/mvn":                        "#!/bin/sh",
 		m + "apache-maven-3.9.6/" + long("b") + "/bin/mvn.cmd":                    "@echo off",
 		m + "apache-maven-3.9.6/1a1a1a1a/bin/mvn.cmd":                             "@echo off",
+		m + "apache-maven-3.9.6/1a1a1a1a/lib":                                     "/",
 		m + "apache-maven-3.9.6-bin/" + long("c") + "/apache-maven-3.9.6-bin.zip": "zip",
 		m + "apache-maven-3.9.6-bin/" + long("c") + "/apache-maven-3.9.6":         "/",
 		m + "maven-mvnd-1.0.2-windows-amd64/" + long("d") + "/bin/mvnd.sh":        "#!/bin/sh",

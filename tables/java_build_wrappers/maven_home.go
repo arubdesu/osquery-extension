@@ -24,15 +24,15 @@ import (
 //     again when there is no directory, and fails when there is more than one
 //     (Installer.createDist).
 //
-// A directory with 64 digits is only-mvnw.cmd's. For any other, a bin directory in it is a
-// distribution's root, which the jar never unpacks to, so the jar does not run against it, and a
-// file the jar writes, the archive or its download, is never part of a root, so only-mvnw does
-// not. With neither, or both, either can run. Another URL that hashes to the same name is not
-// modeled. installed is 1 or 0 only when every wrapper that can run reuses the directory, or
-// none does, and otherwise NULL.
-
-// windowsHashLen is the length of the name only-mvnw.cmd gives a URL directory.
-const windowsHashLen = 64
+// A directory with 64 lowercase hex digits (ToString("x2")) is only-mvnw.cmd's. For one of at
+// most 8, a bin directory beside another directory is a distribution's root, which the jar
+// never unpacks to, so the jar does not run against it, and a file the jar writes, the archive
+// or its download, is never part of a root, so only-mvnw does not. A bin directory that is the
+// only directory can be the jar's one directory, unpacked from an archive whose top directory is
+// bin, so it excludes neither. With neither, or both, either can run. A name no wrapper writes
+// is not known to be any wrapper's, so its installed is NULL. Another URL that hashes to the
+// same name is not modeled. installed is 1 or 0 only when every wrapper that can run reuses the
+// directory, or none does, and otherwise NULL.
 
 // mavenReading is what one Maven wrapper does with a URL directory on its next run.
 type mavenReading int
@@ -47,8 +47,9 @@ const (
 )
 
 // mavenWhoRuns reports whether the jar and a script can run against a Maven URL directory:
-// windows when its name is 64 digits, bin when a directory in it is named bin, jarFiles when a
-// file the jar writes is in it, and unsure when the files in it are not all known.
+// windows when its name is 64 hex digits, bin when a directory named bin is beside another
+// directory, jarFiles when a file the jar writes is in it, and unsure when the files in it are
+// not all known.
 func mavenWhoRuns(windows, bin, jarFiles, unsure bool) (jar, script bool) {
 	if windows {
 		return false, true
@@ -109,8 +110,11 @@ func jarReading(listed bool, dirs int, unsure bool, archives, temps []string, te
 // the jar can run, so the directory's name comes from the URL's path.
 func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, listed bool,
 	entry *wrapperEntry) (undecided bool, content distributionContent, jarNamed bool) {
-	windows := len(hash) == windowsHashLen
-	bin := slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") })
+	windows := lowerSHA256Re.MatchString(hash)
+	// A bin directory alone can be the jar's one directory, so only one beside another directory
+	// is a distribution's root.
+	bin := slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, "bin") }) &&
+		!(listed && len(dirs) == 1)
 	var archives, temps []string
 	filesUnsure := false
 	if !windows {
@@ -138,6 +142,9 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 			tempAmbiguous = unsure || found && !mode.IsDir()
 		}
 		readings = append(readings, jarReading(listed, len(dirs), filesUnsure, archives, temps, tempAmbiguous))
+	}
+	if !mavenHashRe.MatchString(hash) {
+		readings = append(readings, readingUnknown)
 	}
 	installed := mavenInstalled(readings)
 	entry.Installed = installedBit(installed == readingReuses)

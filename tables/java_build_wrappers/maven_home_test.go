@@ -36,7 +36,11 @@ func TestMavenInstalledTable(t *testing.T) {
 		// unpacks to: [ -d "$MAVEN_HOME" ].
 		{"bin/mvn", []string{"bin/mvn", "lib/"}, "apache-maven-3.9.9", "7f8e9d0c", "1", true},
 		{"bin without the command", []string{"bin/", "lib/"}, "apache-maven-3.9.6", "2b2b2b2b", "1", true},
-		{"bin/mvn.cmd at 8 digits", []string{"bin/mvn.cmd"}, "apache-maven-3.9.6", "1a1a1a1a", "1", true},
+		// A bin directory alone can also be the jar's one directory, unpacked from an archive
+		// whose top directory is bin, with the archive in another zipStorePath, which the jar
+		// downloads again when it is gone (Installer.createDist).
+		{"bin/mvn.cmd at 8 digits, bin alone", []string{"bin/mvn.cmd"}, "apache-maven-3.9.6", "1a1a1a1a", "", false},
+		{"bin alone", []string{"bin/mvn"}, "apache-maven-3.9.6", "1a1a1a1a", "", false},
 		// The jar alone, as a file the jar writes is there: Files.notExists(localZipFile).
 		{"archive and one directory", []string{"apache-maven-3.9.6-bin.zip", "apache-maven-3.9.6/"},
 			"apache-maven-3.9.6-bin", "1a2b3c4d", "1", true},
@@ -117,8 +121,27 @@ func TestMavenInstalledTable(t *testing.T) {
 	}
 }
 
+// TestMavenHashNotHex: only-mvnw.cmd names a directory with the SHA-256 as 64 lowercase hex
+// digits, so 64 other characters are no wrapper's name: installed is NULL, and the version is
+// read from the one directory, where a jar that states another version is found.
+func TestMavenHashNotHex(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	zs, ys := strings.Repeat("z", 64), strings.Repeat("y", 64)
+	homeLayout(t, home, map[string]string{
+		".m2/wrapper/dists/apache-maven-3.9.6-bin/" + zs + "/apache-maven-3.9.6-bin.zip": "zip",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/" + ys + "/apache-maven-3.9.9-bin.zip": "zip",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/" + ys + "/apache-maven-3.9.9/lib/maven-core-3.8.1.jar": jarWith(t,
+			mavenBuildEntry, "version=3.8.1\n"),
+	})
+	got, found := homeRowsIn(t, home, "version", "distribution_version", "installed", "scan_complete")
+	if strings.Join(got, ",") != "   0,3.9.6   0" || !strings.Contains(found, warnSentences[warnInstallUndecided]) ||
+		!strings.Contains(found, warnSentences[warnVersionDiffers]) {
+		t.Errorf("rows = %q, warnings = %s", got, found)
+	}
+}
+
 // TestMavenWhoRuns: only-mvnw.cmd alone names a directory with 64 hex digits, a bin directory
-// excludes the jar, and a file the jar writes excludes only-mvnw.
+// beside another directory excludes the jar, and a file the jar writes excludes only-mvnw.
 func TestMavenWhoRuns(t *testing.T) {
 	for _, test := range []struct {
 		windows, bin, jarFiles, unsure bool

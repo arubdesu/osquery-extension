@@ -89,8 +89,9 @@ Each Maven wrapper decides on its own whether to reuse a URL directory, so `inst
 
 Which wrappers can run:
 
-- A `<hash>` of 64 hex digits: `only-mvnw.cmd` alone, as the jar and `only-mvnw` name directories with at most 8.
-- Any other `<hash>`: the jar and `only-mvnw` both name directories with at most 8 hex digits, so what the directory holds decides. A directory named `bin`, in any case, is the root of a distribution, which the jar never unpacks into its URL directory, so the jar does not run against it. A file the jar writes, an archive or a download (an archive's name and `.part`), as anything but a directory, is never part of a distribution's root, so `only-mvnw` does not run against it. With neither, or both, either can run.
+- A `<hash>` of 64 lowercase hex digits, as `only-mvnw.cmd` writes the SHA-256 with `ToString("x2")`: `only-mvnw.cmd` alone, as the jar and `only-mvnw` name directories with at most 8.
+- A `<hash>` of 1 to 8 lowercase hex digits: the jar and `only-mvnw` both name directories so, and what the directory holds decides. A directory named `bin`, in any case, beside another directory is the root of a distribution, which the jar never unpacks into its URL directory, so the jar does not run against it. A `bin` directory that is the only directory can be the jar's one directory, unpacked from an archive whose top directory is `bin`, as `Installer.createDist` runs whatever its one directory is named, so it excludes neither. A file the jar writes, an archive or a download (an archive's name and `.part`), as anything but a directory, is never part of a distribution's root, so `only-mvnw` does not run against it. With neither, or both, either can run.
+- Any other `<hash>`, such as 64 characters that are not all lowercase hex digits, is no wrapper's name, so `installed` is NULL, counted in `distribution_install_undecided`, and the `<hash>` is counted in `values_dropped`. Its version is read as for 1 to 8 digits.
 - Another URL whose hash names the same directory is not modeled.
 
 What each wrapper does:
@@ -106,7 +107,9 @@ What each wrapper does:
 | The URL directory holds | Wrappers that can run | `installed` |
 | --- | --- | --- |
 | anything, with a 64-digit `<hash>` | `only-mvnw.cmd` | `1` |
-| a `bin` directory and no file the jar writes | `only-mvnw` | `1` |
+| anything, with a `<hash>` no wrapper writes | none known | NULL |
+| a `bin` directory beside another directory, and no file the jar writes | `only-mvnw` | `1` |
+| a `bin` directory alone, and no file the jar writes | the jar and `only-mvnw` | NULL, as it can be the jar's one directory with its archive in another `zipStorePath` |
 | one directory and one archive | the jar | `1` |
 | an archive and no directory, or several | the jar | `0` |
 | one directory and the download of an archive that is gone | the jar | `0` |
