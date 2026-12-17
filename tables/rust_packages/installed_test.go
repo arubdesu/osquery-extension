@@ -395,13 +395,19 @@ func TestInstalledRowsReachTheTable(t *testing.T) {
 	}
 
 	// A .crates2.json key with a source outside the allowlist that no installed package has may
-	// make Cargo refuse the file, so the rows are incomplete.
+	// make Cargo refuse the file, so the rows are incomplete and have no build details.
 	home = cargoHome(t, record, `{"installs":{"`+ripgrepKey+`":`+installInfo(`"rg"`, `"pcre2"`, "release")+
 		`,"stale 1.0.0 (registry+http://bad host/)":`+installInfo(`"s"`, "", "release")+`}}`)
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if got := warnings(rows); len(packages(rows)) != 1 || len(got) != 1 ||
 		!strings.HasPrefix(got[0], installDetailsFile+": "+warnSentences[warnValuesUnchecked]) {
 		t.Errorf("rows = %v, want the package and a values_unchecked warning about .crates2.json", rows)
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && (r["scan_complete"] != "0" || r["install_profile"] != "" ||
+			r["install_features"] != "" || r["binaries"] != "rg") {
+			t.Errorf("row = %v, want it incomplete with its executables and no build details", r)
+		}
 	}
 
 	home = cargoHome(t, "[v1]\n\"ripgrep 14.1.1\" = [\"rg\"]\n", details)

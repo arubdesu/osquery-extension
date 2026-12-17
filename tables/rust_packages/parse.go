@@ -419,8 +419,15 @@ func readSource(raw string) source {
 		read.Kind, read.Path = kindLocal, true
 	}
 	// A registry on this disk is local whether or not its URL is in the allowlist, as rust-url
-	// reads the scheme case-insensitively.
-	if location, _, _ := strings.Cut(rest, ":"); kind != sourceGit && strings.EqualFold(location, "file") {
+	// reads the scheme case-insensitively, after it strips leading C0 controls and spaces and
+	// removes tabs and newlines.
+	scheme := strings.Map(func(char rune) rune {
+		if char == '\t' || char == '\n' || char == '\r' {
+			return -1
+		}
+		return char
+	}, strings.TrimLeftFunc(rest, func(char rune) bool { return char <= ' ' }))
+	if location, _, _ := strings.Cut(scheme, ":"); kind != sourceGit && strings.EqualFold(location, "file") {
 		read.Kind = kindLocal
 	}
 	if len(raw) > maxLocationLen {

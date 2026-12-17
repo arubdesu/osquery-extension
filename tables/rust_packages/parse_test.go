@@ -599,8 +599,10 @@ func TestUncheckedSourcesCargoReads(t *testing.T) {
 		!result.ChecksumsIgnored || entry.LockfileVersion != "1" {
 		t.Errorf("an unchecked record a key may name: %+v, want its checksum undecided", result)
 	}
-	// A registry on this disk is local, a Windows drive letter included.
-	for _, source := range []string{"registry+file:///C:/cargo/index", "registry+FILE:///srv/index"} {
+	// A registry on this disk is local, a Windows drive letter included, and so is one whose URL
+	// rust-url reads after stripping leading spaces and controls and removing tabs and newlines.
+	for _, source := range []string{"registry+file:///C:/cargo/index", "registry+FILE:///srv/index",
+		"registry+ file:///srv/index", "registry+ fi\tle:///srv/index"} {
 		result = parseText(cargoLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\nsource = " +
 			strconv.Quote(source) + "\n"))
 		if entry, _ := entryNamed(result, "demo"); entry.Kind != kindLocal || entry.Host != "" {

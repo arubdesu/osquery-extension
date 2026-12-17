@@ -150,8 +150,12 @@ func installedRows(scope projectscan.HomeScope) []row {
 				detailFindings = append(detailFindings,
 					projectscan.Warning{Code: warnInstallRecordUnchecked})
 			default:
-				unmatched, dropped := matchDetails(installs, details.Records)
-				unmatched += uncheckedElsewhere(installs, details.Records)
+				// A record Cargo may refuse the whole file for leaves every package without build
+				// details, as an unchecked file does.
+				unmatched, dropped := uncheckedElsewhere(installs, details.Records), 0
+				if unmatched == 0 {
+					unmatched, dropped = matchDetails(installs, details.Records)
+				}
 				if unmatched > 0 {
 					detailFindings = append(detailFindings,
 						projectscan.Warning{Code: warnValuesUnchecked, Count: unmatched})
