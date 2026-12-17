@@ -289,7 +289,8 @@ func droppedFinding(dropped int) []projectscan.Warning {
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
 	shellURL, shellSet, _ := shellReading(data, keyDistributionURL, false)
-	scriptsFindURL := (shellSet && shellURL != "") || powerShellFindsValue(data, keyDistributionURL)
+	scriptsFindURL := (shellSet && shellURL != "") || shellMayFindValue(data, keyDistributionURL) ||
+		powerShellFindsValue(data, keyDistributionURL)
 	if status != propertiesRead {
 		if !scriptsFindURL {
 			return refusedOrUndecided(status)
@@ -371,8 +372,10 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 var mavenCheckedKeys = []string{keyDistributionURL, keyDistributionSHA256, keyWrapperSHA256}
 
 // readingsCredential reports whether any reader's distributionUrl looks like a credential: the
-// jar's, each line ended by a line feed that the scripts' loop reads as the key, and each value ConvertFrom-StringData
-// reads for a name that is the key in any case, with its backslash escapes applied. Only those
+// jar's, each line ended by a line feed that the scripts' loop reads as the key, with its NUL
+// bytes removed, as written and with its whitespace removed as trim removes it, and each value
+// ConvertFrom-StringData reads for a name that is the key in any case, with its backslash
+// escapes applied. Only those
 // values are checked, each distinct one once, so a comment or another key does not set the
 // column, and the check costs no more than the values do.
 func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
@@ -398,8 +401,15 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 	for rest := data; bytes.IndexByte(rest, '\n') >= 0; {
 		var line []byte
 		line, rest = nextLine(rest)
+		line = withoutNUL(line)
 		lineKey, value, _ := bytes.Cut(line, []byte("="))
-		if string(lineKey) == keyDistributionURL && len(value) > 0 && credential(value, "") {
+		if string(lineKey) != keyDistributionURL || len(value) == 0 {
+			continue
+		}
+		if credential(value, "") {
+			return true
+		}
+		if trimmed := withoutSpace(value); len(trimmed) != len(value) && credential(trimmed, "") {
 			return true
 		}
 	}
@@ -422,8 +432,9 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 	return false
 }
 
-// unescape applies the backslash escapes Regex.Unescape and Properties.load share, \uXXXX and a
-// backslash before another character, for the credential check only.
+// unescape applies the backslash escapes of Regex.Unescape that can form URL characters,
+// \uXXXX, \xXX, an octal escape of one to three digits, and a backslash before another
+// character, for the credential check only.
 func unescape(value []byte) string {
 	var out strings.Builder
 	out.Grow(len(value))
@@ -433,15 +444,73 @@ func unescape(value []byte) string {
 			continue
 		}
 		index++
-		if value[index] == 'u' && index+4 < len(value) && onlyChars(string(value[index+1:index+5]), hexDigits) {
-			code, _ := strconv.ParseUint(string(value[index+1:index+5]), 16, 16)
+		digits := 0
+		switch value[index] {
+		case 'u':
+			digits = 4
+		case 'x':
+			digits = 2
+		}
+		if digits > 0 && index+digits < len(value) && onlyChars(string(value[index+1:index+1+digits]), hexDigits) {
+			code, _ := strconv.ParseUint(string(value[index+1:index+1+digits]), 16, 16)
 			out.WriteRune(rune(code))
-			index += 4
+			index += digits
+			continue
+		}
+		code, end := 0, index
+		for ; end < len(value) && end < index+3 && value[end] >= '0' && value[end] <= '7'; end++ {
+			code = code*8 + int(value[end]-'0')
+		}
+		if end > index {
+			out.WriteByte(byte(code))
+			index = end - 1
 			continue
 		}
 		out.WriteByte(value[index])
 	}
 	return out.String()
+}
+
+// withoutNUL is line without its NUL bytes, which a shell's read drops, and line itself when it
+// has none.
+func withoutNUL(line []byte) []byte {
+	if bytes.IndexByte(line, 0) < 0 {
+		return line
+	}
+	return bytes.ReplaceAll(line, []byte{0}, nil)
+}
+
+// withoutSpace is value with every whitespace character removed, as the scripts' trim removes
+// them, and value itself when it has none.
+func withoutSpace(value []byte) []byte {
+	if bytes.IndexAny(value, " \t\n\r\v\f") < 0 {
+		return value
+	}
+	return bytes.Map(func(char rune) rune {
+		if strings.ContainsRune(" \t\n\r\v\f", char) {
+			return -1
+		}
+		return char
+	}, value)
+}
+
+// shellMayFindValue reports whether a line ended by a line feed that has a NUL byte is the key
+// with a value that is not empty once its NUL bytes and whitespace are removed. A shell drops a
+// NUL byte or ends the line at it, so a script may read that line as the key and run its value,
+// which shellReading leaves unset and undecided.
+func shellMayFindValue(data []byte, key string) bool {
+	for rest := data; bytes.IndexByte(rest, '\n') >= 0; {
+		var line []byte
+		line, rest = nextLine(rest)
+		if bytes.IndexByte(line, 0) < 0 {
+			continue
+		}
+		lineKey, value, _ := bytes.Cut(withoutNUL(line), []byte("="))
+		if string(lineKey) == key && len(withoutSpace(value)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // hexDigits are the characters of a \uXXXX escape.
@@ -485,12 +554,7 @@ func shellReading(data []byte, key string, first bool) (value string, set, decid
 			bytes.IndexByte(rest, 0) >= 0 || !ascii(rest) {
 			decided = false
 		}
-		value = string(bytes.Map(func(char rune) rune {
-			if strings.ContainsRune(" \t\n\r\v\f", char) {
-				return -1
-			}
-			return char
-		}, rest))
+		value = string(withoutSpace(rest))
 		set = true
 		if first {
 			break

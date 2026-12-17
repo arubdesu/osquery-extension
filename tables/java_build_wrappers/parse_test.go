@@ -472,10 +472,22 @@ func TestEscapedCredentials(t *testing.T) {
 		"continuation before the @":       "distributionUrl=https://alice:hunter2\\\n@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 		"\\u0074oken parameter":           "distributionUrl=https://corp.example.com/apache-maven-3.9.6-bin.zip?\\u0074oken=secret\n",
 		"line after a carriage return":    "other=https://a.example.com/\rdistributionUrl=https://alice:hunter2@corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"space the scripts remove":        "distributionUrl=https://example.com/a?to ken=x\n",
+		"space before the authority":      "distributionUrl=https: //alice:hunter2@corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"PowerShell \\x escape":           "distributionUrl=https://example.com/a?\\x74oken=x\n",
+		"PowerShell octal escape":         "DistributionUrl=https://alice:hunter2\\100corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"NUL after a second key":          "distributionUrl=" + mavenURL + "\ndistributionUrl\x00=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 	} {
 		if parsedFile := parseMaven([]byte(data)); !parsedFile.Value.entry.URLCredential {
 			t.Errorf("maven %s: got %+v, findings %v", name, parsedFile.Value.entry, parsedFile.Findings)
 		}
+	}
+	// A shell drops the NUL, so only-mvnw runs this URL: the row is listed, with nothing the
+	// readers disagree on.
+	nul := parseMaven([]byte("distributionUrl\x00=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n"))
+	if nul.Unusable || !nul.Value.present || !nul.Value.entry.URLCredential || nul.Value.entry.Host != "" ||
+		findingCodes(nul)[warnReadersDiffer] == 0 {
+		t.Errorf("NUL in the key: got %+v, findings %v", nul, nul.Findings)
 	}
 	if parsedFile := parseGradle([]byte("distributionUrl=https://h.example.com/a.zip?%74oken=x\n")); !parsedFile.Value.entry.URLCredential {
 		t.Errorf("gradle percent escape: got %+v", parsedFile.Value.entry)
