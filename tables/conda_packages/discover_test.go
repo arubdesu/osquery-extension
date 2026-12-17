@@ -1496,6 +1496,29 @@ func TestALocalChannelLineForARecordWithNoSubdirStatesNone(t *testing.T) {
 	}
 }
 
+// TestALocalChannelLineEndingInASubdirOrASlashStatesOne: a local path that ends in `/` or in a
+// part that looks like a subdir may state the subdir conda derives for a record with none, such
+// as from its url, so the line does not establish the tool for such a record and is counted.
+func TestALocalChannelLineEndingInASubdirOrASlashStatesOne(t *testing.T) {
+	noSystem(t)
+	for _, channel := range []string{"file:///home/alice/conda-bld/linux-64", "file:///home/alice/conda-bld/",
+		"/home/alice/conda-bld/noarch", "C:/conda-bld/win-64"} {
+		home := filepath.Join(t.TempDir(), "alice")
+		env := filepath.Join(home, ".conda", "envs", "e")
+		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
+			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0,
+			  "channel": "file:///home/alice/conda-bld",
+			  "url": "file:///home/alice/conda-bld/osx-arm64/demo-1.0-0.conda"}`)
+		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+channel+"::demo-1.0-0\n")
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, "another subdir") {
+			t.Errorf("line %q: packages %q, warnings %q, want linked_by withheld and counted", channel, got, warned)
+		}
+	}
+}
+
 // TestANamedProjectAStopInterruptsGetsTheStop: a project_path constraint naming a project whose
 // .pixi/envs read is cancelled part way gets the cancellation at the project, beside the row the
 // stop left incomplete, or alone when it came before any record was read, rather than no finding

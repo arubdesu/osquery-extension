@@ -657,8 +657,8 @@ type historyResult struct {
 	// or holds no entry when that mention states none.
 	subdir map[string]string
 	// localChannel holds each dist in linkedBy whose last mention's channel is a local path,
-	// see localChannel, whose last part names a directory rather than a subdir when the record
-	// states none.
+	// see localChannel, whose last part is not empty and does not look like a subdir, so it names
+	// a directory rather than a subdir when the record states none.
 	localChannel map[string]bool
 	// relinkUnconfirmed holds each dist whose last mention is a `+` line of a revision that
 	// established a tool, followed by a revision another tool wrote, or one whose tool is not
@@ -784,7 +784,12 @@ func parseHistory(data []byte) historyResult {
 			subdir, subdirStated, local := "", false, false
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
 				subdir, subdirStated = historySubdir(dist[:cut])
-				local = subdirStated && localChannel(dist[:cut])
+				// A local path ending in `/` or in a part that is, or looks like, a subdir, see
+				// subdirSegmentRe, may be the subdir conda derives for a record that states
+				// none, from its url or its platform and arch (SubdirField in
+				// conda/models/records.py at 26.11.0), so only another last part states none.
+				local = subdirStated && subdir != "" && !subdirSegmentRe.MatchString(subdir) &&
+					localChannel(dist[:cut])
 				dist = dist[cut+2:]
 			}
 			if _, seen := mentions[dist]; !seen && len(mentions) == maxHistoryEntries {
