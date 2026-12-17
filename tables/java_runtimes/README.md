@@ -123,7 +123,7 @@ The `Info.plist` format: the JDK build writes it as XML text from a template (`m
 | `java_folder_stored_elsewhere` | folder | The home folder, with the reason, or runtime directories in it, with the reason and their count, are stored with a cloud provider, or on a network or userspace filesystem the home is not on, and were not read |
 | `java_folder_unreadable` | folder | The folder could not be opened, with the reason, or runtime directories in it could not be opened, with the reason and their count |
 | `java_system_root_undetermined` | system | The Program Files folder could not be determined |
-| `budget_exhausted_system`, `cancelled_system` | system | The query budget ran out, or the query was cancelled, while the system locations were read |
+| `budget_exhausted_system`, `cancelled_system` | system | The query budget ran out while the system locations were read, or the query was cancelled before or while they were read |
 | `row_limit_reached_system`, `output_size_reached_system` | system | A cap was reached while the system rows were added |
 
 The findings about one runtime's file, this table's own and those `pkg/projectscan` reports (`source_link_refused`, `source_unreadable`, `source_too_large`, `source_cloud_placeholder`, `source_userspace_filesystem` and `project_read_refused`), are prefixed with the file's name, `release:` or `Info.plist:` and a space. The account, budget and cap findings in a home are those of the other tables built on `pkg/projectscan`. This table words the shared sentences that name projects for runtimes, since it has no projects: a release file that was not read leaves its runtime unlisted, and an `Info.plist` that was not read leaves the runtime listed without its bundle identifier and version.

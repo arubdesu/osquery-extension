@@ -390,6 +390,35 @@ func TestAnUnreachableRosterStillListsTheSystemRuntimes(t *testing.T) {
 	}
 }
 
+// TestAnAlreadyCancelledQueryReadsNothing: a query cancelled before it starts lists no runtime,
+// and reports the cancellation for the account and for the system locations, whose sentence
+// covers a cancellation before they were read.
+func TestAnAlreadyCancelledQueryReadsNothing(t *testing.T) {
+	root := t.TempDir()
+	withSystemRoot(t, root)
+	loc := systemLocations(runtime.GOOS)[0]
+	entry := "jdk-17"
+	if loc.names != nil {
+		entry = loc.names[0]
+	}
+	testutil.WriteFile(t, filepath.Join(root, loc.folder, entry, loc.homes[0], releaseFile), zuluRelease)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rows, err := generate(ctx, table.QueryContext{},
+		roster(map[string]string{"alice": filepath.Join(root, "alice")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{warnSentences[projectscan.WarnCancelledPreHome],
+		warnSentences[warnSystemCancelled]}
+	sort.Strings(want)
+	if got := warnings(rows); len(runtimesOf(rows)) != 0 ||
+		strings.Join(got, "|") != strings.Join(want, "|") ||
+		strings.Contains(warnSentences[warnSystemCancelled], "part way") {
+		t.Errorf("rows %v, want no runtime and the warnings %q", rows, want)
+	}
+}
+
 type unreachable struct{}
 
 func (unreachable) NewOsqueryClient() (utils.OsqueryClient, error) {

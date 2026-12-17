@@ -104,8 +104,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"through the system locations, so some of their runtimes are not listed",
 	warnSystemBudget: "the query budget was exhausted part way through the system locations, " +
 		"so some of their runtimes may not be listed",
-	warnSystemCancelled: "the query was cancelled part way through the system locations, so " +
-		"some of their runtimes may not be listed",
+	warnSystemCancelled: "the query was cancelled before or while the system locations were " +
+		"read, so some or all of their runtimes may not be listed",
 	warnFolderUnreadable: "this folder, or runtime directories in it, could not be opened, so " +
 		"the runtimes in them are not listed",
 	warnSystemRootUndetermined: "the Program Files folder could not be determined, so the " +
