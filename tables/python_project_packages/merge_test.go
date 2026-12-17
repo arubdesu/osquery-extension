@@ -3131,9 +3131,13 @@ func TestPipenvLineRenamed(t *testing.T) {
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {` + entry + `}}`))
+		wantDropped := 0
+		if want == "" {
+			wantDropped = 1
+		}
 		if len(result.Entries) != 1 || result.Entries[0].Host != want ||
-			(want == "") != (result.DroppedValues == 1) {
-			t.Errorf("%s: %+v, want host %q", entry, result, want)
+			result.DroppedValues != wantDropped {
+			t.Errorf("%s: %+v, want host %q and %d dropped values", entry, result, want, wantDropped)
 		}
 	}
 }

@@ -49,7 +49,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"its packages are listed",
 	warnLockfileNumberUnreadable: "this lock file has a number this scan's decoder does not read, " +
 		"one past its range or a NaN or Infinity, which the tool that reads it may accept, so none " +
-		"of its packages are listed",
+		"of its packages are listed, and the file after that number is not checked",
 	warnLockfileSyncRefused: "this Pipfile.lock has a _meta that reads as false, or a null " +
 		"default or develop, which pipenv sync refuses and pipenv install rewrites from the " +
 		"Pipfile before it installs, so its packages are listed as the rewritten file has them",

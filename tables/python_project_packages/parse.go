@@ -81,7 +81,9 @@ type parseResult struct {
 	// NumberUnreadable is true when a TOML file has a number BurntSushi/toml refuses as out of
 	// range, past float64 or int64, which Python's tomllib reads and uv reads in a key it ignores
 	// or as an unsigned 64-bit number, or a Pipfile.lock has a `NaN` or `Infinity` Python's json
-	// reads, so nothing is listed from it. ErrorLine is set with it.
+	// reads, so nothing is listed from it. ErrorLine is set with it. The decoder stops at the
+	// first error, so the part of the file after the number is not checked, and a later syntax
+	// error is reported only once the number is changed.
 	NumberUnreadable bool
 	// ValueLimit is the limit TooManyValues reached: maxTOMLDepth, maxTOMLKeyDots, maxTOMLValues,
 	// maxTOMLDecodeBytes for what the decode would allocate, or maxJSONDepth.
