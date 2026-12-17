@@ -145,6 +145,7 @@ const (
 	cpuTypeX86          = 7          // CPU_TYPE_X86, an Intel Mac's hw.cputype
 	cpuTypeX86_64       = 0x01000007 // CPU_TYPE_X86_64
 	cpuTypeARM64        = 0x0100000c // CPU_TYPE_ARM64
+	cpuTypeARM64_32     = 0x0200000c // CPU_TYPE_ARM64_32
 	cpuSubtypeMask      = 0x00ffffff // ~CPU_SUBTYPE_MASK
 	cpuSubtypeARM64All  = 0          // CPU_SUBTYPE_ARM64_ALL
 	cpuSubtypeARM64V8   = 1          // CPU_SUBTYPE_ARM64_V8
@@ -183,9 +184,11 @@ func (host Host) family() uint32 { return host.CPUType & cpuSubtypeMask }
 // Intel reports whether host is an Intel Mac.
 func (host Host) Intel() bool { return host.family() == cpuTypeX86 }
 
-// pageShift is the kernel's PAGE_SHIFT on host.
+// pageShift is the kernel's PAGE_SHIFT on host: 16 KiB pages for a 64-bit ARM CPU, arm64 or
+// arm64_32, and 4 KiB for the rest, a 32-bit CPU_TYPE_ARM included, whose CPU type differs from
+// arm64's only in the CPU_ARCH_ABI64 bit.
 func (host Host) pageShift() uint8 {
-	if host.family() == cpuTypeARM64&cpuSubtypeMask {
+	if host.CPUType == cpuTypeARM64 || host.CPUType == cpuTypeARM64_32 {
 		return pageShiftARM64
 	}
 	return pageShift4K
@@ -291,22 +294,39 @@ func Slice(file io.ReaderAt, size int64, host Host) (offset, length int64, err e
 	return chooseSlice(file, size, head[:], host)
 }
 
-// segmentRefused reports whether parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c
-// refuses the load command, whatever else the image has: a segment command shorter than its
-// structure, one of the other width than the image's CPU type, which LC_SEGMENT in a 64-bit
-// image is, or, in load_segment, one whose sections do not fit it. load_segment's checks of the
-// segment's file and memory ranges are not made.
-func segmentRefused(command []byte, abi64 bool) bool {
+// commandRefused reports whether parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c
+// refuses the load command of an image of size bytes, whatever else the image has: a segment
+// command shorter than its structure, one of the other width than the image's CPU type, which
+// LC_SEGMENT in a 64-bit image is, or, in load_segment, one whose file range ends past the image
+// or whose sections do not fit it, and an LC_BUILD_VERSION or LC_VERSION_MIN command shorter
+// than its structure. load_segment's checks of the segment's page alignment and memory range
+// are not made, nor the size checks of the other commands, such as LC_UUID and LC_MAIN.
+func commandRefused(command []byte, abi64 bool, size int64) bool {
 	kind := binary.LittleEndian.Uint32(command[0:4])
+	length := uint32(len(command))
 	segmentSize, sectSize := uint32(segmentCmd64Size), uint32(section64Size)
-	switch {
-	case kind == loadSegment:
+	switch kind {
+	case loadBuildVersion:
+		return length < buildVersionCmdSize
+	case loadVersionMinMacOS, loadVersionMinIPhoneOS, loadVersionMinTVOS, loadVersionMinWatchOS:
+		return length < versionMinCmdSize
+	case loadSegment:
 		segmentSize, sectSize = segmentCmdSize, sectionSize
-	case kind != loadSegment64:
+	case loadSegment64:
+	default:
 		return false
 	}
-	length := uint32(len(command))
 	if length < segmentSize || (kind == loadSegment64) != abi64 {
+		return true
+	}
+	// fileoff and filesize, 32-bit in a segment_command and 64-bit in a segment_command_64.
+	fileOffset, fileSize := uint64(binary.LittleEndian.Uint32(command[32:])),
+		uint64(binary.LittleEndian.Uint32(command[36:]))
+	if kind == loadSegment64 {
+		fileOffset, fileSize = binary.LittleEndian.Uint64(command[40:]),
+			binary.LittleEndian.Uint64(command[48:])
+	}
+	if fileOffset+fileSize < fileOffset || fileOffset+fileSize > uint64(size) {
 		return true
 	}
 	// nsects is the segment command's last field, and its sections follow it.
@@ -337,6 +357,14 @@ const (
 	sectionSize       = 68   // sizeof(struct section)
 	section64Size     = 80   // sizeof(struct section_64)
 	sectionNameLength = 16   // sectname
+
+	loadBuildVersion       = 0x32 // LC_BUILD_VERSION
+	loadVersionMinMacOS    = 0x24 // LC_VERSION_MIN_MACOSX
+	loadVersionMinIPhoneOS = 0x25 // LC_VERSION_MIN_IPHONEOS
+	loadVersionMinTVOS     = 0x2f // LC_VERSION_MIN_TVOS
+	loadVersionMinWatchOS  = 0x30 // LC_VERSION_MIN_WATCHOS
+	buildVersionCmdSize    = 24   // sizeof(struct build_version_command)
+	versionMinCmdSize      = 16   // sizeof(struct version_min_command)
 )
 
 // HasSection reports whether the thin Mach-O image, size bytes long, has a section named name in
@@ -383,13 +411,13 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 		if commandSize < 8 || commandSize > commandBytes-offset {
 			return false, nil
 		}
-		if segmentRefused(commands[offset:offset+commandSize], abi64(header[:])) ||
+		if commandRefused(commands[offset:offset+commandSize], abi64(header[:]), size) ||
 			signatureRefused(command, commandSize, signed) {
 			return false, nil
 		}
 		signed = signed || command == loadCodeSig
 		if command == segmentCommand {
-			// segmentRefused has checked that the sections fit the command.
+			// commandRefused has checked that the sections fit the command.
 			sections := binary.LittleEndian.Uint32(commands[offset+segmentSize-8:])
 			for section := uint32(0); section < sections; section++ {
 				start := offset + segmentSize + section*sectSize
@@ -589,7 +617,7 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 		if commandSize < 8 || commandSize > commandBytes-offset {
 			return Signature{Status: StatusMalformed}, nil
 		}
-		if segmentRefused(commands[offset:offset+commandSize], abi64(header[:])) {
+		if commandRefused(commands[offset:offset+commandSize], abi64(header[:]), size) {
 			return Signature{Status: StatusMalformed}, nil
 		}
 		if signatureRefused(command, commandSize, signature != nil) {
@@ -637,6 +665,10 @@ type codeDirectory struct {
 	// for multilevel hashing, which it does only for a platform binary, as a code signing
 	// policy decides and the file does not say.
 	undecided bool
+	// hashOffset, specialSlots and hashSize locate the special slots' hashes, which lie before
+	// hashOffset, one hashSize apart.
+	hashOffset, specialSlots int64
+	hashSize                 int
 }
 
 // readSuperblob reads the signature of size bytes as cs_validate_csblob does. A code directory
@@ -662,7 +694,7 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		if !valid {
 			return Signature{Status: StatusMalformed}, nil
 		}
-		return describe(blob, directory, false)
+		return describeChecked(blob, directory, false, nil)
 	}
 	if binary.BigEndian.Uint32(header[0:4]) != csMagicEmbedded || length < 12 || length > size {
 		return Signature{Status: StatusMalformed}, nil
@@ -684,6 +716,7 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 	var best *codeDirectory
 	primary, cms, wrapperSeen, directoryBytes := false, false, false, int64(0)
 	seenAuxiliary := map[uint32]bool{}
+	constraints := map[uint32]blobRange{}
 	for entry := int64(0); entry < count; entry++ {
 		slot := binary.BigEndian.Uint32(index[entry*8:])
 		offset := int64(binary.BigEndian.Uint32(index[entry*8+4:]))
@@ -696,9 +729,21 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 		}
 		magic := binary.BigEndian.Uint32(blobHeader[0:4])
 		blobLength := int64(binary.BigEndian.Uint32(blobHeader[4:8]))
-		// cs_validate_blob: a blob is at least its header and fits what follows its offset.
-		if blobLength < 8 || blobLength > length-offset {
+		// cs_validate_blob: a blob fits what follows its offset, which must hold a blob header,
+		// checked above. Its own length can be shorter than that header, and the kernel drops
+		// such a blob in a slot it does not keep, such as the requirements, when it rebuilds the
+		// superblob. A code directory, an auxiliary blob or a signature wrapper that short is
+		// refused, though the kernel copies it into the rebuilt superblob and accepts it there
+		// when 8 bytes still follow it, which depends on the rebuilt layout.
+		if blobLength > length-offset {
 			return Signature{Status: StatusMalformed}, nil
+		}
+		if blobLength < 8 {
+			if slot == slotCodeDirectory || (slot >= slotAlternateFirst && slot < slotAlternateLimit) ||
+				auxiliaryMagic[slot] != 0 || slot == slotSignature {
+				return Signature{Status: StatusMalformed}, nil
+			}
+			continue
 		}
 		switch {
 		case slot == slotCodeDirectory || (slot >= slotAlternateFirst && slot < slotAlternateLimit):
@@ -721,6 +766,9 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 				return Signature{Status: StatusMalformed}, nil
 			}
 			seenAuxiliary[slot] = true
+			if constraintSlot(slot) {
+				constraints[slot] = blobRange{offset, blobLength}
+			}
 		case slot == slotSignature && magic == csMagicBlobWrapper && !wrapperSeen:
 			// csblob_find_blob_bytes in bsd/kern/ubc_subr.c returns the first entry of the slot
 			// whose magic is the wrapper's, so a later one is not read. An ad hoc signature can
@@ -732,7 +780,63 @@ func readSuperblob(blob io.ReaderAt, size int64, host Host) (Signature, error) {
 	if !primary || best == nil {
 		return Signature{Status: StatusMalformed}, nil
 	}
-	return describe(blob, *best, cms)
+	return describeChecked(blob, *best, cms, constraints)
+}
+
+// blobRange is where one blob of a superblob lies in the signature.
+type blobRange struct{ offset, length int64 }
+
+// The launch and library constraint slots, CSSLOT_LAUNCH_CONSTRAINT_SELF through
+// CSSLOT_LIBRARY_CONSTRAINT.
+const (
+	slotConstraintFirst = 8
+	slotConstraintLast  = 11
+)
+
+// constraintSlot reports whether slot is a launch or library constraint's.
+func constraintSlot(slot uint32) bool {
+	return slot >= slotConstraintFirst && slot <= slotConstraintLast
+}
+
+// describeChecked is describe for the chosen code directory once the constraint blobs, at
+// constraints by slot, pass validate_auxiliary_signed_blobs in xnu-12377.121.6
+// bsd/kern/ubc_subr.c, which ubc_cs_blob_add calls after any multilevel rebuild: a constraint
+// blob needs a special slot in the chosen code directory holding its hash, and a constraint's
+// special slot with no blob must be zeros. A signature that fails is malformed. An undecided
+// code directory is not checked, since the rebuild it depends on can change those slots.
+func describeChecked(blob io.ReaderAt, directory codeDirectory, cms bool,
+	constraints map[uint32]blobRange) (Signature, error) {
+	if !directory.undecided {
+		for slot := int64(slotConstraintFirst); slot <= slotConstraintLast; slot++ {
+			found, present := constraints[uint32(slot)]
+			if slot > directory.specialSlots {
+				if present {
+					return Signature{Status: StatusMalformed}, nil
+				}
+				continue
+			}
+			embedded := make([]byte, directory.hashSize)
+			if err := readFull(blob, embedded, directory.offset+directory.hashOffset-
+				slot*int64(directory.hashSize)); err != nil {
+				return Signature{}, err
+			}
+			if !present {
+				if !bytes.Equal(embedded, make([]byte, len(embedded))) {
+					return Signature{Status: StatusMalformed}, nil
+				}
+				continue
+			}
+			digest := hashTypes[directory.hashType].new()
+			if _, err := io.CopyN(digest, io.NewSectionReader(blob, found.offset, found.length),
+				found.length); err != nil {
+				return Signature{}, err
+			}
+			if !bytes.Equal(digest.Sum(nil)[:directory.hashSize], embedded) {
+				return Signature{Status: StatusMalformed}, nil
+			}
+		}
+	}
+	return describe(blob, directory, cms)
 }
 
 // readCodeDirectory reads and checks the code directory blob at offset, of length bytes, with
@@ -768,9 +872,10 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 	if !ok || int(fields[36]) != known.size {
 		return codeDirectory{}, false, nil
 	}
-	directory.rank = known.rank
+	directory.rank, directory.hashSize = known.rank, known.size
 	hashOffset := int64(binary.BigEndian.Uint32(fields[16:20]))
 	specialSlots := int64(binary.BigEndian.Uint32(fields[24:28]))
+	directory.hashOffset, directory.specialSlots = hashOffset, specialSlots
 	codeSlots := int64(binary.BigEndian.Uint32(fields[28:32]))
 	if length < hashOffset || hashOffset/int64(known.size) < specialSlots ||
 		(length-hashOffset)/int64(known.size) < codeSlots {
@@ -799,7 +904,7 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 	if scattered {
 		var valid bool
 		var err error
-		valid, aligned, err = scatterWithin(blob, offset, length, scatterOffset, slotMask)
+		valid, aligned, _, err = scatterWithin(blob, offset, length, scatterOffset, slotMask)
 		if err != nil || !valid {
 			return codeDirectory{}, false, err
 		}
@@ -872,11 +977,24 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 	if hashOffset < codeDirectoryMinimum {
 		return false, nil
 	}
+	// The rebuild scales each scatter entry's count and base in place in the copied bytes, after
+	// it writes the length, the code slot count and the page size, so entries over the fixed
+	// fields, the special slots' hashes, the identifier, the Team ID or the linkage change what
+	// the rebuilt directory is checked with. rewritten is the range of those entries.
+	rewrittenStart, rewrittenEnd := int64(0), int64(0)
 	if scattered {
-		valid, _, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
+		valid, _, terminator, err := scatterWithin(blob, directory.offset, hashOffset, scatterOffset, 0)
 		if err != nil || !valid {
 			return false, err
 		}
+		rewrittenStart, rewrittenEnd = scatterOffset, terminator
+	}
+	rewrites := func(start, end int64) bool {
+		return rewrittenStart < end && start < rewrittenEnd
+	}
+	if rewrites(0, codeDirectoryMinimum) ||
+		rewrites(hashOffset-directory.specialSlots*int64(directory.hashSize), hashOffset) {
+		return false, nil
 	}
 	for _, stringOffset := range []uint32{directory.identOffset, directory.teamOffset} {
 		if stringOffset == 0 {
@@ -885,15 +1003,19 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 		if int64(stringOffset) >= hashOffset {
 			return false, nil
 		}
-		terminated, err := terminatedWithin(blob, directory.offset+int64(stringOffset),
+		terminator, err := nulWithin(blob, directory.offset+int64(stringOffset),
 			hashOffset-int64(stringOffset))
-		if err != nil || !terminated {
+		if err != nil || terminator < 0 {
 			return false, err
+		}
+		if rewrites(int64(stringOffset), int64(stringOffset)+terminator+1) {
+			return false, nil
 		}
 	}
 	if directory.version >= supportsLinkage && fields[96] != 0 {
 		linkageOffset := int64(binary.BigEndian.Uint32(fields[100:104]))
-		if linkageOffset+int64(binary.BigEndian.Uint32(fields[104:108])) > hashOffset {
+		linkageEnd := linkageOffset + int64(binary.BigEndian.Uint32(fields[104:108]))
+		if linkageEnd > hashOffset || rewrites(linkageOffset, linkageEnd) {
 			return false, nil
 		}
 	}
@@ -902,12 +1024,13 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 
 // scatterWithin reports whether the scatter vector at scatterOffset in the code directory at
 // offset, of length bytes, ends with a zero-count entry inside it with no page count overflow,
-// as cs_validate_codedirectory walks it, reading it through one fixed buffer, and whether every
-// entry before that one has a base and a count with none of mask's bits set.
+// as cs_validate_codedirectory walks it, reading it through one fixed buffer, whether every
+// entry before that one has a base and a count with none of mask's bits set, and where in the
+// code directory that zero-count entry starts.
 func scatterWithin(blob io.ReaderAt, offset, length, scatterOffset int64, mask uint32) (bool,
-	bool, error) {
+	bool, int64, error) {
 	if length < scatterOffset {
-		return false, false, nil
+		return false, false, 0, nil
 	}
 	aligned := true
 	var chunk [scanChunkBytes / scatterEntryBytes * scatterEntryBytes]byte
@@ -916,39 +1039,46 @@ func scatterWithin(blob io.ReaderAt, offset, length, scatterOffset int64, mask u
 		whole := (length - position) / scatterEntryBytes * scatterEntryBytes
 		window := chunk[:min(int64(len(chunk)), whole)]
 		if err := readFull(blob, window, offset+position); err != nil {
-			return false, false, err
+			return false, false, 0, err
 		}
 		for entry := 0; entry < len(window); entry += scatterEntryBytes {
 			count := binary.BigEndian.Uint32(window[entry:])
 			if count == 0 {
-				return true, aligned, nil
+				return true, aligned, position + int64(entry), nil
 			}
 			if pages+count < pages {
-				return false, false, nil
+				return false, false, 0, nil
 			}
 			pages += count
 			aligned = aligned && (count|binary.BigEndian.Uint32(window[entry+4:]))&mask == 0
 		}
 		position += int64(len(window))
 	}
-	return false, false, nil
+	return false, false, 0, nil
 }
 
 // terminatedWithin reports whether the available bytes at start contain a NUL, as the memchr in
-// cs_validate_codedirectory asks, reading them through one fixed buffer.
+// cs_validate_codedirectory asks.
 func terminatedWithin(blob io.ReaderAt, start, available int64) (bool, error) {
+	terminator, err := nulWithin(blob, start, available)
+	return terminator >= 0, err
+}
+
+// nulWithin returns the position of the first NUL in the available bytes at start, or -1 when
+// they have none, reading them through one fixed buffer.
+func nulWithin(blob io.ReaderAt, start, available int64) (int64, error) {
 	var chunk [scanChunkBytes]byte
 	for done := int64(0); done < available; {
 		window := chunk[:min(int64(len(chunk)), available-done)]
 		if err := readFull(blob, window, start+done); err != nil {
-			return false, err
+			return -1, err
 		}
-		if bytes.IndexByte(window, 0) >= 0 {
-			return true, nil
+		if end := bytes.IndexByte(window, 0); end >= 0 {
+			return done + int64(end), nil
 		}
 		done += int64(len(window))
 	}
-	return false, nil
+	return -1, nil
 }
 
 // describe builds the Signature from the chosen code directory: the CDHash, the status from its

@@ -502,9 +502,11 @@ func TestReadChecksWhatTheKernelChecksBesideTheCodeDirectory(t *testing.T) {
 		binary.BigEndian.PutUint32(blob[4:], uint32(len(blob)))
 		return blob
 	}
-	if got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, adhoc},
-		slotBlob{5, auxiliary(0xfade7171)}, slotBlob{8, auxiliary(0xfade8181)})),
-		HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
+	constraint := auxiliary(0xfade8181)
+	constraintHash := sha256.Sum256(constraint)
+	if got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+		withSpecialSlots(adhoc, 8, 8, constraintHash[:])}, slotBlob{5, auxiliary(0xfade7171)},
+		slotBlob{8, constraint})), HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
 		t.Errorf("valid auxiliary slots: Read = %+v %v, want adhoc", got, err)
 	}
 	linkage := func(offset, size uint32) []byte {
@@ -538,6 +540,60 @@ func TestReadChecksWhatTheKernelChecksBesideTheCodeDirectory(t *testing.T) {
 	if got, err := Read(eofReader{image}, int64(len(image)), HostAppleSilicon); err != nil ||
 		got.Status != StatusAdhoc {
 		t.Errorf("io.EOF with the last bytes: Read = %+v %v, want adhoc", got, err)
+	}
+}
+
+// withSpecialSlots returns a copy of directory, a codeDirectoryBlob, with slots special slots
+// inserted before its code slots, all zeros but slot, which holds hash.
+func withSpecialSlots(directory []byte, slots, slot int, hash []byte) []byte {
+	hashOffset := int(binary.BigEndian.Uint32(directory[16:]))
+	size := int(directory[36])
+	special := make([]byte, slots*size)
+	copy(special[(slots-slot)*size:], hash)
+	out := append(append(append([]byte(nil), directory[:hashOffset]...), special...),
+		directory[hashOffset:]...)
+	binary.BigEndian.PutUint32(out[4:], uint32(len(out)))
+	binary.BigEndian.PutUint32(out[16:], uint32(hashOffset+len(special)))
+	binary.BigEndian.PutUint32(out[24:], uint32(slots))
+	return out
+}
+
+// TestConstraintsNeedTheirSpecialSlots: validate_auxiliary_signed_blobs in xnu-12377.121.6
+// bsd/kern/ubc_subr.c refuses a launch constraint blob the chosen code directory has no special
+// slot for, or whose hash differs from that slot's, and a constraint slot with a hash and no
+// blob, so each is malformed. A signature with no constraint needs no such slot.
+func TestConstraintsNeedTheirSpecialSlots(t *testing.T) {
+	adhoc := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+	constraint := make([]byte, 16)
+	binary.BigEndian.PutUint32(constraint[0:], 0xfade8181)
+	binary.BigEndian.PutUint32(constraint[4:], uint32(len(constraint)))
+	hash := sha256.Sum256(constraint)
+	wrong := sha256.Sum256([]byte("other"))
+	for name, test := range map[string]struct {
+		directory []byte
+		blobs     []slotBlob
+		want      Status
+	}{
+		"slot holding its hash":   {withSpecialSlots(adhoc, 9, 9, hash[:]), []slotBlob{{9, constraint}}, StatusAdhoc},
+		"no special slots":        {adhoc, []slotBlob{{9, constraint}}, StatusMalformed},
+		"too few special slots":   {withSpecialSlots(adhoc, 8, 8, hash[:]), []slotBlob{{9, constraint}}, StatusMalformed},
+		"another hash":            {withSpecialSlots(adhoc, 9, 9, wrong[:]), []slotBlob{{9, constraint}}, StatusMalformed},
+		"a hash and no blob":      {withSpecialSlots(adhoc, 9, 9, hash[:]), nil, StatusMalformed},
+		"zeros and no blob":       {withSpecialSlots(adhoc, 11, 9, make([]byte, 32)), nil, StatusAdhoc},
+		"no constraint, no slots": {adhoc, nil, StatusAdhoc},
+	} {
+		blobs := append([]slotBlob{{slotCodeDirectory, test.directory}}, test.blobs...)
+		got, err := read(t, thinMachO(cpuTypeARM64, superblob(blobs...)), HostAppleSilicon)
+		if err != nil || got.Status != test.want {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, test.want)
+		}
+	}
+	// A code directory alone, with no superblob, has no constraint blob.
+	alone := withSpecialSlots(adhoc, 8, 8, hash[:])
+	if got, err := read(t, thinMachO(cpuTypeARM64, alone), HostAppleSilicon); err != nil ||
+		got.Status != StatusMalformed {
+		t.Errorf("a code directory alone with a constraint hash: Read = %+v %v, want malformed",
+			got, err)
 	}
 }
 
@@ -1160,5 +1216,197 @@ func TestATerminatorOnlyScatterIsUndecidedWhenTheRebuildEmptiesIt(t *testing.T) 
 		if !undecided && (err != nil || got.Status != StatusAdhoc) {
 			t.Errorf("base %d: Read = %+v %v, want adhoc", base, got, err)
 		}
+	}
+}
+
+// TestAScatterVectorOverTheFixedFieldsIsUndecided: ubc_cs_convert_to_multilevel_hash in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c scales each scatter entry's count and base in place in the
+// rebuilt code directory, so a vector at offset 36, whose first count is the hash size, hash
+// type, platform and page size, changes the hash size from 32 to 8 when rebuilt. Whether the
+// kernel rebuilds it depends on a platform binary decision the file does not settle, so the
+// signature is undecided. The same vector after the fixed fields is decided.
+func TestAScatterVectorOverTheFixedFieldsIsUndecided(t *testing.T) {
+	build := func(scatterAt uint32) []byte {
+		size := hashTypes[2].size
+		identAt := uint32(codeDirectoryMinimum)
+		if scatterAt >= codeDirectoryMinimum {
+			identAt = scatterAt + 2*scatterEntryBytes
+		}
+		hashOffset := identAt + 5
+		directory := make([]byte, int(hashOffset)+4*size)
+		binary.BigEndian.PutUint32(directory[0:], csMagicCodeDirectory)
+		binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
+		binary.BigEndian.PutUint32(directory[8:], 0x20400)
+		binary.BigEndian.PutUint32(directory[12:], flagAdhoc)
+		binary.BigEndian.PutUint32(directory[16:], hashOffset)
+		binary.BigEndian.PutUint32(directory[20:], identAt)
+		binary.BigEndian.PutUint32(directory[28:], 4)
+		binary.BigEndian.PutUint32(directory[32:], 1<<14) // codeLimit, one host page
+		directory[36], directory[37], directory[39] = uint8(size), 2, 12
+		binary.BigEndian.PutUint32(directory[44:], scatterAt)
+		if scatterAt >= codeDirectoryMinimum {
+			// The same first count as the fields at 36 make, base 0, then the terminator.
+			binary.BigEndian.PutUint32(directory[scatterAt:], binary.BigEndian.Uint32(directory[36:]))
+		}
+		copy(directory[identAt:], "tool")
+		return directory
+	}
+	got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, build(36)})),
+		HostAppleSilicon)
+	if !errors.Is(err, ErrUndecided) || got != (Signature{}) {
+		t.Errorf("scatter at 36: Read = %+v %v, want ErrUndecided", got, err)
+	}
+	got, err = read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+		build(codeDirectoryMinimum)})), HostAppleSilicon)
+	if err != nil || got.Status != StatusAdhoc {
+		t.Errorf("scatter after the fixed fields: Read = %+v %v, want adhoc", got, err)
+	}
+}
+
+// signedWithCommand is an arm64 ad hoc signed image whose load commands are its LC_CODE_SIGNATURE
+// and extra, with the signature after them.
+func signedWithCommand(extra []byte) []byte {
+	signature := superblob(slotBlob{slotCodeDirectory, codeDirectoryBlob(0x20400, flagAdhoc, 2,
+		"tool", "")})
+	const dataOffset = 256
+	header := make([]byte, 32)
+	binary.LittleEndian.PutUint32(header[0:], magic64)
+	binary.LittleEndian.PutUint32(header[4:], cpuTypeARM64)
+	binary.LittleEndian.PutUint32(header[12:], 2) // MH_EXECUTE
+	binary.LittleEndian.PutUint32(header[16:], 2)
+	binary.LittleEndian.PutUint32(header[20:], uint32(linkeditCmdSize+len(extra)))
+	command := make([]byte, linkeditCmdSize)
+	binary.LittleEndian.PutUint32(command[0:], loadCodeSig)
+	binary.LittleEndian.PutUint32(command[4:], linkeditCmdSize)
+	binary.LittleEndian.PutUint32(command[8:], dataOffset)
+	binary.LittleEndian.PutUint32(command[12:], uint32(len(signature)))
+	image := append(append(header, command...), extra...)
+	image = append(image, make([]byte, dataOffset-len(image))...)
+	return append(image, signature...)
+}
+
+// TestShortVersionCommandsAreRefused: parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c
+// refuses an LC_BUILD_VERSION shorter than a build_version_command's 24 bytes, and load_version
+// an LC_VERSION_MIN_MACOSX shorter than a version_min_command's 16, so Read reports malformed
+// and HasSection no section.
+func TestShortVersionCommandsAreRefused(t *testing.T) {
+	command := func(kind uint32, size int) []byte {
+		out := make([]byte, size)
+		binary.LittleEndian.PutUint32(out[0:], kind)
+		binary.LittleEndian.PutUint32(out[4:], uint32(size))
+		return out
+	}
+	for name, test := range map[string]struct {
+		command []byte
+		want    Status
+	}{
+		"LC_BUILD_VERSION of 8 bytes":       {command(loadBuildVersion, 8), StatusMalformed},
+		"LC_BUILD_VERSION of 24 bytes":      {command(loadBuildVersion, 24), StatusAdhoc},
+		"LC_VERSION_MIN_MACOSX of 8 bytes":  {command(loadVersionMinMacOS, 8), StatusMalformed},
+		"LC_VERSION_MIN_MACOSX of 16 bytes": {command(loadVersionMinMacOS, 16), StatusAdhoc},
+	} {
+		if got, err := read(t, signedWithCommand(test.command), HostAppleSilicon); err != nil ||
+			got.Status != test.want {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, test.want)
+		}
+		image := segmentImage(1, "__go_buildinfo")
+		image = append(image, test.command...)
+		binary.LittleEndian.PutUint32(image[16:], 2)
+		binary.LittleEndian.PutUint32(image[20:], binary.LittleEndian.Uint32(image[20:])+
+			uint32(len(test.command)))
+		found, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo")
+		if err != nil || found != (test.want == StatusAdhoc) {
+			t.Errorf("%s: HasSection = %v %v", name, found, err)
+		}
+	}
+}
+
+// TestASegmentPastTheImageIsRefused: load_segment in xnu-12377.121.6 bsd/kern/mach_loader.c
+// refuses a segment whose file range ends past the image or overflows, so Read reports malformed
+// and HasSection no section, while a segment inside the image, an empty one included, is kept.
+func TestASegmentPastTheImageIsRefused(t *testing.T) {
+	segment := func(fileOffset, fileSize uint64) []byte {
+		out := make([]byte, segmentCmd64Size)
+		binary.LittleEndian.PutUint32(out[0:], loadSegment64)
+		binary.LittleEndian.PutUint32(out[4:], segmentCmd64Size)
+		binary.LittleEndian.PutUint64(out[40:], fileOffset)
+		binary.LittleEndian.PutUint64(out[48:], fileSize)
+		return out
+	}
+	for name, test := range map[string]struct {
+		segment []byte
+		want    Status
+	}{
+		"inside the image": {segment(0, 256), StatusAdhoc},
+		"empty":            {segment(256, 0), StatusAdhoc},
+		"past the image":   {segment(0, 1<<20), StatusMalformed},
+		"overflowing":      {segment(math.MaxUint64, 2), StatusMalformed},
+	} {
+		if got, err := read(t, signedWithCommand(test.segment), HostAppleSilicon); err != nil ||
+			got.Status != test.want {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, test.want)
+		}
+	}
+	image := segmentImage(1, "__go_buildinfo")
+	binary.LittleEndian.PutUint64(image[32+48:], uint64(len(image))+1) // filesize
+	if found, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo"); err != nil || found {
+		t.Errorf("a segment past the image: HasSection = %v %v, want no section", found, err)
+	}
+}
+
+// thinARM32 builds a 32-bit little-endian CPU_TYPE_ARM executable with an LC_CODE_SIGNATURE for
+// signature.
+func thinARM32(signature []byte) []byte {
+	header := make([]byte, 28)
+	binary.LittleEndian.PutUint32(header[0:], magic32)
+	binary.LittleEndian.PutUint32(header[4:], 12) // CPU_TYPE_ARM
+	binary.LittleEndian.PutUint32(header[8:], 9)  // CPU_SUBTYPE_ARM_V7
+	binary.LittleEndian.PutUint32(header[12:], 2) // MH_EXECUTE
+	binary.LittleEndian.PutUint32(header[16:], 1)
+	binary.LittleEndian.PutUint32(header[20:], linkeditCmdSize)
+	command := make([]byte, linkeditCmdSize)
+	binary.LittleEndian.PutUint32(command[0:], loadCodeSig)
+	binary.LittleEndian.PutUint32(command[4:], linkeditCmdSize)
+	binary.LittleEndian.PutUint32(command[8:], 64)
+	binary.LittleEndian.PutUint32(command[12:], uint32(len(signature)))
+	image := append(header, command...)
+	image = append(image, make([]byte, 64-len(image))...)
+	return append(image, signature...)
+}
+
+// TestA32BitARMImageIsReadWith4KiBPages: a thin CPU_TYPE_ARM image, which neither Mac runs, is
+// read as a 32-bit ARM kernel reads it, with 4 KiB pages, though its CPU type differs from
+// arm64's only in the CPU_ARCH_ABI64 bit, so a code directory with 16 KiB pages is malformed and
+// one with 4 KiB pages is ad hoc.
+func TestA32BitARMImageIsReadWith4KiBPages(t *testing.T) {
+	for _, host := range []Host{HostAppleSilicon, HostIntel} {
+		sixteen := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+		sixteen[39] = pageShiftARM64
+		binary.BigEndian.PutUint32(sixteen[32:], 2<<14)
+		if got, err := read(t, thinARM32(superblob(slotBlob{slotCodeDirectory, sixteen})), host); err != nil ||
+			got.Status != StatusMalformed {
+			t.Errorf("host %+v, 16 KiB pages: Read = %+v %v, want malformed", host, got, err)
+		}
+		four := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+		if got, err := read(t, thinARM32(superblob(slotBlob{slotCodeDirectory, four})), host); err != nil ||
+			got.Status != StatusAdhoc {
+			t.Errorf("host %+v, 4 KiB pages: Read = %+v %v, want adhoc", host, got, err)
+		}
+	}
+}
+
+// TestAShortBlobInASlotTheKernelDropsIsAccepted: cs_validate_blob in xnu-12377.121.6
+// bsd/kern/ubc_subr.c checks a blob's length against the bytes after its offset, not against
+// its header's size, and the rebuilt superblob leaves out the requirements slot, so a
+// requirements blob claiming 4 bytes, with 8 after its offset, leaves the signature ad hoc.
+func TestAShortBlobInASlotTheKernelDropsIsAccepted(t *testing.T) {
+	adhoc := codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")
+	short := make([]byte, 8)
+	binary.BigEndian.PutUint32(short[0:], 0xfade0c01) // CSMAGIC_REQUIREMENTS
+	binary.BigEndian.PutUint32(short[4:], 4)
+	got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory, adhoc},
+		slotBlob{2, short})), HostAppleSilicon)
+	if err != nil || got.Status != StatusAdhoc || got.CDHash != cdHashOf(adhoc) {
+		t.Errorf("short requirements blob: Read = %+v %v, want adhoc with its CDHash", got, err)
 	}
 }
