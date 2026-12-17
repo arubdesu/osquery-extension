@@ -25,22 +25,32 @@ import (
 //
 // Properties.load throws on \u followed by four characters that are not all hexadecimal, so the
 // wrapper refuses that file. \u with fewer than four characters after it is refused as well when
-// one of the characters that follow it on the logical line is not hexadecimal: Java 9 and later
-// throw on any short escape, and Java 8's loadConvert reads the characters in order, so it throws
-// at that character before it reaches the end of the line. A key's escape is followed by the
-// separator, which is never hexadecimal. Two constructs are read differently by the Java releases
-// a wrapper can run on, and make the file undecided:
+// one of the characters that follow it on the logical line is not hexadecimal: Java 13 and later
+// throw on any short escape, and the loadConvert of Java 8 to 12 reads the characters in order,
+// so it throws at that character before it reaches the end of the line. A key's escape is
+// followed by the separator, which is never hexadecimal. Some constructs are read differently by
+// the Java releases a wrapper can run on (jdk8u, jdk-11+28 and jdk-21-ga), and make the file
+// undecided:
 //
 //   - \u whose characters up to the end of the logical line are all hexadecimal and fewer than
-//     four: Java 9 and later throw, and Java 8's loadConvert reads past the end of the line into
-//     its reused line buffer, whose stale characters decide whether it throws.
+//     four: Java 13 and later throw, and the loadConvert of Java 8 to 12 reads past the end of
+//     the line into its reused line buffer, whose stale characters decide whether it throws.
 //   - A comment, or a logical line that a continuation left empty, before a line whose reading
-//     depends on which rule ends it: Java 8's LineReader keeps the backslash state of a comment
-//     line, and decides a comment by "first character of the logical line" rather than "nothing
-//     read yet", so `\` and a line break followed by `#x` is a comment from Java 9 and a key from
-//     Java 8. The kept backslash state changes how a line ends only when the line is nothing but
-//     backslashes: the first other character clears it in both. A blank line after the emptied
-//     continuation starts a new logical line in both, so a comment after it is a comment in both.
+//     depends on which rule ends it. The LineReader of Java 8 to 12 keeps the backslash state of
+//     a comment line, and decides a comment by "first character of the logical line" rather than
+//     "nothing read yet", so `\` and a line break followed by `#x` is a comment from Java 13 and
+//     a key from Java 8 to 12. Java 13 and later start each line with the state cleared. Java 8
+//     flips the state at each backslash of a comment and clears it at any other character. Java
+//     9 to 12 skip a comment's characters up to its first backslash without changing the state
+//     and then read the rest as Java 8 does, and when the skip reaches the end of their
+//     8192-byte read buffer they read the comment's # as an ordinary character, which clears the
+//     state. The kept state changes how a line ends only when the line is nothing but
+//     backslashes: the first other character clears it in all of them. A blank line after the
+//     emptied continuation starts a new logical line in all of them, so a comment after it is a
+//     comment in all of them.
+
+// javaReadBuffer is the size of the byte buffer LineReader reads the file into.
+const javaReadBuffer = 8192
 
 // propertiesStatus is how a properties file reads.
 type propertiesStatus int
@@ -89,7 +99,7 @@ func readProperties(data []byte, wanted map[string]struct{}) (map[string]string,
 }
 
 // lineReader is LineReader.readLine over the whole file. undecided is set when a line reads
-// differently under Java 8's LineReader.
+// differently under the LineReader of Java 8 or of Java 9 to 12.
 type lineReader struct {
 	data      []byte
 	offset    int
@@ -106,10 +116,11 @@ func (reader *lineReader) next() ([]byte, bool) {
 	continued := false
 	// commentBackslash is the backslash state Java 8's LineReader has after the comments read in
 	// this call: it appends a comment's characters, flipping the state at each backslash and
-	// clearing it at any other character, and keeps the state for the next line. carried is
-	// that state when the line's first character is read, and onlyBackslashes whether every
-	// character of the line so far is a backslash.
-	commentBackslash, carried, onlyBackslashes := false, false, true
+	// clearing it at any other character, and keeps the state for the next line. skipBackslash
+	// is the state the LineReader of Java 9 to 12 has. carried is set when either state is set
+	// as the line's first character is read, and onlyBackslashes whether every character of the
+	// line so far is a backslash.
+	commentBackslash, skipBackslash, carried, onlyBackslashes := false, false, false, true
 	data := reader.data
 	for {
 		if reader.offset >= len(data) {
@@ -139,10 +150,28 @@ func (reader *lineReader) next() ([]byte, bool) {
 				// Java 9 reads a comment here and Java 8 a key.
 				reader.undecided = true
 			}
-			// The comment runs to the next line break.
+			// The comment runs to the next line break. Java 9 to 12 skip up to its first
+			// backslash, or to the end of their read buffer, where they read the # and clear the
+			// state.
+			boundary := reader.offset - reader.offset%javaReadBuffer + javaReadBuffer
+			if reader.offset%javaReadBuffer == 0 {
+				boundary = reader.offset
+			}
+			skipping := true
 			for reader.offset < len(data) && data[reader.offset] != '\n' && data[reader.offset] != '\r' {
-				commentBackslash = data[reader.offset] == '\\' && !commentBackslash
+				char := data[reader.offset]
+				if skipping && reader.offset >= boundary {
+					skipping, skipBackslash = false, false
+				}
+				skipping = skipping && char != '\\'
+				if !skipping {
+					skipBackslash = char == '\\' && !skipBackslash
+				}
+				commentBackslash = char == '\\' && !commentBackslash
 				reader.offset++
+			}
+			if skipping && reader.offset >= boundary {
+				skipBackslash = false
 			}
 			if reader.offset >= len(data) {
 				reader.buffer = line
@@ -154,8 +183,8 @@ func (reader *lineReader) next() ([]byte, bool) {
 		}
 		if char != '\n' && char != '\r' {
 			if len(line) == 0 && !continued {
-				// Java 8 starts this line with the comment's backslash state.
-				carried = commentBackslash
+				// Java 8 to 12 start this line with the comment's backslash state.
+				carried = commentBackslash || skipBackslash
 			}
 			onlyBackslashes = onlyBackslashes && char == '\\'
 			line = append(line, char)

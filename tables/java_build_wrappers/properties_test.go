@@ -2,6 +2,7 @@ package java_build_wrappers
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -63,22 +64,33 @@ func TestReadPropertiesRefusedAndUndecided(t *testing.T) {
 		data string
 		want propertiesStatus
 	}{
-		"bad hex in a kept value":                         {"a=\\u00zz\n", propertiesRefused},
-		"bad hex in another key":                          {"other=\\uXYZW\na=1\n", propertiesRefused},
-		"bad hex in a key":                                {"\\u12g4=1\n", propertiesRefused},
-		"truncated escape":                                {"a=\\u00\n", propertiesUndecided},
-		"truncated escape at the end of a value":          {"a=\\u\n", propertiesUndecided},
-		"truncated escape with a non-hex character":       {"a=x\\uZZ\n", propertiesRefused},
-		"truncated escape before a non-hex character":     {"a=\\u0G\n", propertiesRefused},
-		"truncated escape in a key before its separator":  {"o\\u1=2\n", propertiesRefused},
-		"truncated escape in a key that ends the line":    {"o\\u1\n", propertiesUndecided},
-		"comment after an emptied continuation":           {"\\\n#a=1\n", propertiesUndecided},
-		"backslash line after a comment ending in one":    {"#x\\\n\\\na=1\n", propertiesUndecided},
-		"backslash line after a comment and a blank line": {"#x\\\n\n\\\\\\\na=1\n", propertiesUndecided},
+		"bad hex in a kept value":                          {"a=\\u00zz\n", propertiesRefused},
+		"bad hex in another key":                           {"other=\\uXYZW\na=1\n", propertiesRefused},
+		"bad hex in a key":                                 {"\\u12g4=1\n", propertiesRefused},
+		"truncated escape":                                 {"a=\\u00\n", propertiesUndecided},
+		"truncated escape at the end of a value":           {"a=\\u\n", propertiesUndecided},
+		"truncated escape with a non-hex character":        {"a=x\\uZZ\n", propertiesRefused},
+		"truncated escape before a non-hex character":      {"a=\\u0G\n", propertiesRefused},
+		"truncated escape in a key before its separator":   {"o\\u1=2\n", propertiesRefused},
+		"truncated escape in a key that ends the line":     {"o\\u1\n", propertiesUndecided},
+		"comment after an emptied continuation":            {"\\\n#a=1\n", propertiesUndecided},
+		"backslash line after a comment ending in one":     {"#x\\\n\\\na=1\n", propertiesUndecided},
+		"backslash line after a comment and a blank line":  {"#x\\\n\n\\\\\\\na=1\n", propertiesUndecided},
+		"backslash line after a comment Java 9 to 12 skip": {"# a\\\n#x\n\\\\\\\\\na=1\n", propertiesUndecided},
 	} {
 		if _, status := readProperties([]byte(testCase.data), wanted); status != testCase.want {
 			t.Errorf("%s: status %v, want %v", name, status, testCase.want)
 		}
+	}
+	// Java 9 to 12 read a comment's # as an ordinary character when their skip reaches the end of
+	// their read buffer before a line break, which clears the state they would otherwise keep
+	// across #x. With #x two bytes earlier, the line break is inside the buffer.
+	padding := "p=" + strings.Repeat("a", javaReadBuffer-9) + "\n# a\\\n"
+	if _, status := readProperties([]byte(padding+"#x\n\\\\\\\\\na=1\n"), wanted); status != propertiesRead {
+		t.Errorf("a comment at the end of the read buffer: status %v, want read", status)
+	}
+	if _, status := readProperties([]byte(padding[2:]+"#x\n\\\\\\\\\na=1\n"), wanted); status != propertiesUndecided {
+		t.Errorf("a comment before the end of the read buffer: status %v, want undecided", status)
 	}
 	// A backslash line after a comment whose state Java 8 clears reads the same in both.
 	if _, status := readProperties([]byte("#x\\y\n\\\na=1\n"), wanted); status != propertiesRead {
