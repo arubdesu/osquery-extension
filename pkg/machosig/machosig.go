@@ -989,7 +989,8 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 
 // keptBeforeHashes reports whether everything cs_validate_codedirectory reads in the code
 // directory, its fixed fields, scatter vector, identifier, Team ID and linkage, lies before
-// hashOffset, the bytes ubc_cs_convert_to_multilevel_hash copies into the rebuilt directory.
+// hashOffset, the bytes ubc_cs_convert_to_multilevel_hash copies into the rebuilt directory, and
+// that the identifier and Team ID start after the fixed fields.
 func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 	hashOffset int64, scattered bool, scatterOffset int64) (bool, error) {
 	if hashOffset < codeDirectoryMinimum {
@@ -1018,7 +1019,10 @@ func keptBeforeHashes(blob io.ReaderAt, directory codeDirectory, fields []byte,
 		if stringOffset == 0 {
 			continue
 		}
-		if int64(stringOffset) >= hashOffset {
+		// The rebuild writes the length, the code slot count and the page size, and
+		// cs_validate_codedirectory accepts a string at any offset, so a string that starts in
+		// the fixed fields can read differently once rebuilt.
+		if int64(stringOffset) < codeDirectoryMinimum || int64(stringOffset) >= hashOffset {
 			return false, nil
 		}
 		terminator, err := nulWithin(blob, directory.offset+int64(stringOffset),

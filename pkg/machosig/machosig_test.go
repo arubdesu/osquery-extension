@@ -1262,6 +1262,47 @@ func TestAScatterVectorOverTheFixedFieldsIsUndecided(t *testing.T) {
 	}
 }
 
+// TestAStringInTheRewrittenFieldsIsUndecided: ubc_cs_convert_to_multilevel_hash in
+// xnu-12377.121.6 bsd/kern/ubc_subr.c writes the rebuilt code directory's length, code slot count
+// and page size, and cs_validate_codedirectory accepts an identifier or Team ID at any offset
+// inside the code directory. An identifier at offset 7, the low byte of the length, names a
+// different identifier once rebuilt, so on a platform binary the kernel reports another
+// identifier, and Read reports ErrUndecided. The same holds for a Team ID there.
+func TestAStringInTheRewrittenFieldsIsUndecided(t *testing.T) {
+	build := func(identAt, teamAt uint32) []byte {
+		size := hashTypes[2].size
+		hashOffset := uint32(codeDirectoryMinimum + 5)
+		directory := make([]byte, int(hashOffset)+4*size)
+		binary.BigEndian.PutUint32(directory[0:], csMagicCodeDirectory)
+		binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
+		binary.BigEndian.PutUint32(directory[8:], 0x20400)
+		binary.BigEndian.PutUint32(directory[12:], flagAdhoc)
+		binary.BigEndian.PutUint32(directory[16:], hashOffset)
+		binary.BigEndian.PutUint32(directory[20:], identAt)
+		binary.BigEndian.PutUint32(directory[28:], 4)
+		binary.BigEndian.PutUint32(directory[32:], 1<<14) // codeLimit, one host page
+		directory[36], directory[37], directory[39] = uint8(size), 2, 12
+		binary.BigEndian.PutUint32(directory[48:], teamAt)
+		copy(directory[codeDirectoryMinimum:], "tool")
+		return directory
+	}
+	for name, directory := range map[string][]byte{
+		"identifier at 7": build(7, 0),
+		"Team ID at 7":    build(codeDirectoryMinimum, 7),
+	} {
+		got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+			directory})), HostAppleSilicon)
+		if !errors.Is(err, ErrUndecided) || got != (Signature{}) {
+			t.Errorf("%s: Read = %+v %v, want ErrUndecided", name, got, err)
+		}
+	}
+	got, err := read(t, thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+		build(codeDirectoryMinimum, 0)})), HostAppleSilicon)
+	if err != nil || got.Status != StatusAdhoc || got.Identifier != "tool" {
+		t.Errorf("identifier after the fixed fields: Read = %+v %v, want adhoc tool", got, err)
+	}
+}
+
 // signedWithCommand is an arm64 ad hoc signed image whose load commands are its LC_CODE_SIGNATURE
 // and extra, with the signature after them.
 func signedWithCommand(extra []byte) []byte {
