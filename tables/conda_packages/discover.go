@@ -322,9 +322,11 @@ func (b *budget) full() bool { return b.rows < 0 || b.bytes < 0 }
 
 // charge counts one listed row, published for the account owner names. The account's name, and
 // on Windows the uid, which is the last part of the SID, are not known here, so they are left
-// out. A charge is never more than the scan's own measure of the row, so the reads stop only once
-// the scan will also find a cap reached and report it.
+// out, and so is the row's linked_by, which the history's second read can still withhold. A
+// charge is never more than the scan's own measure of the row, so the reads stop only once the
+// scan will also find a cap reached and report it.
 func (b *budget) charge(r row, owner string) {
+	r.Entry.LinkedBy = ""
 	account := fsscan.UserHome{}
 	if owner != "" && owner != (fsscan.UserHome{}).OwnerID() {
 		account.ID = owner
@@ -742,15 +744,23 @@ func (read metaRead) equal(other metaRead) bool {
 }
 
 // historyUnchanged reports whether the history and pixi's marker in metaRel read as they first
-// did, history and marker.
-func historyUnchanged(root, metaRel, owner string, history, marker metaRead) bool {
+// did, history and marker. cont is checked before each read, and stopped reports a stop, which
+// decides nothing about the files.
+func historyUnchanged(root, metaRel, owner string, history, marker metaRead,
+	cont func() bool) (unchanged, stopped bool) {
+	if !cont() {
+		return false, true
+	}
 	data, err := fsscan.ReadProjectFile(root, metaRel, filepath.Base(historyFile),
 		seams.ReadOpts(maxHistorySize, owner))
 	if !history.equal(readOf(data, err)) {
-		return false
+		return false, false
+	}
+	if !cont() {
+		return false, true
 	}
 	data, err = fsscan.ReadProjectFile(root, metaRel, pixiMarker, seams.ReadOpts(maxMarkerSize, owner))
-	return marker.equal(readOf(data, err))
+	return marker.equal(readOf(data, err)), false
 }
 
 // environmentRows lists the packages of one environment, root being the home or system root its
@@ -885,8 +895,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// pixi rewrites conda-meta/history with a line that is no revision each time it updates an
 	// environment, and makes the environment match its lock file, so a marked environment whose
 	// history has no revision is one pixi last changed. One with revisions was changed by conda or
-	// a mamba since, and which of its packages pixi linked is not established. Decided before the
-	// records are read, so each row is charged to out with the linked_by it is published with.
+	// a mamba since, and which of its packages pixi linked is not established.
 	pixiLinked := pixi && (historyRead || !hasHistory) && history.revisions == 0
 	// versionUnknown counts the listed packages whose linked_by the history would decide and
 	// leaves empty, as their revision states a conda version conda does not write.
@@ -963,21 +972,28 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// linked_by, and when either read differs from the first, the history was appended to or the
 	// environment was replaced, such as removed and created again by another tool, meanwhile, so
 	// the records may not be the ones the first reads were about. Each linked_by is then withheld
-	// and counted rather than taken from another state of the environment. A stop before the
-	// second reads leaves the rows incomplete.
+	// and counted rather than taken from another state of the environment. A stop before or
+	// between the second reads leaves the rows incomplete, with the stop as the reason, and
+	// withholds each linked_by, which was not read again.
 	historyChanged, attributed := 0, 0
 	for _, entry := range listed {
 		if entry.LinkedBy != "" {
 			attributed++
 		}
 	}
-	if attributed > 0 && !cont() {
-		stopped = true
-	} else if attributed > 0 && !historyUnchanged(root, metaRel, owner, historyFirst, markerFirst) {
-		for index := range listed {
-			listed[index].LinkedBy = ""
+	if attributed > 0 {
+		unchanged, recheckStopped := historyUnchanged(root, metaRel, owner, historyFirst,
+			markerFirst, cont)
+		if recheckStopped {
+			stopped = true
+		} else if !unchanged {
+			historyChanged = attributed
 		}
-		historyChanged = attributed
+		if !unchanged {
+			for index := range listed {
+				listed[index].LinkedBy = ""
+			}
+		}
 	}
 	// conda keeps one record per package name, the one PrefixData.load reads last in the order
 	// os.scandir returns the directory's entries (conda/core/prefix_data.py at 26.11.0), which
@@ -1075,6 +1091,9 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 	// environment in its envs directory, each named environment in an absent envs directory, and
 	// each environment that listed nothing and was not stopped.
 	checked := make(map[string]struct{})
+	// short are the environments whose rows the stop left incomplete, or the caps trimmed, keyed
+	// by absolute path, so a named one that has rows also gets the stop or cap finding at its path.
+	short := make(map[string]struct{})
 	checkBase := func(base string) {
 		checked[filepath.Join(root, base)] = struct{}{}
 		for _, path := range q.namedIn(root, filepath.Join(base, envsDir)) {
@@ -1156,6 +1175,7 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 			}
 			rows = append(rows, environment...)
 			if envStopped {
+				short[env.abs] = struct{}{}
 				break
 			}
 		}
@@ -1167,17 +1187,22 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 		}
 		rows = append(rows, row{Home: root, Warning: projectscan.Warning{Code: code}})
 	}
-	kept := keepWithin(rows, remaining)
-	return q.answerNamedSystemPaths(kept, root, rels, reasons, checked)
+	kept, trimmed := keepWithin(rows, remaining)
+	for path := range trimmed {
+		short[path] = struct{}{}
+	}
+	return q.answerNamedSystemPaths(kept, root, rels, reasons, checked, short)
 }
 
 // answerNamedSystemPaths returns rows with a row for each path the constraint names at a system
 // location that no row has as its project_path, and the named paths at a system location, which
 // the system rows answer instead of the warning that a path is in no scanned home. Such a path
 // gets the findings in reasons that left it or its base location unread, or else, unless it is in
-// checked, the stop and cap findings that left it unread, or else warnSystemPathNoRows.
+// checked, the stop and cap findings that left it unread, or else warnSystemPathNoRows. A named
+// path that has rows and is in short, an environment the stop or a cap left incomplete, also gets
+// the stop and cap findings, which otherwise have no project_path the constraint keeps.
 func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
-	reasons map[string][]row, checked map[string]struct{}) ([]row, map[string]struct{}) {
+	reasons map[string][]row, checked, short map[string]struct{}) ([]row, map[string]struct{}) {
 	answered := make(map[string]struct{})
 	if q.pathFilter == nil {
 		return rows, answered
@@ -1213,6 +1238,12 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 		}
 		answered[path] = struct{}{}
 		if _, has := withRows[path]; has {
+			if _, cut := short[path]; cut {
+				for _, reason := range stops {
+					reason.ProjectPath, reason.NamedPath = path, true
+					rows = append(rows, reason)
+				}
+			}
 			continue
 		}
 		unread := append([]row(nil), reasons[path]...)
@@ -1235,18 +1266,22 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 
 // keepWithin returns rows with every finding and the listed rows that fit remaining, in order,
 // stopping at the first that does not, and a finding for the limit it met. The kept rows of the
-// environment the limit stopped in are marked incomplete.
-func keepWithin(rows []row, remaining projectscan.Limits) []row {
-	kept := make([]row, 0, len(rows))
+// environment the limit stopped in are marked incomplete. trimmed are the environments, by
+// absolute path, that lost a listed row.
+func keepWithin(rows []row, remaining projectscan.Limits) (kept []row, trimmed map[string]struct{}) {
+	kept = make([]row, 0, len(rows))
+	trimmed = make(map[string]struct{})
 	cut, byRows, byBytes := "", false, false
 	for _, r := range rows {
 		if r.Entry.Listed() {
 			if cut != "" {
+				trimmed[r.Entry.Environment] = struct{}{}
 				continue
 			}
 			size := scanner.RowBytes(r, fsscan.UserHome{})
 			if remaining.Rows <= 0 || size > remaining.Bytes {
 				cut, byRows, byBytes = r.Entry.Environment, remaining.Rows <= 0, size > remaining.Bytes
+				trimmed[cut] = struct{}{}
 				continue
 			}
 			remaining.Rows--
@@ -1255,7 +1290,7 @@ func keepWithin(rows []row, remaining projectscan.Limits) []row {
 		kept = append(kept, r)
 	}
 	if cut == "" {
-		return kept
+		return kept, trimmed
 	}
 	for index := range kept {
 		if kept[index].Entry.Environment == cut {
@@ -1272,5 +1307,5 @@ func keepWithin(rows []row, remaining projectscan.Limits) []row {
 			Warning: projectscan.Warning{Code: warnSystemOutputSize,
 				Limit: int64(scanner.MaxOutputBytes)}})
 	}
-	return kept
+	return kept, trimmed
 }

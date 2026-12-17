@@ -289,12 +289,15 @@ func TestSystemRowsKeepWithinTheCaps(t *testing.T) {
 			Entry: condaEntry{Name: name, Version: "1.0", Build: "0", Environment: env}}
 	}
 	rows := []row{entry("/opt/a", "one"), entry("/opt/b", "two"), entry("/opt/b", "three")}
-	kept := keepWithin(rows, projectscan.Limits{Rows: 2, Bytes: 1 << 20})
+	kept, trimmed := keepWithin(rows, projectscan.Limits{Rows: 2, Bytes: 1 << 20})
 	if len(kept) != 3 || !kept[0].ScanComplete || kept[1].ScanComplete ||
 		kept[2].Warning.Code != warnSystemRowLimit {
 		t.Errorf("kept = %+v, want one, two incomplete and the row cap", kept)
 	}
-	kept = keepWithin(rows, projectscan.Limits{Rows: 10, Bytes: 10})
+	if _, cut := trimmed["/opt/b"]; !cut || len(trimmed) != 1 {
+		t.Errorf("trimmed = %v, want only /opt/b", trimmed)
+	}
+	kept, _ = keepWithin(rows, projectscan.Limits{Rows: 10, Bytes: 10})
 	if len(kept) != 1 || kept[0].Warning.Code != warnSystemOutputSize {
 		t.Errorf("kept = %+v, want only the output size cap", kept)
 	}

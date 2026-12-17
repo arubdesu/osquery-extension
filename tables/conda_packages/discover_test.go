@@ -938,7 +938,8 @@ func TestANamedEnvironmentInARefusedEnvsDirectoryIsNotOpened(t *testing.T) {
 
 // TestACheckedNamedSystemPathIsNotAnsweredByALaterCap: a named system location found absent, and a
 // named environment read with no rows, before the row cap stopped another named environment, are
-// answered as having no rows, not with the cap.
+// answered as having no rows, not with the cap. The named environment the cap cut keeps its row,
+// incomplete, and gets the cap at its own path, as the cap finding has no project_path.
 func TestACheckedNamedSystemPathIsNotAnsweredByALaterCap(t *testing.T) {
 	root := t.TempDir()
 	absent, present := filepath.Join("opt", "anaconda3"), filepath.Join("opt", "miniconda3")
@@ -960,7 +961,7 @@ func TestACheckedNamedSystemPathIsNotAnsweredByALaterCap(t *testing.T) {
 		}
 	}
 	want := map[string][]warnCode{filepath.Join(root, absent): {warnSystemPathNoRows},
-		empty: {warnSystemPathNoRows}}
+		empty: {warnSystemPathNoRows}, full: {warnSystemRowLimit}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("named path rows = %v, want %v", got, want)
 	}
@@ -1150,5 +1151,103 @@ func TestAnOpenedEnvironmentHasAKey(t *testing.T) {
 	var reversed identities
 	if !reversed.first(unkeyed) || reversed.first(first) {
 		t.Errorf("a without a key, then with one: want it read once")
+	}
+}
+
+// TestAWithheldLinkedByIsNotChargedToTheOutputCap: rows are charged without linked_by, which the
+// history's second read can withhold, so a cap that the published rows leave room in does not stop
+// the reads without its finding. The named system location the budget reaches next is read, and
+// the cap that leaves its row out is reported at its path.
+func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
+	root := t.TempDir()
+	first, second := filepath.Join("opt", "anaconda3"), filepath.Join("opt", "miniconda3")
+	systemAt(t, root, first, second)
+	firstAbs, secondAbs := filepath.Join(root, first), filepath.Join(root, second)
+	for _, name := range []string{"pkg1", "pkg2", "pkg3"} {
+		writeRecord(t, firstAbs, name, "1.0", "0")
+	}
+	writeRecord(t, secondAbs, "other", "1.0", "0")
+	history := filepath.Join(firstAbs, historyFile)
+	writeHistory := func() {
+		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: /bin/conda install pkg1 pkg2 pkg3\n# conda version: 26.11.0\n"+
+			"+pkg1-1.0-0\n+pkg2-1.0-0\n+pkg3-1.0-0\n")
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if filepath.Base(file.Name()) == "pkg3-1.0-0.json" {
+			if err := os.Remove(history); err != nil && !os.IsNotExist(err) {
+				t.Error(err)
+			}
+		}
+		return false, nil
+	}
+	named := map[string]struct{}{firstAbs: {}, secondAbs: {}}
+	deadline := time.Now().Add(time.Minute)
+	writeHistory()
+	all, _ := newQuery(named).systemRows(context.Background(), deadline,
+		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
+	size := 0
+	for _, r := range all {
+		if r.Entry.Listed() && r.Entry.Environment == firstAbs {
+			if r.Entry.LinkedBy != "" {
+				t.Fatalf("row %+v, want linked_by withheld after the history changed", r)
+			}
+			size += scanner.RowBytes(r, fsscan.UserHome{})
+		}
+	}
+	writeHistory()
+	rows, _ := newQuery(named).systemRows(context.Background(), deadline,
+		projectscan.Limits{Rows: maxRows, Bytes: size + 5})
+	var at []warnCode
+	for _, r := range rows {
+		if r.ProjectPath == secondAbs && r.NamedPath {
+			at = append(at, r.Warning.Code)
+		}
+	}
+	if !reflect.DeepEqual(at, []warnCode{warnSystemOutputSize}) {
+		t.Errorf("rows at %s = %v, all rows %+v, want the output size cap", secondAbs, at, rows)
+	}
+}
+
+// TestAStopBeforeTheHistoryIsReadAgainIsAStop: a stop before either of the second reads of the
+// history and pixi's marker opens nothing more, leaves the rows incomplete without linked_by, and
+// reports the stop rather than a changed history.
+func TestAStopBeforeTheHistoryIsReadAgainIsAStop(t *testing.T) {
+	for _, stopAt := range []int{1, 2} {
+		home := filepath.Join(t.TempDir(), "alice")
+		env := filepath.Join(home, ".conda", "envs", "e")
+		writeRecord(t, env, "demo", "1.0", "0")
+		testutil.WriteFile(t, filepath.Join(env, historyFile), "// pixi wrote this\n")
+		testutil.WriteFile(t, filepath.Join(env, pixiMarkerFile), pixiMarkerJSON)
+		historyReads, markerReads, recordRead := 0, 0, false
+		saved := seams
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			switch filepath.Base(file.Name()) {
+			case filepath.Base(historyFile):
+				historyReads++
+			case filepath.Base(pixiMarkerFile):
+				markerReads++
+			case "demo-1.0-0.json":
+				recordRead = true
+			}
+			return false, nil
+		}
+		// The first stop comes before the history's second read, the second before the marker's.
+		cont := func() bool {
+			return !recordRead || (stopAt == 2 && historyReads < 2)
+		}
+		rows, stopped := environmentRows(home, "", fsscan.ClassNone,
+			environment{rel: filepath.Join(".conda", "envs", "e"), abs: env, source: sourceHomeLocation},
+			cont, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+		seams = saved
+		wantHistory := stopAt
+		if !stopped || len(rows) != 1 || rows[0].ScanComplete || rows[0].Entry.LinkedBy != "" ||
+			markerReads != 1 || historyReads != wantHistory {
+			t.Errorf("stop at %d: rows %+v, stopped %v, history read %d times, marker %d, want one "+
+				"incomplete row without linked_by, a stop, the history read %d times and the marker once",
+				stopAt, rows, stopped, historyReads, markerReads, wantHistory)
+		}
 	}
 }
