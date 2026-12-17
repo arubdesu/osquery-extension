@@ -627,7 +627,8 @@ const libmambaCondaVersion = "3.8.0"
 type historyResult struct {
 	// undecided is a history that does not establish which tool linked each package: one that is
 	// not UTF-8, which conda cannot read, one with a `# cmd:` line cmdSplittable does not
-	// accept, or one with more revisions or distinct dists than maxHistoryEntries.
+	// accept in a revision whose version is not libmamba's, or one with more revisions or
+	// distinct dists than maxHistoryEntries.
 	undecided bool
 	// revisions counts the revision headers, `==> <date> <==`.
 	revisions int
@@ -722,12 +723,12 @@ func parseHistory(data []byte) historyResult {
 	type revision struct {
 		cmd, version string
 		hasVersion   bool
+		// unsplit is a `# cmd:` line that this table does not split into words as conda does,
+		// see cmdSplittable.
+		unsplit bool
 	}
 	var revisions []revision
 	mentions := make(map[string]mention)
-	// unsplit is a `# cmd:` line in a revision that this table does not split into words as
-	// conda does, see cmdSplittable, which leaves the whole history undecided.
-	unsplit := false
 	// overflow is a history with more revisions or distinct dists than maxHistoryEntries, which
 	// is undecided, and nothing more is kept once it is reached.
 	overflow := false
@@ -745,7 +746,7 @@ func parseHistory(data []byte) historyResult {
 		case strings.HasPrefix(text, "#"):
 			if match := historyCmdRe.FindStringSubmatch(text); match != nil {
 				revisions[current].cmd = match[1]
-				unsplit = unsplit || !cmdSplittable(text)
+				revisions[current].unsplit = revisions[current].unsplit || !cmdSplittable(text)
 			}
 			if match := historyVersionRe.FindStringSubmatch(text); match != nil {
 				revisions[current].version = strings.TrimFunc(match[1], pyIsSpace)
@@ -769,6 +770,14 @@ func parseHistory(data []byte) historyResult {
 				subdir: subdir, subdirStated: subdirStated}
 		}
 	})
+	// A command this table does not split leaves the whole history undecided, but only in a
+	// revision whose tool the command decides: libmamba's version marker decides a revision's
+	// tool whatever its command is, as libmamba writes the command and the version on lines of
+	// their own (History::add_entry in libmamba/src/core/history.cpp at mamba 2.10.0).
+	unsplit := false
+	for _, entry := range revisions {
+		unsplit = unsplit || (entry.unsplit && entry.version != libmambaCondaVersion)
+	}
 	if unsplit || overflow {
 		return historyResult{undecided: true, linkedBy: map[string]string{},
 			versionUnknown: map[string]bool{}}

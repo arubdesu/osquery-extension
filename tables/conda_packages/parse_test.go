@@ -823,3 +823,20 @@ func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
 		}
 	}
 }
+
+// TestALibmambaRevisionWithANonASCIICommandIsMamba: libmamba's version marker decides a
+// revision's tool whatever its command is, so a micromamba command naming an environment with a
+// non-ASCII name keeps the history decided, while the same command in a conda revision leaves it
+// undecided.
+func TestALibmambaRevisionWithANonASCIICommandIsMamba(t *testing.T) {
+	revision := "==> 2026-12-01 16:40:02 <==\n# cmd: micromamba install -n café zlib\n" +
+		"# conda version: %s\n+conda-forge/osx-arm64::zlib-1.3.1-h8359307_2\n"
+	mamba := parseHistory([]byte(strings.Replace(revision, "%s", libmambaCondaVersion, 1)))
+	if mamba.undecided || mamba.linkedBy["zlib-1.3.1-h8359307_2"] != linkedByMamba {
+		t.Errorf("libmamba revision: %+v, want zlib linked by mamba", mamba)
+	}
+	conda := parseHistory([]byte(strings.Replace(revision, "%s", "26.11.0", 1)))
+	if !conda.undecided {
+		t.Errorf("conda revision: %+v, want undecided", conda)
+	}
+}
