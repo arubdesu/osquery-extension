@@ -554,6 +554,18 @@ func TestGradleUnreadContent(t *testing.T) {
 	}
 }
 
+// TestALibThatIsAFile: Gradle finds no launcher in a lib that is a regular file, so the
+// distribution is installed 0 and its row complete.
+func TestALibThatIsAFile(t *testing.T) {
+	got, found := homeRows(t, map[string]string{
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5-bin.zip.ok": "",
+		".gradle/wrapper/dists/gradle-8.5-bin/aaa111/gradle-8.5/lib":        "a file",
+	}, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111 0 1" || found != "" {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestADistributionStoredElsewhereIsDescriptive: a URL directory on a network filesystem is
 // reported and not read, and the rows that were read stay complete.
 func TestADistributionStoredElsewhereIsDescriptive(t *testing.T) {

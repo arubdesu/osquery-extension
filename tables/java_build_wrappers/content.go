@@ -213,12 +213,16 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 }
 
 // libNames lists distRel/lib. ok is false when the listing was refused, failed or cut short, or
-// the query stopped. An absent lib lists nothing.
+// the query stopped. An absent lib, and a lib that is not a directory, which Gradle's
+// File.isDirectory and listFiles read as having no launcher, list nothing.
 func (scan *folderScan) libNames(distRel string) ([]string, bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return nil, false
 	}
 	names, truncated, err := listDirNames(scan.scope.Home, filepath.Join(distRel, "lib"), maxLibEntries)
+	if errors.Is(err, fsscan.ErrNotRegular) {
+		return nil, true
+	}
 	return names, err == nil && !truncated
 }
 
