@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
@@ -21,8 +23,9 @@ const (
 	shallowFetchHead = commitA + "\t\ttag 'v1.25.1' of https://github.com/homebysix/pre-commit-macadmin\n"
 )
 
-// writeClone writes a clone in alice's pre-commit cache: its FETCH_HEAD and HEAD when given, and
-// each named hook environment with the install state pre-commit writes.
+// writeClone writes a clone in alice's pre-commit cache: its FETCH_HEAD and HEAD when given, or
+// with neither the setup.py pre-commit writes in the directory for local hooks, and each named
+// hook environment with the install state pre-commit writes.
 func writeClone(t *testing.T, home, name, fetchHead, head string, environments ...string) string {
 	t.Helper()
 	clone := filepath.Join(home, ".cache", "pre-commit", name)
@@ -31,6 +34,8 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 		if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o700); err != nil {
 			t.Fatal(err)
 		}
+	} else {
+		testutil.WriteFile(t, filepath.Join(clone, localRepoMarker), "")
 	}
 	if fetchHead != "" {
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "FETCH_HEAD"), fetchHead)
@@ -130,11 +135,14 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
 	cloneRel := filepath.Join(cacheRel, "repoaaaaaaaa")
-	rows, stopped := cloneRows(func() bool { return false }, home, "", cloneRel)
+	scope := func(proceed func() bool) projectscan.HomeScope {
+		return projectscan.HomeScope{Home: home, Continue: proceed}
+	}
+	rows, stopped := cloneRows(scope(func() bool { return false }), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
-	rows, stopped = cloneRows(func() bool { return true }, home, "", cloneRel)
+	rows, stopped = cloneRows(scope(func() bool { return true }), "", cloneRel, maxRows+1)
 	if stopped || len(rows) != 1 || rows[0].Entry.Language != "python" || !rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the environment listed in full", rows, stopped)
 	}
@@ -156,8 +164,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 3 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 3 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 6 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 6 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -165,8 +173,9 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 	} {
 		reads = 0
 		if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: wanted,
-			Continue: counted}); len(rows) != 0 || reads != 1 {
-			t.Errorf("%s: rows = %+v, %d reads, want none and only the store's listing", name, rows, reads)
+			Continue: counted}); len(rows) != 0 || reads != 2 {
+			t.Errorf("%s: rows = %+v, %d reads, want none and only the store's probe and listing",
+				name, rows, reads)
 		}
 	}
 	if rows := cacheRows(projectscan.HomeScope{Home: home, Wanted: all,
@@ -177,8 +186,9 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		Continue: always}); len(rows) != 2 || !rows[0].ScanComplete || !rows[1].ScanComplete {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
-	// The store's listing, the first clone and its one environment are allowed.
-	allowed := 3
+	// The store's probe and listing, the first clone's probe and read, and its one environment's
+	// probe and install state are allowed.
+	allowed := 6
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -380,6 +390,8 @@ func TestParseFetchHead(t *testing.T) {
 		{shallowFetchHead, kindRemote, "github.com", "v1.25.1", 0, true},
 		{commitA + "\t\tbranch 'main' of https://example.com/x\n", kindRemote, "example.com", "main", 0, true},
 		{commitA + "\t\t'" + commitA + "' of git@github.com:org/x\n", kindGit, "github.com", commitA, 0, true},
+		// git removes the user from an scp-like location (transport_anonymize_url in transport.c).
+		{commitA + "\t\ttag 'v1' of github.com:org/hooks\n", kindGit, "github.com", "v1", 0, true},
 		// git writes no note for HEAD.
 		{commitA + "\t\thttps://example.com/x\n", kindRemote, "example.com", "HEAD", 0, true},
 		{commitA + "\tnot-for-merge\thttps://example.com/x\n", kindRemote, "example.com", "", 0, true},
@@ -408,6 +420,151 @@ func TestParseFetchHead(t *testing.T) {
 			record.rev != testCase.rev || record.dropped != testCase.dropped {
 			t.Errorf("parseFetchHead(%q) = %+v, %v; want %s %q %q %d %v", testCase.data, record, ok,
 				testCase.kind, testCase.host, testCase.rev, testCase.dropped, testCase.ok)
+		}
+	}
+}
+
+// TestCacheStorageChecks: the store, a clone and an environment directory in a cloud storage
+// provider's folder, or on a network or userspace filesystem the home is not on, are reported
+// with where they are and not read, and on the home's own storage they are read.
+func TestCacheStorageChecks(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	network := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	mixed := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n", "py_env-python3",
+		"node_env-default")
+	plain := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n", "py_env-python3")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	probes := map[string]error{
+		filepath.Join(cacheRel, "repoaaaaaaaa"):                   fsscan.ErrNetworkFilesystem,
+		filepath.Join(cacheRel, "repobbbbbbbb", "py_env-python3"): fsscan.ErrUserspaceFilesystem,
+	}
+	seams.ProbeProject = func(base, rel string) error {
+		if err, found := probes[rel]; found {
+			return err
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["project_path"]] = append(byPath[r["project_path"]], r["language"]+" "+
+			r["scan_complete"]+" "+r["warning"])
+	}
+	for path, want := range map[string][]string{
+		network: {" 0 " + warnSentences[warnCloneUnreadable] + " [reason=network_filesystem]"},
+		mixed: {"node 0 ", " 0 " + warnSentences[warnCloneIncomplete] +
+			" [reason=userspace_filesystem]"},
+		plain: {"python 1 "},
+	} {
+		if got := byPath[path]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)
+		}
+	}
+	// A constraint naming the clone on a network filesystem does not read it either.
+	for _, r := range run(t, roster(map[string]string{"alice": home}), onPath(network)) {
+		if r["source"] != "" {
+			t.Errorf("row = %v, want no row read from the clone on a network filesystem", r)
+		}
+	}
+	// On the home's own storage, a network filesystem is read.
+	seams.ProbeProject = func(string, string) error { return fsscan.ErrNetworkFilesystem }
+	all := func(string) bool { return true }
+	always := func() bool { return true }
+	rows := cacheRows(projectscan.HomeScope{Home: home, Storage: fsscan.ClassNetworkFilesystem,
+		Wanted: all, Continue: always})
+	if listed := countListed(rows); listed != 4 {
+		t.Errorf("rows = %+v, want the 4 environments read on the home's own storage", rows)
+	}
+	// The store in a cloud storage provider's folder is one row, and nothing in it is opened.
+	seams.ProbeProject = func(string, string) error {
+		t.Error("a directory in a cloud storage provider's folder was probed")
+		return nil
+	}
+	seams.UnderCloudStorage = func(rel string) bool { return rel == cacheRel }
+	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: always})
+	if len(rows) != 1 || rows[0].Warning.Code != warnCacheUnreadable ||
+		rows[0].Warning.Class != fsscan.ClassCloudPlaceholder ||
+		rows[0].ProjectPath != filepath.Join(home, cacheRel) {
+		t.Errorf("rows = %+v, want one %s row with reason=cloud_placeholder", rows, warnCacheUnreadable)
+	}
+}
+
+// countListed counts the rows that describe a cached hook repository.
+func countListed(rows []row) int {
+	listed := 0
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			listed++
+		}
+	}
+	return listed
+}
+
+// TestCacheReadingStopsPastTheRowCap: the cache stops being read once it has listed one row
+// more than the cap, inside a clone too, so no clone after that is read and none of its findings
+// is reported, and a clone cut partway reads scan_complete = 0.
+func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n", "node_env-default",
+		"py_env-python3")
+	writeClone(t, home, "repocccccccc", commitA+"\t\ttag 'v1~' of https://example.com/x\n",
+		commitA+"\n", "py_env-python3")
+	writeClone(t, home, "repodddddddd", "", commitA+"\n")
+	all := func(string) bool { return true }
+	always := func() bool { return true }
+	describe := func(rows []row) []string {
+		var got []string
+		for _, r := range rows {
+			got = append(got, filepath.Base(r.ProjectPath)+" "+r.Entry.Language+" "+
+				strconv.FormatBool(r.ScanComplete)+" "+string(r.Warning.Code))
+		}
+		return got
+	}
+	// A cap of 2 is reached after the second clone's two environments.
+	rows := cacheRowsWithin(projectscan.HomeScope{Home: home, Wanted: all, Continue: always}, 2)
+	want := []string{"repoaaaaaaaa python true ", "repobbbbbbbb node true ",
+		"repobbbbbbbb python true "}
+	if got := describe(rows); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("cap 2: rows = %q, want %q", got, want)
+	}
+	// A cap of 1 is reached inside the second clone, whose second environment is not read.
+	reads := 0
+	counted := func() bool { reads++; return true }
+	rows = cacheRowsWithin(projectscan.HomeScope{Home: home, Wanted: all, Continue: counted}, 1)
+	want = []string{"repoaaaaaaaa python true ", "repobbbbbbbb node false "}
+	if got := describe(rows); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("cap 1: rows = %q, want %q", got, want)
+	}
+	// The store's probe and listing, and for each clone its probe, its read and its environments'
+	// probes and install states: the first clone's one, and the second clone's first.
+	if reads != 10 {
+		t.Errorf("cap 1: %d reads, want 10", reads)
+	}
+
+}
+
+// TestAnUninitializedCloneIsNotLocal: a clone directory with no .git and none of the files
+// pre-commit writes for local hooks, as a clone is before pre-commit runs `git init` in it, is a
+// clone whose FETCH_HEAD is missing, not a directory for local hooks.
+func TestAnUninitializedCloneIsNotLocal(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	empty := filepath.Join(home, cacheRel, "repoaaaaaaaa")
+	if err := os.MkdirAll(empty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	local := writeClone(t, home, "repobbbbbbbb", "", "", "node_env-system")
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["project_path"]] = append(byPath[r["project_path"]], r["repo_kind"]+" "+
+			r["scan_complete"]+" "+r["warning"])
+	}
+	for path, want := range map[string][]string{
+		empty: {" 0 " + fetchHeadFile + ": " + warnSentences[warnGitFileMissing]},
+		local: {"local 1 "},
+	} {
+		if got := byPath[path]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)
 		}
 	}
 }

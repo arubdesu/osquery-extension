@@ -58,6 +58,9 @@ const (
 	maxInstallStateSize = 1 << 16
 	installStateV1File  = ".install_state_v1"
 	installStateV2File  = ".install_state_v2"
+	// localRepoMarker is one of the files _make_local_repo writes in the directory for local
+	// hooks.
+	localRepoMarker = "setup.py"
 )
 
 var (
@@ -85,15 +88,31 @@ var environmentDirs = map[string]string{
 // about a clone, a finding included, has the clone's directory as its ProjectPath, so the scan's
 // row and output caps apply to each clone on its own, and a finding about the store has the
 // store's directory. The store is listed to learn the clones' names, which pre-commit chooses at
-// random, and a clone a project_path constraint does not name is not opened. It calls
-// scope.Continue before the store's listing, before each clone and before each environment's
-// install state, and once that returns false stops: the scan then reports the stop.
+// random, and a clone a project_path constraint does not name is not opened. The store, each
+// clone and each environment directory get the storage checks a project's directory gets before
+// anything in them is listed or read. It calls scope.Continue before each of those checks, and
+// again before the listing or read that follows, and once that returns false stops: the scan then
+// reports the stop. It stops reading once it has listed more rows than the table returns, the
+// row after the cap included, so the scan reports the cap and marks the clone it cuts incomplete.
 func cacheRows(scope projectscan.HomeScope) []row {
+	return cacheRowsWithin(scope, maxRows)
+}
+
+// cacheRowsWithin is cacheRows with the row cap supplied, so a test can reach it without writing
+// tens of thousands of environments.
+func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 	if !scope.Continue() {
 		return nil
 	}
 	home, owner := scope.Home, scope.Owner
 	store := filepath.Join(home, cacheRel)
+	if class, skip := storedElsewhere(scope, cacheRel); skip {
+		return []row{{ProjectPath: store, Warning: projectscan.Warning{Code: warnCacheUnreadable,
+			Class: class}}}
+	}
+	if !scope.Continue() {
+		return nil
+	}
 	names, links, truncated, err := fsscan.ListSubdirNames(home, cacheRel, maxCacheEntries)
 	if err != nil {
 		return []row{{ProjectPath: store, Warning: projectscan.Warning{Code: warnCacheUnreadable,
@@ -108,6 +127,8 @@ func cacheRows(scope projectscan.HomeScope) []row {
 		rows = append(rows, row{ProjectPath: store,
 			Warning: projectscan.Warning{Code: warnCacheTruncated, Limit: maxCacheEntries}})
 	}
+	// room is the listed rows still read: the cap and the one row past it.
+	room := rowCap + 1
 	for _, name := range names {
 		if !cloneNameRe.MatchString(name) || !scope.Wanted(filepath.Join(store, name)) {
 			continue
@@ -115,22 +136,61 @@ func cacheRows(scope projectscan.HomeScope) []row {
 		if !scope.Continue() {
 			break
 		}
-		cloned, stopped := cloneRows(scope.Continue, home, owner, filepath.Join(cacheRel, name))
+		cloneRel := filepath.Join(cacheRel, name)
+		if class, skip := storedElsewhere(scope, cloneRel); skip {
+			cachePath := filepath.Join(home, cloneRel)
+			rows = append(rows, row{ProjectPath: cachePath, Entry: hookEntry{CachePath: cachePath},
+				Warning: projectscan.Warning{Code: warnCloneUnreadable, Class: class}})
+			continue
+		}
+		if !scope.Continue() {
+			break
+		}
+		cloned, stopped := cloneRows(scope, owner, cloneRel, room)
+		for _, r := range cloned {
+			if r.Entry.Listed() {
+				room--
+			}
+		}
 		rows = append(rows, cloned...)
-		if stopped {
+		if stopped || room <= 0 {
 			break
 		}
 	}
 	return rows
 }
 
+// storedElsewhere decides whether a directory in the cache, relative to the home, is read, as
+// corepackRows in js_packages decides for Corepack's folders. One in a cloud storage provider's
+// folder, which is checked by name first so nothing in it is opened, or on a network or
+// userspace filesystem the home is not on, is not listed or read, and class says where it is.
+// A probe that failed for another reason leaves its storage undecided, so the directory is not
+// read either, and class is the failure. A directory that is absent, not one or a symbolic link
+// is left for the listing or the read, which reports it.
+func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrClass, skip bool) {
+	if seams.UnderCloudStorage(rel) {
+		return fsscan.ClassCloudPlaceholder, true
+	}
+	probe := seams.ProbeProject(scope.Home, rel)
+	switch storage := fsscan.ClassifyError(probe); {
+	case storage == fsscan.ClassNone, storage == fsscan.ClassAbsent,
+		storage == fsscan.ClassRefusedPath, storage == scope.Storage, fsscan.IsNotDirectory(probe):
+		return "", false
+	default:
+		return storage, true
+	}
+}
+
 // cloneRows lists one clone. Every row has the clone's directory as its ProjectPath and its
 // CachePath. A finding about one of its files is a row too, and the clone's rows read
-// scan_complete = 0. A clone whose git files pre-commit and git would not
-// have written lists nothing. proceed, HomeScope.Continue, is called before each environment's
-// install state is read, and stopped is set when it returned false, with the environments read so
-// far, incomplete.
-func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, stopped bool) {
+// scan_complete = 0. A clone whose git files pre-commit and git would not have written lists
+// nothing. scope.Continue is called before each environment directory's storage check and again
+// before its install state is read, and stopped is set when it returned false, with the
+// environments read so far, incomplete. room is the most listed rows it returns: once it has
+// that many it reads no more environments, and its rows are incomplete.
+func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (rows []row,
+	stopped bool) {
+	home := scope.Home
 	cachePath := filepath.Join(home, cloneRel)
 	note := func(file string, w projectscan.Warning) []row {
 		return []row{{ProjectPath: cachePath, SourceFile: file, Entry: hookEntry{CachePath: cachePath},
@@ -150,20 +210,26 @@ func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, s
 		findings = append(findings, note("", incomplete)...)
 	}
 	// .git is opened by name rather than looked for in the listing, which leaves out a symbolic
-	// link, a file and an entry past its cap. Only an absent .git is the directory
-	// Store.make_local created. Anything else is read as a clone, so a .git this scan refuses
-	// is a finding about its FETCH_HEAD.
+	// link, a file and an entry past its cap. Anything but an absent .git is read as a clone, so
+	// a .git this scan refuses is a finding about its FETCH_HEAD. A directory with no .git is the
+	// one Store.make_local created only when it has the files _make_local_repo writes, setup.py
+	// among them in every version since 3.0.0, which stopped making it a git repository. Without
+	// them it can be a clone pre-commit created and has not yet run `git init` in, so it is a
+	// clone whose FETCH_HEAD is missing.
 	gitDir, gitErr := fsscan.OpenBeneath(home, filepath.Join(cloneRel, ".git"))
 	if gitErr == nil {
 		_ = gitDir.Close()
 	}
 	hasGit := gitErr == nil || fsscan.ClassifyError(gitErr) != fsscan.ClassAbsent
 	entry := hookEntry{Source: sourceCache, CachePath: cachePath}
+	if !hasGit && !isLocalRepo(home, cloneRel) {
+		return append(findings, note(fetchHeadFile,
+			projectscan.Warning{Code: warnGitFileMissing})...), false
+	}
 	if !hasGit {
 		entry.RepoKind = kindLocal
 	}
 	if hasGit {
-		entry.RepoKind = ""
 		fetched, finding := readFetchHead(home, owner, cloneRel)
 		if finding != nil {
 			return append(findings, note(fetchHeadFile, *finding)...), false
@@ -179,7 +245,9 @@ func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, s
 				Code: warnValuesDropped, Count: fetched.dropped})...)
 		}
 	}
-	dropped, unread := 0, false
+	dropped, unread, capped := 0, false, false
+	// elsewhere has where each environment directory not read for its storage is, once each.
+	var elsewhere []fsscan.ErrClass
 	for _, name := range names {
 		language, version, isEnvironment := environmentOf(name)
 		if !isEnvironment {
@@ -190,11 +258,25 @@ func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, s
 			unread = unread || isPathEnvironment(name)
 			continue
 		}
-		if !proceed() {
+		if len(rows) >= room {
+			capped = true
+			break
+		}
+		if !scope.Continue() {
 			stopped = true
 			break
 		}
 		envRel := filepath.Join(cloneRel, name)
+		if class, skip := storedElsewhere(scope, envRel); skip {
+			if !slices.Contains(elsewhere, class) {
+				elsewhere = append(elsewhere, class)
+			}
+			continue
+		}
+		if !scope.Continue() {
+			stopped = true
+			break
+		}
 		isInstalled, known := installed(home, owner, envRel)
 		unread = unread || !known || (!isInstalled && language == "python" &&
 			hasSubdirectory(home, envRel))
@@ -217,14 +299,29 @@ func cloneRows(proceed func() bool, home, owner, cloneRel string) (rows []row, s
 	if unread && links == 0 && !truncated {
 		findings = append(findings, note("", projectscan.Warning{Code: warnCloneIncomplete})...)
 	}
+	for _, class := range elsewhere {
+		findings = append(findings, note("", projectscan.Warning{Code: warnCloneIncomplete,
+			Class: class})...)
+	}
 	if len(rows) == 0 {
 		rows = []row{{ProjectPath: cachePath, Entry: entry}}
 	}
-	complete := len(findings) == 0 && !stopped
+	complete := len(findings) == 0 && !stopped && !capped
 	for index := range rows {
 		rows[index].ScanComplete = complete
 	}
 	return append(rows, findings...), stopped
+}
+
+// isLocalRepo reports whether a clone directory with no .git has setup.py, which
+// _make_local_repo in pre_commit/store.py writes in the directory it makes for local hooks.
+func isLocalRepo(home, cloneRel string) bool {
+	file, err := fsscan.OpenBeneath(home, filepath.Join(cloneRel, localRepoMarker))
+	if err != nil {
+		return false
+	}
+	_ = file.Close()
+	return true
 }
 
 // environmentOf reads a directory name in a clone as a hook environment: a known

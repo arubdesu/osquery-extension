@@ -55,17 +55,21 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"revision or hooks list depends on that is not listed, a language, language version or " +
 		"repository kind or host that depends on it is left out of the hook's row, and when one " +
 		"version loads the file and the other refuses it, no hook is listed",
-	warnCacheUnreadable: "pre-commit's cache directory could not be listed, so the hook " +
-		"repositories it contains are not listed",
+	warnCacheUnreadable: "pre-commit's cache directory could not be listed, or is in a cloud " +
+		"storage provider's folder or on a network or userspace filesystem this account's home " +
+		"is not on, so the hook repositories it contains are not listed",
 	warnCacheLinks: "entries in pre-commit's cache directory are symbolic links, which this " +
 		"scan does not follow, so what they contain is not listed",
 	warnCacheTruncated: "pre-commit's cache directory has more entries than this scan reads, " +
 		"so hook repositories past the limit are not listed",
-	warnCloneUnreadable: "this hook repository in pre-commit's cache could not be listed, so " +
-		"nothing of it is listed",
+	warnCloneUnreadable: "this hook repository in pre-commit's cache could not be listed, or " +
+		"is in a cloud storage provider's folder or on a network or userspace filesystem this " +
+		"account's home is not on, so nothing of it is listed",
 	warnCloneIncomplete: "this hook repository in pre-commit's cache has more entries than " +
-		"this scan reads, symbolic links, or a hook environment whose install state this scan " +
-		"cannot read, so hook environments in it, and what it was cloned from, may not be listed",
+		"this scan reads, symbolic links, a hook environment whose install state this scan " +
+		"cannot read, or a hook environment in a cloud storage provider's folder or on a " +
+		"network or userspace filesystem this account's home is not on, so hook environments " +
+		"in it, and what it was cloned from, may not be listed",
 	warnGitFileMissing: "this file, which pre-commit's clone of a hook repository writes, is " +
 		"missing, so nothing of this hook repository is listed",
 	warnGitFileUnreadable: "this file, in a hook repository in pre-commit's cache, could not be " +
