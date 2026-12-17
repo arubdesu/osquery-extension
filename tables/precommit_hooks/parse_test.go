@@ -620,9 +620,8 @@ func TestWindowsDriveRelativePath(t *testing.T) {
 		t.Errorf("repoLocation(\\\\server\\share:x) on Windows = %+v, want an scp-like git location", got)
 	}
 	// A drive and a colon followed by a path Windows refuses is an scp-like address whose host
-	// could be a scheme name, so it has neither kind nor host. git checks for a URL and a remote
-	// helper before a drive, so a one-character scheme followed by `://` or `::` names a remote
-	// helper.
+	// could be a scheme name, so it has neither kind nor host. git checks for a URL first, so a
+	// one-character scheme and `://` name a remote helper, not a drive.
 	for _, raw := range []string{"C:con", `C:\hooks\nul.txt`, "C:a|b", `C:\hooks.`, `C:\...\x`,
 		"C:com1", `C:\x\a:b`, "c://example.com/org/repo", "c::hooks"} {
 		if got, _ := repoLocation(raw); got.Kind != "" || got.Host != "" {
@@ -748,7 +747,7 @@ func TestRepoLocation(t *testing.T) {
 		{"https://al%40ice@example.com/hooks", kindRemote, "", false},
 		{"https://example.com:/hooks", kindRemote, "", false},
 		// git reads a drive letter as an scp-like host outside Windows (has_dos_drive_prefix is
-		// 0 there), and a one-letter host could be a scheme name, so it is left out.
+		// 0 there), and a host in uppercase is left out.
 		{`C:\hooks`, "", "", false},
 		{"c:/srv/hooks", "", "", false},
 		{"c:hooks", "", "", false},
@@ -759,6 +758,7 @@ func TestRepoLocation(t *testing.T) {
 		{"localhost:org/repo", "", "", false},
 		{"git@rsync:org/repo", kindGit, "rsync", true},
 		{"example.com:org/repo", kindGit, "example.com", true},
+		{"c://example.com/org/repo", "", "", false},
 		{"hooks", kindFile, "", true},
 		{"ftp://example.com/hooks", "", "", false},
 		{"HTTPS://example.com/hooks", "", "", false},
@@ -975,15 +975,16 @@ func TestUnreadableYAML(t *testing.T) {
 		data string
 		want want
 	}{
-		"escaped slash":            {hook(`a`) + "    files: \"^src\\/\"\n", want{1, 6}},
-		"escaped slashes":          {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), want{2, 1}},
-		"NUL in a standard tag":    {hook("!!str%00suffix a"), want{1, 5}},
-		"NUL in a verbatim tag":    {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
-		"NUL in a non-specific":    {hook("!%00x a"), want{1, 5}},
-		"NUL in a mapping tag":     {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
-		"comma after a tag":        {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
-		"brace after a tag":        {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
-		"comment in a %TAG prefix": {"%TAG !e! !!#c\n---\n" + hook("a"), want{1, 1}},
+		"escaped slash":                        {hook(`a`) + "    files: \"^src\\/\"\n", want{1, 6}},
+		"escaped slashes":                      {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), want{2, 1}},
+		"NUL in a standard tag":                {hook("!!str%00suffix a"), want{1, 5}},
+		"NUL in a verbatim tag":                {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
+		"NUL in a non-specific":                {hook("!%00x a"), want{1, 5}},
+		"NUL in a mapping tag":                 {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
+		"comma after a tag":                    {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
+		"comma after a tag after a quoted key": {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
+		"comma after a tag after a line break": {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
+		"comment in a %TAG prefix":             {"%TAG !e! !!#c\n---\n" + hook("a"), want{1, 1}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -1003,6 +1004,11 @@ func TestUnreadableYAML(t *testing.T) {
 		"tag with no NUL":               {hook("!!strsuffix a"), false},
 		"standard tag":                  {hook("!!str a"), true},
 		"verbatim tag":                  {hook("!<tag:yaml.org,2002:str> a"), true},
+		// libyaml refuses a tag followed by anything but white space, a line break or, in a flow
+		// collection, a comma.
+		"brace after a tag": {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", false},
+		// Text in a comment that looks like a tag and a comma is not a tag.
+		"tag and comma in a comment": {"# note !, todo\nrepos: [\n", false},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.UnreadableYAML != 0 ||

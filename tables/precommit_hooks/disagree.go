@@ -20,8 +20,11 @@ import (
 //     escape in a double-quoted scalar and plain text anywhere else, where neither character is
 //     an indicator, so every node keeps its place. When yaml.v3 then loads the file, the `\/` was
 //     what it refused.
-//   - a tag followed directly by `,`, `[`, `]`, `{` or `}`, such as `{id: !}`, which libyaml ends at
-//     the indicator in a flow collection and yaml.v3 reads as part of the tag.
+//   - a tag followed directly by `,`, such as `[!!str, ok]` in a file yaml.v3 then refuses, which
+//     libyaml ends at the comma in a flow collection and yaml.v3 reads as part of the tag. libyaml
+//     refuses any other character but white space there, so `{id: !}` is malformed. When yaml.v3
+//     also loads the file with the `\/` replaced and a space before each such comma, the two were
+//     what it refused.
 //   - a `%TAG` prefix with `#` in it, such as `%TAG !e! !!#c`, which libyaml accepts and yaml.v3
 //     refuses.
 //
@@ -33,20 +36,42 @@ import (
 //     which pre-commit uses when PyYAML has no libyaml, keeps whole, so `!!str%00x` is a string to
 //     one loader and refused by the other.
 
-// flowAfterTagRe finds a tag, at the start of a line or after white space or a flow indicator,
-// followed directly by a flow indicator. A verbatim tag, `!<...>`, may contain one.
-var flowAfterTagRe = regexp.MustCompile(`(?m)(?:^|[ \t\[{,])!(?:[0-9A-Za-z_-]*!)?[^ \t\n,\[\]{}<]*[,\[\]{}]`)
+// tagCommaRe finds a tag as libyaml 0.2.5 scans one, `!` and the characters its
+// yaml_parser_scan_tag_uri takes outside a verbatim tag, followed directly by `,`, which libyaml
+// accepts after a tag in a flow collection and yaml.v3 3.0.1 reads as part of the tag. libyaml
+// accepts no other character but white space and a line break there. A match can also be text in
+// a comment or a scalar, so a match counts only when the file loads once every match has a space
+// before its comma.
+var tagCommaRe = regexp.MustCompile(`![0-9A-Za-z_\-;/?:@&=+$.!~*'()%]*,`)
 
 // refusalDisagreement returns the number of places and the first line of a construct yaml.v3
-// refuses and libyaml accepts in data, which yaml.v3 refused, or 0 and 0.
+// refuses and libyaml accepts in data, which yaml.v3 refused, or 0 and 0. Each `\/` is rewritten
+// and each tag directly followed by a comma gets a space before the comma, and the places count
+// only when the rewritten file then loads.
 func refusalDisagreement(data []byte) (count, line int) {
-	if rewritten, places := unescapedSlashes(data); len(places) > 0 {
-		if _, err := loadDocument(rewritten); err == nil {
-			return len(places), lineOf(data, places[0])
-		}
+	rewritten, places := unescapedSlashes(data)
+	first := -1
+	if len(places) > 0 {
+		first = places[0]
 	}
-	if found := flowAfterTagRe.FindAllIndex(data, -1); len(found) > 0 {
-		return len(found), lineOf(data, found[0][0])
+	commas := tagCommaRe.FindAllIndex(rewritten, -1)
+	if len(commas) > 0 {
+		spaced := make([]byte, 0, len(rewritten)+len(commas))
+		previous := 0
+		for _, found := range commas {
+			comma := found[1] - 1
+			spaced = append(append(spaced, rewritten[previous:comma]...), ' ')
+			previous = comma
+			if first < 0 || found[0] < first {
+				first = found[0]
+			}
+		}
+		rewritten = append(spaced, rewritten[previous:]...)
+	}
+	if first >= 0 {
+		if _, err := loadDocument(rewritten); err == nil {
+			return len(places) + len(commas), lineOf(data, first)
+		}
 	}
 	eachPrologueLine(data, func(offset int, text []byte) {
 		fields := bytes.Fields(text)
