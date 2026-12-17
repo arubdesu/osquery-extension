@@ -439,7 +439,8 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 // each not-for-merge. git writes the note as `branch '<name>' of `, `tag '<name>' of ` or
 // `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
 // for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from the location
-// it writes (transport_anonymize_url), and writes a line break in it as `\n`.
+// it writes (transport_anonymize_url), and writes a line break in it as `\n`. A host that ends the
+// location is not reported (endsAtHost).
 func parseFetchHead(data []byte) (fetchRecord, bool) {
 	text := strings.TrimSuffix(string(data), "\n")
 	if text == "" {
@@ -491,6 +492,9 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		found.Kind == "" {
 		found, clean = location{}, false
 	}
+	if found.Host != "" && endsAtHost(firstLocation) {
+		found.Host, clean = "", false
+	}
 	// The host and revision are copied, so the row does not keep the whole file in memory.
 	record.kind, record.host, record.rev = found.Kind, strings.Clone(found.Host),
 		strings.Clone(record.rev)
@@ -498,6 +502,16 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		record.dropped++
 	}
 	return record, true
+}
+
+// endsAtHost reports whether a FETCH_HEAD location is a URL with nothing after its host. git
+// writes the location without its trailing `/` characters and then without a trailing `.git`
+// (display_state_init in builtin/fetch.c), even when the `.git` ends the host, so the host of
+// `http://hooks.example.git` is written as `hooks.example`, and such a host is not the one fetched
+// from or is not known to be.
+func endsAtHost(location string) bool {
+	_, after, isURL := strings.Cut(location, "://")
+	return isURL && !strings.ContainsAny(after, "/?#")
 }
 
 // splitNote separates a FETCH_HEAD note from the location after it. git writes a ref name with a

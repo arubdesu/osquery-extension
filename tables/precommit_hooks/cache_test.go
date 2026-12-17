@@ -441,6 +441,11 @@ func TestParseFetchHead(t *testing.T) {
 		// Lines that end in different text name different locations.
 		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/c' of d\n",
 			"", "", "", 0, false},
+		// git writes http://hooks.example.git, and http://hooks.example.git/, as
+		// http://hooks.example, so a host that ends the location is not reported.
+		{commitA + "\t\tbranch 'main' of http://hooks.example\n", kindRemote, "", "main", 1, true},
+		{commitA + "\t\tbranch 'main' of ssh://hooks.example:2222\n", kindGit, "", "main", 1, true},
+		{commitA + "\t\tbranch 'main' of http://hooks.example/x\n", kindRemote, "hooks.example", "main", 0, true},
 		// git always writes a location.
 		{commitA + "\t\ttag 'v1' of \n", "", "", "", 0, false},
 		{commitA + "\t\t\n", "", "", "", 0, false},
