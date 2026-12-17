@@ -16,10 +16,14 @@ const (
 	warnLockfileTooManyValues warnCode = "python_lockfile_too_many_values"
 	// warnLockfileNumberUnreadable is a lock file with a number this scan's decoder refuses.
 	warnLockfileNumberUnreadable warnCode = "python_lockfile_number_unreadable"
-	warnEntriesTruncated         warnCode = "entries_truncated"
-	warnEntriesDropped           warnCode = "entries_dropped"
-	warnValuesDropped            warnCode = "values_dropped"
-	warnValuesUnchecked          warnCode = "values_unchecked"
+	// warnPipfileTooManyValues and warnPipfileNumberUnreadable are a Pipfile this scan refused
+	// for a limit or a number its decoder refuses, which pipenv may read.
+	warnPipfileTooManyValues    warnCode = "python_pipfile_too_many_values"
+	warnPipfileNumberUnreadable warnCode = "python_pipfile_number_unreadable"
+	warnEntriesTruncated        warnCode = "entries_truncated"
+	warnEntriesDropped          warnCode = "entries_dropped"
+	warnValuesDropped           warnCode = "values_dropped"
+	warnValuesUnchecked         warnCode = "values_unchecked"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
@@ -44,6 +48,14 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileNumberUnreadable: "this lock file has a number this scan's decoder does not read, " +
 		"one past its range or a NaN or Infinity, which the tool that reads it may accept, so none " +
 		"of its packages are listed",
+	warnPipfileTooManyValues: "this Pipfile has more TOML keys, values and tables, more dots in " +
+		"a key, or deeper nesting than this scan decodes, or would take more memory to decode than " +
+		"this scan allows, so whether it sets install_search_all_sources is not known, and the " +
+		"Pipfile.lock packages whose kind or host depends on it are listed without them",
+	warnPipfileNumberUnreadable: "this Pipfile has a number past the range this scan's decoder " +
+		"reads, which pipenv may accept, so whether it sets install_search_all_sources is not " +
+		"known, and the Pipfile.lock packages whose kind or host depends on it are listed without " +
+		"them",
 	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +
 		"package grammar, longer than this table reports, or containing a known credential " +
 		"format, or are not structured as the format writes an entry, and are not listed",

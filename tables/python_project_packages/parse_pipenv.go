@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"regexp"
 	"slices"
@@ -56,6 +57,12 @@ type pipenvEntry struct {
 	replaced bool
 	// pipArgs is set when pipenv may add `pip_args` for the entry (pipenvPipArgs).
 	pipArgs bool
+	// hashes is what the entry's `hashes` value gives, read once (readPipenvHashes), or nil
+	// when the entry has none.
+	hashes *pipenvHashes
+	// renamed is set when the entry's requirement line may name another requirement
+	// (pipenvLineRenamed), checked once for an entry with no repository, file or path key.
+	renamed bool
 	// text is the value of an entry that is a string, which `requirement_from_lockfile` writes
 	// as `name==text`.
 	text string
@@ -186,14 +193,24 @@ func parsePipenv(data []byte) parseResult {
 	// Which packages pip installs from no wheel depends on the category only, not on the mode.
 	noBinary := map[string]map[string]bool{}
 	prefetchNames := map[string]map[string]bool{}
+	// Each category's name is checked, and its maps looked up, once per listing and not once per
+	// entry, so a long category name costs one pass.
+	facts := make(map[string]pipenvCategoryFacts, len(order))
 	for _, category := range order {
-		noBinary[category] = pipenvNoBinary(categories[category], budget.recordsSpent)
-		prefetchNames[category] = pipenvPrefetchNames(categories[category], budget.recordsSpent)
+		entries := categories[category]
+		noBinary[category] = pipenvNoBinary(entries, budget.recordsSpent)
+		prefetchNames[category] = pipenvPrefetchNames(entries, budget.recordsSpent)
 		// A record past the budget may split its line too.
-		splits := budget.recordsSpent || slices.ContainsFunc(categories[category], pipenvLineSplits)
-		for index := range categories[category] {
-			categories[category][index].fileOptions = splits
+		splits := budget.recordsSpent || slices.ContainsFunc(entries, pipenvLineSplits)
+		for index := range entries {
+			entries[index].fileOptions = splits
+			if !pipenvHasAnyKey(entries[index].fields, "git", "svn", "hg", "bzr", "file", "path") {
+				entries[index].renamed = pipenvLineRenamed(entries[index])
+			}
 		}
+		groups := checkGroups([]string{category})
+		groups.values = slices.Clip(groups.values)
+		facts[category] = pipenvCategoryFacts{lossy: pipenvLossy(category), groups: groups}
 	}
 	list := func(mode pipenvListing) parseResult {
 		gathered := newCollector(pipenvSpecText)
@@ -203,13 +220,13 @@ func parsePipenv(data []byte) parseResult {
 			}
 		}
 		for _, category := range order {
+			names, binaryless, fact := prefetchNames[category], noBinary[category], facts[category]
 			for _, entry := range categories[category] {
 				if !entry.replaced {
-					names := prefetchNames[category]
 					key := pep503Name(entry.name)
-					listPipenvEntry(gathered, entry, pipenvIndexes{named: indexes, first: first,
-						null: null, sole: &sole, count: sources.count, anyKind: anyKind}, mode,
-						noBinary[category][key], names == nil || names[key])
+					listPipenvEntry(gathered, entry, fact, pipenvIndexes{named: indexes,
+						first: first, null: null, sole: &sole, count: sources.count,
+						anyKind: anyKind}, mode, binaryless[key], names == nil || names[key])
 				}
 			}
 		}
@@ -258,36 +275,172 @@ func pipenvPrefetchNames(entries []pipenvEntry, recordsSpent bool) map[string]bo
 	}
 	names := map[string]bool{}
 	for _, entry := range entries {
-		if entry.replaced || pipenvPrefetchHashes(entry.fields["hashes"]) {
+		if entry.replaced || (entry.hashes != nil && entry.hashes.prefetch) {
 			names[pep503Name(entry.name)] = true
 		}
 	}
 	return names
 }
 
-// pipenvPrefetchHashes reports whether `prefetch_wheels` reads a hash it can match from a
-// `hashes` value, which it iterates whatever the entry's source: a string element of a list or a
-// key of an object. A repository, file or path entry's requirement line does not read `hashes`,
-// so its value can be any of these.
-// The items and values are kept as raw JSON, as a number past float64's range, which Python
-// reads as infinite, fails a decode into any.
-func pipenvPrefetchHashes(raw json.RawMessage) bool {
-	var items []json.RawMessage
-	var object map[string]json.RawMessage
+// pipenvHashes is what an entry's `hashes` value gives, read in one pass.
+type pipenvHashes struct {
+	// first is the value's first byte, which tells its type.
+	first byte
+	// prefetch is set when `prefetch_wheels`, which iterates the value whatever the entry's
+	// source, reads a hash it can match: a string item of a list or a name of an object.
+	prefetch bool
+	// nonString is set when a list has an item that is not a string, null included.
+	nonString bool
+	// checked is a list's strings checked as hashes.
+	checked checkedList
+}
+
+// strictOK reports whether an index package's requirement line, which joins the hashes, reads
+// the value: absent, or a list of strings.
+func (hashes *pipenvHashes) strictOK() bool {
+	return hashes == nil || (hashes.first == '[' && !hashes.nonString)
+}
+
+// strict returns the hashes of an index package whose value strictOK reads.
+func (hashes *pipenvHashes) strict() checkedList {
+	if hashes == nil {
+		return checkedList{}
+	}
+	return hashes.checked
+}
+
+// unread returns the hashes of a repository, file or path package, whose requirement line does
+// not read `hashes`, so its value can be of any type: null has no hash to drop and reads as no
+// list, a value that is not a list is one dropped value, and a list item that is not a string,
+// null included, is dropped while the list's strings are still checked.
+func (hashes *pipenvHashes) unread() checkedList {
 	switch {
-	case json.Unmarshal(raw, &items) == nil:
-		return slices.ContainsFunc(items, func(item json.RawMessage) bool {
-			var hash string
-			return json.Unmarshal(item, &hash) == nil && pipenvPrefetchHash(hash)
-		})
-	case json.Unmarshal(raw, &object) == nil:
-		for hash := range object {
-			if pipenvPrefetchHash(hash) {
-				return true
+	case hashes == nil || hashes.first == 'n':
+		return checkedList{}
+	case hashes.first != '[':
+		return checkedList{recorded: true, dropped: true}
+	}
+	unread := hashes.checked
+	unread.dropped = unread.dropped || hashes.nonString
+	return unread
+}
+
+// readPipenvHashes reads an entry's `hashes` value once, a token at a time, so a long list is
+// never decoded into a slice of values and a number in it is never converted, as one past
+// float64's range, which Python reads as infinite, fails a conversion. Only the strings that pass
+// the hash check are kept, and every listing shares the results.
+func readPipenvHashes(raw json.RawMessage) *pipenvHashes {
+	hashes := &pipenvHashes{first: jsonFirst(raw)}
+	if hashes.first != '[' && hashes.first != '{' {
+		return hashes
+	}
+	decoder := pipenvTokens(raw)
+	if _, err := decoder.ReadToken(); err != nil {
+		hashes.first = 0
+		return hashes
+	}
+	if hashes.first == '{' {
+		for decoder.PeekKind() == '"' {
+			name, err := decoder.ReadToken()
+			if err != nil {
+				break
+			}
+			hashes.prefetch = hashes.prefetch || pipenvPrefetchHash(name.String())
+			if decoder.SkipValue() != nil {
+				break
 			}
 		}
+		return hashes
 	}
-	return false
+	var valid []string
+	items, invalid := 0, false
+	for kind := decoder.PeekKind(); kind != ']' && kind != 0; kind = decoder.PeekKind() {
+		items++
+		if kind != '"' {
+			hashes.nonString = true
+			if decoder.SkipValue() != nil {
+				break
+			}
+			continue
+		}
+		item, err := decoder.ReadToken()
+		if err != nil {
+			break
+		}
+		hash := item.String()
+		hashes.prefetch = hashes.prefetch || pipenvPrefetchHash(hash)
+		if validHash(hash) {
+			valid = append(valid, hash)
+		} else {
+			invalid = true
+		}
+	}
+	hashes.checked = checkHashes(valid)
+	hashes.checked.recorded = items > 0
+	hashes.checked.dropped = hashes.checked.dropped || invalid
+	return hashes
+}
+
+// pipenvTokens returns a token reader of a JSON value that reads it as Python's json does: a
+// repeated name is not an error, and an unpaired surrogate escape reads as U+FFFD, as Go's
+// decoder reads it.
+func pipenvTokens(raw []byte) *jsontext.Decoder {
+	return jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowDuplicateNames(true),
+		jsontext.AllowInvalidUTF8(true))
+}
+
+// pipenvEachString calls yield with each string of a JSON value, object names included, until
+// yield returns false, and reports whether the value read. It reads the value a token at a time,
+// so no tree of it is built and a number is never converted.
+func pipenvEachString(raw []byte, yield func(string) bool) bool {
+	// A scalar other than a string has no string, and a string with no escape is its text, so
+	// neither needs a token reader.
+	raw = bytes.TrimSpace(raw)
+	switch first := jsonFirst(raw); {
+	case first == '"' && bytes.IndexByte(raw, '\\') < 0 && len(raw) >= 2:
+		yield(string(raw[1 : len(raw)-1]))
+		return true
+	case first != '"' && first != '[' && first != '{' && first != 0:
+		return true
+	}
+	decoder := pipenvTokens(raw)
+	for depth := 0; ; {
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		switch token.Kind() {
+		case '"':
+			if !yield(token.String()) {
+				return true
+			}
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		}
+		if depth == 0 {
+			return true
+		}
+	}
+}
+
+// pipenvAnyString reports whether match is true for a string of a JSON value, object names
+// included, and whether the value read.
+func pipenvAnyString(raw []byte, match func(string) bool) (found, ok bool) {
+	ok = pipenvEachString(raw, func(text string) bool {
+		found = match(text)
+		return !found
+	})
+	return found, ok
+}
+
+// pipenvHasAnyKey reports whether fields has one of keys.
+func pipenvHasAnyKey(fields map[string]json.RawMessage, keys ...string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool {
+		_, present := fields[key]
+		return present
+	})
 }
 
 // pipenvLineRenamed reports whether pipenv or pip may read another requirement than the entry's
@@ -301,21 +454,21 @@ func pipenvPrefetchHashes(raw json.RawMessage) bool {
 // brackets.
 func pipenvLineRenamed(entry pipenvEntry) bool {
 	if raw, present := entry.fields["extras"]; present {
-		extras, ok := pipenvDecode(raw)
-		if !ok || slices.ContainsFunc(pipenvStrings(extras, nil), func(extra string) bool {
+		found, ok := pipenvAnyString(raw, func(extra string) bool {
 			return strings.Trim(extra, pipenvExtraCharacters) != ""
-		}) {
+		})
+		if !ok || found {
 			return true
 		}
 	}
-	texts, ok := pipenvLineTexts(entry)
-	return !ok || slices.ContainsFunc(texts, func(text string) bool {
+	found, ok := pipenvLineTexts(entry, func(text string) bool {
 		return strings.Contains(text, "--index") || strings.Contains(text, " -i ") ||
 			strings.Contains(text, "@") || strings.Contains(text, "${") ||
 			slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
 				return strings.HasSuffix(text, extension)
 			})
 	})
+	return !ok || found
 }
 
 // pipenvKeyToken reads an object key and returns it decoded and as the key Python compares. Go's
@@ -403,8 +556,7 @@ func pipenvLineLossy(entry pipenvEntry, keys []string) bool {
 		if !bytes.Contains(raw, []byte(`\u`)) && !bytes.Contains(raw, []byte("\uFFFD")) {
 			continue
 		}
-		value, ok := pipenvDecode(raw)
-		if !ok || slices.ContainsFunc(pipenvStrings(value, nil), pipenvLossy) {
+		if found, ok := pipenvAnyString(raw, pipenvLossy); !ok || found {
 			return true
 		}
 	}
@@ -414,34 +566,24 @@ func pipenvLineLossy(entry pipenvEntry, keys []string) bool {
 // pipenvExtraCharacters are the characters of an extra's name.
 const pipenvExtraCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_."
 
-// pipenvLineTexts returns the entry's name and each string of the fields `requirement_from_lockfile`
-// joins into a requirement line for any source, and reports whether each field decoded.
-func pipenvLineTexts(entry pipenvEntry) ([]string, bool) {
-	texts := []string{entry.name, entry.text}
+// pipenvLineTexts reports whether match is true for the entry's name, its text or a string of
+// the fields `requirement_from_lockfile` joins into a requirement line for any source, and
+// whether each field read. Each field is read a token at a time, so no tree of it is built.
+func pipenvLineTexts(entry pipenvEntry, match func(string) bool) (found, ok bool) {
+	if match(entry.name) || match(entry.text) {
+		return true, true
+	}
 	for _, key := range []string{"extras", "version", "markers", "os_markers", "hashes", "ref",
 		"subdirectory", "file", "path", "git", "hg", "svn", "bzr"} {
 		raw, present := entry.fields[key]
 		if !present {
 			continue
 		}
-		value, ok := pipenvDecode(raw)
-		if !ok {
-			return texts, false
+		if found, ok = pipenvAnyString(raw, match); !ok || found {
+			return found, ok
 		}
-		texts = pipenvStrings(value, texts)
 	}
-	return texts, true
-}
-
-// pipenvDecode decodes a JSON value with each number kept as its text, as a number past float64's
-// range, which Python reads as infinite, fails a decode into float64.
-func pipenvDecode(raw json.RawMessage) (any, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	// Decoded first, as Go does not order reading value against the call in one return.
-	err := decoder.Decode(&value)
-	return value, err == nil
+	return false, true
 }
 
 // pipenvLineSplits reports whether an entry's requirement line may add an option line, such as
@@ -458,34 +600,17 @@ func pipenvLineSplits(entry pipenvEntry) bool {
 	if strings.TrimSpace(entry.name) == "" {
 		return true
 	}
-	texts, ok := pipenvLineTexts(entry)
-	return !ok || slices.ContainsFunc(texts, func(text string) bool {
+	found, ok := pipenvLineTexts(entry, func(text string) bool {
 		return strings.HasPrefix(strings.TrimSpace(text), "-") || strings.HasSuffix(text, "\\") || strings.Contains(text, "${") ||
 			strings.ContainsFunc(text, func(char rune) bool {
 				return char < ' ' || char >= 0x7f
 			})
 	})
+	return !ok || found
 }
 
 // pipenvInstallableExtensions is pipenv's INSTALLABLE_EXTENSIONS (pipenv/utils/constants.py).
 var pipenvInstallableExtensions = []string{".whl", ".zip", ".tar", ".tar.gz", ".tgz"}
-
-// pipenvStrings appends each string in a decoded JSON value, object keys included.
-func pipenvStrings(value any, texts []string) []string {
-	switch typed := value.(type) {
-	case string:
-		texts = append(texts, typed)
-	case []any:
-		for _, item := range typed {
-			texts = pipenvStrings(item, texts)
-		}
-	case map[string]any:
-		for key, item := range typed {
-			texts = pipenvStrings(item, append(texts, key))
-		}
-	}
-	return texts
-}
 
 // pipenvListing is the `install_search_all_sources` setting a Pipfile.lock is listed for.
 type pipenvListing int
@@ -505,6 +630,13 @@ type pipenvIndexes struct {
 	first, null, sole *pipenvIndex
 	count             int
 	anyKind           string
+}
+
+// pipenvCategoryFacts is what each entry of a category reads from the category's name, checked
+// once: whether it has U+FFFD (pipenvLossy) and its checked group list.
+type pipenvCategoryFacts struct {
+	lossy  bool
+	groups checkedList
 }
 
 // readPipenvCategory reads one category's packages, keyed by name, and reports whether pipenv
@@ -558,6 +690,9 @@ func readPipenvCategory(decoder *json.Decoder, data []byte, category string,
 				pin, _ := json.Marshal(pipenvVersionPin + value)
 				entry.fields = map[string]json.RawMessage{"version": pin}
 			}
+		}
+		if hashes, present := entry.fields["hashes"]; present {
+			entry.hashes = readPipenvHashes(hashes)
 		}
 		if index, seen := byName[key]; seen {
 			entries[index] = entry
@@ -898,12 +1033,12 @@ func skipJSONValue(decoder *json.Decoder, input []byte) bool {
 // skipped without a count, and one whose selected value is empty or null is dropped. A package from an index with no version, a version that is not pipenv's `==` pin, or a
 // field of a type pipenv does not write, drops the entry. A repository's URL, ref and
 // subdirectory are the entry's identity.
-func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndexes,
-	mode pipenvListing, noBinary, prefetchName bool) {
+func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCategoryFacts,
+	indexes pipenvIndexes, mode pipenvListing, noBinary, prefetchName bool) {
 	// Go's JSON decoder reads an unpaired surrogate escape, such as `\ud800`, as U+FFFD, which
 	// Python keeps, so a category name with U+FFFD may be another one in Python, and the entry
 	// is dropped.
-	if entry.fields == nil || pipenvLossy(entry.category) {
+	if entry.fields == nil || category.lossy {
 		gathered.drop()
 		return
 	}
@@ -945,15 +1080,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 	// `requirement_from_lockfile` returns for a repository, file or path package before it reads
 	// `hashes`, and joins an index package's hashes whenever the key is present, so a value that
 	// is not a list of strings, null or a list with null in it included, fails its requirement.
-	var hashes []string
-	hashesOK := true
-	if value, present := entry.fields["hashes"]; present && vcs == "" && !filePresent &&
-		!pathPresent {
-		var items []json.RawMessage
-		hashesOK = !jsonNull(value) && json.Unmarshal(value, &hashes) == nil &&
-			json.Unmarshal(value, &items) == nil &&
-			!slices.ContainsFunc(items, func(item json.RawMessage) bool { return jsonNull(item) })
-	}
+	hashesOK := vcs != "" || filePresent || pathPresent || entry.hashes.strictOK()
 	if !versionOK || !gitOK || !referenceOK || !fileOK || !pathOK || !indexOK || !hashesOK ||
 		!subdirectoryOK || !vcsOK || !pipenvJoinedFields(entry.fields, vcs == "" &&
 		(filePresent || pathPresent)) {
@@ -1002,10 +1129,10 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		gathered.drop()
 		return
 	}
-	found := candidate{name: entry.name, version: version, hashes: checkHashes(hashes),
-		groups: checkGroups([]string{entry.category})}
-	if value, present := entry.fields["hashes"]; present && (vcs != "" || filePresent || pathPresent) {
-		found.hashes = pipenvUnreadHashes(value)
+	found := candidate{name: entry.name, version: version, hashes: entry.hashes.strict(),
+		groups: category.groups}
+	if _, present := entry.fields["hashes"]; present && (vcs != "" || filePresent || pathPresent) {
+		found.hashes = entry.hashes.unread()
 	}
 	switch entry.category {
 	case pipenvDefault:
@@ -1052,7 +1179,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		// The prefetched wheels are passed to every pip install of the category with
 		// `--find-links`, so a package another entry of its name prefetches for may take one too.
 		prefetched := indexes.count > 1 && !noBinary &&
-			(prefetchName || slices.ContainsFunc(hashes, pipenvPrefetchHash))
+			(prefetchName || (entry.hashes != nil && entry.hashes.prefetch))
 		found.location, found.locationOK = resolution{}, false
 		source, named := indexes.named[index]
 		resolved := (*pipenvIndex)(nil)
@@ -1097,7 +1224,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, indexes pipenvIndex
 		// as `--index-url` or `--find-links` may name another source, so its source is withheld,
 		// as it is when an option line in its requirements file may do the same, or its line may
 		// name another requirement.
-		if entry.pipArgs || entry.fileOptions || pipenvLineRenamed(entry) {
+		if entry.pipArgs || entry.fileOptions || entry.renamed {
 			found.location, found.locationOK = resolution{}, false
 		}
 	}
@@ -1123,11 +1250,24 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) bool {
 	case '"', '{':
 		return true
 	case '[':
-		var items []json.RawMessage
-		return json.Unmarshal(raw, &items) == nil && !slices.ContainsFunc(items,
-			func(item json.RawMessage) bool { return jsonFirst(item) != '"' })
+		return pipenvStringList(raw)
 	}
 	return false
+}
+
+// pipenvStringList reports whether a JSON list's items are all strings. It reads the list a token
+// at a time and skips each item without decoding it, so a long list allocates nothing per item.
+func pipenvStringList(raw []byte) bool {
+	decoder := pipenvTokens(raw)
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != '[' {
+		return false
+	}
+	for kind := decoder.PeekKind(); kind != ']'; kind = decoder.PeekKind() {
+		if kind != '"' || decoder.SkipValue() != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // jsonFirst returns the first byte of a JSON value, which tells its type, or 0 for none. It reads
@@ -1319,6 +1459,10 @@ const (
 	pipfileOff
 	pipfileOn
 	pipfileUnusable
+	// pipfileTooManyValues and pipfileNumberUnreadable are a Pipfile this scan refused for a
+	// limit or a number its decoder refuses, which pipenv may read, so its setting is not known.
+	pipfileTooManyValues
+	pipfileNumberUnreadable
 )
 
 // parsePipfile reads `install_search_all_sources` from a Pipfile's `[pipenv]` table as pipenv
@@ -1328,15 +1472,32 @@ const (
 // pipenv/utils/settings.py, and routines/install.py), with no environment variable for it. A
 // file that is not UTF-8 or TOML, or whose `pipenv` is not a table, which pipenv fails on, is
 // unusable.
+// A file past a scan limit, or with a number the decoder refuses, may be one pipenv reads, so it
+// is told apart from an unusable one (parsePipfileResult).
 func parsePipfile(data []byte) pipfileSetting {
+	return parsePipfileResult(data).Pipfile
+}
+
+// parsePipfileResult is parsePipfile with the limit or line of a refusal that is not unusable.
+func parsePipfileResult(data []byte) parseResult {
 	data = bytes.TrimPrefix(data, utf8BOM)
 	if !utf8.Valid(data) {
-		return pipfileUnusable
+		return parseResult{Pipfile: pipfileUnusable}
 	}
-	document, _, ok := decodeTOML(data)
-	if !ok {
-		return pipfileUnusable
+	document, refused, ok := decodeTOML(data)
+	switch {
+	case !ok && refused.TooManyValues:
+		return parseResult{Pipfile: pipfileTooManyValues, ValueLimit: refused.ValueLimit}
+	case !ok && refused.NumberUnreadable:
+		return parseResult{Pipfile: pipfileNumberUnreadable, ErrorLine: refused.ErrorLine}
+	case !ok:
+		return parseResult{Pipfile: pipfileUnusable}
 	}
+	return parseResult{Pipfile: parsePipfileDocument(document)}
+}
+
+// parsePipfileDocument reads the setting from a decoded Pipfile.
+func parsePipfileDocument(document map[string]any) pipfileSetting {
 	value, present := document["pipenv"]
 	if !present {
 		return pipfileOff
@@ -1373,32 +1534,4 @@ func pythonTrue(value any) bool {
 		return false
 	}
 	return true
-}
-
-// pipenvUnreadHashes reads the hashes of a package from a repository, file or path, which
-// pipenv does not read, so a value that is not a list of strings is a dropped value and not a
-// malformed entry. A `null` value has no hash to drop, so it reads as no list, while a `null`
-// item is not a string.
-func pipenvUnreadHashes(value json.RawMessage) checkedList {
-	var items []json.RawMessage
-	if jsonNull(value) {
-		return checkedList{}
-	}
-	if json.Unmarshal(value, &items) != nil {
-		return checkedList{recorded: true, dropped: true}
-	}
-	hashes := make([]string, 0, len(items))
-	dropped := false
-	for _, item := range items {
-		var hash string
-		if jsonNull(item) || json.Unmarshal(item, &hash) != nil {
-			dropped = true
-			continue
-		}
-		hashes = append(hashes, hash)
-	}
-	checked := checkHashes(hashes)
-	checked.recorded = len(items) > 0
-	checked.dropped = checked.dropped || dropped
-	return checked
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
 // TestMergedGroupsAreCapped: an artifact that 65 categories list is one entry with the first 64
@@ -1398,7 +1399,7 @@ func TestParsePipfile(t *testing.T) {
 		"[pipenv\n":                  pipfileUnusable,
 		setting("true") + "# \xff\n": pipfileUnusable,
 		"\xff\xfe" + setting("true"): pipfileUnusable,
-		"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n": pipfileUnusable,
+		"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n": pipfileTooManyValues,
 	} {
 		if got := parsePipfile([]byte(content)); got != want {
 			t.Errorf("parsePipfile(%.60q) = %d, want %d", content, got, want)
@@ -2665,8 +2666,8 @@ func TestUVUnresolvedEdgeKeepsItsVersion(t *testing.T) {
 	result := parseUV([]byte(uvLock(root, uvGitPackage("demo", "https://xn--exmple-cua.com/repo"),
 		uvRegistry("demo", "2.0"))))
 	entries := byName(result)
-	if result.Malformed || entries["demo@1.0"].Relationship != "" {
-		t.Errorf("demo@1.0: %+v, want no relationship", result)
+	if entry, listed := entries["demo@1.0"]; result.Malformed || !listed || entry.Relationship != "" {
+		t.Errorf("demo@1.0: %+v, want it listed with no relationship", result)
 	}
 	if entry, listed := entries["demo@2.0"]; !listed || entry.Relationship != relationshipIndirect {
 		t.Errorf("demo@2.0: %+v, want indirect", result)
@@ -2902,6 +2903,36 @@ func TestUVWheelVariantPreview(t *testing.T) {
 			filename + "\" }]\n\n")))
 		if got := uvVerdict(result); got != want {
 			t.Errorf("%s: %s, want %s", filename, got, want)
+		}
+	}
+}
+
+// TestPipfilePastALimitIsNotUnusable: a Pipfile refused only because it is past a scan limit, or
+// has a number this scan's decoder refuses, may be one pipenv reads, so when the setting it would
+// give changes a package's kind or host, its row names that reason with its limit or line, not
+// source_unusable, and the listing is the one for an unknown setting.
+func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
+	lock := parsePipenv([]byte(`{"_meta": {"pipfile-spec": 6, "sources": [` +
+		`{"name": "first", "url": "https://a.example/simple"}, {"name": "second", "url": "https://b.example/simple"}]}, ` +
+		`"default": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
+	for content, want := range map[string]projectscan.Warning{
+		"a = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n": {Code: warnPipfileTooManyValues,
+			Limit: maxTOMLValues},
+		"[pipenv]\ninstall_search_all_sources = false\nx = 99999999999999999999\n": {
+			Code: warnPipfileNumberUnreadable, Line: 3},
+		"[pipenv\n": {Code: projectscan.WarnSourceUnusable},
+	} {
+		files := make([]parseResult, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = lock
+		files[slices.Index(projectFiles, pipfileFile)] = parseFile(pipfileFile, []byte(content)).Value
+		var got []projectscan.Warning
+		for _, built := range buildRows(devclients.Project{}, files) {
+			if built.Warning.Code != "" && built.SourceFile == pipfileFile {
+				got = append(got, built.Warning)
+			}
+		}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%.40q: %+v, want %+v", content, got, want)
 		}
 	}
 }

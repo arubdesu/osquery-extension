@@ -76,7 +76,7 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 // them too.
 func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if file == pipfileFile {
-		return projectscan.Parsed[parseResult]{Value: parseResult{Pipfile: parsePipfile(data)}}
+		return projectscan.Parsed[parseResult]{Value: parsePipfileResult(data)}
 	}
 	var result parseResult
 	switch file {
@@ -151,7 +151,15 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // Pipfile the scan could not read has its finding from the scan, and a missing one has none.
 func buildRows(_ devclients.Project, files []parseResult) []row {
 	var rows, notes []row
-	setting := files[slices.Index(projectFiles, pipfileFile)].Pipfile
+	pipfile := files[slices.Index(projectFiles, pipfileFile)]
+	setting := pipfile.Pipfile
+	// A Pipfile this scan did not decode is reported, with the reason, when the setting it would
+	// give changes a package's kind or host.
+	refusal := map[pipfileSetting]projectscan.Warning{
+		pipfileUnusable:         {Code: projectscan.WarnSourceUnusable},
+		pipfileTooManyValues:    {Code: warnPipfileTooManyValues, Limit: int64(pipfile.ValueLimit)},
+		pipfileNumberUnreadable: {Code: warnPipfileNumberUnreadable, Line: pipfile.ErrorLine},
+	}
 	for index, file := range files {
 		if projectFiles[index] != pipenvLockFile {
 			for _, entry := range file.Entries {
@@ -159,11 +167,9 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			}
 			continue
 		}
-		if file.SearchAll != nil && setting == pipfileUnusable &&
+		if warning, refused := refusal[setting]; refused && file.SearchAll != nil &&
 			pipenvSourcesDiffer(file.Entries, file.SearchAll.Entries) {
-			// An unusable Pipfile is reported when the setting changes a package's kind or host.
-			notes = append(notes, row{SourceFile: pipfileFile,
-				Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
+			notes = append(notes, row{SourceFile: pipfileFile, Warning: warning})
 		}
 		switch {
 		case setting == pipfileOn && file.SearchAll != nil:
