@@ -494,15 +494,16 @@ func windowsDrive(path string) bool {
 
 // localPath reports whether an absolute path with its leading `/` removed, as a local channel or a
 // `file:///` URL states it, names a directory on this computer's disk the same way on every
-// reading: not empty, no other `/` at its start, no `//` anywhere, no backslash, no `|`, and no
-// percent-encoded `/`, `\`, `:` or `|`, which conda's url_to_path decodes and maps (percent_decode
-// in conda/common/url.py at 26.11.0), and a first segment with a colon only when it is a drive
-// letter and a colon followed by `/`, so `C:pkgs`, a path relative to drive C's current directory,
-// is not one.
+// reading: not empty, no other `/` at its start, no `//` anywhere, no backslash, no `|`, no `?`
+// or `#`, which start a file URL's query or fragment, so the text after them is no part of the
+// path conda reads, no percent-encoded `/`, `\`, `:` or `|`, which conda's url_to_path decodes
+// and maps (percent_decode in conda/common/url.py at 26.11.0), and a first segment with a colon
+// only when it is a drive letter and a colon followed by `/`, so `C:pkgs`, a path relative to
+// drive C's current directory, is not one.
 func localPath(path string) bool {
 	lower := strings.ToLower(path)
 	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, "//") ||
-		strings.ContainsAny(path, `\|`) {
+		strings.ContainsAny(path, `\|?#`) {
 		return false
 	}
 	for _, encoded := range []string{"%2f", "%5c", "%3a", "%7c"} {
