@@ -603,14 +603,23 @@ func TestAnchoredQuotedScalarsReadTheSourceOnce(t *testing.T) {
 	}
 }
 
-// TestWindowsDriveRelativePath: on Windows, git reads a drive letter and a colon as a path.
+// TestWindowsDriveRelativePath: on Windows, git reads a drive and a colon as a path when the rest
+// is a path Windows accepts, and reads anything else with a colon and no `/` before it, a UNC path
+// included, as an scp-like address.
 func TestWindowsDriveRelativePath(t *testing.T) {
 	defer func(saved bool) { onWindows = saved }(onWindows)
 	onWindows = true
-	for _, raw := range []string{"c:hooks", "c:/srv/hooks", `C:\hooks`, `\\server\share:x`} {
+	for _, raw := range []string{"c:hooks", "c:/srv/hooks", `C:\hooks`, `\\server\share\hooks`,
+		"1:hooks", "\u00e9:hooks", `C:\a\..\b`, `C:\con x\hooks`} {
 		if got, clean := repoLocation(raw); got.Kind != kindFile || got.Host != "" || !clean {
 			t.Errorf("repoLocation(%s) on Windows = %+v, %v; want a clean file location", raw, got,
 				clean)
+		}
+	}
+	for _, raw := range []string{`\\server\share:x`, "C:con", `C:\hooks\nul.txt`, "C:a|b",
+		`C:\hooks.`, `C:\...\x`, "C:com1", `C:\x\a:b`} {
+		if got, _ := repoLocation(raw); got.Kind != kindGit {
+			t.Errorf("repoLocation(%s) on Windows = %+v, want an scp-like git location", raw, got)
 		}
 	}
 }

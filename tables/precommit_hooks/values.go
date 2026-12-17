@@ -28,10 +28,6 @@ var (
 	// A URL scheme as git's is_url reads one: a letter or digit, then letters, digits, `+`, `.`
 	// and `-` (is_urlschemechar in url.c).
 	schemeRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
-	// A drive letter and a colon, which git on Windows reads as a path on that drive, relative to
-	// its current directory there when no separator follows (has_dos_drive_prefix in
-	// url_is_local_not_ssh, git's connect.c), and elsewhere as an scp-like host.
-	driveRe = regexp.MustCompile(`^[A-Za-z]:`)
 	// A user before a host's `@`: letters, digits, `.`, `_` and `-`, not starting with `-`, which
 	// git refuses as an ssh option (looks_like_command_line_option in connect.c).
 	userRe = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*$`)
@@ -40,6 +36,67 @@ var (
 	// A port as written, with no sign, blank or leading zero.
 	portRe = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 )
+
+// windowsDrivePath reports whether git for Windows reads a location as a path because it starts
+// with a drive and a colon: url_is_local_not_ssh in connect.c takes one with a colon and no `/`
+// before it as a path only when has_dos_drive_prefix and is_valid_path accept it, and as an
+// scp-like address otherwise. A `\` is not a separator there, so `\\server\share:x` is an scp-like
+// address and `\\server\share\hooks`, with no colon, a path. win32_has_dos_drive_prefix
+// (compat/win32/path-utils.c) takes any ASCII character but NUL, or any one UTF-8 character,
+// followed by a colon, and is_valid_win32_path (compat/mingw.c) refuses the rest of the path when
+// a component is a reserved device name, ends in a space or a period other than `.` and `..`, or
+// contains `:`, `<`, `>`, `"`, `|`, `?`, `*` or a control character.
+func windowsDrivePath(raw string) bool {
+	drive := 0
+	switch {
+	case raw == "":
+		return false
+	case raw[0] < 0x80:
+		drive = 1
+	default:
+		for drive = 1; drive < 4 && drive < len(raw) && raw[drive] >= 0x80; drive++ {
+		}
+	}
+	if drive >= len(raw) || raw[drive] != ':' {
+		return false
+	}
+	for _, component := range strings.FieldsFunc(raw[drive+1:], func(char rune) bool {
+		return char == '/' || char == '\\'
+	}) {
+		if !validWin32Component(component) {
+			return false
+		}
+	}
+	return true
+}
+
+// validWin32Component reports whether is_valid_win32_path accepts one path component.
+func validWin32Component(component string) bool {
+	for index := 0; index < len(component); index++ {
+		if char := component[index]; char < 0x20 || strings.IndexByte(`:<>"|?*`, char) >= 0 {
+			return false
+		}
+	}
+	if last := component[len(component)-1]; (last == ' ' || last == '.') &&
+		strings.Trim(component, ".") != "" || len(component) > 2 && strings.Trim(component, ".") == "" {
+		return false
+	}
+	// A reserved name, optionally followed by spaces, ends the component or comes before a `.`.
+	name := strings.ToUpper(component)
+	if end := strings.IndexByte(name, '.'); end >= 0 {
+		name = name[:end]
+	}
+	name = strings.TrimRight(name, " ")
+	switch {
+	case name == "AUX", name == "CON", name == "NUL", name == "PRN", name == "CONIN$",
+		name == "CONOUT$":
+		return false
+	case len(name) == 4 && name[3] >= '1' && name[3] <= '9' && name[:3] == "COM",
+		len(name) == 4 && name[3] >= '0' && name[3] <= '9' && name[:3] == "LPT":
+		return false
+	}
+	return true
+}
 
 // onWindows is whether the table runs on Windows, where git reads a location by Windows rules. A
 // variable so tests can read a location as on either.
@@ -166,8 +223,7 @@ func repoLocation(raw string) (location, bool) {
 	// git reads a location as a path when a `/` comes before its first colon
 	// (url_is_local_not_ssh in connect.c), so `./x:y` is a path and `.host:path` an scp-like
 	// address.
-	if (onWindows && (driveRe.MatchString(raw) || strings.HasPrefix(raw, `\`))) ||
-		strings.HasPrefix(raw, "/") {
+	if (onWindows && windowsDrivePath(raw)) || strings.HasPrefix(raw, "/") {
 		return location{Kind: kindFile}, clean
 	}
 	scheme, rest, hasColon := strings.Cut(raw, ":")
