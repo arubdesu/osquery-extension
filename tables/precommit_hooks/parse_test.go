@@ -127,7 +127,7 @@ func TestParseConfigLists(t *testing.T) {
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || result.Truncated || result.Dropped != 0 || result.DroppedValues != 0 ||
-			result.Undecided || result.Ambiguous != 0 {
+			result.Undecided || result.PythonDependent || result.Ambiguous != 0 {
 			t.Errorf("%s: result = %+v, want a clean listing", testCase.name, result)
 			continue
 		}

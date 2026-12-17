@@ -29,7 +29,9 @@ func TestParseAllocationIsBounded(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation")
 	}
-	listed := func(result configResult) bool { return !result.Malformed && !result.Truncated }
+	listed := func(result configResult) bool {
+		return !result.Malformed && !result.Truncated && !result.Undecided && !result.PythonDependent
+	}
 	for name, testCase := range map[string]struct {
 		data    string
 		outcome func(configResult) bool
@@ -108,9 +110,8 @@ func TestLongLinesParseInLinearTime(t *testing.T) {
 			start := time.Now()
 			result := parseConfig([]byte(data))
 			elapsed := time.Since(start)
-			if result.Malformed || result.Truncated {
-				t.Fatalf("malformed %v, truncated %v, want a listing", result.Malformed,
-					result.Truncated)
+			if result.Malformed || result.Truncated || result.Undecided || result.PythonDependent {
+				t.Fatalf("result = %+v, want a listing", result)
 			}
 			best = min(best, elapsed)
 		}
