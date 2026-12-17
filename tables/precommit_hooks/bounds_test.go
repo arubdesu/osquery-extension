@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // maxBytesPerInputByte bounds what a parse allocates for each byte of the file. yaml.v3 builds a
@@ -23,7 +24,7 @@ func dense(prefix, item, last, suffix string) string {
 
 // TestParseAllocationIsBounded: the densest documents a file under the size cap can be, and a
 // file that names one large mapping through many aliases, allocate within the bound, so the
-// memory a crafted configuration costs is proportional to its bytes. Each document is parsed to
+// memory a crafted configuration costs is proportional to its bytes and the hooks it lists. Each document is parsed to
 // the outcome it is built for, so no measurement stops at a syntax error.
 func TestParseAllocationIsBounded(t *testing.T) {
 	if raceEnabled {
@@ -73,6 +74,10 @@ func TestParseAllocationIsBounded(t *testing.T) {
 			"!e!a a,", "!e!a a", "]\nrepos: []\n"), func(result configResult) bool {
 			return result.Truncated && result.TruncatedLimit == maxTagPrefixBytes
 		}},
+		// A long location that many hooks name through aliases is read once.
+		"hooks naming one long location": {hooksNamingOneLocation(), func(result configResult) bool {
+			return result.Truncated && len(result.Entries) == maxEntriesPerFile
+		}},
 		"aliases": {aliasBomb(), func(result configResult) bool {
 			return result.Truncated && len(result.Entries) == 0
 		}},
@@ -91,7 +96,10 @@ func TestParseAllocationIsBounded(t *testing.T) {
 				name, result.Malformed, result.Truncated, len(result.Entries))
 		}
 		allocated := after.TotalAlloc - before.TotalAlloc
-		if limit := uint64(len(input)) * maxBytesPerInputByte; allocated > limit {
+		// The listed hooks are the result, at most maxEntriesPerFile, and append can allocate
+		// twice what they hold.
+		listing := uint64(len(result.Entries)) * 2 * uint64(unsafe.Sizeof(hookEntry{}))
+		if limit := uint64(len(input))*maxBytesPerInputByte + listing; allocated > limit {
 			t.Errorf("%s: %d bytes allocated for %d bytes read, over %d", name, allocated,
 				len(input), limit)
 		}
@@ -139,4 +147,15 @@ func mergePastTheBudget() string {
 	}
 	return "m: &m {" + strings.Join(pairs, ", ") + "}\nx: {<<: [" +
 		strings.TrimSuffix(strings.Repeat("*m, ", 1040), ", ") + "]}\nrepos: []\n"
+}
+
+// hooksNamingOneLocation is 500 repos items, each an alias to one item with a 2 KiB location
+// whose hooks are 500 aliases to one hook with a merge key, so 250,000 hooks, read for both
+// PyYAML versions, name one location.
+func hooksNamingOneLocation() string {
+	aliases := func(name string) string {
+		return strings.TrimSuffix(strings.Repeat("*"+name+", ", 500), ", ")
+	}
+	return "d: &d {id: a}\nh: &h {<<: *d}\nl: &l [" + aliases("h") + "]\nr: &r {repo: https://example.com/" +
+		strings.Repeat("a", 2000) + ", rev: v1, hooks: *l}\nrepos: [" + aliases("r") + "]\n"
 }

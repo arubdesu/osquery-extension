@@ -425,6 +425,15 @@ type configReader struct {
 	capped       bool
 	listedBefore int
 	records      int
+	// locations has what repoLocation reads from each distinct repository location, so a
+	// location named by many hooks, through aliases or a merge key, is read once.
+	locations map[string]readLocation
+}
+
+// readLocation is what repoLocation returns for one location.
+type readLocation struct {
+	location location
+	clean    bool
 }
 
 // all is the mask of every version read.
@@ -876,7 +885,15 @@ func (reader *configReader) slotOf(hook configHook) hookSlot {
 	}
 	slot := hookSlot{listed: true, entry: hookEntry{Source: sourceConfig, HookID: hook.hookID,
 		Rev: hook.rev, Language: hook.language}}
-	location, clean := repoLocation(hook.repo)
+	read, found := reader.locations[hook.repo]
+	if !found {
+		read.location, read.clean = repoLocation(hook.repo)
+		if reader.locations == nil {
+			reader.locations = map[string]readLocation{}
+		}
+		reader.locations[hook.repo] = read
+	}
+	location, clean := read.location, read.clean
 	slot.entry.RepoKind, slot.entry.RepoHost, slot.locationLeft = location.Kind, location.Host, !clean
 	if hook.hasLanguageVersion {
 		if validLanguageVersion(hook.languageVersion) {
