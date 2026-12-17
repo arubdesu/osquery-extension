@@ -264,42 +264,26 @@ func textMode(data []byte) []byte {
 // `%YAML 1.1` padded with blanks to the same length, so line numbers are unchanged. libyaml,
 // which PyYAML's CSafeLoader uses, accepts version 1.1 or 1.2 and PyYAML types the document by
 // YAML 1.1 either way, while yaml.v3 accepts only 1.1 written with at most two digits a part. The
-// prologue is the lines before the document: blank lines, comments and directives, each ended by
-// any of the line breaks libyaml and yaml.v3 count. The data is copied once, only when it has
-// such a directive.
+// data is copied once, only when it has such a directive.
 func asYAML11(data []byte) []byte {
 	var rewritten []byte
-	for offset := 0; offset < len(data); {
-		end := bytes.IndexAny(data[offset:], lineBreaks)
-		breakSize := 1
-		if end < 0 {
-			end = len(data) - offset
-		} else {
-			_, breakSize = utf8.DecodeRune(data[offset+end:])
+	eachPrologueLine(data, func(offset int, line []byte) {
+		if len(line) <= 5 || !bytes.HasPrefix(line, []byte("%YAML")) ||
+			(line[5] != ' ' && line[5] != '\t') {
+			return
 		}
-		line := data[offset : offset+end]
-		trimmed := bytes.TrimLeft(line, " \t\r")
-		switch {
-		case len(trimmed) == 0 || trimmed[0] == '#':
-		case len(line) > 5 && bytes.HasPrefix(line, []byte("%YAML")) && (line[5] == ' ' || line[5] == '\t'):
-			version := bytes.TrimLeft(line[5:], " \t")
-			if size := libyamlVersion(version); size > 0 && string(version[:size]) != "1.1" {
-				if rewritten == nil {
-					rewritten = bytes.Clone(data)
-				}
-				start := offset + len(line) - len(version)
-				copy(rewritten[start:start+size], "1.1")
-				for index := start + 3; index < start+size; index++ {
-					rewritten[index] = ' '
-				}
+		version := bytes.TrimLeft(line[5:], " \t")
+		if size := libyamlVersion(version); size > 0 && string(version[:size]) != "1.1" {
+			if rewritten == nil {
+				rewritten = bytes.Clone(data)
 			}
-		case line[0] == '%':
-		default:
-			offset = len(data)
-			continue
+			start := offset + len(line) - len(version)
+			copy(rewritten[start:start+size], "1.1")
+			for index := start + 3; index < start+size; index++ {
+				rewritten[index] = ' '
+			}
 		}
-		offset += end + breakSize
-	}
+	})
 	if rewritten == nil {
 		return data
 	}
