@@ -85,7 +85,7 @@ var (
 	// architecture, in any case. It covers each of conda's KNOWN_SUBDIRS (PLATFORMS in
 	// conda/base/constants.py at 26.11.0) and rattler's subdirs.
 	subdirSegmentRe = regexp.MustCompile(`(?i)^(noarch|(linux|osx|macos|win|freebsd|zos|emscripten|wasi|ios|iossimulator|android|unix)-[a-z0-9_]+)$`)
-	hostRe          = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
+	hostRe          = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[1-9][0-9]{0,4})?$`)
 	hexRe           = regexp.MustCompile(`^[0-9a-f]+$`)
 	numberRe        = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
 )
@@ -540,7 +540,8 @@ func localPath(path string) bool {
 }
 
 // validHost reports whether a host, with an optional port, can be reported: DNS labels of letters,
-// digits and hyphens, and a port from 1 to 65535. An IPv6 literal, a label that starts with
+// digits and hyphens, and a port from 1 to 65535 with no leading zero, as a URL reader reads the
+// port as a number, so `:08080` is port 8080 and the text as written is not the host. An IPv6 literal, a label that starts with
 // `xn--`, whose meaning depends on an IDNA implementation, an IPv4 address in any form but four
 // decimal numbers from 0 to 255 without leading zeros, such as `127.1` or `0x7f.0.0.1`, which a
 // URL reader takes for an address the text does not spell, and a known credential format are not
