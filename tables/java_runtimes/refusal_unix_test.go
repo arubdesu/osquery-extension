@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -528,5 +529,97 @@ func TestALinkBesideADroppedSubdirectoryIsCounted(t *testing.T) {
 	if len(rows) != 2 || rows[0].Warning != (projectscan.Warning{Code: warnEntriesDropped, Count: 1}) ||
 		rows[1].Warning != (projectscan.Warning{Code: warnLinksNotFollowed, Count: 1}) {
 		t.Errorf("rows %+v, want entries_dropped and java_runtime_links_not_followed, each 1", rows)
+	}
+}
+
+// TestGradleHomeOrder: on macOS Gradle takes a directory's own Contents/Home first, then the
+// Contents/Home of a bundle in it, then the directory itself (getJavaHome in
+// DefaultJdkCacheDirectory.java). A shallow home read before the bundle listing ends keeps that
+// listing's truncation, a bundle passed over for its storage leaves its empty wrapper release file
+// unread, and two bundles in one directory are two runtimes.
+func TestGradleHomeOrder(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	type want struct {
+		homes   []string
+		finding projectscan.Warning
+	}
+	for name, testCase := range map[string]struct {
+		setup func(t *testing.T, folder string) want
+	}{
+		"Contents/Home beside a bundle": {func(t *testing.T, folder string) want {
+			entry := filepath.Join(folder, "azul_systems__inc_-17-aarch64-mac_os_x.2")
+			testutil.WriteFile(t, filepath.Join(entry, bundleHome, releaseFile), zuluRelease)
+			testutil.WriteFile(t, filepath.Join(entry, "zulu-17.jdk", bundleHome, releaseFile),
+				`JAVA_VERSION="8.0.0"`)
+			return want{homes: []string{filepath.Join(entry, bundleHome)}}
+		}},
+		"the entry beside a bundle with no release file": {func(t *testing.T, folder string) want {
+			entry := filepath.Join(folder, "jdk-17")
+			testutil.WriteFile(t, filepath.Join(entry, releaseFile), zuluRelease)
+			if err := os.MkdirAll(filepath.Join(entry, "pending.jdk"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return want{homes: []string{entry}}
+		}},
+		"a shallow home past the bundle listing's cap": {func(t *testing.T, folder string) want {
+			entry := filepath.Join(folder, "jdk-17")
+			testutil.WriteFile(t, filepath.Join(entry, releaseFile), zuluRelease)
+			for i := range maxNested {
+				testutil.WriteFile(t, filepath.Join(entry, fmt.Sprintf("f%03d", i)), "")
+			}
+			return want{homes: []string{entry},
+				finding: projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested}}
+		}},
+		"a bundle on a network filesystem beside an empty wrapper": {func(t *testing.T, folder string) want {
+			top := filepath.Join(folder, "download", "zulu17")
+			bundle := filepath.Join(top, "zulu-17.jdk")
+			testutil.WriteFile(t, filepath.Join(bundle, bundleHome, releaseFile), zuluRelease)
+			testutil.WriteFile(t, filepath.Join(top, releaseFile), "")
+			saved := seams
+			t.Cleanup(func() { seams = saved })
+			seams.ProbeProject = func(base, rel string) error {
+				if filepath.Join(base, rel) == bundle {
+					return fsscan.ErrNetworkFilesystem
+				}
+				return saved.ProbeProject(base, rel)
+			}
+			return want{finding: projectscan.Warning{Code: warnFolderElsewhere,
+				Class: fsscan.ClassNetworkFilesystem, Count: 1}}
+		}},
+		"two bundles in a directory": {func(t *testing.T, folder string) want {
+			top := filepath.Join(folder, "download", "archive")
+			var homes []string
+			for _, name := range []string{"a.jdk", "b.jdk"} {
+				testutil.WriteFile(t, filepath.Join(top, name, bundleHome, releaseFile), zuluRelease)
+				homes = append(homes, filepath.Join(top, name, bundleHome))
+			}
+			return want{homes: homes}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			expected := testCase.setup(t, filepath.Join(home, gradle.folder))
+			var homes []string
+			var findings []projectscan.Warning
+			for _, r := range readFolder(t, home, gradle) {
+				if r.Entry.Found {
+					homes = append(homes, r.Entry.JavaHome)
+					if r.ScanComplete != expected.finding.Empty() {
+						t.Errorf("row %+v complete %v beside the finding %+v", r, r.ScanComplete,
+							expected.finding)
+					}
+				} else {
+					findings = append(findings, r.Warning)
+				}
+			}
+			wantFindings := []projectscan.Warning(nil)
+			if !expected.finding.Empty() {
+				wantFindings = []projectscan.Warning{expected.finding}
+			}
+			if !slices.Equal(homes, expected.homes) || !slices.Equal(findings, wantFindings) {
+				t.Errorf("homes %v findings %+v, want %v and %+v", homes, findings, expected.homes,
+					wantFindings)
+			}
+		})
 	}
 }
