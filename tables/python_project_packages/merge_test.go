@@ -1853,9 +1853,12 @@ func TestPipenvExplicitIndex(t *testing.T) {
 		"a null URL":                {lock(`{"name": "corp", "url": null}`, `{"version": "==1.0", "index": "corp"}`), ""},
 	} {
 		entry := byName(testCase.result)["demo@1.0"]
-		withheld := testCase.host == ""
+		withheld, dropped := testCase.host == "", 0
+		if withheld {
+			dropped = 1
+		}
 		if entry.Name == "" || entry.Host != testCase.host || (withheld && entry.Kind != "") ||
-			(testCase.result.DroppedValues == 1) != withheld {
+			testCase.result.DroppedValues != dropped {
 			t.Errorf("%s: %+v, want host %q", name, testCase.result, testCase.host)
 		}
 	}
