@@ -1052,3 +1052,25 @@ func TestMatchedMemberPathsCountAsGlobWork(t *testing.T) {
 			stopped, finder.globWork)
 	}
 }
+
+// TestAReplacementOnThisDisk: a `replace` that names a package with no source through a `path+`
+// source may be applied, as Cargo takes that package's path from the workspace, so the replaced
+// package is dropped and counted, and the manifests leave every row unrelated.
+func TestAReplacementOnThisDisk(t *testing.T) {
+	lockData := "version = 3\n\n" +
+		lockPackage("app", "0.1.0", "", "bar 1.0.0", "foo 1.0.0") +
+		lockPackage("bar", "1.0.0", "") +
+		"[[package]]\nname = \"foo\"\nversion = \"1.0.0\"\nsource = \"" + cratesIO + "\"\n" +
+		"replace = \"bar 1.0.0 (path+file:///Users/alice/app/bar)\"\n"
+	result := parseText(lockData)
+	if _, listed := entryNamed(result, "foo"); listed || result.Dropped != 1 {
+		t.Errorf("parsed: %+v, want foo dropped as replaced", result)
+	}
+	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+		"name = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nbar = { path = \"bar\" }\n" +
+		"foo = \"1.0\"\n"}, nil, 100))
+	if lock.related || got["bar@1.0.0"] != "/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("related: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
+	}
+}

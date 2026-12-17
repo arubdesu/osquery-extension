@@ -323,8 +323,10 @@ func newEdgeIndex(records []cargoRecord) edgeIndex {
 }
 
 // absent reports whether no record can be the one an ID names, so lookup_id finds none: no record
-// has its name, or its version, or, where every record of that name and version with a source has
-// a key, its source key.
+// has its name, or its version, or, for a source in the allowlist that is not a path, where every
+// record of that name and version with a source has a key, its source key. A `path+` source may
+// name a record with no source, whose path Cargo takes from the workspace, so it is absent only
+// when no record has its name and version.
 func (index edgeIndex) absent(id packageID) bool {
 	if len(index.versions[id.name]) == 0 {
 		return true
@@ -336,7 +338,7 @@ func (index edgeIndex) absent(id packageID) bool {
 	if len(index.byVersion[identity]) == 0 {
 		return true
 	}
-	return id.hasSource && id.source.Key != "" && !index.unkeyed[identity] &&
+	return id.hasSource && !id.source.Path && id.source.Key != "" && !index.unkeyed[identity] &&
 		len(index.byKey[identity+"\x00"+id.source.Key]) == 0
 }
 
