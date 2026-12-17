@@ -47,7 +47,7 @@ var tagCommaRe = regexp.MustCompile(`![0-9A-Za-z_\-;/?:@&=+$.!~*'()%]*,`)
 // refusalDisagreement returns the number of places and the first line of a construct yaml.v3
 // refuses and libyaml accepts in data, which yaml.v3 refused, or 0 and 0. Each `\/` is rewritten
 // and each tag directly followed by a comma gets a space before the comma, and the places count
-// only when the rewritten file then loads.
+// only when the rewritten file then loads and has no `\'` escape, which libyaml refuses too.
 func refusalDisagreement(data []byte) (count, line int) {
 	rewritten, places := unescapedSlashes(data)
 	first := -1
@@ -69,7 +69,8 @@ func refusalDisagreement(data []byte) (count, line int) {
 		rewritten = append(spaced, rewritten[previous:]...)
 	}
 	if first >= 0 {
-		if _, err := loadDocument(rewritten); err == nil {
+		if document, err := loadDocument(rewritten); err == nil &&
+			newConstruction(rewritten).checkEscapes(document) == nil {
 			return len(places) + len(commas), lineOf(data, first)
 		}
 	}

@@ -1009,6 +1009,9 @@ func TestUnreadableYAML(t *testing.T) {
 		"brace after a tag": {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", false},
 		// Text in a comment that looks like a tag and a comma is not a tag.
 		"tag and comma in a comment": {"# note !, todo\nrepos: [\n", false},
+		// libyaml refuses `\'` in a double-quoted scalar, whatever else the file has.
+		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", false},
+		"tag comma and apostrophe escape": {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", false},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.UnreadableYAML != 0 ||

@@ -209,11 +209,14 @@ func parseDocument(data []byte, ran *[]*construction) configResult {
 		err = checkAnchors(document, map[string]struct{}{}, 0)
 	}
 	first := newConstruction(data)
+	// `\'` is refused by both of PyYAML's loaders, so it is checked before the disagreements.
+	if err == nil {
+		err = first.checkEscapes(document)
+	}
 	if err == nil {
 		if count, line := first.loadedDisagreement(document); count > 0 {
 			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 		}
-		err = first.checkEscapes(document)
 	}
 	if err != nil {
 		return refused(err)
