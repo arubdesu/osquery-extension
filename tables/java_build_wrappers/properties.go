@@ -84,12 +84,19 @@ func readProperties(data []byte, wanted map[string]struct{}) (map[string]string,
 			return nil, propertiesUndecided
 		}
 		keyEnd, valueStart := splitLogicalLine(line)
-		key, status := loadConvert(line[:keyEnd], line[keyEnd:], true)
+		// A backslash LineReader dropped at the end of the file is still in Java 8's line buffer
+		// right after the line, where its loadConvert reads a short \u escape on. It is in this
+		// buffer too.
+		end := len(line)
+		if reader.droppedBackslash {
+			end++
+		}
+		key, status := loadConvert(line[:keyEnd], line[keyEnd:end], true)
 		if status != propertiesRead {
 			return nil, status
 		}
 		_, keep := wanted[key]
-		value, status := loadConvert(line[valueStart:], nil, keep)
+		value, status := loadConvert(line[valueStart:], line[len(line):end], keep)
 		if status != propertiesRead {
 			return nil, status
 		}
@@ -110,6 +117,9 @@ type lineReader struct {
 	offset    int
 	buffer    []byte
 	undecided bool
+	// droppedBackslash is set when the line next returned ends the file with a backslash it
+	// dropped, which stays in buffer right after the line.
+	droppedBackslash bool
 }
 
 // next returns the next logical line, its bytes as ISO-8859-1 characters, or false at the end.
@@ -136,6 +146,7 @@ func (reader *lineReader) next() ([]byte, bool) {
 			reader.undecided = reader.undecided || (carried && onlyBackslashes)
 			if precedingBackslash {
 				line = line[:len(line)-1]
+				reader.droppedBackslash = true
 			}
 			return line, true
 		}
@@ -219,6 +230,7 @@ func (reader *lineReader) next() ([]byte, bool) {
 			reader.buffer = line
 			if precedingBackslash {
 				line = line[:len(line)-1]
+				reader.droppedBackslash = true
 			}
 			return line, true
 		}
@@ -353,7 +365,8 @@ func loadConvert(text, following []byte, keep bool) (string, propertiesStatus) {
 // or value, given the characters that follow it on the logical line. Java 9 and later throw.
 // Java 8 reads the characters in order and throws at the first that is not hexadecimal, so the
 // file is refused when one is, and undecided when Java 8 reaches the end of the line and reads
-// its stale line buffer.
+// its stale line buffer. rest includes a backslash LineReader dropped at the end of the file,
+// which Java 8 reads there and refuses.
 func shortEscape(rest []byte) propertiesStatus {
 	for index := 0; index < len(rest) && index < 4; index++ {
 		if !isHex(rest[index]) {
