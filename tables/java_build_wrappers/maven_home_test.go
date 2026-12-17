@@ -140,6 +140,24 @@ func TestMavenHashNotHex(t *testing.T) {
 	}
 }
 
+// TestMavenCustomNameUnderAHashNoWrapperWrites: a custom name is reported only when the jar alone
+// runs against a directory, and a hash directory no wrapper writes is not known to be the jar's,
+// so its custom name is dropped as well as its hash.
+func TestMavenCustomNameUnderAHashNoWrapperWrites(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		".m2/wrapper/dists/corp-maven/notahash/apache-maven-3.9.6": "/",
+		".m2/wrapper/dists/corp-maven/notahash/corp-maven.zip":     "zip",
+		".m2/wrapper/dists/corp-maven/1a1a1a1a/apache-maven-3.9.6": "/",
+		".m2/wrapper/dists/corp-maven/1a1a1a1a/corp-maven.zip":     "zip",
+	})
+	got, found := homeRowsIn(t, home, "distribution_name", "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "   0,corp-maven 1a1a1a1a 1 1" ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") {
+		t.Errorf("rows = %q, warnings = %s", got, found)
+	}
+}
+
 // TestMavenWhoRuns: only-mvnw.cmd alone names a directory with 64 hex digits, a bin directory
 // beside another directory excludes the jar, and a file the jar writes excludes only-mvnw.
 func TestMavenWhoRuns(t *testing.T) {

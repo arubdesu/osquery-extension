@@ -108,7 +108,8 @@ func jarReading(listed bool, dirs int, unsure bool, archives, temps []string, te
 // mavenLayout decides which wrappers can run against a Maven URL directory, sets installed, and
 // reads the version its files state: the directory's own when only a script can run, and its
 // one directory's otherwise. It returns whether installed is undecided, and jarNamed when only
-// the jar can run, so the directory's name comes from the URL's path.
+// the jar can run against a directory whose name a wrapper writes, so the directory's name comes
+// from the URL's path.
 func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, listed bool,
 	entry *wrapperEntry) (undecided bool, content distributionContent, jarNamed bool) {
 	windows := lowerSHA256Re.MatchString(hash)
@@ -146,7 +147,8 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 		}
 		readings = append(readings, jarReading(listed, len(dirs), filesUnsure, archives, temps, tempAmbiguous))
 	}
-	if !mavenHashRe.MatchString(hash) {
+	validHash := mavenHashRe.MatchString(hash)
+	if !validHash {
 		readings = append(readings, readingUnknown)
 	}
 	installed := mavenInstalled(readings)
@@ -160,7 +162,9 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 	case listed && len(dirs) == 1:
 		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
 	}
-	return installed == readingUnknown, content, listed && jarRuns && !scriptRuns
+	// A name no wrapper writes is not known to be the jar's, so the URL directory's name is not
+	// taken from the URL's path either.
+	return installed == readingUnknown, content, listed && jarRuns && !scriptRuns && validHash
 }
 
 // mavenFiles lists a Maven URL directory and returns the files the jar writes for a directory
