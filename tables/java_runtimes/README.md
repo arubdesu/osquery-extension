@@ -90,7 +90,7 @@ A finding about one runtime has its `java_home`, `location` and `location_path`.
 
 ### How a value is checked
 
-Every reported value is checked against its grammar when the file is parsed and again when the row is reported, and a value that contains a known credential format is dropped. A value that fails is counted in a `values_dropped` row and the runtime is listed without it. A key that appears twice with different values is dropped too, because a reader could take either, in a release file and in an `Info.plist`. An `Info.plist` value that is not a string is dropped and counted the same way.
+Every reported value is checked against its grammar when the file is parsed and again when the row is reported, and a value that contains a known credential format is dropped. A value that fails is counted in a `values_dropped` row and the runtime is listed without it. A key that appears twice with different values is dropped too, because a reader could take either, in a release file and in an `Info.plist`, and so is a release file key whose other line has a value in neither form, such as `JAVA_VERSION="17.0.16` with no closing quote beside `JAVA_VERSION="21.0.8"`. An `Info.plist` value that is not a string is dropped and counted the same way.
 
 - `vendor`: letters, digits, spaces and `. , & ( ) ' / + _ -`, at most 80 characters.
 - `vendor_version`: printable ASCII with no space or quote, at most 80 characters, as the JDK's configure script requires.
@@ -115,7 +115,7 @@ The `Info.plist` format: the JDK build writes it as XML text from a template (`m
 | `java_release_jdk8_format` | runtime | The release file is in the JDK 8 form, see [JDK 8](#jdk-8) |
 | `java_release_version_missing` | runtime | The release file has no `JAVA_VERSION` |
 | `java_info_plist_malformed` | runtime | The `Info.plist` is not an XML property list with a dictionary at its top and nothing after it, a binary property list or a truncated one included |
-| `values_dropped` | runtime | Values failed their grammar, were recorded twice, are not a string, or contain a credential, with a count, one finding for the release file and one for the `Info.plist` |
+| `values_dropped` | runtime | Values failed their grammar, were recorded twice, are beside a line for the same key in neither form, are not a string, or contain a credential, with a count, one finding for the release file and one for the `Info.plist` |
 | `java_home_not_found` | folder | Directories with no release file at the paths this table reads, with a count. Microsoft's Program Files folder and the app folders are shared with other software, so they are not counted there |
 | `java_runtime_links_not_followed` | folder | Links this scan did not follow and could not establish as names of a directory beside them, in the folder or in runtime directories in it, with a count. Links in Microsoft's Program Files folder and the app folders are not counted |
 | `entries_dropped` | folder | Directory names outside the grammar, with a count |

@@ -53,6 +53,8 @@ func TestReleaseLines(t *testing.T) {
 			release{javaVersion: "21", unread: 2}, true},
 		"the same key twice with different values": {"JAVA_VERSION=\"21\"\nJAVA_VERSION=\"17\"\n",
 			release{dropped: 1}, true},
+		"a valid value beside a malformed one for the same key": {
+			"JAVA_VERSION=\"21.0.8\"\nJAVA_VERSION=\"17.0.16\n", release{unread: 1, dropped: 1}, true},
 		"the same key twice with one value": {"JAVA_VERSION=\"21\"\nJAVA_VERSION=\"21\"\n",
 			release{javaVersion: "21"}, true},
 		"a value outside its grammar": {"JAVA_VERSION=\"21\"\nOS_ARCH=\"x86 64\"\n",

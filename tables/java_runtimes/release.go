@@ -107,8 +107,8 @@ func validValue(value string, grammar *regexp.Regexp) bool {
 // wrote, and nothing of it is used. A blank line is passed over, and so is a line whose key is
 // not reported. A line with no key, or a reported key whose value is in neither form, is counted
 // in unread, and a reported key's value that fails its grammar, or a key that appears twice with
-// different values, which a reader could take either way, is counted in dropped and not
-// reported.
+// different values or once more with a value in neither form, which a reader could take either
+// way, is counted in dropped and not reported.
 func parseRelease(data []byte) (found release, ok bool) {
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return release{}, false
@@ -135,7 +135,10 @@ func parseRelease(data []byte) (found release, ok bool) {
 		}
 		match := reportedValue.FindStringSubmatch(raw)
 		if match == nil {
+			// A reader can take this line's value for the key, so another value of it is not
+			// reported either.
 			found.unread++
+			conflicting[key] = true
 			continue
 		}
 		value := match[1] + match[2]
