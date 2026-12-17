@@ -1286,3 +1286,34 @@ func TestAnExcludeCoversTheDirectoriesUnderIt(t *testing.T) {
 		}
 	}
 }
+
+// TestAnEdgeWithNoSourceNamesThePathPackage: lookup_id in Cargo 0.101.0 resolves an edge with no
+// source to the one path package of its name and version, beside a registry package with them, so
+// the member's path dependency is direct and the registry package another package reaches is
+// indirect. Two path packages of one name and version leave the edge unresolved.
+func TestAnEdgeWithNoSourceNamesThePathPackage(t *testing.T) {
+	const manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nserde = { path = \"vendor/serde\" }\nidna = \"1\"\n"
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna", "serde 1.0.200"),
+		lockPackage("idna", "1.0.3", cratesIO, "serde 1.0.200 ("+cratesIO+")"),
+		lockPackage("serde", "1.0.200", ""), registryPackage("serde", "1.0.200"))
+	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+	if !lock.related || got["idna@1.0.3"] != "direct_root/prod" {
+		t.Fatalf("rows = %v, findings = %v, want relationships", got, lock.manifestFindings)
+	}
+	for _, entry := range lock.Entries {
+		want := "indirect"
+		if entry.Name == "serde" && entry.Host == "" {
+			want = "direct_root"
+		}
+		if entry.Name == "serde" && entry.Relationship != want {
+			t.Errorf("%+v, want %s", entry, want)
+		}
+	}
+	twoPaths := cargoLock(lockPackage("app", "0.1.0", "", "idna", "serde 1.0.200"),
+		lockPackage("idna", "1.0.3", cratesIO, "serde 1.0.200 ("+cratesIO+")"),
+		lockPackage("serde", "1.0.200", ""), lockPackage("serde", "1.0.200", "path+file:///srv/serde"),
+		registryPackage("serde", "1.0.200"))
+	if lock, got := related(t, twoPaths, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100)); lock.related {
+		t.Errorf("two path packages: rows = %v, want unresolved", got)
+	}
+}

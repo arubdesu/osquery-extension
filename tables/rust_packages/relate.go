@@ -302,17 +302,18 @@ func declaredKinds(manifest cargoManifest) map[string]map[string]bool {
 }
 
 // edgeIndex finds the record a dependency edge names in constant time: the records by name and
-// version, by name, version and source key, the versions of each name, and the names and versions
-// with a record whose source has no key.
+// version, by name, version and source key, the path packages by name and version, the versions
+// of each name, and the names and versions with a record whose source has no key.
 type edgeIndex struct {
 	byVersion map[string][]int
 	byKey     map[string][]int
+	paths     map[string][]int
 	versions  map[string]map[string]bool
 	unkeyed   map[string]bool
 }
 
 func newEdgeIndex(records []cargoRecord) edgeIndex {
-	index := edgeIndex{byVersion: map[string][]int{}, byKey: map[string][]int{},
+	index := edgeIndex{byVersion: map[string][]int{}, byKey: map[string][]int{}, paths: map[string][]int{},
 		versions: map[string]map[string]bool{}, unkeyed: map[string]bool{}}
 	for position, record := range records {
 		identity := record.name + "\x00" + record.version
@@ -321,6 +322,9 @@ func newEdgeIndex(records []cargoRecord) edgeIndex {
 			index.versions[record.name] = map[string]bool{}
 		}
 		index.versions[record.name][record.version] = true
+		if !record.hasSource || record.source.Path {
+			index.paths[identity] = append(index.paths[identity], position)
+		}
 		switch {
 		case !record.hasSource:
 		case record.source.Key == "":
@@ -355,8 +359,10 @@ func (index edgeIndex) absent(id packageID) bool {
 
 // resolve returns the record a dependency edge names, as lookup_id finds it: the one record with
 // the edge's name, its version when it has one, and its source when it has one, compared as
-// SourceId compares them. It returns -1 when no record or several match, or when a source this
-// table does not canonicalize could match.
+// SourceId compares them. An edge with no source names the one path package, a record with no
+// source or a `path+` one, when there is one, as path dependencies are written with no source,
+// and otherwise the one record. It returns -1 when no record or several match, or when a source
+// this table does not canonicalize could match.
 func (index edgeIndex) resolve(id packageID) int {
 	version := id.version
 	if !id.hasVersion {
@@ -375,6 +381,8 @@ func (index edgeIndex) resolve(id packageID) int {
 			return -1
 		}
 		matches = index.byKey[identity+"\x00"+id.source.Key]
+	} else if paths := index.paths[identity]; len(paths) > 0 {
+		matches = paths
 	}
 	if len(matches) != 1 {
 		return -1
