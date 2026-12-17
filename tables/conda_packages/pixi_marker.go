@@ -1,6 +1,7 @@
 package conda_packages
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -14,7 +15,7 @@ import (
 // (read_environment_file there). pixiMarkerValid accepts only a marker pixi's derived
 // deserializer reads, so a marker it accepts is one pixi wrote or would read as its own. A marker
 // it does not accept may be one pixi reads, such as one whose detector_virtual_packages lists a
-// value, and is left undecided, which leaves linked_by empty.
+// detected version, and is left undecided, which leaves linked_by empty.
 
 // pixiSubdirs are the subdirs rattler_conda_types parses (FromStr for Subdir in
 // crates/rattler_conda_types/src/subdir.rs at rattler_conda_types-v0.60.0, the version pixi
@@ -35,6 +36,9 @@ var (
 	// a PackageName, which is ASCII letters, digits, `-`, `_` and `.`, a version narrowed to the
 	// dotted numbers every version parser reads, and a build that is not checked.
 	pixiVirtualPackageRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+(=[0-9]+(\.[0-9]+)*(=[^\x00-\x1f]*)?)?$`)
+	// pixiPackageNameRe is a PackageName as its TryFrom reads one (package_name.rs at
+	// rattler_conda_types-v0.60.0): one or more ASCII letters, digits, `-`, `_` and `.`.
+	pixiPackageNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	// pixiPlatformNameRe is a PixiPlatformName (valid_pixi_platform_name in
 	// crates/pixi_manifest/src/platform.rs at pixi v0.87.0): a letter, then letters, digits and
 	// `-`, ending in a letter or digit, at most 256 bytes.
@@ -74,11 +78,18 @@ func pixiMarkerValid(data []byte) bool {
 	if raw := fields["minimum_supported_platform"]; !jsonNull(raw) && !pixiRequiredPlatformValid(raw) {
 		return false
 	}
-	// BTreeMap fields with serde(default): absent is empty, and null is refused. A detected
-	// version is not checked here, so only an empty map is accepted.
+	// BTreeMap fields with serde(default): absent is empty, and null is refused.
+	// detector_virtual_packages maps a PackageName to an Option<DetectedVersion>, where null
+	// records that the detector found the package absent (EnvironmentFile in
+	// crates/pixi_core/src/environment/mod.rs at pixi v0.87.0). A detected version is not checked
+	// here, so only entries whose value is null are accepted.
 	if raw := fields["detector_virtual_packages"]; raw != nil {
-		empty, isObject := jsonEmptyObject(raw)
-		if !isObject || !empty {
+		absences := true
+		isObject := jsonMembers(raw, func(key string, value []byte) bool {
+			absences = pixiPackageNameRe.MatchString(key) && bytes.Equal(value, []byte("null"))
+			return absences
+		})
+		if !isObject || !absences {
 			return false
 		}
 	}
@@ -177,17 +188,6 @@ func jsonUniqueMembers(data []byte, names ...string) (map[string][]byte, bool) {
 		return true
 	})
 	return fields, isObject && unique
-}
-
-// jsonEmptyObject reports whether a raw JSON value is an object with no member, and whether it is
-// an object at all.
-func jsonEmptyObject(raw []byte) (empty, isObject bool) {
-	empty = true
-	isObject = jsonMembers(raw, func(string, []byte) bool {
-		empty = false
-		return false
-	})
-	return empty, isObject
 }
 
 // jsonStrings reports whether a raw JSON value is an array of strings each check accepts.
