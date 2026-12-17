@@ -603,7 +603,9 @@ func shellReading(data []byte, key string, first bool) (value string, set, decid
 // token up to the next =, and the second token after the run of = that follows, up to the next =
 // or the end of the line. A line whose first token is the key, compared as it is, sets the value
 // to the second token, and the last one wins. A blank line, and one whose first token starts with
-// FOR's end-of-line character ;, are skipped.
+// FOR's end-of-line character ;, are skipped. A second token of two double quotes leaves the value
+// unset: mvnw.cmd starts from SET WRAPPER_SHA_256_SUM="" and checks the jar only IF NOT
+// %WRAPPER_SHA_256_SUM%=="", so that value skips the check.
 func forFReading(data []byte, key string) (value string, set bool) {
 	for rest := data; len(rest) > 0; {
 		var line []byte
@@ -618,7 +620,10 @@ func forFReading(data []byte, key string) (value string, set bool) {
 			continue
 		}
 		second, _, _ := bytes.Cut(bytes.TrimLeft(after, "="), []byte("="))
-		value, set = string(second), true
+		value, set = string(second), string(second) != `""`
+		if !set {
+			value = ""
+		}
 	}
 	return value, set
 }

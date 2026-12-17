@@ -482,6 +482,8 @@ func TestMavenChecksumReadersDisagree(t *testing.T) {
 		"FOR /F skips leading =":              "wrapperSha256Sum=" + zeros + "\n=wrapperSha256Sum=" + ones + "\n",
 		"form feed FOR /F keeps":              "wrapperSha256Sum=\f" + zeros + "\n",
 		"= inside the value":                  "wrapperSha256Sum=" + zeros + "=extra\n",
+		"two double quotes mvnw.cmd skips":    "wrapperSha256Sum=\"\"\n",
+		"two double quotes after a sum":       "wrapperSha256Sum=" + zeros + "\nwrapperSha256Sum=\"\"\n",
 	} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + mavenURL + "\n" + data))
 		entry := parsedFile.Value.entry
