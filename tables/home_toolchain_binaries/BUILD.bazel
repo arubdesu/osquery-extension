@@ -25,7 +25,15 @@ go_library(
         "//pkg/redact",
         "//pkg/utils",
         "@com_github_osquery_osquery_go//plugin/table",
-    ],
+    ] + select({
+        "@io_bazel_rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -42,6 +50,7 @@ go_test(
         "pepin_unix_test.go",
         "prefix_unix_test.go",
         "race_test.go",
+        "round12_unix_test.go",
         "signature_unix_test.go",
     ],
     embed = [":home_toolchain_binaries"],
