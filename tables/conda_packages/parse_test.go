@@ -759,3 +759,67 @@ func TestALongChannelOrURLIsWithheld(t *testing.T) {
 		t.Errorf("long local channel: %+v, want listed with no channel and one value dropped", channel)
 	}
 }
+
+// TestParseRecordFieldsCondaCannotBox: a record whose field PrefixRecord cannot box is one conda
+// list refuses, so it is unparsed, and a form each field type accepts is listed. A key
+// PrefixRecord does not declare is ignored.
+func TestParseRecordFieldsCondaCannotBox(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		key, value string
+		want       recordOutcome
+	}{
+		"a string size":                  {"size", `"10"`, recordUnparsed},
+		"a float size":                   {"size", `10.5`, recordUnparsed},
+		"an integer size":                {"size", `10`, recordListed},
+		"a null size":                    {"size", `null`, recordListed},
+		"a boolean size":                 {"size", `true`, recordListed},
+		"a string legacy_bz2_size":       {"legacy_bz2_size", `"1"`, recordUnparsed},
+		"a string timestamp":             {"timestamp", `"2024-01-01"`, recordUnparsed},
+		"an empty string timestamp":      {"timestamp", `""`, recordUnparsed},
+		"a float timestamp":              {"timestamp", `1729853117.5`, recordListed},
+		"a null timestamp":               {"timestamp", `null`, recordListed},
+		"an array indexed_timestamp":     {"indexed_timestamp", `[1]`, recordUnparsed},
+		"a noarch conda does not know":   {"noarch", `"java"`, recordUnparsed},
+		"a noarch number":                {"noarch", `1`, recordUnparsed},
+		"noarch python":                  {"noarch", `"python"`, recordListed},
+		"noarch true":                    {"noarch", `true`, recordListed},
+		"a package_type conda lacks":     {"package_type", `"wheel"`, recordUnparsed},
+		"package_type noarch_python":     {"package_type", `"noarch_python"`, recordListed},
+		"a platform conda lacks":         {"platform", `"plan9"`, recordUnparsed},
+		"platform osx":                   {"platform", `"osx"`, recordListed},
+		"platform darwin":                {"platform", `"darwin"`, recordListed},
+		"a depends string":               {"depends", `"python >=3.12"`, recordUnparsed},
+		"a depends number item":          {"depends", `["python", 3]`, recordUnparsed},
+		"a null depends":                 {"depends", `null`, recordUnparsed},
+		"a depends object":               {"depends", `{"python": 1}`, recordUnparsed},
+		"a depends of strings":           {"depends", `["python >=3.12", "zlib"]`, recordListed},
+		"an empty constrains":            {"constrains", `[ ]`, recordListed},
+		"a null constrains":              {"constrains", `null`, recordUnparsed},
+		"a null flags":                   {"flags", `null`, recordListed},
+		"a string track_features":        {"track_features", `"mkl blas"`, recordListed},
+		"a null features":                {"features", `null`, recordUnparsed},
+		"a features number item":         {"features", `[1]`, recordUnparsed},
+		"an object license":              {"license", `{"spdx": "MIT"}`, recordUnparsed},
+		"an array auth":                  {"auth", `["alice"]`, recordUnparsed},
+		"a number license":               {"license", `7`, recordListed},
+		"a string extra_depends":         {"extra_depends", `"x"`, recordUnparsed},
+		"an object extra_depends":        {"extra_depends", `{"a": ["b"]}`, recordListed},
+		"a requested_specs string":       {"requested_specs", `"openssl"`, recordUnparsed},
+		"a null requested_specs":         {"requested_specs", `null`, recordListed},
+		"a requested_spec array":         {"requested_spec", `["openssl"]`, recordUnparsed},
+		"a null filename alias":          {"filename", `null`, recordUnparsed},
+		"a null fn":                      {"fn", `null`, recordListed},
+		"a files object":                 {"files", `{"bin/openssl": 1}`, recordUnparsed},
+		"a paths_data array":             {"paths_data", `[]`, recordUnparsed},
+		"a link string":                  {"link", `"hardlink"`, recordUnparsed},
+		"a null link":                    {"link", `null`, recordListed},
+		"a member named self":            {"self", `1`, recordUnparsed},
+		"a key conda does not read":      {"purls", `{"a": 1}`, recordListed},
+		"an object package_tarball path": {"package_tarball_full_path", `{}`, recordUnparsed},
+	} {
+		data := strings.TrimSuffix(record(nil), "}") + `, "` + testCase.key + `": ` + testCase.value + "}"
+		if got := parseRecord(opensslFile, []byte(data)); got.outcome != testCase.want {
+			t.Errorf("%s: outcome %d, want %d", name, got.outcome, testCase.want)
+		}
+	}
+}

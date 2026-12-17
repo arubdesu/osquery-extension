@@ -11,6 +11,7 @@ go_library(
         "owner_windows.go",
         "parse.go",
         "pixi_marker.go",
+        "record_fields.go",
         "warnings.go",
     ],
     importpath = "github.com/macadmins/osquery-extension/tables/conda_packages",

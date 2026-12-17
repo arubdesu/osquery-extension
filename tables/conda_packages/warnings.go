@@ -54,8 +54,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnRecordsUnparsed: "package records in this environment's conda-meta are not UTF-8 JSON " +
 		"objects this table parses, are nested deeper than it reads, have a file name without " +
 		"a version and a build, have no name, version or build, have no integer build number, " +
-		"state a subdir, url or digest as an object or array, or state a channel that is not " +
-		"a string, which conda cannot read or this table does not read as conda does, so they " +
+		"state a channel that is not a string, or state another field in a form conda cannot " +
+		"build a package record from, which conda cannot read or this table does not read as conda does, so they " +
 		"are not listed",
 	warnRecordsUnsupported: "package records in this environment's conda-meta state NaN, " +
 		"Infinity or -Infinity, which Python's JSON reader accepts and this table does not " +

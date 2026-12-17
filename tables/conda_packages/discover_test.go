@@ -1349,3 +1349,21 @@ func TestAnEmptySystemLocationInAHomeHasOneAnswer(t *testing.T) {
 		t.Errorf("rows at %s = %q, want only alice's project_path_without_rows", base, at)
 	}
 }
+
+// TestARecordCondaCannotBoxLeavesItsEnvironmentIncomplete: a record whose size is a string is one
+// conda list refuses, so it is counted as unparsed, and its sibling, which conda cannot list
+// either, is listed incomplete.
+func TestARecordCondaCannotBoxLeavesItsEnvironmentIncomplete(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "ca-certificates", "2024.8.30", "hf0a4a13_0")
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "openssl-3.4.0-h39f12f2_0.json"),
+		`{"name": "openssl", "version": "3.4.0", "build": "h39f12f2_0", "build_number": 0, "size": "10"}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+	if !reflect.DeepEqual(got, []string{"ca-certificates@2024.8.30 home_location  0"}) ||
+		!strings.Contains(warned, "[count=1]") || !strings.Contains(warned, "not UTF-8 JSON") {
+		t.Errorf("packages %q, warnings %q, want the sibling incomplete and one record unparsed", got, warned)
+	}
+}

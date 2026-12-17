@@ -120,9 +120,9 @@ const (
 	recordIgnored
 	// recordUnparsed is one this table cannot read as conda would: not a JSON object it parses,
 	// nested deeper than maxJSONDepth, a file name without two hyphens, no name, version or
-	// build key, a build_number that is absent, null or not an integer, a subdir, url, md5 or
-	// sha256 that is an object or an array, or a channel, or schannel in its place, that is
-	// stated and neither null nor a string.
+	// build key, a build_number that is absent, null or not an integer, a channel, or schannel
+	// in its place, that is stated and neither null nor a string, or any other field PrefixRecord
+	// declares in a form recordFieldsBoxable does not accept.
 	recordUnparsed
 	// recordDropped is one whose name, version or build is outside the grammar, longer than this
 	// table reports, or contains a known credential format, or whose file name contains one.
@@ -170,7 +170,7 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	wanted := map[string][]byte{"name": nil, "version": nil, "build": nil, "build_number": nil,
 		"channel": nil, "schannel": nil, "subdir": nil, "url": nil, "md5": nil, "sha256": nil}
 	if !jsonMembers(data, func(key string, value []byte) bool {
-		if _, keep := wanted[key]; keep {
+		if _, keep := wanted[key]; keep || recordFieldKeys[key] {
 			wanted[key] = value
 		}
 		return true
@@ -213,13 +213,11 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		bytes.Equal(buildNumber, []byte("true")) || bytes.Equal(buildNumber, []byte("false"))) {
 		return parsedRecord{outcome: recordUnparsed}
 	}
-	// PrefixRecord's subdir, url, md5 and sha256 are StringFields, which raise ValidationError for
-	// an object or an array (Field.validate in conda/auxlib/entity.py at 26.11.0), so conda cannot
-	// build the record, and this table does not list it.
-	for _, key := range []string{"subdir", "url", "md5", "sha256"} {
-		if raw := wanted[key]; len(raw) > 0 && (raw[0] == '{' || raw[0] == '[') {
-			return parsedRecord{outcome: recordUnparsed}
-		}
+	// conda list builds a PrefixRecord from every record of the environment, so a record with a
+	// field PrefixRecord cannot box, such as a subdir that is an object or a size that is a
+	// string, is one conda cannot list, and this table does not list it, see recordFieldsBoxable.
+	if !recordFieldsBoxable(wanted) {
+		return parsedRecord{outcome: recordUnparsed}
 	}
 	// Entity.__init__ reads the channel field's alias, schannel, only when channel is absent, and a
 	// null schannel then raises KeyError, as it looks up the channel key to decide whether to
