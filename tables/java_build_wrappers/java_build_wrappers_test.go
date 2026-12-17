@@ -306,7 +306,8 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		"gradle   bin gradle-8.4-bin def456 1 0 home .gradle/wrapper/dists",
 		"gradle   bin gradle-8.8-bin mno345 1 0 home .gradle/wrapper/dists",
 		"gradle  8.5  corp-gradle-8.5-a1b2 ghi789 1 1 home .gradle/wrapper/dists",
-		"gradle 8.5  bin gradle-8.5-bin  0 0 home .gradle/wrapper/dists",
+		// No wrapper names a directory NOT_A_HASH, so whether one reuses it is not known.
+		"gradle 8.5  bin gradle-8.5-bin   0 home .gradle/wrapper/dists",
 		"gradle 8.5 8.5 bin gradle-8.5-bin " + gradle85Hash + " 1 1 home .gradle/wrapper/dists",
 		"gradle 8.6  all gradle-8.6-all abc123 0 1 home .gradle/wrapper/dists",
 		// Without the launcher jar Gradle does not reuse the directory.
@@ -947,6 +948,25 @@ func TestAnUnreadLockIsUndecided(t *testing.T) {
 	if strings.Join(got, ",") != "aaa111  0,bbb222  0,ccc333 0 1" ||
 		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestGradleDirectoryNoWrapperNames: Gradle names a URL directory with the URL's MD5 in base 36,
+// with no leading zero, so a complete distribution under another name is no wrapper's, and
+// installed is NULL with its hash dropped.
+func TestGradleDirectoryNoWrapperNames(t *testing.T) {
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{}
+	for _, hash := range []string{"aaa111", "not-a-hash", "0abc"} {
+		layout[g+hash+"/gradle-8.5-bin.zip.lck"] = ""
+		layout[g+hash+"/gradle-8.5-bin.zip.ok"] = ""
+		maps.Copy(layout, gradleLib(t, g+hash+"/gradle-8.5", "8.5", "8.5"))
+	}
+	got, found := homeRows(t, layout, "distribution_hash", "distribution_version", "installed", "scan_complete")
+	if strings.Join(got, ",") != " 8.5  0, 8.5  0,aaa111 8.5 1 1" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") {
+		t.Errorf("rows = %q, warnings = %s", got, found)
 	}
 }
 

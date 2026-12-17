@@ -55,10 +55,11 @@ const (
 	maxHashEntries = 1000
 )
 
-// The hash grammars: Gradle's base-36 MD5, at most 25 characters, and Maven's, the 32-bit hash
+// The hash grammars: Gradle's base-36 MD5, at most 25 characters with no leading zero, as
+// BigInteger.toString(36) writes it, and Maven's, the 32-bit hash
 // in hexadecimal of the jar and of mvnw, or mvnw.cmd's SHA-256.
 var (
-	gradleHashRe  = regexp.MustCompile(`^[0-9a-z]{1,25}$`)
+	gradleHashRe  = regexp.MustCompile(`^(?:0|[1-9a-z][0-9a-z]{0,24})$`)
 	mavenHashRe   = regexp.MustCompile(`^([0-9a-f]{1,8}|[0-9a-f]{64})$`)
 	lowerSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -331,6 +332,11 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 			undecided = undecided || markerUndecided
 		}
 		entry.Installed = installedBit(ok && len(dirs) == 1 && launcher)
+		// Gradle names the directory with the URL's MD5 in base 36 (PathAssembler.getHash), so a
+		// directory with another name is no wrapper's, and whether one reuses it is not known.
+		if !gradleHashRe.MatchString(hash) {
+			undecided = true
+		}
 	}
 	if scan.stopped {
 		return
