@@ -104,10 +104,10 @@ func eachLine(data []byte, visit func(offset int, line []byte) bool) {
 // followed by the decoded suffix. It returns "" when text does not start with a tag or names a
 // handle with no prefix.
 func expandTag(text []byte, prefixes map[string]string) string {
-	if len(text) < 2 || text[0] != '!' {
+	if len(text) == 0 || text[0] != '!' {
 		return ""
 	}
-	if text[1] == '<' {
+	if len(text) > 1 && text[1] == '<' {
 		end := bytes.IndexByte(text, '>')
 		if end < 0 {
 			return ""

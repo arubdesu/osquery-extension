@@ -118,6 +118,10 @@ func TestParseConfigLists(t *testing.T) {
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
 		{"YAML directive then a comment", "%YAML 1.2#comment\n---\n" + "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + "[{id: a}]\n",
 			[]hookSpot{{"a", kindRemote, "example.com", "v1", "", ""}}},
+		// libyaml gives an empty plain scalar with the tag `!` no implicit resolution, so
+		// CSafeLoader constructs "", a string, at the end of the file too.
+		{"empty scalars with the non-specific tag", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: &e !<!> # c\n    language: system\n    alias: !",
+			[]hookSpot{{"a", kindLocal, "", "", "system", ""}}},
 		{"CR line endings", "repos:\r- repo: https://example.com/a\r  rev: v1\r  hooks:\r  - id: ! 'x'\r",
 			[]hookSpot{{"x", kindRemote, "example.com", "v1", "", ""}}},
 	} {
@@ -295,6 +299,11 @@ func TestParseConfigMalformed(t *testing.T) {
 		{"escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21%21str> a}]\n"},
 		{"half_escaped_verbatim_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<!%21str> a}]\n"},
 		{"escaped_suffix_local_tag", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !%21str a}]\n"},
+		// A quoted empty scalar with the tag `!` is resolved as null, and a `!` on the line after
+		// an anchor is the tag of the next key, so the anchored value is null.
+		{"quoted_empty_non_specific", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: ! ''\n    entry: a\n    language: system\n"},
+		{"anchored_empty_then_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: &x\n    ! : 1\n    entry: a\n    language: system\n"},
+		{"empty_then_tagged_key", "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: a\n    language: system\n    ? name\n    ! : 1\n"},
 		{"escaped_non_specific_int", "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: !<%21> '123'}]\n"},
 		{"verbatim_local_tag_after_anchor", "x: &x # c\n  !<!!map> {}\nrepos: []\n"},
 		{"yaml_version_past_nine_digits", "%YAML 1.0000000002\n---\nrepos: []\n"},

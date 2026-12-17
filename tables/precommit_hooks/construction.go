@@ -482,13 +482,15 @@ func (build *construction) tagOf(node *yaml.Node) string {
 		return tag
 	}
 	tag, isPlain := "!!str", plain(node)
-	if isPlain || build.nonSpecific(node) {
+	switch {
+	case isPlain && node.Value == "" && build.emptyNonSpecific(node):
+	case isPlain || build.nonSpecific(node):
 		tag = implicitTag(node.Value)
 	}
 	if len(node.Value) > longScalar {
 		build.tags[node] = tag
 		build.longTypings++
-	} else if !isPlain && node.Anchor != "" {
+	} else if (!isPlain || node.Value == "") && node.Anchor != "" {
 		build.tags[node] = tag
 	}
 	return tag
@@ -500,6 +502,43 @@ func (build *construction) tagOf(node *yaml.Node) string {
 // (parse_node: implicit is (True, False) when the tag is `!`).
 func (build *construction) nonSpecific(node *yaml.Node) bool {
 	return build.sourceTag(node) == "!"
+}
+
+// emptyNonSpecific reports whether an empty plain scalar is written with the non-specific tag `!`.
+// libyaml gives such a scalar no implicit resolution (parse_node in parser.c: implicit is 0 when
+// the node has a tag and no text), so CSafeLoader constructs it as the string "", where a plain
+// empty scalar with no tag is null. yaml.v3 places an empty scalar with no tag or anchor at the
+// token after it, which can be the tag of a mapping key that follows, so a tag followed by `:` is
+// not read, and after an anchor only a tag on the same line is. Such a scalar is read as null.
+func (build *construction) emptyNonSpecific(node *yaml.Node) bool {
+	build.sourceReads++
+	offset, ok := build.offsetOf(node.Line, node.Column)
+	if !ok {
+		return false
+	}
+	text := build.data[offset:]
+	if bytes.HasPrefix(text, []byte("&")) {
+		text = bytes.TrimLeft(text[bytesUntil(text, separators):], " \t")
+	}
+	if !bytes.HasPrefix(text, []byte("!")) {
+		return false
+	}
+	end := bytesUntil(text, separators)
+	if bytes.HasPrefix(bytes.TrimLeft(text[end:], " \t"), []byte(":")) {
+		return false
+	}
+	if build.prefixes == nil {
+		build.prefixes = tagPrefixes(build.data)
+	}
+	return expandTag(text[:end], build.prefixes) == "!"
+}
+
+// bytesUntil returns the offset of the first of chars in text, or the length of text.
+func bytesUntil(text []byte, chars string) int {
+	if end := bytes.IndexAny(text, chars); end >= 0 {
+		return end
+	}
+	return len(text)
 }
 
 // sourceTag returns the tag a node is written with as libyaml reads it (expandTag), or "".
