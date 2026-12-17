@@ -619,3 +619,35 @@ func TestADirectoryWithNoCondaMetaIsNotKept(t *testing.T) {
 		t.Errorf("env again: rows %+v, identities %+v, want it read once", rows, ids)
 	}
 }
+
+// TestANamedSystemPathNotReadForGetsNoSystemRow: a project_path constraint naming a path at a
+// system location that redaction would change, that is longer than any published project_path or
+// that is not clean gets no system row, as pkg/projectscan answers it, and nothing below the
+// location is opened for it.
+func TestANamedSystemPathNotReadForGetsNoSystemRow(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join("opt", "miniconda3")
+	systemAt(t, root, base)
+	named := filepath.Join(root, base)
+	writeRecord(t, named, "conda", "26.11.0", "py312hca03da5_0")
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	separator := string(filepath.Separator)
+	token := filepath.Join(named, envsDir, "ghp_"+strings.Repeat("a", 36))
+	long := filepath.Join(named, envsDir, strings.Repeat("a", 1100))
+	unclean := named + separator + envsDir + separator + ".."
+	for _, path := range []string{token, long, unclean} {
+		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", path))
+		for _, r := range rows {
+			if strings.Contains(r["project_path"], "ghp_") || len(r["project_path"]) > 1024 ||
+				strings.Contains(r["warning"], "envs directory") || r["package_name"] != "" {
+				t.Errorf("%.60s: row %v, want no system row", path, r)
+			}
+		}
+	}
+	if got := newQuery(map[string]struct{}{token: {}, long: {}, unclean: {}, named: {}}).pathFilter; !reflect.DeepEqual(got, map[string]struct{}{named: {}}) {
+		t.Errorf("pathFilter = %v, want only the clean, unredacted path", got)
+	}
+}

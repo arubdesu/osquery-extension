@@ -13,6 +13,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
 // Discovery finds conda environments without walking a directory tree, at three kinds of place:
@@ -179,9 +180,36 @@ type query struct {
 	out budget
 }
 
+// newQuery returns the state of a query whose project_path constraint is pathFilter. Only the named
+// paths a published project_path can equal are kept, see publishableNamedPath, so a path the scan
+// does not read for is neither opened nor answered with a system row carrying it.
 func newQuery(pathFilter map[string]struct{}) *query {
-	return &query{pathFilter: pathFilter,
+	var kept map[string]struct{}
+	if pathFilter != nil {
+		kept = make(map[string]struct{}, len(pathFilter))
+		for path := range pathFilter {
+			if publishableNamedPath(path) {
+				kept[path] = struct{}{}
+			}
+		}
+	}
+	return &query{pathFilter: kept,
 		out: budget{rows: scanner.MaxRows, bytes: scanner.MaxOutputBytes}}
+}
+
+// publishableNamedPath reports whether a path a project_path constraint names is one pkg/projectscan
+// reads for: absolute, clean, on Windows not starting with two separators, unchanged by redaction
+// and no longer than devclients.MaxProjectPathLen (namedPathForm and DiscoverWithin in
+// pkg/projectscan). pkg/projectscan answers each other named path itself, with no row for one
+// redaction would change or that is too long, and project_path_not_published_form for the rest.
+// A system row carrying such a path would publish what redaction exists to remove, or a second
+// answer that contradicts that one.
+func publishableNamedPath(path string) bool {
+	doubleSeparator := runtime.GOOS == "windows" &&
+		(strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//"))
+	return len(path) <= devclients.MaxProjectPathLen && filepath.IsAbs(path) &&
+		filepath.Clean(path) == path && !doubleSeparator &&
+		redact.Secret(redact.Path(path)) == path
 }
 
 // identities returns the environments read for the account scope is about, starting a new set

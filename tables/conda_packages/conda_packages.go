@@ -23,7 +23,8 @@
 // a query, a fragment, `/t/` anywhere or a `t` segment, where an anaconda.org token goes, and is
 // otherwise counted as a dropped value. The project and environment paths have no grammar, because a user names
 // their directories, and follow the rule pkg/projectscan applies to project_path. The warning
-// rows about a path a project_path constraint names contain that path as the query wrote it.
+// rows about a path a project_path constraint names contain that path as the query wrote it, and
+// only a path pkg/projectscan reads for, which redaction leaves unchanged, gets one here.
 package conda_packages
 
 import (
