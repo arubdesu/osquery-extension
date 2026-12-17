@@ -1084,9 +1084,12 @@ func tomlDecodeBytes(data []byte) int {
 			lineStart, afterEquals = true, false
 			continue
 		case '#':
+			// A comment is not part of the key the decoder builds, as white space is not.
+			start := index
 			for index+1 < len(data) && data[index+1] != '\n' {
 				index++
 			}
+			blank += index - start + 1
 			continue
 		case '"', '\'':
 			end := skipTOMLString(data, index)

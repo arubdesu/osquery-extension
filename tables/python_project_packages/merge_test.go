@@ -3033,3 +3033,14 @@ func TestPipenvFalsySources(t *testing.T) {
 		}
 	}
 }
+
+// TestTOMLDecodeBytesInlineComment: a comment before a key in an inline table costs only its
+// bytes and its line, not the key's path cost for every value under the key.
+func TestTOMLDecodeBytesInlineComment(t *testing.T) {
+	comment := "# " + strings.Repeat("c", 32<<10) + "\n"
+	values := "a = [" + strings.Repeat("{}, ", 1500) + "] }\n"
+	plain, commented := tomlDecodeBytes([]byte("x = { "+values)), tomlDecodeBytes([]byte("x = { "+comment+values))
+	if want := plain + tomlFileByteCost*len(comment) + tomlLineBytes; commented != want {
+		t.Errorf("estimate %d with the comment, want %d", commented, want)
+	}
+}
