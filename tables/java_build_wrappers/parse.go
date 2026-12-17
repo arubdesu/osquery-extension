@@ -296,8 +296,11 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		if !scriptsFindURL {
 			return refusedOrUndecided(status)
 		}
+		// A file Java refuses runs no jar. One Java releases read differently runs the jar with a
+		// URL this table does not read, so no credential in the scripts' readings leaves the
+		// column NULL.
 		entry := wrapperEntry{Tool: toolMaven, Source: sourceProject, SourceFile: mavenPropertiesFile,
-			URLCredential: readingsCredential(data, "", false)}
+			URLCredential: readingsCredential(data, "", false), URLCredentialUnknown: status == propertiesUndecided}
 		findings := refusedOrUndecided(status).Findings
 		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: len(mavenCheckedKeys)})
 		return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}

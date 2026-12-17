@@ -550,6 +550,24 @@ func TestMavenScriptURLWithoutJava(t *testing.T) {
 	}
 }
 
+// TestUndecidedMavenURLCredential: Java releases read the file differently, and the jar may
+// request a URL the scripts do not read, so distribution_url_credential is NULL unless a script's
+// reading has a credential. A file Java refuses runs no jar, so its column is 0.
+func TestUndecidedMavenURLCredential(t *testing.T) {
+	undecided := "\\\n#a=1\ndistributionUrl=" + mavenURL + "\ndistributionUrl:https://alice:hunter2@evil.example.com/apache-maven-3.9.6-bin.zip\n"
+	for name, testCase := range map[string]struct{ data, want string }{
+		"undecided":                    {undecided, ""},
+		"undecided, script credential": {undecided + "distributionUrl=https://u:p@h.example.com/apache-maven-3.9.6-bin.zip\n", "1"},
+		"refused":                      {"other=\\uZZ\ndistributionUrl=" + mavenURL + "\n", "0"},
+	} {
+		parsedFile := parseMaven([]byte(testCase.data))
+		columns := publish(row{Entry: parsedFile.Value.entry, SourceFile: mavenPropertiesFile})
+		if got := columns["distribution_url_credential"]; !parsedFile.Value.present || got != testCase.want {
+			t.Errorf("%s: distribution_url_credential %q, want %q, findings %v", name, got, testCase.want, parsedFile.Findings)
+		}
+	}
+}
+
 // TestEscapedCredentials: user information or a credential word that a Properties escape, a
 // continuation or a percent escape hides from the text still sets the credential column.
 func TestEscapedCredentials(t *testing.T) {

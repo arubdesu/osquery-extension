@@ -47,15 +47,18 @@ type wrapperEntry struct {
 	DistributionType, DistributionName string
 	Host, Hash                         string
 	URLCredential                      bool
-	DistributionSHA256Recorded         string
-	DistributionSHA256                 string
-	ValidateURL                        string
-	JarSHA256                          string
-	WrapperSHA256Recorded              string
-	WrapperSHA256                      string
-	WrapperVersion                     string
-	Installed                          string
-	Source, SourceFile                 string
+	// URLCredentialUnknown is set when a reader may request a URL this table cannot read, so
+	// distribution_url_credential is NULL unless another reading has a credential.
+	URLCredentialUnknown       bool
+	DistributionSHA256Recorded string
+	DistributionSHA256         string
+	ValidateURL                string
+	JarSHA256                  string
+	WrapperSHA256Recorded      string
+	WrapperSHA256              string
+	WrapperVersion             string
+	Installed                  string
+	Source, SourceFile         string
 }
 
 // Listed reports whether the entry describes a wrapper or distribution.
@@ -202,7 +205,9 @@ func publish(r row) map[string]string {
 	columns["distribution_sha256_recorded"] = ""
 	columns["wrapper_sha256_recorded"] = ""
 	if columns["source"] == sourceProject {
-		columns["distribution_url_credential"] = utils.BoolToIntString(entry.URLCredential)
+		if entry.URLCredential || !entry.URLCredentialUnknown {
+			columns["distribution_url_credential"] = utils.BoolToIntString(entry.URLCredential)
+		}
 		// A Maven key the readers disagree on leaves its recorded column NULL.
 		columns["distribution_sha256_recorded"] = projectscan.ClosedValue(
 			entry.DistributionSHA256Recorded, allowedBits)
