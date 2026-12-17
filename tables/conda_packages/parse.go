@@ -110,14 +110,22 @@ type parsedRecord struct {
 	entry         condaEntry
 	outcome       recordOutcome
 	droppedValues int
+	// subdirMissing is a record that states no subdir, or a null one.
+	subdirMissing bool
 }
+
+// utf8BOM is the byte order mark json.loads skips at the start of a UTF-8 document it is given as
+// bytes (detect_encoding in Lib/json/__init__.py returns utf-8-sig for it).
+var utf8BOM = []byte("\xef\xbb\xbf")
 
 // parseRecord reads one package record, fileName being its name in conda-meta. Each member is
 // visited without decoding the others, so a record's large files and paths_data cost one scan for
 // where they end and nothing more. A repeated key keeps its last value, as json.loads does.
 func parseRecord(fileName string, data []byte) parsedRecord {
-	// json.loads reads the bytes as UTF-8 here, and a record that is not raises
-	// UnicodeDecodeError.
+	// conda passes the record's bytes to json.loads, which skips one leading UTF-8 byte order
+	// mark and reads the rest as UTF-8. A record that is not UTF-8 raises UnicodeDecodeError, or is
+	// decoded as UTF-16 or UTF-32, which this table does not read.
+	data = bytes.TrimPrefix(data, utf8BOM)
 	if !utf8.Valid(data) || jsonTooDeep(data) || !json.Valid(data) {
 		return parsedRecord{outcome: recordUnparsed}
 	}
@@ -142,14 +150,17 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		return parsedRecord{outcome: recordUnparsed}
 	}
 	parts := [3]string{stem[:cutVersion], stem[cutVersion+1 : cut], stem[cut+1:]}
-	var stated [3]string
-	for index, key := range []string{"name", "version", "build"} {
-		raw := wanted[key]
-		if raw == nil {
+	// conda builds the tuple of all three values before it compares it with the file name's, so a
+	// record without one of the keys raises KeyError whatever the others state.
+	for _, key := range []string{"name", "version", "build"} {
+		if wanted[key] == nil {
 			return parsedRecord{outcome: recordUnparsed}
 		}
+	}
+	var stated [3]string
+	for index, key := range []string{"name", "version", "build"} {
 		// A value that is not a string, null included, never equals the file name's part.
-		value, isString := jsonString(raw)
+		value, isString := jsonString(wanted[key])
 		if !isString || value != parts[index] {
 			return parsedRecord{outcome: recordIgnored}
 		}
@@ -180,13 +191,15 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 			drop()
 		}
 	}
-	if raw := wanted["subdir"]; !jsonNull(raw) {
-		subdir, isString := jsonString(raw)
-		if isString && validSubdir(subdir) {
-			result.entry.Subdir = subdir
-		} else {
-			drop()
-		}
+	// conda derives an absent subdir from the download URL or the legacy platform and arch keys
+	// (SubdirField in conda/models/records.py at 26.11.0), and raises for a null one. Neither is
+	// reported, and the record is counted, so its environment is not complete.
+	if raw := wanted["subdir"]; jsonNull(raw) {
+		result.subdirMissing = true
+	} else if subdir, isString := jsonString(raw); isString && validSubdir(subdir) {
+		result.entry.Subdir = subdir
+	} else {
+		drop()
 	}
 	if raw := wanted["url"]; !jsonNull(raw) {
 		location, isString := jsonString(raw)
@@ -243,7 +256,7 @@ func validBuild(build string) bool {
 }
 
 func validSubdir(subdir string) bool {
-	return len(subdir) <= maxSubdirLen && subdirRe.MatchString(subdir)
+	return len(subdir) <= maxSubdirLen && subdirRe.MatchString(subdir) && credentialFree(subdir)
 }
 
 // validRecordFile reports whether a record's file name can be reported: the name, version and
@@ -313,6 +326,9 @@ func validHost(host string) bool {
 		return false
 	}
 	name, port, hasPort := strings.Cut(host, ":")
+	if len(name) > maxHostLen {
+		return false
+	}
 	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
 		return false
 	}
@@ -388,11 +404,11 @@ var (
 //
 // A revision's tool is mamba when its conda version is libmambaCondaVersion, which only libmamba
 // writes, so mamba 2 or micromamba. Otherwise conda's History class wrote it, which conda and
-// mamba 1 both use, and the tool is the one the command's words name: each space-separated word's
-// last path component, without `.exe` or `-script.py`, that is conda, mamba or micromamba. The
-// command is argv joined by spaces, so a program path with a space in it splits into words, and a
-// command whose words name both conda and a mamba is left undetermined rather than guessed, as is
-// one that names neither, such as a script run by its interpreter.
+// mamba 1 both use, and the tool is the one the program, argv[0], names: its last path component,
+// without `.exe` or `-script.py`, when that is conda, mamba or micromamba. The command is argv
+// joined by spaces, so a program path with a space in it cannot be split from its arguments, and
+// a command in which argv[0] could name either conda or a mamba is left undetermined rather than
+// guessed, as is one whose first word names neither, such as conda-env or conda-build.
 func parseHistory(data []byte) historyResult {
 	type mention struct {
 		revision int
@@ -448,27 +464,55 @@ func revisionTool(cmd, version string) string {
 	if !versionNum.MatchString(version) {
 		return ""
 	}
+	cmd = strings.TrimSpace(cmd)
+	// The program is argv[0], which conda's own reading of the line takes as the first word
+	// (History._parse_comment_line in conda/history.py at 26.11.0). Each longer run of words could
+	// be argv[0] too, a program path with a space in it, so a run whose last path component names
+	// a different tool leaves the revision undetermined. A later word that is only an argument,
+	// such as the environment name in `conda-env create -n mamba`, has a path before it in the
+	// same run and never names a tool on its own.
 	found := ""
-	for _, word := range strings.Fields(cmd) {
-		if cut := strings.LastIndexAny(word, `/\`); cut >= 0 {
-			word = word[cut+1:]
-		}
-		word = strings.TrimSuffix(strings.TrimSuffix(word, ".exe"), "-script.py")
-		tool := ""
-		switch word {
-		case "conda":
-			tool = linkedByConda
-		case "mamba", "micromamba":
-			tool = linkedByMamba
-		default:
+	for end := 0; end <= len(cmd); end++ {
+		if end < len(cmd) && cmd[end] != ' ' && cmd[end] != '\t' {
 			continue
 		}
-		if found != "" && found != tool {
+		if end == 0 || cmd[end-1] == ' ' || cmd[end-1] == '\t' {
+			continue
+		}
+		tool := programTool(cmd[:end])
+		if found == "" && tool == "" {
+			// The first word names no tool, so the program is not one of them, or its path has a
+			// space in it and is not established.
 			return ""
 		}
-		found = tool
+		if tool != "" && tool != found {
+			if found != "" {
+				return ""
+			}
+			found = tool
+		}
 	}
 	return found
+}
+
+// programTool is the tool a program path names: its last path component, without `.exe` or
+// `-script.py`, when that is conda, mamba or micromamba. `python -m conda` makes argv[0] the
+// module's `conda/__main__.py`, and its directory then names the tool.
+func programTool(program string) string {
+	if parent, isMain := strings.CutSuffix(program, "__main__.py"); isMain &&
+		(strings.HasSuffix(parent, "/") || strings.HasSuffix(parent, `\`)) {
+		program = parent[:len(parent)-1]
+	}
+	if cut := strings.LastIndexAny(program, `/\`); cut >= 0 {
+		program = program[cut+1:]
+	}
+	switch strings.TrimSuffix(strings.TrimSuffix(program, ".exe"), "-script.py") {
+	case "conda":
+		return linkedByConda
+	case "mamba", "micromamba":
+		return linkedByMamba
+	}
+	return ""
 }
 
 // parseEnvironmentsList returns the prefixes ~/.conda/environments.txt records, one per line, as

@@ -1,0 +1,292 @@
+package conda_packages
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// systemAt points the system locations at rels below root for one test.
+func systemAt(t *testing.T, root string, rels ...string) {
+	t.Helper()
+	saved := systemLocations
+	systemLocations = func() (string, []string) { return root, rels }
+	t.Cleanup(func() { systemLocations = saved })
+}
+
+// probeWith substitutes the storage probe for one test.
+func probeWith(t *testing.T, probe func(root, rel string) error) {
+	t.Helper()
+	saved := seams
+	seams.ProbeProject = probe
+	t.Cleanup(func() { seams = saved })
+}
+
+// TestAnEnvironmentFoundTwiceIsReadOnce: an environment pixi keeps in a recorded project and
+// environments.txt records is listed once, under the project, and a prefix environments.txt
+// writes in another case than a base location is read once where the volume ignores case.
+func TestAnEnvironmentFoundTwiceIsReadOnce(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "app")
+	env := filepath.Join(project, ".pixi", "envs", "default")
+	writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	base := filepath.Join(home, "miniforge3")
+	writeRecord(t, base, "zlib", "1.3.1", "h8359307_2")
+	listed := []string{env}
+	otherCase := filepath.Join(home, "Miniforge3")
+	if _, err := os.Stat(otherCase); err == nil {
+		listed = append(listed, otherCase)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), strings.Join(listed, "\n"))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"openssl@3.4.0 project  1", "zlib@1.3.1 home_location  1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %q, want %q", got, want)
+	}
+}
+
+// TestPixiMarkerMustBePixis: a conda-meta/pixi that is a directory, or a file that is not pixi's
+// EnvironmentFile, does not establish pixi.
+func TestPixiMarkerMustBePixis(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dirMarker := filepath.Join(home, ".conda", "envs", "dir")
+	writeRecord(t, dirMarker, "openssl", "3.4.0", "h39f12f2_0")
+	if err := os.MkdirAll(filepath.Join(dirMarker, condaMetaDir, pixiMarker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(home, ".conda", "envs", "other")
+	writeRecord(t, other, "zlib", "1.3.1", "h8359307_2")
+	testutil.WriteFile(t, filepath.Join(other, condaMetaDir, pixiMarker), `{"environment_name": "x"}`)
+	marked := filepath.Join(home, ".conda", "envs", "marked")
+	writeRecord(t, marked, "tk", "8.6.13", "h5083fa2_1")
+	testutil.WriteFile(t, filepath.Join(marked, condaMetaDir, pixiMarker), pixiMarkerJSON)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := packages(rows)
+	want := []string{"tk@8.6.13 home_location pixi 1", "zlib@1.3.1 home_location  1"}
+	if len(got) != 3 || got[0] != "openssl@3.4.0 home_location  0" || !reflect.DeepEqual(got[1:], want) {
+		t.Errorf("packages = %q, want openssl undetermined and incomplete, then %q", got, want)
+	}
+}
+
+// TestSystemEnvironmentsPastTheCapAreReported: a system location with more environments than
+// one location reads reports the cap.
+func TestSystemEnvironmentsPastTheCapAreReported(t *testing.T) {
+	noSystem(t)
+	root := t.TempDir()
+	base := filepath.Join("opt", "miniconda3")
+	systemAt(t, root, base)
+	writeRecord(t, filepath.Join(root, base), "conda", "26.11.0", "py312hca03da5_0")
+	for index := range maxEnvironmentsPerHome {
+		if err := os.MkdirAll(filepath.Join(root, base, envsDir, "e"+strconv.Itoa(index)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "more conda environments") {
+		t.Errorf("warnings = %q, want the environments cap", got)
+	}
+}
+
+// TestAConstraintIsAppliedBeforeTheEnvironmentCap: an environment a project_path constraint names
+// is read though unrelated environments in the home fill the cap.
+func TestAConstraintIsAppliedBeforeTheEnvironmentCap(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	for index := range maxEnvironmentsPerHome {
+		if err := os.MkdirAll(filepath.Join(home, "miniforge3", envsDir, "e"+strconv.Itoa(index)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded := filepath.Join(home, "work", "proj", ".conda")
+	writeRecord(t, recorded, "nodejs", "22.11.0", "h08fde81_0")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), recorded)
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", recorded))
+	want := []string{"nodejs@22.11.0 environments_list  1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("packages = %q, warnings %q, want %q and no warning", got, warnings(rows), want)
+	}
+}
+
+// TestRecordsStopAtTheOutputCap: the records of an environment are read only until one row past
+// the output caps was collected, and the rows read are incomplete.
+func TestRecordsStopAtTheOutputCap(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "many")
+	for index := range 5 {
+		writeRecord(t, env, "p"+strconv.Itoa(index), "1.0", "0")
+	}
+	out := budget{rows: 1, bytes: maxOutputBytes}
+	rows, stopped := environmentRows(home, "", fsscan.ClassNone,
+		environment{rel: filepath.Join(".conda", "envs", "many"), abs: env, source: sourceHomeLocation},
+		func() bool { return true }, &identities{}, &out)
+	if stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete || !out.full() {
+		t.Errorf("rows = %+v, stopped %v, budget %+v, want two incomplete rows and a full budget",
+			rows, stopped, out)
+	}
+}
+
+// TestTwoRecordsOfOneNameAreIncomplete: two records stating one package name are both listed,
+// neither complete, with a finding, as which one conda keeps depends on the directory's order.
+func TestTwoRecordsOfOneNameAreIncomplete(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "twice")
+	writeRecord(t, env, "openssl", "3.3.2", "h0_0")
+	writeRecord(t, env, "openssl", "3.4.0", "h0_0")
+	writeRecord(t, filepath.Join(home, ".conda", "envs", "once"), "zlib", "1.3.1", "h8359307_2")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"openssl@3.3.2 home_location  0", "openssl@3.4.0 home_location  0",
+		"zlib@1.3.1 home_location  1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %q, want %q", got, want)
+	}
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "same package name") ||
+		!strings.HasSuffix(got[0], "[count=2]") {
+		t.Errorf("warnings = %q, want one same-name finding counting two", got)
+	}
+}
+
+// TestAMissingSubdirIsCounted: a record without a subdir, which conda derives, leaves its
+// environment incomplete.
+func TestAMissingSubdirIsCounted(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "old")
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "openssl-3.4.0-h0_0.json"),
+		`{"name": "openssl", "version": "3.4.0", "build": "h0_0", "channel": "conda-forge",
+		  "url": "https://conda.anaconda.org/conda-forge/noarch/openssl-3.4.0-h0_0.conda"}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" {
+		t.Errorf("packages = %q, want openssl incomplete", got)
+	}
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "state no subdir") {
+		t.Errorf("warnings = %q, want the missing subdir", got)
+	}
+}
+
+// TestEachDirectoryIsProbedBeforeItIsListed: an envs directory and a conda-meta on a network
+// filesystem unlike the home are reported and not listed, and a system base a constraint does not
+// concern is not probed.
+func TestEachDirectoryIsProbedBeforeItIsListed(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, name := range []string{"env0", "env1", "env2"} {
+		writeRecord(t, filepath.Join(home, "miniforge3", envsDir, name), "zlib", "1.3.1", "h8359307_2")
+	}
+	remoteMeta := filepath.Join(home, ".conda", "envs", "tools")
+	writeRecord(t, remoteMeta, "ripgrep", "14.1.1", "h0716509_0")
+	var probed []string
+	probeWith(t, func(root, rel string) error {
+		probed = append(probed, rel)
+		if rel == filepath.Join("miniforge3", envsDir) ||
+			rel == filepath.Join(".conda", "envs", "tools", condaMetaDir) {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return fsscan.ProbeProjectDir(root, rel)
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 0 {
+		t.Errorf("packages = %q, want none", got)
+	}
+	var elsewhere []string
+	for _, r := range rows {
+		if strings.Contains(r["warning"], "network or userspace filesystem") {
+			elsewhere = append(elsewhere, r["project_path"])
+		}
+	}
+	want := []string{filepath.Join(home, "miniforge3", envsDir), remoteMeta}
+	if !reflect.DeepEqual(elsewhere, want) {
+		t.Errorf("stored elsewhere at %q, want %q", elsewhere, want)
+	}
+
+	root := t.TempDir()
+	systemAt(t, root, filepath.Join("opt", "anaconda3"), filepath.Join("opt", "miniconda3"))
+	writeRecord(t, filepath.Join(root, "opt", "miniconda3"), "conda", "26.11.0", "py312hca03da5_0")
+	probed = nil
+	rows = run(t, roster(map[string]string{"alice": home}),
+		constrained("project_path", filepath.Join(root, "opt", "miniconda3")))
+	if got := packages(rows); len(got) != 1 {
+		t.Errorf("packages = %q, want conda", got)
+	}
+	for _, rel := range probed {
+		if strings.Contains(rel, "anaconda3") {
+			t.Errorf("probed %s, which the constraint does not concern", rel)
+		}
+	}
+}
+
+// TestANamedSystemLocationThatIsALinkHasOneWarning: a project_path constraint naming a system
+// location that is a symbolic link has the refused link as its only warning.
+func TestANamedSystemLocationThatIsALinkHasOneWarning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	root := t.TempDir()
+	systemAt(t, root, filepath.Join("opt", "miniconda3"))
+	real := filepath.Join(root, "real")
+	writeRecord(t, real, "conda", "26.11.0", "py312hca03da5_0")
+	if err := os.MkdirAll(filepath.Join(root, "opt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(root, "opt", "miniconda3")
+	if err := os.Symlink(real, base); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", base))
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "symbolic link") {
+		t.Errorf("warnings = %q, want only the refused link", got)
+	}
+}
+
+// TestWindowsDefaultLocations: the domain account installs in %LOCALAPPDATA% and conda's envs
+// directory there are read on Windows.
+func TestWindowsDefaultLocations(t *testing.T) {
+	bases := strings.Join(homeBasesFor("windows"), "\n")
+	for _, name := range []string{"anaconda3", "mambaforge", "miniconda3", "miniforge3"} {
+		if !strings.Contains(bases, filepath.Join("AppData", "Local", name)) {
+			t.Errorf("Windows home bases %q lack AppData/Local/%s", bases, name)
+		}
+	}
+	if dirs := homeEnvsDirsFor("windows"); !reflect.DeepEqual(dirs[len(dirs)-1],
+		filepath.Join("AppData", "Local", "conda", "conda", "envs")) {
+		t.Errorf("Windows envs dirs = %q, want conda's local application data envs last", dirs)
+	}
+	if strings.Contains(strings.Join(homeBasesFor("darwin"), "\n"), "AppData") {
+		t.Error("macOS home bases include a Windows location")
+	}
+}
+
+// TestOutsideHomeWarningSaysWhatIsRead: a prefix environments.txt records outside the home is
+// reported as not read, without claiming a system row lists it.
+func TestOutsideHomeWarningSaysWhatIsRead(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	shared := filepath.Join(filepath.Dir(home), "shared", "env")
+	writeRecord(t, shared, "openssl", "3.4.0", "h0_0")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), shared)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || strings.Contains(got[0], "listed with no user") ||
+		!strings.Contains(got[0], "not read for it") {
+		t.Errorf("warnings = %q, want the prefix outside the home as not read", got)
+	}
+}

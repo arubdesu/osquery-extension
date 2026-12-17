@@ -145,6 +145,10 @@ func TestListsHomeEnvironments(t *testing.T) {
 	}
 }
 
+// pixiMarkerJSON is the EnvironmentFile pixi writes as conda-meta/pixi.
+const pixiMarkerJSON = `{"manifest_path": "/Users/alice/app/pixi.toml", "environment_name": "default",
+  "pixi_version": "0.87.0", "environment_lock_file_hash": "0000000000000000"}`
+
 // TestListsPixiEnvironmentsInProjects: a recorded project's .pixi/envs environments are listed
 // with the project as project_path, linked by pixi when pixi's marker is there and its history
 // has no revision, and undetermined once conda added a revision.
@@ -154,11 +158,11 @@ func TestListsPixiEnvironmentsInProjects(t *testing.T) {
 	project := filepath.Join(home, "app")
 	fresh := filepath.Join(project, ".pixi", "envs", "default")
 	writeRecord(t, fresh, "cuda-version", "12.6", "h7480c83_3")
-	testutil.WriteFile(t, filepath.Join(fresh, condaMetaDir, pixiMarker), `{"environment_name":"default"}`)
+	testutil.WriteFile(t, filepath.Join(fresh, condaMetaDir, pixiMarker), pixiMarkerJSON)
 	testutil.WriteFile(t, filepath.Join(fresh, historyFile), "// not relevant for pixi but for `conda run -p`")
 	changed := filepath.Join(project, ".pixi", "envs", "test")
 	writeRecord(t, changed, "pytest", "8.3.4", "pyhd8ed1ab_1")
-	testutil.WriteFile(t, filepath.Join(changed, condaMetaDir, pixiMarker), `{}`)
+	testutil.WriteFile(t, filepath.Join(changed, condaMetaDir, pixiMarker), pixiMarkerJSON)
 	testutil.WriteFile(t, filepath.Join(changed, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
 		"# cmd: conda install -p . pytest\n# conda version: 26.11.0\n+conda-forge/noarch::pytest-8.3.4-pyhd8ed1ab_1\n")
 	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
@@ -190,7 +194,7 @@ func TestEnvironmentFindingsMarkItIncomplete(t *testing.T) {
 		`{"name": "zlib", "version": "1.3.1", "build": "h8359307_2"}`)
 	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "xz-5.6.3-h0_0.json"), `{"name": "xz",`)
 	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "tk-8.6.13-h0_0.json"),
-		`{"name": "tk", "version": "8.6.13", "build": "h0_0", "md5": "NOTHEX"}`)
+		`{"name": "tk", "version": "8.6.13", "build": "h0_0", "subdir": "osx-arm64", "md5": "NOTHEX"}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{"tk@8.6.13 home_location  0", "zlib@1.3.1 home_location  0"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
@@ -283,14 +287,14 @@ func TestAStopLeavesTheEnvironmentIncomplete(t *testing.T) {
 	}
 	rows, stopped := environmentRows(home, "", fsscan.ClassNone,
 		environment{rel: filepath.Join(".conda", "envs", "many"), abs: env, source: sourceHomeLocation},
-		func() bool { return true })
+		func() bool { return true }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
 	if stopped || len(rows) != 3 {
 		t.Fatalf("rows = %+v, stopped %v, want three listed", rows, stopped)
 	}
 	calls := 0
 	rows, stopped = environmentRows(home, "", fsscan.ClassNone,
 		environment{rel: filepath.Join(".conda", "envs", "many"), abs: env, source: sourceHomeLocation},
-		func() bool { calls++; return calls <= 3 })
+		func() bool { calls++; return calls <= 6 }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("stopped after one record: rows = %+v, stopped %v, want one incomplete row", rows, stopped)
 	}

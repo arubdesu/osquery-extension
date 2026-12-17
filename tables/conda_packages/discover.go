@@ -2,12 +2,15 @@ package conda_packages
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -38,6 +41,8 @@ const (
 	// pixiMarker is the file pixi writes in each environment it installs, its EnvironmentFile
 	// (ENVIRONMENT_FILE_NAME in crates/pixi_consts/src/consts.rs at pixi v0.87.0).
 	pixiMarker = "pixi"
+	// pixiMarkerFile is the marker relative to the environment, the file a finding about it names.
+	pixiMarkerFile = condaMetaDir + "/" + pixiMarker
 	// envsDir is the directory of named environments under a base installation.
 	envsDir = "envs"
 )
@@ -59,7 +64,9 @@ const (
 	// maxMetaEntries bounds the entries read in one conda-meta directory, and
 	// maxRecordsPerEnvironment the package records read from them. A full Anaconda
 	// distribution's base environment has about 550 packages.
-	maxMetaEntries           = 20000
+	maxMetaEntries = 20000
+	// maxMarkerSize bounds the read of pixi's marker, a JSON object of a few hundred bytes.
+	maxMarkerSize            = 1 << 20
 	maxRecordsPerEnvironment = 10000
 	// maxEnvironmentDirs bounds the entries read in one envs directory.
 	maxEnvironmentDirs = 1000
@@ -75,25 +82,41 @@ const (
 // homeBases are the base installations read in each home, relative to it: where the Miniconda,
 // Anaconda, Miniforge and Mambaforge installers put one by default for a single user, `~/<name>`
 // from the shell installers and `~/opt/<name>` from a package installer built with
-// `default_location_pkg: opt` (CONSTRUCT.md in conda/constructor at 3.18.0), micromamba 1's root
-// prefix, ~/micromamba, and micromamba 2's, ~/.local/share/mamba or %APPDATA%\mamba on Windows
-// (get_root_prefix in libmamba/src/api/configuration.cpp and user_data_dir in
-// libmamba/src/util/environment.cpp at mamba 2.10.0). Each base and each environment in its envs
-// directory are read.
-func homeBases() []string {
+// `default_location_pkg: opt`, and on Windows `%LOCALAPPDATA%\<name>`, the default for a domain
+// account (default_prefix and default_prefix_domain_user in CONSTRUCT.md in conda/constructor at
+// 3.18.0), micromamba 1's root prefix, ~/micromamba, and micromamba 2's, ~/.local/share/mamba or
+// %APPDATA%\mamba on Windows (get_root_prefix in libmamba/src/api/configuration.cpp and
+// user_data_dir in libmamba/src/util/environment.cpp at mamba 2.10.0). Each base and each
+// environment in its envs directory are read.
+func homeBases() []string { return homeBasesFor(runtime.GOOS) }
+
+// homeBasesFor is homeBases for the operating system goos, so a test asserts the Windows locations
+// on every host.
+func homeBasesFor(goos string) []string {
 	bases := []string{"anaconda3", "mambaforge", "micromamba", "miniconda3", "miniforge3",
 		filepath.Join("opt", "anaconda3"), filepath.Join("opt", "miniconda3")}
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
+		for _, name := range []string{"anaconda3", "mambaforge", "miniconda3", "miniforge3"} {
+			bases = append(bases, filepath.Join("AppData", "Local", name))
+		}
 		return append(bases, filepath.Join("AppData", "Roaming", "mamba"))
 	}
 	return append(bases, filepath.Join(".local", "share", "mamba"))
 }
 
 // homeEnvsDirs are directories of environments read in each home, relative to it: conda's
-// envs directory in the home, ~/.conda/envs (context.envs_dirs in conda/base/context.py at
-// 26.11.0), and pixi global's, ~/.pixi/envs.
-func homeEnvsDirs() []string {
-	return []string{filepath.Join(".conda", "envs"), filepath.Join(".pixi", "envs")}
+// envs directory in the home, ~/.conda/envs, and on Windows its envs directory in the user's
+// local application data, %LOCALAPPDATA%\conda\conda\envs (mockable_context_envs_dirs in
+// conda/base/context.py at 26.11.0, user_data_dir("conda", "conda") in platformdirs), and pixi
+// global's, ~/.pixi/envs.
+func homeEnvsDirs() []string { return homeEnvsDirsFor(runtime.GOOS) }
+
+func homeEnvsDirsFor(goos string) []string {
+	dirs := []string{filepath.Join(".conda", "envs"), filepath.Join(".pixi", "envs")}
+	if goos == "windows" {
+		dirs = append(dirs, filepath.Join("AppData", "Local", "conda", "conda", "envs"))
+	}
+	return dirs
 }
 
 // systemLocations returns the system locations read. Tests replace it, as they cannot write
@@ -125,16 +148,15 @@ func defaultSystemLocations() (root string, rels []string) {
 // mount and a cloud placeholder cannot be created in a test.
 var seams = projectscan.DefaultSeams()
 
-// scanner is the scan of each account's projects and home. It reads no file at a project root:
-// a project's environments are listed by projectRows, and the home's by homeRows.
+// scanner is the scan of each account's projects and home. It reads no file at a project root.
+// generate gives each query a copy whose ProjectRows and HomeRows share that query's state, see
+// query: a project's environments are listed by projectRows, and the home's by homeRows.
 var scanner = projectscan.Scanner[condaEntry, struct{}, struct{}]{
 	MaxRows:        maxRows,
 	MaxOutputBytes: maxOutputBytes,
 	Seams:          func() projectscan.Seams { return seams },
 	Build:          func(devclients.Project, []struct{}) []row { return nil },
 	Publish:        publish,
-	ProjectRows:    projectRows,
-	HomeRows:       homeRows,
 }
 
 // environment is one environment to read: its path relative to the root the reads are made
@@ -143,19 +165,104 @@ type environment struct {
 	rel, abs, source string
 }
 
+// query is what one query's scan shares between an account's projects and home, and the output
+// caps it shares with every account.
+type query struct {
+	// pathFilter is the query's project_path constraint, nil when it has none.
+	pathFilter map[string]struct{}
+	// account is the home and owner the identities in read belong to, and read the environments
+	// read for that account so far. The scan lists one account's projects and then its home, so
+	// an environment pixi keeps in a project and environments.txt records is read once.
+	account string
+	read    identities
+	// out is what the rows collected so far left of the output caps.
+	out budget
+}
+
+func newQuery(pathFilter map[string]struct{}) *query {
+	return &query{pathFilter: pathFilter, out: budget{rows: maxRows, bytes: maxOutputBytes}}
+}
+
+// identities returns the environments read for the account scope is about, starting a new set
+// when the scan moved on to another account.
+func (q *query) identities(scope projectscan.HomeScope) *identities {
+	if key := scope.Home + "\x00" + scope.Owner; key != q.account {
+		q.account, q.read = key, nil
+	}
+	return &q.read
+}
+
+// wants reports whether the query asks about path, and wantsChildOf whether it asks about a
+// directory in dir, so a location none of whose environments it names is not opened.
+func (q *query) wants(path string) bool {
+	_, named := q.pathFilter[path]
+	return q.pathFilter == nil || named
+}
+
+func (q *query) wantsChildOf(dir string) bool {
+	if q.pathFilter == nil {
+		return true
+	}
+	for path := range q.pathFilter {
+		if filepath.Dir(path) == dir {
+			return true
+		}
+	}
+	return false
+}
+
+// identities are the environment directories read, each compared by what the filesystem says it
+// is, so a prefix written in two ways, such as in another case on a case-insensitive volume, is
+// read once.
+type identities []os.FileInfo
+
+// first reports whether info is a directory not read before, and records it.
+func (ids *identities) first(info os.FileInfo) bool {
+	for _, seen := range *ids {
+		if os.SameFile(seen, info) {
+			return false
+		}
+	}
+	*ids = append(*ids, info)
+	return true
+}
+
+// budget is what is left of the output caps. Each package row collected is charged as it is
+// listed, and the reads stop once one row past a cap was collected, so the scan that trims the
+// rows to the caps sees that a cap was reached and reports it.
+type budget struct{ rows, bytes int }
+
+func (b *budget) full() bool { return b.rows < 0 || b.bytes < 0 }
+
+func (b *budget) charge(r row) {
+	b.rows--
+	b.bytes -= scanner.RowBytes(r, fsscan.UserHome{})
+}
+
 // homeRows lists the packages of the environments in one home, in the order homeRows finds them:
-// each base location and its envs directory, then ~/.conda/envs and ~/.pixi/envs, then
-// environments.txt. A prefix found twice is read once, under the first way it was found. A
-// directory or file that could not be read is a finding row with the directory as project_path.
-func homeRows(scope projectscan.HomeScope) []row {
+// each base location and its envs directory, then ~/.conda/envs, ~/.pixi/envs and, on Windows,
+// %LOCALAPPDATA%\conda\conda\envs, then environments.txt. A prefix found twice, here or in one of
+// the account's projects, is read once, under the first way it was found. A directory or file
+// that could not be read is a finding row with the directory as project_path. A location none of
+// whose environments a project_path constraint names is not opened, and an environment the
+// constraint does not name is not counted against maxEnvironmentsPerHome.
+func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	home := scope.Home
+	read := q.identities(scope)
+	// The scan moves on to another account after its home, so the next account starts afresh.
+	defer func() { q.account, q.read = "", nil }()
 	var rows []row
 	note := func(dir, sourceFile string, w projectscan.Warning) {
 		rows = append(rows, row{ProjectPath: filepath.Join(home, dir), SourceFile: sourceFile,
 			Warning: w})
 	}
-	found := newEnvironmentSet(home)
+	found := newEnvironmentSet(home, scope.Wanted)
 	for _, base := range homeBases() {
+		envs := filepath.Join(base, envsDir)
+		listEnvs := q.wantsChildOf(filepath.Join(home, envs))
+		if !q.wants(filepath.Join(home, base)) && !listEnvs {
+			continue
+		}
 		if !scope.Continue() {
 			return rows
 		}
@@ -167,66 +274,72 @@ func homeRows(scope projectscan.HomeScope) []row {
 			continue
 		}
 		found.add(base, sourceHomeLocation)
+		if !listEnvs {
+			continue
+		}
 		if !scope.Continue() {
 			return rows
 		}
-		listEnvironments(home, filepath.Join(base, envsDir), sourceHomeLocation, found, note)
+		listEnvironments(home, envs, sourceHomeLocation, scope.Storage, found, note)
 	}
 	for _, dir := range homeEnvsDirs() {
+		if !q.wantsChildOf(filepath.Join(home, dir)) {
+			continue
+		}
 		if !scope.Continue() {
 			return rows
 		}
-		if readable, finding := probeDir(home, dir, scope.Storage); finding != nil {
-			note(dir, "", *finding)
-		} else if readable {
-			if !scope.Continue() {
-				return rows
-			}
-			listEnvironments(home, dir, sourceHomeLocation, found, note)
-		}
+		listEnvironments(home, dir, sourceHomeLocation, scope.Storage, found, note)
 	}
 	if !scope.Continue() {
 		return rows
 	}
 	listed := filepath.Dir(environmentsListFile)
-	data, err := fsscan.ReadProjectFile(home, listed, filepath.Base(environmentsListFile),
-		seams.ReadOpts(projectscan.MaxListSize, scope.Owner))
-	switch {
-	case err == nil:
-		outside, malformed := 0, 0
-		for _, prefix := range parseEnvironmentsList(data) {
-			rel, containErr := fsscan.ContainProjectPath(home, prefix, false)
-			switch {
-			case errors.Is(containErr, fsscan.ErrNotContained):
-				outside++
-			case containErr != nil:
-				malformed++
-			default:
-				found.add(rel, sourceEnvironmentsList)
+	readable, finding := probeDir(home, listed, scope.Storage)
+	if finding != nil {
+		note(listed, environmentsListFile, *finding)
+	}
+	if readable && scope.Continue() {
+		data, err := fsscan.ReadProjectFile(home, listed, filepath.Base(environmentsListFile),
+			seams.ReadOpts(projectscan.MaxListSize, scope.Owner))
+		switch {
+		case err == nil:
+			outside, malformed := 0, 0
+			for _, prefix := range parseEnvironmentsList(data) {
+				rel, containErr := fsscan.ContainProjectPath(home, prefix, false)
+				switch {
+				case errors.Is(containErr, fsscan.ErrNotContained):
+					outside++
+				case containErr != nil:
+					malformed++
+				default:
+					found.add(rel, sourceEnvironmentsList)
+				}
 			}
+			if outside > 0 {
+				note(listed, environmentsListFile,
+					projectscan.Warning{Code: warnEnvironmentsOutsideHome, Count: outside})
+			}
+			if malformed > 0 {
+				note(listed, environmentsListFile,
+					projectscan.Warning{Code: warnEnvironmentsMalformed, Count: malformed})
+			}
+		case fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
+		default:
+			note(listed, environmentsListFile, readFailure(err, projectscan.MaxListSize))
 		}
-		if outside > 0 {
-			note(listed, environmentsListFile,
-				projectscan.Warning{Code: warnEnvironmentsOutsideHome, Count: outside})
-		}
-		if malformed > 0 {
-			note(listed, environmentsListFile,
-				projectscan.Warning{Code: warnEnvironmentsMalformed, Count: malformed})
-		}
-	case fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
-	default:
-		note(listed, environmentsListFile, readFailure(err, projectscan.MaxListSize))
 	}
 	if found.truncated {
 		rows = append(rows, row{ProjectPath: home, Warning: projectscan.Warning{
 			Code: warnEnvironmentsTruncated, Limit: maxEnvironmentsPerHome}})
 	}
 	for _, env := range found.environments {
-		if !scope.Wanted(env.abs) {
-			continue
+		if q.out.full() {
+			break
 		}
-		read, stopped := environmentRows(home, scope.Owner, scope.Storage, env, scope.Continue)
-		rows = append(rows, read...)
+		environment, stopped := environmentRows(home, scope.Owner, scope.Storage, env,
+			scope.Continue, read, &q.out)
+		rows = append(rows, environment...)
 		if stopped {
 			break
 		}
@@ -238,32 +351,30 @@ func homeRows(scope projectscan.HomeScope) []row {
 // directory per environment the project's manifest defines (ENVIRONMENTS_DIR in
 // crates/pixi_consts/src/consts.rs at pixi v0.87.0). An environment pixi was configured to keep
 // outside the project, with its detached-environments setting, is not read.
-func projectRows(scope projectscan.HomeScope, project devclients.Project) []row {
+func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Project) []row {
 	home := scope.Home
+	read := q.identities(scope)
 	var rows []row
 	note := func(_, sourceFile string, w projectscan.Warning) {
 		rows = append(rows, row{SourceFile: sourceFile, Warning: w})
 	}
-	dir := filepath.Join(project.Rel, ".pixi", "envs")
 	if !scope.Continue() {
 		return nil
 	}
-	readable, finding := probeDir(home, dir, scope.Storage)
-	if finding != nil {
-		note(dir, "", *finding)
-	}
-	if !readable || !scope.Continue() {
-		return rows
-	}
-	found := newEnvironmentSet(home)
-	listEnvironments(home, dir, sourceProject, found, note)
+	dir := filepath.Join(project.Rel, ".pixi", "envs")
+	found := newEnvironmentSet(home, nil)
+	listEnvironments(home, dir, sourceProject, scope.Storage, found, note)
 	if found.truncated {
 		note(dir, "", projectscan.Warning{Code: warnEnvironmentsTruncated,
 			Limit: maxEnvironmentsPerHome})
 	}
 	for _, env := range found.environments {
-		read, stopped := environmentRows(home, scope.Owner, scope.Storage, env, scope.Continue)
-		rows = append(rows, read...)
+		if q.out.full() {
+			break
+		}
+		environment, stopped := environmentRows(home, scope.Owner, scope.Storage, env,
+			scope.Continue, read, &q.out)
+		rows = append(rows, environment...)
 		if stopped {
 			break
 		}
@@ -271,21 +382,29 @@ func projectRows(scope projectscan.HomeScope, project devclients.Project) []row 
 	return rows
 }
 
-// environmentSet is the environments found in one home or project, each once, in the order found,
-// up to maxEnvironmentsPerHome.
+// environmentSet is the environments found in one location, each once, in the order found, up to
+// maxEnvironmentsPerHome, of those wanted accepts.
 type environmentSet struct {
 	root         string
+	wanted       func(abs string) bool
 	seen         map[string]struct{}
 	environments []environment
 	truncated    bool
 }
 
-func newEnvironmentSet(root string) *environmentSet {
-	return &environmentSet{root: root, seen: make(map[string]struct{})}
+// newEnvironmentSet returns an empty set below root. wanted, when not nil, picks the environments
+// a project_path constraint names, and the others are neither recorded nor counted.
+func newEnvironmentSet(root string, wanted func(abs string) bool) *environmentSet {
+	return &environmentSet{root: root, wanted: wanted, seen: make(map[string]struct{})}
 }
 
-// add records the environment at rel, below the set's root, unless it was found already.
+// add records the environment at rel, below the set's root, unless it was found already or is
+// not wanted.
 func (set *environmentSet) add(rel, source string) {
+	abs := filepath.Join(set.root, rel)
+	if set.wanted != nil && !set.wanted(abs) {
+		return
+	}
 	key := fsscan.SamePathKey(rel)
 	if _, seen := set.seen[key]; seen {
 		return
@@ -295,15 +414,22 @@ func (set *environmentSet) add(rel, source string) {
 		return
 	}
 	set.seen[key] = struct{}{}
-	set.environments = append(set.environments,
-		environment{rel: rel, abs: filepath.Join(set.root, rel), source: source})
+	set.environments = append(set.environments, environment{rel: rel, abs: abs, source: source})
 }
 
-// listEnvironments adds each directory in dir, relative to the set's root, as an environment. An
-// entry that is a symbolic link, a listing that failed and one longer than maxEnvironmentDirs are
-// each a finding about dir. An absent dir is silent.
-func listEnvironments(root, dir, source string, found *environmentSet,
+// listEnvironments adds each directory in dir, relative to root, as an environment, once dir
+// passed probeDir's storage checks. An entry that is a symbolic link, a directory stored
+// elsewhere, a listing that failed and one longer than maxEnvironmentDirs are each a finding about
+// dir. An absent dir is silent.
+func listEnvironments(root, dir, source string, storage fsscan.ErrClass, found *environmentSet,
 	note func(dir, sourceFile string, w projectscan.Warning)) {
+	readable, finding := probeDir(root, dir, storage)
+	if finding != nil {
+		note(dir, "", *finding)
+	}
+	if !readable {
+		return
+	}
 	names, links, truncated, err := fsscan.ListSubdirNames(root, dir, maxEnvironmentDirs)
 	if err != nil {
 		note(dir, "", readFailure(err, 0))
@@ -320,11 +446,11 @@ func listEnvironments(root, dir, source string, found *environmentSet,
 	}
 }
 
-// probeDir opens a directory, relative to root, before anything in it is listed, and reports
-// whether it can be read. An absent directory, or a path through a regular file, is silent. One a
-// cloud storage provider stores, or on a network or userspace filesystem root is not on, is a
-// finding and not read, so nothing is downloaded or read over the network, and so is a symbolic
-// link, which is refused, and one that could not be opened.
+// probeDir opens a directory, relative to root, before anything in it is listed or read, and
+// reports whether it can be read. An absent directory, or a path through a regular file, is
+// silent. One a cloud storage provider stores, or on a network or userspace filesystem root is not
+// on, is a finding and not read, so nothing is downloaded or read over the network, and so is a
+// symbolic link, which is refused, and one that could not be opened.
 func probeDir(root, rel string, storage fsscan.ErrClass) (bool, *projectscan.Warning) {
 	if seams.UnderCloudStorage(rel) {
 		return false, &projectscan.Warning{Code: warnEnvironmentElsewhere,
@@ -361,15 +487,34 @@ func readFailure(err error, maxSize int64) projectscan.Warning {
 		Class: fsscan.ClassifyError(err)}
 }
 
+// absent reports whether err says a file or directory is not there.
+func absent(err error) bool {
+	return fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err)
+}
+
+// directoryIdentity returns what the filesystem says the directory at rel, below root, is, opened
+// with symbolic links refused.
+func directoryIdentity(root, rel string) (os.FileInfo, error) {
+	dir, err := fsscan.OpenBeneath(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Stat()
+}
+
 // environmentRows lists the packages of one environment, root being the home or system root its
 // path is relative to and owner the account each file must belong to. A directory with no
-// conda-meta is no environment and lists nothing. Each record that is listed is a row, and what
-// was left out is one finding row each: a record that could not be read is counted by why, and
-// one parseRecord did not list by its outcome. The rows are complete when there is no finding and
-// the scan was not stopped. cont is checked before each listing and read, and stopped reports a
-// stop, which leaves the rows read so far incomplete.
+// conda-meta is no environment and lists nothing, and one read already, which read records, lists
+// nothing again. The environment and its conda-meta each pass probeDir's storage checks before
+// they are opened. Each record that is listed is a row, charged to out, and what was left out is
+// one finding row each: a record that could not be read is counted by why, and one parseRecord
+// did not list by its outcome. The rows are complete when there is no finding, no two records
+// state one package name, and neither the scan nor the output caps stopped the reads. cont is
+// checked before each listing and read, and stopped reports a stop, which leaves the rows read so
+// far incomplete. Once out is full no further record is read, and the rows are incomplete.
 func environmentRows(root, owner string, storage fsscan.ErrClass, env environment,
-	cont func() bool) (rows []row, stopped bool) {
+	cont func() bool, read *identities, out *budget) (rows []row, stopped bool) {
 	diag := func(sourceFile string, w projectscan.Warning) row {
 		return row{ProjectPath: env.abs, SourceFile: sourceFile,
 			Entry: condaEntry{Environment: env.abs, Source: env.source}, Warning: w}
@@ -384,10 +529,29 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	if !readable {
 		return nil, false
 	}
+	identity, err := directoryIdentity(root, env.rel)
+	switch {
+	case absent(err):
+		return nil, false
+	case err != nil:
+		return []row{diag("", readFailure(err, 0))}, false
+	case !read.first(identity):
+		return nil, false
+	}
+	metaRel := filepath.Join(env.rel, condaMetaDir)
 	if !cont() {
 		return nil, true
 	}
-	metaRel := filepath.Join(env.rel, condaMetaDir)
+	readable, finding = probeDir(root, metaRel, storage)
+	if finding != nil {
+		return []row{diag(condaMetaDir, *finding)}, false
+	}
+	if !readable {
+		return nil, false
+	}
+	if !cont() {
+		return nil, true
+	}
 	names, truncated, err := fsscan.ListDirNamesCapped(root, metaRel, maxMetaEntries)
 	if err != nil {
 		return []row{diag(condaMetaDir, readFailure(err, 0))}, false
@@ -401,14 +565,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxMetaEntries}))
 	}
 	var records []string
-	hasHistory, pixi := false, false
 	for _, name := range names {
-		switch {
-		case name == filepath.Base(historyFile):
-			hasHistory = true
-		case name == pixiMarker:
-			pixi = true
-		case strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, "._"):
+		if strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, "._") {
 			records = append(records, name)
 		}
 	}
@@ -417,37 +575,58 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		findings = append(findings, diag(condaMetaDir,
 			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxRecordsPerEnvironment}))
 	}
+	// The history and pixi's marker are opened by name rather than looked for in the listing,
+	// which stops at maxMetaEntries in the order the directory returns its entries.
+	if !cont() {
+		return nil, true
+	}
 	var history historyResult
-	historyRead := false
-	if hasHistory {
-		if !cont() {
-			return nil, true
-		}
-		data, readErr := fsscan.ReadProjectFile(root, metaRel, filepath.Base(historyFile),
-			seams.ReadOpts(maxHistorySize, owner))
-		switch {
-		case readErr == nil:
-			history, historyRead = parseHistory(data), true
-		case fsscan.ClassifyError(readErr) == fsscan.ClassAbsent:
-			hasHistory = false
-		default:
-			findings = append(findings, diag(historyFile, readFailure(readErr, maxHistorySize)))
-		}
+	hasHistory, historyRead := true, false
+	data, readErr := fsscan.ReadProjectFile(root, metaRel, filepath.Base(historyFile),
+		seams.ReadOpts(maxHistorySize, owner))
+	switch {
+	case readErr == nil:
+		history, historyRead = parseHistory(data), true
+	case absent(readErr):
+		hasHistory = false
+	default:
+		findings = append(findings, diag(historyFile, readFailure(readErr, maxHistorySize)))
+	}
+	if !cont() {
+		return nil, true
+	}
+	pixi := false
+	data, readErr = fsscan.ReadProjectFile(root, metaRel, pixiMarker,
+		seams.ReadOpts(maxMarkerSize, owner))
+	switch {
+	case readErr == nil:
+		pixi = pixiMarkerValid(data)
+	case absent(readErr):
+	default:
+		findings = append(findings, diag(pixiMarkerFile, readFailure(readErr, maxMarkerSize)))
 	}
 	var listed []condaEntry
 	outcomes := make(map[recordOutcome]int)
-	droppedValues := 0
+	droppedValues, vanished, subdirMissing := 0, 0, 0
+	capped := false
 	failures := make(map[projectscan.Warning]int)
 	for _, name := range records {
 		if !cont() {
 			stopped = true
 			break
 		}
+		if out.full() {
+			capped = true
+			break
+		}
 		data, readErr := fsscan.ReadProjectFile(root, metaRel, name,
 			seams.ReadOpts(maxRecordSize, owner))
 		if readErr != nil {
-			// A record removed since the listing was unlinked meanwhile.
-			if fsscan.ClassifyError(readErr) != fsscan.ClassAbsent {
+			// A record removed since the listing was unlinked meanwhile, and this query does not
+			// list that package, so the environment is not complete.
+			if fsscan.ClassifyError(readErr) == fsscan.ClassAbsent {
+				vanished++
+			} else {
 				failures[readFailure(readErr, maxRecordSize)]++
 			}
 			continue
@@ -458,7 +637,26 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			continue
 		}
 		droppedValues += parsed.droppedValues
+		if parsed.subdirMissing {
+			subdirMissing++
+		}
+		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
+		out.charge(row{ProjectPath: env.abs, Entry: parsed.entry})
 		listed = append(listed, parsed.entry)
+	}
+	// conda keeps one record per package name, the one PrefixData.load reads last in the order
+	// os.scandir returns the directory's entries (conda/core/prefix_data.py at 26.11.0), which
+	// this table cannot know, so each record of a name stated twice is listed and none is
+	// complete.
+	perName := make(map[string]int)
+	for _, entry := range listed {
+		perName[entry.Name]++
+	}
+	sameName := 0
+	for _, count := range perName {
+		if count > 1 {
+			sameName += count
+		}
 	}
 	// pixi rewrites conda-meta/history with a line that is no revision each time it updates an
 	// environment, and makes the environment match its lock file, so a marked environment whose
@@ -475,18 +673,16 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		}
 	}
 	for _, counted := range []struct {
-		outcome recordOutcome
-		code    warnCode
-	}{{recordIgnored, warnRecordsIgnored}, {recordUnparsed, warnRecordsUnparsed},
-		{recordDropped, warnEntriesDropped}} {
-		if count := outcomes[counted.outcome]; count > 0 {
+		code  warnCode
+		count int
+	}{{warnRecordsIgnored, outcomes[recordIgnored]}, {warnRecordsUnparsed, outcomes[recordUnparsed]},
+		{warnEntriesDropped, outcomes[recordDropped]}, {warnRecordsSameName, sameName},
+		{warnRecordsVanished, vanished}, {warnValuesDropped, droppedValues},
+		{warnSubdirNotStated, subdirMissing}} {
+		if counted.count > 0 {
 			findings = append(findings, diag(condaMetaDir,
-				projectscan.Warning{Code: counted.code, Count: count}))
+				projectscan.Warning{Code: counted.code, Count: counted.count}))
 		}
-	}
-	if droppedValues > 0 {
-		findings = append(findings, diag(condaMetaDir,
-			projectscan.Warning{Code: warnValuesDropped, Count: droppedValues}))
 	}
 	kinds := make([]projectscan.Warning, 0, len(failures))
 	for failure := range failures {
@@ -503,24 +699,56 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		failure.Count = failures[failure]
 		findings = append(findings, diag(condaMetaDir, failure))
 	}
-	complete := len(findings) == 0 && !stopped
+	complete := len(findings) == 0 && !stopped && !capped
 	rows = make([]row, 0, len(listed)+len(findings))
 	for _, entry := range listed {
-		entry.Environment, entry.Source = env.abs, env.source
 		rows = append(rows, row{ProjectPath: env.abs, Entry: entry, ScanComplete: complete})
 	}
 	return append(rows, findings...), stopped
 }
 
+// pixiMarkerValid reports whether conda-meta/pixi is the EnvironmentFile pixi writes, a JSON
+// object with its manifest_path, environment_name, pixi_version and environment_lock_file_hash
+// (write_environment_file in crates/pixi_core/src/environment/mod.rs at pixi v0.87.0). pixi
+// itself reads a marker that does not parse as one as no marker and removes it.
+func pixiMarkerValid(data []byte) bool {
+	if !utf8.Valid(data) || jsonTooDeep(data) || !json.Valid(data) {
+		return false
+	}
+	fields := map[string][]byte{"manifest_path": nil, "environment_name": nil, "pixi_version": nil,
+		"environment_lock_file_hash": nil}
+	if !jsonMembers(data, func(key string, value []byte) bool {
+		if _, keep := fields[key]; keep {
+			fields[key] = value
+		}
+		return true
+	}) {
+		return false
+	}
+	for key, value := range fields {
+		if _, isString := jsonString(value); key != "environment_lock_file_hash" && !isString {
+			return false
+		}
+		if jsonNull(value) {
+			return false
+		}
+	}
+	return true
+}
+
 // systemRows lists the packages of the environments at the system locations, with no user, and
-// the system locations read, keyed by absolute path. Each base location and each environment in
-// its envs directory is read, within remaining and the time budget deadline ends. A
-// project_path constraint narrows the environments read to those it names. Each file must belong
-// to the base location's owner, or to root, see systemOwner.
-func systemRows(ctx context.Context, deadline time.Time, remaining projectscan.Limits,
-	pathFilter map[string]struct{}) (rows []row, read map[string]struct{}) {
+// the system paths it answers for, keyed by absolute path: each environment read and each path a
+// finding row is about. Each base location and each environment in its envs directory is read,
+// within remaining and the time budget deadline ends. A base none of whose environments a
+// project_path constraint names is not opened, and the constraint narrows the environments read
+// to those it names. Each file must belong to the base location's owner, or to root, see
+// systemOwner.
+func (q *query) systemRows(ctx context.Context, deadline time.Time,
+	remaining projectscan.Limits) (rows []row, read map[string]struct{}) {
 	root, rels := systemLocations()
 	read = make(map[string]struct{})
+	out := budget{rows: remaining.Rows, bytes: remaining.Bytes}
+	var ids identities
 	stopped := false
 	cont := func() bool {
 		stopped = stopped || !fsscan.BudgetRemains(ctx, deadline)
@@ -530,39 +758,51 @@ func systemRows(ctx context.Context, deadline time.Time, remaining projectscan.L
 		rows = append(rows, row{Home: root, ProjectPath: filepath.Join(root, dir),
 			SourceFile: sourceFile, Warning: w})
 	}
-	wanted := func(path string) bool {
-		_, named := pathFilter[path]
-		return pathFilter == nil || named
-	}
 	for _, base := range rels {
-		if !cont() {
+		envs := filepath.Join(base, envsDir)
+		listEnvs := q.wantsChildOf(filepath.Join(root, envs))
+		wantsBase := q.wants(filepath.Join(root, base))
+		if !wantsBase && !listEnvs {
+			continue
+		}
+		if out.full() || !cont() {
 			break
 		}
 		readable, finding := probeDir(root, base, fsscan.ClassNone)
-		if finding != nil && wanted(filepath.Join(root, base)) {
+		if finding != nil && wantsBase {
 			note(base, "", *finding)
 		}
 		if !readable || !cont() {
 			continue
 		}
-		owner, present := systemOwner(root, base)
+		owner, present, err := systemOwner(root, base)
+		if err != nil && wantsBase {
+			note(base, "", readFailure(err, 0))
+		}
 		if !present {
 			continue
 		}
-		found := newEnvironmentSet(root)
+		found := newEnvironmentSet(root, q.wants)
 		found.add(base, sourceSystemLocation)
-		listEnvironments(root, filepath.Join(base, envsDir), sourceSystemLocation, found,
-			func(dir, sourceFile string, w projectscan.Warning) {
-				if wanted(filepath.Join(root, dir)) || pathFilter == nil {
-					note(dir, sourceFile, w)
-				}
-			})
+		if listEnvs && cont() {
+			listEnvironments(root, envs, sourceSystemLocation, fsscan.ClassNone, found,
+				func(dir, sourceFile string, w projectscan.Warning) {
+					if q.wants(filepath.Join(root, dir)) || q.pathFilter == nil {
+						note(dir, sourceFile, w)
+					}
+				})
+		}
+		if found.truncated {
+			note(envs, "", projectscan.Warning{Code: warnEnvironmentsTruncated,
+				Limit: maxEnvironmentsPerHome})
+		}
 		for _, env := range found.environments {
-			if !wanted(env.abs) {
-				continue
+			if out.full() {
+				break
 			}
 			read[env.abs] = struct{}{}
-			environment, envStopped := environmentRows(root, owner, fsscan.ClassNone, env, cont)
+			environment, envStopped := environmentRows(root, owner, fsscan.ClassNone, env, cont,
+				&ids, &out)
 			for index := range environment {
 				environment[index].Home = root
 			}
@@ -578,6 +818,11 @@ func systemRows(ctx context.Context, deadline time.Time, remaining projectscan.L
 			code = warnSystemCancelled
 		}
 		rows = append(rows, row{Home: root, Warning: projectscan.Warning{Code: code}})
+	}
+	for _, r := range rows {
+		if r.ProjectPath != "" {
+			read[r.ProjectPath] = struct{}{}
+		}
 	}
 	return keepWithin(rows, remaining), read
 }

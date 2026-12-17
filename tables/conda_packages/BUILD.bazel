@@ -26,6 +26,7 @@ go_test(
     name = "conda_packages_test",
     srcs = [
         "conda_packages_test.go",
+        "discover_test.go",
         "norace_test.go",
         "parse_test.go",
         "race_test.go",

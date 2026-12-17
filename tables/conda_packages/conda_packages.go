@@ -113,7 +113,10 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	deadline := time.Now().Add(fsscan.WalkTimeout())
 	userFilter, pathFilter := projectscan.Filters(queryContext)
-	found := scanner.DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	q := newQuery(pathFilter)
+	scan := scanner
+	scan.ProjectRows, scan.HomeRows = q.projectRows, q.homeRows
+	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)
 	if userFilter == nil {
 		remaining := projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}
 		for _, r := range found {
@@ -122,8 +125,16 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 				remaining.Bytes -= scanner.RowBytes(r, fsscan.UserHome{Name: r.User, UID: r.UID,
 					ID: r.UserID})
 			}
+			// A cap the accounts reached leaves nothing of it for the system rows, though a row
+			// shorter than the one that did not fit could fit in what is left.
+			switch r.Warning.Code {
+			case projectscan.WarnRowLimitPreHome, projectscan.WarnRowLimitInHome:
+				remaining.Rows = 0
+			case projectscan.WarnOutputSizePreHome, projectscan.WarnOutputSizeInHome:
+				remaining.Bytes = 0
+			}
 		}
-		system, read := systemRows(ctx, deadline, remaining, pathFilter)
+		system, read := q.systemRows(ctx, deadline, remaining)
 		found = append(withoutSystemOutsideHomes(found, read), system...)
 	}
 	rows := make([]map[string]string, 0, len(found))
@@ -176,7 +187,7 @@ type row = projectscan.Row[condaEntry, struct{}]
 // check makes that a fact rather than a claim.
 var (
 	allowedSourceFiles = map[string]struct{}{condaMetaDir: {}, historyFile: {},
-		environmentsListFile: {}}
+		pixiMarkerFile: {}, environmentsListFile: {}}
 	allowedSources = map[string]struct{}{sourceEnvironmentsList: {}, sourceHomeLocation: {},
 		sourceProject: {}, sourceSystemLocation: {}}
 	allowedKinds    = map[string]struct{}{kindRemote: {}, kindLocal: {}}

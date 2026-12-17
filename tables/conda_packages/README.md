@@ -10,26 +10,37 @@ A row is what an environment's package record states, as conda reads it, which i
 
 ## How the records are read
 
-The schema is conda's `PrefixRecord`, which extends `PackageRecord` (`conda/models/records.py` at conda 26.11.0). conda reads an environment in `PrefixData.load` (`conda/core/prefix_data.py` at 26.11.0): every entry of `conda-meta` whose name ends in `.json` and does not start with `._`. This table reads the same entries, one member at a time, and never decodes a record's `files`, `paths_data`, `link` or `auth`.
+The schema is conda's `PrefixRecord`, which extends `PackageRecord` (`conda/models/records.py` at conda 26.11.0). conda reads an environment in `PrefixData.load` (`conda/core/prefix_data.py` at 26.11.0): every entry of `conda-meta` whose name ends in `.json` and does not start with `._`, passed as bytes to `json.loads`, which skips one leading UTF-8 byte order mark. This table reads the same entries, one member at a time, skips the same byte order mark, and never decodes a record's `files`, `paths_data`, `link` or `auth`.
 
 - A record whose file name differs from the name, version and build it states is one conda skips with "Ignoring malformed prefix record". It is not listed and is counted in `conda_records_ignored`.
-- A record that is not UTF-8 JSON, is not an object, has a file name without two hyphens or has no `name`, `version` or `build` is counted in `conda_records_unparsed`. conda raises an error for most of these, and this table does not claim which.
+- A record that is not UTF-8 JSON, is not an object, has a file name without two hyphens or lacks any of `name`, `version` or `build` is counted in `conda_records_unparsed`. conda raises an error for most of these, and this table does not claim which. conda builds the tuple of all three values before it compares them with the file name, so a record without one of them raises whatever the others state.
 - A record whose name, version or build is outside the grammar, longer than this table reports or contains a known credential format is counted in `entries_dropped`.
+- conda keeps one record per package name, the one it reads last in the order `os.scandir` returns the entries, which this table cannot know. Each record of a name two records state is listed, the environment is not complete, and the records are counted in `conda_records_same_name`.
+- A record that is listed and removed before it is read, because the environment changed during the scan, is counted in `conda_records_vanished`.
+- A record that states no `subdir`, or a null one, is listed with an empty `subdir` and counted in `subdir_not_stated`. conda derives an absent one from the download URL or the legacy `platform` and `arch` keys (`SubdirField` in `conda/models/records.py`), and raises for a null one.
+
+Each counted record or value leaves every row of its environment with `scan_complete = 0`.
 
 ## Where environments are found
 
-The table never walks a directory tree. An environment is a directory with a `conda-meta` directory in it.
+The table never walks a directory tree. An environment is a directory with a `conda-meta` directory in it. Each account is scanned in the order of the table below, then the system locations.
 
 | Where | `source` | Read |
 | --- | --- | --- |
-| Each home | `home_location` | `~/anaconda3`, `~/mambaforge`, `~/micromamba`, `~/miniconda3`, `~/miniforge3`, `~/opt/anaconda3`, `~/opt/miniconda3` and micromamba 2's root prefix, `~/.local/share/mamba` or `%APPDATA%\mamba` on Windows, each and the environments in its `envs` directory, then the environments in `~/.conda/envs` and in pixi global's `~/.pixi/envs` |
-| Each home | `environments_list` | Each prefix `~/.conda/environments.txt` records inside the home. conda and libmamba append each environment they create to it, an environment created with `--prefix` included, such as the `.conda` environment VS Code creates in a workspace |
 | Each recorded project | `project` | The environments pixi keeps in `.pixi/envs`, in the projects the VS Code family, JetBrains IDEs, Claude Code and Codex record, as the other package tables find projects |
+| Each home | `home_location` | `~/anaconda3`, `~/mambaforge`, `~/micromamba`, `~/miniconda3`, `~/miniforge3`, `~/opt/anaconda3`, `~/opt/miniconda3`, on Windows `%LOCALAPPDATA%\anaconda3`, `mambaforge`, `miniconda3` and `miniforge3`, and micromamba 2's root prefix, `~/.local/share/mamba` or `%APPDATA%\mamba` on Windows, each and the environments in its `envs` directory, then the environments in `~/.conda/envs`, in pixi global's `~/.pixi/envs` and, on Windows, in `%LOCALAPPDATA%\conda\conda\envs` |
+| Each home | `environments_list` | Each prefix `~/.conda/environments.txt` records inside the home. conda and libmamba append each environment they create to it, an environment created with `--prefix` included, such as the `.conda` environment VS Code creates in a workspace |
 | Outside every home | `system_location` | `/opt/anaconda3`, `/opt/miniconda3`, `/opt/miniforge3`, and `/opt/conda` on Linux, the Homebrew casks' `<prefix>/Caskroom/miniconda/base`, `<prefix>/Caskroom/miniforge/base` and `<prefix>/anaconda3` on macOS for both Homebrew prefixes, and `C:\ProgramData\anaconda3`, `miniconda3` and `miniforge3` on Windows, each and the environments in its `envs` directory |
 
-The home locations are the single-user defaults of the shell installers, `~/<name>`, and of the macOS package installers built with `default_location_pkg: opt`, `~/opt/<name>` (`CONSTRUCT.md` in conda/constructor at 3.18.0). A prefix found more than once is read once, under the first way it was found, in the order of the table above. A prefix `environments.txt` records outside the home is counted in `conda_environments_outside_home` and not read for the account. One at a system location is listed by the system rows instead.
+The home locations are the single-user defaults of the shell installers, `~/<name>`, of the macOS package installers built with `default_location_pkg: opt`, `~/opt/<name>`, and of the Windows installers for a domain account, `%LOCALAPPDATA%\<name>` (`default_prefix` and `default_prefix_domain_user` in `CONSTRUCT.md` in conda/constructor at 3.18.0). conda adds `%LOCALAPPDATA%\conda\conda\envs` to its default `envs_dirs` on Windows (`mockable_context_envs_dirs` in `conda/base/context.py` at 26.11.0). `%LOCALAPPDATA%` is read at its default place in the profile.
 
-A system location's rows have no user, and `project_path` is the environment. Each file must belong to the owner of the location's directory or to root, as only root, or an administrator through Homebrew, can create one. On Windows each file must belong to LocalSystem, Administrators or TrustedInstaller. A query a `user` constraint narrows does not read the system locations.
+An environment found more than once for an account, in a project and in `environments.txt` or at two spellings of one path, is read once, under the first way it was found, in the order of the table above. The environments are compared by what the filesystem says each directory is, not by their paths' text, so a prefix `environments.txt` writes in another case than a base location on a case-insensitive volume is one environment. A prefix `environments.txt` records outside the home is counted in `conda_environments_outside_home` and not read for the account, so its packages are not listed for it. One at a system location is listed by the system rows.
+
+A query with a `project_path` constraint does not open a location none of whose environments the constraint names, and an environment the constraint does not name is not counted against the cap on environments, so unrelated environments cannot crowd out the one the query asks about.
+
+Every directory passes the storage checks before it is listed or read: the location, its `envs` directory, each environment, its `conda-meta` and the `.conda` directory `environments.txt` is in. A directory a cloud storage provider stores, or on a network or userspace filesystem unlike the home, is reported in `conda_environment_stored_elsewhere` and not opened.
+
+A system location's rows have no user, and `project_path` is the environment. Each file must belong to the owner of the location's directory or to root, as only root, or an administrator through Homebrew, can create one. On Windows each file must belong to LocalSystem, Administrators or TrustedInstaller. A location whose owner could not be read, for a reason other than its absence, is a finding and not read. A query a `user` constraint narrows does not read the system locations. A query whose `project_path` names a system location, or an environment in its `envs` directory, gets the system rows and findings for it, without the warning that the path is in no scanned home.
 
 ### What is not covered
 
@@ -42,8 +53,9 @@ A system location's rows have no user, and `project_path` is the environment. Ea
 `linked_by` is `conda`, `mamba` (mamba or micromamba) or `pixi` when the environment's own ledger establishes which tool last linked this exact package, and empty otherwise.
 
 - Each revision conda or libmamba appends to `conda-meta/history` starts with `==> <date> <==`, `# cmd: <argv joined by spaces>` and `# conda version: <version>`, then a `+<channel>::<name>-<version>-<build>` line for each package linked and a `-` line for each unlinked. A package whose last mention is a `+` line takes that revision's tool.
-- A revision with `# conda version: 3.8.0` is libmamba's, which mamba 2 and micromamba write (`CommandParams` in `libmamba/include/mamba/core/context_params.hpp` at mamba 2.10.0). conda first wrote the line in 4.4.0, so no conda revision has it. Any other revision was written by conda's `History` class, which conda and mamba 1 both use, and its tool is the one the command's words name: `conda`, or `mamba` or `micromamba`. A command whose words name both, or neither, leaves the tool undetermined, as argv is joined by spaces and a path with a space in it cannot be split.
-- pixi writes a `conda-meta/pixi` marker and rewrites the history with a line that is no revision each time it updates an environment, and makes the environment match its lock file. A marked environment whose history has no revision is `pixi` for every package. One with revisions was changed by conda or mamba since, and its packages are left empty.
+- A revision with `# conda version: 3.8.0` is libmamba's, which mamba 2 and micromamba write (`CommandParams` in `libmamba/include/mamba/core/context_params.hpp` at mamba 2.10.0). conda first wrote the line in 4.4.0, so no conda revision has it. Any other revision was written by conda's `History` class, which conda and mamba 1 both use, with `sys.argv` joined by spaces (`write_head` in `conda/history.py` at 26.11.0). Its tool is the one the program, argv[0], names: the last path component of the first word, without `.exe` or `-script.py`, is `conda`, or `mamba` or `micromamba`, as conda's own reading of the line takes the first word (`History._parse_comment_line`). `python -m conda` makes argv[0] `.../conda/__main__.py`, which names conda. A first word that names neither, such as `conda-env` or `conda-build`, leaves the tool undetermined, whatever its arguments are, so `conda-env create -n mamba` is not mamba. A program path with a space in it cannot be split from its arguments, so a longer run of words from the start whose last path component names the other tool also leaves it undetermined.
+- pixi writes a `conda-meta/pixi` marker, its `EnvironmentFile` as a JSON object with `manifest_path`, `environment_name`, `pixi_version` and `environment_lock_file_hash` (`write_environment_file` in `crates/pixi_core/src/environment/mod.rs` at pixi v0.87.0), and rewrites the history with a line that is no revision each time it updates an environment, and makes the environment match its lock file. The marker establishes pixi only when it is a regular file, read with the same link, owner and size checks as a record, that parses as such an object. pixi reads any other marker as none and removes it, and so does this table. A marked environment whose history has no revision is `pixi` for every package. One with revisions was changed by conda or mamba since, and its packages are left empty. A marker or history that is there and could not be read is a finding, and leaves `linked_by` empty.
+- The history and the marker are opened by name, so a `conda-meta` with more entries than this table lists still has both read.
 
 The history adds this and the user's requested specs to what the records state. The records alone say nothing about the tool, so `linked_by` is the only column the history decides. The history is never reported, as its command lines can contain channel URLs with credentials.
 
@@ -91,13 +103,16 @@ Every column has a value from a closed set, an integer, a value checked against 
 | --- | --- |
 | `conda_records_ignored` | Records conda skips as malformed, with a count |
 | `conda_records_unparsed` | Records this table could not read as conda would, with a count |
+| `conda_records_same_name` | Records that state a package name another record states, each listed, with a count |
+| `conda_records_vanished` | Records listed and removed before they were read, with a count |
+| `subdir_not_stated` | Records that state no subdir, which conda derives, with a count |
 | `entries_dropped` | Records whose name, version or build is not reported, with a count |
 | `values_dropped` | Channel, subdir, build number, host or digest values not reported, with a count |
 | `entries_truncated` | More `conda-meta` entries or records than this scan reads |
-| `conda_environments_truncated` | More environments in a home or an `envs` directory than this scan reads |
+| `conda_environments_truncated` | More environments in a home, a project, a system location or an `envs` directory than this scan reads |
 | `conda_environments_outside_home` | `environments.txt` prefixes outside the home, with a count |
 | `conda_environments_malformed` | `environments.txt` lines that are not usable absolute paths, with a count |
-| `conda_environment_stored_elsewhere` | An environment in cloud storage, or on a network or userspace filesystem unlike the home, not read |
+| `conda_environment_stored_elsewhere` | A location, `envs` directory, environment or `conda-meta` in cloud storage, or on a network or userspace filesystem unlike the home, not read |
 | `system_row_limit_reached`, `system_output_size_reached` | The output caps stopped the system rows |
 | `system_budget_exhausted`, `system_cancelled` | The time budget or a cancellation stopped the system rows |
 
@@ -109,6 +124,7 @@ The codes pkg/projectscan reports, for the roster, the project lists, a file tha
 | --- | --- |
 | One package record | 32 MiB |
 | `conda-meta/history` | 16 MiB |
+| `conda-meta/pixi` | 1 MiB |
 | `environments.txt` | 1 MiB |
 | Entries read in one `conda-meta` | 20,000 |
 | Records read in one environment | 10,000 |
@@ -118,6 +134,8 @@ The codes pkg/projectscan reports, for the roster, the project lists, a file tha
 | Bytes of package rows per query | 64 MiB |
 
 A record's `files` and `paths_data` list every file the package installs, so the largest CUDA and deep learning packages write records of a few MiB.
+
+The output caps are charged as each package row is collected, across every account and then the system locations, and the reads stop once one row past a cap was collected. The scan then trims the rows to the caps, reports the cap reached, and marks the kept rows of the environment the cap cut incomplete, so a host with many environments does not hold more rows in memory than the caps. A cap the accounts reached leaves nothing of it for the system rows.
 
 ## Example queries
 

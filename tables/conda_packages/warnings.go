@@ -13,6 +13,9 @@ type warnCode = projectscan.Code
 const (
 	warnRecordsIgnored          warnCode = "conda_records_ignored"
 	warnRecordsUnparsed         warnCode = "conda_records_unparsed"
+	warnRecordsSameName         warnCode = "conda_records_same_name"
+	warnRecordsVanished         warnCode = "conda_records_vanished"
+	warnSubdirNotStated         warnCode = "subdir_not_stated"
 	warnEntriesDropped          warnCode = "entries_dropped"
 	warnValuesDropped           warnCode = "values_dropped"
 	warnEntriesTruncated        warnCode = "entries_truncated"
@@ -43,6 +46,15 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnRecordsUnparsed: "package records in this environment's conda-meta are not UTF-8 JSON " +
 		"objects this table parses, are nested deeper than it reads, have a file name without " +
 		"a version and a build, or have no name, version or build, so they are not listed",
+	warnRecordsSameName: "package records in this environment's conda-meta state the same " +
+		"package name, and conda keeps the one it reads last, in an order this table cannot " +
+		"know, so each is listed and which one conda reports is not established",
+	warnRecordsVanished: "package records listed in this environment's conda-meta were " +
+		"removed before they were read, as the environment changed during the scan, so they " +
+		"are not listed",
+	warnSubdirNotStated: "package records in this environment state no subdir, which conda " +
+		"derives from the download URL or the platform, so it is not reported, and the " +
+		"packages are listed without it",
 	warnEntriesDropped: "package records in this environment have a name, version or build " +
 		"outside the conda package grammar, longer than this table reports, or containing a " +
 		"known credential format, and are not listed",
@@ -52,11 +64,11 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"information, so they are not reported, and the packages are listed without them",
 	warnEntriesTruncated: "this environment's conda-meta has more entries or package records " +
 		"than this scan reads, so packages past the limit are not listed",
-	warnEnvironmentsTruncated: "this account has more conda environments than this scan " +
+	warnEnvironmentsTruncated: "this location has more conda environments than this scan " +
 		"reads, so environments past the limit are not listed",
 	warnEnvironmentsOutsideHome: "~/.conda/environments.txt records environments outside " +
-		"this account's home, which are not read for it, and an environment at a system location " +
-		"this table reads is listed with no user",
+		"this account's home, which are not read for it, so their packages are not listed " +
+		"for this account",
 	warnEnvironmentsMalformed: "~/.conda/environments.txt records lines that are not usable " +
 		"absolute paths, so those environments are not read",
 	warnEnvironmentElsewhere: "this conda environment is stored with a cloud storage provider, " +

@@ -76,6 +76,8 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"a name longer than the cap":    {strings.Repeat("a", maxNameLen+1) + "-3.4.0-h39f12f2_0.json", record(map[string]string{"name": `"` + strings.Repeat("a", maxNameLen+1) + `"`}), recordDropped},
 		"a hyphenated name is listed":   {"ca-certificates-2024.8.30-hf0a4a13_0.json", record(map[string]string{"name": `"ca-certificates"`, "version": `"2024.8.30"`, "build": `"hf0a4a13_0"`}), recordListed},
 		"an escaped name equal to file": {opensslFile, record(map[string]string{"name": `"open\u0073sl"`}), recordListed},
+		"another name and no version":   {opensslFile, record(map[string]string{"name": `"other"`, "version": ""}), recordUnparsed},
+		"a UTF-8 byte order mark":       {opensslFile, "\xef\xbb\xbf" + record(nil), recordListed},
 	} {
 		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
 			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)
@@ -87,6 +89,13 @@ func TestParseRecordOutcomes(t *testing.T) {
 // is not reported and is counted, and the package is still listed. A repeated key keeps its last
 // value, as json.loads does.
 func TestParseRecordDropsValues(t *testing.T) {
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"subdir": ""}))); !got.subdirMissing ||
+		got.entry.Subdir != "" || got.droppedValues != 0 {
+		t.Errorf("no subdir: %+v, want it counted as missing", got)
+	}
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"subdir": "null"}))); !got.subdirMissing {
+		t.Errorf("a null subdir: %+v, want it counted as missing", got)
+	}
 	for name, testCase := range map[string]struct {
 		members map[string]string
 		check   func(condaEntry) bool
@@ -131,6 +140,10 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.BuildNumber == "" }, 1},
 		"a fractional build number": {map[string]string{"build_number": `1.5`},
 			func(entry condaEntry) bool { return entry.BuildNumber == "" }, 1},
+		"a subdir with a credential": {map[string]string{"subdir": `"xoxb-1234567890"`},
+			func(entry condaEntry) bool { return entry.Subdir == "" }, 1},
+		"a host name longer than DNS allows": {map[string]string{"url": `"https://` + strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 63) + `/x.conda"`},
+			func(entry condaEntry) bool { return entry.URLKind == kindRemote && entry.URLHost == "" }, 1},
 		"an unknown subdir form": {map[string]string{"subdir": `"OSX ARM"`},
 			func(entry condaEntry) bool { return entry.Subdir == "" }, 1},
 		"a repeated key keeps the last": {map[string]string{"extra": `"x", "subdir": "noarch"`},
@@ -171,7 +184,7 @@ func TestParseHistory(t *testing.T) {
 		"  # conda version: 25.1.1  ",
 		"+conda-forge/win-64::libzlib-1.3.1-h2466b09_2",
 		"==> 2026-12-04 08:00:00 <==",
-		"# cmd: /Users/alice/miniforge3/bin/python -m conda install pcre2",
+		"# cmd: /Users/alice/miniforge3/lib/python3.12/site-packages/conda/__main__.py install pcre2",
 		"# conda version: 26.11.0",
 		"+conda-forge/osx-arm64::pcre2-10.44-h297a79d_2",
 		"-conda-forge/osx-arm64::xz-5.6.3-h39f12f2_0",
@@ -207,6 +220,11 @@ func TestRevisionTool(t *testing.T) {
 		{"conda install numpy", "", ""},
 		{"conda install numpy", "not a version", ""},
 		{"C:\\Miniconda3\\Scripts\\conda.exe install numpy", "4.14.0", linkedByConda},
+		{"/Users/alice/miniconda3/bin/conda-env create -n mamba -f environment.yml", "26.11.0", ""},
+		{"/Users/alice/miniconda3/bin/python /Users/alice/setup.py install mamba", "26.11.0", ""},
+		{"/opt/miniconda3/bin/conda create -n mamba python", "26.11.0", linkedByConda},
+		{"mamba install -n conda numpy", "1.5.9", linkedByMamba},
+		{"/opt/miniconda3/lib/python3.12/site-packages/conda/__main__.py install numpy", "26.11.0", linkedByConda},
 	} {
 		if got := revisionTool(testCase.cmd, testCase.version); got != testCase.want {
 			t.Errorf("revisionTool(%q, %q) = %q, want %q", testCase.cmd, testCase.version, got,
