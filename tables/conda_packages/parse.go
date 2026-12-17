@@ -71,13 +71,16 @@ const (
 // digits, `_`, `-` and `.`, and the grammar also admits uppercase and `+`, which older channels
 // used. A version and a build string cannot contain a hyphen, because the record's file name is
 // split at its last two (conda's version grammar in conda/models/version.py at 26.11.0 admits
-// letters, digits, `.`, `_`, `+` and `!`). A subdir is a platform and an architecture, such as
+// letters, digits, `.`, `_`, `+` and `!`). A build string may be empty, as conda builds a record
+// with `build: ""` and names its file `<name>-<version>-.json`, which `str.rsplit("-", 2)` splits
+// back into an empty build (PackageRecord._get_json_fn in conda/models/records.py and
+// PrefixData._load_single_record in conda/core/prefix_data.py at 26.11.0). A subdir is a platform and an architecture, such as
 // `osx-arm64`, or `noarch`. A channel is a name such as `conda-forge` or `pkgs/main`, or an http
 // or https URL of the same path segments.
 var (
 	nameRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
 	versionRe = regexp.MustCompile(`^[A-Za-z0-9_.+!]+$`)
-	buildRe   = regexp.MustCompile(`^[A-Za-z0-9_.+]+$`)
+	buildRe   = regexp.MustCompile(`^[A-Za-z0-9_.+]*$`)
 	subdirRe  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9_]+)?$`)
 	segmentRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	// subdirSegmentRe is a channel segment that is, or looks like, a subdir: `noarch`, or an
@@ -311,6 +314,9 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		case reported != "" && validChannel(reported):
 			result.entry.Channel = reported
 		case localChannel(channel):
+		case localChannelEscaped(channel):
+			// Not reported, and the record is undecided, see localChannelEscaped.
+			result.undecided = true
 		default:
 			drop()
 		}
@@ -491,19 +497,38 @@ func validChannel(channel string) bool {
 // than a model of conda's is_path and url_to_path (conda/common/path/__init__.py at 26.11.0): an
 // empty `file://`, a `file://` URL with any host, which url_to_path reads as a Windows UNC share
 // for a host other than localhost, a UNC path starting with `//` or `\\`, a backslash, a
-// drive-relative form such as `C:foo` or `file:///C:foo`, and a relative path such as `./x` or
-// `~/x`.
+// drive-relative form such as `C:foo` or `file:///C:foo`, a relative path such as `./x` or
+// `~/x`, and a path with a `%`, see localChannelEscaped.
 func localChannel(channel string) bool {
+	return !strings.Contains(channel, "%") && localChannelForm(channel)
+}
+
+// localChannelEscaped reports whether a channel is in a form localChannel accepts but for a `%`
+// in it. conda builds a channel from a local path with path_to_url and parse_conda_channel_url,
+// which percent-decodes the channel's name, its last part for a `file://` URL no configured
+// channel matches, with percent_decode (conda/models/channel.py and conda/common/url.py at
+// 26.11.0). percent_decode raises UnicodeDecodeError for escapes that decode to bytes that are
+// not UTF-8, such as `%ff`, and UnicodeEncodeError for a name with a non-ASCII character and an
+// escape, such as `café%20`, and Entity.__init__ catches neither, so conda list fails for the
+// whole environment. Which part conda decodes depends on its configured channels, so such a
+// record is undecided rather than refused.
+func localChannelEscaped(channel string) bool {
+	return strings.Contains(channel, "%") && localChannelForm(channel)
+}
+
+// localChannelForm is localChannel without the test for a `%`.
+func localChannelForm(channel string) bool {
 	if strings.HasPrefix(channel, "file:") {
-		return localFileURL(channel)
+		path, isFile := strings.CutPrefix(channel, "file:///")
+		return isFile && localPathForm(path)
 	}
 	if strings.Contains(channel, "://") {
 		return false
 	}
 	if rest, rooted := strings.CutPrefix(channel, "/"); rooted {
-		return localPath(rest)
+		return localPathForm(rest)
 	}
-	return windowsDrive(channel) && localPath(channel)
+	return windowsDrive(channel) && localPathForm(channel)
 }
 
 // windowsDrive reports whether a path starts with an ASCII drive letter and a colon.
@@ -514,22 +539,24 @@ func windowsDrive(path string) bool {
 
 // localPath reports whether an absolute path with its leading `/` removed, as a local channel or a
 // `file:///` URL states it, names a directory on this computer's disk the same way on every
-// reading: not empty, no other `/` at its start, no `//` anywhere, no backslash, no `|`, no `?`
-// or `#`, which start a file URL's query or fragment, so the text after them is no part of the
-// path conda reads, no percent-encoded `/`, `\`, `:` or `|`, which conda's url_to_path decodes
-// and maps (percent_decode in conda/common/url.py at 26.11.0), and a first segment with a colon
-// only when it is a drive letter and a colon followed by `/`, so `C:pkgs`, a path relative to
-// drive C's current directory, is not one.
+// reading: one localPathForm accepts, with no `%`. conda's url_to_path and parse_conda_channel_url
+// percent-decode a local path (percent_decode in conda/common/url.py at 26.11.0), which maps an
+// encoded `/`, `\`, `:` or `|` to a path the text does not spell, and raises for escapes that are
+// not UTF-8 or for a non-ASCII path with an escape, so a path with any `%` is not reported as
+// local.
 func localPath(path string) bool {
-	lower := strings.ToLower(path)
+	return !strings.Contains(path, "%") && localPathForm(path)
+}
+
+// localPathForm reports whether a path, as localPath reads it, is not empty, has no other `/` at
+// its start, no `//` anywhere, no backslash, no `|`, no `?` or `#`, which start a file URL's query
+// or fragment, so the text after them is no part of the path conda reads, and a first segment
+// with a colon only when it is a drive letter and a colon followed by `/`, so `C:pkgs`, a path
+// relative to drive C's current directory, is not one.
+func localPathForm(path string) bool {
 	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, "//") ||
 		strings.ContainsAny(path, `\|?#`) {
 		return false
-	}
-	for _, encoded := range []string{"%2f", "%5c", "%3a", "%7c"} {
-		if strings.Contains(lower, encoded) {
-			return false
-		}
 	}
 	first, _, below := strings.Cut(path, "/")
 	if !strings.Contains(first, ":") {
@@ -750,6 +777,9 @@ func parseHistory(data []byte) historyResult {
 		// unsplit is a `# cmd:` line that this table does not split into words as conda does,
 		// see cmdSplittable.
 		unsplit bool
+		// diff is a revision with a `+` or `-` line, and state one with a line that is neither,
+		// a dist of the environment's whole state, see wholeState.
+		diff, state bool
 	}
 	var revisions []revision
 	mentions := make(map[string]mention)
@@ -780,6 +810,9 @@ func parseHistory(data []byte) historyResult {
 			dist, diff := text, text[0] == '+' || text[0] == '-'
 			if diff {
 				dist = text[1:]
+				revisions[current].diff = true
+			} else {
+				revisions[current].state = true
 			}
 			subdir, subdirStated, local := "", false, false
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
@@ -842,11 +875,24 @@ func parseHistory(data []byte) historyResult {
 			next = laterMixed
 		}
 	}
+	// History.construct_states replaces the set of dists with a revision's own lines when none of
+	// them is a `+` or `-` line (is_diff in conda/history.py at 26.11.0). So a package whose last
+	// mention comes before the last revision of whole-state lines is not in the state the history
+	// ends with, and its earlier `+` line does not establish who linked it. A revision with no
+	// package line replaces the set with an empty one too, but conda writes one for a transaction
+	// that changed no dist, such as `--force-reinstall` (write_changes writes the header whatever
+	// the difference is), so it is a relink, which the later-revision rule below covers.
+	wholeState := -1
+	for index, entry := range revisions {
+		if entry.state && !entry.diff {
+			wholeState = index
+		}
+	}
 	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
 		versionUnknown: make(map[string]bool), subdir: make(map[string]string),
 		localChannel: make(map[string]bool), relinkUnconfirmed: make(map[string]bool)}
 	for dist, last := range mentions {
-		if !last.linked {
+		if !last.linked || last.revision < wholeState {
 			continue
 		}
 		tool := ""
@@ -1300,12 +1346,16 @@ var channelParameters = map[string]bool{"scheme": true, "auth": true, "location"
 // (conda/auxlib/entity.py at 26.11.0). Channel.__new__ builds a MultiChannel for an object with a
 // channels member, which this table does not model, and otherwise Channel.__init__ raises
 // TypeError for a member that is none of its seven parameters, slf included, which Entity.__init__
-// does not catch, so that record is refused. Any other object may build a channel or raise later,
+// does not catch, so that record is refused. A member named cls is refused whatever the others
+// are, as Channel.__new__ binds cls before it reads channels, see clsKey. Any other object may
+// build a channel or raise later,
 // depending on its values, which this table does not model, so it is undecided.
 func channelObjectVerdict(raw []byte) fieldVerdict {
-	multi, unknown := false, false
+	multi, unknown, cls := false, false, false
 	jsonMembers(raw, func(key string, _ []byte) bool {
 		switch {
+		case key == clsKey:
+			cls = true
 		case key == "channels":
 			multi = true
 		case !channelParameters[key]:
@@ -1313,7 +1363,7 @@ func channelObjectVerdict(raw []byte) fieldVerdict {
 		}
 		return true
 	})
-	if unknown && !multi {
+	if cls || (unknown && !multi) {
 		return fieldRefused
 	}
 	return fieldUndecided

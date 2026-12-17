@@ -135,9 +135,17 @@ var recordFields = []recordField{
 // parameter, and Python raises TypeError.
 const selfKey = "self"
 
+// clsKey is a key no Entity and no Channel can take as a keyword argument. PrefixRecord(**record)
+// calls EntityType.__call__, declared `__call__(cls, *args, **kwargs)`, and ComposableField.box and
+// ListField.box build Link, PathsData and PathDataV1 the same way, and a channel object as
+// Channel(**value), whose `__new__(cls, *args, **kwargs)` binds cls first too (conda/auxlib/entity.py
+// and conda/models/channel.py at 26.11.0). So a member named cls is a second value for the cls
+// parameter, and Python raises TypeError before any field is boxed, whatever the value is.
+const clsKey = "cls"
+
 // recordFieldKeys are the keys parseRecord keeps the value of for recordFieldsVerdict.
 var recordFieldKeys = func() map[string]bool {
-	keys := map[string]bool{selfKey: true}
+	keys := map[string]bool{selfKey: true, clsKey: true}
 	for _, field := range recordFields {
 		keys[field.key] = true
 		if field.alias != "" {
@@ -174,7 +182,7 @@ var (
 // refused field refuses the record, as conda raises for it whatever the other fields hold, and
 // otherwise the least certain field decides the record's verdict.
 func recordFieldsVerdict(values map[string][]byte) fieldVerdict {
-	if values[selfKey] != nil {
+	if values[selfKey] != nil || values[clsKey] != nil {
 		return fieldRefused
 	}
 	verdict := fieldAccepted

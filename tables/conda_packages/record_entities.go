@@ -95,7 +95,8 @@ var (
 // positional arguments and anything else as one, which Entity.__init__ does not take, and
 // ListField.box passes an item with `**`, which raises TypeError for any value but an object.
 // selfRaises is an item of a ListField, whose box does not rename a member named self as
-// ComposableField.box does, so Python raises TypeError for a second value of __init__'s self.
+// ComposableField.box does, so Python raises TypeError for a second value of __init__'s self. A
+// member named cls raises TypeError in every Entity, see clsKey.
 func entityVerdict(raw []byte, fields []entityField, selfRaises bool) fieldVerdict {
 	// The members are walked here rather than with jsonMembers, and a key without an escape is
 	// compared as bytes, so a paths list of many items allocates nothing for each.
@@ -113,7 +114,7 @@ func entityVerdict(raw []byte, fields []entityField, selfRaises bool) fieldVerdi
 		}
 		start := jsonSpace(raw, jsonSpace(raw, keyEnd)+1)
 		end := jsonSkip(raw, start)
-		if selfRaises && string(key) == selfKey {
+		if (selfRaises && string(key) == selfKey) || string(key) == clsKey {
 			return fieldRefused
 		}
 		for field := range fields {

@@ -262,8 +262,6 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a 4-slash file URL channel": {map[string]string{"channel": `"file:////fileserver.corp/share/chan"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a file URL channel with a percent-encoded slash": {map[string]string{"channel": `"file:///%2Ffileserver.corp/share/chan"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a file URL channel with backslashes": {map[string]string{"channel": `"file:///\\\\fileserver.corp\\share\\chan"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a UNC path with backslashes": {map[string]string{"channel": `"\\\\fileserver.corp\\share"`},
@@ -569,7 +567,8 @@ func TestALaterRevisionOfAnotherToolWithholdsTheTool(t *testing.T) {
 
 // TestParseHistoryReadsLinesAsCondaDoes: a line before the first header is dropped, lines end
 // where str.splitlines ends them, Python's whitespace is stripped, a dist of a whole-state
-// revision names no tool, and a history that is not UTF-8 is undecided.
+// revision names no tool and replaces the dists before it, and a history that is not UTF-8 is
+// undecided.
 func TestParseHistoryReadsLinesAsCondaDoes(t *testing.T) {
 	history := "+openssl-3.4.0-h0\n# cmd: /opt/bin/mamba install openssl\n" +
 		"==> 2026-01-01 00:00:00 <==\n# cmd: /opt/bin/conda install zlib\n# conda version: 26.11.0\n" +
@@ -577,8 +576,8 @@ func TestParseHistoryReadsLinesAsCondaDoes(t *testing.T) {
 		"==> 2015-01-01 00:00:00 <==\n# cmd: /opt/bin/conda install bzip2\n# conda version: 4.0.0\n" +
 		"bzip2-1.0.6-0\n"
 	got := parseHistory([]byte(history))
-	want := map[string]string{"zlib-1.0-h0": linkedByConda, "xz-5.6.3-h0": linkedByConda,
-		"tk-8.6.13-h0": linkedByConda, "bzip2-1.0.6-0": ""}
+	// The second revision's whole state replaces the first's dists, so only bzip2 is in it.
+	want := map[string]string{"bzip2-1.0.6-0": ""}
 	if got.undecided || got.revisions != 2 || !reflect.DeepEqual(got.linkedBy, want) {
 		t.Errorf("got %+v, want 2 revisions and %v", got, want)
 	}
@@ -999,5 +998,96 @@ func TestALibmambaRevisionWithANonASCIICommandIsMamba(t *testing.T) {
 	conda := parseHistory([]byte(strings.Replace(revision, "%s", "26.11.0", 1)))
 	if !conda.undecided {
 		t.Errorf("conda revision: %+v, want undecided", conda)
+	}
+}
+
+// TestAWholeStateRevisionReplacesEarlierLinks: a revision of whole-state lines replaces the dists
+// before it, as History.construct_states does, so a package an earlier `+` line linked and the
+// whole state leaves out is not attributed, while a revision with no package line, a transaction
+// that changed no dist, keeps the earlier tool, and a revision mixing `+` lines with a dist line
+// is a diff.
+func TestAWholeStateRevisionReplacesEarlierLinks(t *testing.T) {
+	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
+	for name, testCase := range map[string]struct {
+		history string
+		want    map[string]string
+	}{
+		"a later whole state without demo": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
+			"conda-forge/osx-arm64::zlib-1.3.1-0\n", map[string]string{"zlib-1.3.1-0": ""}},
+		"a later revision with no package line": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head,
+			map[string]string{"demo-1.0-0": linkedByConda}},
+		"a link after the whole state": {head + "zlib-1.3.1-0\n" + head + "+conda-forge/osx-arm64::demo-1.0-0\n",
+			map[string]string{"zlib-1.3.1-0": "", "demo-1.0-0": linkedByConda}},
+		"a mixed revision is a diff": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
+			"zlib-1.3.1-0\n+conda-forge/osx-arm64::xz-5.6.3-0\n",
+			map[string]string{"demo-1.0-0": linkedByConda, "zlib-1.3.1-0": "", "xz-5.6.3-0": linkedByConda}},
+	} {
+		got := parseHistory([]byte(testCase.history))
+		if !reflect.DeepEqual(got.linkedBy, testCase.want) {
+			t.Errorf("%s: linked by %v, want %v", name, got.linkedBy, testCase.want)
+		}
+	}
+}
+
+// TestAnEmptyBuildIsListed: conda builds a record with an empty build string and names its file
+// `<name>-<version>-.json`, so it is listed, and a build with a hyphen is still not.
+func TestAnEmptyBuildIsListed(t *testing.T) {
+	data := record(map[string]string{"name": `"demo"`, "version": `"1.0"`, "build": `""`})
+	got := parseRecord("demo-1.0-.json", []byte(data))
+	if got.outcome != recordListed || got.entry.Build != "" || got.entry.Name != "demo" ||
+		got.entry.Version != "1.0" || got.undecided || got.droppedValues != 0 {
+		t.Errorf("empty build: %+v, want demo 1.0 listed with an empty build", got)
+	}
+	if !validRecordFile("demo-1.0-.json") {
+		t.Errorf("demo-1.0-.json is not a reportable record file name")
+	}
+	if got := parseRecord("demo-1.0-.json", []byte(record(map[string]string{"name": `"demo"`,
+		"version": `"1.0"`, "build": `"0"`}))); got.outcome != recordIgnored {
+		t.Errorf("a build of 0 in demo-1.0-.json: %+v, want it ignored", got)
+	}
+	if validBuild("a-b") {
+		t.Errorf("a build with a hyphen is valid")
+	}
+}
+
+// TestAClsMemberIsRefused: a member named cls is a second value for the cls parameter of
+// EntityType.__call__ or Channel.__new__, so conda raises TypeError for it at the record, in link,
+// paths_data or a path item, and in a channel object, whatever the value is.
+func TestAClsMemberIsRefused(t *testing.T) {
+	for name, members := range map[string]map[string]string{
+		"a record":                  {"extra": `null, "cls": null`},
+		"link":                      {"extra": `null, "link": {"source": "/pkgs/x", "cls": 1}`},
+		"paths_data":                {"paths_data": `{"paths_version": 1, "paths": [], "cls": 1}`},
+		"a path item":               {"paths_data": `{"paths_version": 1, "paths": [{"_path": "a", "path_type": "hardlink", "cls": 1}]}`},
+		"a channel object":          {"channel": `{"name": "conda-forge", "cls": 1}`},
+		"a channel object channels": {"channel": `{"name": "x", "channels": [], "cls": 1}`},
+	} {
+		if got := parseRecord(opensslFile, []byte(record(members))); got.outcome != recordUnparsed {
+			t.Errorf("cls in %s: outcome %d, want unparsed", name, outcomeOf(got))
+		}
+	}
+}
+
+// TestALocalPathWithAPercentIsWithheld: conda percent-decodes a local channel's name and raises
+// for escapes that are not UTF-8 or for a non-ASCII name with an escape, so a local channel with
+// a `%` leaves the record undecided, and a local url with one is not reported as local.
+func TestALocalPathWithAPercentIsWithheld(t *testing.T) {
+	for _, channel := range []string{`"file:///tmp/%ff"`, `"/tmp/%ff"`, `"file:///C:/%ff"`,
+		`"file:///tmp/café%20"`, `"/tmp/ok%20dir"`, `"file:///%2Ffileserver.corp/share/chan"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+			t.Errorf("channel %s: %+v, want listed undecided with no channel", channel, got)
+		}
+	}
+	for _, location := range []string{`"file:///tmp/%ff/x.conda"`, `"file:///tmp/café%20/x.conda"`,
+		`"file:///tmp/a%20b/x.conda"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"url": location})))
+		if got.outcome != recordListed || got.entry.URLKind != "" || got.droppedValues != 1 {
+			t.Errorf("url %s: %+v, want url_kind withheld and counted", location, got)
+		}
+	}
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"file:///tmp/chan"`,
+		"url": `"file:///tmp/chan/x.conda"`}))); outcomeOf(got) != recordListed || got.entry.URLKind != kindLocal {
+		t.Errorf("a local channel and url without a %%: %+v, want listed and local", got)
 	}
 }
