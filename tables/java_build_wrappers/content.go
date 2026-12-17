@@ -134,9 +134,9 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 	content.launcher = launchers == 1
 	// The first jar whose receipt is found sets the version, as Gradle's cleanup reads it. Gradle
 	// itself loads the receipt as a class path resource (DefaultGradleVersion), so with receipts
-	// in two jars the class path order decides, and every later candidate's receipt must state
-	// the same versionNumber.
-	found := false
+	// in two jars the class path order decides, and every receipt must pass the same checks and
+	// state the same versionNumber.
+	found, first := false, ""
 	for _, candidate := range receiptJars {
 		prefix := candidate.prefix
 		var jars []string
@@ -166,16 +166,10 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 			content.undecided, content.version = true, ""
 			return content
 		}
-		if found {
-			if version != content.version && !content.differs {
-				content.differs, content.version = true, ""
-			}
-			continue
-		}
-		found = true
-		// Gradle's baseVersion is versionNumber without the text from its first hyphen, such as
-		// 8.6 for 8.6-rc-1, and the jar's name has the base version. A receipt without
-		// baseVersion is checked against the jar's name, which may have either.
+		// Each receipt is checked against its own jar's name. Gradle's baseVersion is
+		// versionNumber without the text from its first hyphen, such as 8.6 for 8.6-rc-1, and the
+		// jar's name has the base version. A receipt without baseVersion is checked against the
+		// jar's name, which may have either.
 		jarVersion := strings.TrimSuffix(strings.TrimPrefix(jars[0], prefix+"-"), ".jar")
 		versionBase, _, _ := strings.Cut(version, "-")
 		if base, set := values["baseVersion"]; set {
@@ -185,9 +179,15 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 		} else if jarVersion != versionBase && jarVersion != version {
 			content.differs = true
 		}
-		if !content.differs {
-			content.version = version
+		if found && version != first {
+			content.differs = true
 		}
+		if !found {
+			found, first = true, version
+		}
+	}
+	if found && !content.differs {
+		content.version = first
 	}
 	return content
 }

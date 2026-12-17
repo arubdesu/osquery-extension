@@ -586,12 +586,21 @@ func TestGradleVersionsThatDisagree(t *testing.T) {
 	add("iii999", "gradle-8.6-rc-1", "gradle-base-services-8.6.jar", "baseVersion=8.6\nversionNumber=8.6-rc-1\n")
 	layout[".gradle/wrapper/dists/gradle-8.6-rc-1-bin/iii999/gradle-8.6-rc-1/lib/gradle-core-8.6.jar"] =
 		jarWith(t, gradleReceiptEntry, "baseVersion=8.6\nversionNumber=8.6-rc-1\n")
+	// Every receipt passes the same checks as the first: a later receipt whose baseVersion
+	// disagrees with its versionNumber, or whose jar's name states another version, leaves the
+	// version unreported.
+	add("jjj000", "gradle-8.5", "gradle-base-services-8.5.jar", "baseVersion=8.5\nversionNumber=8.5\n")
+	layout[".gradle/wrapper/dists/gradle-8.5-bin/jjj000/gradle-8.5/lib/gradle-core-8.5.jar"] =
+		jarWith(t, gradleReceiptEntry, "baseVersion=8.4\nversionNumber=8.5\n")
+	add("kkk000", "gradle-8.5", "gradle-base-services-8.5.jar", "baseVersion=8.5\nversionNumber=8.5\n")
+	layout[".gradle/wrapper/dists/gradle-8.5-bin/kkk000/gradle-8.5/lib/gradle-core-8.5-corp.jar"] =
+		jarWith(t, gradleReceiptEntry, "baseVersion=8.5\nversionNumber=8.5\n")
 	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
 		"scan_complete")
 	want := []string{"aaa111   1 0", "bbb222   1 0", "ccc333   1 0", "ddd444 8.5 8.5 1 1",
 		"eee555 8.6-rc-1 8.6-rc-1 1 1", "fff666 8.5  1 0", "ggg777 8.5 8.5 1 1", "hhh888   1 0",
-		"iii999 8.6-rc-1 8.6-rc-1 1 1"}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") || !strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=4]") ||
+		"iii999 8.6-rc-1 8.6-rc-1 1 1", "jjj000   1 0", "kkk000   1 0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") || !strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=6]") ||
 		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
 		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
 	}
