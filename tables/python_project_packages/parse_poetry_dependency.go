@@ -491,8 +491,10 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 		if strings.TrimLeft(marker, " \t") == "" || marker == "*" || marker == "<empty>" {
 			return poetryRequirementUnknown, true
 		}
-		syntax, markerOK, markerUnchecked := poetryMarkerRead(marker, forms, true)
-		if syntax && !markerOK && !markerUnchecked {
+		// A comparison `SingleMarker` refuses is refused whatever else is unchecked, as no
+		// comparison this table leaves unchecked can let Poetry read past it.
+		syntax, markerOK, _ := poetryMarkerRead(marker, forms, true)
+		if syntax && !markerOK {
 			return poetryRequirementError, false
 		}
 		return poetryRequirementUnknown, true

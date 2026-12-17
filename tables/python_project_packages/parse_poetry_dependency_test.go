@@ -153,6 +153,7 @@ func TestPoetryDependencyStrings(t *testing.T) {
 		{`extras = {socks = ["demo (>=3.8) ; python_version >= \"x\""]}`, "malformed"},
 		{`extras = {socks = ["demo @ https://example.com/demo.tar.gz ; python_version == \"banana\""]}`, "malformed"},
 		{`extras = {socks = ["demo @ https://example.com/demo.tar.gz ; python_version == \"3.8\""]}`, "unchecked"},
+		{`extras = {socks = ["demo @ https://example.com/demo.tar.gz ; python_version >= \"x\" and python_version in \"3.8\""]}`, "malformed"},
 		{`extras = {socks = ["demo @ ftp://example.com/demo.tar.gz ; python_version == \"banana\""]}`, "unchecked"},
 		{`dependencies = {idna = {version = "*", python = ">=1, <=2, !=1.*, !=2"}}`, "unchecked"},
 		{`dependencies = {idna = {version = "*", python = ">=3.8,<=3.8,!=3.8"}}`, "malformed"},
