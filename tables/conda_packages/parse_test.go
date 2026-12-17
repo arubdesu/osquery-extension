@@ -114,6 +114,15 @@ func TestParseRecordOutcomes(t *testing.T) {
 		"Infinity followed by a letter":          {opensslFile, record(map[string]string{"subdir": `Infinityx`}), recordUnparsed},
 		"a minus sign apart from Infinity":       {opensslFile, record(map[string]string{"subdir": `- Infinity`}), recordUnparsed},
 		"NaN in an array with no spaces":         {opensslFile, record(map[string]string{"extra": `[NaN,-Infinity]`}), recordUnsupported},
+		"an integer of 4,300 digits":             {opensslFile, record(map[string]string{"extra": strings.Repeat("1", 4300)}), recordListed},
+		"an integer of 4,301 digits":             {opensslFile, record(map[string]string{"extra": strings.Repeat("1", 4301)}), recordUnparsed},
+		"a negative integer of 4,300 digits":     {opensslFile, record(map[string]string{"extra": "-" + strings.Repeat("1", 4300)}), recordListed},
+		"a negative integer of 4,301 digits":     {opensslFile, record(map[string]string{"extra": "-" + strings.Repeat("1", 4301)}), recordUnparsed},
+		"a long integer in a nested array":       {opensslFile, record(map[string]string{"paths_data": `{"paths": [[` + strings.Repeat("9", 5000) + `]]}`}), recordUnparsed},
+		"a long integer with NaN beside it":      {opensslFile, record(map[string]string{"extra": `[NaN, ` + strings.Repeat("1", 4301) + `]`}), recordUnparsed},
+		"a long number with a fraction is float": {opensslFile, record(map[string]string{"extra": strings.Repeat("1", 4301) + ".5"}), recordListed},
+		"a long number with an exponent":         {opensslFile, record(map[string]string{"extra": strings.Repeat("1", 4301) + "E+2"}), recordListed},
+		"long digits inside a string":            {opensslFile, record(map[string]string{"extra": `"` + strings.Repeat("1", 4301) + `"`}), recordListed},
 	} {
 		if got := parseRecord(testCase.file, []byte(testCase.data)); got.outcome != testCase.want {
 			t.Errorf("%s: outcome %d, want %d (%+v)", name, got.outcome, testCase.want, got)

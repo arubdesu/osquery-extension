@@ -137,7 +137,7 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// mark and reads the rest as UTF-8. A record that is not UTF-8 raises UnicodeDecodeError, or is
 	// decoded as UTF-16 or UTF-32, which this table does not read.
 	data = bytes.TrimPrefix(data, utf8BOM)
-	if !utf8.Valid(data) || jsonTooDeep(data) {
+	if !utf8.Valid(data) || jsonTooDeep(data) || jsonIntegerTooLong(data) {
 		return parsedRecord{outcome: recordUnparsed}
 	}
 	if !json.Valid(data) {
@@ -931,6 +931,59 @@ func jsonTooDeep(data []byte) bool {
 				depth--
 			}
 		}
+	}
+	return false
+}
+
+// pyMaxIntDigits is the most digits CPython converts a decimal string to an int with by default,
+// _PY_LONG_DEFAULT_MAX_STR_DIGITS in Include/internal/pycore_long.h (3.11 and later, and the 3.10.7,
+// 3.9.14 and 3.8.14 security releases).
+const pyMaxIntDigits = 4300
+
+// jsonIntegerTooLong reports whether a JSON document has a number token outside a string with no
+// fraction and no exponent and more than pyMaxIntDigits digits. json.loads converts such a token
+// with PyLong_FromString (_match_number_unicode in Modules/_json.c), which raises ValueError past
+// the limit, counting digits only, not a leading minus sign, so conda cannot read the whole
+// record, whichever member the token is in. A token with a fraction or an exponent is a float,
+// which has no such limit.
+func jsonIntegerTooLong(data []byte) bool {
+	inString, escaped := false, false
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		switch {
+		case escaped:
+			escaped = false
+			continue
+		case inString:
+			switch char {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+			continue
+		case char == '"':
+			inString = true
+			continue
+		case char != '-' && (char < '0' || char > '9'):
+			continue
+		}
+		digits, float := 0, false
+		for ; index < len(data); index++ {
+			char = data[index]
+			if char >= '0' && char <= '9' {
+				digits++
+			} else if char == '.' || char == 'e' || char == 'E' {
+				float = true
+			} else if char != '-' && char != '+' {
+				break
+			}
+		}
+		if !float && digits > pyMaxIntDigits {
+			return true
+		}
+		// The byte that ended the token is visited again by the outer loop.
+		index--
 	}
 	return false
 }
