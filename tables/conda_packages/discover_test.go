@@ -1358,8 +1358,8 @@ func TestANamedHomeEnvironmentAStopLeftUnreadGetsTheStop(t *testing.T) {
 	}
 	at := make(map[string][]string)
 	for _, r := range rows {
-		value := r["package_name"]
-		if value == "" {
+		value := r["package_name"] + " " + r["scan_complete"]
+		if r["package_name"] == "" {
 			value = r["warning"]
 		}
 		at[r["project_path"]] = append(at[r["project_path"]], value)
@@ -1368,8 +1368,10 @@ func TestANamedHomeEnvironmentAStopLeftUnreadGetsTheStop(t *testing.T) {
 	if got := at[second]; len(got) != 1 || !strings.HasPrefix(got[0], cancelled) {
 		t.Errorf("rows at %s = %q, want only the cancellation", second, got)
 	}
-	if got := at[first]; len(got) != 2 || got[0] != "demo" || !strings.HasPrefix(got[1], cancelled) {
-		t.Errorf("rows at %s = %q, want demo and the cancellation", first, got)
+	// The stop came before the first environment's history was read again, so its row is
+	// incomplete.
+	if got := at[first]; len(got) != 2 || got[0] != "demo 0" || !strings.HasPrefix(got[1], cancelled) {
+		t.Errorf("rows at %s = %q, want demo incomplete and the cancellation", first, got)
 	}
 	if got := at[absent]; len(got) != 1 || !strings.HasPrefix(got[0], "no package row matches") {
 		t.Errorf("rows at %s = %q, want the warning that it has no rows, as it was found absent", absent, got)
@@ -1596,16 +1598,15 @@ func TestANamedProjectAStopInterruptsGetsTheStop(t *testing.T) {
 			}
 		}
 		cancelled := "0:the query was cancelled part way through this account"
-		want := 1
+		// The package rows a stop interrupts are each incomplete.
+		want := []string{}
 		if cancelAt != filepath.Base(historyFile) {
-			want = 3
+			want = []string{"alpha0:", "beta0:"}
 		}
-		last := ""
-		if len(at) > 0 {
-			last = at[len(at)-1]
-		}
-		if len(at) != want || !strings.HasPrefix(last, cancelled) {
-			t.Errorf("cancelled at %s: rows at the project %q, want %d ending with the cancellation", cancelAt, at, want)
+		if len(at) != len(want)+1 || !reflect.DeepEqual(at[:len(at)-1], want) ||
+			!strings.HasPrefix(at[len(at)-1], cancelled) {
+			t.Errorf("cancelled at %s: rows at the project %q, want %q incomplete and the cancellation",
+				cancelAt, at, want)
 		}
 	}
 }
