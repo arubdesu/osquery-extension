@@ -907,3 +907,27 @@ func TestAnUnrelatedLinkBesideMavenBin(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }
+
+// TestALayoutGradleRejectsDecidesAnUndecidedMarker: Gradle downloads again when its URL directory
+// does not have exactly one directory with one launcher jar in its lib, marker or not
+// (Install.createDist and verifyDistributionRoot), so a listed layout like that is installed 0
+// even when the marker is undecided.
+func TestALayoutGradleRejectsDecidesAnUndecidedMarker(t *testing.T) {
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{}
+	for _, hash := range []string{"aaa111", "bbb222", "ccc333", "ddd444"} {
+		maps.Copy(layout, map[string]string{
+			g + hash + "/gradle-8.5-bin.zip.lck": "", g + hash + "/gradle-8.5-bin.tar.lck": "",
+			g + hash + "/gradle-8.5-bin.zip.ok": "",
+		})
+	}
+	layout[g+"bbb222/gradle-8.5"] = "/"
+	layout[g+"bbb222/extra"] = "/"
+	layout[g+"ccc333/gradle-8.5/lib"] = "/"
+	maps.Copy(layout, gradleLib(t, g+"ddd444/gradle-8.5", "8.5", "8.5"))
+	got, found := homeRows(t, layout, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111 0 1,bbb222 0 1,ccc333 0 1,ddd444  0" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}

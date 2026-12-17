@@ -293,10 +293,16 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 			launcher = content.launcher
 		}
 		// Without the marker Gradle downloads the distribution again, whatever the directory has.
-		// A listing that was refused or cut short still leaves its files unread.
+		// A listing that was refused or cut short still leaves its files unread. With it, Gradle
+		// still downloads again when the listed directory does not have exactly one directory
+		// whose lib lists one launcher jar (verifyDistributionRoot), so that decides an undecided
+		// marker.
+		rejected := listed && (len(dirs) != 1 || !launcher && !content.launcherUndecided)
 		switch {
 		case !ok && !markerUndecided:
 			unsure = undecided
+			undecided = false
+		case rejected:
 			undecided = false
 		case listed && len(dirs) == 1:
 			undecided = markerUndecided || content.launcherUndecided
