@@ -356,3 +356,50 @@ func TestPrefixDirectoryFindingsNameAccounts(t *testing.T) {
 		t.Errorf("unlistable: rows %v, want %s", got, want)
 	}
 }
+
+// TestAccountsThePrefixCannotBeAttributedToGetNoPrefixRows: root and an account with no POSIX uid
+// are never attributed an entry, so with only them the prefix is not probed and gives no row,
+// and beside alice neither gets the before-shared, truncated or unreadable findings she gets.
+func TestAccountsThePrefixCannotBeAttributedToGetNoPrefixRows(t *testing.T) {
+	probes := 0
+	seams := testSeams()
+	probe := seams.ProbeProject
+	seams.ProbeProject = func(home, project string) error {
+		probes++
+		return probe(home, project)
+	}
+	state := newQueryState(nil, seams, "linux")
+	state.prefix = homebrewFixture(t)
+	root := fsscan.UserHome{Name: "root", UID: "0", ID: "0"}
+	unknown := fsscan.UserHome{Name: "nobody", UID: "S-1-5-21-1"}
+	alice := fsscan.UserHome{Name: "alice", UID: "501", ID: "501"}
+	for _, deadline := range []time.Time{farDeadline(), time.Now().Add(-time.Second)} {
+		rows := state.prefixRows(t.Context(), []fsscan.UserHome{root, unknown}, deadline)
+		if probes != 0 || len(rows) != 0 {
+			t.Errorf("root and no uid: probed %d times, rows %+v, want neither", probes, rows)
+		}
+	}
+	users := func(ctx context.Context, deadline time.Time) string {
+		var got []string
+		for _, r := range state.prefixRows(ctx, []fsscan.UserHome{root, alice, unknown}, deadline) {
+			got = append(got, r.User+":"+string(r.Warning.Code))
+		}
+		return strings.Join(got, ",")
+	}
+	if got := users(t.Context(), time.Now().Add(-time.Second)); got !=
+		"alice:"+string(projectscan.WarnBudgetExhaustedPreShared) {
+		t.Errorf("past the deadline: rows %s, want alice's only", got)
+	}
+	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
+		return nil, true, nil
+	}
+	if got := users(t.Context(), farDeadline()); got != "alice:directory_truncated" {
+		t.Errorf("truncated: rows %s, want alice's only", got)
+	}
+	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
+		return nil, false, os.ErrPermission
+	}
+	if got := users(t.Context(), farDeadline()); got != "alice:directory_unreadable" {
+		t.Errorf("unlistable: rows %s, want alice's only", got)
+	}
+}

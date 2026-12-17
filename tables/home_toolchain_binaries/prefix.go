@@ -42,12 +42,25 @@ func homebrewPrefix(goos string, host machosig.Host) string {
 
 // prefixRows lists the Homebrew prefix's bin directory. It is projectscan.Scanner.SharedRows, so
 // the roster and the output caps are the scan's, and the time budget, the byte budget and the
-// inspection cache are the homes'.
+// inspection cache are the homes'. Only the accounts an entry can be attributed to, those with a POSIX uid
+// other than root's, get its rows.
 func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserHome,
 	deadline time.Time) []row {
-	if query.prefix == "" || query.goos == "windows" || len(accounts) == 0 {
+	if query.prefix == "" || query.goos == "windows" {
 		return nil
 	}
+	// Root and an account with no POSIX uid are never attributed an entry, so neither gets a row
+	// about the prefix, and with only them it is not probed.
+	eligible := make([]fsscan.UserHome, 0, len(accounts))
+	for _, account := range accounts {
+		if account.ID != "" && account.ID != rootOwner {
+			eligible = append(eligible, account)
+		}
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	accounts = eligible
 	dir := path.Join(query.prefix, prefixBinDir)
 	// A finding about the prefix's directory itself is reported under every account, since which
 	// accounts own the entries it leaves unlisted is not known, so a `user =` query keeps it.
