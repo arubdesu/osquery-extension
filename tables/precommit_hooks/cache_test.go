@@ -147,6 +147,32 @@ func TestAPythonEnvironmentWithOnlyFilesIsNotInstalled(t *testing.T) {
 	}
 }
 
+// TestAnInstalledV1MarkerDecidesALinkedV2Marker: an environment whose .install_state_v2 is a
+// symbolic link and whose .install_state_v1 is installed is installed, as _hook_installed takes
+// either.
+func TestAnInstalledV1MarkerDecidesALinkedV2Marker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	outside := filepath.Join(t.TempDir(), installStateV2File)
+	testutil.WriteFile(t, outside, "")
+	clone := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
+	environment := filepath.Join(clone, "py_env-python3")
+	testutil.WriteFile(t, filepath.Join(environment, installStateV1File), `{"additional_dependencies": []}`)
+	if err := os.Symlink(outside, filepath.Join(environment, installStateV2File)); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var got []string
+	for _, r := range rows {
+		got = append(got, r["language_version"]+" "+r["scan_complete"]+" "+r["warning"])
+	}
+	if want := []string{"python3 1 "}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
 // TestCloneStopsWhenTheBudgetRunsOut: a clone whose read the query budget or a cancellation
 // stops before an environment's install state is read lists what it read, incomplete, and
 // reports that it stopped, so no further clone is read. The scan reports the stop itself.

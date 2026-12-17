@@ -375,7 +375,8 @@ func hasSubdirectory(home, dirRel string) bool {
 // takes it only when it is {"additional_dependencies": [...]}, the hook's own list, which the
 // cache does not record. JSON of another form is never installed. A marker this scan refuses to
 // open, such as a symbolic link, or cannot read, and a v1 marker that is not UTF-8 or not JSON, on
-// which pre-commit's read raises, are ones it cannot decide.
+// which pre-commit's read raises, are ones it cannot decide. A v1 marker that is installed decides
+// the environment whatever .install_state_v2 is, as either one is enough.
 func installed(home, owner, envRel string) (isInstalled, known bool) {
 	file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, installStateV2File))
 	if err == nil {
