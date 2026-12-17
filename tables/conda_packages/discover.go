@@ -160,9 +160,11 @@ var scanner = projectscan.Scanner[condaEntry, struct{}, struct{}]{
 }
 
 // environment is one environment to read: its path relative to the root the reads are made
-// beneath, its absolute path, and how it was found.
+// beneath, its absolute path, and how it was found. project is the recorded project's root for an
+// environment pixi keeps in a project, which the scan reports as each row's project_path, and
+// account the owner of the account its rows are published for, empty at a system location.
 type environment struct {
-	rel, abs, source string
+	rel, abs, source, project, account string
 }
 
 // query is what one query's scan shares between an account's projects and home, and the output
@@ -180,7 +182,8 @@ type query struct {
 }
 
 func newQuery(pathFilter map[string]struct{}) *query {
-	return &query{pathFilter: pathFilter, out: budget{rows: maxRows, bytes: maxOutputBytes}}
+	return &query{pathFilter: pathFilter,
+		out: budget{rows: scanner.MaxRows, bytes: scanner.MaxOutputBytes}}
 }
 
 // identities returns the environments read for the account scope is about, starting a new set
@@ -228,15 +231,26 @@ func (ids *identities) first(info os.FileInfo) bool {
 }
 
 // budget is what is left of the output caps. Each package row collected is charged as it is
-// listed, and the reads stop once one row past a cap was collected, so the scan that trims the
-// rows to the caps sees that a cap was reached and reports it.
+// listed, as it will be published, and the reads stop once one row past a cap was collected, so
+// the scan that trims the rows to the caps sees that a cap was reached and reports it.
 type budget struct{ rows, bytes int }
 
 func (b *budget) full() bool { return b.rows < 0 || b.bytes < 0 }
 
-func (b *budget) charge(r row) {
+// charge counts one listed row, published for the account owner names. The account's name, and
+// on Windows the uid, which is the last part of the SID, are not known here, so they are left
+// out. A charge is never more than the scan's own measure of the row, so the reads stop only once
+// the scan will also find a cap reached and report it.
+func (b *budget) charge(r row, owner string) {
+	account := fsscan.UserHome{}
+	if owner != "" && owner != (fsscan.UserHome{}).OwnerID() {
+		account.ID = owner
+		if runtime.GOOS != "windows" {
+			account.UID = owner
+		}
+	}
 	b.rows--
-	b.bytes -= scanner.RowBytes(r, fsscan.UserHome{})
+	b.bytes -= scanner.RowBytes(r, account)
 }
 
 // homeRows lists the packages of the environments in one home, in the order homeRows finds them:
@@ -337,6 +351,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		if q.out.full() {
 			break
 		}
+		env.account = scope.Owner
 		environment, stopped := environmentRows(home, scope.Owner, scope.Storage, env,
 			scope.Continue, read, &q.out)
 		rows = append(rows, environment...)
@@ -372,6 +387,7 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 		if q.out.full() {
 			break
 		}
+		env.project, env.account = project.Abs, scope.Owner
 		environment, stopped := environmentRows(home, scope.Owner, scope.Storage, env,
 			scope.Continue, read, &q.out)
 		rows = append(rows, environment...)
@@ -605,6 +621,25 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	default:
 		findings = append(findings, diag(pixiMarkerFile, readFailure(readErr, maxMarkerSize)))
 	}
+	// pixi rewrites conda-meta/history with a line that is no revision each time it updates an
+	// environment, and makes the environment match its lock file, so a marked environment whose
+	// history has no revision is one pixi last changed. One with revisions was changed by conda or
+	// a mamba since, and which of its packages pixi linked is not established. Decided before the
+	// records are read, so each row is charged to out with the linked_by it is published with.
+	pixiLinked := pixi && (historyRead || !hasHistory) && history.revisions == 0
+	linkedBy := func(entry condaEntry) string {
+		switch {
+		case pixiLinked:
+			return linkedByPixi
+		case !pixi && historyRead:
+			return history.linkedBy[entry.Name+"-"+entry.Version+"-"+entry.Build]
+		}
+		return ""
+	}
+	projectPath := env.abs
+	if env.project != "" {
+		projectPath = env.project
+	}
 	var listed []condaEntry
 	outcomes := make(map[recordOutcome]int)
 	droppedValues, vanished, subdirMissing := 0, 0, 0
@@ -641,7 +676,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			subdirMissing++
 		}
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
-		out.charge(row{ProjectPath: env.abs, Entry: parsed.entry})
+		parsed.entry.LinkedBy = linkedBy(parsed.entry)
+		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
 	}
 	// conda keeps one record per package name, the one PrefixData.load reads last in the order
@@ -656,20 +692,6 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	for _, count := range perName {
 		if count > 1 {
 			sameName += count
-		}
-	}
-	// pixi rewrites conda-meta/history with a line that is no revision each time it updates an
-	// environment, and makes the environment match its lock file, so a marked environment whose
-	// history has no revision is one pixi last changed. One with revisions was changed by conda or
-	// a mamba since, and which of its packages pixi linked is not established.
-	pixiLinked := pixi && (historyRead || !hasHistory) && history.revisions == 0
-	for index := range listed {
-		entry := &listed[index]
-		switch {
-		case pixiLinked:
-			entry.LinkedBy = linkedByPixi
-		case !pixi && historyRead:
-			entry.LinkedBy = history.linkedBy[entry.Name+"-"+entry.Version+"-"+entry.Build]
 		}
 	}
 	for _, counted := range []struct {
@@ -859,11 +881,12 @@ func keepWithin(rows []row, remaining projectscan.Limits) []row {
 	root, _ := systemLocations()
 	if byRows {
 		kept = append(kept, row{Home: root,
-			Warning: projectscan.Warning{Code: warnSystemRowLimit, Limit: maxRows}})
+			Warning: projectscan.Warning{Code: warnSystemRowLimit, Limit: int64(scanner.MaxRows)}})
 	}
 	if byBytes {
 		kept = append(kept, row{Home: root,
-			Warning: projectscan.Warning{Code: warnSystemOutputSize, Limit: maxOutputBytes}})
+			Warning: projectscan.Warning{Code: warnSystemOutputSize,
+				Limit: int64(scanner.MaxOutputBytes)}})
 	}
 	return kept
 }

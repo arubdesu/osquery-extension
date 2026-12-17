@@ -118,7 +118,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	scan.ProjectRows, scan.HomeRows = q.projectRows, q.homeRows
 	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)
 	if userFilter == nil {
-		remaining := projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}
+		remaining := projectscan.Limits{Rows: scanner.MaxRows, Bytes: scanner.MaxOutputBytes}
 		for _, r := range found {
 			if r.Entry.Listed() {
 				remaining.Rows--

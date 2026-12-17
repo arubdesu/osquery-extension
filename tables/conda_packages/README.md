@@ -135,7 +135,7 @@ The codes pkg/projectscan reports, for the roster, the project lists, a file tha
 
 A record's `files` and `paths_data` list every file the package installs, so the largest CUDA and deep learning packages write records of a few MiB.
 
-The output caps are charged as each package row is collected, across every account and then the system locations, and the reads stop once one row past a cap was collected. The scan then trims the rows to the caps, reports the cap reached, and marks the kept rows of the environment the cap cut incomplete, so a host with many environments does not hold more rows in memory than the caps. A cap the accounts reached leaves nothing of it for the system rows.
+The output caps are charged as each package row is collected, across every account and then the system locations, and the reads stop once one row past a cap was collected. Each row is charged as it will be published, with its `project_path`, `environment_path`, `linked_by` and `user_id`, as `linked_by` is decided from the history and pixi's marker before the records are read. The account's name, and on Windows the `uid`, which is the last part of the SID, are not known while the records are read, so the charge leaves them out and is never more than the scan's own measure of the row. The scan then trims the rows to the caps, reports the cap reached, and marks the kept rows of the environment the cap cut incomplete, so a host with many environments does not hold more rows in memory than the caps. An environment read in full before the cap keeps its completeness, and one the cap left unread is in the cap warning. A cap the accounts reached leaves nothing of it for the system rows.
 
 ## Example queries
 

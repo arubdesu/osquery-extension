@@ -290,3 +290,55 @@ func TestOutsideHomeWarningSaysWhatIsRead(t *testing.T) {
 		t.Errorf("warnings = %q, want the prefix outside the home as not read", got)
 	}
 }
+
+// TestTheOutputCapChargesThePublishedRow: each collected row is charged as it is published, its
+// environment and project paths and linked_by included, so the reads stop one row past a byte
+// cap of one published row however long the environment's path is.
+func TestTheOutputCapChargesThePublishedRow(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(strings.Repeat("a", 200), strings.Repeat("b", 200), strings.Repeat("c", 200))
+	env := filepath.Join(home, rel)
+	for index := range 6 {
+		writeRecord(t, env, "p"+strconv.Itoa(index), "1.0", "0")
+	}
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /opt/bin/conda install p0\n# conda version: 26.11.0\n+p0-1.0-0\n")
+	target := environment{rel: rel, abs: env, source: sourceEnvironmentsList}
+	all, _ := environmentRows(home, "", fsscan.ClassNone, target, func() bool { return true },
+		&identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+	if len(all) != 6 || all[0].Entry.LinkedBy != linkedByConda {
+		t.Fatalf("rows = %+v, want six with p0 linked by conda", all)
+	}
+	published := all[0]
+	published.Home = home
+	size := scanner.RowBytes(published, fsscan.UserHome{})
+	out := budget{rows: maxRows, bytes: size}
+	rows, _ := environmentRows(home, "", fsscan.ClassNone, target, func() bool { return true },
+		&identities{}, &out)
+	if len(rows) != 2 || !out.full() {
+		t.Errorf("collected %d rows within a cap of one %d-byte row, want 2 (one past the cap)",
+			len(rows), size)
+	}
+}
+
+// TestACapAtAnEnvironmentBoundaryIsReported: an environment read in full before the row cap is
+// complete, and the next environment, which the cap leaves out, is reported by the cap warning.
+func TestACapAtAnEnvironmentBoundaryIsReported(t *testing.T) {
+	noSystem(t)
+	saved := scanner.MaxRows
+	scanner.MaxRows = 2
+	t.Cleanup(func() { scanner.MaxRows = saved })
+	home := filepath.Join(t.TempDir(), "alice")
+	writeRecord(t, filepath.Join(home, ".conda", "envs", "a"), "aaa", "1.0", "0")
+	writeRecord(t, filepath.Join(home, ".conda", "envs", "a"), "aab", "1.0", "0")
+	writeRecord(t, filepath.Join(home, ".conda", "envs", "b"), "bbb", "1.0", "0")
+	writeRecord(t, filepath.Join(home, ".conda", "envs", "b"), "bbc", "1.0", "0")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"aaa@1.0 home_location  1", "aab@1.0 home_location  1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %q, want %q", got, want)
+	}
+	if got := warnings(rows); len(got) == 0 || !strings.Contains(strings.Join(got, "\n"), "limit=2") {
+		t.Errorf("warnings = %q, want the row cap", got)
+	}
+}
