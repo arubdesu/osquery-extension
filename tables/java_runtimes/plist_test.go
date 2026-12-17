@@ -112,7 +112,10 @@ func TestInfoPlistOutsideTheForm(t *testing.T) {
 		"a DOCTYPE inside":                 dict("<!DOCTYPE plist>" + plistVersion13),
 		"a comment CoreFoundation ends at <!--->": dict("<!---><key>A</key><string>x</string>-->" +
 			plistVersion13),
-		"a comment with -- inside": dict("<!-- a -- b -->" + plistVersion13),
+		"a comment CoreFoundation ends at <!---> with no -- after it": dict("<!--->" +
+			plistVersion13),
+		"a comment starting with - and no end": dict("<!---x" + plistVersion13),
+		"a comment with -- inside":             dict("<!-- a -- b -->" + plistVersion13),
 		"a prefixed tag": dict("<key>CFBundleVersion</key><p:string xmlns:p=\"urn:x\">13" +
 			"</p:string>"),
 		"an attribute":           dict("<key>CFBundleVersion</key><string a=\">\">13</string>"),

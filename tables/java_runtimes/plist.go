@@ -236,18 +236,27 @@ func (ps *plistParser) next() (plistTag, error) {
 // comment reads a comment. CoreFoundation's getContentObject ends one at the first "-->" after
 // "<!--", and the parser in apple-oss-distributions/CF at the first after "<!-", so a comment is
 // read only when its text has no "--" and does not start with "-", which both end at its own
-// end, the empty comment <!----> included. A comment with no end is refused by both, so it is malformed.
+// end, the empty comment <!----> included. Any other text starting with "-" is outside the form,
+// whether or not "--" follows, because the CF parser can end it at <!--->. A comment in the form
+// with no end is refused by both, so it is malformed.
 func (ps *plistParser) comment() error {
 	start := ps.at + len("<!--")
-	dashes := bytes.Index(ps.data[start:], []byte("--"))
+	rest := ps.data[start:]
+	switch {
+	case bytes.HasPrefix(rest, []byte("-->")):
+		ps.at = start + len("-->")
+		return nil
+	case len(rest) > 0 && rest[0] == '-':
+		return errPlistUnsupported
+	}
+	dashes := bytes.Index(rest, []byte("--"))
 	if dashes < 0 {
 		return errPlistMalformed
 	}
-	end := start + dashes
-	if !bytes.HasPrefix(ps.data[end:], []byte("-->")) || dashes > 0 && ps.data[start] == '-' {
+	if !bytes.HasPrefix(rest[dashes:], []byte("-->")) {
 		return errPlistUnsupported
 	}
-	ps.at = end + len("-->")
+	ps.at = start + dashes + len("-->")
 	return nil
 }
 
