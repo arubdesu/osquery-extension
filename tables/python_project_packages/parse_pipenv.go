@@ -289,9 +289,11 @@ type pipenvHashes struct {
 }
 
 // strictOK reports whether an index package's requirement line, which joins the hashes, reads
-// the value: absent, a list of strings, or an object, whose names Python's `join` reads.
+// the value: absent, a list of strings, an object, whose names Python's `join` reads, or a
+// string, whose characters it reads.
 func (hashes *pipenvHashes) strictOK() bool {
-	return hashes == nil || hashes.first == '{' || (hashes.first == '[' && !hashes.nonString)
+	return hashes == nil || hashes.first == '{' || hashes.first == '"' ||
+		(hashes.first == '[' && !hashes.nonString)
 }
 
 // strict returns the hashes of an index package whose value strictOK reads.
@@ -324,6 +326,14 @@ func (hashes *pipenvHashes) unread() checkedList {
 // the hash check are kept, and every listing shares the results.
 func readPipenvHashes(raw json.RawMessage) *pipenvHashes {
 	hashes := &pipenvHashes{first: jsonFirst(raw)}
+	if hashes.first == '"' {
+		// Python's `join` reads each character of a string as a hash, and one character never
+		// passes the hash check, so a string that is not empty is recorded and dropped.
+		if !jsonFalsy(raw) {
+			hashes.checked = checkedList{recorded: true, dropped: true}
+		}
+		return hashes
+	}
 	if hashes.first != '[' && hashes.first != '{' {
 		return hashes
 	}

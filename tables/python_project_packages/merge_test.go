@@ -3286,6 +3286,27 @@ func TestPipenvHashesObject(t *testing.T) {
 	}
 }
 
+// TestPipenvHashesString: pipenv joins an index package's `hashes` with Python's `join`, which
+// reads each character of a string, so an empty string lists the package as an empty list does,
+// and another string lists it with hashes recorded and one dropped value.
+func TestPipenvHashesString(t *testing.T) {
+	for hashes, recorded := range map[string]bool{`""`: false, `"abc"`: true} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
+			`{"version": "==1.0", "hashes": ` + hashes + `}}}`))
+		found, listed := byName(result)["demo@1.0"]
+		dropped := 0
+		if recorded {
+			dropped = 1
+		}
+		if !listed || result.Dropped != 0 || found.HashesRecorded != recorded ||
+			len(found.Hashes) != 0 || result.DroppedValues != dropped {
+			t.Errorf("%s: %+v, want demo with hashes recorded %v and %d dropped values", hashes,
+				result, recorded, dropped)
+		}
+	}
+}
+
 // TestPipenvPletteEntrySchema: plette's `Package.validate` and `PackageSpecfiers.validate` accept
 // a package that is a string, or an object whose keys are all in `KNOWN_PACKAGE_KEYS`, with a
 // string `version`, list `extras` and `pip_args` and a boolean `editable`, so any other package
