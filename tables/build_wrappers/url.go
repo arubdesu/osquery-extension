@@ -30,15 +30,19 @@ type distributionURL struct {
 	segment string
 	// parsed is set when the URL is in the form readURL reads exactly.
 	parsed bool
+	// oversized is set when the URL is longer than maxURLLen, so nothing but the credential bit
+	// is read from it.
+	oversized bool
 }
 
 // The characters of each part of a URL that readURL accepts. Each is a subset of the characters
 // java.net.URI (RFC 2396 with its own additions) accepts in that part and that the constructor
 // Download.safeUri calls never quotes, so a URL of these characters is the same string after
 // URI parses it and safeUri rebuilds it without its user information. A percent sign followed
-// by two hexadecimal digits is accepted in a path, query and user information, and makes the
-// Gradle directory name underivable, because getPath decodes it and the constructor quotes the
-// result differently. A fragment is not read either.
+// by two hexadecimal digits is accepted in a path, query, fragment and user information, and
+// makes the Gradle directory name underivable, because getPath decodes it and the constructor
+// quotes the result differently. A fragment is checked against the query's characters, and makes
+// the directory name underivable as well.
 const (
 	alphanumeric  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	unreserved    = alphanumeric + "-_.!~*'()"
@@ -61,8 +65,12 @@ var credentialWords = []string{"token", "secret", "password", "passwd", "pwd", "
 // readURL reads a distributionUrl. Only what the fields of distributionURL name is kept.
 func readURL(raw string) distributionURL {
 	var result distributionURL
-	result.credential = credentialLike(raw)
-	if raw == "" || len(raw) > maxURLLen {
+	result.credential = credentialLike(raw) || authorityHasUserinfo(raw)
+	if raw == "" {
+		return result
+	}
+	if len(raw) > maxURLLen {
+		result.oversized = true
 		return result
 	}
 	scheme, rest, found := strings.Cut(raw, ":")
@@ -91,17 +99,14 @@ func readURL(raw string) distributionURL {
 	if !ok {
 		return result
 	}
-	path, rest, hasQuery := strings.Cut(rest, "?")
-	query, hasFragment := "", false
-	if hasQuery {
-		query, _, hasFragment = strings.Cut(rest, "#")
-	} else {
-		path, _, hasFragment = strings.Cut(path, "#")
-	}
-	if !onlyCharsOrEscapes(path, pathChars) || !onlyCharsOrEscapes(query, queryChars) {
+	// java.net.URI ends the fragment at the first #, and the query at the first ? before it.
+	rest, fragment, hasFragment := strings.Cut(rest, "#")
+	path, query, hasQuery := strings.Cut(rest, "?")
+	if !onlyCharsOrEscapes(path, pathChars) || !onlyCharsOrEscapes(query, queryChars) ||
+		!onlyCharsOrEscapes(fragment, queryChars) {
 		return result
 	}
-	segment, ok := percentDecode(path[strings.LastIndex(path, "/")+1:])
+	segment, ok := percentDecode(path[lastSegmentStart(path):])
 	if !ok {
 		return result
 	}
@@ -118,6 +123,31 @@ func readURL(raw string) distributionURL {
 	return result
 }
 
+// lastSegmentStart is where the last segment of a path onlyCharsOrEscapes accepted starts, after
+// its last / or %2F: URI.getPath decodes %2F to a / before PathAssembler finds the last one.
+func lastSegmentStart(path string) int {
+	start := strings.LastIndex(path, "/") + 1
+	for index := start; index+2 < len(path); index++ {
+		if path[index] == '%' && path[index+1] == '2' && (path[index+2] == 'F' || path[index+2] == 'f') {
+			start = index + 3
+		}
+	}
+	return start
+}
+
+// authorityHasUserinfo reports whether text has an @ in what follows its first :// up to the next
+// /, ? or #, which is user information in a URL.
+func authorityHasUserinfo(text string) bool {
+	_, after, found := strings.Cut(text, "://")
+	if !found {
+		return false
+	}
+	if end := strings.IndexAny(after, "/?#"); end >= 0 {
+		after = after[:end]
+	}
+	return strings.IndexByte(after, '@') >= 0
+}
+
 // gradleURLHash is PathAssembler.getHash at Gradle v9.9.4: the MD5 of the UTF-8 string, as an
 // unsigned number in base 36 with no leading zeros.
 func gradleURLHash(url string) string {
@@ -125,25 +155,31 @@ func gradleURLHash(url string) string {
 	return new(big.Int).SetBytes(sum[:]).Text(36)
 }
 
-// javaServerHost returns host[:port] when java.net.URI parses authority as a server-based
-// authority with this host and port and safeUri writes them back unchanged: a dotted-decimal
-// IPv4 address with no leading zeros, or a host name whose labels are letters, digits and inner
-// hyphens and whose last label starts with a letter when there are several (parseHostname), with
-// no trailing dot, and a port from 1 to 65535 with no leading zero. An IPv6 literal is not
-// read.
+// javaServerHost returns host[:port] as safeUri writes them back when java.net.URI parses
+// authority as a server-based authority: a dotted-decimal IPv4 address with no leading zeros, or a
+// host name whose labels are letters, digits and inner hyphens and whose last label starts with a
+// letter when there are several (parseHostname), with no trailing dot. java.net.URI reads the
+// port with Integer.parseInt, so leading zeros are dropped, and an empty port is no port, as
+// safeUri writes them. A port above 65535, which no connection can use, is not read. An IPv6
+// literal is not read.
 func javaServerHost(authority string) (string, bool) {
 	name, port, hasPort := strings.Cut(authority, ":")
-	if hasPort {
+	hostPort := name
+	if hasPort && port != "" {
 		number, err := strconv.Atoi(port)
-		if err != nil || port[0] == '0' || number < 1 || number > 65535 || !onlyChars(port, "0123456789") {
+		if err != nil || number > 65535 || !onlyChars(port, "0123456789") {
 			return "", false
 		}
+		hostPort = name + ":" + strconv.Itoa(number)
 	}
 	if name == "" || len(name) > maxHostLen || redact.Secret(name) != name {
 		return "", false
 	}
 	if address, err := netip.ParseAddr(name); err == nil {
-		return authority, address.Is4() && address.String() == name
+		if !address.Is4() || address.String() != name {
+			return "", false
+		}
+		return hostPort, true
 	}
 	labels := strings.Split(name, ".")
 	for _, label := range labels {
@@ -158,24 +194,30 @@ func javaServerHost(authority string) (string, bool) {
 	if len(labels) == 1 && onlyChars(name, "0123456789") {
 		return "", false
 	}
-	return authority, true
+	return hostPort, true
 }
 
 // credentialLike reports whether any part of a URL looks like a credential: a known credential
 // format or credential-named assignment, as pkg/redact finds them, or a `name=` parameter in the
-// path or query whose name contains a credential word. User information is checked by readURL.
+// path or query whose name contains a credential word. A line break ends a part as well, so a
+// comment above a line in a whole file is not read as part of its key. User information is
+// checked by readURL.
 func credentialLike(raw string) bool {
 	if redact.Secret(raw) != raw || redact.ContainsDistinctiveToken(raw) {
 		return true
 	}
-	lower := strings.ToLower(raw)
-	for _, part := range strings.FieldsFunc(lower, func(char rune) bool {
-		return char == '?' || char == '&' || char == ';' || char == '/' || char == '#'
-	}) {
-		name, _, assignment := strings.Cut(part, "=")
-		if !assignment {
+	for rest := raw; rest != ""; {
+		part := rest
+		if end := strings.IndexAny(rest, "?&;/#\n\r"); end >= 0 {
+			part, rest = rest[:end], rest[end+1:]
+		} else {
+			rest = ""
+		}
+		equals := strings.IndexByte(part, '=')
+		if equals < 0 {
 			continue
 		}
+		name := strings.ToLower(part[:equals])
 		for _, word := range credentialWords {
 			if strings.Contains(name, word) {
 				return true

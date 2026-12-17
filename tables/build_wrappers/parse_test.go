@@ -43,8 +43,27 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 			host: "corp.example.com", segment: "gradle-8.5-bin.zip", hierarchical: true},
 		"underscore host is registry-based in Java": {raw: "https://corp_example.com/gradle-8.5-bin.zip",
 			hierarchical: true},
-		"numeric last label":   {raw: "https://corp.123/gradle-8.5-bin.zip", hierarchical: true},
-		"leading zero port":    {raw: "https://corp.example.com:0443/gradle-8.5-bin.zip", hierarchical: true},
+		"numeric last label": {raw: "https://corp.123/gradle-8.5-bin.zip", hierarchical: true},
+		"leading zero port is written back without it": {raw: "https://corp.example.com:0443/gradle-8.5-bin.zip",
+			host: "corp.example.com:443", segment: "gradle-8.5-bin.zip", hierarchical: true,
+			hash: gradleURLHash("https://corp.example.com:443/gradle-8.5-bin.zip")},
+		"empty port is no port": {raw: "https://corp.example.com:/gradle-8.5-bin.zip",
+			host: "corp.example.com", segment: "gradle-8.5-bin.zip", hierarchical: true,
+			hash: gradleURLHash("https://corp.example.com/gradle-8.5-bin.zip")},
+		"port zero": {raw: "https://corp.example.com:0/gradle-8.5-bin.zip",
+			host: "corp.example.com:0", segment: "gradle-8.5-bin.zip", hierarchical: true,
+			hash: gradleURLHash("https://corp.example.com:0/gradle-8.5-bin.zip")},
+		"port above 65535": {raw: "https://corp.example.com:65536/gradle-8.5-bin.zip", hierarchical: true},
+		"signed port":      {raw: "https://corp.example.com:+443/gradle-8.5-bin.zip", hierarchical: true},
+		"? in the fragment": {raw: "https://services.gradle.org/distributions/gradle-8.5-bin.zip#foo?bar=1",
+			host: "services.gradle.org", segment: "gradle-8.5-bin.zip", hierarchical: true},
+		"fragment Java refuses": {raw: "https://corp.example.com/apache-maven-3.9.6-bin.zip#bad^frag",
+			hierarchical: true},
+		"escaped slash ends the segment": {raw: "https://corp.example.com/distributions%2Fgradle-8.5-bin.zip",
+			host: "corp.example.com", segment: "gradle-8.5-bin.zip", hierarchical: true},
+		"oversized URL with user information": {
+			raw:        "https://alice:hunter2@corp.example.com/" + strings.Repeat("a", maxURLLen) + "/x.zip",
+			credential: true},
 		"IPv4":                 {raw: "http://10.0.0.1/gradle-8.5-bin.zip", host: "10.0.0.1", segment: "gradle-8.5-bin.zip", hierarchical: true, hash: gradleURLHash("http://10.0.0.1/gradle-8.5-bin.zip")},
 		"IPv6 is not read":     {raw: "http://[::1]/gradle-8.5-bin.zip", hierarchical: true},
 		"space":                {raw: "https://corp.example.com/a b/gradle-8.5-bin.zip", hierarchical: true},
@@ -53,6 +72,9 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 		"two @ in authority":   {raw: "https://a@b@corp.example.com/x.zip", credential: true, hierarchical: true},
 	} {
 		got := readURL(testCase.raw)
+		if got.oversized != (len(testCase.raw) > maxURLLen) {
+			t.Errorf("%s: oversized %v", name, got.oversized)
+		}
 		if got.host != testCase.host || got.gradleHash != testCase.hash || got.segment != testCase.segment ||
 			got.credential != testCase.credential || got.hierarchical != testCase.hierarchical {
 			t.Errorf("%s: got %+v, want host %q hash %q segment %q credential %v hierarchical %v",
@@ -103,16 +125,17 @@ func TestDistributionNames(t *testing.T) {
 		t.Error("a Maven file name without -bin was read as a distribution file")
 	}
 	for name, want := range map[string]bool{
-		"gradle-8.5-bin":                 true,
-		"corp-gradle-8.5-a1b2c3":         true,
-		"apache-maven-3.9.6+corp_1":      true,
-		"":                               false,
-		"-gradle":                        false,
-		"gradle 8.5":                     false,
-		"gradle%2D8.5":                   false,
-		"gradle-token-8.5":               false,
-		"ghp_" + strings.Repeat("a", 36): false,
-		strings.Repeat("a", 129):         false,
+		"gradle-8.5-bin":                       true,
+		"corp-gradle-8.5-a1b2c3":               true,
+		"apache-maven-3.9.6+corp_1":            true,
+		"":                                     false,
+		"-gradle":                              false,
+		"gradle 8.5":                           false,
+		"gradle%2D8.5":                         false,
+		"gradle-token-8.5":                     false,
+		"ghp_" + strings.Repeat("a", 36):       false,
+		strings.Repeat("a", 129):               false,
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0": false,
 	} {
 		if got := validDistributionName(name); got != want {
 			t.Errorf("validDistributionName(%q) = %v, want %v", name, got, want)
@@ -219,5 +242,41 @@ func TestParseAllocations(t *testing.T) {
 		if allocated > 8*maxFileSize {
 			t.Errorf("%s: parsing %d bytes allocated %d bytes", file, len(big), allocated)
 		}
+	}
+}
+
+// TestURLValuesNotReported: a JWT whose signature removing the extension cuts off is not a
+// distribution name, an oversized URL is counted as dropped on both wrappers and its user
+// information still sets the credential bit, and a comment above a Maven URL the readers disagree
+// on does not make the credential bit 1.
+func TestURLValuesNotReported(t *testing.T) {
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	parsedFile := parseGradle([]byte("distributionUrl=https\\://corp.example.com/dl/" + jwt + "\n"))
+	entry := parsedFile.Value.entry
+	if entry.DistributionName != "" || !entry.URLCredential || len(parsedFile.Findings) != 1 ||
+		parsedFile.Findings[0] != (projectscan.Warning{Code: warnValuesDropped, Count: 1}) {
+		t.Errorf("JWT: got %+v, findings %v", entry, parsedFile.Findings)
+	}
+
+	long := "https://alice:hunter2@corp.example.com/" + strings.Repeat("a", maxURLLen) +
+		"/apache-maven-3.9.6-bin.zip"
+	for name, parse := range map[string]func([]byte) projectscan.Parsed[parsed]{
+		"gradle": parseGradle, "maven": parseMaven} {
+		parsedFile := parse([]byte("distributionUrl=" + long + "\n"))
+		entry := parsedFile.Value.entry
+		dropped := 0
+		for _, finding := range parsedFile.Findings {
+			if finding.Code == warnValuesDropped {
+				dropped = finding.Count
+			}
+		}
+		if parsedFile.Unusable || !entry.URLCredential || entry.Host != "" || dropped == 0 {
+			t.Errorf("%s oversized: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+
+	parsedFile = parseMaven([]byte("# Author: Alice\ndistributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.zip\n"))
+	if parsedFile.Value.entry.URLCredential {
+		t.Errorf("a comment made the credential bit 1: %+v", parsedFile)
 	}
 }

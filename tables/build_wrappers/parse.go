@@ -197,7 +197,7 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	url := readURL(rawURL)
 	entry.URLCredential = url.credential
 	entry.Host = url.host
-	if url.hierarchical && url.host == "" {
+	if url.oversized || (url.hierarchical && url.host == "") {
 		dropped++
 	}
 	entry.Hash = url.gradleHash
@@ -226,9 +226,11 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 }
 
 // readDistributionName sets the entry's distribution name when the URL was read and the name can
-// be reported, and returns 1 when a URL with a path has a name that is not reported.
+// be reported, and returns 1 when a URL with a path has a name that is not reported. The segment
+// the name comes from is checked as well, because removing its extension can cut a credential,
+// such as a JWT's signature, down to a part no credential format matches.
 func readDistributionName(url distributionURL, name string, entry *wrapperEntry) int {
-	if url.parsed && validDistributionName(name) {
+	if url.parsed && validDistributionName(name) && !credentialLike(url.segment+"=") {
 		entry.DistributionName = name
 		return 0
 	}
@@ -296,7 +298,7 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		url := readURL(rawURL)
 		entry.URLCredential = url.credential
 		entry.Host = url.host
-		if url.hierarchical && url.host == "" {
+		if url.oversized || (url.hierarchical && url.host == "") {
 			dropped++
 		}
 		if found, ok := mavenURLDistribution(url.segment); ok && url.parsed {

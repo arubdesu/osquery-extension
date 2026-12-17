@@ -52,6 +52,9 @@ var (
 	mavenCoreJarRe     = regexp.MustCompile(`^maven-core-.+\.jar$`)
 	// distributionNameRe is the form of a distribution name this table reports.
 	distributionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	// jwtHeadRe is a JWT's header and payload, which a name is when removing the extension cut
+	// off the signature.
+	jwtHeadRe = regexp.MustCompile(`eyJ[A-Za-z0-9_-]*\.eyJ`)
 )
 
 // distributionContent is what a distribution's files say: whether Gradle finds its launcher jar,
@@ -66,9 +69,10 @@ type distributionContent struct {
 
 // validDistributionName reports whether a distribution's name, the last segment of a URL's path
 // without its extension, can be reported: letters, digits, `.`, `_`, `+` and `-`, at most 128
-// bytes, no known credential format, and no credential word, since it comes from a URL.
+// bytes, no known credential format or JWT header and payload, and no credential word, since it
+// comes from a URL.
 func validDistributionName(name string) bool {
-	if !distributionNameRe.MatchString(name) || credentialLike(name+"=") {
+	if !distributionNameRe.MatchString(name) || credentialLike(name+"=") || jwtHeadRe.MatchString(name) {
 		return false
 	}
 	lower := strings.ToLower(name)
