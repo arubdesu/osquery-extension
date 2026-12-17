@@ -740,17 +740,18 @@ func pletteFieldsOK(fields map[string]json.RawMessage) bool {
 
 // pletteEntryPast reads past one package entry that is not kept, and records in refused whether
 // plette's `Package.validate` refuses its value, a string or an object pletteFieldsOK accepts, as
-// the last value of key. It reports whether the value was read in full.
+// the last value of key. It reports whether the value was read in full. An object is read a token
+// at a time, its names checked and its values skipped, so no map of its fields is built.
 func pletteEntryPast(decoder *json.Decoder, data []byte, key string, refused map[string]bool) bool {
-	start := decoder.InputOffset()
-	if !skipJSONValue(decoder, data) {
+	first := jsonNext(decoder, data)
+	valid := first == '"'
+	if first == '{' {
+		var read bool
+		if valid, read = pletteObjectPast(decoder, data); !read {
+			return false
+		}
+	} else if !skipJSONValue(decoder, data) {
 		return false
-	}
-	raw := bytes.TrimLeft(data[start:decoder.InputOffset()], " \t\r\n:,")
-	valid := jsonFirst(raw) == '"'
-	if jsonFirst(raw) == '{' {
-		var fields map[string]json.RawMessage
-		valid = json.Unmarshal(raw, &fields) == nil && pletteFieldsOK(fields)
 	}
 	if valid {
 		delete(refused, key)
@@ -758,6 +759,42 @@ func pletteEntryPast(decoder *json.Decoder, data []byte, key string, refused map
 		refused[strings.Clone(key)] = true
 	}
 	return true
+}
+
+// pletteObjectPast reads past a package entry that is an object, and reports whether
+// pletteFieldsOK accepts its fields, taking the last value of a repeated name as JSON does, and
+// whether it was read in full.
+func pletteObjectPast(decoder *json.Decoder, data []byte) (bool, bool) {
+	if _, err := decoder.Token(); err != nil {
+		return false, false
+	}
+	known, versionOK, extrasOK, pipArgsOK, editableOK := true, true, true, true, true
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return false, false
+		}
+		name, _ := token.(string)
+		if _, listed := pipenvPackageKeys[name]; !listed {
+			known = false
+		}
+		next := jsonNext(decoder, data)
+		switch name {
+		case "version":
+			versionOK = next == '"'
+		case "extras":
+			extrasOK = next == '['
+		case "pip_args":
+			pipArgsOK = next == '['
+		case "editable":
+			editableOK = next == 't' || next == 'f'
+		}
+		if !skipJSONValue(decoder, data) {
+			return false, false
+		}
+	}
+	_, err := decoder.Token()
+	return known && versionOK && extrasOK && pipArgsOK && editableOK, err == nil
 }
 
 // pletteCategory reads past a category that is not kept, and reports whether plette's

@@ -128,3 +128,46 @@ func TestPipenvLongListAllocation(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvPastCapAllocation: package entries past the record cap are checked against plette's
+// package schema a token at a time, so each byte of them allocates at most eight bytes beyond what
+// the same file cut at the record cap allocates. Decoding each entry into a map of its fields
+// allocated about 40 bytes for each byte past the cap.
+func TestPipenvPastCapAllocation(t *testing.T) {
+	const size = 8 << 20
+	lock := func(element func(int) string, count int) []byte {
+		var built strings.Builder
+		built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, "default": {`)
+		for index := 0; index < count && built.Len() < size; index++ {
+			if index > 0 {
+				built.WriteString(", ")
+			}
+			built.WriteString(element(index))
+		}
+		built.WriteString("}}")
+		return []byte(built.String())
+	}
+	for name, testCase := range map[string]struct {
+		element   func(int) string
+		malformed bool
+	}{
+		"repeated unknown key": {func(int) string { return `"a": {"x": 0}` }, true},
+		"distinct unknown key": {func(index int) string { return `"a` + strconv.Itoa(index) + `": {"x": 0}` }, true},
+		"distinct valid": {func(index int) string {
+			return `"a` + strconv.Itoa(index) + `": {"version": "", "editable": true, "extras": []}`
+		}, false},
+	} {
+		control, controlAllocated := allocatedBy(parsePipenv, lock(testCase.element, maxRecordsPerFile))
+		data := lock(testCase.element, size)
+		result, allocated := allocatedBy(parsePipenv, data)
+		past := len(data) - len(lock(testCase.element, maxRecordsPerFile))
+		t.Logf("%s: %d bytes past the cap, %.1f MiB allocated, %.1f MiB cut at the cap", name, past,
+			float64(allocated)/(1<<20), float64(controlAllocated)/(1<<20))
+		if result.Malformed != testCase.malformed || control.Malformed != testCase.malformed {
+			t.Errorf("%s: malformed %v, want %v", name, result.Malformed, testCase.malformed)
+		}
+		if limit := controlAllocated + uint64(8*past); !raceEnabled && allocated > limit {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, limit)
+		}
+	}
+}

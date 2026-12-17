@@ -3222,6 +3222,11 @@ func TestPipenvHashesObject(t *testing.T) {
 // string `version`, list `extras` and `pip_args` and a boolean `editable`, so any other package
 // makes the file malformed, while a later value of its name replaces it.
 func TestPipenvPletteEntrySchema(t *testing.T) {
+	pins := make([]string, maxRecordsPerFile)
+	for index := range pins {
+		pins[index] = `"p` + strconv.Itoa(index) + `": "1.0"`
+	}
+	pastCap := strings.Join(pins, ", ")
 	for entry, malformed := range map[string]bool{
 		`"1.0"`: false,
 		`{"version": "==1.0", "editable": false, "extras": [], "pip_args": [], "skip_resolver": 1}`: false,
@@ -3246,6 +3251,17 @@ func TestPipenvPletteEntrySchema(t *testing.T) {
 			`"develop": {"demo": ` + entry + `}}`))
 		if result.Malformed != malformed {
 			t.Errorf("%s: %+v, want malformed %v", entry, result, malformed)
+		}
+		// Past the record cap the entry is read past without being kept, in the category being
+		// read and in a category past the cap, and checked the same way.
+		for _, layout := range []string{`"default": {` + pastCap + `, "demo": ` + entry + `}}`,
+			`"default": {` + pastCap + `}, "develop": {"demo": ` + entry + `}}`} {
+			result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+				`"sources": []}, ` + layout))
+			if result.Malformed != malformed {
+				t.Errorf("%s past the record cap: malformed %v, want %v", entry, result.Malformed,
+					malformed)
+			}
 		}
 	}
 }
