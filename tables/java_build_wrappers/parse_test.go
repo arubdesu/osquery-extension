@@ -455,7 +455,7 @@ func utf16LE(text string) []byte {
 }
 
 // TestMavenScriptURLWithoutJava: a file Java refuses, or one in UTF-16 that only PowerShell
-// decodes, is still listed when a script reads a URL from it, with every key counted as one the
+// decodes, including one whose ASCII lines only the jar and the scripts read, is still listed when a script reads a URL from it, with every key counted as one the
 // readers disagree on, and a file whose only URL is one PowerShell refuses to read is refused.
 func TestMavenScriptURLWithoutJava(t *testing.T) {
 	for name, testCase := range map[string]struct {
@@ -468,6 +468,12 @@ func TestMavenScriptURLWithoutJava(t *testing.T) {
 			warnPropertiesRefused, ""},
 		"UTF-16LE": {utf16LE("distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\r\n" +
 			"distributionSha256Sum=" + strings.Repeat("ab", 32) + "\r\n"), "", "0"},
+		// ASCII lines after a UTF-16 byte order mark, which the jar and the scripts read and
+		// PowerShell decodes as part of a comment or as other characters.
+		"ASCII after a UTF-16LE comment": {append(utf16LE("#"), "\ndistributionUrl="+mavenURL+
+			"\ndistributionSha256Sum="+strings.Repeat("ab", 32)+"\n"...), "", "0"},
+		"ASCII after a UTF-16LE URL": {append(utf16LE("distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\r\n#"),
+			"\ndistributionUrl="+mavenURL+"\ndistributionSha256Sum="+strings.Repeat("ab", 32)+"\n"...), "", "0"},
 	} {
 		parsedFile := parseMaven(testCase.data)
 		entry := parsedFile.Value.entry

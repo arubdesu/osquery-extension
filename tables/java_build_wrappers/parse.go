@@ -311,7 +311,7 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		javaValue, javaSet := values[key]
 		// mvnw stops at the first wrapperSha256Sum, and only-mvnw takes the last of its keys.
 		shellValue, shellSet, decided := shellReading(data, key, key == keyWrapperSHA256)
-		ok = decided && javaSet == shellSet && javaValue == shellValue && powerShellPlain(data, key)
+		ok = decided && javaSet == shellSet && javaValue == shellValue && powerShellPlain(data, key, javaSet)
 		if key == keyWrapperSHA256 {
 			cmdValue, cmdSet := forFReading(data, key)
 			ok = ok && cmdSet == javaSet && cmdValue == javaValue
@@ -664,9 +664,13 @@ func decodeUTF32(data []byte, order binary.ByteOrder) []byte {
 // mark before it, followed by =, with no backslash, and no other line may have a name that,
 // trimmed, is the key in any case. A file without the key in any case is plain. In a file
 // PowerShell decodes, which the other readers read as ISO-8859-1 or bytes, any line setting the
-// key makes it not plain.
-func powerShellPlain(data []byte, key string) bool {
+// key makes it not plain, and so does javaSet, the jar setting it, since bytes the jar reads as
+// an ASCII line PowerShell decodes as other characters or as part of a comment.
+func powerShellPlain(data []byte, key string, javaSet bool) bool {
 	if text, transcoded := powerShellText(data); transcoded {
+		if javaSet {
+			return false
+		}
 		for rest := text; len(rest) > 0; {
 			var line []byte
 			line, rest = nextLine(rest)
