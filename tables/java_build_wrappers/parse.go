@@ -400,24 +400,51 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 }
 
 // mayChooseMvnd reports whether a Maven reader may choose mvnd from text, a distributionUrl or
-// a whole file whose readers disagree on it: text has mvnd in any case once NUL bytes,
-// backslashes and whitespace are removed, as a shell drops NUL bytes and trims whitespace, Java
-// drops the backslash of an escape such as \m and joins a continuation, or text has an escape
-// that can spell a letter, a percent escape, which the jar decodes, or a backslash before u, x
-// or an octal digit, which Java or PowerShell decode.
+// a whole file whose readers disagree on it. It is conservative, so the tool is left empty
+// whenever a reading could spell mvnd: text has mvnd in any case once NUL bytes, backslashes and
+// whitespace are removed, as a shell drops NUL bytes and trims whitespace, Java drops the
+// backslash of an escape such as \m and joins a continuation, or text has an escape that can
+// spell a letter, a percent escape, which the jar decodes, or a backslash before u, x or an octal
+// digit, NUL bytes between them skipped, which Java or PowerShell decode, or a byte outside
+// ASCII, which can be a byte order mark that makes PowerShell decode UTF-16 or UTF-32, or white
+// space a reader removes by its locale or encoding. A comment line is skipped: one ended by a
+// line feed, with no carriage return before its end, whose first character after spaces, tabs and
+// form feeds is # or !, after a line that does not end in a backslash. Every reader reads it as a
+// comment or as a key that is not distributionUrl.
 func mayChooseMvnd(text []byte) bool {
 	plain := make([]byte, 0, len(text))
-	for index, char := range text {
-		switch {
-		case char == '%' && index+1 < len(text) && isHex(text[index+1]):
-			return true
-		case char == '\\' && index+1 < len(text) && strings.IndexByte("uUxX01234567", text[index+1]) >= 0:
-			return true
-		case char == 0 || char == '\\' || strings.IndexByte(" \t\n\r\v\f", char) >= 0:
-		case 'A' <= char && char <= 'Z':
-			plain = append(plain, char+'a'-'A')
-		default:
-			plain = append(plain, char)
+	continued := false
+	for rest := text; len(rest) > 0; {
+		var line []byte
+		line, rest = nextLine(rest)
+		body := bytes.TrimSuffix(line, []byte("\r"))
+		start := bytes.TrimLeft(body, " \t\f")
+		comment := !continued && len(start) > 0 && (start[0] == '#' || start[0] == '!') &&
+			bytes.IndexByte(body, '\r') < 0
+		continued = bytes.HasSuffix(body, []byte("\\"))
+		if comment {
+			continue
+		}
+		for index, char := range line {
+			switch {
+			case char >= utf8.RuneSelf:
+				return true
+			case char == '%' && index+1 < len(line) && isHex(line[index+1]):
+				return true
+			case char == '\\':
+				next := index + 1
+				for next < len(line) && line[next] == 0 {
+					next++
+				}
+				if next < len(line) && strings.IndexByte("uUxX01234567", line[next]) >= 0 {
+					return true
+				}
+			case char == 0 || strings.IndexByte(" \t\n\r\v\f", char) >= 0:
+			case 'A' <= char && char <= 'Z':
+				plain = append(plain, char+'a'-'A')
+			default:
+				plain = append(plain, char)
+			}
 		}
 	}
 	return bytes.Contains(plain, []byte("mvnd"))

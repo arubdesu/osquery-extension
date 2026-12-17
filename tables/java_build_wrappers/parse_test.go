@@ -851,6 +851,16 @@ func TestMavenToolTheReadersChooseDifferently(t *testing.T) {
 		"distributionUrl=https://h.example.com/maven-mvnd-1.0.2-bin.zip\nbad=\\u00\n":                                                          "",
 		"distributionUrl=https://h.example.com/maven-mvnd-1.0.2-bin.zip\nDistributionUrl=https://h.example.com/maven-mvnd-1.0.3-bin.zip\n":     "",
 		"distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\nDistributionUrl=https://h.example.com/apache-maven-3.9.9-bin.zip\n": toolMaven,
+		// A percent escape in a comment is in no reader's URL.
+		"distributionUrl=https://example.com/a/apache-maven-3.9.6-bin.zip\n# see %2F\nDistributionUrl=https://example.com/other/apache-maven-3.9.6-bin.zip\n": toolMaven,
+		// A comment after a line ending in a backslash is part of the jar's value.
+		"distributionUrl=https://example.com/a/apache-maven-3.9.6-bin.zip\\\n#%6Daven-mvnd-1.0.2-bin.zip\nDistributionUrl=https://example.com/b/apache-maven-3.9.6-bin.zip\n": "",
+		// A byte outside ASCII, here white space a reader may remove, can spell mvnd.
+		"distributionUrl=https://h.example.com/maven-m\xa0vnd-1.0.2-bin.zip\nDistributionUrl=https://h.example.com/apache-maven-3.9.9-bin.zip\n": "",
+		// UTF-16, which only PowerShell decodes, with escapes it reads as m.
+		string(utf16LE("distributionUrl=https://h.example.com/maven-\\u006dvnd-1.0.2-bin.zip\n")): "",
+		string(utf16LE("distributionUrl=https://h.example.com/maven-\\x6dvnd-1.0.2-bin.zip\n")):   "",
+		string(utf16LE("distributionUrl=https://h.example.com/maven-\\155vnd-1.0.2-bin.zip\n")):   "",
 	} {
 		parsedFile := parseMaven([]byte(data))
 		if entry := parsedFile.Value.entry; !entry.Listed() || publish(row{Entry: entry})["tool"] != tool ||
