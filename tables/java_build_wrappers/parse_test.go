@@ -48,9 +48,11 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 			host: "corp.example.com", segment: "gradle-8.5-bin.zip", hierarchical: true},
 		"a fragment drops the hash": {raw: "https://corp.example.com/gradle-8.5-bin.zip#x",
 			host: "corp.example.com", segment: "gradle-8.5-bin.zip", hierarchical: true},
+		// java.net.URI reads an authority that does not parse as a server as registry-based, with no
+		// host, and getPath still returns the path the wrappers read.
 		"underscore host is registry-based in Java": {raw: "https://corp_example.com/gradle-8.5-bin.zip",
-			hierarchical: true},
-		"numeric last label": {raw: "https://corp.123/gradle-8.5-bin.zip", hierarchical: true},
+			segment: "gradle-8.5-bin.zip", hierarchical: true},
+		"numeric last label": {raw: "https://corp.123/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip", hierarchical: true},
 		"leading zero port is written back without it": {raw: "https://corp.example.com:0443/gradle-8.5-bin.zip",
 			host: "corp.example.com:443", segment: "gradle-8.5-bin.zip", hierarchical: true,
 			hash: gradleURLHash("https://corp.example.com:443/gradle-8.5-bin.zip")},
@@ -65,22 +67,26 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 			host: "corp.example.com:65536", hash: "5jha03as2f74tsm2lx9u4qypi", segment: "gradle-8.5-bin.zip",
 			hierarchical: true},
 		"port past Integer.MAX_VALUE": {raw: "https://corp.example.com:2147483648/gradle-8.5-bin.zip",
-			hierarchical: true},
+			segment: "gradle-8.5-bin.zip", hierarchical: true},
 		"trailing dot": {raw: "https://services.gradle.org./distributions/gradle-8.5-bin.zip",
 			host: "services.gradle.org.", hash: "bo4xsa0aj25t4mv4xi9u1n4zx", segment: "gradle-8.5-bin.zip",
 			hierarchical: true},
-		"two trailing dots": {raw: "https://services.gradle.org../gradle-8.5-bin.zip", hierarchical: true},
+		"two trailing dots": {raw: "https://services.gradle.org../gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
 		"IPv4 with a leading zero": {raw: "https://127.0.0.01/gradle-8.5-bin.zip", host: "127.0.0.01",
 			hash: gradleURLHash("https://127.0.0.01/gradle-8.5-bin.zip"), segment: "gradle-8.5-bin.zip",
 			hierarchical: true},
-		"IPv4 with a trailing dot": {raw: "https://127.0.0.1./gradle-8.5-bin.zip", hierarchical: true},
-		"IPv4 byte above 255":      {raw: "https://127.0.0.256/gradle-8.5-bin.zip", hierarchical: true},
+		"IPv4 with a trailing dot": {raw: "https://127.0.0.1./gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
+		"IPv4 byte above 255": {raw: "https://127.0.0.256/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
 		"brackets in the query": {raw: "https://h/a.zip?x[]=1", host: "h",
 			hash: "enk73zj63gfgpnzwkxpfhh1u5", segment: "a.zip", hierarchical: true},
 		"brackets in the path": {raw: "https://corp.example.com/a[1].zip", hierarchical: true},
 		"encoded credential word in the query": {raw: "https://corp.example.com/a.zip?%74oken=x",
 			host: "corp.example.com", segment: "a.zip", credential: true, hierarchical: true},
-		"signed port": {raw: "https://corp.example.com:+443/gradle-8.5-bin.zip", hierarchical: true},
+		"signed port": {raw: "https://corp.example.com:+443/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip",
+			hierarchical: true},
 		"? in the fragment": {raw: "https://services.gradle.org/distributions/gradle-8.5-bin.zip#foo?bar=1",
 			host: "services.gradle.org", segment: "gradle-8.5-bin.zip", hierarchical: true},
 		"fragment Java refuses": {raw: "https://corp.example.com/apache-maven-3.9.6-bin.zip#bad^frag",
@@ -90,13 +96,31 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 		"oversized URL with user information": {
 			raw:        "https://alice:hunter2@corp.example.com/" + strings.Repeat("a", maxURLLen) + "/x.zip",
 			credential: true},
-		"IPv4":             {raw: "http://10.0.0.1/gradle-8.5-bin.zip", host: "10.0.0.1", segment: "gradle-8.5-bin.zip", hierarchical: true, hash: gradleURLHash("http://10.0.0.1/gradle-8.5-bin.zip")},
-		"IPv6 is not read": {raw: "http://[::1]/gradle-8.5-bin.zip", hierarchical: true},
-		"space":            {raw: "https://corp.example.com/a b/gradle-8.5-bin.zip", hierarchical: true},
-		"relative path":    {raw: "../dists/gradle-8.5-bin.zip"},
+		"IPv4": {raw: "http://10.0.0.1/gradle-8.5-bin.zip", host: "10.0.0.1", segment: "gradle-8.5-bin.zip", hierarchical: true, hash: gradleURLHash("http://10.0.0.1/gradle-8.5-bin.zip")},
+		// getHost returns an IPv6 literal with its brackets, and safeUri writes it back so. The
+		// host is not reported.
+		"IPv6": {raw: "https://[::1]/distributions/gradle-8.5-bin.zip", hash: "9okh48t2pw2szjg4vekr4r0rn",
+			segment: "gradle-8.5-bin.zip", hierarchical: true},
+		"IPv6 with user information, scope and port": {raw: "https://u@[fe80::1:2.3.4.5%en0]:08443/gradle-8.5-bin.zip",
+			hash: gradleURLHash("https://[fe80::1:2.3.4.5%en0]:8443/gradle-8.5-bin.zip"), segment: "gradle-8.5-bin.zip",
+			credential: true, hierarchical: true},
+		"IPv6 of 16 bytes with ::":      {raw: "https://[1:2:3:4:5:6:7::8]/gradle-8.5-bin.zip", hierarchical: true},
+		"IPv6 of 14 bytes":              {raw: "https://[1:2:3:4:5:6:7]/gradle-8.5-bin.zip", hierarchical: true},
+		"IPv6 with an empty scope":      {raw: "https://[::1%]/gradle-8.5-bin.zip", hierarchical: true},
+		"IPv6 followed by a name":       {raw: "https://[::1]x/gradle-8.5-bin.zip", hierarchical: true},
+		"IPv6 with two ::":              {raw: "https://[1::2::3]/gradle-8.5-bin.zip", hierarchical: true},
+		"closing bracket in a name":     {raw: "https://a]b/gradle-8.5-bin.zip", hierarchical: true},
+		"IPv6 with a group of 5 digits": {raw: "https://[::12345]/gradle-8.5-bin.zip", hierarchical: true},
+		"space":                         {raw: "https://corp.example.com/a b/gradle-8.5-bin.zip", hierarchical: true},
+		"relative path":                 {raw: "../dists/gradle-8.5-bin.zip"},
 		// getPath reads the path of a URL with no authority.
-		"file URL has no host": {raw: "file:///opt/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip"},
-		"two @ in authority":   {raw: "https://a@b@corp.example.com/x.zip", credential: true, hierarchical: true},
+		"file URL has no host":   {raw: "file:///opt/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip"},
+		"two @ in authority":     {raw: "https://a@b@corp.example.com/x.zip", segment: "x.zip", credential: true, hierarchical: true},
+		"authority Java refuses": {raw: "https://corp^example.com/gradle-8.5-bin.zip", hierarchical: true},
+		"authority outside ASCII is registry-based": {raw: "https://b\u00fccher.example/gradle-8.5-bin.zip",
+			segment: "gradle-8.5-bin.zip", hierarchical: true},
+		"space outside ASCII in the authority": {raw: "https://a\u3000b/gradle-8.5-bin.zip", hierarchical: true},
+		"malformed escape in the authority":    {raw: "https://a%4g/gradle-8.5-bin.zip", hierarchical: true},
 	} {
 		got := readURL(testCase.raw)
 		if got.oversized != (len(testCase.raw) > maxURLLen) {
@@ -173,6 +197,27 @@ func TestDistributionNames(t *testing.T) {
 	}
 	if got := mavenDistName("apache-maven-3.9.6-bin.tar.gz"); got != "apache-maven-3.9.6-bin.tar" {
 		t.Errorf("mavenDistName: got %q", got)
+	}
+}
+
+// TestURLWithAnAuthorityAndNoHost: java.net.URI reads the path of a URL whose authority is an
+// IPv6 literal or registry-based, and both wrappers name the distribution from getPath, so the
+// version and name are listed and only the host is counted in values_dropped.
+func TestURLWithAnAuthorityAndNoHost(t *testing.T) {
+	skipWithoutMD5(t)
+	parsedFile := parseGradle([]byte("distributionUrl=https\\://[::1]/distributions/gradle-8.5-bin.zip\n"))
+	entry := parsedFile.Value.entry
+	if entry.Version != "8.5" || entry.DistributionType != typeBin || entry.DistributionName != "gradle-8.5-bin" ||
+		entry.Host != "" || entry.Hash != "9okh48t2pw2szjg4vekr4r0rn" || findingCodes(parsedFile)[warnValuesDropped] != 1 {
+		t.Errorf("gradle IPv6: got %+v, findings %v", entry, parsedFile.Findings)
+	}
+	for _, url := range []string{"https://[::1]/repo/apache-maven-3.9.6-bin.zip", "https://corp_example.com/repo/apache-maven-3.9.6-bin.zip"} {
+		parsedFile = parseMaven([]byte("distributionUrl=" + url + "\n"))
+		entry = parsedFile.Value.entry
+		if entry.Version != "3.9.6" || entry.DistributionName != "apache-maven-3.9.6-bin" || entry.Host != "" ||
+			findingCodes(parsedFile)[warnValuesDropped] != 1 {
+			t.Errorf("maven %s: got %+v, findings %v", url, entry, parsedFile.Findings)
+		}
 	}
 }
 
@@ -586,7 +631,7 @@ func TestMavenURLWithoutAFileName(t *testing.T) {
 // jar does is counted in values_dropped only, as nothing shows the readers choose different
 // tools.
 func TestMvndURLWithoutAFileName(t *testing.T) {
-	for _, url := range []string{"https://[::1]/maven-mvnd-1.0.2-bin.zip",
+	for _, url := range []string{"https://[::1x]/maven-mvnd-1.0.2-bin.zip",
 		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		codes := findingCodes(parsedFile)

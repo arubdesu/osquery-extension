@@ -5,6 +5,8 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
 )
@@ -107,17 +109,13 @@ func parseURL(raw string, gradle bool) distributionURL {
 		return result
 	}
 	result.hierarchical = authority != ""
-	host := ""
+	host, written := "", ""
 	if authority != "" {
-		if userinfo, hostPort, hasUserinfo := strings.Cut(authority, "@"); hasUserinfo {
+		if strings.Contains(authority, "@") {
 			result.credential = true
-			if !onlyCharsOrEscapes(userinfo, userinfoChars) {
-				return result
-			}
-			authority = hostPort
 		}
 		var ok bool
-		if host, ok = javaServerHost(authority); !ok {
+		if host, written, ok = javaAuthority(authority); !ok {
 			return result
 		}
 	}
@@ -141,8 +139,8 @@ func parseURL(raw string, gradle bool) distributionURL {
 	}
 	// safeUri keeps the scheme, host, port, path, query and fragment, and drops the user
 	// information. Without a host it writes no authority, which is not derived here.
-	if gradle && host != "" && !hasFragment && !strings.Contains(path+query, "%") {
-		rebuilt := scheme + "://" + host + path
+	if gradle && written != "" && !hasFragment && !strings.Contains(path+query, "%") {
+		rebuilt := scheme + "://" + written + path
 		if hasQuery {
 			rebuilt += "?" + query
 		}
@@ -215,23 +213,152 @@ func gradleURLHash(url string) string {
 	return new(big.Int).SetBytes(digest.Sum(nil)).Text(36)
 }
 
+// regNameChars are the characters of a registry-based authority (reg_name) in java.net.URI.
+const regNameChars = unreserved + "$,;:@&=+"
+
+// javaAuthority reads an authority as parseAuthority does at jdk-21-ga. It returns the host and
+// port this table reports, the host and port safeUri writes back, and false when java.net.URI
+// refuses the URL. An authority of registry-name characters that does not parse as a server is
+// registry-based: getHost is null, and getPath still returns the path the wrappers read. [ and ]
+// are not registry-name characters, so an authority with either parses as a server with an IPv6
+// literal, or java.net.URI refuses it. getHost returns an IPv6 literal with its brackets and
+// scope, and safeUri writes it back as written. It is not reported.
+func javaAuthority(authority string) (host, written string, ok bool) {
+	if strings.ContainsAny(authority, "[]") {
+		written, ok = javaIPv6Server(authority)
+		return "", written, ok
+	}
+	if !javaRegName(authority) {
+		return "", "", false
+	}
+	hostPort := authority
+	if _, afterUserinfo, hasUserinfo := strings.Cut(authority, "@"); hasUserinfo {
+		hostPort = afterUserinfo
+	}
+	if host, ok := javaServerHost(hostPort); ok {
+		return host, host, true
+	}
+	return "", "", true
+}
+
+// javaRegName reports whether every character of authority is one parseAuthority accepts in a
+// registry name: regNameChars, a percent escape of two hexadecimal digits, or, as scanEscape
+// allows, a character above U+0080 that is neither a space (Character.isSpaceChar) nor a
+// control character (Character.isISOControl).
+func javaRegName(authority string) bool {
+	for index, char := range authority {
+		switch {
+		case char < utf8.RuneSelf:
+			if char == '%' {
+				if !onlyCharsOrEscapes(authority[index:min(index+3, len(authority))], "") {
+					return false
+				}
+			} else if strings.IndexByte(regNameChars, byte(char)) < 0 {
+				return false
+			}
+		case char <= 0x80 || unicode.IsControl(char) || unicode.In(char, unicode.Zs, unicode.Zl, unicode.Zp):
+			return false
+		}
+	}
+	return true
+}
+
+// javaIPv6Server returns [address]:port as safeUri writes it back when parseServer reads authority
+// as user information, an IPv6 literal with an optional scope of letters, digits, _ and ., and a
+// port, and false when it does not.
+func javaIPv6Server(authority string) (string, bool) {
+	if userinfo, afterUserinfo, hasUserinfo := strings.Cut(authority, "@"); hasUserinfo {
+		if !onlyCharsOrEscapes(userinfo, userinfoChars) {
+			return "", false
+		}
+		authority = afterUserinfo
+	}
+	end := strings.IndexByte(authority, ']')
+	if !strings.HasPrefix(authority, "[") || end < 0 {
+		return "", false
+	}
+	address, scope, hasScope := strings.Cut(authority[1:end], "%")
+	if !javaIPv6(address) || hasScope && (scope == "" || !onlyChars(scope, alphanumeric+"_.")) {
+		return "", false
+	}
+	written := authority[:end+1]
+	switch rest := authority[end+1:]; {
+	case rest == "" || rest == ":":
+	case rest[0] == ':':
+		port, ok := javaPort(rest[1:])
+		if !ok {
+			return "", false
+		}
+		written += ":" + port
+	default:
+		return "", false
+	}
+	return written, true
+}
+
+// javaIPv6 reports whether text is an address parseIPv6Reference reads: groups of one to four
+// hexadecimal digits separated by :, with at most one ::, optionally ending in an IPv4 address
+// scanIPv4Address reads, making 16 bytes without :: and fewer with it.
+func javaIPv6(text string) bool {
+	head, tail, compressed := strings.Cut(text, "::")
+	if compressed && strings.Contains(tail, "::") {
+		return false
+	}
+	bytes := 0
+	// part reads groups separated by single colons, and an IPv4 address only as the last.
+	part := func(groups string, last bool) bool {
+		if groups == "" {
+			return true
+		}
+		fields := strings.Split(groups, ":")
+		for index, field := range fields {
+			if last && index == len(fields)-1 && strings.Contains(field, ".") {
+				if !onlyChars(field, "0123456789.") || !javaIPv4(field) {
+					return false
+				}
+				bytes += 4
+				continue
+			}
+			if field == "" || len(field) > 4 || !onlyChars(field, "0123456789abcdefABCDEF") {
+				return false
+			}
+			bytes += 2
+		}
+		return true
+	}
+	if !compressed {
+		return part(head, true) && bytes == 16
+	}
+	return part(head, false) && part(tail, true) && bytes < 16
+}
+
+// javaPort returns a port as java.net.URI reads it with Integer.parseInt and safeUri writes it
+// back, and false for one java.net.URI refuses.
+func javaPort(port string) (string, bool) {
+	number, err := strconv.ParseInt(port, 10, 32)
+	if err != nil || !onlyChars(port, "0123456789") {
+		return "", false
+	}
+	return strconv.FormatInt(number, 10), true
+}
+
 // javaServerHost returns host[:port] as safeUri writes them back when java.net.URI parses
 // authority as a server-based authority at jdk-21-ga (parseServer): four dot-separated runs of
 // digits that each read as at most 255, leading zeros included (scanIPv4Address), or a host name
 // whose labels are letters, digits and inner hyphens and whose last label starts with a letter
 // when there are several, with one trailing dot allowed (parseHostname). getHost returns either
 // as written. java.net.URI reads the port with Integer.parseInt, so leading zeros are dropped, a
-// port up to 2147483647 is read, and an empty port is no port, as safeUri writes them. An IPv6
-// literal and a host name of one numeric label are not read.
+// port up to 2147483647 is read, and an empty port is no port, as safeUri writes them. A host
+// name of one numeric label is not read.
 func javaServerHost(authority string) (string, bool) {
 	name, port, hasPort := strings.Cut(authority, ":")
 	hostPort := name
 	if hasPort && port != "" {
-		number, err := strconv.ParseInt(port, 10, 32)
-		if err != nil || !onlyChars(port, "0123456789") {
+		written, ok := javaPort(port)
+		if !ok {
 			return "", false
 		}
-		hostPort = name + ":" + strconv.FormatInt(number, 10)
+		hostPort = name + ":" + written
 	}
 	if name == "" || len(name) > maxHostLen || redact.Secret(name) != name {
 		return "", false
