@@ -392,10 +392,9 @@ func isSeparator(r rune) bool {
 // Contents/Home, then each bundle's, then the directory itself, because a release file beside the
 // bundle is only a link into it.
 // sawLink reports a link refused on the way, refused the subdirectories with no runtime whose
-// release file, or a directory on the way to it, is a link the read refused, and, where a
-// subdirectory has a runtime or a finding or is dropped, the links beside the subdirectories
-// that strayLinks counts. dropped is the subdirectories whose names are not reported, and
-// stopped a stop for the budget.
+// release file, or a directory on the way to it, is a link the read refused, and the links beside
+// the subdirectories, and beside a subdirectory's bundles, that strayLinks counts. dropped is the
+// subdirectories whose names are not reported, and stopped a stop for the budget.
 func (rd reader) entry(loc location, entryRel string) (found []row, findings []projectscan.Warning,
 	sawLink bool, refused, dropped int, stopped bool) {
 	var subdirs []string
@@ -478,6 +477,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			findings = append(findings, bundleFindings...)
 			dropped += bundleDropped
 			refused += stray
+			sawLink = sawLink || stray > 0
 			if halted {
 				return found, findings, sawLink, refused, dropped, true
 			}
@@ -530,7 +530,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			return found, findings, sawLink, refused, dropped, true
 		}
 	}
-	if links > 0 && (len(found) > 0 || len(findings) > 0 || dropped > 0) {
+	if links > 0 {
 		stray, halted := rd.strayLinks(entryRel, subdirs, links)
 		refused += stray
 		if halted {
@@ -587,7 +587,7 @@ func (rd reader) bundleHomes(subRel string) (homes []string, present bool,
 		}
 		homes = append(homes, filepath.Join(name, bundleHome))
 	}
-	if links > 0 && len(homes) > 0 {
+	if links > 0 && present {
 		refused, stopped = rd.strayLinks(subRel, subdirs, links)
 	}
 	return homes, present, findings, dropped, refused, stopped

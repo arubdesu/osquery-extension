@@ -623,3 +623,76 @@ func TestGradleHomeOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestEveryOutsideLinkInAGradleEntryIsCounted: an outside link beside a Gradle bundle is counted
+// when the bundle is dropped for its name, passed over for its storage or has no release file, and
+// each outside link in an entry with no runtime is counted, not the entry once.
+func TestEveryOutsideLinkInAGradleEntryIsCounted(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	links := func(count int) projectscan.Warning {
+		return projectscan.Warning{Code: warnLinksNotFollowed, Count: count}
+	}
+	for name, testCase := range map[string]struct {
+		bundle  string
+		mounted bool
+		outside []string
+		want    []projectscan.Warning
+	}{
+		"beside a bundle dropped for its name": {bundle: ".hidden.jdk", outside: []string{"outside"},
+			want: []projectscan.Warning{{Code: warnEntriesDropped, Count: 1}, links(1)}},
+		"beside a bundle on a network filesystem": {bundle: "zulu-17.jdk", mounted: true,
+			outside: []string{"outside"}, want: []projectscan.Warning{links(1),
+				{Code: warnFolderElsewhere, Class: fsscan.ClassNetworkFilesystem, Count: 1}}},
+		"beside a bundle with no release file": {bundle: "empty.jdk", outside: []string{"outside"},
+			want: []projectscan.Warning{links(1)}},
+		"two outside links and nothing else": {outside: []string{"a", "b"},
+			want: []projectscan.Warning{links(2)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			top := filepath.Join(home, gradle.folder, "download", "zulu17")
+			if err := os.MkdirAll(top, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if testCase.bundle == "" {
+				top = filepath.Dir(top)
+				if err := os.Remove(filepath.Join(top, "zulu17")); err != nil {
+					t.Fatal(err)
+				}
+			} else if testCase.bundle == "empty.jdk" {
+				if err := os.Mkdir(filepath.Join(top, testCase.bundle), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				testutil.WriteFile(t, filepath.Join(top, testCase.bundle, bundleHome, releaseFile),
+					zuluRelease)
+			}
+			for _, link := range testCase.outside {
+				if err := os.Symlink("/nonexistent/"+link, filepath.Join(top, link)); err != nil {
+					t.Skipf("symlinks unavailable here: %v", err)
+				}
+			}
+			if testCase.mounted {
+				saved := seams
+				t.Cleanup(func() { seams = saved })
+				bundle := filepath.Join(top, testCase.bundle)
+				seams.ProbeProject = func(base, rel string) error {
+					if filepath.Join(base, rel) == bundle {
+						return fsscan.ErrNetworkFilesystem
+					}
+					return saved.ProbeProject(base, rel)
+				}
+			}
+			var findings []projectscan.Warning
+			for _, r := range readFolder(t, home, gradle) {
+				if r.Entry.Found {
+					t.Errorf("row %+v listed, want findings only", r)
+				}
+				findings = append(findings, r.Warning)
+			}
+			if !slices.Equal(findings, testCase.want) {
+				t.Errorf("findings %+v, want %+v", findings, testCase.want)
+			}
+		})
+	}
+}
