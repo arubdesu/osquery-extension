@@ -624,6 +624,10 @@ func TestGradleMarkerNamesTheArchive(t *testing.T) {
 		// The lock Gradle opens is named with a lowercase .lck, so on a case-sensitive
 		// filesystem another case is not a lock.
 		"eee555": {"gradle-8.5-bin.rar.LCK", "gradle-8.5-bin.zip.ok"},
+		// Each lock names a URL that used the directory, so a marker for one and not the other
+		// leaves installed undecided, and markers for both install it.
+		"fff666": {"gradle-8.5-bin.zip.lck", "gradle-8.5-bin.rar.lck", "gradle-8.5-bin.rar.ok"},
+		"ggg777": {"gradle-8.5-bin.zip.lck", "gradle-8.5-bin.rar.lck", "gradle-8.5-bin.rar.ok", "gradle-8.5-bin.zip.ok"},
 	} {
 		dir := ".gradle/wrapper/dists/gradle-8.5-bin/" + hash + "/"
 		for _, file := range files {
@@ -640,7 +644,7 @@ func TestGradleMarkerNamesTheArchive(t *testing.T) {
 		upperLock = "0"
 	}
 	got, _ := homeRowsIn(t, home, "distribution_hash", "installed")
-	if strings.Join(got, ",") != "1a1a1a1a 0,aaa111 0,bbb222 0,ccc333 1,ddd444 1,eee555 "+upperLock {
+	if strings.Join(got, ",") != "1a1a1a1a 0,aaa111 0,bbb222 0,ccc333 1,ddd444 1,eee555 "+upperLock+",fff666 ,ggg777 1" {
 		t.Errorf("rows = %v", got)
 	}
 }

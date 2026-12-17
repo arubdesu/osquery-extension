@@ -497,11 +497,13 @@ func mavenFileName(entry, name string) (string, bool) {
 // gradleMarker reports whether the URL directory has the `<file>.ok` marker Gradle opens, as a
 // regular file, and whether that is undecided. The marker's name is the URL's file name and
 // ".ok" (Install.createDist), and the lock Gradle takes is that name and ".lck"
-// (ExclusiveFileAccessManager), so when there is one lock its name decides the marker's. A lock
-// is opened by the path Gradle opens, so the filesystem decides whether a name in another case
-// is it, and counts only as a regular file. Without one, any marker whose name the directory's
-// name derives from counts. A lock that cannot be inspected may be the one that names the
-// marker, so a marker found without it leaves installed undecided.
+// (ExclusiveFileAccessManager), which it does not remove, so the locks' names decide the markers
+// that count. A lock is opened by the path Gradle opens, so the filesystem decides whether a name
+// in another case is it, and counts only as a regular file. Without one, any marker whose name the
+// directory's name derives from counts. With several, each names a URL that used the directory,
+// and a marker for some of them and not others leaves installed undecided. A lock that cannot be
+// inspected may be one that names a marker, so a marker found without it leaves installed
+// undecided.
 func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) {
 	var lock []string
 	lockUndecided := false
@@ -521,7 +523,7 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 				lock = append(lock, file+".ok")
 			}
 		}
-		if len(lock) != 1 || lockUndecided {
+		if lockUndecided {
 			lock = nil
 		}
 	}, func(entry string) (string, bool) {
@@ -531,11 +533,21 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided bool) 
 		}
 		file, named := gradleFileName(base, name)
 		if lock != nil {
-			return lock[0], named && strings.EqualFold(file+".ok", lock[0])
+			// A marker named as a lock is written takes that lock, and another case takes the
+			// first lock it matches in any case.
+			if named && slices.Contains(lock, entry) {
+				return entry, true
+			}
+			for _, marker := range lock {
+				if named && strings.EqualFold(file+".ok", marker) {
+					return marker, true
+				}
+			}
+			return "", false
 		}
 		return file + ".ok", named
 	})
-	if lockUndecided && markers > 0 {
+	if (lockUndecided || len(lock) > 1 && markers < len(lock)) && markers > 0 {
 		return false, true
 	}
 	return markers > 0, undecided && markers == 0
