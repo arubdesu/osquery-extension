@@ -66,8 +66,6 @@ var (
 	profileRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
 	// A target triple. A path to a target specification file is outside it.
 	targetRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
-	// A JSON escape of a UTF-16 surrogate, which serde_json refuses unpaired and Go replaces.
-	surrogateRe = regexp.MustCompile(`\\u[dD][89a-fA-F]`)
 )
 
 // validBinary, validFeature, validProfile and validTarget report whether an install value can be
@@ -153,6 +151,7 @@ func installedRows(scope projectscan.HomeScope) []row {
 					projectscan.Warning{Code: warnInstallRecordUnchecked})
 			default:
 				unmatched, dropped := matchDetails(installs, details.Records)
+				unmatched += uncheckedElsewhere(installs, details.Records)
 				if unmatched > 0 {
 					detailFindings = append(detailFindings,
 						projectscan.Warning{Code: warnValuesUnchecked, Count: unmatched})
@@ -379,6 +378,11 @@ type detailRecord struct {
 	// featuresKnown is false for a feature list past its cap, and dropped is true when a value
 	// failed its check.
 	featuresKnown, dropped bool
+	// recorded is set when the record has a value InstallInfo::from_v1 does not write: a
+	// version_req, a feature, a feature flag, a profile other than release, a target, a rustc or
+	// another key. A record without one is the one Cargo writes for a package .crates.toml lists
+	// and .crates2.json did not, without knowing how it was built.
+	recorded bool
 }
 
 // errDetailsUnchecked marks a value Cargo may refuse and this table does not check.
@@ -390,9 +394,9 @@ var errDetailsUnchecked = errors.New("value serde_json may refuse")
 // are required, `version_req`, `target` and `rustc` are a string or null, and other keys are kept
 // as any JSON value. A named field written twice is refused, as serde's derived Deserialize
 // refuses it, and a key written twice in `installs` keeps its last value, as serde_json does.
-// Bytes that are not UTF-8 and content after the object are refused. A UTF-16 surrogate escape, a
-// number past float64's range and nesting near serde_json's depth limit of 128 are values Cargo
-// may refuse, which this table does not decide.
+// Bytes that are not UTF-8 and content after the object are refused. An unpaired UTF-16
+// surrogate escape, a number past float64's range and nesting near serde_json's depth limit of
+// 128 are values Cargo may refuse, which this table does not decide.
 func parseInstallDetails(data []byte) installDetails {
 	if len(data) == 0 {
 		return installDetails{}
@@ -400,7 +404,7 @@ func parseInstallDetails(data []byte) installDetails {
 	if !utf8.Valid(data) {
 		return installDetails{Malformed: true}
 	}
-	if surrogateRe.Match(data) {
+	if unpairedSurrogate(data) {
 		return installDetails{Unchecked: true}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -447,6 +451,41 @@ func parseInstallDetails(data []byte) installDetails {
 		details.Records[id] = record
 	}
 	return details
+}
+
+// unpairedSurrogate reports whether a JSON text has a `\u` escape of a UTF-16 surrogate that is not
+// a high surrogate followed at once by an escaped low one, which serde_json refuses and Go
+// replaces. A pair is one character to both, and an escaped backslash before a `u` is no escape.
+// A backslash outside a string is a syntax error the decoder reports.
+func unpairedSurrogate(data []byte) bool {
+	escaped := func(at int) (rune, bool) {
+		if at+6 > len(data) || data[at] != '\\' || data[at+1] != 'u' {
+			return 0, false
+		}
+		code, err := strconv.ParseUint(string(data[at+2:at+6]), 16, 16)
+		return rune(code), err == nil
+	}
+	for index := 0; index < len(data); index++ {
+		if data[index] != '\\' {
+			continue
+		}
+		code, isUnicode := escaped(index)
+		switch {
+		case !isUnicode:
+			index++
+		case code >= 0xd800 && code <= 0xdbff:
+			low, isLow := escaped(index + 6)
+			if !isLow || low < 0xdc00 || low > 0xdfff {
+				return true
+			}
+			index += 11
+		case code >= 0xdc00 && code <= 0xdfff:
+			return true
+		default:
+			index += 5
+		}
+	}
+	return false
 }
 
 // readObject reads a JSON object at a nesting depth, calling member for each key with the decoder
@@ -547,6 +586,7 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 			values, err := readStrings(decoder)
 			if field == "features" {
 				record.features = values
+				record.recorded = record.recorded || len(values) > 0
 			}
 			return err
 		case "all_features", "no_default_features":
@@ -560,6 +600,7 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 			} else {
 				record.noDefaultFeatures = value
 			}
+			record.recorded = record.recorded || value
 			return err
 		case "profile", "version_req", "target", "rustc":
 			token, err := decoder.Token()
@@ -570,11 +611,16 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 			switch field {
 			case "profile":
 				record.profile = value
+				record.recorded = record.recorded || value != "release"
 			case "target":
 				record.target = value
 			}
+			if field != "profile" && token != nil {
+				record.recorded = true
+			}
 			return err
 		}
+		record.recorded = true
 		return skipValue(decoder, 4)
 	}, fields, installInfoRequired)
 	return record, err
@@ -605,9 +651,28 @@ func readStrings(decoder *json.Decoder) ([]string, error) {
 	return values, err
 }
 
+// uncheckedElsewhere counts the .crates2.json records with a source outside the URL allowlist
+// whose name and version no installed package has. Cargo reads every key's source before sync_v1
+// removes the records .crates.toml does not list, so it may refuse the file for one, and
+// matchDetails counts the others.
+func uncheckedElsewhere(installs []installed, records map[string]detailRecord) int {
+	listed := make(map[string]bool, len(installs))
+	for _, install := range installs {
+		listed[install.id.name+" "+install.id.version] = true
+	}
+	count := 0
+	for _, record := range records {
+		if record.id.source.Unchecked && !listed[record.id.name+" "+record.id.version] {
+			count++
+		}
+	}
+	return count
+}
+
 // matchDetails sets each installed package's build details from the .crates2.json record Cargo
 // keeps for it: the one whose key is the same PackageId. A package with no such record has none,
-// as Cargo then fills in defaults rather than reading them. A package with several such records,
+// as Cargo then fills in defaults rather than reading them, and neither does one whose record has
+// only those defaults, which Cargo writes for it when it next saves the file. A package with several such records,
 // whose order decides the one Cargo keeps, or a record that may be its PackageId, gets none and is
 // counted in unmatched. A matched record with a value that failed its check is counted in dropped.
 // Records are grouped by name and version, so the work is linear.
@@ -657,6 +722,9 @@ func matchDetails(installs []installed, records map[string]detailRecord) (unmatc
 		switch {
 		case doubt || matches > 1:
 			unmatched++
+		case matches == 1 && !record.recorded:
+			// Cargo wrote this record without knowing how the package was built
+			// (InstallInfo::from_v1), so its defaults are not the build settings.
 		case matches == 1:
 			install.entry.Details = true
 			install.entry.Profile, install.entry.Target = record.profile, record.target

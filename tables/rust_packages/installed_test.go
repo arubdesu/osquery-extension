@@ -153,12 +153,25 @@ func TestInstallDetailsAsCargoReadsThem(t *testing.T) {
 	}
 	deep := `{"installs":{},"x":` + strings.Repeat("[", maxDetailsDepth+1) + strings.Repeat("]", maxDetailsDepth+1) + `}`
 	for name, doubtful := range map[string]string{
-		"surrogate escape": `{"installs":{},"x":"\ud800"}`,
-		"number too large": `{"installs":{},"x":1e400}`,
-		"deep nesting":     deep,
+		"surrogate escape":  `{"installs":{},"x":"\ud800"}`,
+		"a low surrogate":   `{"installs":{},"x":"\udc00\ud800"}`,
+		"a broken pair":     `{"installs":{},"x":"\ud83d\u0041"}`,
+		"a pair after \\\\": `{"installs":{},"x":"\\\ud800"}`,
+		"number too large":  `{"installs":{},"x":1e400}`,
+		"deep nesting":      deep,
 	} {
 		if details := parseInstallDetails([]byte(doubtful)); !details.Unchecked || details.Malformed {
 			t.Errorf("%s: details = %+v, want unchecked", name, details)
+		}
+	}
+	// A surrogate pair is one character, and an escaped backslash before a u is no escape.
+	for name, valid := range map[string]string{
+		"a surrogate pair":         `{"installs":{},"x":"\ud83d\ude00"}`,
+		"an escaped backslash":     `{"installs":{},"x":"\\ud800"}`,
+		"an escape of a character": `{"installs":{},"x":"\u00e9\n"}`,
+	} {
+		if details := parseInstallDetails([]byte(valid)); details.Unchecked || details.Malformed {
+			t.Errorf("%s: details = %+v, want it read", name, details)
 		}
 	}
 	optional := `{"installs":{"` + ripgrepKey + `":{"bins":[],"features":["a","a"],"all_features":true,"no_default_features":false,"profile":"dist"}}}`
@@ -200,8 +213,43 @@ func TestInstallDetailsMatchByPackageID(t *testing.T) {
 			t.Errorf("%s details = %v, want %v", install.entry.Name, install.entry.Details, want)
 		}
 	}
-	if got := installs[0].entry; got.Name == "ripgrep" && strings.Join(got.Binaries, ",") != "rg" {
-		t.Errorf("ripgrep binaries = %v, want .crates.toml's, which sync_v1 keeps", got.Binaries)
+	for _, install := range installs {
+		if got := install.entry; got.Name == "ripgrep" && strings.Join(got.Binaries, ",") != "rg" {
+			t.Errorf("ripgrep binaries = %v, want .crates.toml's, which sync_v1 keeps", got.Binaries)
+		}
+	}
+}
+
+// TestInstallDetailsCargoDidNotRecord: a record in the form InstallInfo::from_v1 writes, for a
+// package .crates.toml lists and .crates2.json did not, gives no build details, as Cargo did not
+// know them, and a .crates2.json key with a source outside the allowlist that no installed
+// package has is counted, as Cargo reads it before it removes the record.
+func TestInstallDetailsCargoDidNotRecord(t *testing.T) {
+	installs, _ := parseInstallRecord([]byte("[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"))
+	migrated := `{"version_req":null,"bins":["rg"],"features":[],"all_features":false,"no_default_features":false,"profile":"release","target":null,"rustc":null}`
+	details := parseInstallDetails([]byte(`{"installs":{"` + ripgrepKey + `":` + migrated + `}}`))
+	if unmatched, _ := matchDetails(installs, details.Records); unmatched != 0 || installs[0].entry.Details {
+		t.Errorf("a migrated record: %+v, want no build details", installs[0].entry)
+	}
+	for name, change := range map[string][2]string{
+		"a target":    {`"target":null`, `"target":"aarch64-apple-darwin"`},
+		"a rustc":     {`"rustc":null`, `"rustc":"rustc 1.91.0"`},
+		"a profile":   {`"profile":"release"`, `"profile":"dev"`},
+		"a feature":   {`"features":[]`, `"features":["a"]`},
+		"a flag":      {`"all_features":false`, `"all_features":true`},
+		"another key": {`"rustc":null`, `"rustc":null,"other":1`},
+	} {
+		installs, _ := parseInstallRecord([]byte("[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"))
+		details := parseInstallDetails([]byte(`{"installs":{"` + ripgrepKey + `":` +
+			strings.Replace(migrated, change[0], change[1], 1) + `}}`))
+		if matchDetails(installs, details.Records); !installs[0].entry.Details {
+			t.Errorf("%s: %+v, want build details", name, installs[0].entry)
+		}
+	}
+	details = parseInstallDetails([]byte(`{"installs":{"` + ripgrepKey + `":` + installInfo(`"rg"`, "", "release") +
+		`,"stale 1.0.0 (registry+http://bad host/)":` + installInfo(`"s"`, "", "release") + `}}`))
+	if details.Malformed || details.Unchecked || uncheckedElsewhere(installs, details.Records) != 1 {
+		t.Errorf("an unchecked key no package has: %+v, want it counted", details)
 	}
 }
 
@@ -338,6 +386,16 @@ func TestInstalledRowsReachTheTable(t *testing.T) {
 			r["install_all_features"] != "" || r["binaries"] != "rg") {
 			t.Errorf("row = %v, want it incomplete with its executables and no build details", r)
 		}
+	}
+
+	// A .crates2.json key with a source outside the allowlist that no installed package has may
+	// make Cargo refuse the file, so the rows are incomplete.
+	home = cargoHome(t, record, `{"installs":{"`+ripgrepKey+`":`+installInfo(`"rg"`, `"pcre2"`, "release")+
+		`,"stale 1.0.0 (registry+http://bad host/)":`+installInfo(`"s"`, "", "release")+`}}`)
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(packages(rows)) != 1 || len(got) != 1 ||
+		!strings.HasPrefix(got[0], installDetailsFile+": "+warnSentences[warnValuesUnchecked]) {
+		t.Errorf("rows = %v, want the package and a values_unchecked warning about .crates2.json", rows)
 	}
 
 	home = cargoHome(t, "[v1]\n\"ripgrep 14.1.1\" = [\"rg\"]\n", details)

@@ -67,7 +67,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"lists no packages, and with a .crates2.json Cargo refuses the packages .crates.toml " +
 		"lists are listed without how they were built",
 	warnInstallRecordUnchecked: "this .crates2.json has a value Cargo may refuse that this " +
-		"table does not check, a UTF-16 surrogate escape, a number past the range of a 64-bit " +
+		"table does not check, an unpaired UTF-16 surrogate escape, a number past the range of a 64-bit " +
 		"float or deep nesting, so the packages .crates.toml lists are listed without how they " +
 		"were built",
 	warnManifestMalformed: "this Cargo.toml could not be parsed as TOML, or has a structure Cargo " +
