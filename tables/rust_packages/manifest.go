@@ -2,6 +2,7 @@ package rust_packages
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -24,9 +25,9 @@ const (
 	maxMemberListings  = 64
 	maxListingEntries  = 1000
 	defaultMemberValue = "0.0.0"
-	// maxGlobWork bounds the steps of matching members patterns against directory names in one
-	// workspace, each step one pattern character against one name character, so a crafted
-	// pattern cannot hold the scan between budget checks.
+	// maxGlobWork bounds the steps of expanding members patterns in one workspace, each step one
+	// pattern character matched against one name character or one byte copied to join a literal
+	// component to a directory, so a crafted pattern cannot hold the scan between budget checks.
 	maxGlobWork = 1 << 24
 )
 
@@ -488,6 +489,11 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 		}
 		return workspaceResult{members: []member{{dir: ".", manifest: root}}}
 	}
+	for _, entry := range append(slices.Clone(root.members), root.exclude...) {
+		if !plainWorkspacePath(entry) {
+			return workspaceResult{verdict: manifestUnresolved}
+		}
+	}
 	finder := memberFinder{root: root, reader: reader, seen: map[string]bool{},
 		excludes: prefixSet(root.exclude), memberPrefixes: prefixSet(root.members)}
 	for _, pattern := range root.members {
@@ -518,6 +524,29 @@ type memberFinder struct {
 	// paths, and globWork the glob steps taken.
 	excludes, memberPrefixes map[string]bool
 	globWork                 int
+}
+
+// plainWorkspacePath reports whether a members or exclude entry is a relative path whose clean
+// form Cargo compares as this table does. Cargo joins the entry to the root with Path::join, which
+// an absolute, root-relative or drive path replaces or changes, and compares it with
+// Path::starts_with, which does not resolve `..`, and it compares an exclude with the member's
+// Cargo.toml path, so a Cargo.toml component can match. The glob crate refuses a `**` that is not
+// a whole component and a run of three `*`, and a backslash is a separator only on Windows. An
+// entry with any of those is not resolved.
+func plainWorkspacePath(entry string) bool {
+	native := filepath.FromSlash(entry)
+	switch {
+	case strings.HasPrefix(entry, "/"), strings.ContainsRune(entry, '\\'), filepath.IsAbs(native),
+		filepath.VolumeName(native) != "", len(entry) >= 2 && entry[1] == ':':
+		return false
+	}
+	for component := range strings.SplitSeq(entry, "/") {
+		if component == ".." || strings.Contains(component, "**") ||
+			strings.EqualFold(component, cargoManifestFile) {
+			return false
+		}
+	}
+	return true
 }
 
 // prefixSet returns paths as clean slash-separated paths.
@@ -660,7 +689,12 @@ func (finder *memberFinder) expand(pattern string) ([]string, manifestVerdict, b
 		case component == ".." || component == "**":
 			return nil, manifestUnresolved, false
 		case !strings.ContainsAny(component, "*?"):
+			// Each join copies the path, so its bytes count toward the bound as glob steps do.
 			for index, dir := range dirs {
+				finder.globWork += len(dir) + len(component) + 1
+				if finder.globWork > maxGlobWork {
+					return nil, manifestUnresolved, false
+				}
 				dirs[index] = joinSlash(dir, component)
 			}
 			continue

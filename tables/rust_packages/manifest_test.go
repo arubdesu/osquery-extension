@@ -633,3 +633,62 @@ func TestMembersPatternWorkIsBounded(t *testing.T) {
 		t.Errorf("many excludes: %+v after %v, want no member, quickly", found, elapsed)
 	}
 }
+
+// TestWorkspacePathsThisTableDoesNotResolve: a members or exclude entry that Cargo joins to the
+// root in a way that Path::starts_with or the glob crate reads differently from a clean relative
+// path leaves the workspace unresolved: a `..` component, an absolute, root-relative or
+// drive-relative path, a backslash, a `**` in a component, and a Cargo.toml file.
+func TestWorkspacePathsThisTableDoesNotResolve(t *testing.T) {
+	files := map[string]string{
+		"crates/ab/Cargo.toml":  "[package]\nname = \"ab\"\nversion = \"0.1.0\"\n",
+		"crates/old/Cargo.toml": "[package]\nname = \"old\"\nversion = \"0.1.0\"\n",
+	}
+	for name, entries := range map[string][2]string{
+		"a ** in a component":       {`"crates/a**"`, ""},
+		"a ** after a name":         {`"crates/**b"`, ""},
+		"three stars":               {`"crates/***"`, ""},
+		"a root-relative member":    {`"/crates/ab"`, ""},
+		"a drive-relative member":   {`"C:crates/ab"`, ""},
+		"a member file":             {`"crates/ab/Cargo.toml"`, ""},
+		"an exclude with ..":        {`"crates/*"`, `"crates/old/../old"`},
+		"an exclude through ..":     {`"crates/*"`, `"foo/../crates/old"`},
+		"an exclude of ..":          {`"crates/*"`, `"crates/.."`},
+		"an absolute exclude":       {`"crates/*"`, `"/home/alice/project/crates/old"`},
+		"an exclude file":           {`"crates/*"`, `"crates/old/Cargo.toml"`},
+		"a drive exclude":           {`"crates/*"`, `"C:/crates/old"`},
+		"a backslash in an exclude": {`"crates/*"`, `"crates\\old"`},
+		"a ** in an exclude":        {`"crates/*"`, `"crates/**"`},
+	} {
+		text := "[workspace]\nmembers = [" + entries[0] + "]\n"
+		if entries[1] != "" {
+			text += "exclude = [" + entries[1] + "]\n"
+		}
+		root, verdict := parseManifest([]byte(text))
+		if verdict != manifestRead {
+			t.Fatalf("%s: manifest verdict %d", name, verdict)
+		}
+		if found := findMembers(root, memoryReader(files, nil, 100)); found.verdict != manifestUnresolved {
+			t.Errorf("%s: %+v, want unresolved", name, found)
+		}
+	}
+	// A clean relative exclude still excludes.
+	root, _ := parseManifest([]byte("[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"./crates/old/\"]\n"))
+	if found := findMembers(root, memoryReader(files, nil, 100)); found.verdict != manifestRead ||
+		len(found.members) != 1 || found.members[0].dir != "crates/ab" {
+		t.Errorf("a clean exclude: %+v, want crates/ab alone", found)
+	}
+}
+
+// TestLiteralMemberComponentsCountAsGlobWork: joining a long literal suffix to every directory a
+// wildcard matched counts toward the glob work bound, so it is unresolved and not copied without
+// limit.
+func TestLiteralMemberComponentsCountAsGlobWork(t *testing.T) {
+	files := map[string]string{}
+	for number := range 10 {
+		files[fmt.Sprintf("d%d/Cargo.toml", number)] = "[package]\nname = \"m\"\n"
+	}
+	finder := memberFinder{reader: memoryReader(files, nil, 100), seen: map[string]bool{}}
+	if _, verdict, stopped := finder.expand("*" + strings.Repeat("/a", 3000)); verdict != manifestUnresolved || stopped {
+		t.Errorf("a long literal suffix: verdict %d, stopped %v, work %d, want unresolved", verdict, stopped, finder.globWork)
+	}
+}
