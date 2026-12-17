@@ -119,3 +119,15 @@ func TestUVReplacedGroupKeepsUncheckedCount(t *testing.T) {
 		t.Errorf("%+v, want a direct and the file unchecked", result)
 	}
 }
+
+// TestUVGroupKeysOrderUnknownBothRefused: when neither of two group keys that normalize alike
+// names a locked package, uv refuses the file whichever it keeps, so the file is malformed.
+func TestUVGroupKeysOrderUnknownBothRefused(t *testing.T) {
+	data := []byte("version = 1\nrevision = 3\nrequires-python = \">=3.9\"\npackage = [" +
+		`{ name = "c", version = "1.0", source = { registry = "https://pypi.org/simple" } }, ` +
+		`{ name = "root", version = "0", source = { virtual = "." }, ` +
+		`dev-dependencies = { Dev = [{ name = "a" }], dev = [{ name = "b" }] } }]` + "\n")
+	if result := parseUV(data); !result.Malformed {
+		t.Errorf("%+v, want the file malformed", result)
+	}
+}

@@ -64,11 +64,12 @@ type uvPackage struct {
 // uvSection is one list of dependencies a package or the manifest declares, with the dependency
 // type and the group it gives. contested is set when another key of its table normalizes to its
 // name and which of the two uv keeps is not known (readUVSections), so its dependencies may
-// declare nothing.
+// declare nothing, and contestedName is then that normalized name.
 type uvSection struct {
 	dependencyType, group string
 	dependencies          []uvDependency
 	contested             bool
+	contestedName         string
 }
 
 // uvDependency is one dependency a section names. version and the source are set when the name
@@ -374,7 +375,12 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 		edge string
 	}
 	for _, read := range packages {
+		// contested is, for each type and name of the package's contested sections, whether
+		// every section of that name has a dependency uv refuses, so uv refuses the file
+		// whichever of them it keeps.
+		contested := map[[2]string]bool{}
 		for _, section := range read.sections {
+			refused := false
 			edges := make(map[edge]struct{}, len(section.dependencies))
 			// markers is the marker text of each package and set of extras the section names.
 			markers := make(map[edge]string, len(section.dependencies))
@@ -429,8 +435,19 @@ func (resolver uvResolver) check(packages []uvPackage) int {
 				case answer == uvCheckRefused && !section.contested:
 					return uvCheckRefused
 				case answer != uvCheckRead:
+					refused = refused || answer == uvCheckRefused
 					result = uvCheckUnsure
 				}
+			}
+			if section.contested {
+				key := [2]string{section.dependencyType, section.contestedName}
+				all, seen := contested[key]
+				contested[key] = refused && (all || !seen)
+			}
+		}
+		for _, all := range contested {
+			if all {
+				return uvCheckRefused
 			}
 		}
 	}
@@ -2084,6 +2101,9 @@ func readUVSections(value any, dependencyType string, named, requirements bool,
 		}
 		section := uvSection{dependencyType: dependencyType, dependencies: dependencies,
 			contested: contested[name]}
+		if section.contested {
+			section.contestedName = pep503Name(name)
+		}
 		if named {
 			section.group = name
 		}
