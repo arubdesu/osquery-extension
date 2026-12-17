@@ -204,7 +204,7 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 			dropped++
 			continue
 		}
-		found, entryFindings, sawLink, refused, subDropped, halted := rd.entry(loc, entryRel)
+		found, entryFindings, ownRefused, refused, subDropped, halted := rd.entry(loc, entryRel)
 		dropped += subDropped
 		keep(entryFindings)
 		for _, r := range found {
@@ -221,7 +221,7 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 		// Every link the entry refused is counted, beside a runtime or another finding too, because
 		// the runtime behind it is not read. An entry with nothing found and nothing refused has no
 		// home.
-		lost := refused + btoi(sawLink)
+		lost := refused + ownRefused
 		switch {
 		case loc.quiet:
 		case lost > 0 || len(found) > 0 || len(entryFindings) > 0 || subDropped > 0:
@@ -406,14 +406,14 @@ func isSeparator(r rune) bool {
 // entry looks for the runtime in one entry of a folder: at each of the location's homes, and,
 // for a nested location with none, at each home of each subdirectory. For a location with
 // bundles, the entry and each subdirectory are read by gradle, which counts every refused link
-// in refused, so sawLink is false.
-// sawLink reports a refused home of the entry's own that is not behind a link strayLinks counts,
-// nor behind a link into a subdirectory that leads to a release file tried there, refused the
-// subdirectories with no runtime whose release file, or a directory
-// on the way to it, is a link the read refused, and the links that strayLinks counts. dropped is
-// the subdirectories and bundles whose names are not reported, and stopped a stop for the budget.
+// in refused, so ownRefused is 0.
+// ownRefused counts the refused homes of the entry's own, each one link, that are not behind a
+// link strayLinks counts, nor behind a link into a subdirectory that leads to a release file
+// tried there. refused counts the refused homes of the subdirectories, each one link, and the
+// links that strayLinks counts. dropped is the subdirectories and bundles whose names are not
+// reported, and stopped a stop for the budget.
 func (rd reader) entry(loc location, entryRel string) (found []row, findings []projectscan.Warning,
-	sawLink bool, refused, dropped int, stopped bool) {
+	ownRefused, refused, dropped int, stopped bool) {
 	unreadable := func(err error) projectscan.Warning {
 		return projectscan.Warning{Code: warnFolderUnreadable, Class: fsscan.ClassifyError(err)}
 	}
@@ -422,9 +422,9 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 	if loc.bundles {
 		dir, err, halted := rd.survey(entryRel)
 		if halted {
-			return nil, nil, false, 0, 0, true
+			return nil, nil, 0, 0, 0, true
 		} else if err != nil {
-			return nil, []projectscan.Warning{unreadable(err)}, false, 0, 0, false
+			return nil, []projectscan.Warning{unreadable(err)}, 0, 0, 0, false
 		}
 		var link, done bool
 		found, findings, refused, dropped, link, done, stopped = rd.gradle(loc, entryRel, dir,
@@ -432,7 +432,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		// A bundled entry, or one with a home of its own, is one runtime directory, as Gradle
 		// reads it.
 		if stopped || done || link || dir.bundled || !loc.nested {
-			return found, findings, false, refused, dropped, stopped
+			return found, findings, 0, refused, dropped, stopped
 		}
 		subdirs = dir.subdirs
 	}
@@ -446,22 +446,22 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			if link {
 				refusedAt = append(refusedAt, home)
 			}
-			sawLink = sawLink || link
+			ownRefused = len(refusedAt)
 			if done || halted {
-				return rows, nil, sawLink, 0, 0, halted
+				return rows, nil, ownRefused, 0, 0, halted
 			}
 		}
 		if !loc.nested {
-			return nil, nil, sawLink, 0, 0, false
+			return nil, nil, ownRefused, 0, 0, false
 		}
 		if !rd.proceed() {
-			return nil, nil, sawLink, 0, 0, true
+			return nil, nil, ownRefused, 0, 0, true
 		}
 		var truncated bool
 		var err error
 		if subdirs, links, truncated, err = fsscan.ListSubdirNames(rd.base, entryRel,
 			maxNested); err != nil {
-			return nil, []projectscan.Warning{unreadable(err)}, sawLink, 0, 0, false
+			return nil, []projectscan.Warning{unreadable(err)}, ownRefused, 0, 0, false
 		}
 		if truncated {
 			findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
@@ -473,7 +473,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			continue
 		}
 		if !rd.proceed() {
-			return found, findings, sawLink, refused, dropped, true
+			return found, findings, ownRefused, refused, dropped, true
 		}
 		subRel := filepath.Join(entryRel, subdir)
 		// A subdirectory can be a mount point too, so it is probed as the entry was.
@@ -488,7 +488,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		if loc.bundles {
 			dir, err, halted := rd.survey(subRel)
 			if halted {
-				return found, findings, sawLink, refused, dropped, true
+				return found, findings, ownRefused, refused, dropped, true
 			} else if err != nil {
 				findings = append(findings, unreadable(err))
 				continue
@@ -500,28 +500,26 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 			refused += subRefused
 			dropped += subDropped
 			if halted {
-				return found, findings, sawLink, refused, dropped, true
+				return found, findings, ownRefused, refused, dropped, true
 			}
 			continue
 		}
 		// A refused home of the subdirectory stays counted when a deeper one has a runtime, because
 		// the runtime behind it is not read.
-		subLink := false
 		for _, home := range loc.homes {
 			inspected[filepath.ToSlash(filepath.Join(subdir, home, releaseFile))] = true
 			rows, link, done, halted := rd.runtime(loc, filepath.Join(subRel, home))
-			subLink = subLink || link
+			refused += btoi(link)
 			if done || halted {
 				found = append(found, rows...)
 			}
 			if halted {
-				return found, findings, sawLink, refused, dropped, true
+				return found, findings, ownRefused, refused, dropped, true
 			}
 			if done {
 				break
 			}
 		}
-		refused += btoi(subLink)
 	}
 	if links > 0 {
 		stray, outside, forwarding, halted := rd.strayLinks(entryRel, subdirs, links)
@@ -532,19 +530,20 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		// or mise's Contents -> zulu-17.jdk/Contents. Any other, such as a Contents link to
 		// <subdirectory>/deeper/Contents, names a home this scan does not read, and is counted.
 		entryPath := filepath.Join(rd.base, entryRel)
-		sawLink = slices.ContainsFunc(refusedAt, func(home string) bool {
+		ownRefused = 0
+		for _, home := range refusedAt {
 			first := firstElement(home)
 			if slices.Contains(outside, first) {
-				return false
+				continue
 			}
 			target, forwards := forwarding[first]
-			return !forwards || !inspected[linkedRelease(entryPath, home, target)]
-		})
+			ownRefused += btoi(!forwards || !inspected[linkedRelease(entryPath, home, target)])
+		}
 		if halted {
-			return found, findings, sawLink, refused, dropped, true
+			return found, findings, ownRefused, refused, dropped, true
 		}
 	}
-	return found, findings, sawLink, refused, dropped, false
+	return found, findings, ownRefused, refused, dropped, false
 }
 
 // isBundle reports whether a directory's name is a macOS JDK bundle's, *.jdk.
