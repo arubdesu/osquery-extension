@@ -738,19 +738,16 @@ func pipenvPipArgs(entries []pipenvEntry) {
 // pipenvPipArgsUsed reports whether pipenv adds a `pip_args` value to pip's command line: a
 // string, or a list of strings that is not empty. It ignores any other value, a list with an
 // item that is not a string, null included.
+// The list is read a token at a time, so no slice of its items is built.
 func pipenvPipArgsUsed(value json.RawMessage) bool {
-	if value == nil || jsonNull(value) {
-		return false
+	trimmed := bytes.TrimSpace(value)
+	switch jsonFirst(trimmed) {
+	case '"':
+		return true
+	case '[':
+		return string(bytes.TrimSpace(trimmed[1:])) != "]" && pipenvStringList(trimmed)
 	}
-	var single string
-	var list []json.RawMessage
-	used := json.Unmarshal(value, &single) == nil
-	if json.Unmarshal(value, &list) == nil && len(list) > 0 {
-		used = !slices.ContainsFunc(list, func(item json.RawMessage) bool {
-			return jsonNull(item) || json.Unmarshal(item, &single) != nil
-		})
-	}
-	return used
+	return false
 }
 
 // pipenvNameFold writes `-` and `.` as `_`, as `_pip_args_for_dependency` compares names.

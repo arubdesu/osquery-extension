@@ -101,9 +101,10 @@ func TestPipenvEachStringMatchesDecoder(t *testing.T) {
 	}
 }
 
-// TestPipenvLongListAllocation: a long `extras` list, and a long `hashes` list of strings, in an
-// index pin of a file with two sources, are read without decoding them into slices of values for
-// each check and listing, so the parse allocates at most eight times the file's size. Decoding
+// TestPipenvLongListAllocation: a long `extras` list, a long `hashes` list of strings, and a long
+// `pip_args` list of numbers or strings, in an index pin of a file with two sources, are read
+// without decoding them into slices of values for each check and listing, so the parse allocates
+// at most eight times the file's size. Decoding
 // them again for each check of each listing allocated about 600 and 470 times it.
 func TestPipenvLongListAllocation(t *testing.T) {
 	if raceEnabled {
@@ -112,8 +113,10 @@ func TestPipenvLongListAllocation(t *testing.T) {
 	head := `{"_meta": {"pipfile-spec": 6, "sources": [{"name": "a", "url": "https://a.example/simple"}, ` +
 		`{"name": "b", "url": "https://b.example/simple"}]}, "default": {"demo": {"version": "==1.0", `
 	for name, data := range map[string][]byte{
-		"extras": []byte(head + `"extras": [""` + strings.Repeat(`,""`, 2_600_000) + `]}}}`),
-		"hashes": []byte(head + `"hashes": ["a"` + strings.Repeat(`,"a"`, 1_950_000) + `]}}}`),
+		"extras":           []byte(head + `"extras": [""` + strings.Repeat(`,""`, 2_600_000) + `]}}}`),
+		"hashes":           []byte(head + `"hashes": ["a"` + strings.Repeat(`,"a"`, 1_950_000) + `]}}}`),
+		"pip_args numbers": []byte(head + `"pip_args": [0` + strings.Repeat(`,0`, 3_800_000) + `]}}}`),
+		"pip_args strings": []byte(head + `"pip_args": [""` + strings.Repeat(`,""`, 2_600_000) + `]}}}`),
 	} {
 		result, allocated := allocatedBy(parsePipenv, data)
 		t.Logf("%s: %d-byte file, %d bytes allocated", name, len(data), allocated)
