@@ -810,9 +810,11 @@ func (tally *gradleTally) merge(subs []gradleTally) {
 // java_home_not_found, and one behind a link is counted unless the survey counted that link. A
 // Contents link to <subdirectory>/Contents, as forwardedHome decides, makes that subdirectory's
 // Contents/Home the home, which is read once, and when that Contents/Home is not there neither
-// is the directory's own, so exists is false. A Contents/Home link whose text names the directory
-// itself, as mise writes it, makes the directory its own home, read there, with its release file
-// passed over only when it is a link into the Contents/Home of a subdirectory.
+// is the directory's own, so exists is false. A Contents/Home link into the Contents/Home of a
+// bundle in it, as linkedBundle decides, is read the same way. A Contents/Home link whose text
+// names the directory itself, as mise writes it, makes the directory its own home, read there,
+// with its release file passed over only when it is a link into the Contents/Home of a
+// subdirectory.
 func (rd reader) own(loc location, dirRel string, dir gradleDir, tally *gradleTally) (exists,
 	stopped bool) {
 	rows, refusedHome, done, halted := rd.runtime(loc, filepath.Join(dirRel, bundleHome))
@@ -844,8 +846,14 @@ func (rd reader) own(loc location, dirRel string, dir gradleDir, tally *gradleTa
 	if !rd.proceed() {
 		return false, true
 	}
-	// A link whose text could not be read leaves the home undecided, and is counted.
-	if itself, _ := rd.homeIsItself(dirRel); !itself {
+	// A link into a bundle beside it, such as ../zulu-17.jdk/Contents/Home, makes that bundle's
+	// Contents/Home the home, read once. A link whose text could not be read leaves the home
+	// undecided, and is counted.
+	text, read, _ := rd.homeLink(dirRel)
+	if sub, ok := linkedBundle(dirPath, text, dir.subdirs); read && ok {
+		return rd.forwarded(loc, filepath.Join(dirRel, sub), tally)
+	}
+	if !read || !namesItself(dirPath, text) {
 		tally.refused++
 		return true, false
 	}
@@ -964,15 +972,52 @@ func linkedRelease(dirPath, home, target string) string {
 // on this system, as on Windows. Any other failure, such as a Contents that cannot be opened,
 // leaves the answer undecided and is returned in err.
 func (rd reader) homeIsItself(dirRel string) (itself bool, err error) {
-	text, err := fsscan.ReadLinkBeneath(rd.base, filepath.Join(dirRel, "Contents"), "Home")
+	text, read, err := rd.homeLink(dirRel)
+	return read && namesItself(filepath.Join(rd.base, dirRel), text), err
+}
+
+// homeLink reads the text of the link at the directory's own Contents/Home, in a Contents opened
+// with links refused. read is false when the text was not read, for the reasons homeIsItself
+// gives, and err is set when that leaves the answer undecided.
+func (rd reader) homeLink(dirRel string) (text string, read bool, err error) {
+	text, err = fsscan.ReadLinkBeneath(rd.base, filepath.Join(dirRel, "Contents"), "Home")
 	switch class := fsscan.ClassifyError(err); {
 	case err == nil:
-		return namesItself(filepath.Join(rd.base, dirRel), text), nil
+		return text, true, nil
 	case class == fsscan.ClassAbsent, class == fsscan.ClassRefusedPath,
 		class == fsscan.ClassUnsupported, errors.Is(err, syscall.EINVAL):
-		return false, nil
+		return "", false, nil
 	}
-	return false, err
+	return "", false, err
+}
+
+// linkedBundle is the bundle among subdirs, with a name that is reported, whose Contents/Home the
+// text of a link at the directory's own Contents/Home names: ../<bundle>.jdk/Contents/Home, which
+// climbs from Contents, a directory opened with links refused, or the absolute path of
+// <bundle>.jdk/Contents/Home in dirPath with no ".." element. "." elements are removed first. Any
+// other text names none.
+func linkedBundle(dirPath, text string, subdirs []string) (sub string, ok bool) {
+	elements := slices.DeleteFunc(strings.FieldsFunc(text, isSeparator),
+		func(element string) bool { return element == "." })
+	if filepath.IsAbs(text) {
+		if slices.Contains(elements, "..") {
+			return "", false
+		}
+		rel, err := filepath.Rel(dirPath, filepath.Clean(text))
+		if err != nil {
+			return "", false
+		}
+		elements = append([]string{".."}, strings.Split(filepath.ToSlash(rel), "/")...)
+	}
+	if len(elements) != 4 || elements[0] != ".." || elements[2] != "Contents" ||
+		elements[3] != "Home" {
+		return "", false
+	}
+	sub = elements[1]
+	if !isBundle(sub) || !validName(sub) || !slices.Contains(subdirs, sub) {
+		return "", false
+	}
+	return sub, true
 }
 
 // namesItself reports whether a link's text, for a link in a directory of dirPath, names dirPath:
