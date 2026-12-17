@@ -209,8 +209,8 @@ func parsePlist(data []byte, found *release) bool {
 }
 
 // topDictionary reads the plist element and the dictionary at its top, keeping the string value
-// of each reported key. invalid is a reported key whose value is not a string, or that appears
-// twice with different values.
+// of each reported key, then the plist element's end and the end of the document. invalid is a
+// reported key whose value is not a string, or that appears twice with different values.
 func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[string]bool,
 	err error) {
 	for _, name := range []string{"plist", "dict"} {
@@ -226,6 +226,14 @@ func topDictionary(decoder *xml.Decoder) (values map[string]string, invalid map[
 			return nil, nil, err
 		}
 		if !isStart {
+			// The dictionary's end. The plist element's end is next, and after it only white space,
+			// comments and declarations, so a truncated document or a second value is refused.
+			if _, isStart, err := nextElement(decoder); err != nil || isStart {
+				return nil, nil, errPlistForm
+			}
+			if _, _, err := nextElement(decoder); !errors.Is(err, io.EOF) {
+				return nil, nil, errPlistForm
+			}
 			return values, invalid, nil
 		}
 		if keyStart.Name.Local != "key" {
@@ -280,7 +288,8 @@ func nextElement(decoder *xml.Decoder) (start xml.StartElement, isStart bool, er
 }
 
 // elementText returns the text of the element just started, up to its end, and an error for an
-// element inside it.
+// element, a comment, a processing instruction or a directive inside it, which the text on either
+// side would otherwise hide.
 func elementText(decoder *xml.Decoder) (string, error) {
 	var text strings.Builder
 	for {
@@ -296,7 +305,7 @@ func elementText(decoder *xml.Decoder) (string, error) {
 			text.Write(token)
 		case xml.EndElement:
 			return text.String(), nil
-		case xml.StartElement:
+		default:
 			return "", errPlistForm
 		}
 	}

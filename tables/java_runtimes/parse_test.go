@@ -83,8 +83,8 @@ func TestReleaseLines(t *testing.T) {
 }
 
 // TestInfoPlist: the bundle identifier and version are read from an XML property list, a value
-// that is not a string or fails its grammar is counted, and data that is not a property list is
-// reported as such.
+// that is not a string or fails its grammar is counted, and data that is not a property list,
+// whole, is reported as such.
 func TestInfoPlist(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "synthetic", "openjdk-21-macos", plistFile))
 	if err != nil {
@@ -103,7 +103,13 @@ func TestInfoPlist(t *testing.T) {
 		t.Errorf("parsed %+v, want both values dropped", found)
 	}
 	for _, notPlist := range []string{"not a plist", "<plist><array/></plist>",
-		"<plist><dict><key>CFBundleIdentifier</key></dict></plist>", string(binaryPlist)} {
+		"<plist><dict><key>CFBundleIdentifier</key></dict></plist>", string(binaryPlist),
+		// Truncated after the dictionary, a second dictionary or text after it, and a
+		// processing instruction inside a string, which the text on either side would hide.
+		"<plist><dict><key>CFBundleVersion</key><string>13</string></dict>",
+		"<plist><dict></dict><dict><key>CFBundleVersion</key><string>99</string></dict></plist>",
+		"<plist><dict></dict></plist>trailing",
+		"<plist><dict><key>CFBundleVersion</key><string>13<?pi ghp_x?></string></dict></plist>"} {
 		if parsePlist([]byte(notPlist), &release{}) {
 			t.Errorf("%q was parsed as a property list", notPlist)
 		}
