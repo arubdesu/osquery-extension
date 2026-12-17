@@ -210,3 +210,40 @@ func TestAFollowedPlaceholderIsDeclined(t *testing.T) {
 		t.Errorf("data %q, err %v, want the original refusal", data, err)
 	}
 }
+
+// TestALinkWrittenAsADirectory: a link ending in "/" to a directory is followed as the same link
+// without the "/" is, so a caller's open finds a directory, and one to a regular file is
+// dangling. A link ending in "/" into a directory the probe refuses, such as a network mount, is
+// declined before anything inside that directory is probed.
+func TestALinkWrittenAsADirectory(t *testing.T) {
+	base := t.TempDir()
+	for _, dir := range []string{"sub", "mnt"} {
+		if err := os.Mkdir(filepath.Join(base, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"data", filepath.Join("mnt", "file")} {
+		if err := os.WriteFile(filepath.Join(base, file), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var probed []string
+	checks := LinkChecks{ProbeDir: func(base, rel string) error {
+		probed = append(probed, rel)
+		if rel == "mnt" {
+			return ErrNetworkFilesystem
+		}
+		return ProbeProjectDir(base, rel)
+	}}
+	for text, want := range map[string]LinkResult{"sub/": LinkFollowed, "sub": LinkFollowed,
+		"data/": LinkAbsent, "data/.": LinkAbsent, "mnt/file/": LinkDeclined} {
+		probed = nil
+		target, got := FollowLinkText(base, ClassNone, "", text, checks)
+		if got != want || (want == LinkFollowed) != (target == "sub") {
+			t.Errorf("%q: %q %v, want %v", text, target, got, want)
+		}
+		if text == "mnt/file/" && (len(probed) != 1 || probed[0] != "mnt") {
+			t.Errorf("%q probed %v, want only its directory", text, probed)
+		}
+	}
+}

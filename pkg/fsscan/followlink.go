@@ -40,8 +40,10 @@ type LinkChecks struct {
 // is opened: the cloud-folder rule on the path, then one probe, which must open the directory as
 // local storage or as storage like base's, baseStorage. A directory the probe refuses through a
 // symlink, or cannot open, declines the link. A target written as a directory, ending in "/",
-// "/." or "/..", is never followed: it is dangling when the path names a regular file or nothing,
-// as the kernel's lookup fails with ENOTDIR or ENOENT, and declined otherwise. A link to another
+// "/." or "/..", whose directory passes is then probed itself: it is dangling when the path names
+// a regular file or nothing, as the kernel's lookup fails with ENOTDIR or ENOENT, and otherwise
+// it is followed as the text without that ending is, so a caller finds the directory it names
+// is not a regular file and treats it as it treats a link to that directory. A link to another
 // link is refused when the caller opens the result. Windows has no link reader in this package,
 // so there every link is declined.
 func FollowLink(base string, baseStorage ErrClass, relDir, name string, checks LinkChecks) (string,
@@ -69,25 +71,25 @@ func FollowLinkText(base string, baseStorage ErrClass, relDir, text string,
 	if err != nil || underCloud(target) {
 		return "", LinkDeclined
 	}
+	probeErr := probe(base, filepath.Dir(target))
+	switch storage := ClassifyError(probeErr); {
+	case storage == ClassAbsent, IsNotDirectory(probeErr):
+		return "", LinkAbsent
+	case storage != ClassNone && storage != baseStorage:
+		return "", LinkDeclined
+	}
 	if namesDirectory(text) {
 		// The kernel resolves a target ending in "/", "/." or "/.." only to a directory, which
-		// filepath.Clean forgets, so the target itself is probed: a regular file there, or nothing,
-		// makes the link a dangling one, and a directory is not a file to read.
+		// filepath.Clean forgets, so the target itself is probed once its directory has passed: a
+		// regular file there, or nothing, makes the link a dangling one. Anything else is followed
+		// as the same text without the ending would be, and the caller's open finds it is not a
+		// regular file.
 		probeErr := probe(base, target)
 		if ClassifyError(probeErr) == ClassAbsent || IsNotDirectory(probeErr) {
 			return "", LinkAbsent
 		}
-		return "", LinkDeclined
 	}
-	probeErr := probe(base, filepath.Dir(target))
-	switch storage := ClassifyError(probeErr); {
-	case storage == ClassNone, storage == baseStorage:
-		return target, LinkFollowed
-	case storage == ClassAbsent, IsNotDirectory(probeErr):
-		return "", LinkAbsent
-	default:
-		return "", LinkDeclined
-	}
+	return target, LinkFollowed
 }
 
 // namesDirectory reports whether a link's text can name only a directory: it ends with a
