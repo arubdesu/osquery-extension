@@ -221,8 +221,9 @@ func repoLocation(raw string) (location, bool) {
 	case repoMeta:
 		return location{Kind: kindMeta}, true
 	}
-	// An empty location, which pre-commit accepts as a string, names no kind git fetches.
-	if raw == "" || len(raw) > maxRepoLen {
+	// An empty location, which pre-commit accepts as a string, names no kind git fetches, and
+	// neither does one with a NUL, which Python refuses in the git command pre-commit runs.
+	if raw == "" || len(raw) > maxRepoLen || strings.IndexByte(raw, 0) >= 0 {
 		return location{}, false
 	}
 	clean := credentialFree(raw)

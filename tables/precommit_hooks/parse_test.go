@@ -707,6 +707,10 @@ func TestRepoLocation(t *testing.T) {
 		{"::https://git.example.com/org/hooks", "", "", false},
 		{"ext::ssh -i key host git-upload-pack repo", "", "", false},
 		{"", "", "", false},
+		// Python refuses a NUL in a subprocess argument, so git never fetches such a location.
+		{"https://example.com/a\x00", "", "", false},
+		{"git@example.com:org/a\x00", "", "", false},
+		{"/srv/hooks\x00", "", "", false},
 		{"https://example.com/" + strings.Repeat("a", maxRepoLen), "", "", false},
 	} {
 		got, clean := repoLocation(testCase.raw)

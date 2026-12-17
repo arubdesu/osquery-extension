@@ -626,6 +626,18 @@ func TestParseFetchHead(t *testing.T) {
 		// Lines that end in different text name different locations.
 		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/c' of d\n",
 			"", "", "", 0, false},
+		// A clear location and an unclear line that ends in the same text, as a shallow fetch of
+		// HEAD with tags from a location with `' of ` in it writes, are one location, which is
+		// not read.
+		{commitA + "\t\t/tmp/hooks' of backup\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of backup\n",
+			"", "", "HEAD", 1, true},
+		{commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of backup\n" + commitA + "\t\t/tmp/hooks' of backup\n",
+			"", "", "HEAD", 1, true},
+		// A clear location that does not end in an unclear line's text is another location.
+		{commitA + "\t\t/tmp/hooks' of a\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of b\n",
+			"", "", "", 0, false},
+		{commitA + "\t\t/tmp/b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of b\n",
+			"", "", "", 0, false},
 		// git writes http://hooks.example.git, and http://hooks.example.git/, as
 		// http://hooks.example, so a host that ends the location is not reported.
 		{commitA + "\t\tbranch 'main' of http://hooks.example\n", kindRemote, "", "main", 1, true},

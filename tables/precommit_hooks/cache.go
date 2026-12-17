@@ -718,7 +718,9 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 // account's git configuration names a branch to merge (branch.<name>.merge) or a first fetch
 // refspec that is not a pattern, so cloneRows keeps the revision only when FETCH_HEAD has tags
 // alone besides that line (shallowShape) and the clone's other files show the shallow clone
-// (readCheckoutLog and shallowFetchRecorded). git writes the note as `branch '<name>' of `,
+// (readCheckoutLog and shallowFetchRecorded). A line whose note has more than one `' of ` gives
+// only the text after the last, which is compared with the other such lines and must end each
+// clear line's location. git writes the note as `branch '<name>' of `,
 // `tag '<name>' of ` or `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
 // for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from
 // the location it writes (transport_anonymize_url), and writes a line break in it as `\n`. A host
@@ -730,7 +732,10 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		return fetchRecord{}, false
 	}
 	var record fetchRecord
-	var firstLocation string
+	// firstLocation is the location of the lines whose split is clear, and tail the text after
+	// the last `' of ` of the lines whose split is not.
+	var firstLocation, tail string
+	hasTail := false
 	lines, forMerge, ambiguous, mergeAmbiguous, untagged := 0, 0, false, false, false
 	// Every line is matched, a blank one after the last line feed included.
 	for more := true; more; {
@@ -760,12 +765,19 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		} else if !clear || !strings.HasPrefix(match[3], "tag '") {
 			untagged = true
 		}
-		if lines == 0 {
+		switch {
+		case clear && firstLocation == "":
 			firstLocation = location
-		} else if location != firstLocation {
+		case !clear && !hasTail:
+			tail, hasTail = location, true
+		case clear && location != firstLocation, !clear && location != tail:
 			return fetchRecord{}, false
 		}
 		lines++
+	}
+	// An unclear line names the clear lines' location only when that location ends in its text.
+	if firstLocation != "" && hasTail && !strings.HasSuffix(firstLocation, "' of "+tail) {
+		return fetchRecord{}, false
 	}
 	switch {
 	case forMerge != 1:
