@@ -996,15 +996,23 @@ func TestACheckedNamedSystemPathIsNotAnsweredByALaterCap(t *testing.T) {
 	rows, _ := newQuery(named).systemRows(context.Background(), time.Now().Add(time.Minute),
 		projectscan.Limits{Rows: 1, Bytes: maxOutputBytes})
 	got := make(map[string][]warnCode)
+	var packages []row
 	for _, r := range rows {
 		if r.NamedPath {
 			got[r.ProjectPath] = append(got[r.ProjectPath], r.Warning.Code)
+		}
+		if r.Entry.Name != "" {
+			packages = append(packages, r)
 		}
 	}
 	want := map[string][]warnCode{filepath.Join(root, absent): {warnSystemPathNoRows},
 		empty: {warnSystemPathNoRows}, full: {warnSystemRowLimit}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("named path rows = %v, want %v", got, want)
+	}
+	if len(packages) != 1 || packages[0].Entry.Name != "aaa" || packages[0].ProjectPath != full ||
+		packages[0].ScanComplete {
+		t.Errorf("package rows = %+v, want only aaa at %s, incomplete", packages, full)
 	}
 }
 

@@ -1658,7 +1658,7 @@ func TestADeepPlainChannelNameIsUndecided(t *testing.T) {
 	if len(deep) > maxLocationLen {
 		t.Fatalf("the deep name is %d bytes, over maxLocationLen, so it would not be decoded", len(deep))
 	}
-	for _, members := range []map[string]string{{"channel": deep}, {"channel": `""`, "schannel": deep},
+	for _, members := range []map[string]string{{"channel": deep}, {"channel": "", "schannel": deep},
 		{"channel": "null", "url": deep}} {
 		got := parseRecord(opensslFile, []byte(record(members)))
 		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
@@ -1680,7 +1680,7 @@ func TestADeepPlainChannelNameIsUndecided(t *testing.T) {
 func TestAFileChannelWithBackslashesAndNoSchemeIsUndecided(t *testing.T) {
 	for _, channel := range []string{`"file:\\\\host\\channel"`, `"file:\\\\host\\\ud800"`, `"file:\\x"`} {
 		for _, members := range []map[string]string{{"channel": channel},
-			{"channel": `""`, "schannel": channel}, {"channel": "null", "url": channel}} {
+			{"channel": "", "schannel": channel}, {"channel": "null", "url": channel}} {
 			got := parseRecord(opensslFile, []byte(record(members)))
 			if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
 				t.Errorf("members %v: %+v, want listed undecided with no channel", members, got)
