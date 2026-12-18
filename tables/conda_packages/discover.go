@@ -1268,8 +1268,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// subdir, see historyNamesRecord, which may be about a build from another channel or for
 	// another platform, or one whose record has no reported channel or subdir.
 	// relinkUnconfirmed counts those whose last `+` line is followed by a revision of another
-	// tool, or of none established, which may have relinked them without a line, or may restate
-	// the environment after a revision with no package line.
+	// tool, or of none established, which may have relinked them without a line, or that have
+	// another line in the history, so the `+` line may restate them, or that is in a revision
+	// listing every package the environment holds.
 	// lineAmbiguous counts those whose last `+` line has more than one `::`, which conda splits
 	// at the first and this table at the last, or whose revision has another line about them.
 	versionUnknown, lineUnmatched, relinkUnconfirmed, lineAmbiguous := 0, 0, 0, 0

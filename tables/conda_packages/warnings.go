@@ -109,8 +109,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnHistoryRelinkUnconfirmed: "packages in this environment were last linked by a history " +
 		"revision followed by a revision another tool wrote, or one whose tool is not " +
 		"established, which may have relinked them without writing a line, such as a forced " +
-		"reinstall, or by a line conda wrote that follows an earlier line linking them and so " +
-		"restates them, or that is in conda's first revision, or its first after one with no " +
+		"reinstall, or by a line that is not their only line in the history and so may " +
+		"restate them, or that is in conda's first revision, or its first after one with no " +
 		"package line, which lists every package the environment holds and did not create it, " +
 		"so which tool last linked them is not established and their linked_by is empty",
 	warnHistoryLineAmbiguous: "packages in this environment were last linked by a history " +

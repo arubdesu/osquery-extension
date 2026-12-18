@@ -879,9 +879,9 @@ type historyResult struct {
 	libmamba map[string]bool
 	// relinkUnconfirmed holds each dist whose last mention is a `+` line of a revision that
 	// established a tool, followed by a revision another tool wrote, or one whose tool is not
-	// established, or a `+` line conda's History class wrote that follows an earlier `+` line
-	// for the dist and so restates it, or that is in a revision listing every package the
-	// environment holds that did not create it, see parseHistory. Its linkedBy is "".
+	// established, or that is not the dist's only line in the history and so may restate it, or
+	// that is in a revision listing every package the environment holds that did not create it,
+	// see parseHistory. Its linkedBy is "".
 	relinkUnconfirmed map[string]bool
 	// lineAmbiguous holds each dist whose last mention is a `+` line with more than one `::`,
 	// which conda's dist_str_to_quad splits at the first and this table at the last, or whose last
@@ -968,10 +968,8 @@ func parseHistory(data []byte) historyResult {
 		ambiguous bool
 		// duplicate is a dist with more than one line in this revision.
 		duplicate bool
-		// restated is a `+` or whole-state line about a dist whose previous line, in an earlier
-		// revision and after the last whole-state revision, was a `+` or whole-state line, see
-		// the restatement rule below.
-		restated bool
+		// lines counts the dist's lines in the whole history, see the single-line rule below.
+		lines int
 	}
 	type revision struct {
 		cmd, version string
@@ -983,9 +981,6 @@ func parseHistory(data []byte) historyResult {
 		// a dist of the environment's whole state, see wholeState.
 		diff, state bool
 	}
-	// lastState is the last revision so far with a whole-state line, whose lines replaced the
-	// dists before it, or -1.
-	lastState := -1
 	var revisions []revision
 	mentions := make(map[string]mention)
 	// overflow is a history with more revisions or distinct dists than maxHistoryEntries, which
@@ -1018,7 +1013,6 @@ func parseHistory(data []byte) historyResult {
 				revisions[current].diff = true
 			} else {
 				revisions[current].state = true
-				lastState = current
 			}
 			channel, hasChannel := "", false
 			ambiguous := strings.Count(dist, "::") > 1
@@ -1035,16 +1029,11 @@ func parseHistory(data []byte) historyResult {
 			// the set's order (conda/history.py at 26.11.0), so a second line about the same dist in
 			// one revision, such as the `-` and `+` conda writes when it spells a libmamba line's
 			// channel URL as its canonical name, leaves which line wins unknown, and the revision does
-			// not establish a link. The first line's restatement is kept.
+			// not establish a link.
 			duplicate := seen && previous.revision == current
-			restated := previous.restated
-			if !duplicate {
-				restated = seen && previous.linked && previous.revision < current &&
-					previous.revision >= lastState
-			}
 			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
 				channel: channel, hasChannel: hasChannel, ambiguous: ambiguous, duplicate: duplicate,
-				restated: restated}
+				lines: previous.lines + 1}
 		}
 	})
 	// A command this table does not split leaves the whole history undecided, but only in a
@@ -1110,16 +1099,15 @@ func parseHistory(data []byte) historyResult {
 	}
 	// conda's History.update writes a `+` line for each dist the environment holds that the state
 	// construct_states builds from the history lacks (write_changes in conda/history.py at
-	// 26.11.0). That state holds every dist whose last line is a `+` line, unless something made
-	// construct_states drop it: a revision with no package line, which conda writes for a
-	// transaction that changed no dist, such as `--force-reinstall`, and which construct_states
-	// reads as an empty state, or a revision with two lines about the dist, which construct_states
-	// applies in the order of a Python set. So a `+` line conda's History class writes for a dist
-	// whose previous line was a `+` line, with no whole-state revision between them, restates the
-	// dist rather than records a link, whatever came between, libmamba revisions included, and it
-	// is withheld and counted as an unconfirmed relink. libmamba writes the transaction's own links
-	// (History::add_entry in libmamba/src/core/history.cpp at mamba 2.10.0), so its revisions are
-	// not restatements.
+	// 26.11.0), and what that state holds depends on how construct_states replays every earlier
+	// line: a revision with no package line, which conda writes for a transaction that changed no
+	// dist, such as `--force-reinstall`, reads as an empty state, and a revision with two lines
+	// about a dist is applied in the order of a Python set. So a `+` line for a dist with any
+	// other line in the history may restate it rather than record a link, and this table does not
+	// replay the history to tell. linked_by is decided only for a dist with exactly one line in
+	// the whole history, and a dist with more than one, in any revisions and by any tool, is
+	// withheld and counted as an unconfirmed relink, or as ambiguous when its last revision holds
+	// two of them.
 	// A revision conda's History class writes when the state construct_states builds holds
 	// nothing, the first such revision in the history or the first after a revision with no
 	// package line, with only libmamba revisions between, has a `+` line for every dist the
@@ -1166,7 +1154,7 @@ func parseHistory(data []byte) historyResult {
 				// know, see duplicate above.
 				result.lineAmbiguous[dist] = true
 				tool = ""
-			case last.restated && revisions[last.revision].version != libmambaCondaVersion,
+			case last.lines > 1,
 				baseline[last.revision] && last.linked,
 				later[last.revision] != laterNone && later[last.revision] != tool:
 				result.relinkUnconfirmed[dist] = true
