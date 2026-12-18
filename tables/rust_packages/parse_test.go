@@ -272,6 +272,16 @@ func TestUndeclaredFormats(t *testing.T) {
 		"one registry package and two newlines": {plain + "\n", "1"},
 		"one path package and one newline":      {strings.TrimSuffix(app(), "\n"), ""},
 		"two registry packages and one newline": {plain + strings.TrimSuffix(six, "\n"), "1"},
+		// Cargo keeps app's checksum, which makes the file format 2, or skips app and keeps one
+		// package, which the newline rule makes format 2.
+		"a path package's checksum, one registry package and one newline": {plain +
+			"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nchecksum = \"x\"\n", "2"},
+		"a path package's checksum, one registry package and two newlines": {plain +
+			"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nchecksum = \"x\"\n\n", ""},
+		"a path package's checksum, another without and one newline": {plain + app() +
+			"[[package]]\nname = \"lib\"\nversion = \"0.1.0\"\nchecksum = \"x\"\n", ""},
+		"a path package's checksum, two registry packages and one newline": {plain + six +
+			"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nchecksum = \"x\"\n", ""},
 	} {
 		result := parseText(testCase.text)
 		if result.Malformed || len(result.Entries) == 0 {

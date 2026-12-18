@@ -136,10 +136,11 @@ type cargoGraph struct {
 
 // versionCounts counts the records of one name and version: those with a source that is not a
 // path, those with a `path+` source, each as the distinct keys and the records with no key, and
-// those with no source.
+// those with no source, and whether one with no source has a checksum.
 type versionCounts struct {
-	remote, path keyCounts
-	absent       int
+	remote, path   keyCounts
+	absent         int
+	absentChecksum bool
 }
 
 // keyCounts counts records by their sources' distinct keys, and the ones with no key.
@@ -187,6 +188,7 @@ func newCargoGraph(records []cargoRecord) cargoGraph {
 		switch {
 		case !record.hasSource:
 			versions.absent++
+			versions.absentChecksum = versions.absentChecksum || record.hasChecksum
 		case record.source.Path:
 			versions.path.add(record.source.Key)
 		default:
@@ -497,28 +499,40 @@ func replaced(record cargoRecord, edges edgeIndex, capped bool) bool {
 // exactly one package, as a file Cargo writes for a project with no dependencies has nothing else
 // that says which format it is. Cargo applies that rule after it has read the `[metadata]`
 // checksums, so it does not discard them.
+//
+// When only some readings make the file format 2 (possible), the others are the readings in which
+// Cargo skips every package with no source and a checksum, since a checksum on a package Cargo
+// keeps makes the file format 2. When every one of those readings keeps exactly one package and
+// the file ends with exactly one newline, the newline rule makes them format 2 too, so the file is
+// format 2 in every reading.
 func undeclaredVersion(data []byte, graph cargoGraph, certain, possible bool) string {
-	switch {
-	case certain:
+	if certain {
 		return "2"
-	case possible:
-		return ""
 	}
 	text := string(data)
-	if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
-		return "1"
-	}
+	oneNewline := strings.HasSuffix(text, "\n") && !strings.HasSuffix(text, "\n\n")
 	// Cargo counts the packages it keeps, one for each PackageId. Between fewest and most are
 	// kept, depending on the workspace, which may no longer have a package with no source, and on
-	// whether a source outside the allowlist is the same as another.
-	fewest, most := 0, 0
+	// whether a source outside the allowlist is the same as another. quiet is the most in the
+	// readings that skip every package with no source and a checksum.
+	fewest, most, quiet := 0, 0, 0
 	for _, counts := range graph.byVersion {
 		remoteFewest, remoteMost := counts.remote.distinct()
 		pathFewest, pathMost := counts.path.distinct()
 		fewest += remoteFewest + pathFewest
 		most += remoteMost + pathMost + counts.absent
+		quiet += remoteMost + pathMost
+		if !counts.absentChecksum {
+			quiet += counts.absent
+		}
 	}
 	switch {
+	case possible && oneNewline && fewest == 1 && quiet == 1:
+		return "2"
+	case possible:
+		return ""
+	case !oneNewline:
+		return "1"
 	case fewest == 1 && most == 1:
 		return "2"
 	case fewest > 1 || most < 1:
