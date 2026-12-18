@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -452,7 +453,8 @@ func TestSymbolicHead(t *testing.T) {
 
 // TestCacheEntriesThisScanCannotDecide: a .git that is a symbolic link or a file is read as a
 // clone, so its FETCH_HEAD is a finding and the clone lists nothing rather than reading as local,
-// a Python environment with no install state and a directory in it may be one named with a path,
+// an environment with no install state and a directory in it, for a language that takes any
+// version, may be one named with a path,
 // a clone whose location is withheld is still listed, an install state that is a symbolic link or sits under an
 // environment directory named with a path makes the clone incomplete, a directory named
 // .install_state_v2 counts as pre-commit's os.path.exists counts it, and one named
@@ -488,6 +490,13 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	// pre-commit installs `language_version: bin/python` into py_env-bin/python.
 	relativeVersion := writeClone(t, home, "repohhhhhhhh", shallowFetchHead, commitA+"\n",
 		"py_env-python3.13", filepath.Join("py_env-bin", "python"))
+	// pre-commit 4.7.0 installs julia's `language_version: env/custom` into juliaenv-env/custom.
+	juliaVersion := writeClone(t, home, "repoiiiiiiii", shallowFetchHead, commitA+"\n",
+		filepath.Join("juliaenv-env", "custom"))
+	// perl takes only `default`, so a directory in a markerless perl environment is an install
+	// pre-commit did not finish, and the clone is complete.
+	perlUnfinished := writeClone(t, home, "repojjjjjjjj", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(perlUnfinished, "perl_env-default", "lib", "x"), "")
 	longLocation := writeClone(t, home, "repogggggggg", commitA+"\t\ttag 'v1' of file:///srv/"+
 		strings.Repeat("a", maxRepoLen)+"\n", commitA+"\n")
 	markerDirs := writeClone(t, home, "repodddddddd", shallowFetchHead, commitA+"\n")
@@ -516,7 +525,9 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 		// A withheld location leaves the kind empty, and the clone is still listed.
 		longLocation: {"cache   0 ", "   0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
 			" [count=1]"},
-		markerDirs: {"cache remote python 0 ", incomplete},
+		markerDirs:     {"cache remote python 0 ", incomplete},
+		juliaVersion:   {"cache remote  0 ", incomplete},
+		perlUnfinished: {"cache remote  1 "},
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
@@ -556,6 +567,26 @@ func TestOnlyInventoryLinksAreReported(t *testing.T) {
 	} {
 		if got := byPath[path]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)
+		}
+	}
+	// A constraint naming a clone and not the store keeps the store's warning, under the clone's
+	// directory, and one naming the store as well keeps it once, under the store.
+	linksWarning := " 0 " + warnSentences[warnCacheLinks] + " [count=1]"
+	for name, testCase := range map[string]struct {
+		paths []string
+		want  []string
+	}{
+		"clone":           {[]string{tracked}, []string{tracked + linksWarning, tracked + "python 1 "}},
+		"clone and store": {[]string{tracked, store}, []string{store + linksWarning, tracked + "python 1 "}},
+	} {
+		var got []string
+		for _, r := range run(t, roster(map[string]string{"alice": home}), onPath(testCase.paths...)) {
+			got = append(got, r["project_path"]+r["language"]+" "+r["scan_complete"]+" "+r["warning"])
+		}
+		sort.Strings(got)
+		sort.Strings(testCase.want)
+		if strings.Join(got, "|") != strings.Join(testCase.want, "|") {
+			t.Errorf("%s: rows = %q, want %q", name, got, testCase.want)
 		}
 	}
 }
@@ -656,6 +687,9 @@ func TestParseFetchHead(t *testing.T) {
 		// git's form.
 		{shallowFetchHead + "\n", "", "", "", 0, false},
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n\n" + commitA + "\tnot-for-merge\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
+		// A last line with no line feed was cut short, here inside the location.
+		{commitA + "\t\ttag 'v1' of https://example.com/ho", "", "", "", 0, false},
+		{strings.TrimSuffix(shallowFetchHead, "\n"), "", "", "", 0, false},
 		{commitA + " tag 'v1' of https://example.com/x\n", "", "", "", 0, false},
 		{strings.ToUpper(commitA) + "\t\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
 	} {

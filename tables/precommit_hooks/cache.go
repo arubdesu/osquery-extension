@@ -104,11 +104,20 @@ var environmentDirs = map[string]string{
 	"rbenv": "ruby", "rustenv": "rust", "swift_env": "swift",
 }
 
+// anyVersion are the languages whose language_version pre-commit 4.7.0 passes to environment_dir
+// without lang_base.assert_version_default, so a version with `/` in it, which pre-commit
+// accepts, puts the environment and its install state in a directory further down. The others
+// accept only `default`.
+var anyVersion = map[string]bool{
+	"golang": true, "julia": true, "node": true, "python": true, "ruby": true, "rust": true,
+}
+
 // cacheRows lists one row per installed hook environment in each clone in an account's
 // pre-commit store, and one row for a clone with none. It is the scanner's HomeRows. Each row
 // about a clone, a finding included, has the clone's directory as its ProjectPath, so the scan's
 // row and output caps apply to each clone on its own, and a finding about the store has the
-// store's directory. The store is listed to learn the clones' names, which pre-commit chooses at
+// store's directory, or, under a project_path constraint that names a clone and not the store,
+// each named clone's directory. The store is listed to learn the clones' names, which pre-commit chooses at
 // random, and a clone a project_path constraint does not name is not opened. The store, each
 // clone and each environment directory get the storage checks a project's directory gets before
 // anything in them is listed or read. It calls scope.Continue before each of those checks, and
@@ -147,14 +156,22 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 			links++
 		}
 	}
-	var rows []row
+	var storeWarnings []projectscan.Warning
 	if links > 0 {
-		rows = append(rows, row{ProjectPath: store,
-			Warning: projectscan.Warning{Code: warnCacheLinks, Count: links}})
+		storeWarnings = append(storeWarnings, projectscan.Warning{Code: warnCacheLinks, Count: links})
 	}
 	if truncated {
-		rows = append(rows, row{ProjectPath: store,
-			Warning: projectscan.Warning{Code: warnCacheTruncated, Limit: maxCacheEntries}})
+		storeWarnings = append(storeWarnings, projectscan.Warning{Code: warnCacheTruncated,
+			Limit: maxCacheEntries})
+	}
+	var rows []row
+	// A project_path constraint that names a clone and not the store would drop the store's
+	// warnings, so each clone read then gets a copy with its own directory as ProjectPath.
+	storeNamed := scope.Wanted(store)
+	if storeNamed {
+		for _, warning := range storeWarnings {
+			rows = append(rows, row{ProjectPath: store, Warning: warning})
+		}
 	}
 	// room is the listed rows still read: the cap and the one row past it.
 	room := rowCap + 1
@@ -166,6 +183,11 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 			break
 		}
 		cloneRel := filepath.Join(cacheRel, name)
+		if !storeNamed {
+			for _, warning := range storeWarnings {
+				rows = append(rows, row{ProjectPath: filepath.Join(home, cloneRel), Warning: warning})
+			}
+		}
 		if class, skip := storedElsewhere(scope, cloneRel); skip {
 			cachePath := filepath.Join(home, cloneRel)
 			rows = append(rows, row{ProjectPath: cachePath, Entry: hookEntry{CachePath: cachePath},
@@ -217,7 +239,8 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // HEAD's log, the shallow fetch's other files (shallowFetchRecorded), setup.py and HEAD are read,
 // and a clone it stops there has no rows. It is called
 // again before each environment directory's storage check, its install state, its .install_state_v1 after no
-// .install_state_v2 was found, and the listing of a Python environment with no install state,
+// .install_state_v2 was found, and the listing of an environment with no install state whose
+// language takes any version (anyVersion),
 // and stopped is set when it returned false, with the environments read so far, incomplete. room
 // is the most listed rows it returns: once it has that many it reads no more environments, and
 // its rows are incomplete.
@@ -381,7 +404,7 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 			break
 		}
 		unread = unread || !known
-		if !isInstalled && known && language == "python" && !unread {
+		if !isInstalled && known && anyVersion[language] && !unread {
 			if !scope.Continue() {
 				stopped = true
 				break
@@ -584,9 +607,9 @@ func isPathEnvironment(name string) bool {
 }
 
 // hasSubdirectory reports whether a directory has any entry a listing finds as a directory or a
-// link, or could not be listed. A Python environment directory with no install state and such an
-// entry may be the first directory of one whose language_version is a path with `/` in it, such
-// as py_env-~/bin/python3, whose install state is further down than this scan looks, or an
+// link, or could not be listed. An environment directory with no install state and such an entry,
+// whose language takes any version (anyVersion), may be the first directory of one whose
+// language_version has `/` in it, such as py_env-~/bin/python3 or juliaenv-env/custom, whose install state is further down than this scan looks, or an
 // install pre-commit did not finish. The two cannot be told apart from here. The listing reads
 // up to maxCloneEntries entries of any type, so a directory with more is undecided too.
 func hasSubdirectory(home, dirRel string) bool {
@@ -727,8 +750,10 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 // that ends the location is not reported (endsAtHost), and a location with a bracket has no host
 // (repoLocation).
 func parseFetchHead(data []byte) (fetchRecord, bool) {
-	text := strings.TrimSuffix(string(data), "\n")
-	if text == "" {
+	// git ends every line with a line feed (append_fetch_head in builtin/fetch.c), so a file
+	// without one at the end was cut short.
+	text, terminated := strings.CutSuffix(string(data), "\n")
+	if !terminated || text == "" {
 		return fetchRecord{}, false
 	}
 	var record fetchRecord
