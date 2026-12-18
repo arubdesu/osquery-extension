@@ -1517,6 +1517,21 @@ func TestHasLinkScripts(t *testing.T) {
 				got.entry.LinkScripts, want)
 		}
 	}
+	// U+212A folds to k and U+017F to s under Unicode case folding, which a volume may or may not
+	// apply, so a match only that way is withheld and counted, raw or escaped, unless another
+	// item matches with ASCII case alone.
+	for files, want := range map[string]string{
+		`["bin/.openssl-post-lin\u212a.sh"]`:                              "",
+		`["\u017fcripts/.openssl-post-link.bat"]`:                         "",
+		"[\"bin/.openssl-pre-unlin\u212a.sh\"]":                           "",
+		`["bin/.openssl-post-lin\u212a.sh", "bin/.OPENSSL-post-link.sh"]`: "1",
+	} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"files": files})))
+		if got.outcome != recordListed || got.entry.LinkScripts != want || got.linkScriptsUndecided != (want == "") {
+			t.Errorf("files %s: outcome %d, has_link_scripts %q, undecided %v, want listed with %q, undecided %v",
+				files, got.outcome, got.entry.LinkScripts, got.linkScriptsUndecided, want, want == "")
+		}
+	}
 	// publish reports only 0 or 1.
 	for value, want := range map[string]string{"1": "1", "0": "0", "": "", "2": "", "true": ""} {
 		entry := condaEntry{Name: "openssl", Version: "3.4.0", Build: "0", LinkScripts: value}

@@ -153,6 +153,8 @@ type parsedRecord struct {
 	// listed incomplete, its siblings are incomplete, and its channel is not reported when the
 	// channel is the field in that form.
 	undecided bool
+	// linkScriptsUndecided is a record whose has_link_scripts is withheld, see linkScripts.
+	linkScriptsUndecided bool
 }
 
 // utf8BOM is the byte order mark json.loads skips at the start of a UTF-8 document it is given as
@@ -275,9 +277,10 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	if !validName(name) || !validVersion(version) || !validBuild(build) || !credentialFree(fileName) {
 		return parsedRecord{outcome: recordDropped}
 	}
+	scripts, scriptsUndecided := linkScripts(name, wanted["files"])
 	result := parsedRecord{entry: condaEntry{Name: name, Version: version, Build: build,
-		RecordFile: fileName, LinkScripts: linkScripts(name, wanted["files"])},
-		undecided: verdict == fieldUndecided || channelUndecided}
+		RecordFile: fileName, LinkScripts: scripts},
+		undecided: verdict == fieldUndecided || channelUndecided, linkScriptsUndecided: scriptsUndecided}
 	drop := func() { result.droppedValues++ }
 	// An int is its digits, with `-0` as `0`. A negative one, one longer than the column holds, and
 	// a bool, which conda reads as an int, are not reported.
@@ -1698,15 +1701,23 @@ var linkScriptActions = []string{"pre-link", "post-link", "pre-unlink"}
 
 // linkScripts is the has_link_scripts value of a record whose name is name and whose files member
 // is raw: "1" when an item of the files array names one of linkScriptActions' scripts for the
-// package, `bin/.<name>-<action>.sh` or `Scripts/.<name>-<action>.bat`, compared without case and
-// with a backslash read as `/`, as on a case-insensitive volume or Windows the same file is found,
-// "0" when the array is read and names none, and "" when there is no files member or it is not an
-// array, such as an object, whose keys conda's ListField would take as the list. parseRecord has
-// refused an array with an item that is not a string. No script is opened, so 1 says the package
-// installed such a script, not that it ran, and 0 says the record lists none.
-func linkScripts(name string, raw []byte) string {
+// package, `bin/.<name>-<action>.sh` or `Scripts/.<name>-<action>.bat`, compared with ASCII letters
+// matched without case and with a backslash read as `/`, as on a case-insensitive volume or
+// Windows the same file is found, "0" when the array is read and names none, and "" when there is
+// no files member or it is not an array, such as an object, whose keys conda's ListField would
+// take as the list. parseRecord has refused an array with an item that is not a string. No script
+// is opened, so 1 says the record lists such a script, not that it ran, and 0 says it lists none.
+//
+// conda and libmamba run a script found at that exact path (run_script in conda/core/link.py at
+// 26.11.0 and libmamba/src/core/link.cpp at mamba 2.10.0), so whether another spelling is the same
+// file is the volume's decision. Unicode case folding also matches U+212A KELVIN SIGN with `k` and
+// U+017F LATIN SMALL LETTER LONG S with `s`, which every target contains, and whether a
+// case-insensitive volume folds them is not something this table models. So an item that matches a
+// target only under Unicode case folding leaves the value "" and undecided true, for the caller to
+// count, unless another item matches with ASCII case alone, which gives "1".
+func linkScripts(name string, raw []byte) (value string, undecided bool) {
 	if len(raw) == 0 || raw[0] != '[' {
-		return ""
+		return "", false
 	}
 	var targets [][]byte
 	longest := 0
@@ -1717,11 +1728,13 @@ func linkScripts(name string, raw []byte) string {
 			longest = max(longest, len(target))
 		}
 	}
+	folded := false
 	matches := func(item []byte) bool {
 		for _, target := range targets {
-			if bytes.EqualFold(item, target) {
+			if asciiEqualFold(item, target) {
 				return true
 			}
+			folded = folded || bytes.EqualFold(item, target)
 		}
 		return false
 	}
@@ -1747,8 +1760,32 @@ func linkScripts(name string, raw []byte) string {
 			index = jsonSpace(raw, index+1)
 		}
 	}
-	if found {
-		return "1"
+	switch {
+	case found:
+		return "1", false
+	case folded:
+		return "", true
 	}
-	return "0"
+	return "0", false
+}
+
+// asciiEqualFold reports whether two byte strings are equal once ASCII letters are lowercased,
+// with no Unicode case folding.
+func asciiEqualFold(first, second []byte) bool {
+	if len(first) != len(second) {
+		return false
+	}
+	for index := range first {
+		one, other := first[index], second[index]
+		if one >= 'A' && one <= 'Z' {
+			one += 'a' - 'A'
+		}
+		if other >= 'A' && other <= 'Z' {
+			other += 'a' - 'A'
+		}
+		if one != other {
+			return false
+		}
+	}
+	return true
 }

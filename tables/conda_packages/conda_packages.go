@@ -185,7 +185,8 @@ type condaEntry struct {
 	URLKind, URLHost string
 	MD5, SHA256      string
 	LinkedBy         string
-	// LinkScripts is "1" or "0", or "" when the record's file list was not read, see linkScripts.
+	// LinkScripts is "1" or "0", or "" when the record's file list was not read or the value is
+	// withheld, see linkScripts.
 	LinkScripts string
 	// Environment is the environment's prefix, and Source how it was found.
 	Environment, Source string

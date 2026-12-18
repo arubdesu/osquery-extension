@@ -2363,3 +2363,25 @@ func TestTheEnvironmentCapCoversAnAccountsProjectsAndHome(t *testing.T) {
 			maxEnvironmentsPerHome)
 	}
 }
+
+// TestALinkScriptMatchOnlyByUnicodeFoldingIsCounted: a files item that names a link script only
+// under Unicode case folding leaves has_link_scripts empty and is counted, so the row is
+// incomplete rather than reported as listing a script.
+func TestALinkScriptMatchOnlyByUnicodeFoldingIsCounted(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	path := filepath.Join(home, ".conda", "envs", "e", condaMetaDir, "demo-1.0-0.json")
+	testutil.WriteFile(t, path, `{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, `+
+		`"channel": "conda-forge", "subdir": "osx-arm64", "files": ["bin/.demo-post-linK.sh"]}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var listed []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			listed = append(listed, r["package_name"]+" ["+r["has_link_scripts"]+"] "+r["scan_complete"])
+		}
+	}
+	if got := warnings(rows); !reflect.DeepEqual(listed, []string{"demo [] 0"}) || len(got) != 1 ||
+		!strings.Contains(got[0], warnSentences[warnLinkScriptsUndecided]) || !strings.Contains(got[0], "[count=1]") {
+		t.Errorf("rows %q, warnings %q, want demo incomplete with no value and the record counted", listed, got)
+	}
+}

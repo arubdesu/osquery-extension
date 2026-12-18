@@ -1373,7 +1373,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// no row of the environment is complete, as conda may not list any of them.
 	undecided := 0
 	outcomes := make(map[recordOutcome]int)
-	droppedValues, vanished, subdirMissing, channelMissing := 0, 0, 0, 0
+	droppedValues, vanished, subdirMissing, channelMissing, scriptsUndecided := 0, 0, 0, 0, 0
 	capped := false
 	failures := make(map[projectscan.Warning]int)
 	for _, name := range records {
@@ -1413,6 +1413,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		}
 		if parsed.channelMissing {
 			channelMissing++
+		}
+		if parsed.linkScriptsUndecided {
+			scriptsUndecided++
 		}
 		if parsed.undecided {
 			undecided++
@@ -1528,6 +1531,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnValuesDropped, droppedValues, condaMetaDir},
 		{warnSubdirNotStated, subdirMissing, condaMetaDir},
 		{warnChannelNotStated, channelMissing, condaMetaDir},
+		{warnLinkScriptsUndecided, scriptsUndecided, condaMetaDir},
 		{warnHistoryVersionUnknown, versionUnknown, historyFile},
 		{warnHistoryLineUnmatched, lineUnmatched, historyFile},
 		{warnHistoryRelinkUnconfirmed, relinkUnconfirmed, historyFile},
