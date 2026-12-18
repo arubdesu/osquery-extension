@@ -955,11 +955,11 @@ func TestAnIPv6GemRemoteIsRead(t *testing.T) {
 
 // TestGemRemotesWithRFC3986PathAndUserCharactersAreRead: Gem::URI's RFC3986 parser reads every
 // character of SEG in a path, including `@`, `:` and the sub-delimiters, and a `%HH` escape in user
-// information, and a query of any characters up to a `#` with no `%` before two characters that
-// are not hexadecimal digits, with or without a path before it, so normalize_uri accepts these
-// remotes. `%2Z` and a `%` before only the `/` normalize_suffix appends are accepted. Each is
-// listed with its host withheld and counted, a credential is counted as dropped, and the file's
-// other sections are listed beside it.
+// information, every character of HOST's reg-name in a host, such as `_`, and a query of any
+// characters up to a `#` with no `%` before two characters that are not hexadecimal digits, with or
+// without a path before it, so normalize_uri accepts these remotes. `%2Z` and a `%` before only the
+// `/` normalize_suffix appends are accepted. Each is listed with its host withheld and counted, a
+// credential is counted as dropped, and the file's other sections are listed beside it.
 func TestGemRemotesWithRFC3986PathAndUserCharactersAreRead(t *testing.T) {
 	for remote, wantDropped := range map[string]int{
 		"https://gems.example/team@ruby/":             0,
@@ -971,6 +971,9 @@ func TestGemRemotesWithRFC3986PathAndUserCharactersAreRead(t *testing.T) {
 		"https://gems.example/team/?channel=stable":   0,
 		"https://gems.example/?a b":                   0,
 		"https://gems.example/?%2Z":                   0,
+		"https://gems_internal.example/":              0,
+		"https://a~!$&'()*+,;=%41.example:8443/":      0,
+		"https://build@gems_internal.example/":        1,
 		"https://gems.example/?100%":                  0,
 		"https://gems.example?channel=stable":         0,
 	} {

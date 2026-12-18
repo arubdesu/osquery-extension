@@ -76,10 +76,11 @@ func normalizeSuffix(remote string) string {
 // gemRemoteModeled reports whether a GEM remote, as normalize_uri parses it after
 // normalizeSuffix, is in the small set of forms this table reads without porting Gem::URI: a
 // lowercase `http://` or `https://`, optional user information of modeledUserChars before one `@`,
-// with each `%` before two hexadecimal digits, as RFC3986_Parser's USERINFO reads it, a host of ASCII letters, digits, `-` and `.`, or a plain IPv6 address in brackets that
-// ipv6Literal accepts, an optional port of one or more digits,
-// and a path of modeledPathChars from a `/`, with each `%` before two hexadecimal digits, which
-// RFC3986_Parser reads as an escape in a path segment, then an optional `?` and a query with no
+// with each `%` before two hexadecimal digits, as RFC3986_Parser's USERINFO reads it, a host of
+// modeledRegNameChars with each `%` before two hexadecimal digits, as HOST's reg-name reads it, or
+// a plain IPv6 address in brackets that ipv6Literal accepts, an optional port of one or more
+// digits, and a path of modeledPathChars from a `/`, with each `%` before two hexadecimal digits,
+// which RFC3986_Parser reads as an escape in a path segment, then an optional `?` and a query with no
 // `#` that queryRefused accepts, which may follow the authority with no path, or `file:///` and
 // such a path with no query. Gem::URI parses each of them into an absolute URI, with a host for
 // http and https, and raises for none of them. Any other remote is not decided, as Gem::URI
@@ -140,7 +141,7 @@ func gemRemoteShape(remote string) (shaped bool, query string) {
 		return (after == "" || hasPort) &&
 			(!hasPort || (port != "" && strings.Trim(port, "0123456789") == "")), query
 	}
-	return host != "" && strings.Trim(host, modeledHostChars) == "" &&
+	return host != "" && strings.Trim(host, modeledRegNameChars) == "" && plainEscapes(host) &&
 		(!hasPort || (port != "" && strings.Trim(port, "0123456789") == "")), query
 }
 
@@ -249,12 +250,14 @@ func localPath(remote string) bool {
 
 // modeledPathChars are the characters of a path in the forms gemRemoteModeled reads, the
 // characters of RFC3986_Parser's SEG and `%`, modeledUserChars those of user information there,
-// USERINFO's and `%`, and modeledHostChars a host's there and in git's scp-like form with no user
-// that gitRemoteModeled reads.
+// USERINFO's and `%`, modeledRegNameChars those of a host there, HOST's reg-name and `%`, and
+// modeledHostChars a host's in git's scp-like form with no user that gitRemoteModeled reads.
 const (
 	modeledPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/%"
 	modeledUserChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:%"
 	modeledHostChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-."
+	// modeledRegNameChars has no `:`, so the first one after a host starts its port.
+	modeledRegNameChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=%"
 )
 
 // gitLocation reads a GIT section's remote: an http, https, ssh or git URL, or the scp-like
