@@ -647,9 +647,14 @@ func TestAMarkerReplacedAfterItsReadWithholds(t *testing.T) {
 		if !replaced && strings.HasSuffix(file.Name(), filepath.Join("demo-1.0.0", cargoOKFile)) {
 			replaced = true
 			// The replacement has the same valid bytes, so only its identity tells it apart, which
-			// an identity taken after the read would not.
+			// an identity taken after the read would not. The open marker is moved aside before the
+			// new one takes its name, as Windows may refuse a rename over a file that is open, and
+			// the reads open files with FILE_SHARE_DELETE, which lets the open file itself be moved.
 			marker := filepath.Join(base, cargoOKFile)
 			testutil.WriteFile(t, marker+".new", cargoOKContent)
+			if err := os.Rename(marker, marker+".old"); err != nil {
+				t.Error(err)
+			}
 			if err := os.Rename(marker+".new", marker); err != nil {
 				t.Error(err)
 			}
@@ -666,16 +671,24 @@ func TestAMarkerReplacedAfterItsReadWithholds(t *testing.T) {
 
 // TestTheBudgetIsCheckedBeforeTheLastMarkerOpen: a budget that runs out after the manifest is
 // read stops the reads before `.cargo-ok` is opened again, so the package is left unread and
-// counted.
+// counted, while one more check gives the verdict. The lock file names the sparse source, so only
+// the sparse directory is looked up, and the last check before a verdict is the one before that
+// open rather than one before a lookup of the git directory.
 func TestTheBudgetIsCheckedBeforeTheLastMarkerOpen(t *testing.T) {
-	home := t.TempDir()
-	extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
-		cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
-	lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
-	// The probe, the directory probe, the `.cargo-ok` identity, its bytes and Cargo.toml.
-	readBuildManifests(testScope(home, 5), &lock)
-	if entry := lock.Entries[0]; entry.BuildKnown || !entry.buildWithheld || len(lock.manifestFindings) != 1 {
-		t.Errorf("entry = %+v, findings = %v, want unread and counted", entry, lock.manifestFindings)
+	// The .cargo probe, the directory probe, the `.cargo-ok` identity, its bytes, Cargo.toml and
+	// the last `.cargo-ok` open.
+	for budget, wantKnown := range map[int]bool{5: false, 6: true} {
+		home := t.TempDir()
+		extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+		lock := parseCargo([]byte(cargoLock(lockPackage("demo", "1.0.0", cratesIOSparseSource))))
+		readBuildManifests(testScope(home, budget), &lock)
+		entry := lock.Entries[0]
+		if entry.BuildKnown != wantKnown || entry.buildWithheld == wantKnown || entry.RunsAtBuild ||
+			len(lock.manifestFindings) != map[bool]int{true: 0, false: 1}[wantKnown] {
+			t.Errorf("budget %d: entry = %+v, findings = %v, want known %v", budget, entry, lock.manifestFindings,
+				wantKnown)
+		}
 	}
 }
 
