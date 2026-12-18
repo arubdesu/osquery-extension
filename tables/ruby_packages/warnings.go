@@ -75,12 +75,13 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"outside the RubyGems grammar or in a form Bundler and RubyGems never write, longer than " +
 		"this table reports, containing a known credential format, no version or one RubyGems " +
 		"reads as 0, or the current platform, and are not listed",
-	warnValuesDropped: "values in this lockfile, a gem server remote with user information, a " +
-		"git remote with a user other than git, a password or a query, a known credential " +
-		"format, a checksum in a form " +
+	warnValuesDropped: "values in this lockfile or gem directory, a gem server remote with user " +
+		"information, a git remote with a user other than git, a password or a query, a known " +
+		"credential format, a checksum in a form " +
 		"other than sha256 in lowercase hexadecimal, a checksum on a CONTENT ADDRESSES line in a " +
-		"file with no CHECKSUMS section, or a BUNDLED WITH version in a form Bundler " +
-		"never writes, are not reported, and the gems are listed without them, and a remote's " +
+		"file with no CHECKSUMS section, a BUNDLED WITH version in a form Bundler " +
+		"never writes, or an extension_built that a gem's extension directories disagree on, " +
+		"are not reported, and the gems are listed without them, and a remote's " +
 		"kind and host are still reported when they pass their checks",
 	warnValuesUnchecked: "values in this lockfile, a gem server or git remote outside the URL " +
 		"allowlist, are in a form Bundler's URI parser or git reads by rules this table does not " +

@@ -755,8 +755,64 @@ func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
 	}
 }
 
+// TestExtensionBuiltNeedsEveryDirectoryToAgree: RubyGems looks for a gem's build marker only in
+// the extension directory of the Ruby running, which the table does not pick, so extension_built
+// is 1 only when every `<full name>` directory the gem has holds the marker, and NULL, with a
+// finding and the gem incomplete, when they disagree or one is refused.
+func TestExtensionBuiltNeedsEveryDirectoryToAgree(t *testing.T) {
+	arm := filepath.Join(extensionsDir, "arm64-darwin-24", "3.4.0", "nokogiri-1.16.0")
+	linux := filepath.Join(extensionsDir, "x86_64-linux", "3.4.0", "nokogiri-1.16.0")
+	for name, testCase := range map[string]struct {
+		armMarker, armRefused bool
+		built                 string
+		warning               warnCode
+	}{
+		"each built":             {armMarker: true, built: checksumYes},
+		"built for one":          {built: "", warning: warnValuesDropped},
+		"refused beside a built": {armRefused: true, built: "", warning: projectscan.WarnSourceUnreadable},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		rel := filepath.Join(".gem", "ruby", "3.4.0")
+		installGem(t, filepath.Join(home, rel), "nokogiri", "1.16.0", "ruby", true, false)
+		testutil.WriteFile(t, filepath.Join(home, rel, linux, buildComplete), "")
+		if err := os.MkdirAll(filepath.Join(home, rel, arm), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if testCase.armMarker {
+			testutil.WriteFile(t, filepath.Join(home, rel, arm, buildComplete), "")
+		}
+		reader := homeReader(home, ownerID(), func() bool { return true })
+		reader.storage = func(dir string) (bool, *projectscan.Warning) {
+			if testCase.armRefused && dir == filepath.Join(rel, arm) {
+				return false, &projectscan.Warning{Code: projectscan.WarnSourceUnreadable}
+			}
+			return true, nil
+		}
+		items, stopped := readGemDir(reader, rel)
+		var codes []warnCode
+		for _, item := range items {
+			if item.entry.Name == "nokogiri" {
+				if item.entry.ExtensionBuilt != testCase.built || item.complete != (testCase.warning == "") {
+					t.Errorf("%s: extension_built %q, complete %v, want %q", name,
+						item.entry.ExtensionBuilt, item.complete, testCase.built)
+				}
+			} else {
+				codes = append(codes, item.warning.Code)
+			}
+		}
+		var want []warnCode
+		if testCase.warning != "" {
+			want = []warnCode{testCase.warning}
+		}
+		if stopped || !reflect.DeepEqual(codes, want) {
+			t.Errorf("%s: stopped %v, findings %v, want %v", name, stopped, codes, want)
+		}
+	}
+}
+
 // TestABuildMarkerFailureIsKeptWhenTheBudgetRunsOut: a build marker that could not be looked for
-// in the first extension directory is still reported when the budget runs out before the next.
+// in the first extension directory decides extension_built NULL, so it is reported and no later
+// directory is looked in, even with the budget for one look only.
 func TestABuildMarkerFailureIsKeptWhenTheBudgetRunsOut(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege the test may not have")
@@ -776,8 +832,8 @@ func TestABuildMarkerFailureIsKeptWhenTheBudgetRunsOut(t *testing.T) {
 	}
 	built, finding, stopped := extensionBuilt(homeReader(home, ownerID(), budgetOf(1)),
 		[]string{first, second}, "sqlite3-2.0.0")
-	if built != "" || !stopped || finding == nil || finding.Code != projectscan.WarnSourceLinkRefused {
-		t.Errorf("built %q, finding %+v, stopped %v, want the refused marker kept with the stop",
+	if built != "" || stopped || finding == nil || finding.Code != projectscan.WarnSourceLinkRefused {
+		t.Errorf("built %q, finding %+v, stopped %v, want the refused marker, with no stop",
 			built, finding, stopped)
 	}
 }

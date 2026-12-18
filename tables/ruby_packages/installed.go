@@ -639,40 +639,50 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 // checked before each look. The gem's own directory there, `<full name>`, is probed for where it
 // is stored before the marker in it is opened, as every other directory the scan reads in is, so
 // an open never waits on a mount there, and one refused is a look that could not be made. That
-// probe is not kept, and the caller keeps each full name's result instead. It is
-// checksumYes when one is there and checksumNo when each is absent. It is empty, with finding set,
-// when none is there and one could not be looked for, as a directory stored where this scan does
-// not read, a symbolic link this scan does not follow, which RubyGems' File.exist? follows, or an
-// entry that could not be opened, and empty with stopped set when the budget ran out before every
-// one was looked in, with finding kept when an earlier look could not be made.
+// probe is not kept, and the caller keeps each full name's result instead. RubyGems looks only in
+// the directory of the platform and API version of the Ruby running, which this table does not
+// pick, so the value is reported only where every directory agrees. It is checksumYes when each
+// `<full name>` directory there has the marker, and checksumNo when none has it, or there is no
+// `<full name>` directory. It is empty, with a values_dropped finding, when some have it and some
+// do not. It is empty, with finding set, when one could not be looked for, as a directory stored
+// where this scan does not read, a symbolic link this scan does not follow, which RubyGems'
+// File.exist? follows, or an entry that could not be opened, whether or not another has the
+// marker, and empty with stopped set when the budget ran out before every one was looked in.
 func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string,
 	finding *projectscan.Warning, stopped bool) {
+	marked, unmarked := false, false
 	for _, dir := range dirs {
 		if !reader.cont() {
-			return "", finding, true
+			return "", nil, true
 		}
 		gemExtensionDir := filepath.Join(dir, fullName)
 		read, refused, halted := reader.probeUnkept(gemExtensionDir)
-		if refused != nil && finding == nil {
-			finding = refused
+		if refused != nil {
+			return "", refused, halted
 		}
 		if halted {
-			return "", finding, true
+			return "", nil, true
 		}
 		if !read {
+			// The gem was not built for this platform and API version.
 			continue
 		}
 		there, err := entryAt(reader.base, filepath.Join(gemExtensionDir, buildComplete))
-		if there {
-			return checksumYes, nil, false
-		}
-		if err != nil && finding == nil {
+		if err != nil {
 			failure := fileFailure(err)
-			finding = &failure
+			return "", &failure, false
+		}
+		if there {
+			marked = true
+		} else {
+			unmarked = true
 		}
 	}
-	if finding != nil {
-		return "", finding, false
+	switch {
+	case marked && unmarked:
+		return "", &projectscan.Warning{Code: warnValuesDropped, Count: 1}, false
+	case marked:
+		return checksumYes, nil, false
 	}
 	return checksumNo, nil, false
 }
