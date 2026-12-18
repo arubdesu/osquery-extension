@@ -381,8 +381,10 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	if tomlDecodeBytes(scanned) > maxTOMLDecodeBytes {
 		return nil, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
 	}
+	// The decoder refuses a leap second, `:60`, that toml_datetime takes, so it reads a copy where
+	// such a value has seconds 59. The mark, if any, is left off, as the decoder skips it.
 	var document map[string]any
-	if _, err := toml.Decode(string(data), &document); err != nil {
+	if _, err := toml.Decode(string(tomlLeapSeconds(scanned)), &document); err != nil {
 		result := parseResult{Malformed: true}
 		var parseErr toml.ParseError
 		if errors.As(err, &parseErr) {

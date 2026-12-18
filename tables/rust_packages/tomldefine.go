@@ -70,10 +70,91 @@ func tomlRedefinition(data []byte) (line int, refused bool) {
 	return 0, false
 }
 
-// tomlDefinitions is the state of one tomlRedefinition: the document and the offset read up to.
+// tomlDefinitions is the state of one tomlRedefinition or tomlLeapSeconds: the document, the
+// offset read up to, and, for tomlLeapSeconds, the offset of each leap second value read.
 type tomlDefinitions struct {
-	data []byte
-	pos  int
+	data  []byte
+	pos   int
+	leaps []int
+}
+
+// tomlLeapSeconds returns data with each bare date-time value whose seconds are 60, such as
+// `1979-05-27T07:32:60Z` or `07:32:60`, given seconds 59, and data itself when there is none.
+// toml_datetime 1.1.1, which Cargo 0.101.0 reads these files with, takes a second up to 60 for a
+// leap second (`Datetime::from_str` in src/datetime.rs refuses only a second past 60), while the
+// decoder parses the value with Go's time package, which refuses 60. No column reports a date or
+// time, so the copy decodes to the same rows Cargo's reading gives. It reads the document as
+// tomlRedefinition does, key by key and value by value, so only a value, never a string, comment,
+// key or header, is changed, and it stops at the first expression it cannot follow, which the
+// decoder or tomlRedefinition then refuses. It runs after tomlLimits, which bounds the nesting it
+// follows, reads the document once and copies it at most once.
+func tomlLeapSeconds(data []byte) []byte {
+	if !bytes.Contains(data, []byte(":60")) {
+		return data
+	}
+	scan := tomlDefinitions{data: data, leaps: []int{}}
+	for {
+		scan.blank()
+		if scan.pos >= len(data) {
+			break
+		}
+		if data[scan.pos] == '[' {
+			array := scan.pos+1 < len(data) && data[scan.pos+1] == '['
+			scan.pos++
+			if array {
+				scan.pos++
+			}
+			if _, ok := scan.key(); !ok || !scan.expect(']') || array && !scan.expect(']') {
+				break
+			}
+			continue
+		}
+		if _, ok := scan.key(); !ok || !scan.expect('=') {
+			break
+		}
+		if _, _, ok := scan.value(); !ok {
+			break
+		}
+	}
+	if len(scan.leaps) == 0 {
+		return data
+	}
+	copied := bytes.Clone(data)
+	for _, at := range scan.leaps {
+		copied[at], copied[at+1] = '5', '9'
+	}
+	return copied
+}
+
+// tomlLeapSecond returns the offset in token of the seconds of a bare local time or date-time
+// whose seconds are 60, or -1: `HH:MM:60` or `YYYY-MM-DD` and `T`, `t` or a space and then
+// `HH:MM:60`, each followed by nothing, a fraction or an offset.
+func tomlLeapSecond(token []byte) int {
+	token = bytes.TrimRight(token, " ")
+	seconds := 6
+	if len(token) > 10 && token[4] == '-' {
+		if token[7] != '-' || bytes.IndexByte([]byte("Tt "), token[10]) < 0 ||
+			!tomlDigits(token[:4]) || !tomlDigits(token[5:7]) || !tomlDigits(token[8:10]) {
+			return -1
+		}
+		token, seconds = token[11:], 17
+	}
+	if len(token) < 8 || token[2] != ':' || token[5] != ':' || !tomlDigits(token[:2]) ||
+		!tomlDigits(token[3:5]) || string(token[6:8]) != "60" ||
+		len(token) > 8 && bytes.IndexByte([]byte(".Zz+-"), token[8]) < 0 {
+		return -1
+	}
+	return seconds
+}
+
+// tomlDigits reports whether every byte of field is an ASCII digit.
+func tomlDigits(field []byte) bool {
+	for _, char := range field {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // document reads each expression of the document in turn, and returns the offset of the first one
@@ -241,6 +322,11 @@ func (scan *tomlDefinitions) value() (*tomlNode, int, bool) {
 	}
 	if end == start || tomlOffsetRefused(scan.data[start:end]) {
 		return nil, start, false
+	}
+	if scan.leaps != nil {
+		if at := tomlLeapSecond(scan.data[start:end]); at >= 0 {
+			scan.leaps = append(scan.leaps, start+at)
+		}
 	}
 	scan.pos = end
 	return tomlLeaf, 0, true

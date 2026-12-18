@@ -118,3 +118,42 @@ func TestFilesCargoRefusesForARedefinitionListNothing(t *testing.T) {
 		t.Errorf("manifest: verdict %v, want malformed", verdict)
 	}
 }
+
+// TestALeapSecondCargoReads: toml_datetime 1.1.1 takes a second of 60 (`Datetime::from_str` in
+// src/datetime.rs refuses only a second past 60), which Go's time package refuses, so a lock file,
+// manifest and install record with one are read as Cargo reads them. A second of 61 stays
+// refused, and a `:60` inside a string, comment or key is never changed.
+func TestALeapSecondCargoReads(t *testing.T) {
+	for _, value := range []string{"1979-05-27T07:32:60Z", "1979-05-27 07:32:60.999+23:59", "1979-05-27t07:32:60z",
+		"1979-05-27T07:32:60", "07:32:60", "07:32:60.5  # a comment"} {
+		result := parseText("version = 4\nmetadata = " + value + "\n\n" + registryPackage("idna", "1.0.3"))
+		idna, listed := entryNamed(result, "idna")
+		if result.Malformed || !listed || idna.Checksum != testChecksum {
+			t.Errorf("metadata = %s: %+v, want idna listed with its checksum", value, result)
+		}
+	}
+	for _, value := range []string{"1979-05-27T07:32:61Z", "07:32:61", "1979-05-27T07:60:00Z", "1979-05-27T24:32:60Z"} {
+		result := parseText("version = 4\nmetadata = " + value + "\n\n" + registryPackage("idna", "1.0.3"))
+		if !result.Malformed || result.ErrorLine != 2 || len(result.Entries) != 0 {
+			t.Errorf("metadata = %s: %+v, want malformed at line 2", value, result)
+		}
+	}
+	manifest := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[package.metadata]\n" +
+		"stamp = 1979-05-27T07:32:60Z\nlist = [{ at = 07:32:60 }]\n"
+	if _, verdict := parseManifest([]byte(manifest)); verdict != manifestRead {
+		t.Errorf("a leap second under package.metadata: verdict %d, want read", verdict)
+	}
+	installs, record := parseInstallRecord([]byte("stamp = 1979-05-27T07:32:60Z\n[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"))
+	if record.Malformed || len(installs) != 1 {
+		t.Errorf("a leap second in an install record: %+v, %d installs, want one", record, len(installs))
+	}
+	unchanged := "a = \"07:32:60\"\nb = '1979-05-27T07:32:60Z' # 07:32:60\nc = \"\"\"\n07:32:60\n\"\"\"\n" +
+		"\"07:32:60\" = 1\n[\"x:60\"]\nd = [ 1, \"07:32:60\" ]\n"
+	if got := tomlLeapSeconds([]byte(unchanged)); string(got) != unchanged {
+		t.Errorf("tomlLeapSeconds changed a string, comment or key: %q", got)
+	}
+	if got := string(tomlLeapSeconds([]byte("a = [07:32:60, { b = 1979-05-27 07:32:60Z }]\nc = \"07:32:60\"\n"))); got !=
+		"a = [07:32:59, { b = 1979-05-27 07:32:59Z }]\nc = \"07:32:60\"\n" {
+		t.Errorf("tomlLeapSeconds = %q", got)
+	}
+}
