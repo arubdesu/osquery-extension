@@ -3,6 +3,7 @@ package ruby_packages
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // A project's .bundle/config is Bundler's local settings, read by Bundler::Settings through
@@ -33,6 +34,10 @@ var (
 	// quotedValue is a double-quoted string with only the escapes Emitter#quote_string writes for
 	// a printable string, or a single-quoted string with no quote inside it.
 	quotedValue = regexp.MustCompile(`^("(?:[^"\\\x00-\x1f\x7f]|\\["\\])*"|'[^'\x00-\x1f\x7f]*')$`)
+	// escapedValue is a double-quoted string with any escape Emitter#quote_string writes, the
+	// control characters' among them, which the reader reads. Such a value is never a path this
+	// table reads, so it is only skipped, for another setting than BUNDLE_PATH.
+	escapedValue = regexp.MustCompile(`^"(?:[^"\\\x00-\x1f\x7f]|\\(?:["\\0abtnvfre]|x[0-9A-Fa-f]{2}))*"$`)
 	// plainValue is a string the reader reads back unchanged unless plainSpecial matches it: no
 	// control character, no space at either end, none of `#[]{},`, and not starting with an
 	// indicator, one of `!*&:@%$|<>=-`, a quote or a backquote. Emitter#needs_quoting? leaves
@@ -45,6 +50,10 @@ var (
 	// datePrefix is the reader's test for a value it passes to Time.new,
 	// `\A\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2})?` with the optional part never deciding it.
 	datePrefix = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}`)
+	// timeOfDay is the time Time.new reads after a date and a space or T followed by a digit:
+	// two-digit hours, minutes and seconds separated by colons. It raises for anything else
+	// there, a missing colon after the hour included (time_init_parse at Ruby 3.2 to 3.4).
+	timeOfDay = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}`)
 	// zoneLike is a zone Time.new may read: a UTC offset, or a name of up to three letters, such
 	// as Z, a military letter or UTC.
 	zoneLike = regexp.MustCompile(`^([+-][0-9]|[A-Za-z]{1,3}$)`)
@@ -53,26 +62,35 @@ var (
 // dateCoerced reports whether Bundler's reader may convert a plain value to a Time
 // (Gem::YAMLSerializer::Parser#coerce at v4.1.2): one datePrefix matches that Time.new parses, or
 // a date alone, which it converts when Time.new raises. For another value Time.new raises and the
-// reader keeps the string. Time.new reads the date, then a time after a space or T, then a zone
-// up to the next space, and raises for anything after the zone or for a zone it does not read, as
-// at Ruby 3.2 to 3.4 (time_init_parse), so a date followed by another character, then a zone
-// zoneLike does not match or a space and more, stays a string, such as `2026-12-18-gems`. Any
-// other value datePrefix matches is taken as converted.
+// reader keeps the string. Time.new reads the date, then, after a space or T followed by a digit,
+// a time of day, and raises when that is not timeOfDay, as for `2024-01-01T12-build`. Otherwise it
+// reads a zone up to the next space, after any spaces, and raises for anything after the zone or
+// for a zone it does not read, as at Ruby 3.2 to 3.4 (time_init_parse), so a date followed by a
+// zone zoneLike does not match, or by a space and more, stays a string, such as
+// `2026-12-18-gems`. Any other value datePrefix matches is taken as converted.
 func dateCoerced(value string) bool {
 	if !datePrefix.MatchString(value) {
 		return false
 	}
 	rest := value[len("2026-12-18"):]
-	if rest == "" || rest[0] == ' ' || rest[0] == 'T' {
+	if rest == "" {
 		return true
 	}
-	zone, after, _ := strings.Cut(rest, " ")
+	if (rest[0] == ' ' || rest[0] == 'T') && len(rest) > 1 && isDigit(rest[1]) {
+		return timeOfDay.MatchString(rest[1:])
+	}
+	zone, after, _ := strings.Cut(strings.TrimLeft(rest, " "), " ")
 	return strings.Trim(after, " ") == "" && zoneLike.MatchString(zone)
 }
 
 // parseBundleConfig reads BUNDLE_PATH from a .bundle/config. unread reports a file not in the
 // form this table reads, or a BUNDLE_PATH it does not read as a string.
 func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
+	if !utf8.Valid(data) {
+		// The reader splits the text at line breaks with a regular expression, which raises
+		// for a byte sequence that is not UTF-8.
+		return "", true
+	}
 	text := string(data)
 	empty := false
 	for index := 0; text != ""; index++ {
@@ -98,6 +116,8 @@ func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
 			value = unquote(value)
 		case plainValue.MatchString(value):
 			plain = true
+		case match[1] != "BUNDLE_PATH" && escapedValue.MatchString(value):
+			continue
 		default:
 			return "", true
 		}
