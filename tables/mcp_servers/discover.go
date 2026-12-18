@@ -865,13 +865,23 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	for _, w := range append(claudeList.unreadable, codexList.unreadable...) {
 		out = append(out, diagnosticRow(user, home, "", w))
 	}
+	// stopBeforeProjects ends the scan before pass 4. The lists' other findings, such as
+	// project_outside_home, are already computed, so they are merged and reported with the stop
+	// row rather than dropped. Pass 4 is not reached, so each finding appears once.
+	stopBeforeProjects := func(out []Server) []Server {
+		listWarnings := append(append([]warning(nil), claudeList.warnings...), codexList.warnings...)
+		for _, w := range mergeWarnings(listWarnings) {
+			out = append(out, diagnosticRow(user, home, "", w))
+		}
+		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+	}
 
 	// One diagnostic covering both ways the budget can run out during pass 1: a break out of
 	// the loop, and the loop completing while the deadline passed during its last read. A
 	// home whose final read was slow, the network-backed case this budget exists for, would
 	// otherwise skip the remaining passes with nothing saying so.
 	if stoppedEarly || time.Until(deadline) <= 0 {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	// Pass 2: the two places a generated name sits between a fixed path and a config file.
@@ -883,7 +893,7 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	}
 
 	if !fsscan.BudgetRemains(ctx, deadline) {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	// Pass 3: Claude Code plugins, which declare their own servers.
@@ -900,11 +910,11 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 		out = append(out, diagnosticRow(user, home, "", w))
 	}
 	if pluginStopped || probeStopped {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	if !fsscan.BudgetRemains(ctx, deadline) {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	// Pass 4: what the clients say the user's projects are.

@@ -901,3 +901,50 @@ func TestAnUnparseableProjectListSurvivesCancellation(t *testing.T) {
 		})
 	}
 }
+
+// TestParsedListFindingsSurviveCancellation: the findings a parsed project list produced, such
+// as project_outside_home, are already computed when pass 1 ends, and a query cancelled at any
+// budget check after both lists were read still reports them, merged across the two lists into
+// one row, beside the stop row.
+func TestParsedListFindingsSurviveCancellation(t *testing.T) {
+	home := t.TempDir()
+	outside := filepath.Join(filepath.Dir(home), "elsewhere")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"mcpServers":{"a":{"command":"npx"}},"projects":{`+strconv.Quote(outside)+`:{}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".codex", "config.toml"),
+		"[mcp_servers.b]\ncommand = \"npx\"\n\n[projects."+strconv.Quote(outside+"2")+
+			"]\ntrust_level = \"trusted\"\n")
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	tested := 0
+	for point := range counter.calls + 1 {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		servers, stopped := map[string]bool{}, false
+		var outsideRows []warning
+		for _, row := range rows {
+			if row.rawName != "" {
+				servers[row.rawName] = true
+			}
+			switch row.Warning.Code {
+			case warnProjectOutsideHome:
+				outsideRows = append(outsideRows, row.Warning)
+			case warnCancelledInHome:
+				stopped = true
+			}
+		}
+		if !servers["a"] || !servers["b"] {
+			continue
+		}
+		tested++
+		if len(outsideRows) != 1 || outsideRows[0].Count != 2 {
+			t.Errorf("cancelled at budget check %d of %d (stopped=%v): project_outside_home rows %+v, want one with count 2",
+				point, counter.calls, stopped, outsideRows)
+		}
+	}
+	if tested == 0 {
+		t.Fatal("no cancellation point came after both lists were read (fixture wrong)")
+	}
+}

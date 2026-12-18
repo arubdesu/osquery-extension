@@ -103,8 +103,9 @@ Codex's `trust_level` is read from its project table for the same reason and und
 3. Before the next budget check, each list that was read is parsed for its projects. A list that does not parse, or is `null`, is a `project_list_unreadable` row with no `reason=` straight away. The projects and the other findings, such as `project_untrusted`, are kept.
 4. Passes 2 and 3, the generated profile directories and the Claude Code plugins, run if the budget remains.
 5. Pass 4 merges the kept projects with the VS Code workspace records, without reading or parsing either list again, and reports the kept findings with the workspace findings.
+6. A stop before pass 4, after pass 1, at the end of pass 1 or in passes 2 or 3, reports the kept findings of both lists, merged as pass 4 merges them, such as one `project_outside_home` row whose count covers both lists, before the stop row. Pass 4 does not run, so each finding is one row.
 
-So a query cancelled, or out of budget, at any point after pass 1 still reports every project list that cannot be used, beside the file's own row and the stop row.
+So a query cancelled, or out of budget, at any point after pass 1 still reports every project list that cannot be used, and every finding already computed from a list that was parsed, beside the file's own row and the stop row.
 
 Inside a contained project, **only the files belonging to the clients that recorded it** are probed:
 
