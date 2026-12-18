@@ -1615,6 +1615,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		} else if changed := namesChanged(records, recordNames(again)); changed > 0 || againTruncated {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: warnRecordsChanged, Count: max(changed, 1)}))
+		} else if !cont() {
+			stopped = true
 		} else if metaAgain, err := directoryIdentity(root, metaRel); err != nil ||
 			!metaIdentity.same(metaAgain) {
 			findings = append(findings, diag(condaMetaDir,

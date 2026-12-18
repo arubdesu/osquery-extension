@@ -359,3 +359,68 @@ func TestAStopKeepsTheFindingsCollected(t *testing.T) {
 		t.Errorf("rows = %+v, stopped %v, want the history finding and the stop", rows, stopped)
 	}
 }
+
+// TestAStopAfterTheSecondListingSkipsTheCondaMetaOpen: the time budget and cancellation are
+// checked before conda-meta is opened again for its identity after the second listing, so a stop
+// that comes during that listing leaves the rows incomplete with the stop as the reason, and a
+// conda-meta replaced by one with the same record names is not opened to find it.
+func TestAStopAfterTheSecondListingSkipsTheCondaMetaOpen(t *testing.T) {
+	noSystem(t)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	// runOnce replaces conda-meta when its record is opened again, the last read before the
+	// second listing, and stops at the stopAt-th check after that, or never for 0.
+	runOnce := func(stopAt int) ([]row, bool, int) {
+		home := filepath.Join(t.TempDir(), "alice")
+		env := filepath.Join(home, ".conda", "envs", "e")
+		meta := filepath.Join(env, condaMetaDir)
+		writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
+		opened, after := 0, 0
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			if filepath.Base(file.Name()) == "openssl-3.4.0-h39f12f2_0.json" {
+				if opened++; opened == 2 {
+					data, err := os.ReadFile(file.Name())
+					if err != nil {
+						t.Error(err)
+					}
+					if err := os.Rename(meta, filepath.Join(env, "conda-meta.old")); err != nil {
+						t.Error(err)
+					}
+					testutil.WriteFile(t, filepath.Join(meta, "openssl-3.4.0-h39f12f2_0.json"), string(data))
+				}
+			}
+			return false, nil
+		}
+		rows, stopped := environmentRows(home, "", fsscan.ClassNone,
+			environment{rel: filepath.Join(".conda", "envs", "e"), abs: env, source: sourceHomeLocation},
+			func() bool {
+				if opened < 2 {
+					return true
+				}
+				after++
+				return after != stopAt
+			}, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+		return rows, stopped, after
+	}
+	rows, stopped, after := runOnce(0)
+	changed := false
+	for _, r := range rows {
+		changed = changed || r.Warning.Code == warnRecordsChanged
+	}
+	if stopped || !changed || after != 3 {
+		t.Fatalf("full run: rows = %+v, stopped %v, %d checks after the reopen, want the replaced "+
+			"conda-meta counted and checks before the second listing, conda-meta's open and the "+
+			"environment's open", rows, stopped, after)
+	}
+	// A stop at the second check after the reopen, as when the budget ends during the second
+	// listing, leaves conda-meta unopened.
+	rows, stopped, _ = runOnce(2)
+	for _, r := range rows {
+		if r.Warning.Code == warnRecordsChanged || r.ScanComplete {
+			t.Errorf("stopped after the second listing: row %+v, want no change counted and every row incomplete", r)
+		}
+	}
+	if !stopped {
+		t.Errorf("stopped after the second listing: not stopped")
+	}
+}
