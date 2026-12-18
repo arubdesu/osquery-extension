@@ -165,6 +165,10 @@ type lockSpec struct {
 	// deps are the names of a PATH spec's dependency lines, and addresses the content addresses
 	// CONTENT ADDRESSES lists for the spec, once each.
 	deps, addresses []string
+	// replaced is set for a spec that replaced an earlier one of the same full name, addressNamed
+	// when a CONTENT ADDRESSES line named the spec or one it replaced, and addressesShort when
+	// the content address cap left one of its addresses unkept.
+	replaced, addressNamed, addressesShort bool
 }
 
 // lockParser is the state Bundler::LockfileParser keeps while it reads a file.
@@ -199,9 +203,8 @@ type lockParser struct {
 	hasChecksums bool
 	checksums    map[string]*checksumSet
 	checksumKeys int
-	// checksumsShort is set when the checksum cap, or the content address cap, left a checksum
-	// or an address unkept, so a gem with none kept may have one recorded. addressKeys counts the
-	// content addresses kept.
+	// checksumsShort is set when the checksum cap left a checksum unkept, so a gem with none kept
+	// may have one recorded. addressKeys counts the content addresses kept.
 	checksumsShort bool
 	addressKeys    int
 	// addressSeen has each spec's index and content address kept, so a repeated one is kept once.
@@ -494,6 +497,7 @@ func (parser *lockParser) readSpec(line string) {
 			read.hasPlatform)
 		spec := lockSpec{nameVersion: read, source: parser.current}
 		if index, seen := parser.byKey[string(key)]; seen {
+			spec.replaced, spec.addressNamed = true, parser.specs[index].addressNamed
 			parser.specs[index] = spec
 			parser.spec = index
 			return
@@ -611,18 +615,21 @@ func (parser *lockParser) readContentAddress(line string) {
 	if !seen {
 		return
 	}
+	spec := &parser.specs[index]
+	spec.addressNamed = true
 	seenKey := append(strconv.AppendInt(parser.storeKey[:0], int64(index), 10), 0)
 	seenKey = append(seenKey, read.address...)
 	parser.storeKey = seenKey
-	if !parser.addressSeen[string(seenKey)] {
-		if parser.addressKeys >= maxRecordsPerFile {
-			parser.result.Truncated, parser.result.RecordCapReached = true, true
-			parser.checksumsShort = true
-			return
-		}
+	switch {
+	case parser.addressSeen[string(seenKey)]:
+	case parser.addressKeys >= maxRecordsPerFile:
+		// The address is not kept, and its checksums are still read, so one Bundler refuses
+		// makes the file malformed.
+		parser.result.Truncated, parser.result.RecordCapReached = true, true
+		spec.addressesShort = true
+	default:
 		parser.addressKeys++
 		parser.addressSeen[string(seenKey)] = true
-		spec := &parser.specs[index]
 		spec.addresses = append(spec.addresses, strings.Clone(read.address))
 	}
 	if !read.hasChecksums {
@@ -769,55 +776,55 @@ func (parser *lockParser) finish() parseResult {
 			key = append(key, 0)
 			key = append(key, parser.fullKey(spec.name, spec.version, true, spec.platform,
 				spec.hasPlatform)...)
-			unreported := false
-			var digests []checksumDigest
-			if set := parser.checksums[string(key)]; set != nil {
-				digests = set.digests
+			own := parser.checksums[string(key)]
+			addressSets := make([]*checksumSet, 0, len(spec.addresses))
+			addressChecksums := false
+			for _, address := range spec.addresses {
+				addressKey := strconv.AppendInt(nil, int64(spec.source), 10)
+				addressKey = append(addressKey, 0)
+				addressKey = append(addressKey, spec.name...)
+				addressKey = append(addressKey, '-')
+				addressKey = append(addressKey, gemVersionString(spec.version, true)...)
+				addressKey = append(addressKey, '-')
+				addressKey = append(addressKey, address...)
+				set := parser.checksums[string(addressKey)]
+				addressSets = append(addressSets, set)
+				addressChecksums = addressChecksums || set != nil
 			}
-			// A gem with no checksum of its own has those of its content addresses, when it has
-			// any: one recorded for each address, NULL with the value counted when only some
-			// addresses have one, and reported only when they agree.
-			addressed, partial, conflict := false, false, false
-			if len(digests) == 0 && len(spec.addresses) > 0 {
-				recorded := 0
-				for _, address := range spec.addresses {
-					addressKey := strconv.AppendInt(nil, int64(spec.source), 10)
-					addressKey = append(addressKey, 0)
-					addressKey = append(addressKey, spec.name...)
-					addressKey = append(addressKey, '-')
-					addressKey = append(addressKey, gemVersionString(spec.version, true)...)
-					addressKey = append(addressKey, '-')
-					addressKey = append(addressKey, address...)
-					if set := parser.checksums[string(addressKey)]; set != nil {
-						recorded++
-						digests = append(digests, set.digests...)
-					}
-				}
-				addressed, partial = true, recorded > 0 && recorded < len(spec.addresses)
-			}
-			for _, kept := range digests {
-				entry.ChecksumRecorded = checksumYes
-				if kept.algorithm == "sha256" && !kept.algorithmNil && kept.reportable {
-					if addressed && entry.Checksum != "" && entry.Checksum != "sha256="+kept.written {
-						conflict = true
-					}
-					entry.Checksum = "sha256=" + kept.written
+			if spec.addressNamed && (addressChecksums || spec.replaced || spec.addressesShort) {
+				// A content-addressed gem's checksum is reported only in the plain case, and is
+				// otherwise NULL and counted.
+				checksum, unreported, plain := addressChecksum(own, addressSets,
+					spec.replaced || spec.addressesShort || parser.checksumsShort)
+				if plain {
+					entry.ChecksumRecorded, entry.Checksum = checksumYes, checksum
 				} else {
-					unreported = true
+					entry.ChecksumRecorded, unreported = "", true
 				}
-			}
-			if partial {
-				entry.ChecksumRecorded = ""
-			}
-			if partial || conflict {
-				entry.Checksum, unreported = "", true
-			}
-			if unreported {
-				result.DroppedValues++
-			}
-			if len(digests) == 0 && parser.checksumsShort {
-				// The record may be one the cap left unkept.
-				entry.ChecksumRecorded = ""
+				if unreported {
+					result.DroppedValues++
+				}
+			} else {
+				unreported := false
+				var digests []checksumDigest
+				if own != nil {
+					digests = own.digests
+				}
+				for _, kept := range digests {
+					entry.ChecksumRecorded = checksumYes
+					if kept.algorithm == "sha256" && !kept.algorithmNil && kept.reportable {
+						entry.Checksum = "sha256=" + kept.written
+					} else {
+						unreported = true
+					}
+				}
+				if unreported {
+					result.DroppedValues++
+				}
+				if len(digests) == 0 && parser.checksumsShort {
+					// The record may be one the cap left unkept.
+					entry.ChecksumRecorded = ""
+				}
 			}
 		}
 		result.Entries = append(result.Entries, entry)
@@ -834,6 +841,45 @@ func (parser *lockParser) finish() parseResult {
 		return left.Platform < right.Platform
 	})
 	return result
+}
+
+// addressChecksum is the checksum of a gem CONTENT ADDRESSES records checksums for, own being
+// the gem's checksums in CHECKSUMS and sets those of each of its addresses. Bundler 4.1.2 writes
+// such a gem's checksums on its CONTENT ADDRESSES lines, one for each address, and leaves it out
+// of CHECKSUMS when it has no checksum of its own (LockfileGenerator#add_checksums). The checksum
+// is reported only in the plain case: nothing was cut short, every address has checksums, and
+// each address, and own when there is one, has the same sha256 in the form this table reports.
+// Any other case is not plain. unreported is set when a checksum of another algorithm is not
+// reported beside the one that is.
+func addressChecksum(own *checksumSet, sets []*checksumSet, short bool) (checksum string,
+	unreported, plain bool) {
+	if short || len(sets) == 0 {
+		return "", false, false
+	}
+	if own != nil {
+		sets = append(sets, own)
+	}
+	for _, set := range sets {
+		if set == nil {
+			return "", false, false
+		}
+		found := false
+		for _, kept := range set.digests {
+			if kept.algorithm != "sha256" || kept.algorithmNil {
+				unreported = true
+				continue
+			}
+			written := "sha256=" + kept.written
+			if !kept.reportable || (checksum != "" && checksum != written) {
+				return "", false, false
+			}
+			checksum, found = written, true
+		}
+		if !found {
+			return "", false, false
+		}
+	}
+	return checksum, unreported, true
 }
 
 // unsupportedBundler reports whether a BUNDLED WITH version is of a major release after 4, the

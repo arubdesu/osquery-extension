@@ -592,8 +592,9 @@ func longNameChecksums() []byte {
 
 // TestAContentAddressedGemHasItsAddressesChecksums: Bundler 4.1.2 writes a content-addressed
 // gem's checksums on its CONTENT ADDRESSES lines and leaves it out of CHECKSUMS when it has no
-// other, so its checksum is the addresses' when every address has one and they agree, NULL with
-// the value counted when only some have one, and withheld and counted when they differ.
+// other, so its checksum is reported only when every address has the same sha256 in the form this
+// table reports, and agrees with the gem's CHECKSUMS line when it has one. In every other case
+// checksum_recorded is NULL, the checksum is empty and the value is counted.
 func TestAContentAddressedGemHasItsAddressesChecksums(t *testing.T) {
 	spec := gemSection("    nokogiri (1.16.0-x86_64-linux)", "    rack (3.1.8)")
 	tail := "CHECKSUMS\n  rack (3.1.8) " + rackSum + "\n\nRUBY ABIS\n  3.4\n\nBUNDLED WITH\n   4.1.2\n"
@@ -609,7 +610,16 @@ func TestAContentAddressedGemHasItsAddressesChecksums(t *testing.T) {
 			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 1 sha256=c3b0c", 0},
 		"two addresses that differ": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum +
 			"\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.3 " + otherSum + "\n",
-			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 1 -", 1},
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -", 1},
+		"an address in uppercase beside one that differs": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.3 sha256=" +
+			strings.ToUpper(otherSum[len("sha256="):]) + "\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.4 " +
+			nokoSum + "\n", "nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -", 1},
+		"an address with another algorithm only": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.3 sha512=" +
+			strings.Repeat("ab", 64) + "\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.4 " + nokoSum + "\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -", 1},
+		"addresses that agree with another algorithm beside": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " +
+			nokoSum + ",sha512=" + strings.Repeat("ab", 64) + "\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 1 sha256=c3b0c", 1},
 		"only one of two addresses with one": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum +
 			"\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.3\n",
 			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -", 1},
@@ -622,6 +632,64 @@ func TestAContentAddressedGemHasItsAddressesChecksums(t *testing.T) {
 			t.Errorf("%s: entries = %q, %d dropped, want %q, %d", name, got, result.DroppedValues, want,
 				testCase.dropped)
 		}
+	}
+}
+
+// TestAContentAddressedChecksumOutsideThePlainCaseIsWithheld: a content-addressed gem's checksum
+// is withheld and counted when a later spec of the same full name replaced the one an address
+// named, when its CHECKSUMS line has a different sha256 from its addresses', and when the content
+// address cap left one of its addresses unkept, which may have a different checksum or none.
+func TestAContentAddressedChecksumOutsideThePlainCaseIsWithheld(t *testing.T) {
+	address := func(name, address, checksum string) string {
+		return "  " + name + " (1.16.0-x86_64-linux) " + address + " abi=3.4 " + checksum + "\n"
+	}
+	tail := "\nCHECKSUMS\n  bundler (4.1.2)\n"
+	for name, testCase := range map[string]struct {
+		data string
+		want string
+	}{
+		"a spec replaced after its address": {gemSection("    nokogiri (1.16.0-x86_64-linux)") +
+			"CONTENT ADDRESSES\n" + address("nokogiri", "12345678", nokoSum) +
+			"\nGEM\n  remote: https://mirror.example.com/\n  specs:\n    nokogiri (1.16.0-x86_64-linux)\n\n" +
+			"CONTENT ADDRESSES\n" + address("nokogiri", "12345678", otherSum) + tail,
+			"nokogiri@1.16.0-x86_64-linux - remote mirror.example.com - -"},
+		"a CHECKSUMS line that differs": {gemSection("    nokogiri (1.16.0-x86_64-linux)") +
+			"CONTENT ADDRESSES\n" + address("nokogiri", "12345678", nokoSum) +
+			"\nCHECKSUMS\n  nokogiri (1.16.0-x86_64-linux) " + otherSum + "\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -"},
+	} {
+		result := parseLockfile([]byte(testCase.data))
+		if got := briefs(result); !reflect.DeepEqual(got, []string{testCase.want}) || result.DroppedValues != 1 {
+			t.Errorf("%s: entries = %q, %d dropped, want %q, 1", name, got, result.DroppedValues, testCase.want)
+		}
+	}
+	agree := gemSection("    nokogiri (1.16.0-x86_64-linux)") + "CONTENT ADDRESSES\n" +
+		address("nokogiri", "12345678", nokoSum) + "\nCHECKSUMS\n  nokogiri (1.16.0-x86_64-linux) " + nokoSum + "\n"
+	result := parseLockfile([]byte(agree))
+	clean(t, result)
+	if got := briefs(result); !reflect.DeepEqual(got,
+		[]string{"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 1 sha256=c3b0c"}) {
+		t.Errorf("a CHECKSUMS line that agrees: entries = %q", got)
+	}
+	atTheCap := func(last string) string {
+		var data strings.Builder
+		data.WriteString(gemSection("    rack (3.1.0-x86_64-linux)", "    nokogiri (1.16.0-x86_64-linux)"))
+		data.WriteString("CONTENT ADDRESSES\n  rack (3.1.0-x86_64-linux) a0000000 abi=3.4 " + rackSum + "\n")
+		for index := range maxRecordsPerFile - 1 {
+			data.WriteString("  nokogiri (1.16.0-x86_64-linux) " + strconv.FormatInt(int64(index)+0x10000000, 16) + "\n")
+		}
+		data.WriteString("  rack (3.1.0-x86_64-linux) " + last + tail)
+		return data.String()
+	}
+	result = parseLockfile([]byte(atTheCap("deadbeef abi=3.3")))
+	want := []string{"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 0 -",
+		"rack@3.1.0-x86_64-linux - remote rubygems.org - -"}
+	if got := briefs(result); !reflect.DeepEqual(got, want) || !result.Truncated || result.DroppedValues != 1 {
+		t.Errorf("an address past the cap: entries = %q, truncated %v, %d dropped, want %q, truncated, 1",
+			got, result.Truncated, result.DroppedValues, want)
+	}
+	if result := parseLockfile([]byte(atTheCap("deadbeef abi=3.3 sha256=notvalid"))); !result.Malformed {
+		t.Errorf("a checksum Bundler refuses past the cap: malformed %v, want malformed", result.Malformed)
 	}
 }
 
