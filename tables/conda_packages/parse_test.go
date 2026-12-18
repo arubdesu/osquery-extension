@@ -695,6 +695,15 @@ func TestParseEnvironmentsList(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"/home/alice/envs/e"}) || !reflect.DeepEqual(undecided, wantUndecided) {
 		t.Errorf("got %q, undecided %q, want only envs/e and undecided %q", got, undecided, wantUndecided)
 	}
+	// libmamba's read_lines skips a line starting with `@` other than `@EXPLICIT`, which conda
+	// reads as a prefix, so such a line is undecided with conda's prefix alone.
+	got, undecided = parseEnvironmentsList([]byte("@comment\n@EXPLICIT\n/home/alice/envs/f\n"))
+	wantUndecided = [][]string{{"@comment"}}
+	if !reflect.DeepEqual(got, []string{"@EXPLICIT", "/home/alice/envs/f"}) ||
+		!reflect.DeepEqual(undecided, wantUndecided) {
+		t.Errorf("got %q, undecided %q, want @EXPLICIT and envs/f and undecided %q", got, undecided,
+			wantUndecided)
+	}
 }
 
 // TestParseRecordAllocationIsBounded: a record at the size cap made almost entirely of files and

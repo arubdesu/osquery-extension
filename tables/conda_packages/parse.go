@@ -1530,7 +1530,9 @@ func programToolAt(cmd string, end, last, previous int) string {
 // both ends of each line, Unicode white space and U+001C to U+001F included, and skips empty lines
 // and those starting with `#`. libmamba's read_lines (libmamba/src/core/util.cpp at mamba 2.10.0)
 // ends a line only at `\n`, removes only the ASCII white space ` \t\n\v\f\r` from both ends, see
-// inplace_strip in libmamba/src/util/string.cpp, and skips the same lines. So a line ending in
+// inplace_strip in libmamba/src/util/string.cpp, and skips empty lines, those starting with `#`,
+// and those starting with `@` other than `@EXPLICIT`, which conda reads as prefixes. So a line
+// starting with `@`, such as `@comment`, is read by conda alone, a line ending in
 // U+00A0 is one prefix to micromamba and another to conda, and a line with a lone `\r` inside it is
 // one prefix to micromamba and two to conda. Such a line is not substituted for either reading:
 // it is returned in undecided, as each prefix either tool reads from it, and is not read.
@@ -1543,7 +1545,8 @@ func programToolAt(cmd string, end, last, previous int) string {
 func parseEnvironmentsList(data []byte) (prefixes []string, undecided [][]string) {
 	for _, line := range strings.Split(string(data), "\n") {
 		mamba := strings.Trim(line, " \t\n\v\f\r")
-		if strings.HasPrefix(mamba, "#") {
+		if strings.HasPrefix(mamba, "#") ||
+			(strings.HasPrefix(mamba, "@") && !strings.HasPrefix(mamba, "@EXPLICIT")) {
 			mamba = ""
 		}
 		if !utf8.ValidString(line) {
