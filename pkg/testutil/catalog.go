@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,15 +25,28 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	}
 	documented := make(map[K]bool)
 	tables := 0
-	inTable := false
+	inTable, wantDelimiter := false, false
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimRight(line, "\r\n")
-		if line == catalogHeader {
+		// GitHub-flavored Markdown recognizes a table only when the header is followed at once by
+		// a delimiter row with as many cells, so a header with a missing or narrower delimiter
+		// renders as a paragraph, not as a catalog.
+		if wantDelimiter {
+			wantDelimiter = false
+			if cells := catalogCells(line); len(cells) != 3 || !delimiterRow(cells) {
+				t.Errorf("%s: catalog header is not followed by a three-cell delimiter row: %s",
+					readme, line)
+				continue
+			}
 			inTable = true
 			tables++
 			continue
 		}
+		// The header is matched by its cells, as the rows are, so a header without outer pipes
+		// or with other spacing still starts a checked table.
 		if !inTable {
+			wantDelimiter = strings.Contains(line, "|") &&
+				slices.Equal(catalogCells(line), []string{"Code", "Sentence", "Details"})
 			continue
 		}
 		// A GitHub-flavored Markdown table ends at a blank line or at the start of another
@@ -43,9 +57,6 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			continue
 		}
 		cells := catalogCells(line)
-		if delimiterRow(cells) {
-			continue
-		}
 		if len(cells) != 3 {
 			t.Errorf("%s: catalog row does not have three cells: %s", readme, line)
 			continue
@@ -62,6 +73,9 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 				readme, code, cells[1], want)
 		}
 		documented[code] = true
+	}
+	if wantDelimiter {
+		t.Errorf("%s: catalog header is not followed by a three-cell delimiter row", readme)
 	}
 	if tables == 0 {
 		t.Fatalf("%s: no catalog table with header %q", readme, catalogHeader)
@@ -110,15 +124,33 @@ func delimiterRow(cells []string) bool {
 }
 
 // startsBlock reports whether line starts a block that ends a table: a heading, a block quote,
-// a fenced code block, an HTML block or a list item.
+// a fenced code block, an HTML block or a list item. A # that is not an ATX heading, such as
+// #5, and an inline tag, such as <code>, start no block, so a row may begin with either.
 func startsBlock(line string) bool {
 	trimmed := strings.TrimLeft(line, " ")
-	for _, prefix := range []string{"#", ">", "```", "~~~", "<", "- ", "* ", "+ "} {
+	for _, prefix := range []string{">", "```", "~~~", "- ", "* ", "+ "} {
 		if strings.HasPrefix(trimmed, prefix) {
 			return true
 		}
+	}
+	if hashes := len(trimmed) - len(strings.TrimLeft(trimmed, "#")); hashes >= 1 && hashes <= 6 &&
+		(hashes == len(trimmed) || trimmed[hashes] == ' ' || trimmed[hashes] == '\t') {
+		return true
+	}
+	if htmlBlock.MatchString(trimmed) {
+		return true
 	}
 	digits := len(trimmed) - len(strings.TrimLeft(trimmed, "0123456789"))
 	rest := trimmed[digits:]
 	return digits > 0 && (strings.HasPrefix(rest, ". ") || strings.HasPrefix(rest, ") "))
 }
+
+// htmlBlock matches the start of a GitHub-flavored Markdown HTML block: a comment, a processing
+// instruction, a declaration, CDATA, one of the block-level tag names, or a line holding one
+// whole tag and nothing else. Any other tag is inline and is part of the row it begins.
+var htmlBlock = regexp.MustCompile(`(?i)^(?:<(?:script|pre|style|textarea)(?:[\s>]|$)|<!--|<\?|<![a-z]|<!\[CDATA\[|</?(?:` +
+	`address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|` +
+	`dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|` +
+	`header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|` +
+	`param|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s>]|/>|$)|` +
+	`</?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>\s*$)`)
