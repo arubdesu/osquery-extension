@@ -2332,7 +2332,9 @@ func readUVDependencies(value any, requirements bool,
 // the package whose source is `editable = "."` or `virtual = "."`, or the member whose source is
 // `directory = "."`, as uv's `Lock::root` finds it, and the manifest's requirements and groups are
 // its declarations too. A workspace member, named in `[manifest] members`, and the root are not
-// listed. A dependency names a package by its name, and by its version and source as well when the
+// listed. With several packages that may be the root, each one that is not a member is left out
+// and counted, as the project the file is for decides which one is the root and which ones uv
+// installs as pinned packages. A dependency names a package by its name, and by its version and source as well when the
 // name alone does not pick one, and each form is matched as written. A package with no version, a
 // source tree whose version is dynamic, is skipped without a count. When complete is false, a
 // record or declaration was past a limit, so only a direct_root relationship and a prod type,
@@ -2417,9 +2419,14 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			roots++
 		}
 	}
+	// competing is, for each package, whether it is one of several that may be the root and is
+	// not a workspace member, so uv may install it as a pinned package.
+	competing := make([]bool, len(packages))
 	for index, read := range packages {
 		var root bool
 		root, own[index] = uvOwnership(read, members)
+		_, member := members[pep503Name(read.name)]
+		competing[index] = root && roots > 1 && !member
 		switch {
 		case root && roots > 1:
 			contested := slices.Clone(read.sections)
@@ -2439,6 +2446,12 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	// Past the entry cap the collector still merges a record of an already-listed artifact and
 	// refuses a new one, so every record is offered to it.
 	for index, read := range packages {
+		if competing[index] && read.version != "" {
+			// The project the file is for decides whether it is the root or a package uv
+			// installs, so it is left out and counted.
+			gathered.drop()
+			continue
+		}
 		if own[index] || read.version == "" {
 			continue
 		}

@@ -879,6 +879,28 @@ func TestUVCompetingImplicitRoots(t *testing.T) {
 	}
 }
 
+// TestUVCompetingRootsCounted: with more than one package that may be the root, uv installs the
+// ones that are not the root as pinned packages, and the table does not read the project to tell
+// which one is, so each competing root that is not a workspace member, and has a version, is left
+// out and counted in entries_dropped instead of being skipped as the project's own code
+// (Gemini). A member at `directory = "."` is the project's own code either way.
+func TestUVCompetingRootsCounted(t *testing.T) {
+	other := "[[package]]\nname = \"other\"\nversion = \"1.0.0\"\nsource = { editable = \".\" }\n\n"
+	virtual := parseUV([]byte(uvLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"+
+		"source = { virtual = \".\" }\ndependencies = [{ name = \"other\" }]\n\n", other,
+		uvRegistry("dep", "1.0.0"))))
+	if _, listed := byName(virtual)["other@1.0.0"]; listed || virtual.Malformed || virtual.Dropped != 2 {
+		t.Errorf("virtual and editable roots: %d dropped (other listed %v, malformed %v), want 2: %+v",
+			virtual.Dropped, listed, virtual.Malformed, virtual)
+	}
+	member := parseUV([]byte(uvLock("[manifest]\nmembers = [\"app\"]\n\n",
+		"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { directory = \".\" }\n\n", other)))
+	if member.Malformed || member.Dropped != 1 || len(member.Entries) != 0 {
+		t.Errorf("member and editable roots: %d dropped, %d listed (malformed %v), want 1 and 0",
+			member.Dropped, len(member.Entries), member.Malformed)
+	}
+}
+
 // TestUVGitDependencyNeedsGitCandidate: a dependency on a git URL this table does not serialize is
 // unsure only when a git package of its name and version exists, as no spelling of a git URL
 // names a registry package.
