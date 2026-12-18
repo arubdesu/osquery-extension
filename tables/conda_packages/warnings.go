@@ -65,8 +65,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"build a package record from, which conda cannot read or this table does not read as conda does, so they " +
 		"are not listed",
 	warnRecordsUndecided: "package records in this environment's conda-meta state a field in " +
-		"a form conda may accept or refuse, such as a channel that is an object, and when conda " +
-		"refuses one it cannot list the environment, so those packages are listed, no row of " +
+		"a form conda may accept or refuse, such as a channel that is an object or a local " +
+		"path with a byte this table does not read, or are UTF-16 or UTF-32 text, which conda " +
+		"reads and this table does not decode, and when conda refuses one it cannot list the " +
+		"environment, so the packages whose records this table decodes are listed, no row of " +
 		"this environment is complete, and a channel is left out only when it is that field",
 	warnRecordsUnsupported: "package records in this environment's conda-meta state NaN, " +
 		"Infinity or -Infinity, which Python's JSON reader accepts and this table does not " +

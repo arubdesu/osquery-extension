@@ -133,6 +133,10 @@ const (
 	// recordUnsupported is one that is JSON as json.loads reads it only because it states NaN,
 	// Infinity or -Infinity, which this table does not read.
 	recordUnsupported
+	// recordUndecoded is one json.loads decodes as UTF-16 or UTF-32, or as UTF-8 with an encoded
+	// surrogate, see pyDecodedOtherwise, which this table does not decode. It is not listed and
+	// is counted as undecided, so no row of its environment is complete.
+	recordUndecoded
 )
 
 // parsedRecord is one package record's package and what was left out of it.
@@ -159,11 +163,22 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 // visited without decoding the others, so a record's large files and paths_data cost one scan for
 // where they end and nothing more. A repeated key keeps its last value, as json.loads does.
 func parseRecord(fileName string, data []byte) parsedRecord {
-	// conda passes the record's bytes to json.loads, which skips one leading UTF-8 byte order
-	// mark and reads the rest as UTF-8. A record that is not UTF-8 raises UnicodeDecodeError, or is
-	// decoded as UTF-16 or UTF-32, which this table does not read.
+	// conda passes the record's bytes to json.loads (PrefixData._load_single_record in
+	// conda/core/prefix_data.py at 26.11.0), which decodes them with the encoding detect_encoding
+	// picks and the surrogatepass error handler, skipping one leading UTF-8 byte order mark. A
+	// record json.loads decodes otherwise than as UTF-8 this table reads is not decoded here, see
+	// pyDecodedOtherwise, and one that is not UTF-8 by either reading raises UnicodeDecodeError.
+	if pyDecodedOtherwise(data) {
+		return parsedRecord{outcome: recordUndecoded}
+	}
 	data = bytes.TrimPrefix(data, utf8BOM)
-	if !utf8.Valid(data) || jsonTooDeep(data) || jsonIntegerTooLong(data) {
+	if !utf8.Valid(data) {
+		if utf8WithSurrogates(data) {
+			return parsedRecord{outcome: recordUndecoded}
+		}
+		return parsedRecord{outcome: recordUnparsed}
+	}
+	if jsonTooDeep(data) || jsonIntegerTooLong(data) {
 		return parsedRecord{outcome: recordUnparsed}
 	}
 	if !json.Valid(data) {
@@ -314,8 +329,8 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		case reported != "" && validChannel(reported):
 			result.entry.Channel = reported
 		case localChannel(channel):
-		case localChannelEscaped(channel):
-			// Not reported, and the record is undecided, see localChannelEscaped.
+		case localChannelUnsafe(channel):
+			// Not reported, and the record is undecided, see localChannelUnsafe.
 			result.undecided = true
 		default:
 			drop()
@@ -364,6 +379,42 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		}
 	}
 	return result
+}
+
+// pyDecodedOtherwise reports whether json.loads, given data as bytes, decodes it as UTF-16 or
+// UTF-32, as detect_encoding in Lib/json/__init__.py at CPython v3.13.5 picks: for a UTF-32 or
+// UTF-16 byte order mark, and, with no UTF-8 one, for a zero first or second byte of a document of
+// four bytes or more, or of exactly two bytes. A record conda writes is UTF-8, so such a record
+// was written by another tool, and this table does not decode it.
+func pyDecodedOtherwise(data []byte) bool {
+	for _, mark := range []string{"\x00\x00\xfe\xff", "\xff\xfe", "\xfe\xff"} {
+		if bytes.HasPrefix(data, []byte(mark)) {
+			return true
+		}
+	}
+	if bytes.HasPrefix(data, utf8BOM) {
+		return false
+	}
+	return (len(data) >= 4 || len(data) == 2) && (data[0] == 0 || data[1] == 0)
+}
+
+// utf8WithSurrogates reports whether data, which is not valid UTF-8, is UTF-8 once the three-byte
+// encodings of the surrogates U+D800 to U+DFFF are admitted, which the surrogatepass error handler
+// json.loads decodes with accepts (Lib/json/__init__.py at CPython v3.13.5).
+func utf8WithSurrogates(data []byte) bool {
+	for index := 0; index < len(data); {
+		char, size := utf8.DecodeRune(data[index:])
+		if char == utf8.RuneError && size <= 1 {
+			if index+2 < len(data) && data[index] == 0xed && data[index+1] >= 0xa0 &&
+				data[index+1] <= 0xbf && data[index+2] >= 0x80 && data[index+2] <= 0xbf {
+				index += 3
+				continue
+			}
+			return false
+		}
+		index += size
+	}
+	return true
 }
 
 // jsonIntegerRe is a JSON number json.loads reads as an int: no fraction and no exponent.
@@ -497,38 +548,46 @@ func validChannel(channel string) bool {
 // than a model of conda's is_path and url_to_path (conda/common/path/__init__.py at 26.11.0): an
 // empty `file://`, a `file://` URL with any host, which url_to_path reads as a Windows UNC share
 // for a host other than localhost, a UNC path starting with `//` or `\\`, a backslash, a
-// drive-relative form such as `C:foo` or `file:///C:foo`, a relative path such as `./x` or
-// `~/x`, and a path with a `%`, see localChannelEscaped.
+// drive-relative form such as `C:foo` or `file:///C:foo`, and a relative path such as `./x` or
+// `~/x`. A path in one of those forms with a byte localPathSafe does not accept is undecided, see
+// localChannelUnsafe.
 func localChannel(channel string) bool {
-	return !strings.Contains(channel, "%") && localChannelForm(channel)
+	path, isLocal := localChannelPath(channel)
+	return isLocal && localPathSafe(path)
 }
 
-// localChannelEscaped reports whether a channel is in a form localChannel accepts but for a `%`
-// in it. conda builds a channel from a local path with path_to_url and parse_conda_channel_url,
-// which percent-decodes the channel's name, its last part for a `file://` URL no configured
-// channel matches, with percent_decode (conda/models/channel.py and conda/common/url.py at
-// 26.11.0). percent_decode raises UnicodeDecodeError for escapes that decode to bytes that are
-// not UTF-8, such as `%ff`, and UnicodeEncodeError for a name with a non-ASCII character and an
-// escape, such as `café%20`, and Entity.__init__ catches neither, so conda list fails for the
-// whole environment. Which part conda decodes depends on its configured channels, so such a
+// localChannelUnsafe reports whether a channel is in a form localChannel accepts but for a byte
+// localPathSafe does not accept. conda builds a channel from a local path with path_to_url and
+// parse_conda_channel_url (conda/models/channel.py and conda/common/url.py at 26.11.0), and each
+// such byte is one whose reading this table does not model: a `%`, which percent_decode decodes
+// in the channel's name and which raises UnicodeDecodeError for escapes that are not UTF-8, such
+// as `%ff`, and UnicodeEncodeError for a name with a non-ASCII character and an escape, a
+// non-ASCII character, which path_to_url encodes from its UTF-8 bytes and which raises
+// UnicodeEncodeError for a lone surrogate, such as `\ud800`, that Go's JSON decoder reads as
+// U+FFFD, and a tab, carriage return or line feed, which CPython's urlsplit removes before it
+// splits (_UNSAFE_URL_BYTES_TO_REMOVE in Lib/urllib/parse.py at v3.13.5), so `/\n/server/share`
+// is read as the UNC share `//server/share` and `file:///\t` as an empty URL. Entity.__init__
+// catches none of these errors, so conda list may fail for the whole environment, and such a
 // record is undecided rather than refused.
-func localChannelEscaped(channel string) bool {
-	return strings.Contains(channel, "%") && localChannelForm(channel)
+func localChannelUnsafe(channel string) bool {
+	path, isLocal := localChannelPath(channel)
+	return isLocal && !localPathSafe(path)
 }
 
-// localChannelForm is localChannel without the test for a `%`.
-func localChannelForm(channel string) bool {
+// localChannelPath returns the path a channel in a local form states, as localPathForm reads it,
+// and whether the channel is in such a form.
+func localChannelPath(channel string) (string, bool) {
 	if strings.HasPrefix(channel, "file:") {
 		path, isFile := strings.CutPrefix(channel, "file:///")
-		return isFile && localPathForm(path)
+		return path, isFile && localPathForm(path)
 	}
 	if strings.Contains(channel, "://") {
-		return false
+		return "", false
 	}
 	if rest, rooted := strings.CutPrefix(channel, "/"); rooted {
-		return localPathForm(rest)
+		return rest, localPathForm(rest)
 	}
-	return windowsDrive(channel) && localPathForm(channel)
+	return channel, windowsDrive(channel) && localPathForm(channel)
 }
 
 // windowsDrive reports whether a path starts with an ASCII drive letter and a colon.
@@ -539,13 +598,32 @@ func windowsDrive(path string) bool {
 
 // localPath reports whether an absolute path with its leading `/` removed, as a local channel or a
 // `file:///` URL states it, names a directory on this computer's disk the same way on every
-// reading: one localPathForm accepts, with no `%`. conda's url_to_path and parse_conda_channel_url
-// percent-decode a local path (percent_decode in conda/common/url.py at 26.11.0), which maps an
-// encoded `/`, `\`, `:` or `|` to a path the text does not spell, and raises for escapes that are
-// not UTF-8 or for a non-ASCII path with an escape, so a path with any `%` is not reported as
-// local.
+// reading: one localPathForm accepts whose every byte localPathSafe accepts.
 func localPath(path string) bool {
-	return !strings.Contains(path, "%") && localPathForm(path)
+	return localPathForm(path) && localPathSafe(path)
+}
+
+// localPathSafe reports whether every byte of a local path is one of a small set whose reading
+// does not depend on conda's percent decoding, its encoding of non-ASCII text or CPython's URL
+// parser: ASCII letters and digits, `/`, `-`, `_`, `.`, `~`, `+`, `@`, a space, and a `:` only as
+// the colon of a leading drive letter. This is an allowlist, so any other byte, such as a `%`, a
+// control character, a non-ASCII character or a `:` later in the path, is not accepted. A space
+// is kept as it is by path_to_url, urlparse and parse_conda_channel_url (conda/common/url.py and
+// conda/models/channel.py at 26.11.0), so a local channel such as `C:/Users/Alice Smith/conda-bld`
+// is local. A `.` is accepted although abspath removes `.` and `..` segments, as the path is not
+// reported.
+func localPathSafe(path string) bool {
+	for index := 0; index < len(path); index++ {
+		char := path[index]
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case strings.IndexByte("/-_.~+@ ", char) >= 0:
+		case char == ':' && index == 1 && windowsDrive(path):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // localPathForm reports whether a path, as localPath reads it, is not empty, has no other `/` at

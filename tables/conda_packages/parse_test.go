@@ -1091,3 +1091,87 @@ func TestALocalPathWithAPercentIsWithheld(t *testing.T) {
 		t.Errorf("a local channel and url without a %%: %+v, want listed and local", got)
 	}
 }
+
+// TestALocalPathOutsideTheSafeBytesIsUndecided: a local channel is decided only when every byte
+// of its path is in a small allowlist, so a lone surrogate, which Go's JSON decoder reads as
+// U+FFFD and conda's path_to_url raises for, and a tab, carriage return or line feed, which
+// CPython's urlsplit removes, making `/\n/server/share` a UNC share, leave the record undecided.
+// A local url with such a byte is not reported as local, and a path with a space is local.
+func TestALocalPathOutsideTheSafeBytesIsUndecided(t *testing.T) {
+	for _, channel := range []string{`"/tmp/\ud800"`, `"C:/\ud800"`, `"file:///\n/server/share"`,
+		`"/\n/server/share"`, `"file:///\t"`, `"/\r/server/share"`, `"/tmp/a:b"`, `"/tmp/café"`,
+		`"/tmp/a\u0000b"`, `"/tmp/a!b"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+			t.Errorf("channel %s: %+v, want listed undecided with no channel", channel, got)
+		}
+	}
+	for _, location := range []string{`"file:///\t/server/share/x.conda"`, `"file:///tmp/a:b/x.conda"`,
+		`"file:///tmp/\ud800/x.conda"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"url": location})))
+		if got.outcome != recordListed || got.entry.URLKind != "" || got.droppedValues != 1 {
+			t.Errorf("url %s: %+v, want url_kind withheld and counted", location, got)
+		}
+	}
+	for _, channel := range []string{`"C:/Users/Alice Smith/conda-bld"`, `"/home/alice/my_chan-1.0+x@y~z"`,
+		`"file:///C:/conda-bld"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel,
+			"url": `"file:///home/alice/conda bld/x.conda"`})))
+		if outcomeOf(got) != recordListed || got.droppedValues != 0 || got.entry.URLKind != kindLocal {
+			t.Errorf("channel %s: %+v, want listed, decided and local", channel, got)
+		}
+	}
+	if !localChannel("/home/alice/conda-bld") || localChannel("/\t/server/share") {
+		t.Errorf("localChannel does not apply the allowlist")
+	}
+	history := parseHistory([]byte("==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n" +
+		"# conda version: 26.11.0\n+file:///\t/server/share::demo-1.0-0\n"))
+	if history.localChannel["demo-1.0-0"] {
+		t.Errorf("a history channel with a tab is read as a local path")
+	}
+}
+
+// TestARecordJSONLoadsDecodesOtherwiseIsUndecided: conda passes a record's bytes to json.loads,
+// which decodes UTF-16 and UTF-32, with or without a byte order mark, and UTF-8 with encoded
+// surrogates, so such a record is undecided rather than unparsed, and is not decoded.
+func TestARecordJSONLoadsDecodesOtherwiseIsUndecided(t *testing.T) {
+	text := record(nil)
+	utf16 := func(bigEndian bool, mark bool) []byte {
+		var out []byte
+		if mark {
+			if bigEndian {
+				out = append(out, 0xfe, 0xff)
+			} else {
+				out = append(out, 0xff, 0xfe)
+			}
+		}
+		for _, char := range []byte(text) {
+			if bigEndian {
+				out = append(out, 0, char)
+			} else {
+				out = append(out, char, 0)
+			}
+		}
+		return out
+	}
+	utf32le := []byte{0xff, 0xfe, 0, 0}
+	for _, char := range []byte(text) {
+		utf32le = append(utf32le, char, 0, 0, 0)
+	}
+	surrogate := []byte(record(map[string]string{"extra": "\"\xed\xa0\x80\""}))
+	for name, data := range map[string][]byte{"UTF-16 LE with a mark": utf16(false, true),
+		"UTF-16 BE with a mark": utf16(true, true), "UTF-16 LE without a mark": utf16(false, false),
+		"UTF-16 BE without a mark": utf16(true, false), "UTF-32 LE with a mark": utf32le,
+		"UTF-8 with an encoded surrogate": surrogate} {
+		if got := parseRecord(opensslFile, data); got.outcome != recordUndecoded {
+			t.Errorf("%s: outcome %d, want undecoded", name, got.outcome)
+		}
+	}
+	for name, data := range map[string]string{"invalid UTF-8": record(map[string]string{"extra": "\"\xff\""}),
+		"a truncated surrogate": record(map[string]string{"extra": "\"\xed\xa0\""}),
+		"one byte":              "{"} {
+		if got := parseRecord(opensslFile, []byte(data)); got.outcome != recordUnparsed {
+			t.Errorf("%s: outcome %d, want unparsed", name, got.outcome)
+		}
+	}
+}

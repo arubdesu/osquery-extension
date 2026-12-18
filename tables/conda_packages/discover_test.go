@@ -1859,3 +1859,25 @@ func TestStalePrefixesDoNotUseUpTheEnvironmentCap(t *testing.T) {
 		t.Errorf("warnings %q, want the cap at %d candidates", got, maxEnvironmentCandidates)
 	}
 }
+
+// TestAUTF16RecordLeavesItsEnvironmentIncomplete: a UTF-16 record, which conda reads, is not
+// listed and is counted as undecided, so its siblings are incomplete.
+func TestAUTF16RecordLeavesItsEnvironmentIncomplete(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	text := `{"name":"demo","version":"1.0","build":"0","build_number":0,"subdir":"osx-arm64"}`
+	encoded := []byte{0xff, 0xfe}
+	for _, char := range []byte(text) {
+		encoded = append(encoded, char, 0)
+	}
+	testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"), string(encoded))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), warnings(rows)
+	if want := []string{"zlib@1.3.1 home_location  0"}; !reflect.DeepEqual(got, want) ||
+		len(warned) != 1 || !strings.Contains(warned[0], "UTF-16") ||
+		!strings.HasSuffix(warned[0], "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want %q and demo counted as undecided", got, warned, want)
+	}
+}

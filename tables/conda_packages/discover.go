@@ -1233,6 +1233,11 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			continue
 		}
 		parsed := parseRecord(name, data)
+		if parsed.outcome == recordUndecoded {
+			// Counted with the listed records conda may refuse, as conda may read it.
+			undecided++
+			continue
+		}
 		if parsed.outcome != recordListed {
 			outcomes[parsed.outcome]++
 			continue
