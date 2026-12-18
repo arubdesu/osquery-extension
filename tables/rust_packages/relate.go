@@ -264,7 +264,9 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		if entry.Relationship == "" {
 			entry.Relationship = relationshipIndirect
 		}
-		if typeUnknown[entry.record] {
+		// prod outranks every other type, so a member that proves it settles the type whatever
+		// another member leaves ambiguous.
+		if typeUnknown[entry.record] && !declared[entry.record][dependencyTypeProd] {
 			entry.typeUnknown = true
 			unknownTypes++
 			continue

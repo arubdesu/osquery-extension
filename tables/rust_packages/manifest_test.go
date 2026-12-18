@@ -543,6 +543,27 @@ func TestRefusedPackageFieldTablesAreMalformed(t *testing.T) {
 	}
 }
 
+// TestAProvenProdTypeSurvivesAnotherMembersAmbiguity: one member declares rand 0.8 as a normal
+// dependency, and another declares rand 0.7 and 0.8 in tables of different kinds, which cannot be
+// split between its two edges. prod outranks every other type, so rand 0.8.5 is prod, and only
+// rand 0.7.3 has no type and is counted.
+func TestAProvenProdTypeSurvivesAnotherMembersAmbiguity(t *testing.T) {
+	lockData := cargoLock(lockPackage("a", "0.1.0", "", "rand 0.8.5"),
+		lockPackage("b", "0.1.0", "", "rand 0.7.3", "rand 0.8.5"),
+		registryPackage("rand", "0.7.3"), registryPackage("rand", "0.8.5"))
+	lock, got := related(t, lockData, memoryReader(map[string]string{
+		cargoManifestFile: "[workspace]\nmembers = [\"a\", \"b\"]\n",
+		"a/Cargo.toml":    "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nrand = \"0.8\"\n",
+		"b/Cargo.toml": "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nrand = \"0.7\"\n" +
+			"[dev-dependencies]\nrand = \"0.8\"\n",
+	}, nil, 100))
+	if !lock.related || got["rand@0.8.5"] != "direct_workspace/prod" || got["rand@0.7.3"] != "direct_workspace/" ||
+		len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnDependencyTypeUnresolved ||
+		lock.manifestFindings[0].Count != 1 {
+		t.Errorf("rows = %v, findings = %v, want rand 0.8.5 prod and rand 0.7.3 counted", got, lock.manifestFindings)
+	}
+}
+
 // TestALiteralAfterAWildcardMustExist: the glob crate yields only paths that exist, so for
 // `groups/*/widget` a group with no widget directory is no member, while a widget directory with
 // no manifest, and a name that differs only in case, which a case-insensitive filesystem opens,
