@@ -957,8 +957,11 @@ func TestTOMLNumberOutOfRange(t *testing.T) {
 			t.Errorf("uv.lock with %s: %+v, want unreadable with a line", number, uv)
 		}
 	}
-	if result := parsePoetry([]byte(poetryLock("2.1") + "note = 1e308\n")); result.NumberUnreadable {
-		t.Errorf("1e308: %+v, want read", result)
+	// The control has a package, which must be listed with the file read (CodeRabbit).
+	result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("requests", "2.32.3",
+		`groups = ["main"]`, poetryFiles)) + "note = 1e308\n"))
+	if _, listed := byName(result)["requests@2.32.3"]; result.Malformed || result.NumberUnreadable || !listed {
+		t.Errorf("1e308: %+v, want read with requests listed", result)
 	}
 }
 
@@ -1793,9 +1796,10 @@ func TestUVUnresolvedRootEdge(t *testing.T) {
 	result := parseUV([]byte(uvLock(root, uvGitPackage("demo", "https://xn--exmple-cua.com/repo"),
 		uvRegistry("idna", "3.10"), uvRegistry("other", "1.0"))))
 	entries := byName(result)
-	if entries["demo@1.0"].Relationship != "" || result.DroppedValues == 0 {
-		t.Errorf("demo: %+v, %d dropped values, want no relationship and a dropped value",
-			entries["demo@1.0"], result.DroppedValues)
+	// demo must still be listed, so a dropped row's zero value cannot pass (CodeRabbit).
+	if demo, listed := entries["demo@1.0"]; !listed || demo.Relationship != "" || result.DroppedValues == 0 {
+		t.Errorf("demo: %+v (listed %v), %d dropped values, want listed with no relationship and a dropped value",
+			demo, listed, result.DroppedValues)
 	}
 	if entries["idna@3.10"].Relationship != relationshipDirectRoot ||
 		entries["other@1.0"].Relationship != relationshipIndirect {
@@ -2032,11 +2036,13 @@ func TestPoetryLongNumberOnlyInVersions(t *testing.T) {
 				wantUnchecked)
 		}
 	}
-	for constraint, wantUnchecked := range map[string]bool{"^" + nines: true, ">=" + ones: false} {
+	// The count is compared exactly, so two unchecked values for the supported constraint fail
+	// (CodeRabbit).
+	for constraint, wantUnchecked := range map[string]int{"^" + nines: 1, ">=" + ones: 0} {
 		result := parsePoetry([]byte(poetryLock("2.1", strings.Replace(poetryPackage("foo", "1.0",
 			`groups = ["main"]`, `files = []`), `">=3.9"`, `"`+constraint+`"`, 1))))
-		if result.Malformed || len(result.Entries) != 1 || (result.Unchecked == 1) != wantUnchecked {
-			t.Errorf("python-versions %.12s...: malformed %v unchecked %d, want unchecked %v",
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != wantUnchecked {
+			t.Errorf("python-versions %.12s...: malformed %v unchecked %d, want %d",
 				constraint, result.Malformed, result.Unchecked, wantUnchecked)
 		}
 	}

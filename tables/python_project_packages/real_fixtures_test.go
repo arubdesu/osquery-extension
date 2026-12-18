@@ -182,21 +182,25 @@ func TestRealLockfiles(t *testing.T) {
 			for _, spot := range fixture.spots {
 				checkRealSpot(t, parsed.Value.Entries, spot)
 			}
-			artifacts, spotted := map[string]int{}, 0
+			// Each spot is tracked by its key, so a second row of one spot cannot stand in for
+			// another spot that is missing (CodeRabbit).
+			artifacts, spotted := map[string]int{}, map[string]int{}
 			for _, entry := range parsed.Value.Entries {
 				artifacts[entry.ArtifactKinds.String()]++
-				want, isSpot := fixture.artifactSpots[entry.Name+"@"+entry.Version]
+				key := entry.Name + "@" + entry.Version
+				want, isSpot := fixture.artifactSpots[key]
 				if !isSpot {
 					continue
 				}
-				spotted++
+				spotted[key]++
 				if entry.ArtifactKinds.String() != want {
-					t.Errorf("%s@%s artifact kinds = %q, want %q", entry.Name, entry.Version,
-						entry.ArtifactKinds, want)
+					t.Errorf("%s artifact kinds = %q, want %q", key, entry.ArtifactKinds, want)
 				}
 			}
-			if spotted != len(fixture.artifactSpots) {
-				t.Errorf("%d of %d artifact spots listed", spotted, len(fixture.artifactSpots))
+			for key := range fixture.artifactSpots {
+				if spotted[key] != 1 {
+					t.Errorf("artifact spot %s listed %d times, want once", key, spotted[key])
+				}
 			}
 			if !maps.Equal(artifacts, fixture.artifacts) {
 				t.Errorf("artifact kinds = %v, want %v", artifacts, fixture.artifacts)

@@ -177,19 +177,21 @@ func TestUVUncertainGroupsAreBounded(t *testing.T) {
 		}
 		return []byte(built.String())
 	}
-	// fastest returns the shortest of three reads, so one slow read does not fail the test.
-	fastest := func(data []byte) time.Duration {
-		best := time.Duration(1<<63 - 1)
-		for range 3 {
-			start := time.Now()
-			if result := parseUV(data); len(result.Entries) != count+1 {
-				t.Fatalf("%d entries, want %d", len(result.Entries), count+1)
-			}
-			best = min(best, time.Since(start))
+	timed := func(data []byte) time.Duration {
+		start := time.Now()
+		if result := parseUV(data); len(result.Entries) != count+1 {
+			t.Fatalf("%d entries, want %d", len(result.Entries), count+1)
 		}
-		return best
+		return time.Since(start)
 	}
-	many, one := fastest(build("a")), fastest(build("b"))
+	// The two files are read in turn, three times each, and the shortest read of each is kept,
+	// so one slow read, or a busy runner during one part of the test, does not fail it
+	// (CodeRabbit).
+	manyData, oneData := build("a"), build("b")
+	many, one := time.Duration(1<<63-1), time.Duration(1<<63-1)
+	for range 3 {
+		many, one = min(many, timed(manyData)), min(one, timed(oneData))
+	}
 	t.Logf("%v with %d records, %v with one", many, count, one)
 	if many > 5*one {
 		t.Errorf("%v with %d records, more than five times the %v with one", many, count, one)
@@ -1791,6 +1793,9 @@ func TestPipenvSearchAllListing(t *testing.T) {
 		all.DroppedValues != 2 {
 		t.Errorf("several remote sources, setting on: %+v, want both withheld and remote", all)
 	}
+	if mixed.SearchAll == nil {
+		t.Fatalf("remote and local sources: %+v, want a listing for the setting on", mixed)
+	}
 	if entry := byName(*mixed.SearchAll)["requests@2.32.3"]; entry.Host != "" || entry.Kind != "" {
 		t.Errorf("remote and local sources, setting on: %+v, want no kind or host", entry)
 	}
@@ -2902,6 +2907,10 @@ func TestPipenvEmptySourceURLs(t *testing.T) {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + testCase.sources +
 			`]}, "default": {"requests": ` + testCase.entry + `}, "develop": {}}`))
 		if testCase.on {
+			if result.SearchAll == nil {
+				t.Errorf("%s: %+v, want a listing for the setting on", name, result)
+				continue
+			}
 			result = *result.SearchAll
 		}
 		entry, listed := byName(result)["requests@2.32.3"]
@@ -2927,6 +2936,9 @@ func TestPipenvUnknownSetting(t *testing.T) {
 	if unknown["requests@2.32.3"].Kind != "" || unknown["six@1.16.0"].Kind != kindRemote ||
 		unknown["six@1.16.0"].Host != "" || result.SearchUnknown.DroppedValues != 2 {
 		t.Errorf("%+v, want requests with no kind and six remote, both withheld", *result.SearchUnknown)
+	}
+	if result.SearchAll == nil {
+		t.Fatalf("%+v, want a listing for the setting on", result)
 	}
 	if byName(*result.SearchAll)["requests@2.32.3"].Kind != kindRemote {
 		t.Errorf("%+v, want requests remote with the setting on", *result.SearchAll)
@@ -3605,10 +3617,12 @@ func TestLongFileLocationKind(t *testing.T) {
 	if entry := byName(index)["demo@1.0"]; entry.Kind != kindLocal || index.DroppedValues != 1 {
 		t.Errorf("pipenv index: %+v, want demo local with the location counted", index)
 	}
-	both := *pipenv(`{"name": "a", "url": "`+long+`"}, {"name": "b", "url": "file:///srv/simple"}`,
-		`{"version": "==1.0", "index": "b"}`).SearchAll
-	if entry := byName(both)["demo@1.0"]; entry.Kind != kindLocal {
-		t.Errorf("pipenv search-all: %+v, want demo local", both)
+	listed := pipenv(`{"name": "a", "url": "`+long+`"}, {"name": "b", "url": "file:///srv/simple"}`,
+		`{"version": "==1.0", "index": "b"}`)
+	if listed.SearchAll == nil {
+		t.Errorf("pipenv search-all: %+v, want a listing for the setting on", listed)
+	} else if entry := byName(*listed.SearchAll)["demo@1.0"]; entry.Kind != kindLocal {
+		t.Errorf("pipenv search-all: %+v, want demo local", *listed.SearchAll)
 	}
 	for _, repository := range []string{"hg:" + long, "hg:/srv/repo", "svn:svn://svn.example.com/repo"} {
 		vcs, url, _ := strings.Cut(repository, ":")

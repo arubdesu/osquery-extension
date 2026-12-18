@@ -241,8 +241,9 @@ func TestAnUnsureGitURLReachesTheTable(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	unchecked := false
 	for _, warning := range warnings(rows) {
-		unchecked = unchecked || strings.HasPrefix(warning,
-			uvLockFile+": "+warnSentences[warnValuesUnchecked])
+		// An empty sentence would let the unclassified fallback pass (CodeRabbit).
+		unchecked = unchecked || (warnSentences[warnValuesUnchecked] != "" && strings.HasPrefix(warning,
+			uvLockFile+": "+warnSentences[warnValuesUnchecked]))
 	}
 	if got := packages(rows); !unchecked || len(got) != 1 {
 		t.Fatalf("rows = %v, want demo and a values_unchecked warning", rows)
@@ -489,7 +490,8 @@ func TestEveryWarningHasASentence(t *testing.T) {
 	}
 	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
 		warnLockfileTooManyValues, warnLockfileNumberUnreadable, warnLockfileSyncRefused, warnEntriesTruncated,
-		warnEntriesDropped, warnValuesDropped} {
+		warnEntriesDropped, warnValuesDropped, warnValuesUnchecked, warnPipfileTooManyValues,
+		warnPipfileNumberUnreadable} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
 		}
