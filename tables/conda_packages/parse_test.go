@@ -1691,3 +1691,26 @@ func TestAFileChannelWithBackslashesAndNoSchemeIsUndecided(t *testing.T) {
 		t.Errorf("a file URL: %+v, want listed decided", got)
 	}
 }
+
+// TestALoneSurrogateNameDoesNotMatchTheFileName: json.loads keeps a lone surrogate escape such as
+// `\ud800` as that code point, which never equals a part of a UTF-8 file name, so conda ignores
+// the record as malformed (PrefixData._load_single_record in conda/core/prefix_data.py at
+// 26.11.0), whatever else it states. Go's decoder reads the escape as U+FFFD, which a file name
+// can hold, so the record is ignored before that comparison, not unparsed or dropped.
+func TestALoneSurrogateNameDoesNotMatchTheFileName(t *testing.T) {
+	for _, test := range []struct{ file, key, value string }{
+		{"foo�-1.0-0.json", "name", `"foo\ud800"`},
+		{"foo-1.0�-0.json", "version", `"1.0\udc00"`},
+		{"foo-1.0-0�.json", "build", `"0\ud800"`},
+	} {
+		for _, buildNumber := range []string{`"bad"`, `0`} {
+			members := map[string]string{"name": `"foo"`, "version": `"1.0"`, "build": `"0"`,
+				"build_number": buildNumber}
+			members[test.key] = test.value
+			if got := parseRecord(test.file, []byte(record(members))); got.outcome != recordIgnored {
+				t.Errorf("%s with %s %s and build_number %s: outcome %v, want ignored", test.file,
+					test.key, test.value, buildNumber, got.outcome)
+			}
+		}
+	}
+}

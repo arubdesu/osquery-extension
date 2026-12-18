@@ -226,9 +226,12 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	}
 	var stated [3]string
 	for index, key := range []string{"name", "version", "build"} {
-		// A value that is not a string, null included, never equals the file name's part.
+		// A value that is not a string, null included, never equals the file name's part. Nor does
+		// one with a lone surrogate escape, which json.loads keeps as that code point and
+		// encoding/json reads as U+FFFD, as a UTF-8 file name never decodes to a surrogate.
 		value, isString := jsonString(wanted[key])
-		if !isString || value != parts[index] {
+		if !isString || value != parts[index] ||
+			(utf8.ValidString(parts[index]) && jsonLoneSurrogate(wanted[key])) {
 			return parsedRecord{outcome: recordIgnored}
 		}
 		stated[index] = value
