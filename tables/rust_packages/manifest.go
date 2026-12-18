@@ -611,8 +611,13 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 				}
 				targets[target] = found
 			}
-			// A version the dependency inherits is from a workspace this table does not read.
-			if !found.hasPackage || found.name != dep.pkg || found.versionInherited || found.version == "" {
+			// A version the dependency inherits is from a workspace this table does not read. Cargo
+			// reads the manifest in full (PathSource::read_package), so a key or dependency it
+			// inherits, from a workspace root Cargo looks for above the dependency, and an edition
+			// its rust-version is too old for, which Cargo refuses, leave the root unresolved too.
+			if !found.hasPackage || found.name != dep.pkg || found.versionInherited || found.version == "" ||
+				!packageResolved(found, cargoManifest{}) ||
+				slices.ContainsFunc(found.deps, func(child manifestDep) bool { return child.inherited }) {
 				return workspaceResult{verdict: manifestUnresolved}
 			}
 			dep.targetVersion = found.version

@@ -1510,6 +1510,11 @@ func TestPathDependenciesOfAWorkspaceOfOne(t *testing.T) {
 		"another name":         {dep("[package]\nname = \"other\"\nversion = \"2.0.0\"\n"), 100},
 		"an inherited version": {dep("[package]\nname = \"dep\"\nversion.workspace = true\n"), 100},
 		"past the budget":      {dep("[package]\nname = \"dep\"\nversion = \"2.0.0\"\n"), 0},
+		"an edition its rust-version is too old for": {dep("[package]\nname = \"dep\"\nversion = \"2.0.0\"\n" +
+			"edition = \"2024\"\nrust-version = \"1.50\"\n"), 100},
+		"an inherited key": {dep("[package]\nname = \"dep\"\nversion = \"2.0.0\"\nedition.workspace = true\n"), 100},
+		"an inherited dependency": {dep("[package]\nname = \"dep\"\nversion = \"2.0.0\"\n[dependencies]\n" +
+			"serde.workspace = true\n"), 100},
 	} {
 		lock, got := related(t, lockData, memoryReader(test.files, nil, test.budget))
 		if lock.related || got["dep@2.0.0"] != "/" {
