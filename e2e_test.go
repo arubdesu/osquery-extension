@@ -147,13 +147,19 @@ type extensionUnderTest struct {
 // registered against it, and connects a client to the extension's socket.
 func startExtension(t *testing.T, users []map[string]string) *extensionUnderTest {
 	t.Helper()
-	// A socket path is limited to about 100 bytes, which t.TempDir's test-named path can exceed.
-	socketDir, err := os.MkdirTemp("", "oqe")
+	// A Unix socket path is limited to 104 bytes on macOS and 108 on Linux, which t.TempDir's
+	// test-named path, or os.MkdirTemp under a long TMPDIR or Bazel TEST_TMPDIR, can exceed. The
+	// sockets go in a directory of their own under /tmp, and the fixtures stay under t.TempDir.
+	socketDir, err := os.MkdirTemp("/tmp", "oqe")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	socketPath := filepath.Join(socketDir, "osquery.em")
+	// The extension listens on socketPath plus "." and its UUID, which the fake manager sets to 1.
+	if extensionSocket := socketPath + ".1"; len(extensionSocket) >= 104 {
+		t.Skipf("socket path %s is %d bytes, past the 103 a Unix socket path can hold on macOS", extensionSocket, len(extensionSocket))
+	}
 
 	manager := &fakeManager{users: users}
 	managerSocket, err := transport.OpenServer(socketPath, time.Second)
@@ -162,11 +168,21 @@ func startExtension(t *testing.T, users []map[string]string) *extensionUnderTest
 	}
 	managerServer := thrift.NewTSimpleServer4(gen.NewExtensionManagerProcessor(manager), managerSocket,
 		thrift.NewTTransportFactory(), thrift.NewTBinaryProtocolFactoryConf(nil))
+	// Serve sets the log context, but Listen and AcceptLoop leave it nil, and thrift v0.24's
+	// TSimpleServer dereferences it to log any connection error other than EOF.
+	managerServer.SetLogContext(context.Background())
 	if err := managerServer.Listen(); err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = managerServer.AcceptLoop() }()
-	t.Cleanup(func() { _ = managerServer.Stop() })
+	managerDone := make(chan struct{})
+	go func() {
+		defer close(managerDone)
+		_ = managerServer.AcceptLoop()
+	}()
+	t.Cleanup(func() {
+		_ = managerServer.Stop()
+		waitForServer(t, "fake manager", managerDone)
+	})
 
 	extension, err := osquery.NewExtensionManagerServer("macadmins_extension", socketPath,
 		osquery.ServerTimeout(10*time.Second),
@@ -179,8 +195,18 @@ func startExtension(t *testing.T, users []map[string]string) *extensionUnderTest
 		plugins[plugin.Name()] = plugin
 		extension.RegisterPlugin(plugin)
 	}
-	go func() { _ = extension.Start() }()
-	t.Cleanup(func() { _ = extension.Shutdown(context.Background()) })
+	extensionDone := make(chan struct{})
+	go func() {
+		defer close(extensionDone)
+		_ = extension.Start()
+	}()
+	// Shutdown stops the extension's server in a goroutine of its own, and Start returns once
+	// that server's accept loop ends. The cleanups run in reverse, so both servers have exited
+	// before socketDir is removed.
+	t.Cleanup(func() {
+		_ = extension.Shutdown(context.Background())
+		waitForServer(t, "extension", extensionDone)
+	})
 
 	clientSocket, err := transport.Open(socketPath+".1", 10*time.Second)
 	if err != nil {
@@ -189,6 +215,16 @@ func startExtension(t *testing.T, users []map[string]string) *extensionUnderTest
 	t.Cleanup(func() { _ = clientSocket.Close() })
 	client := gen.NewExtensionClientFactory(clientSocket, thrift.NewTBinaryProtocolFactoryConf(nil))
 	return &extensionUnderTest{manager: manager, plugins: plugins, client: client}
+}
+
+// waitForServer waits for a server goroutine to return, failing the test after 10 seconds.
+func waitForServer(t *testing.T, name string, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Errorf("the %s server did not exit within 10 seconds of being stopped", name)
+	}
 }
 
 // generate sends the request osquery sends for SELECT * FROM name with the given equalities.
@@ -238,18 +274,16 @@ func TestEndToEndThroughTheExtensionSocket(t *testing.T) {
 		extension.manager.mu.Lock()
 		routes := extension.manager.registered["table"]["mcp_servers"]
 		extension.manager.mu.Unlock()
-		wantOptions := ""
-		for _, column := range extension.plugins["mcp_servers"].Spec().Columns {
-			if column.Name == "user" {
-				wantOptions = strconv.FormatUint(uint64(column.Options()), 10)
-			}
-		}
+		// osquery's ColumnOptions in osquery/core/tables.h: INDEX is 1 and OPTIMIZED is 8, so a
+		// user column declared with both is routed as op "9". The value is written out rather
+		// than read from the column definition, so dropping either option fails the test.
+		const wantOptions = "9"
 		found := false
 		for _, route := range routes {
 			if route["name"] == "user" {
 				found = true
-				if route["op"] != wantOptions || wantOptions == "0" {
-					t.Errorf("user route op = %q, want the column's options %q, nonzero", route["op"], wantOptions)
+				if route["op"] != wantOptions {
+					t.Errorf("user route op = %q, want %q (INDEX | OPTIMIZED)", route["op"], wantOptions)
 				}
 			}
 		}
@@ -260,6 +294,10 @@ func TestEndToEndThroughTheExtensionSocket(t *testing.T) {
 
 	t.Run("mcp_servers clean inventory and one diagnostic", func(t *testing.T) {
 		rows := extension.generate(t, "mcp_servers", nil)
+		// alice's one server and bob's one diagnostic, and no other row.
+		if len(rows) != 2 {
+			t.Errorf("mcp_servers returned %d rows, want 2: %v", len(rows), rows)
+		}
 		var servers, diagnostics []map[string]string
 		for _, row := range rows {
 			switch {
