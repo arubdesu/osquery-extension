@@ -151,7 +151,7 @@ A gem with a native extension runs code built on this host when it is loaded. Ru
 
 `has_extensions` says whether a gem has native extensions, which RubyGems compiles on this host when it installs the gem. On an installed row it is `1` when the gem specification's stub line of extensions, a second `# stub: ` line right after the first, names at least one extension, and `0` when the specification has no such line or it names none, as `Gem::StubSpecification#extensions` reads it at v4.1.2. RubyGems decides from that line alone whether to build (`Gem::StubSpecification#build_extensions` and `#missing_extensions?`). A default gem, in `specifications/default`, can have `has_extensions = 1`, but RubyGems never builds it, since it was built with its Ruby. So a gem that ran an extension build when it was installed is one with `has_extensions = 1` in `specifications`, and `extension_built` then says whether the build finished.
 
-A lockfile row's `has_extensions` is NULL, because a lockfile does not record whether a gem has extensions. Its `platform` tells which variant Bundler installs. `ruby` is the source gem, which RubyGems compiles at install only if it has extensions. A gem from a GIT or PATH section is installed from its own gemspec, which runs any extension build the same way. Any other platform, such as `arm64-darwin` or `x86_64-linux-gnu`, is a precompiled gem for that platform, which usually has no extensions to compile, though nothing in the lockfile promises that. Bundler installs the variant that matches the host's platform, and the `ruby` variant when the lockfile lists no matching one. To tell whether a `ruby` lockfile gem compiles anything, join it with installed rows of the same name and version.
+A lockfile row's `has_extensions` is NULL, because a lockfile does not record whether a gem has extensions. Its `platform` tells which variant Bundler installs. `ruby` is the source gem, which RubyGems compiles at install only if it has extensions. A gem from a GIT or PATH section is installed from its own gemspec, which runs any extension build the same way. Any other platform, such as `arm64-darwin` or `x86_64-linux-gnu`, is a precompiled gem for that platform, which usually has no extensions to compile, though nothing in the lockfile promises that. Bundler installs the variant that matches the host's platform, and the `ruby` variant when the lockfile lists no matching one. To tell whether a `ruby` lockfile gem compiles anything, join it with installed rows of the same name and version whose `platform` is `ruby` too, since a precompiled variant installed beside it says nothing about the source gem.
 
 ### What the table does not cover
 
@@ -405,16 +405,19 @@ SELECT user, gem_dir, package_name, version, platform, extension_built FROM ruby
 WHERE source = 'installed' AND source_file = 'specifications' AND has_extensions = 1;
 ```
 
-Gems a lockfile pins as the source gem, `ruby`, with whether a copy installed on this host has native extensions, which RubyGems compiled at install. `has_extensions` is NULL where no installed copy was found:
+Gems a lockfile pins as the source gem, `ruby`, with whether an installed copy of the source gem on this host has native extensions, which RubyGems compiled at install. `has_extensions` is NULL where no installed `ruby` copy was found. Only `user` and `project_path` reach the table as constraints, and SQLite builds no automatic index on a virtual table, so a plain self-join would read every gem directory again for each lockfile row. The installed side is read once, in a `MATERIALIZED` common table expression:
 
 ```sql
-SELECT l.user, l.project_path, l.package_name, l.version, l.resolved_kind,
-       MAX(i.has_extensions) AS has_extensions
+WITH installed AS MATERIALIZED (
+  SELECT package_name, version, MAX(has_extensions) AS has_extensions
+  FROM ruby_packages
+  WHERE source = 'installed' AND source_file = 'specifications' AND platform = 'ruby'
+  GROUP BY package_name, version
+)
+SELECT DISTINCT l.user, l.project_path, l.package_name, l.version, l.resolved_kind, i.has_extensions
 FROM ruby_packages l
-LEFT JOIN ruby_packages i ON i.source = 'installed' AND i.source_file = 'specifications'
-  AND i.package_name = l.package_name AND i.version = l.version
-WHERE l.source = 'lockfile' AND l.platform = 'ruby'
-GROUP BY l.user, l.project_path, l.package_name, l.version, l.resolved_kind;
+LEFT JOIN installed i ON i.package_name = l.package_name AND i.version = l.version
+WHERE l.source = 'lockfile' AND l.platform = 'ruby';
 ```
 
 Gem directories with gems this table could not list because their specifications have no stub line:
