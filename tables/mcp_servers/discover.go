@@ -851,6 +851,21 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 			Class: lists.codexFailure, Source: devclients.OriginCodexTOML}))
 	}
 
+	// A list that was read and does not parse, or is null, has cost the account its projects
+	// just as surely as one that could not be read, so it is reported here too rather than in
+	// pass 4. The parse is pure computation over bytes already in memory, and its result is
+	// kept for pass 4 so the list is decoded once and each finding appears once.
+	var claudeList, codexList parsedProjectList
+	if lists.claude != nil {
+		claudeList = newParsedProjectList(claudeProjects(home, lists.claude))
+	}
+	if lists.codex != nil {
+		codexList = newParsedProjectList(codexProjects(home, lists.codex))
+	}
+	for _, w := range append(claudeList.unreadable, codexList.unreadable...) {
+		out = append(out, diagnosticRow(user, home, "", w))
+	}
+
 	// One diagnostic covering both ways the budget can run out during pass 1: a break out of
 	// the loop, and the loop completing while the deadline passed during its last read. A
 	// home whose final read was slow, the network-backed case this budget exists for, would
@@ -898,18 +913,11 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// list. Pass 1 already emitted the read failure for that file, and saying it twice --
 	// once as "this config could not be read" and once as "this project list could not be
 	// read" -- describes one failure as two.
-	var projectGroups [][]projectRef
-	var projectWarnings []warning
-	if lists.claude != nil {
-		refs, warnings := claudeProjects(home, lists.claude)
-		projectGroups = append(projectGroups, refs)
-		projectWarnings = append(projectWarnings, warnings...)
-	}
-	if lists.codex != nil {
-		refs, warnings := codexProjects(home, lists.codex)
-		projectGroups = append(projectGroups, refs)
-		projectWarnings = append(projectWarnings, warnings...)
-	}
+	//
+	// The two lists were parsed after pass 1, and their parse failures already reported.
+	projectGroups := [][]projectRef{claudeList.refs, codexList.refs}
+	projectWarnings := append(append([]warning(nil), claudeList.warnings...),
+		codexList.warnings...)
 	workspaceRefs, workspaceWarnings, workspaceStored, workspaceStopped := vscodeWorkspaceProjects(
 		ctx, home, owner, appData, homeStorage, deadline)
 	projectGroups = append(projectGroups, workspaceRefs)
@@ -968,6 +976,26 @@ func budgetCodeFor(ctx context.Context) warnCode {
 type projectLists struct {
 	claude, codex               []byte
 	claudeFailure, codexFailure fsscan.ErrClass
+}
+
+// parsedProjectList is one lister's result, parsed once after pass 1 and kept for pass 4.
+// unreadable holds the parse failure, which is reported as soon as it is known, and warnings
+// the rest, which pass 4 merges with the other listers'.
+type parsedProjectList struct {
+	refs                 []projectRef
+	unreadable, warnings []warning
+}
+
+func newParsedProjectList(refs []projectRef, warnings []warning) parsedProjectList {
+	list := parsedProjectList{refs: refs}
+	for _, w := range warnings {
+		if w.Code == warnProjectListUnreadable {
+			list.unreadable = append(list.unreadable, w)
+		} else {
+			list.warnings = append(list.warnings, w)
+		}
+	}
+	return list
 }
 
 // probeHome runs the home-rooted probe list, returning the rows, the captured project lists,

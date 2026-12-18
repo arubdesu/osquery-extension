@@ -850,3 +850,54 @@ func TestARejectedProjectListSurvivesCancellation(t *testing.T) {
 		t.Fatal("no cancellation point came after ~/.claude.json was read (fixture wrong)")
 	}
 }
+
+// TestAnUnparseableProjectListSurvivesCancellation: a project list that was read and does not
+// parse, or is null, costs the account its recorded projects as surely as an oversized one, and
+// a query cancelled at any budget check after the file was read still reports
+// project_list_unreadable beside the file's own parse_failed row.
+func TestAnUnparseableProjectListSurvivesCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, rel, body string
+		source          devclients.Origin
+	}{
+		{"claude_json malformed", ".claude.json", "{", devclients.OriginClaudeJSON},
+		{"claude_json null", ".claude.json", "null", devclients.OriginClaudeJSON},
+		{"codex_toml malformed", filepath.Join(".codex", "config.toml"), "{", devclients.OriginCodexTOML},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, tc.rel), tc.body)
+			account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+			deadline := time.Now().Add(time.Hour)
+			counter := &errCounter{Context: context.Background()}
+			discoverForHome(counter, account, deadline)
+			tested := 0
+			for point := range counter.calls + 1 {
+				rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point},
+					account, deadline)
+				parseFailed, listed := false, false
+				for _, row := range rows {
+					if row.Warning.Code == warnParseFailed && filepath.Base(row.SourcePath) ==
+						filepath.Base(tc.rel) {
+						parseFailed = true
+					}
+					if row.Warning.Code == warnProjectListUnreadable &&
+						row.Warning.Source == tc.source {
+						listed = true
+					}
+				}
+				if !parseFailed {
+					continue
+				}
+				tested++
+				if !listed {
+					t.Errorf("cancelled at budget check %d of %d: no project_list_unreadable row for %s",
+						point, counter.calls, tc.source)
+				}
+			}
+			if tested == 0 {
+				t.Fatalf("no cancellation point came after %s was read (fixture wrong)", tc.rel)
+			}
+		})
+	}
+}

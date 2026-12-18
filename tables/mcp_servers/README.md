@@ -96,6 +96,16 @@ Four things are read from a Claude project entry — the key, the two server-nam
 
 Codex's `trust_level` is read from its project table for the same reason and under the same rule: it is a closed enum rather than free text, it decides whether that project's `.codex/config.toml` is consulted at all, and nothing else in the table is decoded.
 
+**`~/.claude.json` and `~/.codex/config.toml` are read and parsed once per account.** The control flow is:
+
+1. Pass 1 reads every file at a fixed path in the home, these two included, and keeps the bytes of the two project lists. Each file's own servers and findings, such as `parse_failed` or `source_too_large`, are rows from this read.
+2. A list file that exists and could not be read, including one that is too large or a symbolic link that is not followed, is a `project_list_unreadable` row with `reason=` straight away.
+3. Before the next budget check, each list that was read is parsed for its projects. A list that does not parse, or is `null`, is a `project_list_unreadable` row with no `reason=` straight away. The projects and the other findings, such as `project_untrusted`, are kept.
+4. Passes 2 and 3, the generated profile directories and the Claude Code plugins, run if the budget remains.
+5. Pass 4 merges the kept projects with the VS Code workspace records, without reading or parsing either list again, and reports the kept findings with the workspace findings.
+
+So a query cancelled, or out of budget, at any point after pass 1 still reports every project list that cannot be used, beside the file's own row and the stop row.
+
 Inside a contained project, **only the files belonging to the clients that recorded it** are probed:
 
 | Recorded by | Files probed |
