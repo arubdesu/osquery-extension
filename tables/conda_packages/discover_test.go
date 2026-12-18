@@ -2146,8 +2146,11 @@ func TestAnEnvironmentMovedWhileReadIsReadWhereItMoved(t *testing.T) {
 		return false, nil
 	}
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	var atSecond, replaced []string
+	var atFirst, atSecond, replaced []string
 	for _, r := range rows {
+		if r["package_name"] != "" && r["project_path"] == first {
+			atFirst = append(atFirst, r["package_name"]+" "+r["scan_complete"])
+		}
 		if r["package_name"] != "" && r["project_path"] == second {
 			atSecond = append(atSecond, r["package_name"]+" "+r["scan_complete"])
 		}
@@ -2155,10 +2158,10 @@ func TestAnEnvironmentMovedWhileReadIsReadWhereItMoved(t *testing.T) {
 			replaced = append(replaced, r["project_path"])
 		}
 	}
-	if !moved || !reflect.DeepEqual(atSecond, []string{"zlib 1"}) ||
-		!reflect.DeepEqual(replaced, []string{first}) {
-		t.Errorf("moved %v, rows at %s %q, replaced at %q, want zlib complete there and the finding at %s",
-			moved, second, atSecond, replaced, first)
+	if !moved || !reflect.DeepEqual(atFirst, []string{"zlib 0"}) ||
+		!reflect.DeepEqual(atSecond, []string{"zlib 1"}) || !reflect.DeepEqual(replaced, []string{first}) {
+		t.Errorf("moved %v, rows at %s %q, at %s %q, replaced at %q, want zlib incomplete at the first, "+
+			"complete at the second and the finding at the first", moved, first, atFirst, second, atSecond, replaced)
 	}
 }
 
