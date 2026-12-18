@@ -445,6 +445,27 @@ func TestAmbiguousMetadataKeysAreLinear(t *testing.T) {
 	}
 }
 
+// TestKeysNamingOneMergedPackageAreLinear: many `[metadata]` keys naming one package whose records
+// Cargo treats as one source mark those records once, so the work grows with the keys plus the
+// records, not their product.
+func TestKeysNamingOneMergedPackageAreLinear(t *testing.T) {
+	const records = 300
+	var lock, metadata strings.Builder
+	for index := range records {
+		fmt.Fprintf(&lock, "[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\nsource = \"git+https://example.com/dep#%d\"\n\n", index)
+		fmt.Fprintf(&metadata, "\"checksum dep 1.0.0 (git+https://example.com/dep#k%d)\" = \"%s\"\n", index, testChecksum)
+	}
+	result := parseText(lock.String() + "[metadata]\n" + metadata.String())
+	entry, found := entryNamed(result, "dep")
+	if !found || len(result.Entries) != 1 || !entry.ChecksumUnknown || entry.ChecksumRecorded || !result.ChecksumsIgnored {
+		t.Fatalf("result = %+v, want one dep row with its checksum unknown", result)
+	}
+	if limit := records + 2*records; result.checksumWork > limit {
+		t.Errorf("checksum work = %d, want at most %d for %d keys and %d records", result.checksumWork,
+			limit, records, records)
+	}
+}
+
 // TestChecksumChecks: a checksum that is not a lowercase SHA-256 digest is a dropped value, with
 // checksum_recorded still set.
 func TestChecksumChecks(t *testing.T) {

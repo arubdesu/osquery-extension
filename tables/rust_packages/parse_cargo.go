@@ -733,17 +733,21 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			ambiguous[ambiguityKey(id.name, id.version, id.hasVersion, id.hasSource, id.source.Prefix)] = true
 			continue
 		}
-		matches := byKey[id.name+"\x00"+id.version+"\x00"+id.source.Key]
+		matchKey := id.name + "\x00" + id.version + "\x00" + id.source.Key
+		matches := byKey[matchKey]
 		switch len(matches) {
 		case 0:
 			continue
 		case 1:
 		default:
 			// Two records Cargo treats as one source leave which one a key names to a hash map,
-			// which decides nothing for records of another name, version or source.
+			// which decides nothing for records of another name, version or source. The group is
+			// decided once and removed, so a later key that names it visits none of its records.
 			for _, index := range matches {
+				result.checksumWork++
 				checksums[index].unknown = true
 			}
+			delete(byKey, matchKey)
 			continue
 		}
 		found := checksumFor{}
