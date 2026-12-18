@@ -1,21 +1,20 @@
 package ruby_packages
 
 import (
-	"net/netip"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// A source's remote is reported as a kind and a host only, and only for a URL in a small
-// allowlist that Bundler's URI parser and git read as written. Any other remote has its host
-// withheld and is counted in Unchecked, because those readers rewrite or refuse URLs by rules this
-// table does not port. User information, a query or a known credential format in a remote is
+// A GEM or GIT remote is read only in the forms gemRemoteModeled and gitRemoteModeled accept, and
+// a file with any other is not read. A source's remote is then reported as a kind and a host only,
+// and the host only for a URL in a smaller allowlist that Bundler's URI parser and git read as
+// written. A remote in the read forms outside the allowlist has its host withheld and is counted in
+// Unchecked. User information, a query in a GIT remote or a known credential format in a remote is
 // counted in DroppedValues, and the host is still reported when the URL is in the allowlist.
 
-// gemLocation reads a GEM section's remotes. One http or https remote is remote with its host, a
-// file remote local, and a remote in another scheme has no kind. Several remotes, which Bundler
+// gemLocation reads a GEM section's remotes. One http or https remote is remote with its host and
+// a file remote local. Several remotes, which Bundler
 // before 2.2 wrote for every global gem server, have the kind they share and no host, because the
 // file does not say which server a gem came from.
 func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked bool) {
@@ -45,7 +44,7 @@ func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked b
 		}
 		kinds[remoteKind] = true
 		user, _ := urlUserinfo(remote.text)
-		if user != "" || !credentialFree(remote.text) || strings.Contains(remote.text, "?") {
+		if user != "" || !credentialFree(remote.text) {
 			dropped = true
 		}
 		_, remoteHost, plain := plainURL(remote.text, false, gemSchemes)
@@ -73,92 +72,72 @@ func normalizeSuffix(remote string) string {
 	return remote + "/"
 }
 
-// uriRefused reports a GEM remote Gem::URI's RFC 3986 parser raises InvalidURIError for, by
-// characters alone: one that is not ASCII, or before the first `?` or `#` a character no part of
-// a URI before its query has, or after the first `#` one a fragment does not have, or a `%` not
-// before two hexadecimal digits in either (RFC3986_Parser#split at v4.1.2). A query takes any
-// character but `#`. It is checked on the remote normalize_uri parses, normalizeSuffix's.
-func uriRefused(remote string) bool {
-	for index := range len(remote) {
-		if remote[index] >= 0x80 {
-			return true
-		}
+// gemRemoteModeled reports whether a GEM remote, as normalize_uri parses it after
+// normalizeSuffix, is in the small set of forms this table reads without porting Gem::URI: a
+// lowercase `http://` or `https://`, optional user information of plainUserChars and `:` before
+// one `@`, a host of ASCII letters, digits, `-` and `.`, an optional port of one or more digits,
+// and a path of modeledPathChars from a `/`, or `file:///` and such a path. Gem::URI parses each of
+// them into an absolute URI, with a host for http and https, and raises for none of them. Any other
+// remote is not decided, as Gem::URI raises for some of them by rules this table does not port.
+func gemRemoteModeled(remote string) bool {
+	scheme, rest, found := strings.Cut(remote, "://")
+	if !found {
+		return false
 	}
-	head, fragment, hasFragment := remote, "", false
-	if end := strings.IndexAny(remote, "?#"); end >= 0 {
-		head = remote[:end]
-		_, fragment, hasFragment = strings.Cut(remote[end:], "#")
+	authority, path, hasPath := strings.Cut(rest, "/")
+	if !hasPath || strings.Trim(path, modeledPathChars) != "" {
+		return false
 	}
-	return strings.Trim(head, uriHeadChars) != "" || !plainEscapes(head) ||
-		(hasFragment && (strings.Trim(fragment, uriFragmentChars) != "" || !plainEscapes(fragment)))
-}
-
-// authorityRefused reports, for a GEM remote with `//` after its scheme, the authority and path
-// RFC3986_Parser#split refuses at v4.1.2, which uriRefused's characters alone allow: more than one
-// `@`, `[` or `]` in the user information, the path, or a host that is not in brackets, a port
-// that is not digits, or a host in brackets with no `]` or with anything but a port after it. A
-// host in brackets is checked against the IP-literal rule: an IPv6 address that net/netip reads,
-// with no zone, which the rule has no form for, or an IPvFuture address, is read. Any other is
-// undecided, as this table does not port the rule's IPv6 grammar, so the file is not read. It is
-// checked on the remote normalize_uri parses, normalizeSuffix's.
-func authorityRefused(remote string) (refused, undecided bool) {
-	_, rest, found := cutScheme(remote)
-	if !found || !strings.HasPrefix(rest, "//") {
-		return false, false
+	switch scheme {
+	case "file":
+		return authority == ""
+	case "http", "https":
+	default:
+		return false
 	}
-	rest = rest[2:]
-	authority, after := rest, ""
-	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-		authority, after = rest[:end], rest[end:]
-	}
-	// path-abempty's segments have no brackets, and a query takes any character but `#`.
-	path := after
-	if end := strings.IndexAny(after, "?#"); end >= 0 {
-		path = after[:end]
-	}
-	if strings.ContainsAny(path, "[]") || strings.Count(authority, "@") > 1 {
-		return true, false
-	}
-	hostPort := authority
 	if userinfo, after, hasUser := strings.Cut(authority, "@"); hasUser {
-		if strings.ContainsAny(userinfo, "[]") {
-			return true, false
+		if strings.Trim(userinfo, plainUserChars+":") != "" {
+			return false
 		}
-		hostPort = after
+		authority = after
 	}
-	var port string
-	if strings.HasPrefix(hostPort, "[") {
-		end := strings.IndexByte(hostPort, ']')
-		if end < 0 {
-			return true, false
-		}
-		literal, tail := hostPort[1:end], hostPort[end+1:]
-		if tail != "" && tail[0] != ':' {
-			return true, false
-		}
-		port = strings.TrimPrefix(tail, ":")
-		if strings.Trim(port, "0123456789") != "" {
-			return true, false
-		}
-		if address, err := netip.ParseAddr(literal); err == nil && address.Is6() &&
-			!strings.Contains(literal, "%") {
-			return false, false
-		}
-		return false, !ipvFutureRe.MatchString(literal)
-	}
-	host, port, _ := strings.Cut(hostPort, ":")
-	return strings.ContainsAny(host, "[]") || strings.Trim(port, "0123456789") != "", false
+	host, port, hasPort := strings.Cut(authority, ":")
+	return host != "" && strings.Trim(host, modeledHostChars) == "" &&
+		(!hasPort || (port != "" && strings.Trim(port, "0123456789") == ""))
 }
 
-// ipvFutureRe is RFC3986_Parser's IPvFuture: a lowercase v, hexadecimal digits, a dot and one or
-// more of its characters.
-var ipvFutureRe = regexp.MustCompile(`^v[0-9A-Fa-f]+\.[!$&-.0-9:;=A-Z_a-z~]+$`)
+// gitRemoteModeled reports whether a GIT remote is in the forms this table reads, where
+// URICredentialsFilter.credential_filtered_uri either finds the file, or Gem::URI parses the remote
+// into a Generic, HTTP, HTTPS or File URI or raises the InvalidURIError it rescues, so it never
+// raises: a path with no colon, git's scp-like form with an `@` before the first colon, a single
+// letter and a colon, which is a Windows drive, or a lowercase http, https, ssh, git or file scheme
+// and `://`. Any other remote, with another scheme, such as `mailto:`, whose Gem::URI class raises
+// InvalidComponentError, which the filter does not rescue, is not decided.
+func gitRemoteModeled(remote string) bool {
+	colon := strings.IndexByte(remote, ':')
+	if colon < 0 || strings.Contains(remote[:colon], "@") || (colon == 1 && isLetter(remote[0])) {
+		return true
+	}
+	scheme, _, found := strings.Cut(remote, "://")
+	return found && gitSchemes[scheme]
+}
 
-// uriHeadChars are the characters a URI's scheme, authority and path can have in Gem::URI's
-// RFC3986_URI, `[` and `]` of an IP literal among them, and uriFragmentChars a fragment's.
+// asciiOnly reports whether a text has only ASCII bytes, which RFC3986_Parser#split raises
+// InvalidURIError for otherwise, before it reads any part of the URI.
+func asciiOnly(text string) bool {
+	for index := range len(text) {
+		if text[index] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// modeledPathChars are the characters of a path in the forms gemRemoteModeled reads, and
+// modeledHostChars a host's there.
 const (
-	uriHeadChars     = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/%[]"
-	uriFragmentChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/?%"
+	modeledPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~.-+/$"
+	modeledHostChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-."
 )
 
 // gitLocation reads a GIT section's remote: an http, https, ssh or git URL, or the scp-like

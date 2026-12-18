@@ -381,14 +381,13 @@ func optionLine(line string) bool {
 
 // buildSource is TYPES[@type].from_lock(@opts) at a `  specs:` line. A GEM remote goes through
 // Source::Rubygems#normalize_uri, which raises for a URI that is not absolute, or an http or https
-// one whose host is nil, so a remote with no scheme, or an http or https scheme with no `//` after
-// it, is malformed, and Gem::URI raises for one uriRefused or authorityRefused reports, such as
-// one with a space or a port that is not digits, in any GEM section, so the whole file is. One
-// with a host in brackets authorityRefused leaves undecided is not read. One with `//` and an
-// empty host, such as `https:///x`, has host "" and is read, and the URL allowlist withholds its
-// host. GIT and PATH read one remote as a string, which
-// Bundler always writes, and any other number, or `true` or `false`, is not read. A PATH remote
-// with a NUL raises in Pathname.new, a GIT remote with one in File.exist? in
+// one whose host is nil, and Gem::URI raises for one with a byte that is not ASCII, so a remote
+// with no scheme, an http or https scheme with no `//` after it, or a byte that is not ASCII, in
+// any GEM section, makes the whole file malformed. Any other GEM remote outside the forms
+// gemRemoteModeled reads, in any GEM section, leaves the file undecided, so it is not read. GIT and
+// PATH read one remote as a string, which Bundler always writes, and any other number, or `true` or
+// `false`, is not read. A GIT remote outside the forms gitRemoteModeled reads is not read either. A
+// PATH remote with a NUL raises in Pathname.new, a GIT remote with one in File.exist? in
 // URICredentialsFilter.credential_filtered_uri, and a GIT section's sparse_checkout that is not one
 // or more nonempty strings raises in Source::Git#normalize_sparse_checkout. A PATH section's
 // root_path that File.expand_path refuses as its directory, `true`, more than one value or a
@@ -411,14 +410,12 @@ func (parser *lockParser) buildSource() {
 		for _, remote := range source.remotes {
 			scheme, rest, hasScheme := cutScheme(remote.text)
 			lower := strings.ToLower(scheme)
-			normalized := normalizeSuffix(remote.text)
-			refused, unsure := authorityRefused(normalized)
 			if !hasScheme || ((lower == "http" || lower == "https") && !strings.HasPrefix(rest, "//")) ||
-				uriRefused(normalized) || refused {
+				!asciiOnly(remote.text) {
 				parser.malformed()
 				return
 			}
-			undecided = undecided || unsure
+			undecided = undecided || !gemRemoteModeled(normalizeSuffix(remote.text))
 		}
 		if undecided {
 			parser.layoutUnread()
@@ -436,6 +433,10 @@ func (parser *lockParser) buildSource() {
 		remote := source.remotes[0].text
 		if strings.IndexByte(remote, 0) >= 0 {
 			parser.malformed()
+			return
+		}
+		if parser.section == sectionGIT && !gitRemoteModeled(remote) {
+			parser.layoutUnread()
 			return
 		}
 		if parser.section == sectionPATH {

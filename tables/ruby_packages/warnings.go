@@ -46,7 +46,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 }, map[warnCode]string{
 	warnLockfileMalformed: "Bundler 4.1.2 raises an error reading this lockfile, for a merge " +
 		"conflict marker, a byte sequence that is not UTF-8, a version, requirement, checksum, " +
-		"override, gem server URI, path, git remote, path root_path option or git " +
+		"override, gem server URI with no scheme, no host or a byte that is not ASCII, path, " +
+		"git remote, path root_path option or git " +
 		"sparse_checkout option it refuses, or two checksums of one gem that differ, so none of " +
 		"its gems are listed",
 	warnLockfileUnsupported: "this lockfile's BUNDLED WITH section records a major release of " +
@@ -55,7 +56,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileLayoutUnread: "this lockfile has a line Bundler never writes, a gem before its " +
 		"section's specs line, a git or path section with other than one remote, a path section " +
 		"with a root_path option or a remote starting with ~ and an account name, a gem server " +
-		"whose IP address in brackets this table does not check, the current platform, or more " +
+		"or git remote outside the remote forms this table reads, the current platform, or more " +
 		"sections or remotes than this scan reads, whose effect this table does not establish, so " +
 		"none of its gems are listed",
 	warnLockfileLinesUnread: "this lockfile has lines at the top level that are not a section " +
@@ -74,15 +75,14 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"this table reports, containing a known credential format, no version or one RubyGems " +
 		"reads as 0, or the current platform, and are not listed",
 	warnValuesDropped: "values in this lockfile, a gem server remote with user information, a " +
-		"git remote with a user other than git or a password, a query or a known credential " +
+		"git remote with a user other than git, a password or a query, a known credential " +
 		"format, a checksum in a form " +
 		"other than sha256 in lowercase hexadecimal, or a BUNDLED WITH version in a form Bundler " +
 		"never writes, are not reported, and the gems are listed without them, and a remote's " +
 		"kind and host are still reported when they pass their checks",
 	warnValuesUnchecked: "values in this lockfile, a gem server or git remote outside the URL " +
 		"allowlist, are in a form Bundler's URI parser or git reads by rules this table does not " +
-		"port, so Bundler may refuse the file or fetch from another host, and its gems are listed " +
-		"without that host",
+		"port, so Bundler may fetch from another host, and its gems are listed without that host",
 	warnEntriesTruncated: "this lockfile or directory lists more gems, declared names, checksums or " +
 		"directories than this scan reads, so gems past the limit are not listed, checksums past " +
 		"it are not checked against each other, which Bundler refuses a file for when they " +
