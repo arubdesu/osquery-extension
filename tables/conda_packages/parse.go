@@ -632,12 +632,14 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 // Such a record is undecided rather than refused, as conda resolves a channel against its
 // configured channels before it is built.
 func channelURLUndecided(value string) bool {
-	if strings.HasPrefix(value, "file:") {
-		value = pyWinPathBackout(value)
-	}
 	start := pyHasSchemeRe.FindStringIndex(value)
 	if start == nil {
 		return !plainChannelName(value) && !localChannel(value)
+	}
+	// Channel.from_value backs out a file URL's backslashes only once has_scheme reads it as a
+	// URL, so `file:\\host\channel`, with no `://`, is a value with no scheme above.
+	if strings.HasPrefix(value, "file:") {
+		value = pyWinPathBackout(value)
 	}
 	if stripped := pySplitAnacondaToken(value); pyHasSchemeRe.MatchString(stripped) {
 		value = stripped

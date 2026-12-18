@@ -1670,3 +1670,24 @@ func TestADeepPlainChannelNameIsUndecided(t *testing.T) {
 		t.Errorf("a name with 100 slashes: %+v, want listed decided", got)
 	}
 }
+
+// TestAFileChannelWithBackslashesAndNoSchemeIsUndecided: Channel.from_value calls
+// win_path_backout only for a value has_scheme reads as a URL (conda/models/channel.py at
+// 26.11.0), so `file:\\host\channel`, which has no `://`, is not read as `file://host/channel`
+// but reaches is_path and path_to_url, which this table does not model, and is undecided, as a
+// channel, a schannel or a url a missing channel is derived from. A file URL with `://` keeps the
+// backout.
+func TestAFileChannelWithBackslashesAndNoSchemeIsUndecided(t *testing.T) {
+	for _, channel := range []string{`"file:\\\\host\\channel"`, `"file:\\\\host\\\ud800"`, `"file:\\x"`} {
+		for _, members := range []map[string]string{{"channel": channel},
+			{"channel": `""`, "schannel": channel}, {"channel": "null", "url": channel}} {
+			got := parseRecord(opensslFile, []byte(record(members)))
+			if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+				t.Errorf("members %v: %+v, want listed undecided with no channel", members, got)
+			}
+		}
+	}
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"file:///home/alice/conda-bld"`}))); outcomeOf(got) != recordListed {
+		t.Errorf("a file URL: %+v, want listed decided", got)
+	}
+}
