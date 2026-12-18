@@ -689,23 +689,11 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 	return record, err
 }
 
-// binsRecorded reports whether every executable an installed package's key lists, one the
-// binaries column drops included, is in a .crates2.json record's bins. A package whose executables
-// are not known has none established.
+// binsRecorded reports whether a .crates2.json record's bins, deduplicated, are the executables
+// an installed package's key lists, one the binaries column drops included. A package whose
+// executables are not known has none established.
 func binsRecorded(install installed, bins []string) bool {
-	if !install.entry.BinariesKnown {
-		return false
-	}
-	recorded := make(map[string]bool, len(bins))
-	for _, bin := range bins {
-		recorded[bin] = true
-	}
-	for _, bin := range install.bins {
-		if !recorded[bin] {
-			return false
-		}
-	}
-	return true
+	return install.entry.BinariesKnown && slices.Equal(dedupe(bins), install.bins)
 }
 
 // readStrings reads a JSON array of strings.
@@ -803,10 +791,11 @@ func matchDetails(installs []installed, records map[string]detailRecord) (unmatc
 			// Cargo wrote this record without knowing how the package was built
 			// (InstallInfo::from_v1), so its defaults are not the build settings.
 		case matches == 1 && !binsRecorded(*install, record.bins):
-			// .crates.toml lists an executable this record does not, as when a later install of
+			// .crates.toml and this record list different executables, as when a later install of
 			// the package saved .crates.toml and not .crates2.json, or a Cargo before 1.41 wrote
-			// only .crates.toml. sync_v1 keeps these details beside .crates.toml's executables,
-			// but they may describe an earlier build.
+			// only .crates.toml or removed an executable and reinstalled another. sync_v1 keeps
+			// these details beside .crates.toml's executables, but they may describe an earlier
+			// build.
 			unmatched++
 		case matches == 1:
 			install.entry.Details = true

@@ -221,7 +221,7 @@ func TestInstallDetailsMatchByPackageID(t *testing.T) {
 	installs, _ := parseInstallRecord([]byte(record))
 	info := installInfo(`"x"`, `"f"`, "release")
 	details := parseInstallDetails([]byte(`{"installs":{` +
-		`"ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index/)":` + installInfo(`"rg","x"`, `"f"`, "release") + `,` +
+		`"ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index/)":` + installInfo(`"rg","rg"`, `"f"`, "release") + `,` +
 		`"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)":` + info + `,` +
 		`"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index)":` + info + `,` +
 		`"fd-find 10.2.0 (registry+https://github.com/rust-lang/crates.io-index/)":` + info + `}}`))
@@ -560,14 +560,15 @@ func TestAnUndecidedInstallKeyWithholdsTheGroupsHosts(t *testing.T) {
 	}
 }
 
-// TestInstallDetailsListingFewerExecutables: a .crates2.json record that lacks an executable
-// .crates.toml lists may describe an earlier build, as when a later install saved .crates.toml and
-// not .crates2.json, so the package has no build details and is counted. Extra executables in the
-// record alone still match.
+// TestInstallDetailsListingFewerExecutables: a .crates2.json record whose executables differ from
+// the ones .crates.toml lists may describe an earlier build, as when a later install saved
+// .crates.toml and not .crates2.json, or a Cargo before 1.41 removed one executable and reinstalled
+// another, so the package has no build details and is counted. The same set, in any order or
+// repeated, matches.
 func TestInstallDetailsListingFewerExecutables(t *testing.T) {
 	const key = "tool 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"
 	installs, _ := parseInstallRecord([]byte("[v1]\n\"" + key + "\" = [\"a\", \"b\"]\n"))
-	for bins, want := range map[string]bool{`"a"`: false, `"a","b"`: true, `"a","b","c"`: true} {
+	for bins, want := range map[string]bool{`"a"`: false, `"a","b"`: true, `"b","a","a"`: true, `"a","b","c"`: false} {
 		attempt := slices.Clone(installs)
 		details := parseInstallDetails([]byte(`{"installs":{"` + key + `":` + installInfo(bins, `"f"`, "debug") + `}}`))
 		unmatched, _ := matchDetails(attempt, details.Records)
