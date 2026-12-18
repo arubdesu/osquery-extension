@@ -988,7 +988,6 @@ func TestOriginURL(t *testing.T) {
 		name, text, url string
 	}{
 		{"as written", plain, "https://example.com/x"},
-		{"CR LF", strings.ReplaceAll(plain, "\n", "\r\n"), "https://example.com/x"},
 		{"another remote", plain + "[remote \"upstream\"]\n\turl = https://other.example/x\n", "https://example.com/x"},
 		{"a submodule", plain + "[submodule \"lib\"]\n\turl = https://other.example/lib\n", "https://example.com/x"},
 		{"a comment", "# note\n" + plain, "https://example.com/x"},
@@ -1009,6 +1008,17 @@ func TestOriginURL(t *testing.T) {
 		{"spaced differently", strings.Replace(plain, "\turl = ", "\turl=", 1), ""},
 		{"an uppercase key", strings.Replace(plain, "\turl = ", "\tURL = ", 1), ""},
 		{"empty", originConfig(""), ""},
+		// Round 23: git reads a tab or a CR as white space in a header and skips a leading byte
+		// order mark, so any byte outside the form git writes withholds the location.
+		{"CR LF", strings.ReplaceAll(plain, "\n", "\r\n"), ""},
+		{"a tab before an insteadOf subsection", plain + "[url\t\"https://evil.example/\"]\n\tinsteadOf = https://example.com/\n", ""},
+		{"a tab before the origin subsection", plain + "[remote\t\"origin\"]\n\turl = https://evil.example/x\n", ""},
+		{"a CR before an insteadOf subsection", plain + "[url\r\"https://evil.example/\"]\n\tinsteadOf = https://example.com/\n", ""},
+		{"a leading byte order mark", "\xef\xbb\xbf[url \"https://evil.example/\"]\n\tinsteadOf = https://example.com/\n" + plain, ""},
+		{"a leading CR", "\r[url \"https://evil.example/\"]\n\tinsteadOf = https://example.com/\n" + plain, ""},
+		{"two spaces in a header", plain + "[url  \"https://evil.example/\"]\n\tinsteadOf = https://example.com/\n", ""},
+		{"a key before any section", "\tname = x\n" + plain, ""},
+		{"a tab in a comment", "#\tnote\n" + plain, ""},
 	} {
 		url, ok := originURL(testCase.text)
 		if url != testCase.url && ok || ok != (testCase.url != "") {

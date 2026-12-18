@@ -93,6 +93,9 @@ var (
 	// The message pre-commit's shallow fetch writes in the log of the remote-tracking ref it
 	// stores for a branch: `fetch` and its arguments, then the action.
 	shallowFetchMessageRe = regexp.MustCompile(`^fetch origin ([^ ]+) --depth=1: storing head$`)
+	// A .git/config section header and key line as git writes them (originURL).
+	configSectionRe = regexp.MustCompile(`^\[([A-Za-z0-9-]+)( "([^"\\]*)")?\]$`)
+	configKeyRe     = regexp.MustCompile(`^\t([A-Za-z][A-Za-z0-9-]*) = (.*)$`)
 	// A reflog entry before its tab: the old and new object, the identity, the time and zone.
 	reflogFieldsRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) .* ([0-9]+) [+-][0-9]{4}$`)
 )
@@ -681,10 +684,10 @@ func hasLocalRemote(home, owner, cloneRel string) bool {
 // +refs/heads/*:refs/remotes/origin/*`, so this is the location as the configuration wrote it,
 // before any url.<base>.insteadOf rewrite. A later `git fetch` names its location in FETCH_HEAD
 // only, so FETCH_HEAD can name another location than the one cloned, and is not read for it. The
-// location is withheld when the file is not in that form: any origin key but those two, or a
-// second url, an origin section written again or in another spelling, a `url`, `include` or
-// `includeIf` section, which can change the location git uses, a line continued with a backslash,
-// or a value git would have quoted or escaped. git writes a value in quotes when it starts or ends
+// location is withheld when the file is not in that form: any line git does not write
+// (originURL), any origin key but those two, or a second url, an origin section written again or
+// in another spelling, a `url`, `include` or `includeIf` section, which can change the location
+// git uses, or a value git would have quoted or escaped. git writes a value in quotes when it starts or ends
 // with a space or has `;` or `#`, and escapes `"`, `\`, a tab and a line feed (write_pair in
 // config.c), so a value with any of those, or with a quote, is withheld rather than unquoted. A
 // file that cannot be read withholds the location too.
@@ -706,86 +709,68 @@ func readOrigin(home, owner, cloneRel string) (location, bool) {
 }
 
 // originURL returns the url of the one `[remote "origin"]` section in a git configuration in the
-// form `git remote add` writes it (readOrigin), or false.
+// form `git remote add` writes it (readOrigin), or false. Every line must be one git writes: a
+// section header `[name]` or `[name "subsection"]`, with a name of letters, digits and `-` and one
+// space before the quote, or a tab, a key of a letter then letters, digits and `-`, ` = ` and a
+// value git would not have quoted or escaped. A blank line and a comment that starts the line with
+// `#` or `;`, which git skips whole, are allowed too. Any other byte withholds the location: a CR,
+// which git reads as white space, a byte order mark, which git skips at the start of the file, a
+// tab or a control character other than the tab before a key, or a header with other spacing or
+// the older `[name.subsection]` spelling, as git reads some of those as the same section.
 func originURL(text string) (string, bool) {
-	url, origins, inOrigin := "", 0, false
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		trimmed := strings.TrimLeft(line, " \t")
-		if strings.HasSuffix(trimmed, "\\") {
+	if strings.Contains(text, byteOrderMark) {
+		return "", false
+	}
+	for index := 0; index < len(text); index++ {
+		if char := text[index]; (char < 0x20 && char != '\n' && char != '\t') || char == 0x7f {
 			return "", false
 		}
+	}
+	url, origins, inOrigin, inSection := "", 0, false, false
+	for _, line := range strings.Split(text, "\n") {
 		switch {
-		case trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';':
-			continue
-		case trimmed[0] == '[':
-			name, subsection, ok := sectionOf(trimmed)
-			if !ok {
+		case line == "":
+		case line[0] == '#' || line[0] == ';':
+			if strings.IndexByte(line, '\t') >= 0 {
 				return "", false
 			}
-			switch strings.ToLower(name) {
+		case line[0] == '[':
+			match := configSectionRe.FindStringSubmatch(line)
+			if match == nil {
+				return "", false
+			}
+			inSection, inOrigin = true, false
+			switch strings.ToLower(match[1]) {
 			case "url", "include", "includeif":
 				return "", false
 			case "remote":
-				inOrigin = strings.EqualFold(subsection, "origin")
-				if inOrigin {
-					if origins++; trimmed != `[remote "origin"]` {
+				if strings.EqualFold(match[3], "origin") {
+					if origins++; line != `[remote "origin"]` {
 						return "", false
 					}
+					inOrigin = true
 				}
-				continue
 			}
-			inOrigin = false
-		case inOrigin:
-			key := strings.ToLower(strings.TrimRight(trimmed[:keyEnd(trimmed)], " \t"))
+		default:
+			match := configKeyRe.FindStringSubmatch(line)
+			if match == nil || !inSection {
+				return "", false
+			}
+			value := match[2]
+			if strings.ContainsAny(value, "\"\\;#\t") || strings.HasPrefix(value, " ") ||
+				strings.HasSuffix(value, " ") {
+				return "", false
+			}
 			switch {
-			case key == "fetch":
-			case key == "url" && url == "" && strings.HasPrefix(line, "\turl = "):
-				url = strings.TrimPrefix(line, "\turl = ")
-				if url == "" || strings.ContainsAny(url, "\"\\;#\t") || url[0] == ' ' ||
-					url[len(url)-1] == ' ' {
-					return "", false
-				}
+			case !inOrigin, match[1] == "fetch":
+			case match[1] == "url" && url == "" && value != "":
+				url = value
 			default:
 				return "", false
 			}
 		}
 	}
 	return url, origins == 1 && url != ""
-}
-
-// keyEnd returns the offset in a configuration line where its key ends: at `=`, or the end.
-func keyEnd(line string) int {
-	if end := strings.IndexByte(line, '='); end >= 0 {
-		return end
-	}
-	return len(line)
-}
-
-// sectionOf reads a git configuration section header that starts a line, `[name]`, `[name
-// "subsection"]` or the older `[name.subsection]`, with nothing but a comment after it, and
-// returns its name and subsection. A subsection with a backslash or a quote in it is refused.
-func sectionOf(line string) (name, subsection string, ok bool) {
-	end := strings.IndexByte(line, ']')
-	if end < 0 {
-		return "", "", false
-	}
-	if rest := strings.TrimLeft(line[end+1:], " \t"); rest != "" && rest[0] != '#' &&
-		rest[0] != ';' {
-		return "", "", false
-	}
-	inner := line[1:end]
-	if before, quoted, spaced := strings.Cut(inner, " "); spaced {
-		quoted = strings.TrimLeft(quoted, " \t")
-		inside, found := strings.CutPrefix(quoted, `"`)
-		inside, closed := strings.CutSuffix(inside, `"`)
-		if !found || !closed || strings.ContainsAny(inside, "\"\\") {
-			return "", "", false
-		}
-		return before, inside, true
-	}
-	name, subsection, _ = strings.Cut(inner, ".")
-	return name, subsection, true
 }
 
 // environmentOf reads a directory name in a clone as a hook environment: a known
