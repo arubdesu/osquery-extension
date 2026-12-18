@@ -1,6 +1,7 @@
 package rust_packages
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -165,7 +166,11 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 
 // extractedBuildVerdict reads one package's extracted source in dir, reporting false in present
 // when it has no `.cargo-ok`. A `.cargo-ok` with other content, which Cargo extracts again, or a
-// file that cannot be read, establishes nothing.
+// file that cannot be read, establishes nothing. So does an extraction whose `.cargo-ok` is not
+// the same file after the last read as after the first, by its identity, size and modification
+// time: Cargo removes a package's directory before it extracts it again and writes a new
+// `.cargo-ok` with `create_new` only after the files (`unpack_package`), so the files read may be
+// from an extraction Cargo had not completed, even when the new `.cargo-ok` has the same bytes.
 func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version string) (verdict buildVerdict, present, stopped bool) {
 	base := filepath.Join(cargoHomeDir, filepath.FromSlash(registrySrcDir), dir, name+"-"+version)
 	if !scope.Continue() {
@@ -179,20 +184,50 @@ func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version st
 	case err != nil || string(ok) != cargoOKContent:
 		return buildUnknown, true, false
 	}
+	marker, err := markerIdentity(scope.Home, base)
+	if err != nil {
+		return buildUnknown, true, false
+	}
+	verdict, stopped = extractionVerdict(scope, base, name, version)
+	if stopped || verdict == buildUnknown {
+		return buildUnknown, true, stopped
+	}
+	if after, err := markerIdentity(scope.Home, base); err != nil || !os.SameFile(marker, after) ||
+		marker.Size() != after.Size() || !marker.ModTime().Equal(after.ModTime()) {
+		return buildUnknown, true, false
+	}
+	return verdict, true, false
+}
+
+// markerIdentity opens the `.cargo-ok` in base, with links refused at every component as the
+// reads refuse them, and returns what its descriptor reports, reading none of its bytes.
+func markerIdentity(home, base string) (os.FileInfo, error) {
+	file, err := fsscan.OpenBeneath(home, filepath.Join(base, cargoOKFile))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return file.Stat()
+}
+
+// extractionVerdict reads the Cargo.toml of an extracted package in base, and build.rs when the
+// manifest leaves the build script to it, and reports what they say, and whether the budget
+// stopped the reads.
+func extractionVerdict(scope projectscan.ProjectScope, base, name, version string) (verdict buildVerdict, stopped bool) {
 	if !scope.Continue() {
-		return buildUnknown, true, true
+		return buildUnknown, true
 	}
 	data, err := fsscan.ReadProjectFile(scope.Home, base, cargoManifestFile,
 		seams.ReadOpts(maxLockfileSize, scope.Owner))
 	if err != nil {
-		return buildUnknown, true, false
+		return buildUnknown, false
 	}
 	verdict, needsBuildScript, links := manifestBuildVerdict(data, name, version)
 	if !needsBuildScript {
-		return verdict, true, false
+		return verdict, false
 	}
 	if !scope.Continue() {
-		return buildUnknown, true, true
+		return buildUnknown, true
 	}
 	// Cargo takes build.rs beside the manifest as the build script when it is a file
 	// (normalize_build, `is_file`, which follows a link). Reading none of it, the size cap
@@ -201,15 +236,15 @@ func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version st
 		seams.ReadOpts(0, scope.Owner))
 	switch fsscan.ClassifyError(err) {
 	case fsscan.ClassNone, fsscan.ClassTooLarge:
-		return buildRuns, true, false
+		return buildRuns, false
 	case fsscan.ClassAbsent, fsscan.ClassNotRegular:
 		// With `links` and no build script Cargo refuses the manifest.
 		if links {
-			return buildWithheld, true, false
+			return buildWithheld, false
 		}
-		return buildNone, true, false
+		return buildNone, false
 	}
-	return buildUnknown, true, false
+	return buildUnknown, false
 }
 
 // packageKeys are the keys of TomlPackage in Cargo 0.101.0 (crates/cargo-util-schemas/src/

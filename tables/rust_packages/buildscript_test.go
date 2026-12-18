@@ -592,3 +592,39 @@ func TestRefusedExtractedManifestsAreWithheld(t *testing.T) {
 		t.Errorf("warnings = %q, want %s counting 3", warnings, warnBuildManifestsUnread)
 	}
 }
+
+// TestAMarkerReplacedDuringTheReadsWithholds: when the `.cargo-ok` read first is removed, or
+// replaced by one with the same bytes, while the extraction's files are read, as when Cargo
+// removes and extracts the package again, the package is withheld and counted, while an
+// extraction left as it is keeps its verdict.
+func TestAMarkerReplacedDuringTheReadsWithholds(t *testing.T) {
+	for change, wantKnown := range map[string]bool{"none": true, "removed": false, "replaced": false} {
+		home := t.TempDir()
+		base := extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n"})
+		saved := seams
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			if change != "none" && strings.HasSuffix(file.Name(), filepath.Join("demo-1.0.0", cargoManifestFile)) {
+				// The new marker is written before the old one goes, so the two are distinct
+				// files on any filesystem, which a removal and a new file need not be.
+				marker := filepath.Join(base, cargoOKFile)
+				if change == "replaced" {
+					testutil.WriteFile(t, marker+".new", cargoOKContent)
+					if err := os.Rename(marker+".new", marker); err != nil {
+						t.Error(err)
+					}
+				} else if err := os.Remove(marker); err != nil {
+					t.Error(err)
+				}
+			}
+			return false, nil
+		}
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+		readBuildManifests(testScope(home, 100), &lock)
+		seams = saved
+		entry := lock.Entries[0]
+		if entry.BuildKnown != wantKnown || entry.buildWithheld == wantKnown || len(lock.manifestFindings) != map[bool]int{true: 0, false: 1}[wantKnown] {
+			t.Errorf("%s: entry = %+v, findings = %v, want known %v", change, entry, lock.manifestFindings, wantKnown)
+		}
+	}
+}
