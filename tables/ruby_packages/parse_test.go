@@ -398,6 +398,7 @@ func TestRemoteLocations(t *testing.T) {
 		"a file URL with dot segments": {git("file:///repo/../outside"), kindGit, "", 0, 1},
 		"the ssh default port":         {git("ssh://git@github.com:22/rack/rack.git"), kindGit, "", 0, 1},
 		"the git default port":         {git("git://github.com:9418/rack/rack.git"), kindGit, "", 0, 1},
+		"scp-like with no user":        {git("source.example:repo.git"), kindGit, "", 0, 1},
 		"scp-like absolute path":       {git("git@git.example.org:/srv/rack.git"), kindGit, "git.example.org", 0, 0},
 		"scp-like double slash":        {git("git@git.example.org://srv/rack.git"), kindGit, "", 0, 1},
 		"a Windows path":               {git(`C:\src\rack`), kindGit, "", 0, 1},

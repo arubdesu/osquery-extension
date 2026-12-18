@@ -162,7 +162,8 @@ const (
 )
 
 // gitLocation reads a GIT section's remote: an http, https, ssh or git URL, or the scp-like
-// `user@host:path` git reads as ssh, in the allowlist, has its host, and a local repository, a
+// `user@host:path` git reads as ssh, in the allowlist, has its host, and the scp-like `host:path`
+// with no user is unchecked, and a local repository, a
 // path with no colon or a `file:///` URL in the allowlist, has none. A file URL with an authority
 // or outside the allowlist is unchecked, with its user information checked as for any URL. A user other than git, a password, a query or a
 // known credential format is counted as dropped.
@@ -279,9 +280,12 @@ func plainHost(authority, scheme string) bool {
 		last[0] >= 'a' && last[0] <= 'z' && validHost(authority)
 }
 
-// scpLocation reads git's scp-like form, `[user@]host:path`, in the allowlist: a user of
+// scpLocation reads git's scp-like form, `user@host:path`, in the allowlist: a user of
 // plainUserChars, a host plainHost accepts with no port, and a path of plainPathChars, relative
-// to the remote user's home or absolute, with no `//` and no dot segment.
+// to the remote user's home or absolute, with no `//` and no dot segment. git clone reads a remote
+// that names a local repository as that repository before it reads a colon as ssh's
+// (builtin/clone.c, get_repo_path), so `host:path` with no user, a relative path a project can
+// hold, as well as a host, has its host withheld.
 func scpLocation(remote string) (user, host string, ok bool) {
 	address, path, _ := strings.Cut(remote, ":")
 	// A single letter before the colon is a drive letter to git on Windows, where `c:/src/rack`
@@ -289,11 +293,13 @@ func scpLocation(remote string) (user, host string, ok bool) {
 	if len(address) == 1 && isLetter(address[0]) {
 		return "", "", false
 	}
-	if at := strings.LastIndexByte(address, '@'); at >= 0 {
-		user, address = address[:at], address[at+1:]
-		if user == "" || strings.Trim(user, plainUserChars) != "" {
-			return ":", "", false
-		}
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		return "", "", false
+	}
+	user, address = address[:at], address[at+1:]
+	if user == "" || strings.Trim(user, plainUserChars) != "" {
+		return ":", "", false
 	}
 	rooted := path
 	if !strings.HasPrefix(path, "/") {
