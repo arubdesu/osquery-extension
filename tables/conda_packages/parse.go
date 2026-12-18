@@ -590,6 +590,10 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 // split_platform's urlparse removes those characters, and the file name is then checked as the
 // whole URL after its scheme, netloc included, a superset of the name conda's rsplit takes, as
 // for `https://example.com%FF.conda`, whose name conda takes from the second slash of `://`.
+// split_conda_url_easy_parts looks for the extension after split_platform removes a trailing
+// known subdir, as platform removal can expose a file name, so the extension is looked for both
+// with and without such a subdir, see withoutTrailingSubdir, so a URL such as
+// `https://example.com%FF.conda/linux-64` is undecided too.
 //
 // A value has_scheme does not read as a URL, such as one with an uppercase scheme, reaches
 // Channel.from_url too when is_path reads it as a path, through path_to_url, or when it has a
@@ -625,7 +629,8 @@ func channelURLUndecided(value string) bool {
 	}
 	start = pyHasSchemeRe.FindStringIndex(value)
 	rest := strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(value[start[1]:])
-	packaged := pyHasPackageExtension(strings.TrimRight(rest, "/"))
+	packaged := pyHasPackageExtension(strings.TrimRight(rest, "/")) ||
+		pyHasPackageExtension(withoutTrailingSubdir(rest))
 	if packaged && percentDecodeRaises(rest) {
 		return true
 	}
@@ -656,6 +661,28 @@ func channelURLUndecided(value string) bool {
 		}
 	}
 	return percentDecodeRaises(path)
+}
+
+// withoutTrailingSubdir is rest, a URL after its scheme with its tabs, carriage returns and line
+// feeds removed, as split_platform leaves it when the path ends in a known subdir, compared without
+// case and with trailing slashes removed (conda/common/url.py at 26.11.0): that subdir and the
+// trailing slashes are removed from the path, and the query and fragment kept. rest with its
+// trailing slashes removed is returned when the path ends in no known subdir.
+func withoutTrailingSubdir(rest string) string {
+	tail := ""
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		rest, tail = rest[:end], rest[end:]
+	}
+	slash := strings.IndexByte(rest, '/')
+	if slash < 0 {
+		return strings.TrimRight(rest+tail, "/")
+	}
+	path := strings.TrimRight(rest[slash:], "/")
+	cut := strings.LastIndexByte(path, '/')
+	if cut < 0 || !knownSubdirs[strings.ToLower(path[cut+1:])] {
+		return strings.TrimRight(rest+tail, "/")
+	}
+	return strings.TrimRight(rest[:slash]+path[:cut]+tail, "/")
 }
 
 // pyHasPackageExtension reports whether conda's strip_pkg_extension finds an extension at the end
