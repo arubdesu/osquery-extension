@@ -1646,3 +1646,27 @@ func TestHasLinkScripts(t *testing.T) {
 		}
 	}
 }
+
+// TestADeepPlainChannelNameIsUndecided: conda resolves a plain channel name by looking up each
+// shorter prefix in a recursive helper, one call for each `/` (_get_channel_for_name in
+// conda/models/channel.py at 26.11.0), so a name with more segments than CPython's default
+// recursion limit raises before `conda list` lists the environment. Such a channel, schannel or
+// url a missing channel is derived from, short enough to be decoded, is undecided, while a name
+// with up to 100 slashes, the bound parse.go sets, is decided as before.
+func TestADeepPlainChannelNameIsUndecided(t *testing.T) {
+	deep := `"` + strings.Repeat("a/", 1100) + `a"`
+	if len(deep) > maxLocationLen {
+		t.Fatalf("the deep name is %d bytes, over maxLocationLen, so it would not be decoded", len(deep))
+	}
+	for _, members := range []map[string]string{{"channel": deep}, {"channel": `""`, "schannel": deep},
+		{"channel": "null", "url": deep}} {
+		got := parseRecord(opensslFile, []byte(record(members)))
+		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+			t.Errorf("members %.40v: %+v, want listed undecided with no channel", members, got)
+		}
+	}
+	shallow := `"` + strings.Repeat("a/", 100) + `a"`
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": shallow}))); outcomeOf(got) != recordListed {
+		t.Errorf("a name with 100 slashes: %+v, want listed decided", got)
+	}
+}

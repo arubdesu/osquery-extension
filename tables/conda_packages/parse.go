@@ -65,6 +65,10 @@ const (
 	// and a longer value is withheld and counted rather than parsed, so a record of the 32 MiB
 	// read cap cannot make a URL parser or a lowercased copy cost its size.
 	maxLocationLen = 4 << 10
+	// maxChannelNameSlashes bounds the slashes in a plain channel name that is decided, far below
+	// the recursion depth at which conda's lookup of the name raises, see plainChannelName, and
+	// far above the few segments of a channel name conda writes, such as `pkgs/main`.
+	maxChannelNameSlashes = 100
 )
 
 // The grammars of the values reported. A package name in a conda channel is lowercase letters,
@@ -687,8 +691,13 @@ func channelURLUndecided(value string) bool {
 // no scheme, netloc or port in it, and Channel.from_value reads it with from_channel_name, which
 // joins it to the channel alias (Channel.from_value and _get_channel_for_name in
 // conda/models/channel.py at 26.11.0). validChannel then decides whether it is reported.
+// _get_channel_for_name looks up each shorter prefix of the name in a recursive helper, one call
+// for each `/`, so a name with more slashes than CPython's default recursion limit of 1,000, less
+// the frames below it, raises RecursionError, which PrefixData.load does not catch, before
+// `conda list` lists the environment. A name with more than maxChannelNameSlashes is not plain, so
+// it is undecided.
 func plainChannelName(value string) bool {
-	if value == "" || value[0] == '/' {
+	if value == "" || value[0] == '/' || strings.Count(value, "/") > maxChannelNameSlashes {
 		return false
 	}
 	for index := 0; index < len(value); index++ {
