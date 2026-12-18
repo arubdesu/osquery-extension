@@ -1462,7 +1462,14 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 	for _, channel := range []string{`"https://user[1@example.com/conda-forge"`,
 		`"https://example.com/conda-forge/%F\nF"`, `"https://repo.example\uff1a443/conda-forge"`,
 		`"example.com:65536/foo.conda"`, `"repo/%FF.conda"`, `"HTTPS://[x]/conda-forge"`, `"./%FF"`,
-		`"//server/share/%FF"`, `"conda-forg\u00e9"`} {
+		`"//server/share/%FF"`, `"conda-forg\u00e9"`,
+		// split_anaconda_token joins what follows the token to the host before urlparse reads it.
+		`"https://example.com/t/tok:65536/conda-forge"`, `"https://example.com/t/tok[a]/conda-forge"`,
+		`"https://example.com/t/tok:abc/conda-forge"`, `"https:///t/tok:80/conda-forge"`,
+		// A package or repodata extension makes the query and fragment part of the file name.
+		`"https://example.com/conda-forge?x=%FF.conda"`, `"https://example.com/conda-forge#%FF.json"`,
+		// is_path reads a drive letter only with a separator after its colon.
+		`"C:65536/foo.conda"`, `"a:b.conda"`} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
 		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
 			t.Errorf("channel %s: %+v, want listed undecided with no channel", channel, got)

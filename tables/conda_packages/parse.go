@@ -575,9 +575,16 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 //     netloc, user information included, and _checknetloc raises for a non-ASCII netloc that NFKC
 //     normalization gives a `/`, `?`, `#`, `@` or `:`, such as a fullwidth colon.
 //
-// The netloc is read after those three characters are removed, up to the first `/`, `?` or `#`,
+// split_conda_url_easy_parts removes the first `/t/<token>` with split_anaconda_token before it
+// parses the URL, which can join a `:` or a `[` after the token to the host, so
+// `https://example.com/t/tok:65536/conda-forge` is read with the port 65536, and the URL is read
+// with that token removed, unless it then no longer has a scheme, as for a host named t, when it
+// is read as written. The netloc is then read after those three characters are removed, up to the first `/`, `?` or `#`,
 // and is undecided when it has a `[`, a `]` or a non-ASCII character. The host and port are the
-// netloc after its last `@`, and the port follows the first `:`.
+// netloc after its last `@`, and the port follows the first `:`. split_conda_url_easy_parts takes
+// the package file name from the whole URL, its query and fragment included, when the URL ends in
+// a package or repodata extension, see pyHasPackageExtension, and percent_decode decodes it, so
+// the path is checked up to a `?` or `#` only when the URL has no such extension.
 //
 // A value has_scheme does not read as a URL, such as one with an uppercase scheme, reaches
 // Channel.from_url too when is_path reads it as a path, through path_to_url, or when it has a
@@ -585,8 +592,10 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 // otherwise, through split_platform. Such a value is undecided when it has a `%`, which
 // percent_decode may refuse, a `[` or `]`, which urlsplit refuses in a netloc, a non-ASCII
 // character, a tab, a carriage return or a line feed, or, when it contains `.conda` or `.tar.bz2`
-// in any case, a `:` other than the colon of a leading drive letter, as the port urlparse then
-// reads may be one ParseResult.port refuses, such as `example.com:65536/x.conda`.
+// in any case, a `:` other than the colon of a leading drive letter followed by `/` or `\`, the
+// only drive form is_path reads as a path (PATH_MATCH_REGEX in conda/common/path/__init__.py at
+// 26.11.0), as the port urlparse then reads may be one ParseResult.port refuses, such as
+// `example.com:65536/x.conda`, `C:65536/x.conda` or `a:b.conda`.
 //
 // Such a record is undecided rather than refused, as conda resolves a channel against its
 // configured channels before it is built.
@@ -601,15 +610,21 @@ func channelURLUndecided(value string) bool {
 		}
 		lower := strings.ToLower(value)
 		colon := strings.LastIndexByte(value, ':')
+		drive := colon == 1 && windowsDrive(value) && len(value) > 2 &&
+			(value[2] == '/' || value[2] == '\\')
 		return (strings.Contains(lower, ".conda") || strings.Contains(lower, ".tar.bz2")) &&
-			colon >= 0 && !(colon == 1 && windowsDrive(value))
+			colon >= 0 && !drive
 	}
+	if stripped := pySplitAnacondaToken(value); pyHasSchemeRe.MatchString(stripped) {
+		value = stripped
+	}
+	start = pyHasSchemeRe.FindStringIndex(value)
 	rest := strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(value[start[1]:])
 	netloc, path := rest, ""
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		netloc, path = rest[:end], rest[end:]
 	}
-	if end := strings.IndexAny(path, "?#"); end >= 0 {
+	if end := strings.IndexAny(path, "?#"); end >= 0 && !pyHasPackageExtension(value) {
 		path = path[:end]
 	}
 	if strings.ContainsAny(netloc, "[]") || !asciiOnly(netloc) {
@@ -632,6 +647,32 @@ func channelURLUndecided(value string) bool {
 		}
 	}
 	return percentDecodeRaises(path)
+}
+
+// pyHasPackageExtension reports whether conda's strip_pkg_extension finds an extension at the end
+// of value (conda/common/path/__init__.py at 26.11.0): `.conda` or `.tar.bz2` in any case, the
+// package extensions conda's own extractors register, or `.json`, `.json.zst` or `.msgpack.zst`
+// as written.
+func pyHasPackageExtension(value string) bool {
+	lower := strings.ToLower(value)
+	return strings.HasSuffix(lower, ".conda") || strings.HasSuffix(lower, ".tar.bz2") ||
+		strings.HasSuffix(value, ".json") || strings.HasSuffix(value, ".json.zst") ||
+		strings.HasSuffix(value, ".msgpack.zst")
+}
+
+// pyAnacondaTokenRe is where conda's split_anaconda_token finds a token (conda/common/url.py at
+// 26.11.0).
+var pyAnacondaTokenRe = regexp.MustCompile(`/t/([a-zA-Z0-9-]*)`)
+
+// pySplitAnacondaToken is the URL conda's split_anaconda_token returns (conda/common/url.py at
+// 26.11.0): the first `/t/<token>` removed, which can join what came before it to what follows,
+// and trailing slashes then removed.
+func pySplitAnacondaToken(url string) string {
+	match := pyAnacondaTokenRe.FindStringIndex(url)
+	if match == nil {
+		return url
+	}
+	return strings.TrimRight(url[:match[0]]+url[match[1]:], "/")
 }
 
 // asciiOnly reports whether text has only ASCII bytes.
