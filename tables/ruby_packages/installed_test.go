@@ -1051,6 +1051,78 @@ func TestARefusedExtensionsDirectoryNamedByBundlePathIsReported(t *testing.T) {
 	}
 }
 
+// TestARefusedExtensionsDirectoryIsReportedOnce: a gem directory whose gem needs a build marker
+// reports the refusal of its extensions directory, so a BUNDLE_PATH naming that directory, probed
+// later, finds the kept result and does not report it a second time.
+func TestARefusedExtensionsDirectoryIsReportedOnce(t *testing.T) {
+	gemDir := filepath.Join("vendor", "bundle", "ruby", "3.4.0")
+	extensions := filepath.Join(gemDir, extensionsDir)
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		gemfileLockFile:  minimalLock("rack", "3.0.0"),
+		bundleConfigFile: "---\nBUNDLE_PATH: \"" + filepath.ToSlash(extensions) + "\"\n"})
+	installGem(t, filepath.Join(project, gemDir), "json", "2.7.0", "ruby", true, false)
+	installGem(t, filepath.Join(project, extensions, "ruby", "3.4.0"), "nokogiri", "1.16.0", "ruby",
+		false, false)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	probes := 0
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == filepath.Join("web", extensions) {
+			probes++
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); !reflect.DeepEqual(got, []string{"json@2.7.0-ruby specifications",
+		"rack@3.0.0-ruby Gemfile.lock"}) {
+		t.Errorf("packages = %v", got)
+	}
+	var about []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			about = append(about, r["gem_dir"])
+		}
+		if r["package_name"] == "json" && (r["extension_built"] != "" || r["scan_complete"] != "0") {
+			t.Errorf("json extension_built %q, scan_complete %q, want NULL and 0", r["extension_built"],
+				r["scan_complete"])
+		}
+	}
+	if want := []string{filepath.Join(project, gemDir)}; !reflect.DeepEqual(about, want) {
+		t.Errorf("findings about %v, want %v", about, want)
+	}
+	if probes != 1 {
+		t.Errorf("extensions probed %d times, want 1", probes)
+	}
+}
+
+// TestAnExtensionsDirectoryReportedRefusedIsNotReadAsAbsent: a directory whose refusal a probe
+// already reported, read later as a gem directory's extensions directory, leaves extension_built
+// NULL and its gems incomplete, with no second row about it.
+func TestAnExtensionsDirectoryReportedRefusedIsNotReadAsAbsent(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0")
+	installGem(t, filepath.Join(home, rel), "json", "2.7.0", "ruby", true, false)
+	extensions := filepath.Join(rel, extensionsDir)
+	reader := homeReader(home, ownerID(), func() bool { return true })
+	reader.storage = func(dir string) (bool, *projectscan.Warning) {
+		if dir == extensions {
+			return false, &projectscan.Warning{Code: projectscan.WarnSourceUnreadable}
+		}
+		return true, nil
+	}
+	if _, finding, _ := reader.probe(extensions); finding == nil {
+		t.Fatal("the first probe gave no finding")
+	}
+	items, stopped := readGemDir(reader, rel)
+	if stopped || len(items) != 1 {
+		t.Fatalf("stopped %v, items %+v, want the json gem alone", stopped, items)
+	}
+	if item := items[0]; item.entry.Name != "json" || item.entry.ExtensionBuilt != "" || item.complete {
+		t.Errorf("item %+v, want json with extension_built NULL, incomplete", item)
+	}
+}
+
 // TestACancellationDuringARefusedProbeMarksTheProjectIncomplete: the budget is checked after a
 // storage probe that refuses its directory too, so a cancellation during the last probe of a
 // project marks its rows incomplete, and the refusal is still reported.
@@ -1106,7 +1178,7 @@ func TestBuiltExtensionDirsChecksTheBudgetBeforeEachProbe(t *testing.T) {
 		probed = append(probed, dir)
 		return true, nil
 	}
-	if _, _, stopped := builtExtensionDirs(reader, rel); !stopped || slices.Contains(probed, version) {
+	if _, _, _, stopped := builtExtensionDirs(reader, rel); !stopped || slices.Contains(probed, version) {
 		t.Errorf("stopped %v, probed %v, want a stop before %s", stopped, probed, version)
 	}
 }
