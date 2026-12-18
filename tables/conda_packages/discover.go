@@ -134,8 +134,11 @@ var systemLocations = func() (root string, rels []string, err error) {
 }
 
 // defaultSystemLocations are the base installations read outside every home, a root and a path
-// below it for each: the installers' all-users defaults, `/opt/<name>` (CONSTRUCT.md in
-// conda/constructor at 3.18.0) and the Docker images' /opt/conda on Linux, and on macOS the
+// below it for each: the shell installers' fallback when HOME is unset, `/opt/<name>` with the
+// installer's name lowercased (`${HOME:-/opt}/<name>` in constructor/shar.py in conda/constructor
+// at 3.18.0), for Anaconda, Miniconda, Miniforge and Mambaforge, whose installer miniforge built
+// for macOS and Linux until its deprecation (MINIFORGE_NAME in .github/workflows/ci.yml in
+// conda-forge/miniforge at 24.9.2-0), and the Docker images' /opt/conda on Linux, and on macOS the
 // Homebrew casks', `<prefix>/Caskroom/miniconda/base`, `<prefix>/Caskroom/miniforge/base` and
 // `<prefix>/anaconda3` (Casks/m/miniconda.rb, Casks/m/miniforge.rb and Casks/a/anaconda.rb in
 // Homebrew/homebrew-cask), for both Homebrew prefixes. On Windows they are the all-users
@@ -153,12 +156,13 @@ func defaultSystemLocations(goos string, programData func() (string, error)) (ro
 		root, rels := programDataLocations(dir)
 		return root, rels, nil
 	case "darwin":
-		return "/", []string{"opt/anaconda3", "opt/miniconda3", "opt/miniforge3",
+		return "/", []string{"opt/anaconda3", "opt/mambaforge", "opt/miniconda3", "opt/miniforge3",
 			"opt/homebrew/Caskroom/miniconda/base", "opt/homebrew/Caskroom/miniforge/base",
 			"opt/homebrew/anaconda3", "usr/local/Caskroom/miniconda/base",
 			"usr/local/Caskroom/miniforge/base", "usr/local/anaconda3"}, nil
 	}
-	return "/", []string{"opt/anaconda3", "opt/conda", "opt/miniconda3", "opt/miniforge3"}, nil
+	return "/", []string{"opt/anaconda3", "opt/conda", "opt/mambaforge", "opt/miniconda3",
+		"opt/miniforge3"}, nil
 }
 
 // programDataLocations splits the ProgramData known folder, such as `C:\ProgramData` or

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1778,6 +1779,23 @@ func TestProgramDataLocations(t *testing.T) {
 		root, rels := programDataLocations(dir)
 		if got := append([]string{root}, rels...); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %q, want %q", dir, got, want)
+		}
+	}
+}
+
+// TestTheUnixSystemLocationsAreTheInstallersOptDefaults: constructor's shell installers fall
+// back to `/opt/<name>` with the name lowercased, and miniforge built a Mambaforge installer for
+// macOS and Linux as well as Miniforge3.
+func TestTheUnixSystemLocationsAreTheInstallersOptDefaults(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		root, rels, err := defaultSystemLocations(goos, nil)
+		if err != nil || root != "/" {
+			t.Fatalf("%s: %q, %v, want /", goos, root, err)
+		}
+		for _, want := range []string{"opt/anaconda3", "opt/mambaforge", "opt/miniconda3", "opt/miniforge3"} {
+			if !slices.Contains(rels, want) {
+				t.Errorf("%s: %q, want %s", goos, rels, want)
+			}
 		}
 	}
 }
