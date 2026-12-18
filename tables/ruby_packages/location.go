@@ -204,11 +204,12 @@ func ipv6Literal(host string) bool {
 // `@` before the first colon, a single letter and a colon, which is a Windows drive, git's
 // scp-like `host:path` with no user, whose host of ASCII letters, digits, `-` and `.` Gem::URI
 // either reads as a scheme with no class of its own, which makes a Generic URI, or refuses as a
-// scheme with the InvalidURIError the filter rescues, or a lowercase http, https, ssh, git or file
-// scheme and `://`. A host that names a scheme Gem::URI has
-// a class for, in any case, is not read, as some of those classes raise other errors, such as
-// MailTo's InvalidComponentError for `mailto:`, which the filter does not rescue. Any other remote
-// is not decided.
+// scheme with the InvalidURIError the filter rescues, or an http, https, ssh, git or file scheme
+// in any case and `://`, as Gem::URI.for finds a scheme's class whatever its case, so `HTTPS://`
+// makes the same HTTPS URI as `https://`. A host that names another scheme Gem::URI has a class
+// for, in any case, is not read, as some of those classes raise other errors, such as MailTo's
+// InvalidComponentError for `mailto:`, which the filter does not rescue. Any other remote is not
+// decided.
 func gitRemoteModeled(remote string) bool {
 	colon := strings.IndexByte(remote, ':')
 	if localPath(remote) || strings.Contains(remote[:colon], "@") ||
@@ -220,7 +221,7 @@ func gitRemoteModeled(remote string) bool {
 		return true
 	}
 	scheme, _, found := strings.Cut(remote, "://")
-	return found && gitSchemes[scheme]
+	return found && gitSchemes[strings.ToLower(scheme)]
 }
 
 // uriSchemes are the schemes Gem::URI 4.1.2 has a class for (Gem::URI.scheme_list), in uppercase,

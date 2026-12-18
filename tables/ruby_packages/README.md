@@ -180,9 +180,9 @@ A GIT remote is read in these forms, where `credential_filtered_uri` either find
 - git's scp-like form, with an `@` before the first colon, such as `git@github.com:rack/rack.git`.
 - A single letter and a colon, a Windows drive, such as `c:/src/rack`.
 - A name of ASCII letters, digits, `-` and `.`, not empty, then a colon, when the name is not a scheme `Gem::URI` has a class for, `file`, `ftp`, `http`, `https`, `ldap`, `ldaps`, `mailto`, `ws` or `wss`, in any case. This is git's scp-like `host:path` with no user, such as `github.com:rack/rack.git` or `gitserver:/srv/rack.git`, and also a URL such as `SSH://host/rack.git`. `Gem::URI.for` builds a generic URI for a scheme with no class, which raises no error, and a name that is not a scheme, such as one starting with a digit, makes `Gem::URI` raise the `Gem::URI::InvalidURIError` that `credential_filtered_uri` rescues.
-- A lowercase `http`, `https`, `ssh`, `git` or `file` scheme and `://`.
+- An `http`, `https`, `ssh`, `git` or `file` scheme in any case and `://`, as `Gem::URI.for` finds a scheme's class whatever its case, so `HTTPS://github.com/rack/rack.git` is the same `HTTPS` URI as `https://github.com/rack/rack.git`. A scheme not in lowercase has its host withheld and counted in `values_unchecked` (see "URL allowlist").
 
-A GIT remote in another form, such as `mailto:x`, `ftp:repo.git`, `HTTPS://host/rack.git` or `svn+ssh://host/rack`, is not read, because `Gem::URI` raises `Gem::URI::InvalidComponentError` for some of the schemes it has a class for, such as `mailto:`, which `credential_filtered_uri` does not rescue, and this table does not port which.
+A GIT remote in another form, such as `mailto:x`, `ftp:repo.git`, `FTP://host/rack.git` or `svn+ssh://host/rack`, is not read, because `Gem::URI` raises `Gem::URI::InvalidComponentError` for some of the schemes it has a class for, such as `mailto:`, which `credential_filtered_uri` does not rescue, and this table does not port which.
 
 ## URL allowlist
 
