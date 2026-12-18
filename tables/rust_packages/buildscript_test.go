@@ -707,3 +707,42 @@ func TestAnExtractionOnOtherStorageIsNotRead(t *testing.T) {
 		}
 	}
 }
+
+// TestAnEarlierCopyReextractedDuringTheLaterReadWithholds: both copies say no build script when
+// each is read, but the sparse copy is extracted again with one while the git copy is read, so the
+// copies on disk differ. The sparse copy's `.cargo-ok` is checked again after the git copy is
+// read, so the package is withheld and counted rather than given the verdict of copies that were
+// never on disk together.
+func TestAnEarlierCopyReextractedDuringTheLaterReadWithholds(t *testing.T) {
+	home := t.TempDir()
+	noScript := map[string]string{
+		cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")}
+	sparse := extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, noScript)
+	extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, noScript)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	reextracted := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		gitManifest := filepath.Join(cratesIOSourceDirs[1], "demo-1.0.0", cargoManifestFile)
+		if !reextracted && strings.HasSuffix(file.Name(), gitManifest) {
+			reextracted = true
+			testutil.WriteFile(t, filepath.Join(sparse, cargoManifestFile),
+				generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n"))
+			testutil.WriteFile(t, filepath.Join(sparse, buildScriptFile), "fn main() {}\n")
+			// The new marker is written before the old one goes, so the two are distinct files on
+			// any filesystem, which a removal and a new file need not be.
+			marker := filepath.Join(sparse, cargoOKFile)
+			testutil.WriteFile(t, marker+".new", cargoOKContent)
+			if err := os.Rename(marker+".new", marker); err != nil {
+				t.Error(err)
+			}
+		}
+		return false, nil
+	}
+	lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+	readBuildManifests(testScope(home, 100), &lock)
+	if entry := lock.Entries[0]; !reextracted || entry.BuildKnown || !entry.buildWithheld || len(lock.manifestFindings) != 1 {
+		t.Errorf("reextracted %v, entry = %+v, findings = %v, want withheld and counted", reextracted, entry,
+			lock.manifestFindings)
+	}
+}

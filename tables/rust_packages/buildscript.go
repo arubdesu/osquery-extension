@@ -150,81 +150,112 @@ func cargoHomeReadable(scope projectscan.ProjectScope) bool {
 // Which copy Cargo builds depends on the protocol it uses for crates.io, which this table does
 // not read, so copies that give different verdicts are buildWithheld, and so is a package with a
 // copy that is buildWithheld or establishes nothing, whatever the other copy says. Only a package
-// with no copy is buildUnknown.
+// with no copy is buildUnknown. Each copy's `.cargo-ok` is checked once its own files are read,
+// so copies that agree are checked again, all but the last read, after the budget check, and one
+// whose `.cargo-ok` is no longer the same file is buildWithheld, as the verdicts compared may
+// never have been on disk together.
 func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, version string) (buildVerdict, bool) {
-	found, result := false, buildUnknown
+	result := buildUnknown
+	type copyMarker struct {
+		base   string
+		marker os.FileInfo
+	}
+	var read []copyMarker
 	for _, dir := range dirs {
-		verdict, present, stopped := extractedBuildVerdict(scope, dir, name, version)
+		verdict, marker, present, stopped := extractedBuildVerdict(scope, dir, name, version)
 		switch {
 		case stopped:
 			return buildUnknown, true
 		case !present:
 			continue
-		case verdict == buildUnknown, verdict == buildWithheld, found && verdict != result:
+		case verdict == buildUnknown, verdict == buildWithheld, len(read) > 0 && verdict != result:
 			return buildWithheld, false
 		}
-		found, result = true, verdict
+		result = verdict
+		read = append(read, copyMarker{base: extractionBase(dir, name, version), marker: marker})
+	}
+	for _, earlier := range read[:max(len(read)-1, 0)] {
+		if !scope.Continue() {
+			return buildUnknown, true
+		}
+		if !markerUnchanged(scope.Home, earlier.base, earlier.marker) {
+			return buildWithheld, false
+		}
 	}
 	return result, false
 }
 
+// extractionBase is the directory, relative to the home, Cargo extracts a package of the registry
+// source directory dir in.
+func extractionBase(dir, name, version string) string {
+	return filepath.Join(cargoHomeDir, filepath.FromSlash(registrySrcDir), dir, name+"-"+version)
+}
+
 // extractedBuildVerdict reads one package's extracted source in dir, reporting false in present
-// when it has no directory or no `.cargo-ok`. A directory on a network or userspace filesystem
-// the home is not on is not read and establishes nothing. A `.cargo-ok` with other content, which Cargo extracts again, or a
-// file that cannot be read, establishes nothing. So does an extraction whose `.cargo-ok` is not
+// when it has no directory or no `.cargo-ok`, and the identity its `.cargo-ok` had before its
+// bytes were read. A directory on a network or userspace filesystem the home is not on is not
+// read and establishes nothing. A `.cargo-ok` with other content, which Cargo extracts again, or
+// a file that cannot be read, establishes nothing. So does an extraction whose `.cargo-ok` is not
 // the same file after the last read as before its bytes were read, by its identity, size and
 // modification time: Cargo removes a package's directory before it extracts it again and writes a new
 // `.cargo-ok` with `create_new` only after the files (`unpack_package`), so the files read may be
 // from an extraction Cargo had not completed, even when the new `.cargo-ok` has the same bytes.
-func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version string) (verdict buildVerdict, present, stopped bool) {
-	base := filepath.Join(cargoHomeDir, filepath.FromSlash(registrySrcDir), dir, name+"-"+version)
+func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version string) (verdict buildVerdict, marker os.FileInfo, present, stopped bool) {
+	base := extractionBase(dir, name, version)
 	if !scope.Continue() {
-		return buildUnknown, false, true
+		return buildUnknown, nil, false, true
 	}
 	// The directory is probed before any file in it is opened, as a mount inside .cargo is not
 	// one the probe of .cargo sees: on a network or userspace filesystem the home is not on, the
 	// copy is not read and establishes nothing.
 	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, base)); storage {
 	case fsscan.ClassAbsent:
-		return buildUnknown, false, false
+		return buildUnknown, nil, false, false
 	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem, fsscan.ClassCloudPlaceholder:
 		if storage != scope.Storage || storage == fsscan.ClassCloudPlaceholder {
-			return buildUnknown, true, false
+			return buildUnknown, nil, true, false
 		}
 	}
 	if !scope.Continue() {
-		return buildUnknown, true, true
+		return buildUnknown, nil, true, true
 	}
 	// The identity is taken before the bytes are read, so a `.cargo-ok` replaced after the read
 	// differs from it at the last check rather than becoming the one compared.
 	marker, err := markerIdentity(scope.Home, base)
 	switch {
 	case fsscan.ClassifyError(err) == fsscan.ClassAbsent:
-		return buildUnknown, false, false
+		return buildUnknown, nil, false, false
 	case err != nil:
-		return buildUnknown, true, false
+		return buildUnknown, nil, true, false
 	}
 	if !scope.Continue() {
-		return buildUnknown, true, true
+		return buildUnknown, nil, true, true
 	}
 	ok, err := fsscan.ReadProjectFile(scope.Home, base, cargoOKFile,
 		seams.ReadOpts(int64(len(cargoOKContent)), scope.Owner))
 	if err != nil || string(ok) != cargoOKContent || !marker.Mode().IsRegular() ||
 		marker.Size() != int64(len(cargoOKContent)) {
-		return buildUnknown, true, false
+		return buildUnknown, nil, true, false
 	}
 	verdict, stopped = extractionVerdict(scope, base, name, version)
 	if stopped || verdict == buildUnknown || verdict == buildWithheld {
-		return buildUnknown, true, stopped
+		return buildUnknown, nil, true, stopped
 	}
 	if !scope.Continue() {
-		return buildUnknown, true, true
+		return buildUnknown, nil, true, true
 	}
-	if after, err := markerIdentity(scope.Home, base); err != nil || !os.SameFile(marker, after) ||
-		marker.Size() != after.Size() || !marker.ModTime().Equal(after.ModTime()) {
-		return buildUnknown, true, false
+	if !markerUnchanged(scope.Home, base, marker) {
+		return buildUnknown, nil, true, false
 	}
-	return verdict, true, false
+	return verdict, marker, true, false
+}
+
+// markerUnchanged reports whether the `.cargo-ok` in base is still the file marker describes, by
+// its identity, size and modification time.
+func markerUnchanged(home, base string, marker os.FileInfo) bool {
+	after, err := markerIdentity(home, base)
+	return err == nil && os.SameFile(marker, after) && marker.Size() == after.Size() &&
+		marker.ModTime().Equal(after.ModTime())
 }
 
 // markerIdentity opens the `.cargo-ok` in base, with links refused at every component as the
