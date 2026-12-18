@@ -263,7 +263,11 @@ func TestWithheldVerdictsAreIncompleteAndCounted(t *testing.T) {
 	extracted(t, home, 0, "agree", "1.0.0", cargoOKContent, manifest("agree", "build = false\n"))
 	extracted(t, home, 1, "agree", "1.0.0", cargoOKContent, manifest("agree", "build = false\n"))
 	extracted(t, home, 0, "differ", "1.0.0", cargoOKContent, manifest("differ", "build = false\n"))
-	extracted(t, home, 1, "differ", "1.0.0", cargoOKContent, manifest("differ", "build = \"build.rs\"\n"))
+	// The git copy has its build script, so each copy gives a value, and only their disagreement
+	// withholds the package.
+	differ := manifest("differ", "build = \"build.rs\"\n")
+	differ[buildScriptFile] = "fn main() {}\n"
+	extracted(t, home, 1, "differ", "1.0.0", cargoOKContent, differ)
 	extracted(t, home, 0, "metabuild", "1.0.0", cargoOKContent, manifest("metabuild", "metabuild = [\"helper\"]\n"))
 	extracted(t, home, 0, "procmacro", "1.0.0", cargoOKContent,
 		manifest("procmacro", "build = false\n[lib]\ncrate-type = [\"procmacro\"]\n"))
@@ -628,9 +632,9 @@ func TestAMarkerReplacedDuringTheReadsWithholds(t *testing.T) {
 	}
 }
 
-// TestAMarkerReplacedAfterItsReadWithholds: a `.cargo-ok` replaced by an incomplete one right
-// after its bytes were read differs from the identity taken before the read, so the package is
-// withheld and counted rather than compared with the replacement.
+// TestAMarkerReplacedAfterItsReadWithholds: a `.cargo-ok` replaced by another file with the same
+// bytes right after its bytes were read differs from the identity taken before the read, so the
+// package is withheld and counted rather than compared with the replacement.
 func TestAMarkerReplacedAfterItsReadWithholds(t *testing.T) {
 	home := t.TempDir()
 	base := extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
@@ -641,8 +645,10 @@ func TestAMarkerReplacedAfterItsReadWithholds(t *testing.T) {
 	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
 		if !replaced && strings.HasSuffix(file.Name(), filepath.Join("demo-1.0.0", cargoOKFile)) {
 			replaced = true
+			// The replacement has the same valid bytes, so only its identity tells it apart, which
+			// an identity taken after the read would not.
 			marker := filepath.Join(base, cargoOKFile)
-			testutil.WriteFile(t, marker+".new", "")
+			testutil.WriteFile(t, marker+".new", cargoOKContent)
 			if err := os.Rename(marker+".new", marker); err != nil {
 				t.Error(err)
 			}
