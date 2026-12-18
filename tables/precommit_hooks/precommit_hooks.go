@@ -102,9 +102,10 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 // kind and language columns. Each value comes from a constant in this package, and the check
 // makes that a fact rather than a claim.
 var (
-	allowedSourceFiles = map[string]struct{}{configFile: {}, fetchHeadFile: {}, headFile: {}}
-	allowedSources     = map[string]struct{}{sourceConfig: {}, sourceCache: {}}
-	allowedKinds       = map[string]struct{}{kindRemote: {}, kindGit: {}, kindFile: {},
+	allowedSourceFiles = map[string]struct{}{configFile: {}, fetchHeadFile: {}, headFile: {},
+		gitConfigFile: {}}
+	allowedSources = map[string]struct{}{sourceConfig: {}, sourceCache: {}}
+	allowedKinds   = map[string]struct{}{kindRemote: {}, kindGit: {}, kindFile: {},
 		kindLocal: {}, kindMeta: {}}
 )
 

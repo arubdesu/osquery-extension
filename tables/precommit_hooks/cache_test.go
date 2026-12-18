@@ -40,6 +40,13 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 		testutil.WriteFile(t, filepath.Join(clone, localRepoMarker), "")
 	}
 	if fetchHead != "" {
+		// `git remote add origin` wrote the location before the fetch named it in FETCH_HEAD.
+		note := strings.SplitN(strings.SplitN(fetchHead, "\n", 2)[0], "\t", 3)
+		location := note[len(note)-1]
+		if cut := strings.LastIndex(location, "' of "); cut >= 0 {
+			location = location[cut+len("' of "):]
+		}
+		testutil.WriteFile(t, filepath.Join(clone, ".git", "config"), originConfig(location))
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "FETCH_HEAD"), fetchHead)
 		// The fetch comes before the checkout, which writes HEAD's log.
 		setModTime(t, filepath.Join(clone, ".git", "FETCH_HEAD"), fetchTime)
@@ -65,6 +72,13 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 		testutil.WriteFile(t, filepath.Join(clone, environment, installStateV2File), "")
 	}
 	return clone
+}
+
+// originConfig is the .git/config `git init --template=` and `git remote add origin <url>` write.
+func originConfig(url string) string {
+	return "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n" +
+		"\tlogallrefupdates = true\n[remote \"origin\"]\n\turl = " + url +
+		"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
 }
 
 // fetchTime is when writeClone's FETCH_HEAD was last modified, before any file a test writes.
@@ -252,13 +266,14 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 		return func() bool { allowed--; return allowed >= 0 }
 	}
 	for reads, stage := range []string{".git is opened", "FETCH_HEAD is read",
-		".gitmodules is looked for", "HEAD's log is read", ".git/shallow is read", "HEAD is read"} {
+		".gitmodules is looked for", "HEAD's log is read", ".git/shallow is read", "HEAD is read",
+		".git/config is read"} {
 		if rows, stopped := cloneRows(scope(budget(reads)), "", cloneRel, maxRows+1); !stopped ||
 			len(rows) != 0 {
 			t.Errorf("rows = %+v, stopped %v, want no rows before %s", rows, stopped, stage)
 		}
 	}
-	rows, stopped := cloneRows(scope(budget(6)), "", cloneRel, maxRows+1)
+	rows, stopped := cloneRows(scope(budget(7)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
@@ -266,12 +281,12 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, cloneRel, "py_env-python3.9", "lib"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rows, stopped = cloneRows(scope(budget(11)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(12)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the listing", rows, stopped)
 	}
 	// .install_state_v1 is read only when Continue allows it after the .install_state_v2 probe.
-	rows, stopped = cloneRows(scope(budget(10)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(11)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the v1 read", rows, stopped)
 	}
@@ -307,8 +322,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 12 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 12 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 13 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 13 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -330,9 +345,9 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
 	// The store's probe and listing, the first clone's probe, listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow and HEAD, and its one environment's probe and install
-	// state are allowed.
-	allowed := 12
+	// .gitmodules, HEAD's log, .git/shallow, HEAD and .git/config, and its one environment's
+	// probe and install state are allowed.
+	allowed := 13
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -399,7 +414,9 @@ func TestCacheFindings(t *testing.T) {
 	malformed := writeClone(t, home, "repobbbbbbbb", "not a fetch head\n", commitA+"\n")
 	badHead := writeClone(t, home, "repocccccccc", shallowFetchHead, "garbage\n")
 	userinfo := writeClone(t, home, "repodddddddd",
-		commitA+"\t\t'v1 2' of ssh://alice@git.corp.example.com/hooks\n", commitA+"\n")
+		commitA+"\t\t'v1 2' of https://git.corp.example.com/hooks\n", commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(userinfo, ".git", "config"),
+		originConfig("https://alice:secret@git.corp.example.com/hooks"))
 	writeClone(t, home, "repoeeeeeeee", shallowFetchHead, commitA+"\n")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	byPath := map[string][]map[string]string{}
@@ -417,10 +434,12 @@ func TestCacheFindings(t *testing.T) {
 		}
 	}
 	got := byPath[userinfo]
-	if len(got) != 2 || got[0]["repo_kind"] != kindGit || got[0]["repo_host"] != "git.corp.example.com" ||
-		got[0]["rev"] != "" || got[0]["scan_complete"] != "0" ||
-		got[1]["warning"] != fetchHeadFile+": "+warnSentences[warnValuesDropped]+" [count=2]" {
-		t.Errorf("clone with a withheld user and a bad revision: rows = %v", got)
+	if len(got) != 3 || got[0]["repo_kind"] != kindRemote ||
+		got[0]["repo_host"] != "git.corp.example.com" || got[0]["rev"] != "" ||
+		got[0]["scan_complete"] != "0" ||
+		got[1]["warning"] != fetchHeadFile+": "+warnSentences[warnValuesDropped]+" [count=1]" ||
+		got[2]["warning"] != gitConfigFile+": "+warnSentences[warnValuesDropped]+" [count=1]" {
+		t.Errorf("clone with a credential in its location and a bad revision: rows = %v", got)
 	}
 	if len(hooks(rows)) != 2 {
 		t.Errorf("hooks = %v, want the clone with withheld values and the good clone", hooks(rows))
@@ -537,7 +556,7 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 		tildeVersion:    {"cache remote  0 ", incomplete},
 		relativeVersion: {"cache remote python 0 ", incomplete},
 		// A withheld location leaves the kind empty, and the clone is still listed.
-		longLocation: {"cache   0 ", "   0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
+		longLocation: {"cache   0 ", "   0 " + gitConfigFile + ": " + warnSentences[warnValuesDropped] +
 			" [count=1]"},
 		markerDirs:     {"cache remote python 0 ", incomplete},
 		juliaVersion:   {"cache remote  0 ", incomplete},
@@ -631,90 +650,78 @@ func TestASymlinkedCacheIsReported(t *testing.T) {
 	}
 }
 
-// TestParseFetchHead: the forms git writes, and what is refused.
+// TestParseFetchHead: the forms git writes, and what is refused. The locations are compared, not
+// reported, so only a revision is counted.
 func TestParseFetchHead(t *testing.T) {
 	for _, testCase := range []struct {
-		data, kind, host, rev string
-		dropped               int
-		ok                    bool
+		data, rev string
+		dropped   int
+		ok        bool
 	}{
-		{shallowFetchHead, kindRemote, "github.com", "v1.25.1", 0, true},
-		{commitA + "\t\tbranch 'main' of https://example.com/x\n", kindRemote, "example.com", "main", 0, true},
-		{commitA + "\t\tremote-tracking branch 'upstream/main' of https://example.com/x\n", kindRemote, "example.com", "refs/remotes/upstream/main", 0, true},
-		{commitA + "\t\t'" + commitA + "' of git@github.com:org/x\n", kindGit, "github.com", commitA, 0, true},
-		// git removes the user from an scp-like location (transport_anonymize_url in transport.c).
-		{commitA + "\t\ttag 'v1' of github.com:org/hooks\n", kindGit, "github.com", "v1", 0, true},
+		{shallowFetchHead, "v1.25.1", 0, true},
+		{commitA + "\t\tbranch 'main' of https://example.com/x\n", "main", 0, true},
+		{commitA + "\t\tremote-tracking branch 'upstream/main' of https://example.com/x\n", "refs/remotes/upstream/main", 0, true},
+		{commitA + "\t\t'" + commitA + "' of git@github.com:org/x\n", commitA, 0, true},
+		{commitA + "\t\ttag 'v1' of github.com:org/hooks\n", "v1", 0, true},
 		// git writes no note for HEAD.
-		{commitA + "\t\thttps://example.com/x\n", kindRemote, "example.com", "HEAD", 0, true},
-		{commitA + "\tnot-for-merge\thttps://example.com/x\n", kindRemote, "example.com", "", 0, true},
+		{commitA + "\t\thttps://example.com/x\n", "HEAD", 0, true},
+		{commitA + "\tnot-for-merge\thttps://example.com/x\n", "", 0, true},
 		// One for-merge line among tags, as a shallow fetch with remote.origin.tagOpt --tags
 		// writes, gives its revision, which cloneRows keeps only for a shallow clone.
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\tnot-for-merge\ttag 'v2' of https://example.com/x\n",
-			kindRemote, "example.com", "v1", 0, true},
+			"v1", 0, true},
 		{commitB + "\tnot-for-merge\ttag 'v2' of https://example.com/x\n" + commitA + "\t\tbranch 'main' of https://example.com/x\n",
-			kindRemote, "example.com", "main", 0, true},
+			"main", 0, true},
 		// Two for-merge lines give no revision.
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\t\ttag 'v2' of https://example.com/x\n",
-			kindRemote, "example.com", "", 0, true},
+			"", 0, true},
 		{commitA + "\t\ttag 'v1' of https://example.com/x\n" + commitB + "\t\ttag 'v2' of https://example.com/y\n",
-			"", "", "", 0, false},
-		{commitA + "\t\ttag 'v1' of local\n", "", "", "v1", 1, true},
+			"", 0, false},
+		{commitA + "\t\ttag 'v1' of local\n", "v1", 0, true},
 		// A fetch of every ref after a failed shallow fetch: the one branch is not-for-merge, and
 		// is not a revision pre-commit asked for.
-		{commitA + "\tnot-for-merge\tbranch 'main' of https://example.com/x\n", kindRemote, "example.com", "", 0, true},
+		{commitA + "\tnot-for-merge\tbranch 'main' of https://example.com/x\n", "", 0, true},
 		// A ref name with a `'` in it ends at the `' of ` after it. This one is outside the
-		// revision grammar, and the location is still read.
-		{commitA + "\t\ttag 'v1'x' of https://github.com/org/hooks.git\n", kindRemote, "github.com", "", 1, true},
-		// Two `' of ` leave the split unclear, so neither the revision nor the location is read.
-		{commitA + "\t\ttag 'v1' of x' of https://github.com/org/hooks.git\n", "", "", "", 2, true},
-		// On a not-for-merge line, or on several lines, only the location is not read.
-		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n", "", "", "", 1, true},
+		// revision grammar.
+		{commitA + "\t\ttag 'v1'x' of https://github.com/org/hooks.git\n", "", 1, true},
+		// Two `' of ` leave the split unclear, so the revision is not read.
+		{commitA + "\t\ttag 'v1' of x' of https://github.com/org/hooks.git\n", "", 1, true},
+		// On a not-for-merge line, or on several lines, nothing is counted.
+		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n", "", 0, true},
 		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/a' of b\n",
-			"", "", "", 1, true},
+			"", 0, true},
 		// Lines that end in different text name different locations.
 		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/c' of d\n",
-			"", "", "", 0, false},
+			"", 0, false},
 		// A clear location and an unclear line that ends in the same text, as a shallow fetch of
-		// HEAD with tags from a location with `' of ` in it writes, are one location, which is
-		// not read.
+		// HEAD with tags from a location with `' of ` in it writes, are one location.
 		{commitA + "\t\t/tmp/hooks' of backup\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of backup\n",
-			"", "", "HEAD", 1, true},
+			"HEAD", 0, true},
 		{commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of backup\n" + commitA + "\t\t/tmp/hooks' of backup\n",
-			"", "", "HEAD", 1, true},
+			"HEAD", 0, true},
 		// A clear location that does not end in an unclear line's text is another location.
 		{commitA + "\t\t/tmp/hooks' of a\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of b\n",
-			"", "", "", 0, false},
+			"", 0, false},
 		{commitA + "\t\t/tmp/b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of b\n",
-			"", "", "", 0, false},
-		// git writes http://hooks.example.git, and http://hooks.example.git/, as
-		// http://hooks.example, so a host that ends the location is not reported.
-		{commitA + "\t\tbranch 'main' of http://hooks.example\n", kindRemote, "", "main", 1, true},
-		{commitA + "\t\tbranch 'main' of ssh://hooks.example:2222\n", kindGit, "", "main", 1, true},
-		{commitA + "\t\tbranch 'main' of http://hooks.example/x\n", kindRemote, "hooks.example", "main", 0, true},
-		// git writes [git@example.com:2222]:org/repo as example.com:2222]:org/repo, and
-		// git@[example.com]:org/repo as [example.com]:org/repo, and a bracket withholds the host.
-		{commitA + "\t\tbranch 'main' of example.com:2222]:org/repo\n", kindGit, "", "main", 1, true},
-		{commitA + "\t\tbranch 'main' of 2001:db8::1]:org/repo\n", "", "", "main", 1, true},
-		{commitA + "\t\tbranch 'main' of [example.com]:org/repo\n", kindGit, "", "main", 1, true},
+			"", 0, false},
 		// git always writes a location.
-		{commitA + "\t\ttag 'v1' of \n", "", "", "", 0, false},
-		{commitA + "\t\t\n", "", "", "", 0, false},
-		{"", "", "", "", 0, false},
+		{commitA + "\t\ttag 'v1' of \n", "", 0, false},
+		{commitA + "\t\t\n", "", 0, false},
+		{"", "", 0, false},
 		// git ends each line with one line feed, so a blank line, a final one included, is not
 		// git's form.
-		{shallowFetchHead + "\n", "", "", "", 0, false},
-		{commitA + "\t\ttag 'v1' of https://example.com/x\n\n" + commitA + "\tnot-for-merge\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
+		{shallowFetchHead + "\n", "", 0, false},
+		{commitA + "\t\ttag 'v1' of https://example.com/x\n\n" + commitA + "\tnot-for-merge\ttag 'v1' of https://example.com/x\n", "", 0, false},
 		// A last line with no line feed was cut short, here inside the location.
-		{commitA + "\t\ttag 'v1' of https://example.com/ho", "", "", "", 0, false},
-		{strings.TrimSuffix(shallowFetchHead, "\n"), "", "", "", 0, false},
-		{commitA + " tag 'v1' of https://example.com/x\n", "", "", "", 0, false},
-		{strings.ToUpper(commitA) + "\t\ttag 'v1' of https://example.com/x\n", "", "", "", 0, false},
+		{commitA + "\t\ttag 'v1' of https://example.com/ho", "", 0, false},
+		{strings.TrimSuffix(shallowFetchHead, "\n"), "", 0, false},
+		{commitA + " tag 'v1' of https://example.com/x\n", "", 0, false},
+		{strings.ToUpper(commitA) + "\t\ttag 'v1' of https://example.com/x\n", "", 0, false},
 	} {
 		record, ok := parseFetchHead([]byte(testCase.data))
-		if ok != testCase.ok || record.kind != testCase.kind || record.host != testCase.host ||
-			record.rev != testCase.rev || record.dropped != testCase.dropped {
-			t.Errorf("parseFetchHead(%q) = %+v, %v; want %s %q %q %d %v", testCase.data, record, ok,
-				testCase.kind, testCase.host, testCase.rev, testCase.dropped, testCase.ok)
+		if ok != testCase.ok || record.rev != testCase.rev || record.dropped != testCase.dropped {
+			t.Errorf("parseFetchHead(%q) = %+v, %v; want %q %d %v", testCase.data, record, ok,
+				testCase.rev, testCase.dropped, testCase.ok)
 		}
 	}
 }
@@ -869,7 +876,120 @@ func TestALaterFetchGivesNoRevision(t *testing.T) {
 	}
 }
 
-// TestAFetchRecordKeepsOnlyItsValues: the host and revision a FETCH_HEAD gives do not keep the
+// TestAReflogRewriteAfterALaterFetchGivesNoRevision: `git reflog expire` rewrites HEAD's log
+// with a new modification time and the entry's own time, so a later fetch whose FETCH_HEAD is
+// older than the rewritten log but newer than the second the checkout entry records gives no
+// revision.
+func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	installed := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
+	rewritten := writeClone(t, home, "repobbbbbbbb", strings.Replace(shallowFetchHead, "v1.25.1",
+		"v2", 1), commitA+"\n")
+	logFile := filepath.Join(".git", "logs", "HEAD")
+	// checkoutEntry records 1700000000, the second of fetchTime.
+	setModTime(t, filepath.Join(installed, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second/2))
+	setModTime(t, filepath.Join(installed, logFile), fetchTime.Add(time.Second*3/4))
+	setModTime(t, filepath.Join(rewritten, ".git", "FETCH_HEAD"), fetchTime.Add(24*time.Hour))
+	setModTime(t, filepath.Join(rewritten, logFile), fetchTime.Add(48*time.Hour))
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
+			" "+r["warning"])
+	}
+	withheld := []string{" 0 ", " 0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
+		" [count=1]"}
+	for clone, want := range map[string][]string{installed: {"v1.25.1 1 "}, rewritten: withheld} {
+		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
+// TestTheForMergeObjectIsTheCommitCheckedOut: FETCH_HEAD's line for merge must name the commit
+// HEAD names, so a tag at another object, an annotated tag's object included, gives no revision
+// even when every other file has the shallow clone's layout.
+func TestTheForMergeObjectIsTheCommitCheckedOut(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	other := writeClone(t, home, "repoaaaaaaaa", commitB+"\t\ttag 'v2' of https://example.com/x\n",
+		commitA+"\n")
+	var rows []string
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		if r["cache_path"] == other {
+			rows = append(rows, r["rev"]+" "+r["commit_id"]+" "+r["scan_complete"]+" "+r["warning"])
+		}
+	}
+	want := []string{" " + commitA + " 0 ", "  0 " + fetchHeadFile + ": " +
+		warnSentences[warnValuesDropped] + " [count=1]"}
+	if strings.Join(rows, "|") != strings.Join(want, "|") {
+		t.Errorf("rows = %q, want %q", rows, want)
+	}
+}
+
+// TestTheLocationIsTheOneCloned: repo_kind and repo_host come from the url `git remote add
+// origin` wrote in .git/config, so a later fetch from another location, which rewrites only
+// FETCH_HEAD, does not change them, and a .git/config not in the form git init and git remote
+// add write withholds them.
+func TestTheLocationIsTheOneCloned(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	refetched := writeClone(t, home, "repoaaaaaaaa", commitA+
+		"\t\ttag 'v2' of http://127.0.0.1:45035/source/.git\n", commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(refetched, ".git", "config"),
+		originConfig("file:///srv/source"))
+	setModTime(t, filepath.Join(refetched, ".git", "FETCH_HEAD"), fetchTime.Add(time.Hour))
+	unreadable := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
+	if err := os.Remove(filepath.Join(unreadable, ".git", "config")); err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		rows = append(rows, filepath.Base(r["cache_path"])+" "+r["repo_kind"]+" "+r["repo_host"]+
+			" "+r["rev"]+" "+r["scan_complete"]+" "+r["warning"])
+	}
+	want := []string{"repoaaaaaaaa file   0 ", "repoaaaaaaaa    0 " + fetchHeadFile + ": " +
+		warnSentences[warnValuesDropped] + " [count=1]", "repobbbbbbbb   v1.25.1 0 ",
+		"repobbbbbbbb    0 " + gitConfigFile + ": " + warnSentences[warnValuesDropped] + " [count=1]"}
+	if strings.Join(rows, "|") != strings.Join(want, "|") {
+		t.Errorf("rows = %q\nwant %q", rows, want)
+	}
+}
+
+// TestOriginURL: the url of the one origin section, only in the form git remote add writes it.
+func TestOriginURL(t *testing.T) {
+	plain := originConfig("https://example.com/x")
+	for _, testCase := range []struct {
+		name, text, url string
+	}{
+		{"as written", plain, "https://example.com/x"},
+		{"CR LF", strings.ReplaceAll(plain, "\n", "\r\n"), "https://example.com/x"},
+		{"another remote", plain + "[remote \"upstream\"]\n\turl = https://other.example/x\n", "https://example.com/x"},
+		{"a submodule", plain + "[submodule \"lib\"]\n\turl = https://other.example/lib\n", "https://example.com/x"},
+		{"a comment", "# note\n" + plain, "https://example.com/x"},
+		{"no remote", "[core]\n\tbare = false\n", ""},
+		{"a second url", plain + "[remote \"origin\"]\n\turl = https://other.example/x\n", ""},
+		{"a second url line", strings.Replace(plain, "\tfetch", "\turl = https://other.example/x\n\tfetch", 1), ""},
+		{"tagOpt", plain + "\ttagOpt = --tags\n", ""},
+		{"pushurl", plain + "\tpushurl = https://other.example/x\n", ""},
+		{"a capitalized section", strings.Replace(plain, "[remote", "[Remote", 1), ""},
+		{"the older spelling", strings.Replace(plain, "[remote \"origin\"]", "[remote.origin]", 1), ""},
+		{"a key after the header", strings.Replace(plain, "[remote \"origin\"]", "[remote \"origin\"] url = x", 1), ""},
+		{"insteadOf", plain + "[url \"https://other.example/\"]\n\tinsteadOf = https://example.com/\n", ""},
+		{"an include", plain + "[include]\n\tpath = other\n", ""},
+		{"includeIf", plain + "[includeIf \"gitdir:/x/\"]\n\tpath = other\n", ""},
+		{"a continued line", strings.Replace(plain, "/x\n", "/x\\\n", 1), ""},
+		{"a quoted value", originConfig("\"https://example.com/x#y\""), ""},
+		{"an escape", originConfig("https://example.com/x\\ty"), ""},
+		{"spaced differently", strings.Replace(plain, "\turl = ", "\turl=", 1), ""},
+		{"an uppercase key", strings.Replace(plain, "\turl = ", "\tURL = ", 1), ""},
+		{"empty", originConfig(""), ""},
+	} {
+		url, ok := originURL(testCase.text)
+		if url != testCase.url && ok || ok != (testCase.url != "") {
+			t.Errorf("%s: originURL = %q, %v; want %q", testCase.name, url, ok, testCase.url)
+		}
+	}
+}
+
+// TestAFetchRecordKeepsOnlyItsValues: the revision and objects a FETCH_HEAD gives do not keep the
 // file in memory, so 16 records of a 450 KB file retain less than one copy of it.
 func TestAFetchRecordKeepsOnlyItsValues(t *testing.T) {
 	var text strings.Builder
@@ -888,8 +1008,8 @@ func TestAFetchRecordKeepsOnlyItsValues(t *testing.T) {
 	}
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	if records[0].host != "example.com" {
-		t.Fatalf("record = %+v, want host example.com", records[0])
+	if records[0].rev != "v0" {
+		t.Fatalf("record = %+v, want rev v0", records[0])
 	}
 	if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > int64(len(data)) {
 		t.Errorf("16 records retain %d bytes, want under %d", retained, len(data))
@@ -1010,10 +1130,10 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 		t.Errorf("cap 1: rows = %q, want %q", got, want)
 	}
 	// The store's probe and listing, and for each clone its probe, its listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow, HEAD and its environments' probes and install
-	// states: the first clone's one, and the second clone's first.
-	if reads != 22 {
-		t.Errorf("cap 1: %d reads, want 22", reads)
+	// .gitmodules, HEAD's log, .git/shallow, HEAD, .git/config and its environments' probes and
+	// install states: the first clone's one, and the second clone's first.
+	if reads != 24 {
+		t.Errorf("cap 1: %d reads, want 24", reads)
 	}
 
 }

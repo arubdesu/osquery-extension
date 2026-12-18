@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,12 +27,12 @@ import (
 // clone instead, and the README gives the ATC configuration and the join on the clone's path.
 // Store.clone runs
 // `git init`, `git remote add origin <repo>`, `git fetch origin <rev> --depth=1` and
-// `git checkout FETCH_HEAD`, so .git/FETCH_HEAD records the location and the revision fetched and
-// .git/HEAD the commit checked out. When the shallow fetch fails, pre-commit fetches every branch
+// `git checkout FETCH_HEAD`, so .git/config records the location as the configuration wrote it,
+// .git/FETCH_HEAD the revision fetched and .git/HEAD the commit checked out. When the shallow fetch fails, pre-commit fetches every branch
 // and tag and checks out the revision, and FETCH_HEAD then lists every ref fetched, each
 // not-for-merge unless the account's git configuration names one to merge, so the revision is
-// reported only when the clone's files show the shallow clone. Both are git's view: an insteadOf rewrite
-// changes the location, and git names a ref such as refs/heads/main as main. Store.make_local creates the directory for `repo: local` hooks that need an
+// reported only when the clone's files show the shallow clone. git names a ref such as
+// refs/heads/main as main. Store.make_local creates the directory for `repo: local` hooks that need an
 // environment, with no .git.
 //
 // Each hook environment is a directory in the clone named <ENVIRONMENT_DIR>-<language_version>
@@ -93,7 +94,7 @@ var (
 	// stores for a branch: `fetch` and its arguments, then the action.
 	shallowFetchMessageRe = regexp.MustCompile(`^fetch origin ([^ ]+) --depth=1: storing head$`)
 	// A reflog entry before its tab: the old and new object, the identity, the time and zone.
-	reflogFieldsRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) .* [0-9]+ [+-][0-9]{4}$`)
+	reflogFieldsRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) .* ([0-9]+) [+-][0-9]{4}$`)
 )
 
 // environmentDirs maps each ENVIRONMENT_DIR in pre_commit/languages/*.py at 4.7.0 to its language.
@@ -247,8 +248,8 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // CachePath. A finding about one of its files is a row too, and the clone's rows read
 // scan_complete = 0. A clone whose git files pre-commit and git would not have written lists
 // nothing. scope.Continue is called before .git is opened and before FETCH_HEAD, .gitmodules,
-// HEAD's log, the shallow fetch's other files (shallowFetchRecorded), setup.py and HEAD are read,
-// and a clone it stops there has no rows. It is called
+// HEAD's log, the shallow fetch's other files (shallowFetchRecorded), setup.py, HEAD and
+// .git/config are read, and a clone it stops there has no rows. It is called
 // again before each environment directory's storage check, its install state, its .install_state_v1 after no
 // .install_state_v2 was found, and the listing of an environment with no install state whose
 // language takes any version (anyVersion),
@@ -335,7 +336,7 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		return append(findings, note(fetchHeadFile, *finding)...), false
 	}
 	if entry.RepoKind != kindLocal {
-		checkedOut := ""
+		checkedOut, checkoutTime := "", int64(0)
 		if fetched.rev != "" && fetched.shallowShape {
 			if !scope.Continue() {
 				return nil, true
@@ -344,13 +345,13 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 				if !scope.Continue() {
 					return nil, true
 				}
-				checkedOut = readCheckoutLog(home, owner, cloneRel)
+				checkedOut, checkoutTime = readCheckoutLog(home, owner, cloneRel)
 			}
 			if checkedOut != "" {
 				if !scope.Continue() {
 					return nil, true
 				}
-				if !shallowFetchRecorded(home, owner, cloneRel, checkedOut, fetched) {
+				if !shallowFetchRecorded(home, owner, cloneRel, checkedOut, checkoutTime, fetched) {
 					checkedOut = ""
 				}
 			}
@@ -370,11 +371,19 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 			fetched.rev = ""
 			fetched.dropped++
 		}
-		entry.RepoKind, entry.RepoHost, entry.Rev, entry.Commit = fetched.kind, fetched.host,
+		if !scope.Continue() {
+			return nil, true
+		}
+		origin, clean := readOrigin(home, owner, cloneRel)
+		entry.RepoKind, entry.RepoHost, entry.Rev, entry.Commit = origin.Kind, origin.Host,
 			fetched.rev, commit
 		if fetched.dropped > 0 {
 			findings = append(findings, note(fetchHeadFile, projectscan.Warning{
 				Code: warnValuesDropped, Count: fetched.dropped})...)
+		}
+		if !clean {
+			findings = append(findings, note(gitConfigFile, projectscan.Warning{
+				Code: warnValuesDropped, Count: 1})...)
 		}
 	}
 	dropped, unread, capped := 0, false, false
@@ -469,8 +478,9 @@ func hasSubmodules(home, cloneRel string) bool {
 	return true
 }
 
-// readCheckoutLog returns the commit HEAD's log records when it has exactly one entry and that
-// entry is the `git checkout FETCH_HEAD` of pre-commit's shallow clone, or "". git writes the
+// readCheckoutLog returns the commit HEAD's log records, and the time in seconds since the epoch
+// the entry records, when it has exactly one entry and that entry is the `git checkout FETCH_HEAD`
+// of pre-commit's shallow clone, or "" and 0. git writes the
 // entry as the old and new object, the identity and time, a tab and `checkout: moving from <old>
 // to FETCH_HEAD` (update_refs_for_switch in builtin/checkout.c), and `git init` and `git fetch`
 // write none to HEAD's log. In a new clone HEAD names a branch with no commit yet, so the old
@@ -479,42 +489,55 @@ func hasSubmodules(home, cloneRel string) bool {
 // revision rather than FETCH_HEAD, except for `rev: FETCH_HEAD`, which shallowFetchRecorded
 // rules out. A clone whose git keeps no log for HEAD (core.logAllRefUpdates) or keeps it in
 // reftable has none.
-func readCheckoutLog(home, owner, cloneRel string) string {
+func readCheckoutLog(home, owner, cloneRel string) (string, int64) {
 	data, err := fsscan.ReadProjectFile(home, cloneRel, headLogFile,
 		seams.ReadOpts(maxHeadLogSize, owner))
 	if err != nil {
-		return ""
+		return "", 0
 	}
-	old, commit, message, ok := singleReflogEntry(data)
-	if !ok || strings.Trim(old, "0") != "" {
-		return ""
+	entry, ok := singleReflogEntry(data)
+	if !ok || strings.Trim(entry.old, "0") != "" {
+		return "", 0
 	}
-	match := checkoutFetchHeadRe.FindStringSubmatch(message)
+	match := checkoutFetchHeadRe.FindStringSubmatch(entry.message)
 	if match == nil || !validRefName("refs/heads/"+match[1]) {
-		return ""
+		return "", 0
 	}
-	return commit
+	return entry.updated, entry.when
+}
+
+// reflogEntry is one entry of a reflog: the old and new object, the time in seconds since the
+// epoch, and the message.
+type reflogEntry struct {
+	old, updated, message string
+	when                  int64
 }
 
 // singleReflogEntry reads a reflog with exactly one entry, as git writes it (log_ref_write_fd in
 // refs/files-backend.c): the old and new object, the identity, the time and zone, a tab and the
 // message, and a line feed. git turns every run of white space in the message into one space
 // (copy_reflog_msg in refs.c), so the message is the text after the last tab, and a tab before it
-// is part of the identity, which keeps a tab in the name.
-func singleReflogEntry(data []byte) (old, updated, message string, ok bool) {
-	entry, found := bytes.CutSuffix(data, []byte("\n"))
-	if !found || bytes.ContainsAny(entry, "\n\r") {
-		return "", "", "", false
+// is part of the identity, which keeps a tab in the name. A time past what an int64 holds is not
+// git's form.
+func singleReflogEntry(data []byte) (reflogEntry, bool) {
+	line, found := bytes.CutSuffix(data, []byte("\n"))
+	if !found || bytes.ContainsAny(line, "\n\r") {
+		return reflogEntry{}, false
 	}
-	cut := bytes.LastIndexByte(entry, '\t')
+	cut := bytes.LastIndexByte(line, '\t')
 	if cut < 0 {
-		return "", "", "", false
+		return reflogEntry{}, false
 	}
-	match := reflogFieldsRe.FindSubmatch(entry[:cut])
+	match := reflogFieldsRe.FindSubmatch(line[:cut])
 	if match == nil || len(match[1]) != len(match[2]) {
-		return "", "", "", false
+		return reflogEntry{}, false
 	}
-	return string(match[1]), string(match[2]), string(entry[cut+1:]), true
+	when, err := strconv.ParseInt(string(match[3]), 10, 64)
+	if err != nil {
+		return reflogEntry{}, false
+	}
+	return reflogEntry{old: string(match[1]), updated: string(match[2]),
+		message: string(line[cut+1:]), when: when}, true
 }
 
 // shallowFetchRecorded reports whether a clone holds what only a `git fetch origin <rev>
@@ -534,11 +557,18 @@ func singleReflogEntry(data []byte) (old, updated, message string, ok bool) {
 // case these files do not tell apart is a remote with no branch, an account git configuration
 // whose branch.<name>.merge names a tag, and a checkout that moved HEAD and then failed, for
 // example in a post-checkout hook, then succeeded at the same commit after the fetch of every
-// ref. FETCH_HEAD must also have been written before HEAD's log (fetchedBeforeCheckout).
-func shallowFetchRecorded(home, owner, cloneRel, commit string, fetched fetchRecord) bool {
+// ref. FETCH_HEAD's line for merge must also name the commit checked out, which rules out an
+// annotated tag, whose line names the tag object, and FETCH_HEAD must have been written before
+// HEAD's log (fetchedBeforeCheckout), checkedAt being the time the checkout entry records.
+func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
+	fetched fetchRecord) bool {
+	if fetched.mergeObject != commit {
+		return false
+	}
 	opts := seams.ReadOpts(maxShallowSize, owner)
 	shallow, err := fsscan.ReadProjectFile(home, cloneRel, shallowFile, opts)
-	if err != nil || string(shallow) != commit+"\n" || !fetchedBeforeCheckout(home, cloneRel) {
+	if err != nil || string(shallow) != commit+"\n" ||
+		!fetchedBeforeCheckout(home, cloneRel, checkedAt) {
 		return false
 	}
 	if fetched.mergeBranch == "" {
@@ -557,11 +587,11 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, fetched fetchRec
 	if err != nil {
 		return false
 	}
-	old, updated, message, ok := singleReflogEntry(data)
-	if !ok || strings.Trim(old, "0") != "" || updated != fetched.mergeObject {
+	entry, ok := singleReflogEntry(data)
+	if !ok || strings.Trim(entry.old, "0") != "" || entry.updated != fetched.mergeObject {
 		return false
 	}
-	match := shallowFetchMessageRe.FindStringSubmatch(message)
+	match := shallowFetchMessageRe.FindStringSubmatch(entry.message)
 	if match == nil {
 		return false
 	}
@@ -572,18 +602,22 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, fetched fetchRec
 	return false
 }
 
-// fetchedBeforeCheckout reports whether FETCH_HEAD was last modified before HEAD's log, as in
-// pre-commit's shallow clone, whose `git checkout FETCH_HEAD` follows the fetch. pre-commit never
-// fetches into a clone that exists (Store._new_repo in pre_commit/store.py), but a `git fetch` run
-// in it later rewrites FETCH_HEAD, and one of another tag at the commit checked out, of that
-// commit or of HEAD changes nothing else these checks read: HEAD, its log and .git/shallow keep
-// the same contents, and git keeps no log for a tag. FETCH_HEAD would then name a revision that
-// was not the one installed. The file times are the only record of the order, so two equal times,
-// which a file system that keeps times to the second can give, or a time that cannot be read,
-// leave it undecided.
-func fetchedBeforeCheckout(home, cloneRel string) bool {
+// fetchedBeforeCheckout reports whether FETCH_HEAD was last modified before HEAD's log and no
+// later than the second the checkout entry records, checkedAt, as in pre-commit's shallow clone,
+// whose `git checkout FETCH_HEAD` follows the fetch. pre-commit never fetches into a clone that
+// exists (Store._new_repo in pre_commit/store.py), but a `git fetch` run in it later rewrites
+// FETCH_HEAD, and one of another tag at the commit checked out, of that commit or of HEAD changes
+// nothing else these checks read: HEAD, its log and .git/shallow keep the same contents, and git
+// keeps no log for a tag. FETCH_HEAD would then name a revision that was not the one installed.
+// `git reflog expire`, which `git gc` runs, rewrites HEAD's log with the entries it keeps and a
+// new modification time (files_reflog_expire in refs/files-backend.c), so the log's own time can
+// follow a later fetch, and the time inside the entry, which the rewrite copies, bounds the fetch
+// too. git records that time in whole seconds, so a FETCH_HEAD modified in the same second
+// passes that bound. Two equal modification times, which a file system that keeps times to the
+// second can give, or a time that cannot be read, leave the order undecided.
+func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64) bool {
 	fetchTime, ok := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
-	if !ok {
+	if !ok || fetchTime.Unix() > checkedAt {
 		return false
 	}
 	logTime, ok := modTime(home, filepath.Join(cloneRel, headLogFile))
@@ -629,6 +663,121 @@ func hasLocalRemote(home, owner, cloneRel string) bool {
 	}
 	return bytes.Contains(data, []byte("\n[remote \"origin\"]\n\turl = <<unknown>>\n")) ||
 		bytes.HasPrefix(data, []byte("[remote \"origin\"]\n\turl = <<unknown>>\n"))
+}
+
+// readOrigin returns the kind and host of the location a clone's .git/config gives the remote
+// origin, and clean is false when either is left out. pre-commit 4.7.0's git.init_repo runs `git
+// init --template=` and `git remote add origin <repo>`, with a directory made absolute, before any
+// fetch, and nothing pre-commit runs later writes the location again. `git remote add` writes the
+// section `[remote "origin"]` and the lines `\turl = <repo>` and `\tfetch =
+// +refs/heads/*:refs/remotes/origin/*`, so this is the location as the configuration wrote it,
+// before any url.<base>.insteadOf rewrite. A later `git fetch` names its location in FETCH_HEAD
+// only, so FETCH_HEAD can name another location than the one cloned, and is not read for it. The
+// location is withheld when the file is not in that form: any origin key but those two, or a
+// second url, an origin section written again or in another spelling, a `url`, `include` or
+// `includeIf` section, which can change the location git uses, a line continued with a backslash,
+// or a value git would have quoted or escaped. git writes a value in quotes when it starts or ends
+// with a space or has `;` or `#`, and escapes `"`, `\`, a tab and a line feed (write_pair in
+// config.c), so a value with any of those, or with a quote, is withheld rather than unquoted. A
+// file that cannot be read withholds the location too.
+func readOrigin(home, owner, cloneRel string) (location, bool) {
+	data, err := fsscan.ReadProjectFile(home, cloneRel, gitConfigFile,
+		seams.ReadOpts(maxGitConfigSize, owner))
+	if err != nil {
+		return location{}, false
+	}
+	url, ok := originURL(string(data))
+	if !ok || url == repoLocal || url == repoMeta {
+		return location{}, false
+	}
+	found, clean := repoLocation(url)
+	if found.Kind == "" || found.Kind == kindLocal || found.Kind == kindMeta {
+		return location{}, false
+	}
+	return location{Kind: found.Kind, Host: strings.Clone(found.Host)}, clean
+}
+
+// originURL returns the url of the one `[remote "origin"]` section in a git configuration in the
+// form `git remote add` writes it (readOrigin), or false.
+func originURL(text string) (string, bool) {
+	url, origins, inOrigin := "", 0, false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasSuffix(trimmed, "\\") {
+			return "", false
+		}
+		switch {
+		case trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';':
+			continue
+		case trimmed[0] == '[':
+			name, subsection, ok := sectionOf(trimmed)
+			if !ok {
+				return "", false
+			}
+			switch strings.ToLower(name) {
+			case "url", "include", "includeif":
+				return "", false
+			case "remote":
+				inOrigin = strings.EqualFold(subsection, "origin")
+				if inOrigin {
+					if origins++; trimmed != `[remote "origin"]` {
+						return "", false
+					}
+				}
+				continue
+			}
+			inOrigin = false
+		case inOrigin:
+			key := strings.ToLower(strings.TrimRight(trimmed[:keyEnd(trimmed)], " \t"))
+			switch {
+			case key == "fetch":
+			case key == "url" && url == "" && strings.HasPrefix(line, "\turl = "):
+				url = strings.TrimPrefix(line, "\turl = ")
+				if url == "" || strings.ContainsAny(url, "\"\\;#\t") || url[0] == ' ' ||
+					url[len(url)-1] == ' ' {
+					return "", false
+				}
+			default:
+				return "", false
+			}
+		}
+	}
+	return url, origins == 1 && url != ""
+}
+
+// keyEnd returns the offset in a configuration line where its key ends: at `=`, or the end.
+func keyEnd(line string) int {
+	if end := strings.IndexByte(line, '='); end >= 0 {
+		return end
+	}
+	return len(line)
+}
+
+// sectionOf reads a git configuration section header that starts a line, `[name]`, `[name
+// "subsection"]` or the older `[name.subsection]`, with nothing but a comment after it, and
+// returns its name and subsection. A subsection with a backslash or a quote in it is refused.
+func sectionOf(line string) (name, subsection string, ok bool) {
+	end := strings.IndexByte(line, ']')
+	if end < 0 {
+		return "", "", false
+	}
+	if rest := strings.TrimLeft(line[end+1:], " \t"); rest != "" && rest[0] != '#' &&
+		rest[0] != ';' {
+		return "", "", false
+	}
+	inner := line[1:end]
+	if before, quoted, spaced := strings.Cut(inner, " "); spaced {
+		quoted = strings.TrimLeft(quoted, " \t")
+		inside, found := strings.CutPrefix(quoted, `"`)
+		inside, closed := strings.CutSuffix(inside, `"`)
+		if !found || !closed || strings.ContainsAny(inside, "\"\\") {
+			return "", "", false
+		}
+		return before, inside, true
+	}
+	name, subsection, _ = strings.Cut(inner, ".")
+	return name, subsection, true
 }
 
 // environmentOf reads a directory name in a clone as a hook environment: a known
@@ -751,9 +900,9 @@ const maxJSONDepth = 100
 
 // fetchRecord is what one clone's FETCH_HEAD records.
 type fetchRecord struct {
-	kind, host, rev string
-	// dropped counts values not reported: a revision outside its grammar, or a location with
-	// something that could be a credential or a host this table does not report.
+	rev string
+	// dropped counts a revision not reported: outside its grammar, or in a note that cannot be
+	// split. The location comes from .git/config (readOrigin), so FETCH_HEAD's is compared only.
 	dropped int
 	// shallowShape is true when FETCH_HEAD is in the form a shallow fetch of one revision writes:
 	// one line for merge and only tags besides it. mergeObject is the object of the line for
@@ -789,10 +938,8 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 // only the text after the last, which is compared with the other such lines and must end each
 // clear line's location. git writes the note as `branch '<name>' of `,
 // `tag '<name>' of ` or `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
-// for `rev: HEAD` (store_updated_refs in builtin/fetch.c). git removes the user information from
-// the location it writes (transport_anonymize_url), and writes a line break in it as `\n`. A host
-// that ends the location is not reported (endsAtHost), and a location with a bracket has no host
-// (repoLocation).
+// for `rev: HEAD` (store_updated_refs in builtin/fetch.c). The locations are compared and not
+// reported, as a later fetch can name another one (readOrigin).
 func parseFetchHead(data []byte) (fetchRecord, bool) {
 	// git ends every line with a line feed (append_fetch_head in builtin/fetch.c), so a file
 	// without one at the end was cut short.
@@ -805,7 +952,7 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 	// the last `' of ` of the lines whose split is not.
 	var firstLocation, tail string
 	hasTail := false
-	lines, forMerge, ambiguous, mergeAmbiguous, untagged := 0, 0, false, false, false
+	lines, forMerge, mergeAmbiguous, untagged := 0, 0, false, false
 	// Every line is matched, a blank one after the last line feed included.
 	for more := true; more; {
 		var line string
@@ -815,9 +962,7 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 			return fetchRecord{}, false
 		}
 		rev, location, clear := splitNote(match[3])
-		if !clear {
-			ambiguous = true
-		} else if location == "" {
+		if clear && location == "" {
 			// git always writes the location it fetched from.
 			return fetchRecord{}, false
 		}
@@ -857,40 +1002,15 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 		record.dropped++
 	}
 	record.shallowShape = forMerge == 1 && !untagged
-	if ambiguous {
-		firstLocation = ""
-	}
 	if record.rev != "" && !validRev(record.rev) {
 		record.rev = ""
 		record.dropped++
 	}
-	found, clean := repoLocation(firstLocation)
-	if firstLocation == "" || firstLocation == repoLocal || firstLocation == repoMeta ||
-		found.Kind == "" {
-		found, clean = location{}, false
-	}
-	if found.Host != "" && endsAtHost(firstLocation) {
-		found.Host, clean = "", false
-	}
-	// The host and revision are copied, so the row does not keep the whole file in memory.
-	record.kind, record.host, record.rev = found.Kind, strings.Clone(found.Host),
-		strings.Clone(record.rev)
+	// The revision is copied, so the row does not keep the whole file in memory.
+	record.rev = strings.Clone(record.rev)
 	record.mergeObject, record.mergeBranch = strings.Clone(record.mergeObject),
 		strings.Clone(record.mergeBranch)
-	if !clean {
-		record.dropped++
-	}
 	return record, true
-}
-
-// endsAtHost reports whether a FETCH_HEAD location is a URL with nothing after its host. git
-// writes the location without its trailing `/` characters and then without a trailing `.git`
-// (display_state_init in builtin/fetch.c), even when the `.git` ends the host, so the host of
-// `http://hooks.example.git` is written as `hooks.example`, and such a host is not the one fetched
-// from or is not known to be.
-func endsAtHost(location string) bool {
-	_, after, isURL := strings.Cut(location, "://")
-	return isURL && !strings.ContainsAny(after, "/?#")
 }
 
 // splitNote separates a FETCH_HEAD note from the location after it. git writes a ref name with a
