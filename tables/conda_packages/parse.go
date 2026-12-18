@@ -326,6 +326,9 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		case channel == unknownChannel || channel == "None:///<unknown>" || channel == "None":
 			// Channel.from_value reads each of these as the unknown channel
 			// (conda/models/channel.py at 26.11.0).
+		case portUndecided(channel):
+			// Not reported, and the record is undecided, see portUndecided.
+			result.undecided = true
 		case reported != "" && validChannel(reported):
 			result.entry.Channel = reported
 		case localChannel(channel):
@@ -355,6 +358,10 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		if len(raw) <= maxLocationLen {
 			if location, isString := jsonString(raw); isString {
 				kind, host, ok = locationParts(location)
+				// conda derives an absent channel from the url, see portUndecided.
+				if result.channelMissing && portUndecided(location) {
+					result.undecided = true
+				}
 			}
 		}
 		result.entry.URLKind, result.entry.URLHost = kind, host
@@ -538,6 +545,50 @@ func validChannel(channel string) bool {
 		}
 	}
 	return true
+}
+
+// pyHasSchemeRe is conda's has_scheme (conda/common/url.py at 26.11.0), matched at the start.
+var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
+
+// portUndecided reports whether a channel, or a url conda derives a channel from, is a URL whose
+// port CPython's urllib cannot read. Channel.from_value passes a value has_scheme matches to
+// Channel.from_url, whose split_conda_url_easy_parts reads the port of urlparse's result
+// (conda/models/channel.py and conda/common/url.py at 26.11.0), and ParseResult.port raises
+// ValueError for a port that is not ASCII digits or is over 65535 (Lib/urllib/parse.py at
+// CPython v3.13.5), which Entity.__init__ does not catch, so conda list may fail for the whole
+// environment. The host and port are the URL's netloc after its last `@`, up to the first `/`, `?`
+// or `#`, and the port follows the first `:`. A netloc with `[` or `]`, which urlsplit checks as an
+// IPv6 literal and may refuse, is undecided too. A file URL, whose netloc conda reads as a UNC
+// host, is decided by localChannel. Such a record is undecided rather than refused, as conda
+// resolves a channel against its configured channels before it is built.
+func portUndecided(value string) bool {
+	start := pyHasSchemeRe.FindStringIndex(value)
+	if start == nil || strings.HasPrefix(value, "file:") {
+		return false
+	}
+	netloc := value[start[1]:]
+	if end := strings.IndexAny(netloc, "/?#"); end >= 0 {
+		netloc = netloc[:end]
+	}
+	hostinfo := netloc[strings.LastIndexByte(netloc, '@')+1:]
+	if strings.ContainsAny(hostinfo, "[]") {
+		return true
+	}
+	_, port, _ := strings.Cut(hostinfo, ":")
+	if port == "" {
+		return false
+	}
+	for index := 0; index < len(port); index++ {
+		if port[index] < '0' || port[index] > '9' {
+			return true
+		}
+	}
+	digits := strings.TrimLeft(port, "0")
+	if len(digits) > 5 {
+		return true
+	}
+	number, _ := strconv.Atoi("0" + digits)
+	return number > 65535
 }
 
 // localChannel reports whether a channel is a local one, which conda writes for a package from a

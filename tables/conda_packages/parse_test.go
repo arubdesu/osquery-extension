@@ -1246,3 +1246,42 @@ func TestALinkAfterAnEmptyRevisionMayBeARestatement(t *testing.T) {
 		t.Errorf("a relink with no empty revision: %+v, want conda", plain)
 	}
 }
+
+// TestAChannelPortCondaCannotReadIsUndecided: conda reads a channel URL's port with CPython's
+// ParseResult.port, which raises for a port that is not digits or is over 65535, so such a
+// channel, schannel, or url a missing channel is derived from leaves the record undecided, while
+// a port CPython reads and this table does not report, such as 0 or 08080, is only dropped.
+func TestAChannelPortCondaCannotReadIsUndecided(t *testing.T) {
+	for _, channel := range []string{`"https://repo.example:65536/conda-forge"`, `"https://repo.example:8a/x"`,
+		`"https://u@repo.example:99999999/x"`, `"https://[::1]:80/x"`, `"s3://bucket:x/y"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+			t.Errorf("channel %s: %+v, want listed undecided with no channel", channel, got)
+		}
+		got = parseRecord(opensslFile, []byte(record(map[string]string{"channel": "", "schannel": channel})))
+		if outcomeOf(got) != outcomeUndecided {
+			t.Errorf("schannel %s: %+v, want undecided", channel, got)
+		}
+	}
+	for _, channel := range []string{`"https://repo.example:0/x"`, `"https://repo.example:08080/x"`,
+		`"https://repo.example:/x"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != recordListed || got.droppedValues == 0 {
+			t.Errorf("channel %s: %+v, want listed decided with the channel dropped", channel, got)
+		}
+	}
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"https://repo.example:8443/conda-forge"`}))); outcomeOf(got) != recordListed ||
+		got.entry.Channel != "https://repo.example:8443/conda-forge" {
+		t.Errorf("port 8443: %+v, want reported", got)
+	}
+	derived := parseRecord(opensslFile, []byte(record(map[string]string{"channel": "",
+		"url": `"https://repo.example:65536/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`})))
+	if outcomeOf(derived) != outcomeUndecided || !derived.channelMissing {
+		t.Errorf("url a missing channel is derived from: %+v, want undecided", derived)
+	}
+	stated := parseRecord(opensslFile, []byte(record(map[string]string{
+		"url": `"https://repo.example:65536/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`})))
+	if outcomeOf(stated) != recordListed {
+		t.Errorf("url with a stated channel: %+v, want decided", stated)
+	}
+}
