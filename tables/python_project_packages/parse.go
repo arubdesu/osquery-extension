@@ -1323,8 +1323,8 @@ func skipTOMLString(data []byte, index int) int {
 // decodes it into a generic document, or returns the result that refuses it: not TOML, or a
 // date-time offset the tools refuse (tomlDatetimes), is malformed, with the line of the first
 // syntax error or of that value, a number past the decoder's range is NumberUnreadable, and a
-// file past a pre-scan limit or the estimate is TooManyValues. A second of 60 is refused, as
-// Python's tomllib, tomli and tomlkit refuse it.
+// file past a pre-scan limit or the estimate is TooManyValues. A second of 60 and a date or
+// date-time in year 0000 are refused, as Python's tomllib, tomli and tomlkit refuse them.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	document, _, refused, ok := decodeTOMLKeys(data, false)
 	return document, refused, ok

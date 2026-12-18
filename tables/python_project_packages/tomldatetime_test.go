@@ -113,3 +113,32 @@ func TestTOMLLeapSecondPerTool(t *testing.T) {
 		t.Errorf("tomlDatetimes without leap seconds copied: %q", copied)
 	}
 }
+
+// TestTOMLYearZeroPerTool: tomllib and tomli (`match_to_datetime`) and tomlkit (`parse_rfc3339`)
+// build a Python `date` or `datetime`, which refuses a year of 0000 (MINYEAR is 1), so a local or
+// offset date or date-time in year 0000 makes poetry.lock malformed at that value's line and the
+// Pipfile unusable. Go's time package and uv's toml_datetime 1.1.3 take it, so uv.lock is read.
+func TestTOMLYearZeroPerTool(t *testing.T) {
+	uv := uvLock(uvRegistry("idna", "3.10"))
+	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	for _, value := range []string{"0000-01-01", "0000-02-29", "0000-01-01T00:00:00Z", "0000-01-01 00:00:00",
+		"0000-12-31t23:59:59.5-05:00  # a comment", "[1, { at = 0000-01-01T00:00:00 }]"} {
+		if result := parseUV([]byte(uv + "note = " + value + "\n")); result.Malformed || len(byName(result)) != 1 {
+			t.Errorf("uv.lock with %q: %+v, want idna listed", value, result)
+		}
+		line := strings.Count(poetry, "\n") + 1
+		if result := parsePoetry([]byte(poetry + "note = " + value + "\n")); !result.Malformed || result.ErrorLine != line || len(result.Entries) != 0 {
+			t.Errorf("poetry.lock with %q: %+v, want malformed at line %d", value, result, line)
+		}
+		if got := parsePipfile([]byte("stamp = " + value + "\n[pipenv]\ninstall_search_all_sources = true\n")); got != pipfileUnusable {
+			t.Errorf("Pipfile with %q: %v, want unusable", value, got)
+		}
+	}
+	// Year 0001, a time with no date, and 0000 in a string, comment or key are read.
+	for _, data := range []string{"a = 0001-01-01\n", "a = 00:00:00\n", "a = \"0000-01-01\"\n", "a = 1 # 0000-01-01\n",
+		"\"0000-01-01\" = 1\n"} {
+		if _, result, ok := decodeTOML([]byte(data)); !ok {
+			t.Errorf("%q: %+v, want read", data, result)
+		}
+	}
+}

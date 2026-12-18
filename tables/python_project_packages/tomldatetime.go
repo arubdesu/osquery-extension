@@ -4,7 +4,8 @@ import "bytes"
 
 // tomlDatetimes reads a TOML document key by key and value by value, as tomlValueScan follows it,
 // and returns the offset of the first bare date-time value whose offset the tools refuse
-// (tomlOffsetRefused), or -1, and, when leapSeconds is set, a copy of data in which each bare
+// (tomlOffsetRefused), or, when leapSeconds is not set, the first bare date or date-time in year
+// 0000 (tomlYearZero), or -1, and, when leapSeconds is set, a copy of data in which each bare
 // local time or date-time with seconds 60 has seconds 59 (tomlLeapSecond), or nil when there is
 // none.
 //
@@ -15,13 +16,17 @@ import "bytes"
 // (`RFC_3339_LOOSE`) and its tomllib fallback. A second of 60 is refused by tomllib, tomli and
 // tomlkit, through Python's `datetime`, so the decoder already refuses it in poetry.lock and the
 // Pipfile, but toml_datetime takes it as a leap second, so uv.lock is decoded from the copy. No
-// column reports a date or time, so the copy decodes to the rows uv reads.
+// column reports a date or time, so the copy decodes to the rows uv reads. Go's time package and
+// toml_datetime take a year of 0000, but tomllib, tomli and tomlkit build a Python `date` or
+// `datetime`, whose MINYEAR is 1, so a local or offset date or date-time in year 0000 is refused
+// in poetry.lock and the Pipfile, where leapSeconds is not set.
 //
 // It runs after tomlLimits, which bounds the nesting it follows, reads the document once and
 // copies it at most once. Only a value, never a string, comment, key or header, is read or
 // changed. It stops at the first expression it cannot follow, which the decoder then refuses.
 func tomlDatetimes(data []byte, leapSeconds bool) (refused int, copied []byte) {
-	scan := tomlValueScan{data: data, refused: -1, leapSeconds: leapSeconds && bytes.Contains(data, []byte(":60"))}
+	scan := tomlValueScan{data: data, refused: -1, leapSeconds: leapSeconds && bytes.Contains(data, []byte(":60")),
+		yearZero: !leapSeconds}
 	for {
 		scan.blank()
 		if scan.pos >= len(data) {
@@ -46,14 +51,15 @@ func tomlDatetimes(data []byte, leapSeconds bool) (refused int, copied []byte) {
 }
 
 // tomlValueScan is the state of one tomlDatetimes: the document, the offset read up to, the
-// offset of the first refused date-time offset, whether leap seconds are rewritten, and the copy
-// they are rewritten in, made at the first one.
+// offset of the first refused date-time value, whether leap seconds are rewritten, the copy they
+// are rewritten in, made at the first one, and whether a year of 0000 is refused.
 type tomlValueScan struct {
 	data        []byte
 	pos         int
 	refused     int
 	leapSeconds bool
 	copied      []byte
+	yearZero    bool
 }
 
 // key skips a key or table header name: bare or quoted parts joined by dots, with spaces and tabs
@@ -89,7 +95,8 @@ func (scan *tomlValueScan) key() bool {
 }
 
 // value skips one value: a string, an array or inline table read element by element, or a bare
-// number, boolean, date or time, which is checked by tomlOffsetRefused and tomlLeapSecond.
+// number, boolean, date or time, which is checked by tomlOffsetRefused, tomlYearZero and
+// tomlLeapSecond.
 func (scan *tomlValueScan) value() bool {
 	scan.space()
 	start := scan.pos
@@ -154,7 +161,7 @@ func (scan *tomlValueScan) value() bool {
 		return false
 	}
 	token := scan.data[start:end]
-	if scan.refused < 0 && tomlOffsetRefused(token) {
+	if scan.refused < 0 && (tomlOffsetRefused(token) || scan.yearZero && tomlYearZero(token)) {
 		scan.refused = start
 	}
 	if scan.leapSeconds {
@@ -214,6 +221,12 @@ func tomlOffsetRefused(token []byte) bool {
 	}
 	hours, minutes := token[length-5:length-3], token[length-2:]
 	return string(hours) > "23" || string(minutes) > "59"
+}
+
+// tomlYearZero reports whether a bare value is a date or date-time in year 0000, local or with an
+// offset, which Python's `date` and `datetime` refuse (MINYEAR is 1).
+func tomlYearZero(token []byte) bool {
+	return tomlDatetime(token) && bytes.HasPrefix(token, []byte("0000-"))
 }
 
 // tomlLeapSecond returns the offset in token of the seconds of a bare local time or date-time
