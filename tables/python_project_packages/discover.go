@@ -3,6 +3,7 @@ package python_project_packages
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -146,7 +147,8 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // projectFiles. A package two of a project's lock files pin is a row for each, because source_file
 // says where each came from. A Pipfile.lock with several sources is listed with every index host
 // withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, with
-// a kind only for a package both settings install when the setting is not known, one with one
+// a kind only for a package both settings install when the setting is not known, and the
+// dependency type and groups withheld and counted where the two settings give them differently, one with one
 // source lists each index package from it only when the Pipfile was read and sets it, and the
 // selected listing's truncation, dropped entries and dropped values are diagnostic rows that mark
 // its rows incomplete, as a finding would. A
@@ -176,6 +178,12 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			selected = *file.SearchAll
 		case setting != pipfileOff && setting != pipfileOn && file.SearchUnknown != nil:
 			selected = *file.SearchUnknown
+			if file.SearchAll != nil {
+				var withheld int
+				selected.Entries, withheld = pipenvWithholdUnsettled(selected.Entries,
+					file.Entries, file.SearchAll.Entries)
+				selected.DroppedValues += withheld
+			}
 		}
 		// The Pipfile would give the listing with the setting off or on, so it is reported when
 		// either of those differs from the listing reported in its place.
@@ -217,4 +225,49 @@ func pipenvSourcesDiffer(off, on []lockEntry) bool {
 		return set
 	}
 	return !maps.Equal(sources(off), sources(on))
+}
+
+// pipenvWithholdUnsettled returns a listing for an unknown setting with the dependency type and
+// groups withheld from each package version whose rows have other dependency types or groups with
+// the setting off than with it on, as a package without hashes that names one index in one
+// category and another index in another is two rows with it off and one with it on, and how many
+// values it withheld. The listing is copied before it is changed.
+func pipenvWithholdUnsettled(unknown, off, on []lockEntry) ([]lockEntry, int) {
+	// declarations maps each name and version to the set of dependency type and groups pairs its
+	// rows have.
+	declarations := func(entries []lockEntry) map[[2]string]map[[2]string]struct{} {
+		set := make(map[[2]string]map[[2]string]struct{}, len(entries))
+		for _, entry := range entries {
+			key := [2]string{entry.Name, entry.Version}
+			if set[key] == nil {
+				set[key] = map[[2]string]struct{}{}
+			}
+			set[key][[2]string{entry.DependencyType, strings.Join(entry.Groups, ",")}] = struct{}{}
+		}
+		return set
+	}
+	offSet, onSet := declarations(off), declarations(on)
+	var withheld int
+	var copied []lockEntry
+	for index, entry := range unknown {
+		key := [2]string{entry.Name, entry.Version}
+		if maps.Equal(offSet[key], onSet[key]) {
+			continue
+		}
+		if copied == nil {
+			copied = slices.Clone(unknown)
+		}
+		if entry.DependencyType != "" {
+			copied[index].DependencyType = ""
+			withheld++
+		}
+		if len(entry.Groups) > 0 {
+			copied[index].Groups = nil
+			withheld++
+		}
+	}
+	if copied == nil {
+		return unknown, 0
+	}
+	return copied, withheld
 }

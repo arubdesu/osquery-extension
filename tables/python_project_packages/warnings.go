@@ -68,7 +68,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesDropped: "values in this lock file, a package's location, file hashes, artifact " +
 		"kinds or group names, or a uv.lock package's relationship, dependency type or groups from a manifest " +
 		"requirement that may name another package of that name, or none, or a poetry.lock " +
-		"package's dependency type or groups, are outside their grammar or of a type the tool " +
+		"package's dependency type or groups, or a Pipfile.lock package's dependency type or " +
+		"groups that the unread install_search_all_sources setting decides, are outside their " +
+		"grammar or of a type the tool " +
 		"keeps without reading, longer than this table reports, or contain a known credential format, a query, " +
 		"a password or a user name other than git, or are a host the tool may not fetch the " +
 		"package from, or a file name, path or url whose artifact kind this table does not " +

@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -2809,17 +2810,19 @@ func TestPoetryMarkerStringsOnce(t *testing.T) {
 
 // TestPipenvSearchAllMerges: with `install_search_all_sources` the index a package names does not
 // tell two apart, so one package in two categories, one naming an index and one not, is one row.
-// With the setting not known the named index still may, so they are two rows, and an unusable
-// Pipfile that changes no package's kind or host has no row of its own. Every source is a local
-// index with nothing withheld, so the kind is the whole location and nothing is counted.
+// With the setting not known the named index still may, so they are two rows, whose dependency
+// type and groups the setting decides, so they are withheld and counted, and the unusable Pipfile
+// has a row of its own. Every source is a local index with nothing withheld, so the kind is the
+// whole location.
 func TestPipenvSearchAllMerges(t *testing.T) {
 	lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 		`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "file:///wheels/b"}]}, ` +
 		`"default": {"demo": {"version": "==1.0.0"}}, ` +
 		`"develop": {"demo": {"version": "==1.0.0", "index": "second"}}}`))
 	for setting, want := range map[pipfileSetting][]string{
-		pipfileOn:       {kindLocal},
-		pipfileUnusable: {kindLocal, kindLocal},
+		pipfileOn: {kindLocal},
+		pipfileUnusable: {kindLocal, kindLocal, string(projectscan.WarnSourceUnusable),
+			string(warnValuesDropped)},
 	} {
 		files := make([]parseResult, len(projectFiles))
 		files[slices.Index(projectFiles, pipenvLockFile)] = lock
@@ -3985,6 +3988,41 @@ func TestPipenvRefusedPipfileChangesUnknownListing(t *testing.T) {
 	}
 	if want := []string{string(projectscan.WarnSourceUnusable), string(warnValuesDropped)}; !slices.Equal(got, want) {
 		t.Errorf("warnings %v, want %v", got, want)
+	}
+}
+
+// TestPipenvUnknownSettingWithholdsDeclaration: with two local sources, a package without hashes
+// that names one index in default and the other in develop is two rows with the setting off and
+// one with it on, so when the Pipfile is missing or unusable its dependency type and groups are
+// withheld and counted, and an unusable Pipfile is reported (Gemini). A Pipfile that was read
+// keeps them.
+func TestPipenvUnknownSettingWithholdsDeclaration(t *testing.T) {
+	lock := parsePipenv([]byte(`{"_meta": {"hash": {"sha256": "00"}, "pipfile-spec": 6, "requires": {}, ` +
+		`"sources": [{"name": "a", "url": "file:///srv/a", "verify_ssl": false}, ` +
+		`{"name": "b", "url": "file:///srv/b", "verify_ssl": false}]}, ` +
+		`"default": {"demo": {"version": "==1.0.0", "index": "a"}}, ` +
+		`"develop": {"demo": {"version": "==1.0.0", "index": "b"}}}`))
+	for setting, want := range map[pipfileSetting][]string{
+		pipfileOff:      {"prod default local true", "dev develop local true"},
+		pipfileOn:       {"prod default,develop local true"},
+		pipfileUnknown:  {"  local false", "  local false", string(warnValuesDropped)},
+		pipfileUnusable: {"  local false", "  local false", string(projectscan.WarnSourceUnusable), string(warnValuesDropped)},
+	} {
+		files := make([]parseResult, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = lock
+		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: setting}
+		var got []string
+		for _, built := range buildRows(devclients.Project{}, files) {
+			if built.Warning.Code != "" {
+				got = append(got, string(built.Warning.Code))
+				continue
+			}
+			got = append(got, fmt.Sprintf("%s %s %s %v", built.Entry.DependencyType,
+				strings.Join(built.Entry.Groups, ","), built.Entry.Kind, !built.Incomplete))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("setting %d: rows %q, want %q", setting, got, want)
+		}
 	}
 }
 
