@@ -1361,34 +1361,47 @@ func programToolAt(cmd string, end, last, previous int) string {
 	return ""
 }
 
-// parseEnvironmentsList returns the prefixes ~/.conda/environments.txt records, one per line, as
-// conda's yield_lines reads them (conda/gateways/disk/read.py at 26.11.0): the file opened in
-// text mode, whose universal newlines end a line at `\n`, `\r\n` or a lone `\r`, each line with
-// what str.strip removes taken from both ends, skipping empty lines and those starting with `#`. conda and
-// libmamba append each environment they create to it (register_env in conda/core/envs_manager.py
-// at 26.11.0, and libmamba/src/core/environments_manager.cpp at mamba 2.10.0). Rattler and pixi
-// do not.
-func parseEnvironmentsList(data []byte) []string {
-	var prefixes []string
-	for len(data) > 0 {
-		end := bytes.IndexAny(data, "\r\n")
-		if end < 0 {
-			end = len(data)
+// parseEnvironmentsList returns the prefixes ~/.conda/environments.txt records, one per line, read
+// the way conda and micromamba both read them, and the lines the two read as different prefixes.
+// conda and libmamba append each environment they create to it (register_env in
+// conda/core/envs_manager.py at 26.11.0, and libmamba/src/core/environments_manager.cpp at mamba
+// 2.10.0). Rattler and pixi do not.
+//
+// conda's yield_lines (conda/gateways/disk/read.py at 26.11.0) opens the file in text mode, whose
+// universal newlines end a line at `\n`, `\r\n` or a lone `\r`, removes what str.strip removes from
+// both ends of each line, Unicode white space and U+001C to U+001F included, and skips empty lines
+// and those starting with `#`. libmamba's read_lines (libmamba/src/core/util.cpp at mamba 2.10.0)
+// ends a line only at `\n`, removes only the ASCII white space ` \t\n\v\f\r` from both ends, see
+// inplace_strip in libmamba/src/util/string.cpp, and skips the same lines. So a line ending in
+// U+00A0 is one prefix to micromamba and another to conda, and a line with a lone `\r` inside it is
+// one prefix to micromamba and two to conda. Such a line is not substituted for either reading:
+// it is returned in undecided, as each prefix either tool reads from it, and is not read.
+func parseEnvironmentsList(data []byte) (prefixes []string, undecided [][]string) {
+	for _, line := range strings.Split(string(data), "\n") {
+		mamba := strings.Trim(line, " \t\n\v\f\r")
+		if strings.HasPrefix(mamba, "#") {
+			mamba = ""
 		}
-		line := data[:end]
-		data = data[end:]
+		var conda []string
+		for _, part := range strings.Split(line, "\r") {
+			text := strings.TrimFunc(part, pyIsSpace)
+			if text != "" && !strings.HasPrefix(text, "#") {
+				conda = append(conda, text)
+			}
+		}
 		switch {
-		case bytes.HasPrefix(data, []byte("\r\n")):
-			data = data[2:]
-		case len(data) > 0:
-			data = data[1:]
-		}
-		text := strings.TrimFunc(string(line), pyIsSpace)
-		if text != "" && !strings.HasPrefix(text, "#") {
-			prefixes = append(prefixes, text)
+		case len(conda) == 0 && mamba == "":
+		case len(conda) == 1 && conda[0] == mamba:
+			prefixes = append(prefixes, mamba)
+		default:
+			spellings := conda
+			if mamba != "" {
+				spellings = append(spellings, mamba)
+			}
+			undecided = append(undecided, spellings)
 		}
 	}
-	return prefixes
+	return prefixes, undecided
 }
 
 // jsonTooDeep reports whether a JSON document nests objects and arrays deeper than maxJSONDepth,

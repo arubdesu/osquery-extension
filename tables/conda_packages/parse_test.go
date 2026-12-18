@@ -703,19 +703,23 @@ func TestRevisionTool(t *testing.T) {
 }
 
 // TestParseEnvironmentsList: each line is a prefix with its surrounding whitespace removed, and
-// empty and commented lines are skipped.
+// empty and commented lines are skipped. A line conda and micromamba read as different prefixes,
+// one with a lone carriage return inside it, which only conda ends a line at, or one ending in
+// white space only conda removes, U+001C to U+001F or U+00A0, is returned undecided with every
+// prefix either tool reads from it.
 func TestParseEnvironmentsList(t *testing.T) {
-	got := parseEnvironmentsList([]byte("/Users/alice/miniforge3\r\n\n  # a comment\n /Users/alice/envs/a b \n"))
+	got, undecided := parseEnvironmentsList([]byte("/Users/alice/miniforge3\r\n\n  # a comment\n /Users/alice/envs/a b \n"))
 	want := []string{"/Users/alice/miniforge3", "/Users/alice/envs/a b"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %q, want %q", got, want)
+	if !reflect.DeepEqual(got, want) || undecided != nil {
+		t.Errorf("got %q, undecided %q, want %q and none undecided", got, undecided, want)
 	}
-	// Text mode reads a lone carriage return as a line end, and str.strip removes U+001C to
-	// U+001F, which Go's unicode.IsSpace does not.
-	got = parseEnvironmentsList([]byte("/Users/alice/envs/a\r/Users/alice/envs/b\r\x1c/Users/alice/envs/c\x1f\v\n"))
-	want = []string{"/Users/alice/envs/a", "/Users/alice/envs/b", "/Users/alice/envs/c"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("carriage returns: got %q, want %q", got, want)
+	got, undecided = parseEnvironmentsList([]byte("/Users/alice/envs/a\r/Users/alice/envs/b\v\n" +
+		"\x1c/Users/alice/envs/c\x1f\n/Users/alice/work/demo\u00a0\n#x\u00a0\n\u00a0#x\n/Users/alice/envs/d\r\r\n"))
+	wantUndecided := [][]string{{"/Users/alice/envs/a", "/Users/alice/envs/b", "/Users/alice/envs/a\r/Users/alice/envs/b"},
+		{"/Users/alice/envs/c", "\x1c/Users/alice/envs/c\x1f"},
+		{"/Users/alice/work/demo", "/Users/alice/work/demo\u00a0"}, {"\u00a0#x"}}
+	if !reflect.DeepEqual(got, []string{"/Users/alice/envs/d"}) || !reflect.DeepEqual(undecided, wantUndecided) {
+		t.Errorf("got %q, undecided %q, want only envs/d and undecided %q", got, undecided, wantUndecided)
 	}
 }
 

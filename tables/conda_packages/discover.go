@@ -537,7 +537,11 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		switch {
 		case err == nil:
 			outside, malformed := 0, 0
-			for _, prefix := range parseEnvironmentsList(data) {
+			prefixes, undecided := parseEnvironmentsList(data)
+			if len(undecided) > 0 {
+				q.undecidedLines(home, undecided, note)
+			}
+			for _, prefix := range prefixes {
 				rel, containErr := fsscan.ContainProjectPath(home, prefix, false)
 				switch {
 				case errors.Is(containErr, fsscan.ErrNotContained):
@@ -595,6 +599,37 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		}
 	}
 	return finish()
+}
+
+// undecidedLines notes the lines of environments.txt that conda and micromamba read as different
+// prefixes, see parseEnvironmentsList, which are not read: one finding at the list with their
+// count, and, as a project_path constraint does not keep a row at the list, the same finding at
+// each prefix the constraint names that either tool reads from such a line, so a named
+// environment is not answered as having no rows.
+func (q *query) undecidedLines(home string, undecided [][]string,
+	note func(dir, sourceFile string, w projectscan.Warning)) {
+	listed := filepath.Dir(environmentsListFile)
+	note(listed, environmentsListFile,
+		projectscan.Warning{Code: warnEnvironmentsUndecided, Count: len(undecided)})
+	if q.pathFilter == nil {
+		return
+	}
+	noted := make(map[string]struct{})
+	for _, spellings := range undecided {
+		for _, prefix := range spellings {
+			rel, err := fsscan.ContainProjectPath(home, prefix, false)
+			if err != nil {
+				continue
+			}
+			abs := filepath.Join(home, rel)
+			if _, seen := noted[abs]; seen || !q.wants(abs) {
+				continue
+			}
+			noted[abs] = struct{}{}
+			note(rel, environmentsListFile, projectscan.Warning{Code: warnEnvironmentsUndecided,
+				Count: 1})
+		}
+	}
 }
 
 // namedStops returns a row with the stop finding, budget_exhausted_during_home or

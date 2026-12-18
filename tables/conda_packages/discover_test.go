@@ -2217,3 +2217,34 @@ func TestACondaMetaRemovedAfterItsProbeIsAFinding(t *testing.T) {
 		t.Errorf("listed %q, changed at %q, want other complete and the finding at %s", listed, changed, gone)
 	}
 }
+
+// TestAListLineCondaAndMicromambaReadDifferentlyIsNotRead: micromamba registers a prefix ending in
+// U+00A0 as written, and conda strips it, so the line names a different environment to each. The
+// table reads neither, rather than the unregistered directory conda's spelling names, counts the
+// line at the list, and, with a constraint naming either spelling, reports the finding there
+// rather than leave the path answered as having no rows.
+func TestAListLineCondaAndMicromambaReadDifferentlyIsNotRead(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	unregistered := filepath.Join(home, "work", "demo")
+	registered := unregistered + " "
+	writeRecord(t, unregistered, "demo", "1", "0")
+	writeRecord(t, registered, "demo", "2", "0")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), registered+"\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	sentence := warnSentences[warnEnvironmentsUndecided]
+	if got := warnings(rows); len(packages(rows)) != 0 || len(got) != 1 ||
+		!strings.Contains(got[0], sentence) || !strings.Contains(got[0], "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want no package and the line counted", packages(rows), got)
+	}
+	for _, named := range []string{unregistered, registered} {
+		rows = run(t, roster(map[string]string{"alice": home}), constrained("project_path", named))
+		var at []string
+		for _, r := range rows {
+			at = append(at, r["project_path"]+" "+r["package_name"]+" "+r["warning"])
+		}
+		if len(rows) != 1 || rows[0]["project_path"] != named || !strings.Contains(rows[0]["warning"], sentence) {
+			t.Errorf("named %q: rows %q, want only the finding at the path", named, at)
+		}
+	}
+}

@@ -34,6 +34,7 @@ const (
 	warnEnvironmentsTruncated     warnCode = "conda_environments_truncated"
 	warnEnvironmentsOutsideHome   warnCode = "conda_environments_outside_home"
 	warnEnvironmentsMalformed     warnCode = "conda_environments_malformed"
+	warnEnvironmentsUndecided     warnCode = "conda_environments_undecided"
 	warnEnvironmentElsewhere      warnCode = "conda_environment_stored_elsewhere"
 	warnEnvironmentReplaced       warnCode = "conda_environment_replaced"
 	warnSystemRowLimit            warnCode = "system_row_limit_reached"
@@ -142,6 +143,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"for this account",
 	warnEnvironmentsMalformed: "~/.conda/environments.txt records lines that are not usable " +
 		"absolute paths, so those environments are not read",
+	warnEnvironmentsUndecided: "~/.conda/environments.txt records lines that conda and " +
+		"micromamba read as different prefixes, as conda removes Unicode white space from a " +
+		"line's ends and ends a line at a lone carriage return and micromamba does neither, so " +
+		"this table does not choose a reading and those environments are not read from it",
 	warnEnvironmentElsewhere: "this conda environment is stored with a cloud storage provider, " +
 		"or on a network or userspace filesystem unlike this account's home, and was not read, " +
 		"so its packages are not listed",
