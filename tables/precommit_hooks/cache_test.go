@@ -59,6 +59,8 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 	// remote-tracking ref.
 	if commit := strings.TrimSuffix(head, "\n"); fetchHead != "" && commitRe.MatchString(commit) {
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "logs", "HEAD"), checkoutEntry(commit))
+		// The checkout writes its log in the second its entry records, after the fetch.
+		setModTime(t, filepath.Join(clone, ".git", "logs", "HEAD"), fetchTime.Add(time.Second/2))
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "shallow"), commit+"\n")
 		for _, line := range strings.Split(fetchHead, "\n") {
 			object, rest, _ := strings.Cut(line, "\t\tbranch '")
@@ -879,6 +881,7 @@ func TestOnlyTheShallowCloneLayoutGivesARevision(t *testing.T) {
 	tabbedName := writeClone(t, home, "repoiiiiiiii", shallowFetchHead, commitA+"\n")
 	testutil.WriteFile(t, filepath.Join(tabbedName, logFile), strings.Replace(
 		checkoutEntry(commitA), "A U Thor", "A\tU Thor", 1))
+	setModTime(t, filepath.Join(tabbedName, logFile), fetchTime.Add(time.Second/2))
 	searched := writeClone(t, home, "repojjjjjjjj", shallowFetchHead, commitA+"\n")
 	testutil.WriteFile(t, filepath.Join(searched, logFile), strings.Replace(
 		checkoutEntry(commitA), "from main to", "from main to :/ to", 1))
@@ -907,7 +910,8 @@ func TestOnlyTheShallowCloneLayoutGivesARevision(t *testing.T) {
 // TestALaterFetchGivesNoRevision: pre-commit never fetches into a clone that exists, and a later
 // fetch of another tag at the commit checked out rewrites only FETCH_HEAD, so FETCH_HEAD's
 // revision is reported only when the file was modified before HEAD's log, and a FETCH_HEAD
-// modified after it or at the same time gives no revision.
+// modified after it or at the same time gives no revision. Both times are in the second the
+// checkout entry records, so the equal times reach the comparison of the two.
 func TestALaterFetchGivesNoRevision(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	installed := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
@@ -915,11 +919,13 @@ func TestALaterFetchGivesNoRevision(t *testing.T) {
 		"v2", 1), commitA+"\n")
 	sameTime := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n")
 	logFile := filepath.Join(".git", "logs", "HEAD")
-	checkout := fetchTime.Add(time.Hour)
+	// checkoutEntry records 1700000000, the second of fetchTime.
+	checkout := fetchTime.Add(time.Second / 2)
 	for _, clone := range []string{installed, refetched, sameTime} {
 		setModTime(t, filepath.Join(clone, logFile), checkout)
 	}
-	setModTime(t, filepath.Join(refetched, ".git", "FETCH_HEAD"), checkout.Add(time.Second))
+	setModTime(t, filepath.Join(installed, ".git", "FETCH_HEAD"), checkout.Add(-time.Second/4))
+	setModTime(t, filepath.Join(refetched, ".git", "FETCH_HEAD"), checkout.Add(time.Second/4))
 	setModTime(t, filepath.Join(sameTime, ".git", "FETCH_HEAD"), checkout)
 	byPath := map[string][]string{}
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
@@ -952,6 +958,11 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	setModTime(t, filepath.Join(installed, logFile), fetchTime.Add(time.Second*3/4))
 	setModTime(t, filepath.Join(rewritten, ".git", "FETCH_HEAD"), fetchTime.Add(24*time.Hour))
 	setModTime(t, filepath.Join(rewritten, logFile), fetchTime.Add(48*time.Hour))
+	// Round 23, CodeRabbit: a later fetch in the checkout's second, then a rewrite of the log.
+	inSecond := writeClone(t, home, "repocccccccc", strings.Replace(shallowFetchHead, "v1.25.1",
+		"v2", 1), commitA+"\n")
+	setModTime(t, filepath.Join(inSecond, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second*4/5))
+	setModTime(t, filepath.Join(inSecond, logFile), fetchTime.Add(48*time.Hour))
 	byPath := map[string][]string{}
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
 		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
@@ -959,7 +970,8 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	}
 	withheld := []string{" 0 ", " 0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
 		" [count=1]"}
-	for clone, want := range map[string][]string{installed: {"v1.25.1 1 "}, rewritten: withheld} {
+	for clone, want := range map[string][]string{installed: {"v1.25.1 1 "}, rewritten: withheld,
+		inSecond: withheld} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
 		}

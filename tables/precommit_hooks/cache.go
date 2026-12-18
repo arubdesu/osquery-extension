@@ -649,7 +649,9 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 // new modification time (files_reflog_expire in refs/files-backend.c), so the log's own time can
 // follow a later fetch, and the time inside the entry, which the rewrite copies, bounds the fetch
 // too. git records that time in whole seconds, so a FETCH_HEAD modified in the same second
-// passes that bound. Two equal modification times, which a file system that keeps times to the
+// passes that bound, and is then taken as earlier only when HEAD's log was last modified in that
+// second too: a log rewritten in a later second no longer orders a fetch made in the checkout's
+// second. Two equal modification times, which a file system that keeps times to the
 // second can give, or a time that cannot be read, leave the order undecided. proceed is called
 // before each time is read, and stopped is set when it returned false.
 func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
@@ -665,7 +667,10 @@ func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
 		return false, true
 	}
 	logTime, ok := modTime(home, filepath.Join(cloneRel, headLogFile))
-	return ok && fetchTime.Before(logTime), false
+	if !ok || (fetchTime.Unix() == checkedAt && logTime.Unix() != checkedAt) {
+		return false, false
+	}
+	return fetchTime.Before(logTime), false
 }
 
 // modTime returns the modification time of a file, relative to the home, opened without
