@@ -169,9 +169,10 @@ type lockSpec struct {
 	// CONTENT ADDRESSES lists for the spec, once each.
 	deps, addresses []string
 	// replaced is set for a spec that replaced an earlier one of the same full name, addressNamed
-	// when a CONTENT ADDRESSES line named the spec or one it replaced, and addressesShort when
-	// the content address cap left one of its addresses unkept.
-	replaced, addressNamed, addressesShort bool
+	// when a CONTENT ADDRESSES line named the spec or one it replaced, addressesShort when
+	// the content address cap left one of its addresses unkept, and unkeptAddressChecksum when
+	// such an address had checksums, which finish cannot look up from addresses.
+	replaced, addressNamed, addressesShort, unkeptAddressChecksum bool
 	// generation is the number of replacements read before this spec, so the content addresses
 	// a replaced spec kept are not taken as kept for the spec that replaced it.
 	generation int
@@ -197,6 +198,9 @@ type lockParser struct {
 	specs []lockSpec
 	byKey map[string]int
 	spec  int
+	// specsShort is set when the spec cap left a spec unkept, so a checksum line naming no kept
+	// spec may name one Bundler keeps.
+	specsShort bool
 	// hasDependencies is set by a DEPENDENCIES header, and direct has the names it lists.
 	hasDependencies bool
 	direct          map[string]bool
@@ -596,7 +600,7 @@ func (parser *lockParser) readSpec(line string) {
 			return
 		}
 		if len(parser.specs) >= maxEntriesPerFile {
-			parser.result.Truncated, parser.namesShort = true, true
+			parser.result.Truncated, parser.namesShort, parser.specsShort = true, true, true
 			parser.spec = -2
 			return
 		}
@@ -675,7 +679,11 @@ func (parser *lockParser) readChecksum(line string) {
 	if index, seen := parser.byKey[string(key)]; seen {
 		store = parser.specs[index].source
 	} else if read.name != "bundler" {
-		// A spec past the entry cap is not kept, so its checksums are not checked either.
+		// A spec past the entry cap is not kept, so its checksums are not registered, and one
+		// Bundler refuses may be a kept spec's in Bundler, which raises for it.
+		if parser.specsShort && read.hasChecksum && parser.checksumsRefused(read.checksum) {
+			parser.layoutUnread()
+		}
 		return
 	}
 	if !read.hasChecksum {
@@ -706,6 +714,10 @@ func (parser *lockParser) readContentAddress(line string) {
 	key := parser.fullKey(read.name, read.version, true, read.platform, true)
 	index, seen := parser.byKey[string(key)]
 	if !seen {
+		// As in readChecksum, a spec past the entry cap may be one Bundler keeps.
+		if parser.specsShort && read.hasChecksums && parser.checksumsRefused(read.checksums) {
+			parser.layoutUnread()
+		}
 		return
 	}
 	spec := &parser.specs[index]
@@ -714,13 +726,14 @@ func (parser *lockParser) readContentAddress(line string) {
 	seenKey = append(strconv.AppendInt(seenKey, int64(spec.generation), 10), 0)
 	seenKey = append(seenKey, read.address...)
 	parser.storeKey = seenKey
+	unkept := false
 	switch {
 	case parser.addressSeen[string(seenKey)]:
 	case parser.addressKeys >= maxRecordsPerFile:
 		// The address is not kept, and its checksums are still read, so one Bundler refuses
 		// makes the file malformed.
 		parser.result.Truncated, parser.result.RecordCapReached = true, true
-		spec.addressesShort = true
+		spec.addressesShort, unkept = true, true
 	default:
 		parser.addressKeys++
 		parser.addressSeen[string(seenKey)] = true
@@ -728,6 +741,9 @@ func (parser *lockParser) readContentAddress(line string) {
 	}
 	if !read.hasChecksums {
 		return
+	}
+	if unkept {
+		spec.unkeptAddressChecksum = true
 	}
 	// The address's full name, `name-version-address`.
 	addressed := append(parser.key[:0], read.name...)
@@ -737,6 +753,20 @@ func (parser *lockParser) readContentAddress(line string) {
 	addressed = append(addressed, read.address...)
 	parser.key = addressed
 	parser.register(parser.specs[index].source, addressed, read.checksums)
+}
+
+// checksumsRefused reports whether Checksum.from_lock raises for an entry of a comma-separated
+// list of checksums, read as register reads it.
+func (parser *lockParser) checksumsRefused(checksums string) bool {
+	checksums = strings.TrimRight(checksums, ",")
+	for checksums != "" {
+		entry, rest, _ := strings.Cut(checksums, ",")
+		checksums = rest
+		if _, ok := readChecksum(entry, &parser.hexBuf); !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // sha256Key is the algorithm key register gives a sha256 checksum.
@@ -890,7 +920,7 @@ func (parser *lockParser) finish() parseResult {
 			addressSets = append(addressSets, set)
 			addressChecksums = addressChecksums || set != nil
 		}
-		if !parser.hasChecksums && addressChecksums {
+		if !parser.hasChecksums && (addressChecksums || spec.unkeptAddressChecksum) {
 			// Bundler registers a CONTENT ADDRESSES line's checksums in the source's checksum
 			// store whatever the file's sections, and checks an installed gem against them, but
 			// a file with no CHECKSUMS section gives every gem checksum_recorded NULL, so such a

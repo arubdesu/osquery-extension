@@ -86,8 +86,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"allowlist, are in a form Bundler's URI parser or git reads by rules this table does not " +
 		"port, so Bundler may fetch from another host, and its gems are listed without that host",
 	warnEntriesTruncated: "this lockfile or directory lists more gems, declared names, checksums or " +
-		"directories than this scan reads, so gems past the limit are not listed, checksums past " +
-		"it are not checked against each other, which Bundler refuses a file for when they " +
+		"directories than this scan reads, so gems past the limit are not listed, their checksums " +
+		"and checksums past it are not checked against each other, which Bundler refuses a file for when they " +
 		"differ, and relationships are left empty where the unread declarations may change them",
 	warnGemspecStubMissing: "gem specifications in this gem directory have no stub line, which " +
 		"RubyGems reads without running the file, so RubyGems runs their Ruby code to read them " +

@@ -578,6 +578,60 @@ func TestAChecksumPastTheCapIsUnknown(t *testing.T) {
 // maxParseAllocation bounds what one parse of a file at the size cap allocates.
 const maxParseAllocation = 64 << 20
 
+// TestAChecksumOfASpecPastTheCapIsChecked: Bundler keeps every spec and raises for a checksum
+// Checksum.from_lock refuses on any of them, so a refused checksum naming no kept spec once the
+// spec cap left one unkept makes the file layout_unread, on a CHECKSUMS line and on a CONTENT
+// ADDRESSES line, while a checksum Bundler accepts there leaves the truncated rows.
+func TestAChecksumOfASpecPastTheCapIsChecked(t *testing.T) {
+	specs := make([]string, maxEntriesPerFile+1)
+	for index := range specs {
+		specs[index] = "    g" + strconv.Itoa(index) + " (1.0-x86_64-linux)"
+	}
+	last := "g" + strconv.Itoa(maxEntriesPerFile) + " (1.0-x86_64-linux)"
+	for name, testCase := range map[string]struct {
+		tail   string
+		unread bool
+	}{
+		"a refused CHECKSUMS line":         {"CHECKSUMS\n  " + last + " sha256=abc\n", true},
+		"a refused content address":        {"CONTENT ADDRESSES\n  " + last + " deadbeef abi=3.4 sha256=abc\n", true},
+		"an accepted CHECKSUMS line":       {"CHECKSUMS\n  " + last + " " + rackSum + "\n", false},
+		"an accepted content address":      {"CONTENT ADDRESSES\n  " + last + " deadbeef abi=3.4 " + rackSum + "\n", false},
+		"a content address with no digest": {"CONTENT ADDRESSES\n  " + last + " deadbeef abi=3.4\n", false},
+	} {
+		result := parseLockfile([]byte(gemSection(specs...) + testCase.tail))
+		if result.LayoutUnread != testCase.unread || result.Malformed ||
+			(!testCase.unread && (!result.Truncated || len(result.Entries) != maxEntriesPerFile)) {
+			t.Errorf("%s: layout unread %v, malformed %v, truncated %v, %d entries, want unread %v",
+				name, result.LayoutUnread, result.Malformed, result.Truncated, len(result.Entries),
+				testCase.unread)
+		}
+	}
+	// With every spec kept, a refused checksum naming no spec is one Bundler skips.
+	if result := parseLockfile([]byte(gemSection("    rack (3.1.8)") +
+		"CHECKSUMS\n  rake (13.0) sha256=abc\n")); result.LayoutUnread || result.Malformed {
+		t.Errorf("a checksum for no spec: layout unread %v, malformed %v", result.LayoutUnread,
+			result.Malformed)
+	}
+}
+
+// TestAnUnkeptAddressChecksumIsCounted: with no CHECKSUMS section, a content address the address
+// cap left unkept still has its checksum counted in values_dropped, and a checksum-free address
+// adds nothing.
+func TestAnUnkeptAddressChecksumIsCounted(t *testing.T) {
+	var data strings.Builder
+	data.WriteString(gemSection("    rack (3.1.0-x86_64-linux)", "    nokogiri (1.16.0-x86_64-linux)"))
+	data.WriteString("CONTENT ADDRESSES\n")
+	for index := range maxRecordsPerFile {
+		data.WriteString("  nokogiri (1.16.0-x86_64-linux) " +
+			strconv.FormatInt(int64(index)+0x10000000, 16) + "\n")
+	}
+	data.WriteString("  rack (3.1.0-x86_64-linux) deadbeef abi=3.4 " + rackSum + "\n")
+	result := parseLockfile([]byte(data.String()))
+	if !result.Truncated || result.DroppedValues != 1 {
+		t.Errorf("truncated %v, %d dropped, want truncated, 1", result.Truncated, result.DroppedValues)
+	}
+}
+
 // lockfileAtTheCap builds a file just under maxLockfileSize from a prefix and as many lines as fit.
 func lockfileAtTheCap(prefix string, line func(index int) string) []byte {
 	var built strings.Builder
