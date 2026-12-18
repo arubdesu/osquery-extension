@@ -1,6 +1,7 @@
 package ruby_packages
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,6 +20,15 @@ func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked b
 	if len(remotes) == 0 {
 		return "", "", false, false
 	}
+	// Bundler adds each remote once (Source::Rubygems#add_remote), so a repeated one is one
+	// server.
+	var distinct []remoteValue
+	for _, remote := range remotes {
+		if !slices.Contains(distinct, remote) {
+			distinct = append(distinct, remote)
+		}
+	}
+	remotes = distinct
 	kinds := map[string]bool{}
 	for _, remote := range remotes {
 		scheme, _, _ := cutScheme(remote.text)
@@ -171,6 +181,11 @@ func plainHost(authority, scheme string) bool {
 // to the remote user's home or absolute, with no `//` and no dot segment.
 func scpLocation(remote string) (user, host string, ok bool) {
 	address, path, _ := strings.Cut(remote, ":")
+	// A single letter before the colon is a drive letter to git on Windows, where `c:/src/rack`
+	// is a local path, so its host is withheld.
+	if len(address) == 1 && isLetter(address[0]) {
+		return "", "", false
+	}
 	if at := strings.LastIndexByte(address, '@'); at >= 0 {
 		user, address = address[:at], address[at+1:]
 		if user == "" || strings.Trim(user, plainUserChars) != "" {
@@ -223,3 +238,6 @@ func plainEscapes(text string) bool {
 	}
 	return true
 }
+
+// isLetter reports whether a byte is an ASCII letter.
+func isLetter(char byte) bool { return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') }

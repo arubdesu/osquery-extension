@@ -171,30 +171,35 @@ func TestMalformedFiles(t *testing.T) {
 		data string
 		line int
 	}{
-		"not UTF-8":                      {spec + "\xff\n", 0},
-		"a merge conflict marker":        {spec + "<<<<<<< HEAD\n", 0},
-		"a marker inside a line":         {gemSection("    rack (3.1.8) =======x"), 0},
-		"a spec version outside grammar": {gemSection("    rack (3.1.x!)"), 4},
-		"a spec version with a space":    {gemSection("    rack (3. 1)"), 4},
-		"a dependency requirement":       {spec + "DEPENDENCIES\n  rack (>> 3)\n", 7},
-		"an empty requirement field":     {spec + "DEPENDENCIES\n  rack (, 3)\n", 7},
-		"a blank requirement":            {spec + "DEPENDENCIES\n  rack ( )\n", 7},
-		"a spec dependency requirement":  {gemSection("    rack (3.1.8)", "      rake (bad)"), 5},
-		"a dependency before any spec":   {"GEM\n  remote: https://rubygems.org/\n  specs:\n      rake (>= 1)\n", 4},
-		"a checksum version":             {spec + "CHECKSUMS\n  rack (3..1) " + rackSum + "\n", 7},
-		"a sha256 with no digest":        {spec + "CHECKSUMS\n  rack (3.1.8) sha256\n", 7},
-		"a sha256 digest too short":      {spec + "CHECKSUMS\n  rack (3.1.8) sha256=abc\n", 7},
-		"base64 with bad padding bits":   {spec + "CHECKSUMS\n  rack (3.1.8) sha256=" + strings.Repeat("A", 42) + "B=\n", 7},
-		"two different checksums":        {spec + "CHECKSUMS\n  rack (3.1.8) " + rackSum + "\n  rack (3.1.8) " + rakeSum + "\n", 8},
-		"hex case that differs":          {spec + "CHECKSUMS\n  rack (3.1.8) " + rackSum + ",sha256=" + strings.ToUpper(rackSum[len("sha256="):]) + "\n", 7},
-		"a checksum of Bundler":          {spec + "CHECKSUMS\n  bundler (2.6.2) sha256=zz\n", 7},
-		"a GEM remote with no scheme":    {"GEM\n  remote: rubygems.org\n  specs:\n    rack (3.1.8)\n", 3},
-		"a GEM remote of true":           {"GEM\n  remote: true\n  specs:\n    rack (3.1.8)\n", 3},
-		"an https remote with no host":   {"GEM\n  remote: https:rubygems.org/\n  specs:\n    rack (3.1.8)\n", 3},
-		"an override Bundler refuses":    {spec + "OVERRIDES\n  rack, version: \">= 3\"\n", 7},
-		"an override requirement":        {spec + "OVERRIDES\n  \"rack\", version: \"bad\"\n", 7},
-		"an override indented three":     {spec + "OVERRIDES\n   \"rack\", version: \">= 3\"\n", 7},
-		"a content address version":      {spec + "CONTENT ADDRESSES\n  rack (3..1-arm64-darwin) deadbeef\n", 7},
+		"not UTF-8":                       {spec + "\xff\n", 0},
+		"a merge conflict marker":         {spec + "<<<<<<< HEAD\n", 0},
+		"a marker inside a line":          {gemSection("    rack (3.1.8) =======x"), 0},
+		"a spec version outside grammar":  {gemSection("    rack (3.1.x!)"), 4},
+		"a spec version with a space":     {gemSection("    rack (3. 1)"), 4},
+		"a dependency requirement":        {spec + "DEPENDENCIES\n  rack (>> 3)\n", 7},
+		"an empty requirement field":      {spec + "DEPENDENCIES\n  rack (, 3)\n", 7},
+		"a blank requirement":             {spec + "DEPENDENCIES\n  rack ( )\n", 7},
+		"a spec dependency requirement":   {gemSection("    rack (3.1.8)", "      rake (bad)"), 5},
+		"a dependency before any spec":    {"GEM\n  remote: https://rubygems.org/\n  specs:\n      rake (>= 1)\n", 4},
+		"a checksum version":              {spec + "CHECKSUMS\n  rack (3..1) " + rackSum + "\n", 7},
+		"a sha256 with no digest":         {spec + "CHECKSUMS\n  rack (3.1.8) sha256\n", 7},
+		"a sha256 digest too short":       {spec + "CHECKSUMS\n  rack (3.1.8) sha256=abc\n", 7},
+		"base64 with bad padding bits":    {spec + "CHECKSUMS\n  rack (3.1.8) sha256=" + strings.Repeat("A", 42) + "B=\n", 7},
+		"two different checksums":         {spec + "CHECKSUMS\n  rack (3.1.8) " + rackSum + "\n  rack (3.1.8) " + rakeSum + "\n", 8},
+		"hex case that differs":           {spec + "CHECKSUMS\n  rack (3.1.8) " + rackSum + ",sha256=" + strings.ToUpper(rackSum[len("sha256="):]) + "\n", 7},
+		"a checksum of Bundler":           {spec + "CHECKSUMS\n  bundler (2.6.2) sha256=zz\n", 7},
+		"a GEM remote with no scheme":     {"GEM\n  remote: rubygems.org\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM remote of true":            {"GEM\n  remote: true\n  specs:\n    rack (3.1.8)\n", 3},
+		"an https remote with no host":    {"GEM\n  remote: https:rubygems.org/\n  specs:\n    rack (3.1.8)\n", 3},
+		"an override Bundler refuses":     {spec + "OVERRIDES\n  rack, version: \">= 3\"\n", 7},
+		"an override requirement":         {spec + "OVERRIDES\n  \"rack\", version: \"bad\"\n", 7},
+		"an override indented three":      {spec + "OVERRIDES\n   \"rack\", version: \">= 3\"\n", 7},
+		"a content address version":       {spec + "CONTENT ADDRESSES\n  rack (3..1-arm64-darwin) deadbeef\n", 7},
+		"a sparse checkout of true":       {gitSparse("true"), 4},
+		"a sparse checkout that is empty": {gitSparse(""), 4},
+		"a sparse checkout then true":     {gitSparse("lib", "true"), 5},
+		"a sparse checkout then false":    {gitSparse("lib", "false"), 5},
+		"a path remote with a NUL":        {"PATH\n  remote: vendor\x00x\n  specs:\n    x (1.0)\n", 3},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if !result.Malformed || len(result.Entries) != 0 || result.ErrorLine != testCase.line {
@@ -219,6 +224,9 @@ func TestLinesBundlerReadsPast(t *testing.T) {
 		"an empty checksum between two":         gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8) " + rackSum + ",," + rackSum + "\n",
 		"a valid override":                      gemSection("    rack (3.1.8)") + "OVERRIDES\n  :all, required_ruby_version: nil\n  \"rack\", with: \"rack-next\", in: \"rails\", version: \"~> 3.0\"\n",
 		"a valid content address with checksum": gemSection("    rack (3.1.8-arm64-darwin)") + "CONTENT ADDRESSES\n  rack (3.1.8-arm64-darwin) deadbeef abi=3.4 " + rackSum + "\n",
+		"a sparse checkout directory":           strings.Replace(gitSparse("lib", "ext"), "x (1.0)", "rack (3.1.8)", 1),
+		"a sparse checkout of false":            strings.Replace(gitSparse("false"), "x (1.0)", "rack (3.1.8)", 1),
+		"a false sparse checkout replaced":      strings.Replace(gitSparse("false", "lib"), "x (1.0)", "rack (3.1.8)", 1),
 	} {
 		result := parseLockfile([]byte(data))
 		if result.Malformed || result.LayoutUnread || len(result.Entries) != 1 {
@@ -239,7 +247,6 @@ func TestLayoutsNotRead(t *testing.T) {
 		"a path remote of true":     {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
 		"the current platform":      {gemSection("    rack (3.1.8-current)"), 4},
 		"a checksum of the current": {gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8-current) " + rackSum + "\n", 7},
-		"a second specs line":       {gemSection("    rack (3.1.8)", "  specs:", "    rake (13.2.1)"), 5},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if !result.LayoutUnread || len(result.Entries) != 0 || result.ErrorLine != testCase.line {
@@ -363,6 +370,8 @@ func TestRemoteLocations(t *testing.T) {
 		"scp-like absolute path":       {git("git@git.example.org:/srv/rack.git"), kindGit, "git.example.org", 0, 0},
 		"scp-like double slash":        {git("git@git.example.org://srv/rack.git"), kindGit, "", 0, 1},
 		"a Windows path":               {git(`C:\src\rack`), kindGit, "", 0, 1},
+		"a Windows path with slashes":  {git("c:/src/rack"), kindGit, "", 0, 1},
+		"one server twice":             {gem("https://example.org/", "https://example.org/"), kindRemote, "example.org", 0, 0},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if len(result.Entries) != 1 {
@@ -613,5 +622,80 @@ func TestAContentAddressedGemHasItsAddressesChecksums(t *testing.T) {
 			t.Errorf("%s: entries = %q, %d dropped, want %q, %d", name, got, result.DroppedValues, want,
 				testCase.dropped)
 		}
+	}
+}
+
+// gitSparse is a GIT section with a sparse_checkout line for each value, given after its remote.
+func gitSparse(values ...string) string {
+	var out strings.Builder
+	out.WriteString("GIT\n  remote: https://github.com/rack/rack.git\n")
+	for _, value := range values {
+		out.WriteString("  sparse_checkout: " + value + "\n")
+	}
+	out.WriteString("  specs:\n    x (1.0)\n")
+	return out.String()
+}
+
+// TestASecondSpecsLineBuildsAnotherSource: from_lock deletes the remote from the section's
+// options, so a second specs line in one section builds a source from the remotes given after the
+// first, none in Bundler's example, and both sources' specs are listed.
+func TestASecondSpecsLineBuildsAnotherSource(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		data string
+		want []string
+	}{
+		"no remote after the first": {gemSection("    rake (13.2.1)", "  specs:", "    evil (9.9.9)"),
+			[]string{"evil@9.9.9-ruby - - - - -", "rake@13.2.1-ruby - remote rubygems.org - -"}},
+		"a remote after the first": {gemSection("    rake (13.2.1)", "  remote: https://gems.example.com/",
+			"  specs:", "    evil (9.9.9)"), []string{"evil@9.9.9-ruby - remote gems.example.com - -",
+			"rake@13.2.1-ruby - remote rubygems.org - -"}},
+	} {
+		result := parseLockfile([]byte(testCase.data))
+		clean(t, result)
+		if got := briefs(result); !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: entries = %q, want %q", name, got, testCase.want)
+		}
+	}
+}
+
+// TestAnUnkeptDeclarationLeavesAWorkspaceRelationshipEmpty: a DEPENDENCIES name past the name cap
+// may be the gem a PATH gem declares, which would make it direct_root, so its relationship is
+// empty rather than direct_workspace.
+func TestAnUnkeptDeclarationLeavesAWorkspaceRelationshipEmpty(t *testing.T) {
+	var data strings.Builder
+	data.WriteString("PATH\n  remote: .\n  specs:\n    app (1.0.0)\n      rack\n\n")
+	data.WriteString(gemSection("    rack (3.1.8)"))
+	data.WriteString("DEPENDENCIES\n")
+	for index := range maxRecordsPerFile {
+		data.WriteString("  d" + strconv.Itoa(index) + "\n")
+	}
+	data.WriteString("  rack\n")
+	result := parseLockfile([]byte(data.String()))
+	for _, entry := range result.Entries {
+		if entry.Name == "rack" && entry.Relationship != "" {
+			t.Errorf("rack: relationship %q, want empty", entry.Relationship)
+		}
+	}
+	if !result.Truncated || len(result.Entries) != 2 {
+		t.Errorf("truncated %v, %d entries, want truncated with 2", result.Truncated, len(result.Entries))
+	}
+}
+
+// TestAChecksumPastTheCapIsStillCompared: once the checksum cap is reached, the rest of a line is
+// still read, so a sha256 after an algorithm past the cap that differs from the one kept makes the
+// file malformed, as Bundler refuses it.
+func TestAChecksumPastTheCapIsStillCompared(t *testing.T) {
+	var data strings.Builder
+	data.WriteString("GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1)\n")
+	for index := range maxEntriesPerFile - 1 {
+		data.WriteString("    g" + strconv.Itoa(index) + " (1)\n")
+	}
+	data.WriteString("CHECKSUMS\n  rack (1) " + rackSum + "\n  rack (1) a=1,b=1,c=1\n")
+	for index := range maxEntriesPerFile - 1 {
+		data.WriteString("  g" + strconv.Itoa(index) + " (1) a=1,b=1,c=1,d=1\n")
+	}
+	data.WriteString("  rack (1) d=1," + rakeSum + "\n")
+	if result := parseLockfile([]byte(data.String())); !result.Malformed {
+		t.Errorf("malformed %v, truncated %v, want malformed", result.Malformed, result.Truncated)
 	}
 }

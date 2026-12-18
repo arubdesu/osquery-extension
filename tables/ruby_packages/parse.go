@@ -176,6 +176,9 @@ type lockParser struct {
 	// sources are the sources built so far, and current the one spec lines belong to, -1 for none.
 	sources []lockSource
 	current int
+	// sparse is the section's sparse_checkout option as parse_source collects it: how many values
+	// it has, whether it is a single false, and whether any is a value Source::Git refuses.
+	sparse sparseOption
 	// specs are the kept specs, byKey indexes them by full name, and spec is the spec dependency
 	// lines belong to: -1 before any, -2 for one past the cap.
 	specs []lockSpec
@@ -186,6 +189,9 @@ type lockParser struct {
 	direct          map[string]bool
 	names           int
 	namesShort      bool
+	// directShort is set when the name cap left a DEPENDENCIES name unkept, so a gem not in direct
+	// may still be one the Gemfile declares.
+	directShort bool
 	// hasChecksums is set by a CHECKSUMS header. checksums are the stores' checksums by store and
 	// full name, a store being a source's index or -1 for Bundler's own metadata source, each
 	// indexed by algorithm, the key Bundler's store uses, so a full name is kept once however many
@@ -326,6 +332,10 @@ func (parser *lockParser) readSource(line string) {
 		parser.buildSource()
 	case optionLine(line):
 		key, value, _ := strings.Cut(line[2:], ": ")
+		if key == "sparse_checkout" {
+			parser.sparse.add(value)
+			return
+		}
 		if key != "remote" {
 			return
 		}
@@ -341,6 +351,7 @@ func (parser *lockParser) readSource(line string) {
 		}
 	case line == sectionGIT || line == sectionGEM || line == sectionPATH || line == sectionPlugin:
 		parser.current, parser.section, parser.remotes = -1, line, parser.remotes[:0]
+		parser.sparse = sparseOption{}
 	default:
 		parser.readSpec(line)
 	}
@@ -363,11 +374,13 @@ func optionLine(line string) bool {
 // one whose host is nil, so a remote with no scheme, or an http or https scheme with no `//` after
 // it, is malformed. One with `//` and an empty host, such as `https:///x`, has host "" and is read,
 // and the URL allowlist withholds its host. GIT and PATH read one remote as a string, which
-// Bundler always writes, and any other number, or `true` or `false`, is not read. from_lock
-// deletes the remote from the section's options, so a second `  specs:` in one section, which
-// Bundler never writes, builds a source with none, and is not read.
+// Bundler always writes, and any other number, or `true` or `false`, is not read. A PATH remote
+// with a NUL raises in Pathname.new, and a GIT section's sparse_checkout that is not one or more
+// nonempty strings raises in Source::Git#normalize_sparse_checkout. from_lock deletes the remote
+// from the section's options for GEM, GIT and PATH, so a second `  specs:` in one section, which
+// Bundler never writes, builds a source from the remotes given after the first, as Bundler does.
 func (parser *lockParser) buildSource() {
-	if len(parser.sources) >= maxSources || parser.current >= 0 {
+	if len(parser.sources) >= maxSources {
 		parser.layoutUnread()
 		return
 	}
@@ -384,13 +397,50 @@ func (parser *lockParser) buildSource() {
 			}
 		}
 	case sectionGIT, sectionPATH:
+		if parser.section == sectionGIT && parser.sparse.refused() {
+			parser.malformed()
+			return
+		}
 		if len(source.remotes) != 1 || source.remotes[0].boolean {
 			parser.layoutUnread()
+			return
+		}
+		if parser.section == sectionPATH && strings.IndexByte(source.remotes[0].text, 0) >= 0 {
+			parser.malformed()
 			return
 		}
 	}
 	parser.sources = append(parser.sources, source)
 	parser.current = len(parser.sources) - 1
+	if parser.section != sectionPlugin {
+		parser.remotes = parser.remotes[:0]
+	}
+}
+
+// sparseOption is a GIT section's sparse_checkout option as parse_source collects it, without
+// its values: a single false is replaced by the next value, as `if @opts[key]` is false for it,
+// and any other value is added to the list.
+type sparseOption struct {
+	count            int
+	singleFalse, bad bool
+}
+
+// add collects one sparse_checkout value. `true` and `false` are converted to booleans, which
+// normalize_sparse_checkout refuses in a list, as it refuses an empty string.
+func (option *sparseOption) add(value string) {
+	bad := value == "true" || value == "false" || value == ""
+	if option.count == 0 || (option.count == 1 && option.singleFalse) {
+		*option = sparseOption{count: 1, singleFalse: value == "false", bad: bad}
+		return
+	}
+	option.count++
+	option.singleFalse, option.bad = false, option.bad || bad
+}
+
+// refused reports whether Source::Git#normalize_sparse_checkout raises for the option: it reads
+// nothing for none or a single false, and raises unless every value is a nonempty string.
+func (option sparseOption) refused() bool {
+	return option.count > 0 && !(option.count == 1 && option.singleFalse) && option.bad
 }
 
 // cutScheme splits a URI's scheme, `[A-Za-z][A-Za-z0-9+.-]*`, from the rest after its colon.
@@ -496,7 +546,11 @@ func (parser *lockParser) readDependency(line string) {
 		parser.malformed()
 		return
 	}
-	if parser.direct[read.name] || !parser.name() {
+	if parser.direct[read.name] {
+		return
+	}
+	if !parser.name() {
+		parser.directShort = true
 		return
 	}
 	parser.direct[read.name] = true
@@ -626,9 +680,11 @@ func (parser *lockParser) register(store int, fullName []byte, checksums string)
 			}
 		}
 		if parser.checksumKeys >= maxRecordsPerFile {
+			// The rest of the line is still read, so a later checksum of an algorithm already
+			// kept is compared with it, and no slot is added.
 			parser.result.Truncated, parser.result.RecordCapReached = true, true
 			parser.checksumsShort = true
-			return
+			continue
 		}
 		parser.checksumKeys++
 		if set == nil {
@@ -692,7 +748,8 @@ func (parser *lockParser) finish() parseResult {
 		case !parser.hasDependencies:
 		case parser.direct[spec.name]:
 			entry.Relationship = relationshipDirectRoot
-		case workspace[spec.name]:
+		case workspace[spec.name] && !parser.directShort:
+			// An unkept DEPENDENCIES name may be this gem's, which would make it direct_root.
 			entry.Relationship = relationshipDirectWorkspace
 		case !parser.namesShort:
 			entry.Relationship = relationshipIndirect
