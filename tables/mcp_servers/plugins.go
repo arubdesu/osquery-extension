@@ -489,13 +489,24 @@ func claudePluginRefs(ctx context.Context, home, owner string, deadline time.Tim
 					break
 				}
 				probes++
+				// Each evidence read is checked against the budget before it starts, as every
+				// other read is: the settings, the installation records, and then the orphan
+				// marker below. A stop keeps the findings of the reads already made.
 				if !evidenceRead {
 					var settingsWarnings, recordWarnings []warning
 					enablement, enablementKnown, settingsWarnings = enabledPlugins(home, owner)
-					selected, selectionKnown, recordWarnings = selectedVersions(home, owner)
 					warnings = append(warnings, settingsWarnings...)
+					if !fsscan.BudgetRemains(ctx, deadline) {
+						stopped = true
+						break
+					}
+					selected, selectionKnown, recordWarnings = selectedVersions(home, owner)
 					warnings = append(warnings, recordWarnings...)
 					evidenceRead = true
+					if !fsscan.BudgetRemains(ctx, deadline) {
+						stopped = true
+						break
+					}
 				}
 				versionRel := filepath.Join(pluginRelPath, version)
 				selection := versionSelection(home, owner, versionRel, marketplace, plugin,
@@ -564,10 +575,11 @@ type manifestSource struct {
 
 	// Unread stands at the position of one or more declarations the manifest's checks refused
 	// before any read: over the per-version cap, a path too long to open, or a form this table
-	// does not follow. None of them is read, so any may redefine a server an earlier source
+	// does not follow. It also stands for every declaration of a manifest that exists and could
+	// not be read or parsed. None of them is read, so any may redefine a server an earlier source
 	// declared, and the merge marks those servers there. Inline is not set. Rel is set only on
 	// an over-cap repeat of a file taken under the cap, so the merge can leave earlier servers
-	// unmarked when that file's read established it is absent.
+	// unmarked when that file's read established it is absent or declares nothing.
 	Unread bool
 }
 
@@ -595,10 +607,14 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 		// have one with no MCP key. A genuinely missing one is silent; anything else,
 		// a refused path included, is a manifest that exists and whose declarations are
 		// therefore unlisted.
+		//
+		// Its declarations are unknown, so it stands as one unread declaration after the root
+		// source: any of them may redefine a server the root .mcp.json declares, and the merge
+		// marks those servers.
 		if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
 			return nil, nil
 		}
-		return nil, []warning{{
+		return []manifestSource{{Unread: true}}, []warning{{
 			Code: warnPluginManifestUnreadable, Class: fsscan.ClassifyError(err)}}
 	}
 	var doc struct {
@@ -609,7 +625,7 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	}
 	data = devclients.StripBOM(data)
 	if devclients.NullDocument(data) || json.Unmarshal(data, &doc) != nil {
-		return nil, []warning{{Code: warnPluginManifestUnreadable}}
+		return []manifestSource{{Unread: true}}, []warning{{Code: warnPluginManifestUnreadable}}
 	}
 	if len(doc.MCPServers) == 0 {
 		return nil, nil
@@ -825,6 +841,9 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		type cachedRead struct {
 			data []byte
 			err  error
+			// empty is set once the read data was processed and produced no row at all: no
+			// server and no finding, such as {"mcpServers":{}}.
+			empty bool
 		}
 		type readKey struct {
 			rel      string
@@ -849,7 +868,19 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				rows[i].Warning = rows[i].Warning.note(warnPluginShadowedDecl)
 			}
 		}
-		for _, source := range sources {
+		// cannotOverride reports whether evidence this version already holds shows that source
+		// declares no server: a file it read and found absent, or read and found to hold no
+		// server and no finding. Nothing is read to decide it. An inline declaration, or an
+		// unread one with no file, may declare anything.
+		cannotOverride := func(source manifestSource) bool {
+			if source.Inline != nil || source.Rel == "" {
+				return false
+			}
+			memo, cached := cache[readKey{fsscan.SamePathKey(source.Rel), source.Declared}]
+			return cached && (establishesAbsence(memo.err) || memo.empty)
+		}
+		mayOverride := func(source manifestSource) bool { return !cannotOverride(source) }
+		for at, source := range sources {
 			if !fsscan.BudgetRemains(ctx, deadline) {
 				// Breaks to the single finalization below rather than returning here, so an
 				// interrupted version's rows still get file-wide placeholder ordinals: two
@@ -859,17 +890,19 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// declaration.
 				//
 				// This source and any after it are not read, so either may redefine a server an
-				// earlier source listed.
-				shadowEarlier()
+				// earlier source listed, unless what this version already read shows each of them
+				// declares none.
+				if slices.ContainsFunc(sources[at:], mayOverride) {
+					shadowEarlier()
+				}
 				interrupted = true
 				break
 			}
 			// A declaration refused before any read, which may redefine an earlier server.
-			// An over-cap repeat of a file this version found absent is not, since the client
-			// cannot load it either.
+			// An over-cap repeat of a file this version found absent, or found to declare
+			// nothing, is not, since the client loads no server from it either.
 			if source.Unread {
-				memo, cached := cache[readKey{fsscan.SamePathKey(source.Rel), true}]
-				if source.Rel == "" || !cached || !establishesAbsence(memo.err) {
+				if mayOverride(source) {
 					shadowEarlier()
 				}
 				continue
@@ -881,9 +914,10 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// failure, skipped entries -- was reported the first time, and repeating the row
 			// for each declaration says nothing new.
 			repeated := false
+			var key readKey
 			if source.Inline == nil {
 				path = filepath.Join(home, source.Rel)
-				key := readKey{fsscan.SamePathKey(source.Rel), source.Declared}
+				key = readKey{fsscan.SamePathKey(source.Rel), source.Declared}
 				memo, cached := cache[key]
 				repeated = cached
 				read, readErr := memo.data, memo.err
@@ -918,7 +952,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 						read, readErr = fsscan.ReadLinkTarget(home, homeStorage, dir, name,
 							probeReadOpts(MaxFileSize, owner), linkChecks(fsscan.ReadBoundedUnder), readErr)
 					}
-					cache[key] = cachedRead{read, readErr}
+					cache[key] = cachedRead{data: read, err: readErr}
 				}
 				if readErr != nil {
 					// A plugin with no MCP configuration is the common case -- most ship
@@ -959,6 +993,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// own slashes.
 			produced := finishProcessing(home, data, nil, path, user, "claude_code", true,
 				MaxFileSize, extractEnvelopeSimple)
+			if source.Inline == nil {
+				memo := cache[key]
+				memo.empty = len(produced) == 0
+				cache[key] = memo
+			}
 			// Everything accumulated before this source is lower precedence than it, so if
 			// this source could not be read, any of those definitions may be one the client
 			// has replaced. The merger keys on names it decoded successfully, so a later
