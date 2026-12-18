@@ -177,6 +177,9 @@ func TestALinkedGemfileLeavesTheSelectionUndecided(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got, want := packages(rows), lockPackages(testCase.files); len(want) == 0 || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: packages = %v, want %v", name, got, want)
+		}
 		want := append([]string(nil), testCase.want...)
 		sort.Strings(want)
 		if got := warnings(rows); !reflect.DeepEqual(got, want) {

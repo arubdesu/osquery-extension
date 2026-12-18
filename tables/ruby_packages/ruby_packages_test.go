@@ -117,6 +117,21 @@ func minimalLock(name, version string) string {
 		"\n\nBUNDLED WITH\n   4.0.3\n"
 }
 
+// lockPackages is packages' form of each gem the lockfiles among files pin, so a test can require
+// a lockfile's rows before it checks their completeness.
+func lockPackages(files map[string]string) []string {
+	var out []string
+	for _, file := range projectFiles {
+		if data, ok := files[file]; ok {
+			for _, entry := range parseLockfile([]byte(data)).Entries {
+				out = append(out, entry.Name+"@"+entry.Version+"-"+entry.Platform+" "+file)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // projectWith writes a project containing the given files and records it in Claude Code's list.
 func projectWith(t *testing.T, files map[string]string) (home, project string) {
 	t.Helper()
@@ -232,6 +247,9 @@ func TestTheLockfileBundlerDoesNotReadIsMarked(t *testing.T) {
 	} {
 		home, _ := projectWith(t, testCase.files)
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got, want := packages(rows), lockPackages(testCase.files); len(want) == 0 || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: packages = %v, want %v", name, got, want)
+		}
 		var want []string
 		for _, file := range testCase.unselected {
 			want = append(want, file+": "+sentence)
