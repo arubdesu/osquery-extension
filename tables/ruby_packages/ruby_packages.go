@@ -70,10 +70,12 @@ func RubyPackagesColumns() []table.ColumnDefinition {
 		// one server or a GIT section's repository when it is in the URL allowlist.
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
-		// 1 when the lockfile's CHECKSUMS section records a checksum for the gem, 0 when it has a
-		// CHECKSUMS section that records none, as for a gem from git or a path, and NULL when the
-		// file has no CHECKSUMS section, which Bundler before 2.5 never writes. checksum is the
-		// sha256 checksum as `sha256=<hex>`.
+		// 1 when the lockfile's CHECKSUMS section records a checksum for the gem, or for a
+		// content-addressed gem with none there each of its CONTENT ADDRESSES lines does, 0 when
+		// it has a CHECKSUMS section that records none, as for a gem from git or a path, and NULL
+		// when the file has no CHECKSUMS section, which Bundler before 2.5 never writes, or only
+		// some of a gem's content addresses have one. checksum is the sha256 checksum as
+		// `sha256=<hex>`.
 		table.IntegerColumn("checksum_recorded"),
 		table.TextColumn("checksum"),
 		// On an installed row, 1 when the gem lists native extensions and RubyGems' build marker,

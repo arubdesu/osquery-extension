@@ -580,3 +580,38 @@ func longNameChecksums() []byte {
 	return []byte("GEM\n  remote: https://rubygems.org/\n  specs:\n    " + name + " (1)\nCHECKSUMS\n  " +
 		name + " (1) " + strings.Join(algorithms, ",") + "\n")
 }
+
+// TestAContentAddressedGemHasItsAddressesChecksums: Bundler 4.1.2 writes a content-addressed
+// gem's checksums on its CONTENT ADDRESSES lines and leaves it out of CHECKSUMS when it has no
+// other, so its checksum is the addresses' when every address has one and they agree, NULL with
+// the value counted when only some have one, and withheld and counted when they differ.
+func TestAContentAddressedGemHasItsAddressesChecksums(t *testing.T) {
+	spec := gemSection("    nokogiri (1.16.0-x86_64-linux)", "    rack (3.1.8)")
+	tail := "CHECKSUMS\n  rack (3.1.8) " + rackSum + "\n\nRUBY ABIS\n  3.4\n\nBUNDLED WITH\n   4.1.2\n"
+	for name, testCase := range map[string]struct {
+		addresses string
+		want      string
+		dropped   int
+	}{
+		"one address": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum + "\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 1 sha256=c3b0c", 0},
+		"two addresses that agree": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum +
+			"\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.3 " + nokoSum + "\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 1 sha256=c3b0c", 0},
+		"two addresses that differ": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum +
+			"\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.3 " + otherSum + "\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 1 -", 1},
+		"only one of two addresses with one": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum +
+			"\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.3\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -", 1},
+		"an address with none": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org 0 -", 0},
+	} {
+		result := parseLockfile([]byte(spec + "CONTENT ADDRESSES\n" + testCase.addresses + "\n" + tail))
+		want := []string{testCase.want, "rack@3.1.8-ruby - remote rubygems.org 1 sha256=a3b0c"}
+		if got := briefs(result); !reflect.DeepEqual(got, want) || result.DroppedValues != testCase.dropped {
+			t.Errorf("%s: entries = %q, %d dropped, want %q, %d", name, got, result.DroppedValues, want,
+				testCase.dropped)
+		}
+	}
+}

@@ -162,8 +162,9 @@ type lockSource struct {
 type lockSpec struct {
 	nameVersion
 	source int
-	// deps are the names of a PATH spec's dependency lines.
-	deps []string
+	// deps are the names of a PATH spec's dependency lines, and addresses the content addresses
+	// CONTENT ADDRESSES lists for the spec, once each.
+	deps, addresses []string
 }
 
 // lockParser is the state Bundler::LockfileParser keeps while it reads a file.
@@ -192,9 +193,13 @@ type lockParser struct {
 	hasChecksums bool
 	checksums    map[string]*checksumSet
 	checksumKeys int
-	// checksumsShort is set when the checksum cap left a checksum unkept, so a gem with none
-	// kept may have one recorded.
+	// checksumsShort is set when the checksum cap, or the content address cap, left a checksum
+	// or an address unkept, so a gem with none kept may have one recorded. addressKeys counts the
+	// content addresses kept.
 	checksumsShort bool
+	addressKeys    int
+	// addressSeen has each spec's index and content address kept, so a repeated one is kept once.
+	addressSeen map[string]bool
 	// bundledText is the last BUNDLED WITH line Gem::Version.correct? accepts, stripped.
 	hasBundled  bool
 	bundledText string
@@ -212,7 +217,8 @@ type lockParser struct {
 // with whitespace ends the section, and every other line is read by the section it is in.
 func parseLockfile(data []byte) parseResult {
 	parser := lockParser{current: -1, spec: -1, byKey: make(map[string]int),
-		direct: make(map[string]bool), checksums: make(map[string]*checksumSet)}
+		direct: make(map[string]bool), checksums: make(map[string]*checksumSet),
+		addressSeen: make(map[string]bool)}
 	if !utf8.Valid(data) {
 		parser.result.Malformed = true
 		return parser.result
@@ -530,7 +536,9 @@ func (parser *lockParser) readChecksum(line string) {
 // readContentAddress is parse_content_address: a line records a content address of a spec, and
 // the checksums of that address, in the spec's source's store under the address's full name.
 // Gem::Version.new raises for a version outside its grammar, and the checksums are read as
-// readChecksum reads them.
+// readChecksum reads them. Bundler 4.1.2 writes the checksums of a content-addressed gem on these
+// lines and leaves the gem out of CHECKSUMS when it has no other (LockfileGenerator#add_checksums),
+// so the spec keeps its addresses for finish to look their checksums up.
 func (parser *lockParser) readContentAddress(line string) {
 	read, matched := matchContentAddress(line)
 	if !matched {
@@ -546,7 +554,24 @@ func (parser *lockParser) readContentAddress(line string) {
 	}
 	key := parser.fullKey(read.name, read.version, true, read.platform, true)
 	index, seen := parser.byKey[string(key)]
-	if !seen || !read.hasChecksums {
+	if !seen {
+		return
+	}
+	seenKey := append(strconv.AppendInt(parser.storeKey[:0], int64(index), 10), 0)
+	seenKey = append(seenKey, read.address...)
+	parser.storeKey = seenKey
+	if !parser.addressSeen[string(seenKey)] {
+		if parser.addressKeys >= maxRecordsPerFile {
+			parser.result.Truncated, parser.result.RecordCapReached = true, true
+			parser.checksumsShort = true
+			return
+		}
+		parser.addressKeys++
+		parser.addressSeen[string(seenKey)] = true
+		spec := &parser.specs[index]
+		spec.addresses = append(spec.addresses, strings.Clone(read.address))
+	}
+	if !read.hasChecksums {
 		return
 	}
 	// The address's full name, `name-version-address`.
@@ -692,13 +717,43 @@ func (parser *lockParser) finish() parseResult {
 			if set := parser.checksums[string(key)]; set != nil {
 				digests = set.digests
 			}
+			// A gem with no checksum of its own has those of its content addresses, when it has
+			// any: one recorded for each address, NULL with the value counted when only some
+			// addresses have one, and reported only when they agree.
+			addressed, partial, conflict := false, false, false
+			if len(digests) == 0 && len(spec.addresses) > 0 {
+				recorded := 0
+				for _, address := range spec.addresses {
+					addressKey := strconv.AppendInt(nil, int64(spec.source), 10)
+					addressKey = append(addressKey, 0)
+					addressKey = append(addressKey, spec.name...)
+					addressKey = append(addressKey, '-')
+					addressKey = append(addressKey, gemVersionString(spec.version, true)...)
+					addressKey = append(addressKey, '-')
+					addressKey = append(addressKey, address...)
+					if set := parser.checksums[string(addressKey)]; set != nil {
+						recorded++
+						digests = append(digests, set.digests...)
+					}
+				}
+				addressed, partial = true, recorded > 0 && recorded < len(spec.addresses)
+			}
 			for _, kept := range digests {
 				entry.ChecksumRecorded = checksumYes
 				if kept.algorithm == "sha256" && !kept.algorithmNil && kept.reportable {
+					if addressed && entry.Checksum != "" && entry.Checksum != "sha256="+kept.written {
+						conflict = true
+					}
 					entry.Checksum = "sha256=" + kept.written
 				} else {
 					unreported = true
 				}
+			}
+			if partial {
+				entry.ChecksumRecorded = ""
+			}
+			if partial || conflict {
+				entry.Checksum, unreported = "", true
 			}
 			if unreported {
 				result.DroppedValues++
