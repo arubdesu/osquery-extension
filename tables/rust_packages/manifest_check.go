@@ -43,12 +43,12 @@ var (
 	libNameRe    = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 )
 
-// number is a version number, prereleaseIdentifier a pre-release identifier: a number with no
-// leading zero, or digits, letters and `-` with at least one letter or `-`, and buildIdentifier a
+// number is a version number, prereleaseIdentifier a pre-release identifier: a number of any length
+// with no leading zero, or digits, letters and `-` with at least one letter or `-`, and buildIdentifier a
 // build metadata identifier: digits, letters and `-`, leading zeros allowed.
 const (
 	number               = `(0|[1-9][0-9]{0,8})`
-	prereleaseIdentifier = `(?:0|[1-9][0-9]{0,8}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
+	prereleaseIdentifier = `(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
 	buildIdentifier      = `[0-9A-Za-z-]+`
 )
 

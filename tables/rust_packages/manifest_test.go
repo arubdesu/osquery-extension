@@ -2013,3 +2013,19 @@ func TestBuildMetadataOnARequirement(t *testing.T) {
 		}
 	}
 }
+
+// TestLongNumericPrereleaseIdentifiers: the semver crate reads a numeric pre-release identifier of
+// any length with no leading zero (`identifier` in parse.rs) and compares it as a number, so
+// `>=1.0.0-1234567890` selects serde 1.0.228, while a leading zero is refused.
+func TestLongNumericPrereleaseIdentifiers(t *testing.T) {
+	if versionRequirement(">=1.0.0-01234567890") {
+		t.Error("a leading zero: read, want refused")
+	}
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "serde"), registryPackage("serde", "1.0.228"))
+	lock, got := related(t, lockData, memoryReader(map[string]string{
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \">=1.0.0-1234567890\"\n",
+	}, nil, 100))
+	if !lock.related || got["serde@1.0.228"] != "direct_root/prod" || len(lock.manifestFindings) != 0 {
+		t.Errorf("rows = %v, findings = %v, want serde direct", got, lock.manifestFindings)
+	}
+}
