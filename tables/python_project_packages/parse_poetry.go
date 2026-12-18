@@ -675,10 +675,18 @@ func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
 		// fetches only http and https, and records a `legacy` source's index URL, so a URL
 		// outside the allowlist or of another scheme, such as `git+https:` or `ssh:`, has
 		// neither kind nor host, as the kind remoteLocation reads from it may be git. The
-		// caller counts it as unchecked, as it does a git URL outside the allowlist.
+		// caller counts it as unchecked, as it does a git URL outside the allowlist, and a query,
+		// a password, a user other than git or a credential in it is counted as dropped too. A
+		// missing or empty url gives no location: Poetry installs a `legacy` package from the
+		// source its reference names, which the file does not locate, so it is withheld and
+		// counted.
+		if source.url == "" {
+			return resolution{}, false, poetryLegacyIdentity(source.kind, identity)
+		}
 		if scheme, _, plain := plainURL(source.url, false); !plain ||
 			(scheme != "http" && scheme != "https") {
-			return resolution{}, true, poetryLegacyIdentity(source.kind, identity)
+			_, clean := remoteLocation(source.url, nil)
+			return resolution{}, clean, poetryLegacyIdentity(source.kind, identity)
 		}
 		location, ok := remoteLocation(source.url, nil)
 		return location, ok, poetryLegacyIdentity(source.kind, identity)

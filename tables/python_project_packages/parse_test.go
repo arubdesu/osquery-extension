@@ -1115,6 +1115,36 @@ func TestPoetryColumns(t *testing.T) {
 	}
 }
 
+// TestPoetryLegacyURLWithheld: Poetry installs a `legacy` package from the source its reference
+// names and keeps a `url` source's url as written, so a missing or empty url gives no location,
+// which is withheld and counted in values_dropped, and a url outside the allowlist with a query,
+// a password or a user other than git is counted in values_dropped as well as values_unchecked
+// (Gemini). A clean url outside the allowlist is only unchecked.
+func TestPoetryLegacyURLWithheld(t *testing.T) {
+	for _, test := range []struct {
+		name, source       string
+		dropped, unchecked int
+	}{
+		{"legacy, no url", "type = \"legacy\"\nreference = \"corp\"", 1, 0},
+		{"legacy, empty url", "type = \"legacy\"\nurl = \"\"\nreference = \"corp\"", 1, 0},
+		{"url, empty url", "type = \"url\"\nurl = \"\"", 1, 0},
+		{"legacy, query", "type = \"legacy\"\nurl = \"https://example.com/simple?token=secret\"\n" +
+			"reference = \"corp\"", 1, 1},
+		{"url, password", "type = \"url\"\nurl = \"git+https://user:pass@example.com/demo-1.0.tar.gz\"", 1, 1},
+		{"url, clean outside the allowlist", "type = \"url\"\nurl = \"git+https://example.com/demo-1.0.tar.gz\"", 0, 1},
+	} {
+		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("demo", "1.0.0",
+			`groups = ["main"]`, `files = []`, "[package.source]\n"+test.source))))
+		entry, listed := byName(result)["demo@1.0.0"]
+		if !listed || result.Malformed || entry.Kind != "" || entry.Host != "" ||
+			result.DroppedValues != test.dropped || result.Unchecked != test.unchecked {
+			t.Errorf("%s: kind %q host %q (listed %v, malformed %v), %d dropped and %d unchecked, "+
+				"want no kind or host, %d and %d", test.name, entry.Kind, entry.Host, listed,
+				result.Malformed, result.DroppedValues, result.Unchecked, test.dropped, test.unchecked)
+		}
+	}
+}
+
 // pipfileLock is a Pipfile.lock with the given _meta members and categories.
 func pipfileLock(meta, categories string) string {
 	return `{"_meta": {"hash": {"sha256": "x"}, ` + meta + `"requires": {}, "sources": [` +
