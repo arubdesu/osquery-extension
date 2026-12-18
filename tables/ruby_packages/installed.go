@@ -435,8 +435,9 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 // When that listing has a link, each name of the first listing that is not a directory in the
 // second is read as a link, with the budget checked first, and counted unless it is not one, so a
 // link elsewhere in specifications does not make a regular file count. Where a link cannot be read
-// this way, Windows included, the name is counted. When the listing fails or is past its cap,
-// every name is counted. stopped reports that the budget ran out.
+// this way, Windows included, the name is counted, and when the budget runs out every name left
+// that is not a directory in the second listing is counted. When the listing fails or is past its
+// cap, every name is counted. stopped reports that the budget ran out.
 func abiDirCount(reader gemReader, dir string, names []string) (count int, stopped bool) {
 	if !reader.cont() {
 		return len(names), true
@@ -458,7 +459,13 @@ func abiDirCount(reader gemReader, dir string, names []string) (count int, stopp
 			continue
 		}
 		if !reader.cont() {
-			return count + len(names) - index, true
+			// The names left that the second listing had as directories are counted already.
+			for _, rest := range names[index:] {
+				if _, found := slices.BinarySearch(dirs, rest); !found {
+					count++
+				}
+			}
+			return count, true
 		}
 		// readlinkat fails with EINVAL for an entry that is not a link.
 		if _, err := fsscan.ReadLinkBeneath(reader.base, dir, name); !errors.Is(err, syscall.EINVAL) {

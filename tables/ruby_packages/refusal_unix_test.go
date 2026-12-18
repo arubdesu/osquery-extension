@@ -284,6 +284,28 @@ func TestALinkDoesNotMakeARegularFileARubyABIDirectory(t *testing.T) {
 	}
 }
 
+// TestAStopWhileReadingLinksCountsEachRubyABINameOnce: a budget that runs out before the first
+// name is read as a link counts the names left that are not directories, and not again the
+// directories the second listing already counted.
+func TestAStopWhileReadingLinksCountsEachRubyABINameOnce(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0", specDir)
+	for _, name := range []string{"3.4", "3.5"} {
+		if err := os.MkdirAll(filepath.Join(home, rel, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, rel, "old-specs")); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	count, stopped := abiDirCount(homeReader(home, ownerID(), func() bool { calls++; return calls == 1 }),
+		rel, []string{"3.3", "3.4", "3.5"})
+	if count != 3 || !stopped {
+		t.Errorf("count %d, stopped %v, want 3 names counted once each and a stop", count, stopped)
+	}
+}
+
 // TestAStopBeforeTheBundleConfigLinkFollowsNothing: the budget is checked again before a
 // .bundle/config link is followed, so a stop after the first open probes nothing at its target.
 func TestAStopBeforeTheBundleConfigLinkFollowsNothing(t *testing.T) {
