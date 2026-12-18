@@ -1581,6 +1581,28 @@ func TestAnEmptySystemLocationInAHomeHasOneAnswer(t *testing.T) {
 	}
 }
 
+// TestASystemLocationInAHomeWithPackagesHasNoNoRowsAnswer: a project_path constraint naming a
+// system location in a home at /opt that the account scan does not read but the system scan
+// lists packages from is answered by those rows alone, not also by the account's
+// project_path_without_rows.
+func TestASystemLocationInAHomeWithPackagesHasNoNoRowsAnswer(t *testing.T) {
+	root := t.TempDir()
+	systemAt(t, root, filepath.Join("opt", "conda"))
+	home := filepath.Join(root, "opt")
+	base := filepath.Join(home, "conda")
+	writeRecord(t, base, "openssl", "3.4.0", "h39f12f2_0")
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", base))
+	var at []string
+	for _, r := range rows {
+		if r["project_path"] == base {
+			at = append(at, r["package_name"]+" "+r["source"]+": "+r["warning"])
+		}
+	}
+	if !reflect.DeepEqual(at, []string{"openssl system_location: "}) {
+		t.Errorf("rows at %s = %q, want only the system package row", base, at)
+	}
+}
+
 // TestARecordCondaCannotBoxLeavesItsEnvironmentIncomplete: a record whose size is a string is one
 // conda list refuses, so it is counted as unparsed, and its sibling, which conda cannot list
 // either, is listed incomplete.

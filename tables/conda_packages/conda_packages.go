@@ -152,7 +152,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 			}
 		}
 		system, read := q.systemRows(ctx, deadline, remaining)
-		found = append(withoutSystemOutsideHomes(found, read), system...)
+		found = append(withoutSystemAnswered(found, read, system), system...)
 	}
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {
@@ -161,13 +161,26 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	return rows, nil
 }
 
-// withoutSystemOutsideHomes drops the rows saying a path a project_path constraint names is in no
-// scanned home, for each system location the scan read, which the system rows answer instead.
-func withoutSystemOutsideHomes(found []row, read map[string]struct{}) []row {
+// withoutSystemAnswered drops the account rows the system rows answer instead: the rows saying a
+// path a project_path constraint names is in no scanned home, for each system location the scan
+// read, and the rows saying no package row matches a named path, for each path a system package
+// row has as its project_path, such as a system location in a home at /opt that the account scan
+// does not read. Every other account finding at such a path is kept.
+func withoutSystemAnswered(found []row, read map[string]struct{}, system []row) []row {
+	listed := make(map[string]struct{})
+	for _, r := range system {
+		if r.Entry.Listed() {
+			listed[r.ProjectPath] = struct{}{}
+		}
+	}
 	kept := found[:0]
 	for _, r := range found {
-		if _, system := read[r.ProjectPath]; system && r.NamedPath &&
+		if _, answered := read[r.ProjectPath]; answered && r.NamedPath &&
 			r.Warning.Code == projectscan.WarnNamedPathOutsideHomes {
+			continue
+		}
+		if _, hasRows := listed[r.ProjectPath]; hasRows && r.NamedPath &&
+			r.Warning.Code == projectscan.WarnNamedPathNoRows {
 			continue
 		}
 		kept = append(kept, r)
