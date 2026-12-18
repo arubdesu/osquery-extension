@@ -96,9 +96,9 @@ Four things are read from a Claude project entry — the key, the two server-nam
 
 Codex's `trust_level` is read from its project table for the same reason and under the same rule: it is a closed enum rather than free text, it decides whether that project's `.codex/config.toml` is consulted at all, and nothing else in the table is decoded.
 
-**`~/.claude.json` and `~/.codex/config.toml` are read and parsed once per account.** The control flow is:
+**`~/.claude.json` and `~/.codex/config.toml` are read once per account, and each is parsed for its projects once.** The servers and the projects are decoded separately from the same bytes. The control flow is:
 
-1. Pass 1 reads every file at a fixed path in the home, these two included, and keeps the bytes of the two project lists. Each file's own servers and findings, such as `parse_failed` or `source_too_large`, are rows from this read.
+1. Pass 1 reads every file at a fixed path in the home, these two included, and keeps the bytes of the two project lists. Each file's own servers and findings, such as `parse_failed` or `source_too_large`, are rows from this read. `~/.codex/config.toml` counts as read whether or not it declared a server, so the named-profile pass in pass 2, which lists `~/.codex`, does not read it a second time and cannot list servers from a later version of the file than the one its projects came from.
 2. A list file that exists and could not be read, including one that is too large or a symbolic link that is not followed, is a `project_list_unreadable` row with `reason=` straight away.
 3. Before the next budget check, each list that was read is parsed for its projects. A list that does not parse, or is `null`, is a `project_list_unreadable` row with no `reason=` straight away. The projects and the other findings, such as `project_untrusted`, are kept.
 4. Passes 2 and 3, the generated profile directories and the Claude Code plugins, run if the budget remains.

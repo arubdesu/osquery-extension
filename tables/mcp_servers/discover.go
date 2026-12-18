@@ -1060,6 +1060,10 @@ func probeHome(ctx context.Context, home, owner string, homeStorage fsscan.ErrCl
 			lists.claude, lists.claudeFailure = capturedList(data, readErr)
 		case devclients.CodexListPath:
 			lists.codex, lists.codexFailure = capturedList(data, readErr)
+			// Seen once read, whether or not it produces rows. The named-profile pass lists
+			// ~/.codex and matches config.toml too, and a second read could list servers from
+			// a later version of the file than the one its projects came from.
+			seen[path] = struct{}{}
 		}
 		rows := finishProcessing(home, data, readErr, path, user, src.client, src.jsonc,
 			src.cap(), src.extract)

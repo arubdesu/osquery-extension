@@ -948,3 +948,53 @@ func TestParsedListFindingsSurviveCancellation(t *testing.T) {
 		t.Fatal("no cancellation point came after both lists were read (fixture wrong)")
 	}
 }
+
+// changeAt runs change once, at the budget check numbered remaining, and never cancels.
+type changeAt struct {
+	context.Context
+	remaining int
+	change    func()
+}
+
+func (ctx *changeAt) Err() error {
+	if ctx.remaining == 0 {
+		ctx.change()
+	}
+	ctx.remaining--
+	return nil
+}
+
+// TestTheMainCodexConfigIsReadOnce: ~/.codex/config.toml is read in pass 1, and the named-profile
+// pass, which lists ~/.codex, does not read it again although it declared no server. The file is
+// rewritten at each budget check in turn, and a server from the rewritten file is listed only
+// with the project list of the same version.
+func TestTheMainCodexConfigIsReadOnce(t *testing.T) {
+	home := t.TempDir()
+	config := filepath.Join(home, ".codex", "config.toml")
+	outside := filepath.Join(filepath.Dir(home), "elsewhere")
+	later := "[mcp_servers.later]\ncommand = \"npx\"\n\n[projects." + strconv.Quote(outside) +
+		"]\ntrust_level = \"trusted\"\n"
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	testutil.WriteFile(t, config, "model = \"x\"\n")
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	for point := range counter.calls {
+		testutil.WriteFile(t, config, "model = \"x\"\n")
+		ctx := &changeAt{Context: context.Background(), remaining: point,
+			change: func() { testutil.WriteFile(t, config, later) }}
+		listed, outsideRow := false, false
+		for _, row := range discoverForHome(ctx, account, deadline) {
+			if row.rawName == "later" {
+				listed = true
+			}
+			if row.Warning.Code == warnProjectOutsideHome {
+				outsideRow = true
+			}
+		}
+		if listed && !outsideRow {
+			t.Errorf("rewritten at budget check %d of %d: server later listed from a second read of config.toml",
+				point, counter.calls)
+		}
+	}
+}
