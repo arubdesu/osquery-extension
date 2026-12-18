@@ -14,6 +14,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
@@ -280,5 +281,34 @@ func TestALinkDoesNotMakeARegularFileARubyABIDirectory(t *testing.T) {
 		[]string{"3.3", "3.4"})
 	if count != 1 || stopped {
 		t.Errorf("count %d, stopped %v, want the link 3.3 counted and the file 3.4 not", count, stopped)
+	}
+}
+
+// TestAStopBeforeTheBundleConfigLinkFollowsNothing: the budget is checked again before a
+// .bundle/config link is followed, so a stop after the first open probes nothing at its target.
+func TestAStopBeforeTheBundleConfigLinkFollowsNothing(t *testing.T) {
+	home, project := projectWith(t, map[string]string{"conf/config": "---\nBUNDLE_PATH: custom\n"})
+	if err := os.MkdirAll(filepath.Join(project, ".bundle"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "conf", "config"), filepath.Join(project, bundleConfigFile)); err != nil {
+		t.Fatal(err)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	var probed []string
+	probe := seams.ProbeProject
+	seams.ProbeProject = func(base, rel string) error {
+		probed = append(probed, rel)
+		return probe(base, rel)
+	}
+	// Three checks pass: before the .bundle probe, after it and before the first open.
+	scope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Continue: budgetOf(3)}
+	scope.Project.Abs, scope.Project.Rel = project, filepath.Base(project)
+	installedProjectRows(scope)
+	want := []string{filepath.Join(filepath.Base(project), ".bundle")}
+	if !reflect.DeepEqual(probed, want) {
+		t.Errorf("probed %v, want only %v", probed, want)
 	}
 }

@@ -827,7 +827,10 @@ func installedProjectRows(scope projectscan.ProjectScope) []row {
 		if !scope.Continue() {
 			return rows
 		}
-		data, present, failure := readBundleConfig(scope)
+		data, present, failure, halted := readBundleConfig(scope)
+		if halted {
+			return rows
+		}
 		if failure != nil {
 			rows = append(rows, row{SourceFile: bundleConfigFile, Warning: *failure})
 		}
@@ -944,34 +947,38 @@ func installedProjectRows(scope projectscan.ProjectScope) []row {
 // readBundleConfig reads a project's .bundle/config as the scan reads a file Files names: every
 // component opened with symbolic links refused, a link in the last one followed one hop when
 // fsscan.ReadLinkTarget accepts its target, and at most maxLockfileSize bytes. present is false
-// for a file that is absent or not read, and failure is set when it is there and not read.
+// for a file that is absent or not read, and failure is set when it is there and not read. The
+// budget is checked again before a link is followed, and halted reports that it ran out there.
 func readBundleConfig(scope projectscan.ProjectScope) (data []byte, present bool,
-	failure *projectscan.Warning) {
+	failure *projectscan.Warning, halted bool) {
 	opts := seams.ReadOpts(maxLockfileSize, scope.Owner)
 	data, err := fsscan.ReadProjectFile(scope.Home, scope.Project.Rel, bundleConfigFile, opts)
 	// A component on the way that is a regular file, such as a file named .bundle, means the path
 	// cannot exist, so the file is absent.
 	if fsscan.IsNotDirectory(err) {
-		return nil, false, nil
+		return nil, false, nil, false
 	}
 	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		if !scope.Continue() {
+			return nil, false, nil, true
+		}
 		linkDir := filepath.Join(scope.Project.Rel, filepath.Dir(filepath.FromSlash(bundleConfigFile)))
 		data, err = fsscan.ReadLinkTarget(scope.Home, scope.Storage, linkDir,
 			filepath.Base(bundleConfigFile), opts, seams.LinkChecks(), err)
 	}
 	if err == nil {
-		return data, true, nil
+		return data, true, nil, false
 	}
 	switch fsscan.ClassifyError(err) {
 	case fsscan.ClassCloudPlaceholder:
-		return nil, false, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}
+		return nil, false, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}, false
 	case fsscan.ClassRefusedPath:
-		return nil, false, &projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}
+		return nil, false, &projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, false
 	}
 	if warning, report := projectscan.ReadFailure(err, maxLockfileSize); report {
-		return nil, false, &warning
+		return nil, false, &warning, false
 	}
-	return nil, false, nil
+	return nil, false, nil, false
 }
 
 // expandHome expands a BUNDLE_PATH of `~` alone or starting with `~/`, or `~\` on Windows, against
