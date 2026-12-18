@@ -167,7 +167,7 @@ func TestCountsGemSpecificationsNotRead(t *testing.T) {
 
 // TestListsGemsInstalledInAProject: vendor/bundle's `<engine>/<ABI version>` and the BUNDLE_PATH
 // .bundle/config names inside the project are read, with the project as project_path, and a
-// BUNDLE_PATH outside it, or a .bundle/config not in the form Bundler writes, is a finding.
+// BUNDLE_PATH outside it, or a .bundle/config outside the set of forms read, is a finding.
 func TestListsGemsInstalledInAProject(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		config    string

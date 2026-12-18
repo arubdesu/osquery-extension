@@ -95,9 +95,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnGemDirLinkRefused: "directories this scan reads to find gem directories, or in a gem " +
 		"directory, are symbolic links, which it does not follow, so gems installed through them " +
 		"are not listed",
-	warnBundleConfigUnread: "this project's .bundle/config is not in the form Bundler writes that " +
-		"this table reads, so a BUNDLE_PATH it may set is not read, and gems installed there are " +
-		"not listed",
+	warnBundleConfigUnread: "this project's .bundle/config is not in the set of forms this table " +
+		"reads, the ones Bundler writes for a string setting that its reader gives back as written, " +
+		"so a BUNDLE_PATH it may set is not read, and gems installed there are not listed",
 	warnBundlePathOutside: "the BUNDLE_PATH this project's .bundle/config sets is outside the " +
 		"project, which this table does not read for it, so gems installed there are not listed " +
 		"unless another gem directory this table reads is the same",

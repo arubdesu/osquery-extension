@@ -3,6 +3,7 @@ package ruby_packages
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -13,165 +14,145 @@ import (
 // (Bundler.bundle_path), here the project root. The file can contain credentials for gem servers,
 // so no other value is kept, and none is reported.
 //
-// Bundler's YAML reader takes more than Bundler writes, with its own rules for quoting,
-// multi-line values and type conversion. This table reads the form Bundler writes for string
-// settings, Gem::YAMLSerializer::Emitter at v4.1.2: a `---` line, or `--- {}` when no setting is
-// left, then one `KEY: value` line per setting, with lines ending in `\n`, or `\r\n` as Ruby's
-// text mode writes them on Windows. A value is plain unless Emitter#needs_quoting? quotes it, so a
-// plain one can have spaces inside it, and a quoted one is in double quotes with `\\` and `\"`
-// escaped. A single-quoted value, blank lines, comment lines and spaces or tabs after the colon,
-// which the reader reads the same way, are read too. Any other line leaves the file unread, which
-// a ruby_bundle_config_unread row reports, and a BUNDLE_PATH that is not a plain string is
-// treated the same way.
+// Bundler's YAML reader takes much more than Bundler writes, with its own rules for comments,
+// continuation lines, quoting and type conversion. This table reads only a small set of forms,
+// the ones Gem::YAMLSerializer::Emitter at v4.1.2 writes for Bundler's string settings, where
+// Parser#coerce gives back the string written. Anything else leaves the file unread, which a
+// ruby_bundle_config_unread row reports, and no path is guessed. The set:
+//
+//   - an empty file, or a first line `---` followed by setting lines, or `--- {}` alone
+//   - lines ending in `\n`, or `\r\n` as Ruby's text mode writes them on Windows, in UTF-8
+//   - a setting line: a key, a colon, one space and a value
+//   - a key that is plain, as Emitter#needs_quoting? leaves Bundler's keys, or double-quoted with
+//     only `\\` and `\"` escaped, as it quotes a mirror key with `[`, which is skipped unless it
+//     is BUNDLE_PATH; a quoted BUNDLE_PATH, which the Emitter never writes, leaves the file unread
+//   - for BUNDLE_PATH, one line only, with a value that is either double-quoted with only `\\`
+//     and `\"` escaped, or plain where needs_quoting? leaves it plain and it does not start with a
+//     date, which Parser#coerce may turn into a Time
+//   - for any other setting, a plain value on one line, a double-quoted value with any escape the
+//     Emitter writes, or a `|` block value the Emitter writes, with lines indented two spaces
+//   - a `...` line, which the Emitter writes after a block value that keeps its trailing line
+//     breaks, and which ends the file, as the reader drops it and every line after it
+//
+// A quoted `"false"` is converted to false (Settings#converted_value), and Bundler installs as
+// though no path were set (Settings::Path#base_path), so it is read as no BUNDLE_PATH.
 
 // bundleConfigFile is the local settings file, relative to the project root.
 const bundleConfigFile = ".bundle/config"
 
+// bundlePathKey is the key Settings.key_for gives the path setting.
+const bundlePathKey = "BUNDLE_PATH"
+
 var (
-	// bundleConfigLine is one setting: a key with no space or colon-space, as the keys Bundler
-	// writes are, the colon, spaces or tabs, and the value. After its first character a key can
-	// have the characters of a mirror URI's path or query that Emitter#needs_quoting? leaves
-	// plain, as Settings.key_for keeps them, such as `+` in
-	// `BUNDLE_MIRROR__HTTPS://GEMS__EXAMPLE__ORG/TEAM+PROD/`, which the reader reads as a plain
-	// key up to the colon and space.
-	bundleConfigLine = regexp.MustCompile(`^([A-Za-z0-9_.:/-][A-Za-z0-9_.:/+%~@=&?!$'()*;-]*):[ \t]+(.+)$`)
-	// quotedValue is a double-quoted string with only the escapes Emitter#quote_string writes for
-	// a printable string, or a single-quoted string with no quote inside it.
-	quotedValue = regexp.MustCompile(`^("(?:[^"\\\x00-\x1f\x7f]|\\["\\])*"|'[^'\x00-\x1f\x7f]*')$`)
-	// escapedValue is a double-quoted string with any escape Emitter#quote_string writes, the
-	// control characters' among them, which the reader reads. Such a value is never a path this
-	// table reads, so it is only skipped, for another setting than BUNDLE_PATH.
-	escapedValue = regexp.MustCompile(`^"(?:[^"\\\x00-\x1f\x7f]|\\(?:["\\0abtnvfre]|x[0-9A-Fa-f]{2}))*"$`)
-	// plainValue is a string the reader reads back unchanged unless plainSpecial matches it: no
-	// control character, no space at either end, none of `#[]{},`, and not starting with an
-	// indicator, one of `!*&:@%$|<>=-`, a quote or a backquote. Emitter#needs_quoting? leaves
-	// each of these plain except one with a colon, which the reader still reads as written.
-	plainValue = regexp.MustCompile("^[^\\x00-\\x20\\x7f!*&:@%$\"'|`<>=#\\[\\]{},-]" +
+	// settingLine is one setting: a plain key, or a double-quoted one, a colon, one space and the
+	// value. A plain key starts with a letter, a digit or `_`, as Bundler's keys start with
+	// BUNDLE_, has no space and does not end with a colon, so the reader's MAPPING_KEY_RE ends it
+	// at the same colon. It can have the characters of a mirror URI that Settings.key_for keeps,
+	// such as `+` in `BUNDLE_MIRROR__HTTPS://GEMS__EXAMPLE__ORG/TEAM+PROD/`.
+	settingLine = regexp.MustCompile(`^(?:([A-Za-z0-9_](?:[A-Za-z0-9_.:/+%~@=&?!$'()*;\[\]-]*[A-Za-z0-9_./+%~@=&?!$'()*;\[\]-])?)|("(?:[^"\\\x00-\x1f\x7f]|\\["\\])*")): (\S.*)$`)
+	// simpleQuoted is a double-quoted string with only the escapes Emitter#quote_string writes
+	// for a printable string, `\\` and `\"`.
+	simpleQuoted = regexp.MustCompile(`^"(?:[^"\\\x00-\x1f\x7f]|\\["\\])*"$`)
+	// escapedQuoted is a double-quoted string with any escape Emitter#quote_string writes, the
+	// control characters' among them, which the reader reads. Such a value is skipped, for
+	// another setting than BUNDLE_PATH.
+	escapedQuoted = regexp.MustCompile(`^"(?:[^"\\\x00-\x1f\x7f]|\\(?:["\\0abtnvfre]|x[0-9A-Fa-f]{2}))*"$`)
+	// plainScalar is a value the reader reads as one plain scalar on its line: no control
+	// character, no space at either end, none of `#[]{},`, and not starting with an indicator,
+	// one of `!*&:@%$|<>=-`, a quote or a backquote. It is skipped, for another setting than
+	// BUNDLE_PATH, whatever the reader converts it to.
+	plainScalar = regexp.MustCompile("^[^\\x00-\\x20\\x7f!*&:@%$\"'|`<>=#\\[\\]{},-]" +
 		"([^\\x00-\\x1f\\x7f#\\[\\]{},]*[^\\x00-\\x20\\x7f#\\[\\]{},])?$")
-	// plainSpecial is a plain value Bundler's reader converts to something other than the
-	// string: true, false, null or an integer. A date is dateCoerced's.
-	plainSpecial = regexp.MustCompile(`^(true|false|~|null|-?[0-9]+)$`)
-	// datePrefix is the reader's test for a value it passes to Time.new,
+	// emitterQuotes is what Emitter#needs_quoting? quotes beside what plainScalar refuses: a
+	// colon anywhere, a number, and the words it reads as other than a string.
+	emitterQuotes = regexp.MustCompile(`:|^[0-9]+(\.[0-9]+)?$|^(true|false|nil|null|~)$`)
+	// datePrefix is Parser#coerce's test for a value it passes to Time.new,
 	// `\A\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2})?` with the optional part never deciding it.
 	datePrefix = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}`)
 	// blockHeader is the header Emitter#emit_block_scalar writes for a value with a line break
 	// and no carriage return: `|`, an indentation indicator 2 when the value starts with a space
 	// or a line break, and `-` or `+` for its chomping.
 	blockHeader = regexp.MustCompile(`^\|2?[-+]?$`)
-	// documentEnd is the reader's DOCUMENT_END_RE, a `...` line, which the Emitter writes after
-	// the settings when a block scalar keeps its trailing line breaks. The reader drops it and
-	// every line after it.
-	documentEnd = regexp.MustCompile(`^\.\.\.([ \t]|$)`)
-	// timeOfDay is the time Time.new reads after a date and a space or T followed by a digit:
-	// two-digit hours, minutes and seconds separated by colons. It raises for anything else
-	// there, a missing colon after the hour included (time_init_parse at Ruby 3.2 to 3.4).
-	timeOfDay = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}`)
-	// zoneLike is a whole zone Time.new may read: a UTC offset, `+HH`, `+HHMM`, `+HH:MM`,
-	// `+HHMMSS` or `+HH:MM:SS` with either sign (utc_offset_arg at Ruby 3.4), or a name of up to
-	// three letters, such as Z, a military letter or UTC. A sign and one digit, as in
-	// `2026-12-18-2/gems`, is not a zone, and Time.new raises for it.
-	zoneLike = regexp.MustCompile(`^([+-][0-9]{2}(:?[0-9]{2}(:?[0-9]{2})?)?|[A-Za-z]{1,3})$`)
 )
 
-// dateCoerced reports whether Bundler's reader may convert a plain value to a Time
-// (Gem::YAMLSerializer::Parser#coerce at v4.1.2): one datePrefix matches that Time.new parses, or
-// a date alone, which it converts when Time.new raises. For another value Time.new raises and the
-// reader keeps the string. Time.new reads the date, then, after a space or T followed by a digit,
-// a time of day, and raises when that is not timeOfDay, as for `2024-01-01T12-build`. Otherwise it
-// reads a zone up to the next space, after any spaces, and raises for anything after the zone or
-// for a zone it does not read, as at Ruby 3.2 to 3.4 (time_init_parse), so a date followed by a
-// zone zoneLike does not match, or by a space and more, stays a string, such as
-// `2026-12-18-gems`. Any other value datePrefix matches is taken as converted.
-func dateCoerced(value string) bool {
-	if !datePrefix.MatchString(value) {
-		return false
-	}
-	rest := value[len("2026-12-18"):]
-	if rest == "" {
-		return true
-	}
-	if (rest[0] == ' ' || rest[0] == 'T') && len(rest) > 1 && isDigit(rest[1]) {
-		return timeOfDay.MatchString(rest[1:])
-	}
-	zone, after, _ := strings.Cut(strings.TrimLeft(rest, " "), " ")
-	return strings.Trim(after, " ") == "" && zoneLike.MatchString(zone)
-}
-
 // parseBundleConfig reads BUNDLE_PATH from a .bundle/config. unread reports a file not in the
-// form this table reads, or a BUNDLE_PATH it does not read as a string.
+// set of forms this table reads.
 func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
+	if len(data) == 0 {
+		// Settings#load_config reads an empty file as no settings.
+		return "", false
+	}
 	if !utf8.Valid(data) {
 		// The reader splits the text at line breaks with a regular expression, which raises
 		// for a byte sequence that is not UTF-8.
 		return "", true
 	}
 	text := string(data)
-	empty, block := false, false
+	empty, block, seen := false, false, false
 	for index := 0; text != ""; index++ {
 		var line string
 		line, text, _ = strings.Cut(text, "\n")
 		line = strings.TrimSuffix(line, "\r")
-		if block {
-			// Parser#parse_block_scalar takes blank lines and indented ones into the value, up
-			// to the next line that is not indented. The Emitter indents each line by two
-			// spaces and writes an empty line as it is.
-			switch {
-			case strings.TrimLeft(line, " \t") == "", strings.HasPrefix(line, "  "):
-				continue
-			case line[0] == ' ' || line[0] == '\t':
-				return "", true
-			}
-			block = false
-		}
 		switch {
-		case documentEnd.MatchString(line):
-			return bundlePath, false
 		case index == 0 && line == "---":
 			continue
 		case index == 0 && line == "--- {}":
 			empty = true
 			continue
-		case strings.TrimLeft(line, " \t") == "", strings.HasPrefix(line, "#"):
-			continue
-		}
-		match := bundleConfigLine.FindStringSubmatch(line)
-		if empty || match == nil {
+		case index == 0, empty:
 			return "", true
 		}
-		value, plain := match[2], false
-		if blockHeader.MatchString(value) {
-			// A value spanning lines is never a path this table reads, so it is only skipped,
-			// for another setting than BUNDLE_PATH.
-			if match[1] == "BUNDLE_PATH" {
+		if block {
+			// The Emitter indents each line of a block value by two spaces and writes an empty
+			// line as it is. Parser#parse_block_scalar takes them into the value, up to the
+			// next line that is not indented.
+			if line == "" || strings.HasPrefix(line, "  ") {
+				continue
+			}
+			block = false
+		}
+		if line == "..." {
+			return bundlePath, false
+		}
+		match := settingLine.FindStringSubmatch(line)
+		if match == nil {
+			return "", true
+		}
+		key, value := match[1], match[3]
+		if key == "" {
+			if unquote(match[2]) == bundlePathKey {
 				return "", true
 			}
-			block = true
+			key = match[2]
+		}
+		if key != bundlePathKey {
+			switch {
+			case blockHeader.MatchString(value):
+				block = true
+			case plainScalar.MatchString(value), escapedQuoted.MatchString(value):
+			default:
+				return "", true
+			}
 			continue
 		}
+		if seen {
+			// The Emitter writes each key once.
+			return "", true
+		}
+		seen = true
 		switch {
-		case quotedValue.MatchString(value):
+		case simpleQuoted.MatchString(value):
 			value = unquote(value)
-		case plainValue.MatchString(value):
-			plain = true
-		case match[1] != "BUNDLE_PATH" && escapedValue.MatchString(value):
-			continue
-		default:
+			if value == "false" {
+				continue
+			}
+		case !plainScalar.MatchString(value) || emitterQuotes.MatchString(value) ||
+			datePrefix.MatchString(value):
 			return "", true
 		}
-		if match[1] != "BUNDLE_PATH" {
-			continue
-		}
-		if plain && (plainSpecial.MatchString(value) || dateCoerced(value)) {
-			return "", true
-		}
-		if !plain && value == "false" {
-			// Settings#converted_value converts the string false to false for every key, and a
-			// path of false installs as no path is set (Settings::Path#base_path).
-			bundlePath = ""
-			continue
-		}
-		if value == "" {
-			// An empty path joins the ruby scope to the filesystem root (Settings::Path#path).
+		if value == "" || !printable(value) {
+			// An empty path joins the ruby scope to the filesystem root (Settings::Path#path),
+			// and the Emitter escapes a control character.
 			return "", true
 		}
 		bundlePath = value
@@ -179,11 +160,23 @@ func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
 	return bundlePath, false
 }
 
-// unquote removes the quotes around a value quotedValue matched, and for a double-quoted one
-// the backslash of each `\\` and `\"`.
+// printable reports whether a value has no control character, as [[:cntrl:]] in
+// Emitter#needs_quoting? finds one: ASCII printable characters, and other characters that are
+// letters, marks, numbers, punctuation, symbols or spaces.
+func printable(value string) bool {
+	for _, char := range value {
+		if char < 0x20 || char == 0x7f || (char >= 0x80 && !unicode.IsGraphic(char)) {
+			return false
+		}
+	}
+	return true
+}
+
+// unquote removes the quotes around a value simpleQuoted matched, and the backslash of each `\\`
+// and `\"`.
 func unquote(value string) string {
 	inner := value[1 : len(value)-1]
-	if value[0] == '\'' || !strings.Contains(inner, `\`) {
+	if !strings.Contains(inner, `\`) {
 		return inner
 	}
 	var out strings.Builder
