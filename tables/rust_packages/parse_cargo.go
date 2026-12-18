@@ -416,6 +416,13 @@ func parseCargo(data []byte) parseResult {
 		if sameUndecided {
 			checksum = checksumFor{unknown: true}
 		}
+		// Cargo skips a record with no source, its checksum included, when the workspace has no
+		// path package of its name (into_resolve's get_source_id), which the lock file does not
+		// say, so a checksum on one is not established. Cargo writes none for a path package.
+		if !record.hasSource && checksum.recorded && !checksum.unknown {
+			checksum = checksumFor{unknown: true}
+			result.Unchecked++
+		}
 		entry.ChecksumRecorded, entry.ChecksumUnknown = checksum.recorded, checksum.unknown
 		checksumDropped := false
 		if checksum.recorded {

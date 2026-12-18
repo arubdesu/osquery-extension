@@ -891,3 +891,17 @@ func TestPatchAsAnArray(t *testing.T) {
 		t.Errorf("[[patch]] sections: %+v, want malformed", result)
 	}
 }
+
+// TestAChecksumOnAPackageWithNoSource: Cargo skips a record with no source, and its checksum, when
+// the workspace has no path package of its name (get_source_id in into_resolve), so the checksum
+// is withheld and counted, and a registry package keeps its own.
+func TestAChecksumOnAPackageWithNoSource(t *testing.T) {
+	result := parseText(cargoLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nchecksum = \""+testChecksum+"\"\n\n",
+		registryPackage("serde", "1.0.200")))
+	app, _ := entryNamed(result, "app")
+	serde, _ := entryNamed(result, "serde")
+	if result.Malformed || result.Unchecked != 1 || !app.ChecksumUnknown || app.ChecksumRecorded || app.Checksum != "" ||
+		serde.ChecksumUnknown || !serde.ChecksumRecorded || serde.Checksum != testChecksum {
+		t.Errorf("%+v, want the checksum of app withheld and counted, and serde's kept", result)
+	}
+}

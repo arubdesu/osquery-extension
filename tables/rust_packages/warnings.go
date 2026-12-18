@@ -108,11 +108,12 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesUnchecked: "values in this Cargo.lock or install record, a source URL outside the " +
 		"URL allowlist in a package, a dependency, a [replace] target, an unused patch or a " +
 		"[metadata] key, a replaced package on this disk that also lists dependencies, an unused " +
-		"patch on this disk with a version the semver crate refuses, or " +
-		"lock file records or install record keys Cargo reads, or may read, as one package, are " +
+		"patch on this disk with a version the semver crate refuses, a checksum on a package with " +
+		"no source, or lock file records or install record keys Cargo reads, or may read, as one package, are " +
 		"in a form Cargo reads and this table does not check, so Cargo may refuse the file or " +
 		"read it differently, and its packages are listed, without the host of a URL outside the " +
-		"URL allowlist, without the checksum of a package several records name, and without the " +
+		"URL allowlist, without the checksum of a package several records name or with no source, " +
+		"and without the " +
 		"executables or build details of a package whose record is not established",
 	warnEntriesTruncated: "this Cargo.lock or install record lists more packages than this " +
 		"scan reads, so packages past the limit are not listed, and a Cargo.lock's format " +
