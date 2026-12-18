@@ -90,6 +90,12 @@ type manifestDep struct {
 	req         string
 	hasReq      bool
 	git, gitRef string
+	// renamed is set for a dependency with a `package` key, its own or, for an inherited one,
+	// [workspace.dependencies]'s.
+	renamed bool
+	// memberVersion is the version of the workspace member a path dependency names, from the
+	// member's manifest, set by findMembers.
+	memberVersion string
 }
 
 // cargoManifest is what this table reads of a Cargo.toml.
@@ -469,7 +475,7 @@ func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdi
 			references++
 		case "package":
 			if isString {
-				dep.pkg = text
+				dep.pkg, dep.renamed = text, true
 				verdict = worse(verdict, checkName(text))
 			}
 		case "features":
@@ -611,13 +617,16 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 
 // memberFinder is the state of one findMembers.
 type memberFinder struct {
-	root     cargoManifest
-	reader   workspaceReader
-	seen     map[string]bool
-	members  []member
-	listings int
-	verdict  manifestVerdict
-	stopped  bool
+	root    cargoManifest
+	reader  workspaceReader
+	seen    map[string]bool
+	members []member
+	// manifests is each member directory's manifest, stored before its path dependencies are
+	// followed.
+	manifests map[string]cargoManifest
+	listings  int
+	verdict   manifestVerdict
+	stopped   bool
 	// excludes and memberPrefixes are the exclude and members entries, globWork the glob steps
 	// taken, and lookups the entries excluded looked up.
 	excludes, memberPrefixes map[string]bool
@@ -719,6 +728,10 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 			return false
 		}
 	}
+	if finder.manifests == nil {
+		finder.manifests = map[string]cargoManifest{}
+	}
+	finder.manifests[dir] = manifest
 	if !manifest.hasPackage {
 		return true
 	}
@@ -736,6 +749,7 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 			}
 			dep.pkg, dep.path, dep.hasPath, base = inherited.pkg, inherited.path, inherited.hasPath, "."
 			dep.req, dep.hasReq, dep.git, dep.gitRef = inherited.req, inherited.hasReq, inherited.git, inherited.gitRef
+			dep.renamed = inherited.renamed
 			manifest.deps[index] = dep
 		}
 		if !dep.hasPath {
@@ -752,6 +766,24 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 		if !finder.add(target, true) {
 			return false
 		}
+		// Cargo resolves a path dependency to the package in that directory's manifest
+		// (PathSource), so it names that package and selects only its version. One whose
+		// directory is excluded is read by Cargo and not by this table, and one whose directory
+		// has no package, or a package of another name, is one Cargo refuses.
+		found, read := finder.manifests[target]
+		if !read || !found.hasPackage || found.name != dep.pkg {
+			finder.verdict = manifestUnresolved
+			return false
+		}
+		dep.memberVersion = found.version
+		if found.versionInherited {
+			dep.memberVersion = finder.root.workspaceVersion
+		}
+		if dep.memberVersion == "" {
+			finder.verdict = manifestUnresolved
+			return false
+		}
+		manifest.deps[index] = dep
 	}
 	finder.members = append(finder.members, member{dir: dir, manifest: manifest})
 	return true

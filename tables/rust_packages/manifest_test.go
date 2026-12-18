@@ -1395,3 +1395,81 @@ func TestAFeatureNamedForItsDependency(t *testing.T) {
 		t.Errorf("rows = %v, findings = %v, want serde direct and optional", got, lock.manifestFindings)
 	}
 }
+
+// TestDeclarationsThatNameOnePackageTwice: Cargo refuses two declarations that select one package
+// under different names, compared with `-` replaced by `_` (extern_crate_name_and_dep_name), so
+// the relationships are not established, and `a-b` beside `a_b` is one name.
+func TestDeclarationsThatNameOnePackageTwice(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "dep"), lockPackage("dep", "1.0.0", ""))
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n"
+	for name, test := range map[string]struct {
+		declarations string
+		related      bool
+	}{
+		"two names": {"a = { package = \"dep\", path = \"dep\" }\nb = { package = \"dep\", path = \"dep\" }\n", false},
+		"renamed and not": {"dep = { path = \"dep\" }\n[dev-dependencies]\n" +
+			"b = { package = \"dep\", path = \"dep\" }\n", false},
+		"exact versions": {"a = { package = \"dep\", path = \"dep\", version = \"=1.0.0\" }\n" +
+			"b = { package = \"dep\", path = \"dep\", version = \"=1.0.0\" }\n", false},
+		"one name normalized": {"a-b = { package = \"dep\", path = \"dep\" }\n[dev-dependencies]\n" +
+			"a_b = { package = \"dep\", path = \"dep\" }\n", true},
+	} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: pkg + test.declarations}, nil, 100))
+		if lock.related != test.related {
+			t.Errorf("%s: related = %v, rows = %v, findings = %v, want related = %v", name, lock.related, got,
+				lock.manifestFindings, test.related)
+		}
+		if !test.related && (got["dep@1.0.0"] != "/" || len(lock.manifestFindings) != 1 ||
+			lock.manifestFindings[0].Code != warnManifestUnresolved) {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+}
+
+// TestMemberPathDependenciesSelectTheMember: a path dependency on a workspace member selects the
+// package in the member's manifest, so an edge to another version of its name, a declaration of
+// another name, or a path to an excluded directory or one with no package leaves the
+// relationships unresolved.
+func TestMemberPathDependenciesSelectTheMember(t *testing.T) {
+	const root = "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n"
+	const memberB = "[package]\nname = \"b\"\nversion = \"1.0.0\"\n"
+	memberA := func(declaration string) string {
+		return "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\n" + declaration + "\n"
+	}
+	for name, test := range map[string]struct {
+		lock    string
+		files   map[string]string
+		related bool
+	}{
+		"edge to the member": {
+			cargoLock(lockPackage("a", "0.1.0", "", "b"), lockPackage("b", "1.0.0", "")),
+			map[string]string{cargoManifestFile: root, "crates/a/Cargo.toml": memberA("b = { path = \"../b\" }"),
+				"crates/b/Cargo.toml": memberB}, true},
+		"edge to another version": {
+			cargoLock(lockPackage("a", "0.1.0", "", "b 2.0.0"), lockPackage("b", "1.0.0", ""), lockPackage("b", "2.0.0", "")),
+			map[string]string{cargoManifestFile: root, "crates/a/Cargo.toml": memberA("b = { path = \"../b\" }"),
+				"crates/b/Cargo.toml": memberB}, false},
+		"another name": {
+			cargoLock(lockPackage("a", "0.1.0", "", "ghost"), lockPackage("b", "1.0.0", ""), lockPackage("ghost", "0.1.0", "")),
+			map[string]string{cargoManifestFile: root, "crates/a/Cargo.toml": memberA("ghost = { path = \"../b\" }"),
+				"crates/b/Cargo.toml": memberB}, false},
+		"the virtual root": {
+			cargoLock(lockPackage("a", "0.1.0", "", "ghost"), lockPackage("b", "1.0.0", ""), lockPackage("ghost", "0.1.0", "")),
+			map[string]string{cargoManifestFile: root, "crates/a/Cargo.toml": memberA("ghost = { path = \"../..\" }"),
+				"crates/b/Cargo.toml": memberB}, false},
+		"an excluded directory": {
+			cargoLock(lockPackage("a", "0.1.0", "", "c"), lockPackage("c", "2.0.0", "")),
+			map[string]string{cargoManifestFile: "[workspace]\nmembers = [\"crates/a\"]\nexclude = [\"crates/c\"]\n",
+				"crates/a/Cargo.toml": memberA("c = { path = \"../c\" }"),
+				"crates/c/Cargo.toml": "[package]\nname = \"c\"\nversion = \"1.0.0\"\n"}, false},
+	} {
+		lock, got := related(t, test.lock, memoryReader(test.files, nil, 100))
+		if lock.related != test.related {
+			t.Errorf("%s: related = %v, rows = %v, findings = %v, want related = %v", name, lock.related, got,
+				lock.manifestFindings, test.related)
+		}
+		if !test.related && (len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved) {
+			t.Errorf("%s: findings = %v, want unresolved", name, lock.manifestFindings)
+		}
+	}
+}
