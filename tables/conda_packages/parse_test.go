@@ -1493,6 +1493,12 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 		// conda looks for the extension after it removes a trailing known subdir.
 		`"https://example.com%FF.conda/linux-64"`, `"https://user%FF@example.com.json/NOARCH/"`,
 		`"https://example.com/t/tok%FF.conda/linux-64"`,
+		// split_platform's urlparse and geturl drop an empty `;`, `?` or `#`, which is not modeled.
+		`"https://example.com%FF.conda/linux-64?"`, `"https://example.com%FF.conda/linux-64#"`,
+		`"https://example.com%FF.conda/linux-64;"`, `"https://example.com%FF.conda/linux-64/?"`,
+		`"https://example.com/conda-forge/linux-64?x=%FF.conda#"`,
+		`"https://example.com/conda-forge/linux-64/foo.conda?x=%FF.conda#"`,
+		`"https://example.com/conda-forge/Linux-64;p?q#f"`,
 		// is_path reads a drive letter only with a separator after its colon.
 		`"C:65536/foo.conda"`, `"a:b.conda"`} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))

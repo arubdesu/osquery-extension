@@ -593,7 +593,12 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 // split_conda_url_easy_parts looks for the extension after split_platform removes a trailing
 // known subdir, as platform removal can expose a file name, so the extension is looked for both
 // with and without such a subdir, see withoutTrailingSubdir, so a URL such as
-// `https://example.com%FF.conda/linux-64` is undecided too.
+// `https://example.com%FF.conda/linux-64` is undecided too. split_platform reads the path with
+// urlparse, which splits `;` parameters off its last segment and a query and a fragment off the
+// URL, detaches a trailing file name before it looks for the subdir, and rebuilds the URL with
+// geturl, which drops an empty parameter, query or fragment, so `https://example.com%FF.conda/linux-64?`
+// becomes `https://example.com%FF.conda`. That rebuilding is not modeled: a URL with a `;`, `?` or
+// `#` and a segment that is a known subdir, compared without case, is undecided.
 //
 // A value has_scheme does not read as a URL, such as one with an uppercase scheme, reaches
 // Channel.from_url too when is_path reads it as a path, through path_to_url, or when it has a
@@ -629,6 +634,12 @@ func channelURLUndecided(value string) bool {
 	}
 	start = pyHasSchemeRe.FindStringIndex(value)
 	rest := strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(value[start[1]:])
+	// split_platform reads the path with urlparse, which splits `;` parameters, a query and a
+	// fragment off it, and rebuilds the URL with geturl, which drops each of them that is empty,
+	// so a URL with a `;`, `?` or `#` and a known subdir segment is not modeled.
+	if strings.ContainsAny(rest, ";?#") && hasKnownSubdirSegment(rest) {
+		return true
+	}
 	packaged := pyHasPackageExtension(strings.TrimRight(rest, "/")) ||
 		pyHasPackageExtension(withoutTrailingSubdir(rest))
 	if packaged && percentDecodeRaises(rest) {
@@ -661,6 +672,21 @@ func channelURLUndecided(value string) bool {
 		}
 	}
 	return percentDecodeRaises(path)
+}
+
+// hasKnownSubdirSegment reports whether a segment after the first of rest, a URL after its scheme,
+// is one of knownSubdirs, compared without case, up to its first `;`, `?` or `#`.
+func hasKnownSubdirSegment(rest string) bool {
+	_, path, _ := strings.Cut(rest, "/")
+	for segment := range strings.SplitSeq(path, "/") {
+		if end := strings.IndexAny(segment, ";?#"); end >= 0 {
+			segment = segment[:end]
+		}
+		if knownSubdirs[strings.ToLower(segment)] {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutTrailingSubdir is rest, a URL after its scheme with its tabs, carriage returns and line
