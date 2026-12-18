@@ -32,6 +32,15 @@ func systemAt(t *testing.T, root string, rels ...string) {
 	ownedByTest(t)
 }
 
+// onReadClosed sets readClosed for the test, so a fixture is changed once the scan closed a file
+// rather than while the file is open, which on Windows keeps its directory from being renamed.
+func onReadClosed(t *testing.T, closed func(name string)) {
+	t.Helper()
+	saved := readClosed
+	readClosed = closed
+	t.Cleanup(func() { readClosed = saved })
+}
+
 // ownedByTest lets the system scan read the files a test writes. On Windows they belong to the
 // account running the test, which the production check against LocalSystem refuses unless the
 // account is an elevated administrator, so the owner check is left out there. On macOS and Linux
@@ -2200,19 +2209,16 @@ func TestAnEnvironmentMovedWhileReadIsReadWhereItMoved(t *testing.T) {
 	first, second := filepath.Join(home, "work", "a"), filepath.Join(home, "work", "b")
 	writeRecord(t, first, "zlib", "1.3.1", "0")
 	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), first+"\n"+second+"\n")
-	saved := seams
-	t.Cleanup(func() { seams = saved })
 	moved := false
-	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		if !moved && filepath.Base(file.Name()) == "zlib-1.3.1-0.json" {
+	onReadClosed(t, func(name string) {
+		if !moved && name == "zlib-1.3.1-0.json" {
 			moved = true
 			if err := os.Rename(first, second); err != nil {
 				t.Error(err)
 			}
 			writeRecord(t, first, "openssl", "3.4.0", "0")
 		}
-		return false, nil
-	}
+	})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var atFirst, atSecond, replaced []string
 	for _, r := range rows {
@@ -2251,11 +2257,9 @@ func TestAReplacedEnvironmentHasNoTool(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json"), older, older); err != nil {
 		t.Fatal(err)
 	}
-	saved := seams
-	t.Cleanup(func() { seams = saved })
 	recordOpens := 0
-	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		if filepath.Base(file.Name()) == "zlib-1.3.1-0.json" {
+	onReadClosed(t, func(name string) {
+		if name == "zlib-1.3.1-0.json" {
 			if recordOpens++; recordOpens == 3 {
 				// The record's last check is done, so the conda-meta listed again is the one
 				// read, in a new directory put in the environment's place.
@@ -2274,8 +2278,7 @@ func TestAReplacedEnvironmentHasNoTool(t *testing.T) {
 				}
 			}
 		}
-		return false, nil
-	}
+	})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
 	if recordOpens != 3 || !reflect.DeepEqual(got, []string{"zlib@1.3.1 home_location  0"}) ||
@@ -2420,11 +2423,9 @@ func TestACondaMetaReplacedWhileReadIsAFinding(t *testing.T) {
 	meta := filepath.Join(env, condaMetaDir)
 	writeChannelRecord(t, meta, "a", "mirrora")
 	writeChannelRecord(t, meta, "b", "mirrora")
-	saved := seams
-	t.Cleanup(func() { seams = saved })
 	replaced := false
-	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		if !replaced && filepath.Base(file.Name()) == "a-1-0.json" {
+	onReadClosed(t, func(name string) {
+		if !replaced && name == "a-1-0.json" {
 			replaced = true
 			if err := os.Rename(meta, filepath.Join(env, "conda-meta.old")); err != nil {
 				t.Error(err)
@@ -2432,8 +2433,7 @@ func TestACondaMetaReplacedWhileReadIsAFinding(t *testing.T) {
 			writeChannelRecord(t, meta, "a", "mirrorb")
 			writeChannelRecord(t, meta, "b", "mirrorb")
 		}
-		return false, nil
-	}
+	})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var listed, changed []string
 	for _, r := range rows {
@@ -2502,18 +2502,15 @@ func TestAnEmptyCondaMetaRemovedWhileReadIsAFinding(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	base := filepath.Join(home, "miniforge3")
 	testutil.WriteFile(t, filepath.Join(base, historyFile), "")
-	saved := seams
-	t.Cleanup(func() { seams = saved })
 	removed := false
-	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		if !removed && filepath.Base(file.Name()) == filepath.Base(historyFile) {
+	onReadClosed(t, func(name string) {
+		if !removed && name == filepath.Base(historyFile) {
 			removed = true
 			if err := os.Rename(filepath.Join(base, condaMetaDir), filepath.Join(base, "gone")); err != nil {
 				t.Error(err)
 			}
 		}
-		return false, nil
-	}
+	})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if got := warnings(rows); !removed || len(rows) != 1 || rows[0]["project_path"] != base || len(got) != 1 ||
 		!strings.HasPrefix(got[0], condaMetaDir+": "+warnSentences[warnRecordsChanged]) ||
@@ -2530,19 +2527,16 @@ func TestACondaMetaReplacedByAFileWhileReadIsAFinding(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	base := filepath.Join(home, "miniforge3")
 	testutil.WriteFile(t, filepath.Join(base, historyFile), "")
-	saved := seams
-	t.Cleanup(func() { seams = saved })
 	replaced := false
-	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		if !replaced && filepath.Base(file.Name()) == filepath.Base(historyFile) {
+	onReadClosed(t, func(name string) {
+		if !replaced && name == filepath.Base(historyFile) {
 			replaced = true
 			if err := os.Rename(filepath.Join(base, condaMetaDir), filepath.Join(base, "gone")); err != nil {
 				t.Error(err)
 			}
 			testutil.WriteFile(t, filepath.Join(base, condaMetaDir), "")
 		}
-		return false, nil
-	}
+	})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if got := warnings(rows); !replaced || len(rows) != 1 || rows[0]["project_path"] != base || len(got) != 1 ||
 		!strings.HasPrefix(got[0], condaMetaDir+": "+warnSentences[warnRecordsChanged]) ||
@@ -2561,11 +2555,9 @@ func TestACondaMetaGoneAtTheSecondListingIsOneChange(t *testing.T) {
 	meta := filepath.Join(env, condaMetaDir)
 	writeChannelRecord(t, meta, "a", "mirrora")
 	writeChannelRecord(t, meta, "b", "mirrora")
-	saved := seams
-	t.Cleanup(func() { seams = saved })
 	opened := 0
-	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-		if filepath.Base(file.Name()) == "b-1-0.json" {
+	onReadClosed(t, func(name string) {
+		if name == "b-1-0.json" {
 			if opened++; opened == 2 {
 				if err := os.Rename(meta, filepath.Join(env, "gone")); err != nil {
 					t.Error(err)
@@ -2573,8 +2565,7 @@ func TestACondaMetaGoneAtTheSecondListingIsOneChange(t *testing.T) {
 				testutil.WriteFile(t, meta, "")
 			}
 		}
-		return false, nil
-	}
+	})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var listed []string
 	for _, r := range rows {

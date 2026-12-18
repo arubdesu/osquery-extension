@@ -1178,8 +1178,17 @@ func readStated(root, metaRel, name string, opts fsscan.ReadOpts) ([]byte, os.Fi
 		return placeholder(file)
 	}
 	data, err := fsscan.ReadProjectFile(root, metaRel, name, opts)
+	if readClosed != nil {
+		readClosed(name)
+	}
 	return data, info, err
 }
+
+// readClosed is nil in production. A test sets it to change the fixture once readStated or
+// checkedModTime closed the file name, a record or the history, rather than from the
+// CloudPlaceholder check while it is open, as Windows refuses to rename a directory holding an
+// open file.
+var readClosed func(name string)
 
 // errContentChanged is a file that no longer holds the bytes parsed, which is not a refusal.
 var errContentChanged = errors.New("conda_packages: the file no longer holds the bytes parsed")
@@ -1209,7 +1218,12 @@ func checkedModTime(root, rel, owner string, content recordContent) (time.Time, 
 	if err != nil {
 		return time.Time{}, err
 	}
-	defer func() { _ = file.Close() }()
+	defer func() {
+		_ = file.Close()
+		if readClosed != nil {
+			readClosed(filepath.Base(rel))
+		}
+	}()
 	placeholder := seams.CloudPlaceholder
 	if placeholder == nil {
 		placeholder = fsscan.IsCloudPlaceholder

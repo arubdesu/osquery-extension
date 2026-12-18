@@ -366,31 +366,28 @@ func TestAStopKeepsTheFindingsCollected(t *testing.T) {
 // conda-meta replaced by one with the same record names is not opened to find it.
 func TestAStopAfterTheSecondListingSkipsTheCondaMetaOpen(t *testing.T) {
 	noSystem(t)
-	saved := seams
-	t.Cleanup(func() { seams = saved })
-	// runOnce replaces conda-meta when its record is opened again, the last read before the
-	// second listing, and stops at the stopAt-th check after that, or never for 0.
+	// runOnce replaces conda-meta once its record, opened again, is closed, the last read before
+	// the second listing, and stops at the stopAt-th check after that, or never for 0.
 	runOnce := func(stopAt int) ([]row, bool, int) {
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
 		meta := filepath.Join(env, condaMetaDir)
 		writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
 		opened, after := 0, 0
-		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
-			if filepath.Base(file.Name()) == "openssl-3.4.0-h39f12f2_0.json" {
+		onReadClosed(t, func(name string) {
+			if name == "openssl-3.4.0-h39f12f2_0.json" {
 				if opened++; opened == 2 {
-					data, err := os.ReadFile(file.Name())
+					data, err := os.ReadFile(filepath.Join(meta, name))
 					if err != nil {
 						t.Error(err)
 					}
 					if err := os.Rename(meta, filepath.Join(env, "conda-meta.old")); err != nil {
 						t.Error(err)
 					}
-					testutil.WriteFile(t, filepath.Join(meta, "openssl-3.4.0-h39f12f2_0.json"), string(data))
+					testutil.WriteFile(t, filepath.Join(meta, name), string(data))
 				}
 			}
-			return false, nil
-		}
+		})
 		rows, stopped := environmentRows(home, "", fsscan.ClassNone,
 			environment{rel: filepath.Join(".conda", "envs", "e"), abs: env, source: sourceHomeLocation},
 			func() bool {
