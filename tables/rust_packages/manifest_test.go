@@ -877,6 +877,7 @@ func TestMemberReadsPassTheStorageChecks(t *testing.T) {
 			},
 		} {
 			saved := seams
+			t.Cleanup(func() { seams = saved })
 			var probes []string
 			set(saved, &probes)
 			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -1149,6 +1150,7 @@ func TestAMemberFileStoredElsewhereIsReportedAsOne(t *testing.T) {
 	memberFile := filepath.Join(project, "member", cargoManifestFile)
 	testutil.WriteFile(t, memberFile, "[package]\nname = \"member\"\nversion = \"1.0.0\"\n")
 	saved := seams
+	t.Cleanup(func() { seams = saved })
 	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
 		return strings.HasSuffix(file.Name(), filepath.Join("member", cargoManifestFile)), nil
 	}

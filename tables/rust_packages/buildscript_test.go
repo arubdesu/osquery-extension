@@ -684,6 +684,7 @@ func TestAMarkerReplacedDuringTheReadsWithholds(t *testing.T) {
 		base := extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
 			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
 		saved := seams
+		t.Cleanup(func() { seams = saved })
 		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
 			if change != "none" && strings.HasSuffix(file.Name(), filepath.Join("demo-1.0.0", cargoManifestFile)) {
 				// The new marker is written before the old one goes, so the two are distinct
@@ -818,6 +819,7 @@ func TestAnInconclusiveExtractionProbeWithholds(t *testing.T) {
 			extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, map[string]string{
 				cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
 			saved := seams
+			t.Cleanup(func() { seams = saved })
 			sparseProbes := 0
 			seams.ProbeProject = func(base, rel string) error {
 				switch {
@@ -859,6 +861,7 @@ func TestAnExplicitBuildScriptDirectoryIsProbed(t *testing.T) {
 			cargoManifestFile:  generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = \"scripts/build.rs\"\n"),
 			"scripts/build.rs": "fn main() {}\n"})
 		saved := seams
+		t.Cleanup(func() { seams = saved })
 		probed, opened := false, false
 		seams.ProbeProject = func(base, rel string) error {
 			if rel == scriptDir {
@@ -895,6 +898,7 @@ func TestARefusedCargoHomeWithholdsAndCounts(t *testing.T) {
 				cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
 		}
 		saved := seams
+		t.Cleanup(func() { seams = saved })
 		seams.UnderCloudStorage = func(rel string) bool { return refusal == "cloud" && rel == cargoHomeDir }
 		seams.ProbeProject = func(base, rel string) error {
 			if refusal == "network" && rel == cargoHomeDir {
@@ -970,6 +974,7 @@ func TestACopyThatChangesAfterItsCheckWithholds(t *testing.T) {
 		sparse := extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
 			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
 		saved := seams
+		t.Cleanup(func() { seams = saved })
 		reextracted := false
 		seams.ProbeProject = func(base, rel string) error {
 			gitBase := filepath.Join(cratesIOSourceDirs[1], "demo-1.0.0")
@@ -1009,6 +1014,7 @@ func TestACopyThatAppearsAfterItWasFoundAbsentWithholds(t *testing.T) {
 		extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, map[string]string{
 			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
 		saved := seams
+		t.Cleanup(func() { seams = saved })
 		appeared := false
 		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
 			gitManifest := filepath.Join(cratesIOSourceDirs[1], "demo-1.0.0", cargoManifestFile)
@@ -1047,6 +1053,7 @@ func TestACancellationDuringTheLastAbsenceCheckWithholds(t *testing.T) {
 		extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, map[string]string{
 			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
 		saved := seams
+		t.Cleanup(func() { seams = saved })
 		probes, cancelled := 0, false
 		seams.ProbeProject = func(base, rel string) error {
 			err := saved.ProbeProject(base, rel)
