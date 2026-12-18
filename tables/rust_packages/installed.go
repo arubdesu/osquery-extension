@@ -91,8 +91,10 @@ func validTarget(name string) bool {
 // built when that is established. A .crates.toml Cargo refuses is one rust_install_record_malformed
 // row and lists nothing. A .crates2.json Cargo refuses, or may refuse, is one row about it, and the
 // packages are listed without how they were built and marked incomplete, as Cargo would refuse to
-// install or uninstall until it is fixed. The folder is probed as a project's directory is, and one
-// stored elsewhere is one row and is not read. The budget is checked before the probe and each read.
+// install or uninstall until it is fixed. Build details are attached only when .crates.toml, read
+// again after .crates2.json, is unchanged, and a changed one is one rust_install_record_changed row
+// with the packages incomplete. The folder is probed as a project's directory is, and one stored
+// elsewhere is one row and is not read. The budget is checked before the probe and each read.
 func installedRows(scope projectscan.HomeScope) []row {
 	home, owner := scope.Home, scope.Owner
 	path := filepath.Join(home, cargoHomeDir)
@@ -127,6 +129,7 @@ func installedRows(scope projectscan.HomeScope) []row {
 	if err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err) {
 		return note(installRecordFile, installFailure(err))
 	}
+	recordRead := err == nil
 	installs, record := parseInstallRecord(recordData)
 	if refusal, refused := recordRefusal(record); refused {
 		return note(installRecordFile, refusal)
@@ -153,8 +156,17 @@ func installedRows(scope projectscan.HomeScope) []row {
 				// A record Cargo may refuse the whole file for leaves every package without build
 				// details, as an unchecked file does.
 				unmatched, dropped := uncheckedDetails(details.Records), 0
-				if unmatched == 0 {
-					unmatched, dropped = matchDetails(installs, details.Records)
+				if unmatched == 0 && len(installs) > 0 {
+					// Cargo writes the two files one after the other, so .crates.toml is read again
+					// and the details are attached only when it is the file the packages came from.
+					switch {
+					case !scope.Continue():
+						stopped = true
+					case !sameFile(recordData, recordRead, home, owner):
+						findings = append(findings, projectscan.Warning{Code: warnInstallRecordChanged})
+					default:
+						unmatched, dropped = matchDetails(installs, details.Records)
+					}
 				}
 				if unmatched > 0 {
 					detailFindings = append(detailFindings,
@@ -180,6 +192,14 @@ func installedRows(scope projectscan.HomeScope) []row {
 		rows = append(rows, note(installDetailsFile, finding)...)
 	}
 	return rows
+}
+
+// sameFile reports whether reading .crates.toml again gives the bytes the first read did, data,
+// and fails or succeeds as it did, read.
+func sameFile(data []byte, read bool, home, owner string) bool {
+	again, err := fsscan.ReadProjectFile(home, cargoHomeDir, installRecordFile,
+		seams.ReadOpts(maxInstallRecordSize, owner))
+	return (err == nil) == read && bytes.Equal(again, data)
 }
 
 // recordRefusal returns the finding for a .crates.toml that lists nothing, and whether it does.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -384,6 +385,39 @@ func cargoHome(t *testing.T, record, details string) string {
 	}
 	claudeList(t, home)
 	return home
+}
+
+// TestAnInstallRecordThatChangesIsNotPaired: .crates.toml is read again after .crates2.json, and
+// one that changed in between, as during a cargo install, gives its packages no build details,
+// marks them incomplete and is one row, while an unchanged one keeps its details.
+func TestAnInstallRecordThatChangesIsNotPaired(t *testing.T) {
+	record := "[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"
+	details := `{"installs":{"` + ripgrepKey + `":` + installInfo(`"rg"`, `"f"`, "debug") + `}}`
+	for _, changed := range []bool{false, true} {
+		home := cargoHome(t, record, details)
+		calls := 0
+		scope := projectscan.HomeScope{Home: home, Owner: ownerID(), Wanted: func(string) bool { return true },
+			Continue: func() bool {
+				// The fourth check is before .crates.toml is read again.
+				if calls++; calls == 4 && changed {
+					testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installRecordFile),
+						record+"\"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"bat\"]\n")
+				}
+				return true
+			}}
+		rows := installedRows(scope)
+		var detailed, complete, warned bool
+		for _, r := range rows {
+			if r.Entry.Name == "ripgrep" {
+				detailed, complete = r.Entry.Details, r.ScanComplete
+			}
+			warned = warned || r.Warning.Code == warnInstallRecordChanged
+		}
+		if detailed == changed || complete == changed || warned != changed || calls != 4 {
+			t.Errorf("changed %v: details %v, complete %v, warned %v, %d checks, want details and completeness %v",
+				changed, detailed, complete, warned, calls, !changed)
+		}
+	}
 }
 
 // TestInstalledRowsReachTheTable: an installed package is one row with .cargo as project_path,
