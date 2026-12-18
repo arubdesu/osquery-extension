@@ -3,6 +3,8 @@ package rust_packages
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -154,6 +156,10 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		return
 	}
 	records := lock.records
+	if compatibleVersions(records) {
+		unresolved()
+		return
+	}
 	byName := make(map[string][]int, len(records))
 	for index, record := range records {
 		byName[record.name] = append(byName[record.name], index)
@@ -294,6 +300,44 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		lock.manifestFindings = append(lock.manifestFindings,
 			projectscan.Warning{Code: warnDependencyTypeUnresolved, Count: unknownTypes})
 	}
+}
+
+// compatibleVersions reports whether two records with a source have one name, one source and two
+// versions in one semver compatibility class: the major version, or the minor below 1.0.0, or the
+// patch below 0.1.0. Cargo's resolver activates one version per name, source and class
+// (ActivationsKey in src/resolver/types.rs), so it never writes such a lock file, and a manifest
+// that requires both cannot be resolved. A source with no comparison key is compared by its kind,
+// the text before the `+`, which can only report more lock files. A record with no source is a
+// package on this disk, whose source is its own directory, and is not compared.
+func compatibleVersions(records []cargoRecord) bool {
+	seen := make(map[string]string, len(records))
+	for _, record := range records {
+		if !record.hasSource {
+			continue
+		}
+		version, parsed := parseSemVersion(record.version)
+		if !parsed {
+			continue
+		}
+		source := record.source.Key
+		if source == "" {
+			kind, _, _ := strings.Cut(record.sourceText, "+")
+			source = "\x01" + kind
+		}
+		class := "major " + strconv.FormatUint(version.major, 10)
+		switch {
+		case version.major == 0 && version.minor != 0:
+			class = "minor " + strconv.FormatUint(version.minor, 10)
+		case version.major == 0:
+			class = "patch " + strconv.FormatUint(version.patch, 10)
+		}
+		key := record.name + "\x00" + source + "\x00" + class
+		if other, found := seen[key]; found && other != record.version {
+			return true
+		}
+		seen[key] = record.version
+	}
+	return false
 }
 
 // declaredKinds returns, for each package a manifest declares, its dependency types: prod, or

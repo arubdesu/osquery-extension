@@ -658,7 +658,8 @@ func TestRelationshipEdgeCases(t *testing.T) {
 		var manifest, edges, records strings.Builder
 		manifest.WriteString("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n")
 		for number := range count {
-			version := "1.0." + strconv.Itoa(number)
+			// Each version is its own compatibility class, as Cargo activates one version per class.
+			version := strconv.Itoa(number+1) + ".0.0"
 			fmt.Fprintf(&manifest, "alias%d = { package = \"dep\", version = \"=%s\" }\n", number, version)
 			fmt.Fprintf(&edges, " \"dep %s\",\n", version)
 			records.WriteString(registryPackage("dep", version))
@@ -678,6 +679,40 @@ func TestRelationshipEdgeCases(t *testing.T) {
 	for _, count := range []int{1000, 8000} {
 		if got := work(count); got < count || got > 2*count {
 			t.Errorf("relating %d declarations took %d steps, want %d to %d", count, got, count, 2*count)
+		}
+	}
+}
+
+// TestCompatibleVersionsOfOnePackageAreUnresolved: Cargo's resolver activates one version per
+// name, source and semver compatibility class (ActivationsKey in Cargo 0.101.0
+// src/resolver/types.rs), so a lock file with two such versions is not one Cargo resolved, and its
+// relationships are not established. Versions in different classes are.
+func TestCompatibleVersionsOfOnePackageAreUnresolved(t *testing.T) {
+	for name, test := range map[string]struct {
+		versions []string
+		want     bool
+	}{
+		"one major":             {[]string{"1.0.0", "1.0.1"}, false},
+		"one minor below 1":     {[]string{"0.2.0", "0.2.1"}, false},
+		"build metadata":        {[]string{"1.0.0+a", "1.0.0+b"}, false},
+		"two majors":            {[]string{"1.0.0", "2.0.0"}, true},
+		"two minors below 1":    {[]string{"0.1.0", "0.2.0"}, true},
+		"two patches below 0.1": {[]string{"0.0.1", "0.0.2"}, true},
+	} {
+		var manifest strings.Builder
+		manifest.WriteString("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n")
+		var edges, records []string
+		for number, version := range test.versions {
+			fmt.Fprintf(&manifest, "alias%d = { package = \"dep\", version = \"=%s\" }\n", number, version)
+			edges = append(edges, "dep "+version)
+			records = append(records, registryPackage("dep", version))
+		}
+		data := cargoLock(append([]string{lockPackage("app", "0.1.0", "", edges...)}, records...)...)
+		lock, got := related(t, data, memoryReader(map[string]string{cargoManifestFile: manifest.String()}, nil, 100))
+		unresolvedFound := len(lock.manifestFindings) == 1 && lock.manifestFindings[0].Code == warnManifestUnresolved
+		if lock.related != test.want || (!test.want && !unresolvedFound) {
+			t.Errorf("%s: related = %v, rows = %v, findings = %v, want related %v", name, lock.related, got,
+				lock.manifestFindings, test.want)
 		}
 	}
 }
