@@ -1003,3 +1003,33 @@ func TestARegularFileInASystemGemDirectoryHoldsNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestARegularFileNamedLikeARubyABIDirectoryIsNotOne: a regular file in specifications with the
+// name of a Ruby ABI directory holds no gem specification, so it gives no finding and leaves the
+// gems complete, while a directory with that name, or a link, is still reported.
+func TestARegularFileNamedLikeARubyABIDirectoryIsNotOne(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	installGem(t, gemDir, "rack", "3.0.0", "ruby", false, false)
+	testutil.WriteFile(t, filepath.Join(gemDir, specDir, "3.4"), "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v, want none", got)
+	}
+	if got := installedRows(rows); len(got) != 1 || !strings.HasPrefix(got[0], "rack@") {
+		t.Errorf("installed = %v", got)
+	}
+	for _, r := range rows {
+		if r["scan_complete"] != "1" {
+			t.Errorf("row %v is incomplete", r)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(gemDir, specDir, "3.3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{specDir + ": " + warnSentences[warnGemABISpecsUnread] + " [count=1]"}
+	if got := warnings(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("warnings = %v, want %v", got, want)
+	}
+}

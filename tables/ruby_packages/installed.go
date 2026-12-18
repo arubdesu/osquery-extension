@@ -334,9 +334,10 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		// withheld is set when a gem's extension_built is not reported because the extensions
 		// directory was not listed in full.
 		withheld := false
+		var abiNames []string
 		for _, name := range names {
 			if source == specDir && abiDirRe.MatchString(name) {
-				abiScoped++
+				abiNames = append(abiNames, name)
 				continue
 			}
 			// Gem::Util.glob_files_in_dir("*.gemspec"), which matches no name starting with a dot.
@@ -394,6 +395,11 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		if withheld {
 			findings = append(findings, *extensionsFinding)
 		}
+		if len(abiNames) > 0 && !stopped {
+			abiScoped, stopped = abiDirCount(reader, dir, abiNames)
+		} else {
+			abiScoped = len(abiNames)
+		}
 		for _, counted := range []struct {
 			code  warnCode
 			count int
@@ -416,6 +422,27 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		}
 	}
 	return items, false
+}
+
+// abiDirCount counts the names in specifications, dir, that name a Ruby ABI directory: a
+// directory, or a symbolic link, which is not followed and may stand for one. A regular file with
+// such a name holds no gem specification, as Dir.glob finds none below it. specifications is
+// listed again for its directories, with the budget checked first, and when that listing fails,
+// is past its cap or has a link, every name is counted. stopped reports that the budget ran out.
+func abiDirCount(reader gemReader, dir string, names []string) (count int, stopped bool) {
+	if !reader.cont() {
+		return len(names), true
+	}
+	dirs, links, truncated, err := fsscan.ListSubdirNames(reader.base, dir, maxGemspecs)
+	if err != nil || truncated || links > 0 {
+		return len(names), false
+	}
+	for _, name := range names {
+		if _, found := slices.BinarySearch(dirs, name); found {
+			count++
+		}
+	}
+	return count, false
 }
 
 // incomplete marks the items of a gem directory incomplete.
