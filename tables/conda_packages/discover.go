@@ -1222,15 +1222,30 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	if !cont() {
 		return nil, true
 	}
+	// conda-meta was there when it was probed, so finding it gone, or no longer a directory, when
+	// it is opened for its identity or listed means a package was unlinked meanwhile, as when the
+	// environment is removed, and the environment is not read as one with no packages. Its
+	// identity is taken before the first listing and compared in the final check, so a conda-meta
+	// replaced part way through the reads, such as one a restore put in its place with the same
+	// record names, is not taken for the one listed.
+	gone := func() ([]row, bool) {
+		return leave([]row{diag(condaMetaDir, projectscan.Warning{Code: warnRecordsChanged, Count: 1})})
+	}
+	metaIdentity, err := directoryIdentity(root, metaRel)
+	switch {
+	case absent(err):
+		return gone()
+	case err != nil:
+		return leave([]row{diag(condaMetaDir, readFailure(err, 0))})
+	case !metaIdentity.info.IsDir():
+		return gone()
+	}
 	names, truncated, err := fsscan.ListDirNamesCapped(root, metaRel, maxMetaEntries)
 	if err != nil {
 		return leave([]row{diag(condaMetaDir, readFailure(err, 0))})
 	}
-	// conda-meta was there when it was probed, so a listing that finds it gone, or no longer a
-	// directory, means a package was unlinked meanwhile, as when the environment is removed, and
-	// the environment is not read as one with no packages.
 	if names == nil {
-		return leave([]row{diag(condaMetaDir, projectscan.Warning{Code: warnRecordsChanged, Count: 1})})
+		return gone()
 	}
 	var findings []row
 	if truncated {
@@ -1532,17 +1547,26 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// The record names are listed again once nothing else leaves the environment incomplete, and
 	// when they differ from the first listing, a package was linked or unlinked meanwhile, such
 	// as a record conda wrote after the first listing, which this scan did not read. The rows
-	// are then incomplete, and the names added or removed are counted. A stop before the second
-	// listing leaves them incomplete with the stop as the reason.
+	// are then incomplete, and the names added or removed are counted. A conda-meta gone or no
+	// longer a directory at the second listing, which lists no names, is counted as one change,
+	// as the first listing's names may be none. So is a conda-meta that is not the directory
+	// whose identity was taken before the first listing, or that could not be opened again, as
+	// the records read may come from two directories, each with the same names. A stop before
+	// the second listing leaves them incomplete with the stop as the reason.
 	if len(findings) == 0 && !stopped && !capped {
 		if !cont() {
 			stopped = true
 		} else if again, againTruncated, err := fsscan.ListDirNamesCapped(root, metaRel,
 			maxMetaEntries); err != nil {
 			findings = append(findings, diag(condaMetaDir, readFailure(err, 0)))
-		} else if changed := namesChanged(records, recordNames(again)); changed > 0 || againTruncated {
+		} else if changed := namesChanged(records, recordNames(again)); again == nil || changed > 0 ||
+			againTruncated {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: warnRecordsChanged, Count: max(changed, 1)}))
+		} else if metaAgain, err := directoryIdentity(root, metaRel); err != nil ||
+			!metaIdentity.same(metaAgain) {
+			findings = append(findings, diag(condaMetaDir,
+				projectscan.Warning{Code: warnRecordsChanged, Count: 1}))
 		}
 	}
 	// The environment's identity was recorded before its conda-meta was read by path, so a

@@ -83,7 +83,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"removed before they were read, as the environment changed during the scan, so they " +
 		"are not listed",
 	warnRecordsChanged: "package records were added to or removed from this environment's " +
-		"conda-meta while it was read, so the packages listed may not be all it has",
+		"conda-meta, or its conda-meta was replaced, while it was read, so the packages listed " +
+		"may not be all it has, or may come from more than one conda-meta",
 	warnSubdirNotStated: "package records in this environment state no subdir, which conda " +
 		"derives from the download URL or the platform, so it is not reported, and the " +
 		"packages are listed without it",

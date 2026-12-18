@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -2246,5 +2247,85 @@ func TestAListLineCondaAndMicromambaReadDifferentlyIsNotRead(t *testing.T) {
 		if len(rows) != 1 || rows[0]["project_path"] != named || !strings.Contains(rows[0]["warning"], sentence) {
 			t.Errorf("named %q: rows %q, want only the finding at the path", named, at)
 		}
+	}
+}
+
+// writeChannelRecord writes a record for name 1-0 in metaDir that states channel.
+func writeChannelRecord(t *testing.T, metaDir, name, channel string) {
+	t.Helper()
+	path := filepath.Join(metaDir, name+"-1-0.json")
+	testutil.WriteFile(t, path, `{"name": "`+name+`", "version": "1", "build": "0", "build_number": 0, `+
+		`"channel": "https://`+channel+`.example.com/conda-forge", "subdir": "osx-arm64", "files": []}`)
+	backdate(t, path)
+}
+
+// TestACondaMetaReplacedWhileReadIsAFinding: a conda-meta replaced after a record was read, by
+// one with the same record names stating another channel, keeps the environment's directory and
+// the second listing's names, and is found by its identity, so neither row is complete and the
+// change is counted, rather than an inventory of two directories reported as complete.
+func TestACondaMetaReplacedWhileReadIsAFinding(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	meta := filepath.Join(env, condaMetaDir)
+	writeChannelRecord(t, meta, "a", "mirrora")
+	writeChannelRecord(t, meta, "b", "mirrora")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	replaced := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if !replaced && filepath.Base(file.Name()) == "a-1-0.json" {
+			replaced = true
+			if err := os.Rename(meta, filepath.Join(env, "conda-meta.old")); err != nil {
+				t.Error(err)
+			}
+			writeChannelRecord(t, meta, "a", "mirrorb")
+			writeChannelRecord(t, meta, "b", "mirrorb")
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var listed, changed []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			listed = append(listed, r["package_name"]+" "+r["scan_complete"])
+		}
+		if strings.HasPrefix(r["warning"], condaMetaDir+": "+warnSentences[warnRecordsChanged]) {
+			changed = append(changed, r["project_path"])
+		}
+	}
+	sort.Strings(listed)
+	if !replaced || !reflect.DeepEqual(listed, []string{"a 0", "b 0"}) ||
+		!reflect.DeepEqual(changed, []string{env}) {
+		t.Errorf("replaced %v, listed %q, changed at %q, want both incomplete and the change at %s",
+			replaced, listed, changed, env)
+	}
+}
+
+// TestAnEmptyCondaMetaRemovedWhileReadIsAFinding: an environment with no records whose conda-meta
+// is gone when it is listed again lists no names either time, and is reported as changed rather
+// than as an environment with no packages.
+func TestAnEmptyCondaMetaRemovedWhileReadIsAFinding(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	base := filepath.Join(home, "miniforge3")
+	testutil.WriteFile(t, filepath.Join(base, historyFile), "")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	removed := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if !removed && filepath.Base(file.Name()) == filepath.Base(historyFile) {
+			removed = true
+			if err := os.Rename(filepath.Join(base, condaMetaDir), filepath.Join(base, "gone")); err != nil {
+				t.Error(err)
+			}
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); !removed || len(rows) != 1 || rows[0]["project_path"] != base || len(got) != 1 ||
+		!strings.HasPrefix(got[0], condaMetaDir+": "+warnSentences[warnRecordsChanged]) ||
+		!strings.Contains(got[0], "[count=1]") {
+		t.Errorf("removed %v, rows %v, want one conda_records_changed row at %s", removed, rows, base)
 	}
 }
