@@ -185,11 +185,11 @@ type lockParser struct {
 	names           int
 	namesShort      bool
 	// hasChecksums is set by a CHECKSUMS header. checksums are the stores' checksums by store and
-	// full name, a store being a source's index or -1 for Bundler's own metadata source, and
-	// byAlgorithm is each by store, full name and algorithm, the key Bundler's store uses.
+	// full name, a store being a source's index or -1 for Bundler's own metadata source, each
+	// indexed by algorithm, the key Bundler's store uses, so a full name is kept once however many
+	// algorithms a line lists.
 	hasChecksums bool
-	checksums    map[string][]checksumDigest
-	byAlgorithm  map[string]checksumDigest
+	checksums    map[string]*checksumSet
 	checksumKeys int
 	// bundledText is the last BUNDLED WITH line Gem::Version.correct? accepts, stripped.
 	hasBundled  bool
@@ -208,8 +208,7 @@ type lockParser struct {
 // with whitespace ends the section, and every other line is read by the section it is in.
 func parseLockfile(data []byte) parseResult {
 	parser := lockParser{current: -1, spec: -1, byKey: make(map[string]int),
-		direct: make(map[string]bool), checksums: make(map[string][]checksumDigest),
-		byAlgorithm: make(map[string]checksumDigest)}
+		direct: make(map[string]bool), checksums: make(map[string]*checksumSet)}
 	if !utf8.Valid(data) {
 		parser.result.Malformed = true
 		return parser.result
@@ -553,12 +552,22 @@ func (parser *lockParser) readContentAddress(line string) {
 	parser.register(parser.specs[index].source, addressed, read.checksums)
 }
 
+// checksumSet is the checksums one store keeps for one full name, and byAlgorithm the index of
+// each by algorithm.
+type checksumSet struct {
+	digests     []checksumDigest
+	byAlgorithm map[string]int
+}
+
 // register reads a comma-separated list of checksums and registers each in a store. A second
-// checksum of one algorithm with a different digest raises ChecksumMismatchError.
+// checksum of one algorithm with a different digest raises ChecksumMismatchError. The store key,
+// which contains the full name, is copied at most once for each call, and each algorithm key
+// only holds the algorithm, so what one line keeps is proportional to its length.
 func (parser *lockParser) register(store int, fullName []byte, checksums string) {
 	storeKey := append(strconv.AppendInt(parser.storeKey[:0], int64(store), 10), 0)
 	storeKey = append(storeKey, fullName...)
 	parser.storeKey = storeKey
+	set := parser.checksums[string(storeKey)]
 	checksums = strings.TrimRight(checksums, ",")
 	for checksums != "" {
 		entry, rest, _ := strings.Cut(checksums, ",")
@@ -569,29 +578,34 @@ func (parser *lockParser) register(store int, fullName []byte, checksums string)
 			return
 		}
 		// A nil algorithm is keyed apart from every named one, the empty name included.
-		algorithmKey := append(append(parser.algorithmKey[:0], storeKey...), 0)
-		if read.algorithmNil {
-			algorithmKey = append(algorithmKey, 'n')
-		} else {
-			algorithmKey = append(append(algorithmKey, 'a'), read.algorithm...)
+		algorithmKey := append(parser.algorithmKey[:0], 'n')
+		if !read.algorithmNil {
+			algorithmKey = append(append(algorithmKey[:0], 'a'), read.algorithm...)
 		}
 		parser.algorithmKey = algorithmKey
-		if kept, known := parser.byAlgorithm[string(algorithmKey)]; known {
-			if kept.digest != read.digest || kept.digestNil != read.digestNil {
-				parser.malformed()
-				return
+		if set != nil {
+			if index, known := set.byAlgorithm[string(algorithmKey)]; known {
+				kept := set.digests[index]
+				if kept.digest != read.digest || kept.digestNil != read.digestNil {
+					parser.malformed()
+					return
+				}
+				continue
 			}
-			continue
 		}
 		if parser.checksumKeys >= maxRecordsPerFile {
 			parser.result.Truncated, parser.result.RecordCapReached = true, true
 			return
 		}
 		parser.checksumKeys++
+		if set == nil {
+			set = &checksumSet{byAlgorithm: make(map[string]int, 1)}
+			parser.checksums[string(storeKey)] = set
+		}
 		read.algorithm, read.digest = strings.Clone(read.algorithm), strings.Clone(read.digest)
 		read.written = strings.Clone(read.written)
-		parser.byAlgorithm[string(algorithmKey)] = read
-		parser.checksums[string(storeKey)] = append(parser.checksums[string(storeKey)], read)
+		set.byAlgorithm[string(algorithmKey)] = len(set.digests)
+		set.digests = append(set.digests, read)
 	}
 }
 
@@ -666,7 +680,11 @@ func (parser *lockParser) finish() parseResult {
 			key = append(key, parser.fullKey(spec.name, spec.version, true, spec.platform,
 				spec.hasPlatform)...)
 			unreported := false
-			for _, kept := range parser.checksums[string(key)] {
+			var digests []checksumDigest
+			if set := parser.checksums[string(key)]; set != nil {
+				digests = set.digests
+			}
+			for _, kept := range digests {
 				entry.ChecksumRecorded = checksumYes
 				if kept.algorithm == "sha256" && !kept.algorithmNil && kept.reportable {
 					entry.Checksum = "sha256=" + kept.written

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -233,5 +234,92 @@ func TestSystemGemDirectories(t *testing.T) {
 	}
 	if rows := run(t, clienter, onPath(gemDir)); len(installedRows(rows)) != 0 {
 		t.Errorf("a project_path query read the system directories: %v", installedRows(rows))
+	}
+}
+
+// budgetOf is a budget that allows calls reads and then stops.
+func budgetOf(calls int) func() bool {
+	return func() bool {
+		calls--
+		return calls >= 0
+	}
+}
+
+// TestTheBudgetStopsTheBuildMarkerSearch: the budget is checked before each extensions listing
+// and each build marker looked for, and a stop there leaves the gem's extension_built unset and
+// the directory's gems incomplete.
+func TestTheBudgetStopsTheBuildMarkerSearch(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	installGem(t, gemDir, "sqlite3", "2.0.0", "ruby", true, false)
+	if err := os.MkdirAll(filepath.Join(gemDir, extensionsDir, "arm64-darwin-24", "3.4.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join(".gem", "ruby", "3.4.0")
+	// Two listings of extensions, the specifications source and the gem specification's read,
+	// and then the build marker's look is refused.
+	items, stopped := readGemDir(homeReader(home, ownerID(), budgetOf(4)), rel)
+	if !stopped {
+		t.Fatalf("not stopped: %+v", items)
+	}
+	for _, item := range items {
+		if item.complete || item.entry.ExtensionBuilt != "" {
+			t.Errorf("item %+v after the budget ran out", item)
+		}
+	}
+}
+
+// TestAnExtensionsDirectoryNotListedInFullIsAFinding: a symbolic link in extensions, which is not
+// followed, and more API version directories than maxExtensionDirs in all leave extension_built
+// unset for a gem with extensions, with a finding, and its directory's gems incomplete.
+func TestAnExtensionsDirectoryNotListedInFullIsAFinding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test may not have")
+	}
+	for name, testCase := range map[string]struct {
+		layout func(t *testing.T, extensions string)
+		code   warnCode
+	}{
+		"a linked platform directory": {func(t *testing.T, extensions string) {
+			elsewhere := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(elsewhere, "3.4.0", "nokogiri-1.16.0-arm64-darwin",
+				buildComplete), "")
+			if err := os.Symlink(elsewhere, filepath.Join(extensions, "arm64-darwin-24")); err != nil {
+				t.Fatal(err)
+			}
+		}, warnGemDirLinkRefused},
+		"more API version directories than the cap": {func(t *testing.T, extensions string) {
+			for index := range maxExtensionDirs + 2 {
+				dir := filepath.Join(extensions, "p"+strconv.Itoa(index%2), "3.4."+strconv.Itoa(index))
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, warnEntriesTruncated},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+		installGem(t, gemDir, "nokogiri", "1.16.0", "arm64-darwin", true, false)
+		installGem(t, gemDir, "rack", "3.0.8", "ruby", false, false)
+		extensions := filepath.Join(gemDir, extensionsDir)
+		if err := os.MkdirAll(extensions, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testCase.layout(t, extensions)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := []string{"nokogiri@1.16.0 specifications " + gemDir + " ",
+			"rack@3.0.8 specifications " + gemDir + " "}
+		if got := installedRows(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: installed = %v, want %v", name, got, want)
+		}
+		got := warnings(rows)
+		if len(got) != 1 || !strings.HasPrefix(got[0], specDir+": "+warnSentences[testCase.code]) {
+			t.Errorf("%s: warnings = %v, want one %s", name, got, testCase.code)
+		}
+		for _, r := range rows {
+			if r["scan_complete"] != "0" {
+				t.Errorf("%s: row %v is complete", name, r)
+			}
+		}
 	}
 }

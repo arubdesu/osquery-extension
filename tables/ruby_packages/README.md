@@ -129,7 +129,7 @@ Only names ending in `.gemspec` and not starting with a dot are read, as `Gem::U
 
 ### Native extensions
 
-A gem with a native extension runs code built on this host when it is loaded. RubyGems builds it into `extensions/<platform>/<extension API version>/<full name>/` and writes `gem.build_complete` there when the build succeeds (`Gem::BasicSpecification#extension_dir` and `#missing_extensions?` at v4.1.2). `extension_built` is `1` when that file is a regular file in any `extensions/<platform>/<API version>` directory of the gem's directory, `0` when the gem lists extensions and none is, and NULL for a gem with no extensions, a default gem, which RubyGems treats as built with its Ruby, or a gem directory whose `extensions` directory could not be listed in full. `<full name>` is `name-version`, with `-platform` for a gem that is not `ruby`, or with the content address when there is one.
+A gem with a native extension runs code built on this host when it is loaded. RubyGems builds it into `extensions/<platform>/<extension API version>/<full name>/` and writes `gem.build_complete` there when the build succeeds (`Gem::BasicSpecification#extension_dir` and `#missing_extensions?` at v4.1.2). `extension_built` is `1` when that file is a regular file in any `extensions/<platform>/<API version>` directory of the gem's directory, `0` when the gem lists extensions and none is, and NULL for a gem with no extensions, a default gem, which RubyGems treats as built with its Ruby, or a gem in a gem directory whose `extensions` directory was not listed in full. A listing is not in full when it fails, holds a symbolic link, which is not followed, or is past a cap in "Size caps", and a gem with extensions it leaves NULL makes that a finding about `specifications`, a `ruby_gem_dir_link_refused`, `entries_truncated` or `source_` row, so the directory's gems read `scan_complete = 0`. The time budget is checked before each listing of `extensions` and before each build marker is looked for, and a stop there leaves `extension_built` NULL. `<full name>` is `name-version`, with `-platform` for a gem that is not `ruby`, or with the content address when there is one.
 
 ### What the table does not cover
 
@@ -282,12 +282,12 @@ Each lockfile is read the way every file in this family of tables is: from the a
 | each gem specification | 1 MiB | the file is not read, and a `source_too_large` row reports it |
 | gem specifications in one `specifications` directory | 10,000 | later ones are not read, and an `entries_truncated` row reports it |
 | directories in one listing made to find gem directories | 256 | later ones are not read, and an `entries_truncated` row reports it |
-| platform or API version directories in one listing of `extensions` | 64 | `extension_built` is NULL for every gem of that gem directory |
+| platform directories in `extensions`, API version directories in one platform directory, and API version directories of one gem directory in all | 64 each | `extension_built` is NULL for every gem with extensions in that gem directory, and an `entries_truncated` row about `specifications` reports it |
 | gem rows from the system directories in one query | 100,000 | later ones are not listed, and a `ruby_system_rows_truncated` row reports it |
 | gem rows in one query | 100,000 | the user being read stops, as in `js_packages`, reported as `row_limit_reached_during_home` and `row_limit_reached_before_home` |
 | bytes of gem rows in one query | 64 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 
-The project list caps are the ones in [js_packages](../js_packages/README.md#size-caps). A parse at the size cap allocates at most 64 MiB and runs in linear time, which the tests check for each kind of line.
+The project list caps are the ones in [js_packages](../js_packages/README.md#size-caps). A parse at the size cap allocates at most 64 MiB and runs in linear time, which the tests check for each kind of line. A checksum line keeps its gem's full name once however many algorithms it lists, so a long name with many checksums does not multiply what the parse keeps. A gem's build marker is looked for in at most 64 directories, so the opens one gem directory makes are at most 64 for each gem with extensions.
 
 ## Query budget
 

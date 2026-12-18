@@ -505,6 +505,7 @@ func TestParseBoundsMemoryAndTimeAtTheSizeCap(t *testing.T) {
 		"one long checksum":        []byte(header + "    g (1)\nCHECKSUMS\n  g (1) " + strings.Repeat("a=b,", maxLockfileSize/5) + "\n"),
 		"one long override":        []byte("OVERRIDES\n  \"rack\"" + strings.Repeat(", a: nil", maxLockfileSize/9) + "\n"),
 		"one long content address": []byte(header + "CONTENT ADDRESSES\n  " + long + " deadbeef\n"),
+		"a long name's checksums":  longNameChecksums(),
 	} {
 		start := time.Now()
 		result, allocated := allocatedBy(data)
@@ -518,4 +519,17 @@ func TestParseBoundsMemoryAndTimeAtTheSizeCap(t *testing.T) {
 			t.Errorf("%s: took %v", name, elapsed)
 		}
 	}
+}
+
+// longNameChecksums is a spec with a 64 KiB name and one checksum line for it with 4,000
+// algorithms, each kept once, so a store key that repeated the name for each algorithm would
+// keep 250 MiB.
+func longNameChecksums() []byte {
+	name := strings.Repeat("g", 64<<10)
+	algorithms := make([]string, 4000)
+	for index := range algorithms {
+		algorithms[index] = "a" + strconv.Itoa(index) + "=x"
+	}
+	return []byte("GEM\n  remote: https://rubygems.org/\n  specs:\n    " + name + " (1)\nCHECKSUMS\n  " +
+		name + " (1) " + strings.Join(algorithms, ",") + "\n")
 }

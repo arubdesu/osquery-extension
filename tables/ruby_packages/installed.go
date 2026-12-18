@@ -57,7 +57,9 @@ const (
 	// maxGemDirEntries bounds the entries read in a directory listed to find gem directories,
 	// such as a version manager's versions.
 	maxGemDirEntries = 256
-	// maxExtensionDirs bounds the platform and API version directories listed in extensions.
+	// maxExtensionDirs bounds the platform directories listed in extensions, the API version
+	// directories listed in each, and the API version directories of a gem directory in all, so
+	// a gem's build marker is looked for in at most that many places.
 	maxExtensionDirs = 64
 )
 
@@ -187,10 +189,10 @@ type gemItem struct {
 // report is counted in entries_dropped. Each source's gems are complete when it has no finding
 // and the budget did not stop it.
 func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
-	if !reader.cont() {
+	extensionDirs, extensionsFinding, halted := builtExtensionDirs(reader, rel)
+	if halted {
 		return nil, true
 	}
-	extensionDirs, extensionsKnown := builtExtensionDirs(reader, rel)
 	for _, source := range []string{specDir, defaultSpecDir} {
 		if !reader.cont() {
 			return items, true
@@ -207,6 +209,9 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		}
 		var entries []lockEntry
 		missing, malformed, dropped := 0, 0, 0
+		// withheld is set when a gem's extension_built is not reported because the extensions
+		// directory was not listed in full.
+		withheld := false
 		for _, name := range names {
 			// Gem::Util.glob_files_in_dir("*.gemspec"), which matches no name starting with a dot.
 			if !strings.HasSuffix(name, ".gemspec") || strings.HasPrefix(name, ".") {
@@ -239,16 +244,20 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 			}
 			// RubyGems checks a default gem's extensions as built with its Ruby
 			// (BasicSpecification#missing_extensions? returns false for one).
-			if source == specDir && stub.extensions && extensionsKnown {
-				entry.ExtensionBuilt = checksumNo
-				for _, extensionDir := range extensionDirs {
-					if regularFileAt(reader.base, filepath.Join(extensionDir, fullName, buildComplete)) {
-						entry.ExtensionBuilt = checksumYes
-						break
-					}
+			if source == specDir && stub.extensions {
+				if extensionsFinding != nil {
+					withheld = true
+				} else {
+					entry.ExtensionBuilt, stopped = extensionBuilt(reader, extensionDirs, fullName)
 				}
 			}
 			entries = append(entries, entry)
+			if stopped {
+				break
+			}
+		}
+		if withheld {
+			findings = append(findings, *extensionsFinding)
 		}
 		for _, counted := range []struct {
 			code  warnCode
@@ -275,29 +284,67 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 }
 
 // builtExtensionDirs lists a gem directory's `extensions/<platform>/<API version>` directories,
-// relative to the base. known is false when a listing failed or was past its cap, so a gem's build
-// marker cannot be looked for in every one.
-func builtExtensionDirs(reader gemReader, rel string) (dirs []string, known bool) {
+// relative to the base, at most maxExtensionDirs in all, with the budget checked before each
+// listing. finding is set when a listing failed, held a symbolic link, which is not followed, or
+// was past a cap, so a gem's build marker cannot be looked for in every one. stopped reports that
+// the budget ran out.
+func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *projectscan.Warning,
+	stopped bool) {
 	root := filepath.Join(rel, extensionsDir)
-	platforms, _, truncated, err := fsscan.ListSubdirNames(reader.base, root, maxExtensionDirs)
-	if err != nil && fsscan.ClassifyError(err) == fsscan.ClassAbsent {
-		// A gem directory no extension was ever built in has no extensions directory.
-		return nil, true
+	// list lists one level, and returns false with finding set when it is not listed in full.
+	list := func(dir string) ([]string, bool) {
+		names, links, truncated, err := fsscan.ListSubdirNames(reader.base, dir, maxExtensionDirs)
+		switch {
+		case err != nil:
+			failure := dirFailure(err)
+			finding = &failure
+		case links > 0:
+			finding = &projectscan.Warning{Code: warnGemDirLinkRefused, Count: links}
+		case truncated:
+			finding = &projectscan.Warning{Code: warnEntriesTruncated, Limit: maxExtensionDirs}
+		}
+		return names, finding == nil
 	}
-	if err != nil || truncated {
-		return nil, false
+	if !reader.cont() {
+		return nil, nil, true
+	}
+	// A gem directory no extension was ever built in has no extensions directory, which
+	// ListSubdirNames lists as empty.
+	platforms, ok := list(root)
+	if !ok {
+		return nil, finding, false
 	}
 	for _, platform := range platforms {
-		versions, _, truncated, err := fsscan.ListSubdirNames(reader.base, filepath.Join(root, platform),
-			maxExtensionDirs)
-		if err != nil || truncated {
-			return nil, false
+		if !reader.cont() {
+			return nil, nil, true
+		}
+		versions, ok := list(filepath.Join(root, platform))
+		if !ok {
+			return nil, finding, false
 		}
 		for _, version := range versions {
+			if len(dirs) == maxExtensionDirs {
+				return nil, &projectscan.Warning{Code: warnEntriesTruncated, Limit: maxExtensionDirs}, false
+			}
 			dirs = append(dirs, filepath.Join(root, platform, version))
 		}
 	}
-	return dirs, true
+	return dirs, nil, false
+}
+
+// extensionBuilt looks for a gem's build marker in each extension directory, with the budget
+// checked before each look. It is checksumYes when one is a regular file and checksumNo when none
+// is, and empty with stopped set when the budget ran out before every one was looked in.
+func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string, stopped bool) {
+	for _, dir := range dirs {
+		if !reader.cont() {
+			return "", true
+		}
+		if regularFileAt(reader.base, filepath.Join(dir, fullName, buildComplete)) {
+			return checksumYes, false
+		}
+	}
+	return checksumNo, false
 }
 
 // regularFileAt reports whether rel below base is a regular file, opened with the scan's refusal
