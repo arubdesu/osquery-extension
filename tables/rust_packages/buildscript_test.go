@@ -123,6 +123,7 @@ func TestManifestBuildVerdict(t *testing.T) {
 		off + "cargo-features = [\"x\"]\n":         {buildWithheld, false},
 		"cargo-features = [\"metabuild\"]\n" + off: {buildWithheld, false},
 		off + "[project]\nname = \"demo\"\n":       {buildWithheld, false},
+		"[project]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n":                     {buildWithheld, false},
 		off + "edition = \"2021\"\nautolib = false\n[package.metadata]\nx = 1\n":               {buildNone, false},
 		off + "[lib]\nproc-macro = true\n":                                                     {buildRuns, false},
 		pkg + "[lib]\nproc-macro = true\n":                                                     {buildRuns, false},
@@ -177,7 +178,8 @@ func extracted(t *testing.T, home string, dir int, name, version, ok string, fil
 
 // TestRunsAtBuildReachesTheTable: a crates.io package's extracted Cargo.toml, in the sparse or
 // the git registry's directory, gives runs_at_build, and a package with no extracted source, a
-// stale `.cargo-ok` or another source has NULL. None of these makes a row incomplete.
+// stale `.cargo-ok` or another source has NULL. The stale copy is counted, which
+// TestEveryCopyWithoutAVerdictIsCounted checks, as every row here is incomplete already.
 func TestRunsAtBuildReachesTheTable(t *testing.T) {
 	names := []string{"buildrs", "gitproto", "macro", "missing", "plain", "stale", "explicit"}
 	var records []string
@@ -287,7 +289,7 @@ func TestWithheldVerdictsAreIncompleteAndCounted(t *testing.T) {
 }
 
 // TestALinkedBuildScriptIsNotFollowed: Cargo takes a link to a file as build.rs, and the read
-// refuses links, so the package's runs_at_build is NULL rather than 0.
+// refuses links, so the package's runs_at_build is NULL rather than 0, and it is counted.
 func TestALinkedBuildScriptIsNotFollowed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symbolic links need a privilege on Windows")
@@ -300,8 +302,8 @@ func TestALinkedBuildScriptIsNotFollowed(t *testing.T) {
 	}
 	lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
 	readBuildManifests(testScope(home, 100), &lock)
-	if entry := lock.Entries[0]; entry.BuildKnown {
-		t.Errorf("entry = %+v, want runs_at_build unknown", entry)
+	if entry := lock.Entries[0]; entry.BuildKnown || !entry.buildWithheld || len(lock.manifestFindings) != 1 {
+		t.Errorf("entry = %+v, findings = %v, want runs_at_build withheld and counted", entry, lock.manifestFindings)
 	}
 }
 
@@ -437,4 +439,79 @@ func benchManifest(name string, explicit bool) string {
 		"version = \"1.0.200\"\nfeatures = [\"derive\"]\noptional = true\n\n[dependencies.libc]\nversion = \"0.2\"\n" +
 		"default-features = false\n\n[dev-dependencies.proptest]\nversion = \"1\"\n\n[build-dependencies.cc]\n" +
 		"version = \"1.0\"\n\n[target.'cfg(unix)'.dependencies.nix]\nversion = \"0.29\"\n"
+}
+
+// runsAtBuildRows runs the table on a project whose root package depends on each of names from
+// crates.io, after setup writes their extracted copies in the home, and returns each package's
+// runs_at_build and scan_complete, joined by `/`, and the project's warning rows.
+func runsAtBuildRows(t *testing.T, names []string, setup func(home string)) (map[string]string, []string) {
+	t.Helper()
+	records := []string{lockPackage("app", "0.1.0", "", names...)}
+	declared := ""
+	for _, name := range names {
+		records = append(records, registryPackage(name, "1.0.0"))
+		declared += name + " = \"1\"\n"
+	}
+	home, _ := projectWith(t, map[string]string{cargoLockFile: cargoLock(records...),
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n" + declared})
+	setup(home)
+	got := map[string]string{}
+	var warnings []string
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		if r["package_name"] == "" {
+			warnings = append(warnings, r["warning"])
+			continue
+		}
+		got[r["package_name"]] = r["runs_at_build"] + "/" + r["scan_complete"]
+	}
+	return got, warnings
+}
+
+// unreadCount returns the count of the rust_build_manifests_unread warning among warnings, or
+// "" when there is none.
+func unreadCount(warnings []string) string {
+	for _, warning := range warnings {
+		if strings.HasPrefix(warning, "Cargo.toml: the extracted Cargo.toml") {
+			return warning[strings.LastIndex(warning, " ")+1:]
+		}
+	}
+	return ""
+}
+
+// TestEveryCopyWithoutAVerdictIsCounted: a package with an extracted copy that is withheld or
+// establishes nothing has runs_at_build NULL, reads incomplete and is counted, whatever its other
+// copy says and in either order: a copy outside the allowlist beside a stale `.cargo-ok`, a
+// `[project]` manifest with no `[package]`, a Cargo.toml that cannot be read and a build.rs the
+// reads refuse. A package with no extracted copy keeps NULL without the count.
+func TestEveryCopyWithoutAVerdictIsCounted(t *testing.T) {
+	names := []string{"absent", "brokenbuild", "legacy", "plain", "sparsemeta", "gitmeta", "unreadable"}
+	manifest := func(name, extra string) map[string]string {
+		return map[string]string{cargoManifestFile: "[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\n" + extra}
+	}
+	got, warnings := runsAtBuildRows(t, names, func(home string) {
+		extracted(t, home, 0, "plain", "1.0.0", cargoOKContent, manifest("plain", "build = false\n"))
+		extracted(t, home, 0, "sparsemeta", "1.0.0", cargoOKContent, manifest("sparsemeta", "metabuild = [\"helper\"]\n"))
+		extracted(t, home, 1, "sparsemeta", "1.0.0", "ok", manifest("sparsemeta", "build = false\n"))
+		extracted(t, home, 0, "gitmeta", "1.0.0", "ok", manifest("gitmeta", "build = false\n"))
+		extracted(t, home, 1, "gitmeta", "1.0.0", cargoOKContent, manifest("gitmeta", "metabuild = [\"helper\"]\n"))
+		extracted(t, home, 0, "legacy", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: "[project]\nname = \"legacy\"\nversion = \"1.0.0\"\nbuild = \"build.rs\"\n"})
+		base := extracted(t, home, 0, "unreadable", "1.0.0", cargoOKContent, nil)
+		if err := os.MkdirAll(filepath.Join(base, cargoManifestFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		base = extracted(t, home, 0, "brokenbuild", "1.0.0", cargoOKContent, manifest("brokenbuild", ""))
+		testutil.WriteFile(t, filepath.Join(base, "real.rs"), "fn main() {}\n")
+		if err := os.Link(filepath.Join(base, "real.rs"), filepath.Join(base, buildScriptFile)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	want := map[string]string{"absent": "/1", "brokenbuild": "/0", "legacy": "/0", "plain": "0/1",
+		"sparsemeta": "/0", "gitmeta": "/0", "unreadable": "/0"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("runs_at_build/scan_complete = %v, want %v", got, want)
+	}
+	if count := unreadCount(warnings); count != "[count=5]" {
+		t.Errorf("warnings = %q, want %s counting 5", warnings, warnBuildManifestsUnread)
+	}
 }

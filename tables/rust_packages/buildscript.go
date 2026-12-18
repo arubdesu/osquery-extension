@@ -143,8 +143,9 @@ func cargoHomeReadable(scope projectscan.ProjectScope) bool {
 // packageBuildVerdict reads one package's extracted source in each of dirs that has a
 // `.cargo-ok`, and reports what their manifests say, and whether the budget stopped the reads.
 // Which copy Cargo builds depends on the protocol it uses for crates.io, which this table does
-// not read, so copies that give different verdicts are buildWithheld, and a copy that
-// establishes nothing makes the package buildUnknown.
+// not read, so copies that give different verdicts are buildWithheld, and so is a package with a
+// copy that is buildWithheld or establishes nothing, whatever the other copy says. Only a package
+// with no copy is buildUnknown.
 func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, version string) (buildVerdict, bool) {
 	found, result := false, buildUnknown
 	for _, dir := range dirs {
@@ -154,9 +155,7 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 			return buildUnknown, true
 		case !present:
 			continue
-		case verdict == buildUnknown:
-			return buildUnknown, false
-		case found && verdict != result:
+		case verdict == buildUnknown, verdict == buildWithheld, found && verdict != result:
 			return buildWithheld, false
 		}
 		found, result = true, verdict
@@ -165,8 +164,8 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 }
 
 // extractedBuildVerdict reads one package's extracted source in dir, reporting false in present
-// when it has no `.cargo-ok`. A `.cargo-ok` with other content is one Cargo extracts again, so
-// its directory establishes nothing.
+// when it has no `.cargo-ok`. A `.cargo-ok` with other content, which Cargo extracts again, or a
+// file that cannot be read, establishes nothing.
 func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version string) (verdict buildVerdict, present, stopped bool) {
 	base := filepath.Join(cargoHomeDir, filepath.FromSlash(registrySrcDir), dir, name+"-"+version)
 	if !scope.Continue() {
@@ -250,10 +249,11 @@ func onlyKeys(table map[string]any, allowed map[string]bool) bool {
 
 // manifestBuildVerdict reads a package's normalized Cargo.toml for a build script and a
 // proc-macro library, the two kinds of code Cargo runs while it builds a package that depends on
-// this one. The manifest must name the package and version its directory does, or establishes
-// nothing. Past that, a verdict is given only when the build settings are in the forms
-// buildScriptVerdict and procMacroVerdict decide, with no top-level `cargo-features` or
-// `project`, and no `[package]` or `[lib]` key outside packageKeys and libKeys, and is
+// this one. A top-level `cargo-features` or `project` is buildWithheld, `project` whether or not
+// `[package]` is present, as Cargo reads `[project]` in its place. Otherwise the manifest must
+// name the package and version its directory does, or establishes nothing. Past that, a verdict
+// is given only when the build settings are in the forms buildScriptVerdict and procMacroVerdict
+// decide, with no `[package]` or `[lib]` key outside packageKeys and libKeys, and is
 // buildWithheld otherwise, whatever else the manifest says. needsBuildScript is set when the
 // manifest has no `package.build` and is not a proc-macro, so whether build.rs is a file decides.
 func manifestBuildVerdict(data []byte, name, version string) (verdict buildVerdict, needsBuildScript bool) {
@@ -261,13 +261,16 @@ func manifestBuildVerdict(data []byte, name, version string) (verdict buildVerdi
 	if !ok {
 		return buildUnknown, false
 	}
+	_, features := document["cargo-features"]
+	_, project := document["project"]
+	if features || project {
+		return buildWithheld, false
+	}
 	pkg, isTable := document["package"].(map[string]any)
 	if !isTable || pkg["name"] != name || pkg["version"] != version {
 		return buildUnknown, false
 	}
-	_, features := document["cargo-features"]
-	_, project := document["project"]
-	if features || project || !onlyKeys(pkg, packageKeys) {
+	if !onlyKeys(pkg, packageKeys) {
 		return buildWithheld, false
 	}
 	build, buildSet := buildScriptVerdict(pkg)
