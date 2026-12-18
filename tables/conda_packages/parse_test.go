@@ -721,6 +721,13 @@ func TestParseEnvironmentsList(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"/Users/alice/envs/d"}) || !reflect.DeepEqual(undecided, wantUndecided) {
 		t.Errorf("got %q, undecided %q, want only envs/d and undecided %q", got, undecided, wantUndecided)
 	}
+	// A line that is not UTF-8, which conda decodes with the locale's encoding and strict errors,
+	// is undecided with micromamba's prefix, or with none when micromamba skips it.
+	got, undecided = parseEnvironmentsList([]byte("/home/alice/env_\xff_dir\n# \xff\n/home/alice/envs/e\n"))
+	wantUndecided = [][]string{{"/home/alice/env_\xff_dir"}, nil}
+	if !reflect.DeepEqual(got, []string{"/home/alice/envs/e"}) || !reflect.DeepEqual(undecided, wantUndecided) {
+		t.Errorf("got %q, undecided %q, want only envs/e and undecided %q", got, undecided, wantUndecided)
+	}
 }
 
 // TestParseRecordAllocationIsBounded: a record at the size cap made almost entirely of files and

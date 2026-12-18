@@ -1429,11 +1429,25 @@ func programToolAt(cmd string, end, last, previous int) string {
 // U+00A0 is one prefix to micromamba and another to conda, and a line with a lone `\r` inside it is
 // one prefix to micromamba and two to conda. Such a line is not substituted for either reading:
 // it is returned in undecided, as each prefix either tool reads from it, and is not read.
+//
+// conda opens the file with the locale's encoding and strict errors (Path.open in yield_lines), so
+// with a UTF-8 locale a line that is not UTF-8 raises UnicodeDecodeError, and with a Windows code
+// page its bytes are read as other characters, while libmamba reads the bytes as they are. Such a
+// line is returned in undecided too, with the prefix micromamba reads from it, or with none for a
+// line micromamba skips, such as a comment, so it is still counted.
 func parseEnvironmentsList(data []byte) (prefixes []string, undecided [][]string) {
 	for _, line := range strings.Split(string(data), "\n") {
 		mamba := strings.Trim(line, " \t\n\v\f\r")
 		if strings.HasPrefix(mamba, "#") {
 			mamba = ""
+		}
+		if !utf8.ValidString(line) {
+			var spellings []string
+			if mamba != "" {
+				spellings = []string{mamba}
+			}
+			undecided = append(undecided, spellings)
+			continue
 		}
 		var conda []string
 		for _, part := range strings.Split(line, "\r") {
