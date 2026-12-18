@@ -261,7 +261,7 @@ func parseCargo(data []byte) parseResult {
 	}
 
 	// A record written as an array, which isArray says is undecided, is not read, and is counted in
-	// unreadRecords.
+	// unreadRecords, unless shortRecord says Cargo refuses it.
 	var tables []map[string]any
 	unreadRecords := 0
 	if root, present := document["root"]; present {
@@ -269,13 +269,13 @@ func parseCargo(data []byte) parseResult {
 		switch {
 		case isTable:
 			tables = append(tables, table)
-		case isArray(root):
+		case isArray(root) && !shortRecord(root):
 			unreadRecords++
 		default:
 			return parseResult{Malformed: true}
 		}
 	}
-	packageTables, arrays, isList := structList(document["package"])
+	packageTables, arrays, isList := recordList(document["package"])
 	if !isList {
 		return parseResult{Malformed: true}
 	}
@@ -624,7 +624,8 @@ func readMetadataKeys(value any) ([]metadataKey, bool) {
 // allowlist in an unused patch, its dependency edges and its replacement, and each unused patch
 // with no source and a version the semver crate refuses, in result.Unchecked. A `patch` or an
 // unused patch written as an array, which isArray says is undecided, is not read and is counted
-// there too.
+// there too, except the arrays Cargo refuses: a `patch` with no element 0 or one that is not an
+// array, and an unused patch shortRecord says is short.
 func readPatches(document map[string]any, result *parseResult) bool {
 	value, present := document["patch"]
 	if !present {
@@ -633,6 +634,12 @@ func readPatches(document map[string]any, result *parseResult) bool {
 	table, isTable := value.(map[string]any)
 	switch {
 	case isArray(value):
+		// TomlLockfilePatch's derived visit_seq reads element 0 as `unused`, a list, and refuses
+		// an array with no element 0 or with one that is not an array.
+		first, hasFirst := firstElement(value)
+		if !hasFirst || !isArray(first) {
+			return false
+		}
 		result.Unchecked++
 		return true
 	case !isTable:
@@ -642,7 +649,7 @@ func readPatches(document map[string]any, result *parseResult) bool {
 	if !present {
 		return false
 	}
-	patches, arrays, isList := structList(unused)
+	patches, arrays, isList := recordList(unused)
 	if !isList {
 		return false
 	}
@@ -832,4 +839,52 @@ func ambiguityKey(name, version string, hasVersion, hasSource bool, kind string)
 		key.kind = kind
 	}
 	return key
+}
+
+// lockRecordFields is the number of fields of Cargo 0.101.0's TomlLockfileDependency (name,
+// version, source, checksum, dependencies, replace), none with a serde default.
+const lockRecordFields = 6
+
+// shortRecord reports whether a package record written as an array has fewer elements than
+// TomlLockfileDependency has fields. Its derived visit_seq takes the fields by position, and a
+// field with no serde default, an Option one included, has no value past the array's end, so
+// serde refuses it (invalid_length in serde_derive's expr_is_missing_seq).
+func shortRecord(value any) bool {
+	switch typed := value.(type) {
+	case []any:
+		return len(typed) < lockRecordFields
+	case []map[string]any:
+		return len(typed) < lockRecordFields
+	}
+	return false
+}
+
+// recordList is structList for a list of package records, and reports false when one written as
+// an array is one shortRecord says Cargo refuses.
+func recordList(value any) (tables []map[string]any, arrays int, ok bool) {
+	tables, arrays, ok = structList(value)
+	if !ok || arrays == 0 {
+		return tables, arrays, ok
+	}
+	for _, element := range value.([]any) {
+		if shortRecord(element) {
+			return nil, 0, false
+		}
+	}
+	return tables, arrays, true
+}
+
+// firstElement returns element 0 of a TOML array, and reports whether it has one.
+func firstElement(value any) (any, bool) {
+	switch typed := value.(type) {
+	case []any:
+		if len(typed) > 0 {
+			return typed[0], true
+		}
+	case []map[string]any:
+		if len(typed) > 0 {
+			return typed[0], true
+		}
+	}
+	return nil, false
 }

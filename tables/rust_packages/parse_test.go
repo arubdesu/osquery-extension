@@ -1201,18 +1201,13 @@ func TestLockStructsWrittenAsArrays(t *testing.T) {
 	for name, patch := range map[string]string{
 		"an empty unused list":        "patch = [[]]\n",
 		"an unused patch":             "patch = [[{ name = \"p\", version = \"1.0.0\", source = \"" + cratesIO + "\" }]]\n",
-		"an empty array":              "patch = []\n",
 		"a first element of numbers":  "patch = [[1]]\n",
-		"a first table":               "patch = [{ unused = [] }]\n",
 		"an unused patch as an array": "patch = { unused = [" + positional + "] }\n",
 	} {
 		result := parseText(header + patch + packages)
 		if result.Malformed || len(result.Entries) != 2 || result.Unchecked != 1 {
 			t.Errorf("%s: %+v, want both packages listed and one value counted", name, result)
 		}
-	}
-	if result := parseText(header + packages + "\n[[patch]]\nunused = []\n"); result.Malformed || result.Unchecked != 1 {
-		t.Errorf("[[patch]] sections: %+v, want one value counted", result)
 	}
 	if result := parseText(header + "patch = { unused = [] }\n" + packages); result.Malformed || result.Unchecked != 0 {
 		t.Errorf("the table form, empty: %+v, want nothing counted", result)
@@ -1254,6 +1249,41 @@ func TestLockStructsWrittenAsArrays(t *testing.T) {
 		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"}, nil, 100))
 	if lock.related || got["app@0.1.0"] != "/" {
 		t.Errorf("relationships: rows = %v, findings = %v, want none", got, lock.manifestFindings)
+	}
+}
+
+// TestShortPositionalRecordsAreMalformed: serde's derived visit_seq needs an element for every
+// field with no default, so Cargo refuses a package record written as an array of fewer than six
+// elements, as `root`, in `package` or as an unused patch, and a `patch` array with no element 0
+// or one that is not a list, `[[patch]]` sections included. A six-element record and `patch =
+// [[]]` stay undecided and counted.
+func TestShortPositionalRecordsAreMalformed(t *testing.T) {
+	const header = "version = 4\n"
+	const packages = "\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	short := "[\"u\", \"1.0.0\", \"" + cratesIO + "\", \"" + testChecksum + "\", []]"
+	for name, text := range map[string]string{
+		"an empty root":                 header + "root = []\n" + packages,
+		"a five-element root":           header + "root = " + short + "\n" + packages,
+		"an empty package record":       header + "package = [[], { name = \"app\", version = \"0.1.0\" }]\n",
+		"a five-element package record": header + "package = [" + short + ", { name = \"app\", version = \"0.1.0\" }]\n",
+		"an empty unused patch":         header + "patch = { unused = [[]] }\n" + packages,
+		"an empty patch":                header + "patch = []\n" + packages,
+		"a patch of a table":            header + "patch = [{ unused = [] }]\n" + packages,
+		"a patch of a string":           header + "patch = [\"x\"]\n" + packages,
+		"[[patch]] sections":            header + packages + "\n[[patch]]\nunused = []\n",
+	} {
+		if result := parseText(text); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	six := "[\"u\", \"1.0.0\", \"" + cratesIO + "\", \"" + testChecksum + "\", [], \"none 0.0.0\"]"
+	for name, text := range map[string]string{
+		"a six-element root": header + "root = " + six + "\n" + packages,
+		"patch = [[]]":       header + "patch = [[]]\n" + packages,
+	} {
+		if result := parseText(text); result.Malformed || len(result.Entries) != 1 || result.Unchecked != 1 {
+			t.Errorf("%s: %+v, want app listed and one value counted", name, result)
+		}
 	}
 }
 
