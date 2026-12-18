@@ -152,8 +152,11 @@ type gemReader struct {
 	// finding then reports.
 	storage func(rel string) (read bool, finding *projectscan.Warning)
 	// checked keeps the storage result of each directory probe checks, so a directory reached
-	// twice is probed and reported once. A gem's own extension directory is not kept, as there is
-	// one for each gem in each API version directory.
+	// twice is probed and reported once. The extensions directories are not kept, as a gem
+	// directory's reader drops a refusal there when no gem needs its build marker, and a later
+	// probe of the same directory as a base or gem directory must find and report that refusal.
+	// A gem's own extension directory is not kept either, as there is one for each gem in each
+	// API version directory.
 	checked map[string]bool
 }
 
@@ -495,13 +498,15 @@ func incomplete(items []gemItem) []gemItem {
 // relative to the base, at most maxExtensionDirs in all, with the budget checked before each
 // listing. finding is set when a listing failed, held a symbolic link, which is not followed, or
 // was past a cap, so a gem's build marker cannot be looked for in every one. stopped reports that
-// the budget ran out.
+// the budget ran out. Its probes are not kept, as the caller drops finding when no gem needs a
+// build marker, so a later probe of the same directory, such as a BUNDLE_PATH naming it, reports
+// the refusal itself.
 func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *projectscan.Warning,
 	stopped bool) {
 	root := filepath.Join(rel, extensionsDir)
 	// list lists one level, and returns false with finding set when it is not listed in full.
 	list := func(dir string) ([]string, bool) {
-		read, refused, halted := reader.probe(dir)
+		read, refused, halted := reader.probeUnkept(dir)
 		if halted {
 			stopped, finding = true, refused
 			return nil, false
@@ -563,7 +568,7 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 			}
 			// Each API version directory is probed too, as build markers are opened inside it.
 			dir := filepath.Join(root, platform, version)
-			read, refused, halted := reader.probe(dir)
+			read, refused, halted := reader.probeUnkept(dir)
 			if halted {
 				return nil, refused, true
 			}

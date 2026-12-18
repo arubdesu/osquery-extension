@@ -1015,6 +1015,42 @@ func TestABundleConfigInARefusedDirectoryIsNotUsed(t *testing.T) {
 	}
 }
 
+// TestARefusedExtensionsDirectoryNamedByBundlePathIsReported: a gem directory with no gem that
+// needs a build marker drops the refusal of its extensions directory, so a BUNDLE_PATH naming that
+// directory, probed later, still reports the refusal instead of leaving its gems out unreported.
+func TestARefusedExtensionsDirectoryNamedByBundlePathIsReported(t *testing.T) {
+	extensions := filepath.Join("vendor", "bundle", "ruby", "3.4.0", extensionsDir)
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		gemfileLockFile:  minimalLock("rack", "3.0.0"),
+		bundleConfigFile: "---\nBUNDLE_PATH: \"" + filepath.ToSlash(extensions) + "\"\n"})
+	installGem(t, filepath.Join(project, "vendor", "bundle", "ruby", "3.4.0"), "json", "2.7.0", "ruby",
+		false, false)
+	installGem(t, filepath.Join(project, extensions, "ruby", "3.4.0"), "nokogiri", "1.16.0", "ruby",
+		false, false)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == filepath.Join("web", extensions) {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); !reflect.DeepEqual(got, []string{"json@2.7.0-ruby specifications",
+		"rack@3.0.0-ruby Gemfile.lock"}) {
+		t.Errorf("packages = %v", got)
+	}
+	var about []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			about = append(about, r["gem_dir"])
+		}
+	}
+	if want := []string{filepath.Join(project, extensions)}; !reflect.DeepEqual(about, want) {
+		t.Errorf("findings about %v, want %v", about, want)
+	}
+}
+
 // TestACancellationDuringARefusedProbeMarksTheProjectIncomplete: the budget is checked after a
 // storage probe that refuses its directory too, so a cancellation during the last probe of a
 // project marks its rows incomplete, and the refusal is still reported.
