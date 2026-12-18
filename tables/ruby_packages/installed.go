@@ -548,6 +548,18 @@ func entryAt(base, rel string) (there bool, err error) {
 	return true, nil
 }
 
+// dirIdentity returns what os.SameFile compares for the directory at rel below base, opened with
+// the scan's refusal of symbolic links. err is set when it could not be opened, and readGemDir
+// then reports why.
+func dirIdentity(base, rel string) (os.FileInfo, error) {
+	dir, err := fsscan.OpenBeneath(base, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Stat()
+}
+
 // dirFailure is the finding for a directory the scan could not list: a symbolic link it does not
 // follow, one a cloud provider stores, or a failure as a source file reports it.
 func dirFailure(err error) projectscan.Warning {
@@ -762,6 +774,10 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 	}
 	var count collected
 	seen := map[string]bool{}
+	// opened are the gem directories read, by identity, so one named twice in different
+	// spellings, such as Vendor/Bundle and vendor/bundle on a volume that ignores case, is read
+	// once.
+	var opened []os.FileInfo
 	for _, base := range bases {
 		baseRel := filepath.Join(project.Rel, base)
 		if seen[baseRel] {
@@ -806,6 +822,12 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 			}
 			if !read {
 				continue
+			}
+			if info, err := dirIdentity(scope.Home, dir); err == nil {
+				if slices.ContainsFunc(opened, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+					continue
+				}
+				opened = append(opened, info)
 			}
 			items, halted := readGemDir(reader, dir)
 			gems := gemRows(items, "", abs)

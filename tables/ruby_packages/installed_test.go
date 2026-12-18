@@ -929,3 +929,19 @@ func TestTheWindowsMiseInstallsAreRead(t *testing.T) {
 		t.Errorf("installed = %v, want %v", got, want)
 	}
 }
+
+// TestAGemDirectoryNamedTwiceIsReadOnce: a BUNDLE_PATH that names vendor/bundle in another case,
+// on a volume that ignores case, is the same directory, and its gems are listed once.
+func TestAGemDirectoryNamedTwiceIsReadOnce(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		bundleConfigFile: "---\nBUNDLE_PATH: Vendor/Bundle\n"})
+	gemDir := filepath.Join(project, "vendor", "bundle", "ruby", "3.4.0")
+	installGem(t, gemDir, "rack", "3.0.0", "ruby", false, false)
+	if _, err := os.Stat(filepath.Join(project, "Vendor", "Bundle")); err != nil {
+		t.Skip("this volume tells names apart by case")
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := installedRows(rows); len(got) != 1 {
+		t.Errorf("installed = %v, want rack once", got)
+	}
+}
