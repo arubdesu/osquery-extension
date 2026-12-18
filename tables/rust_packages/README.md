@@ -218,7 +218,7 @@ The extracted copy is what Cargo last extracted, not a verification of it. Cargo
 | `user` | TEXT | The account the project was found for |
 | `uid` | BIGINT | The account's uid, matching core osquery's per-user tables. On Windows the last part of the SID |
 | `user_id` | TEXT | The whole SID on Windows, the uid on macOS and Linux |
-| `scan_complete` | INTEGER | `1` when the row's lock file or install record was read in full with nothing left out and the scan of its project was not stopped partway, `0` otherwise and on every diagnostic row |
+| `scan_complete` | INTEGER | `1` when the row's lock file or install record was read in full with nothing left out, the project's manifests and the extracted manifests the row needs left nothing unresolved or unread, and the scan of its project was not stopped partway, `0` otherwise and on every diagnostic row |
 | `warning` | TEXT | Empty on a package row. A diagnostic sentence on a warning row (see "Warning codes") |
 
 ### Column order
@@ -227,17 +227,17 @@ The columns run in the order `js_packages` uses: the package a hunt filters on, 
 
 ### What `scan_complete` means
 
-`scan_complete`, like every yes-or-no column in this table and in core osquery, is an INTEGER: `1` means yes and `0` means no. On a package row, `scan_complete = 1` means the table read the row's lock file to the end and left nothing in it out, and the scan of the project was not stopped partway. Every diagnostic row reads `0`.
+`scan_complete`, like every yes-or-no column in this table and in core osquery, is an INTEGER: `1` means yes and `0` means no. On a package row, `scan_complete = 1` means the table read the row's lock file or install record to the end and left nothing in it out, the project's `Cargo.toml` files and the extracted `Cargo.toml` the row needs gave no finding that marks it, and the scan of the project was not stopped partway. Every diagnostic row reads `0`.
 
-`scan_complete = 0` on a package row means the listing from its file is short or not certain: an entry or a value in it was dropped or not checked, its checksums are not reported, the file was past a per-file cap, or the query's row cap, byte cap or time budget, or its cancellation, stopped partway through that project. A finding about a lock file is reported in a warning row that names the project and the file. A cap, the time budget or a cancelled query is reported in a warning row for the user.
+`scan_complete = 0` on a package row means the listing from its file is short or not certain: an entry or a value in it was dropped or not checked, its checksums are not reported, the file was past a per-file cap, the project's manifests gave `rust_manifest_malformed`, `rust_manifest_unresolved` or `rust_member_stored_elsewhere`, the row is one `rust_dependency_type_unresolved` counts, its extracted manifest is counted in `rust_build_manifests_unread`, or the query's row cap, byte cap or time budget, or its cancellation, stopped partway through that project. A finding about a lock file is reported in a warning row that names the project and the file. A cap, the time budget or a cancelled query is reported in a warning row for the user.
 
 A file Cargo refuses is `rust_lockfile_malformed`, one that declares a format version this table does not read is `rust_lockfile_version_unsupported`, a file past one of the decode limits below is `rust_lockfile_too_many_values`, and a file with a number past the range of BurntSushi/toml, an integer past int64's or a float past float64's, is `rust_lockfile_number_unreadable`: none lists a package, so the project has only that warning row. The same is true for a lock file that could not be read, is over the size cap, is a symbolic link this scan did not follow, has its content stored with a cloud storage provider, or was refused by a safety check (a hard link, another account's ownership, or on Linux a FUSE filesystem). A project with no lock file has no package rows, and only a warning row about a root `Cargo.toml` the scan could not read.
 
-So a project's inventory is complete when every one of its package rows reads `scan_complete = 1` and it has no warning row about its lock file. This query lists the projects with such a warning row. A warning row about a home's install record names the home's `.cargo` as its `project_path` too, so the query selects the rows whose warning starts with `Cargo.lock: `:
+So a project's inventory is complete when every one of its package rows reads `scan_complete = 1` and it has no warning row about its lock file. This query lists the projects with such a warning row. A warning row about a home's install record names the home's `.cargo` as its `project_path` too, so the query selects the rows whose warning starts with `Cargo.lock: `. A project whose path is emptied, as "What reaches a column" describes, still has its warning rows listed, with `project_path` empty, so only the rows with a path name their project:
 
 ```sql
 SELECT DISTINCT user, project_path, warning FROM rust_packages
-WHERE project_path != '' AND warning LIKE 'Cargo.lock: %' AND package_name = '';
+WHERE warning LIKE 'Cargo.lock: %' AND package_name = '';
 ```
 
 `scan_complete` does not describe the user's other projects. A problem finding a user's projects is reported as a warning row for that user, with `project_path` empty. A user's inventory is complete when that user has no warning rows other than the descriptive ones, whose sentences start with "recorded project":
@@ -373,7 +373,7 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 `WHERE project_path = '/Users/alice/code/service'` reaches the table as an equality constraint, and only the named directory is read. No client's list is read, so a project opened only from a terminal, which no list records, is listed when it is named. A named path goes through the checks a recorded project does: containment in the home, the 1,024-byte path cap, the storage checks, and the caps on rows and bytes.
 
 - Only the reported form matches: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case, on Windows without a `\\?\` or `\\.\` prefix, and unchanged by redaction.
-- Rows about the user have an empty `project_path`, so a `project_path` constraint drops them. `project_path = ''` selects exactly those rows, so it reads every list.
+- Rows about the user have an empty `project_path`, so a `project_path` constraint drops them. `project_path = ''` selects those rows and also the package and warning rows of a project whose path is emptied because it is not absolute, clean and inside the home, or because redaction changes it, so it reads every list.
 - A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it: `project_path_without_rows` under each account whose home contains the path, and `project_path_outside_scanned_homes` for any other path. A path not written in the reported form gets `project_path_not_published_form`.
 - Equality only, and all of it or none, as for `user`.
 
@@ -441,13 +441,13 @@ SELECT user, package_name, version, resolved_kind, resolved_host, binaries, inst
 FROM rust_packages WHERE source = 'installed';
 ```
 
-The crates.io packages each project pins that run code on this computer while it builds, a build script or a proc-macro library, and the ones whose extracted manifest was not read, which `runs_at_build` leaves NULL. `runs_at_build` is NULL on every row from git, this disk or another registry too, so the query keeps only remote rows whose host is crates.io's, `github.com` for its git index or `index.crates.io` for its sparse index. `resolved_kind = 'remote'` leaves out git packages. The table has no column for the registry's URL path, so another registry on `github.com` or `index.crates.io` is also kept, with `runs_at_build` NULL, and a crates.io row whose host was withheld is left out:
+The crates.io packages each project pins that run code on this computer while it builds, a build script or a proc-macro library, and the ones whose extracted manifest was not read, which `runs_at_build` leaves NULL with `scan_complete = 0`. A package that was never extracted also has `runs_at_build` NULL but keeps `scan_complete = 1`, so the query leaves it out. A stop or another finding in the project also sets `scan_complete = 0` on such a row, so the query can still list it. `runs_at_build` is NULL on every row from git, this disk or another registry too, so the query keeps only remote rows whose host is crates.io's, `github.com` for its git index or `index.crates.io` for its sparse index. `resolved_kind = 'remote'` leaves out git packages. The table has no column for the registry's URL path, so a row of another registry on `github.com` or `index.crates.io` is also kept when it reads `scan_complete = 0`, with `runs_at_build` NULL, and a crates.io row whose host was withheld is left out:
 
 ```sql
 SELECT project_path, package_name, version, resolved_host, runs_at_build FROM rust_packages
 WHERE source = 'lockfile' AND resolved_kind = 'remote'
   AND resolved_host IN ('github.com', 'index.crates.io')
-  AND (runs_at_build = 1 OR runs_at_build IS NULL)
+  AND (runs_at_build = 1 OR (runs_at_build IS NULL AND scan_complete = 0))
 ORDER BY project_path, runs_at_build DESC, package_name;
 ```
 
