@@ -140,9 +140,9 @@ var (
 		return manifestUnresolved
 	}
 	// buildV is a build script: false, or a plain relative path, which has the file stem
-	// validate_build_name requires. `build = true` is an unresolved value Cargo's
-	// normalized_build refuses, and a list of strings is the unstable multiple-build-scripts
-	// form, so both are unresolved. Any other type is one serde refuses.
+	// validate_build_name requires. `build = true`, which Cargo's normalize_build reads as
+	// build.rs, is outside the subset, and a list of strings is the unstable
+	// multiple-build-scripts form, so both are unresolved. Any other type is one serde refuses.
 	buildV valueCheck = func(value any) manifestVerdict {
 		switch typed := value.(type) {
 		case bool:
