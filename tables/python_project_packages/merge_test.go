@@ -704,7 +704,9 @@ func TestLocationSchemes(t *testing.T) {
 // range, an `https` host that is not a valid IPv4 address but ends in a number or has a forbidden
 // character once percent-decoded, no host for https, an unclosed bracket, a bracketed value that
 // is not an IPv6 address, a second port, a port with no host, a space in the host or a port past
-// 65535, is outside the allowlist, so it is refused or counted as unchecked, never read as is.
+// 65535, is outside the allowlist, so it is refused or counted as unchecked, never read as is. A
+// lock with each refused source is malformed, or lists the package with its host withheld and
+// counts the source as unchecked.
 func TestUVGitSourceAuthority(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	for location, want := range map[string]bool{
@@ -777,6 +779,28 @@ func TestUVGitSourceAuthority(t *testing.T) {
 		if (want && !got) || (!want && got && uvPlainGit(location)) {
 			t.Errorf("uvGitSource(%q) = %v, allowlist %v, want read %v", location, got,
 				uvPlainGit(location), want)
+		}
+		if want {
+			continue
+		}
+		var quoted strings.Builder
+		for _, char := range location {
+			switch {
+			case char == '\\' || char == '"':
+				quoted.WriteString(`\` + string(char))
+			case char < ' ' || char == 0x7f:
+				quoted.WriteString(`\u00` + strconv.FormatInt(int64(char)>>4, 16) +
+					strconv.FormatInt(int64(char)&15, 16))
+			default:
+				quoted.WriteRune(char)
+			}
+		}
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n" +
+			"source = { git = \"" + quoted.String() + "\" }\n\n")))
+		entry, listed := byName(result)["demo@1.0.0"]
+		if !result.Malformed && (!listed || entry.Host != "" || result.Unchecked < 1) {
+			t.Errorf("parseUV with git source %q: %+v, want malformed or demo with its host "+
+				"withheld and counted as unchecked", location, result)
 		}
 	}
 }
