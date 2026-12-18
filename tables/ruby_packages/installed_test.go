@@ -513,3 +513,66 @@ func TestReadingStopsPastTheOutputCaps(t *testing.T) {
 		}
 	}
 }
+
+// TestABuildMarkerThatCannotBeLookedForIsNotReported: a build marker, or the gem's directory in
+// extensions, that is a symbolic link, which RubyGems follows and this scan does not, leaves
+// extension_built NULL with a finding and the directory's gems incomplete, and a marker that is
+// there as a directory is built, as File.exist? reports it.
+func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test may not have")
+	}
+	for name, testCase := range map[string]struct {
+		layout func(t *testing.T, gemExtensions string)
+		built  string
+	}{
+		"a linked marker": {func(t *testing.T, gemExtensions string) {
+			target := filepath.Join(t.TempDir(), "marker")
+			testutil.WriteFile(t, target, "")
+			if err := os.Symlink(target, filepath.Join(gemExtensions, buildComplete)); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		"a linked gem directory": {func(t *testing.T, gemExtensions string) {
+			target := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(target, buildComplete), "")
+			if err := os.Remove(gemExtensions); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, gemExtensions); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		"a marker that is a directory": {func(t *testing.T, gemExtensions string) {
+			if err := os.Mkdir(filepath.Join(gemExtensions, buildComplete), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, "1"},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+		installGem(t, gemDir, "sqlite3", "2.0.0", "ruby", true, false)
+		gemExtensions := filepath.Join(gemDir, extensionsDir, "arm64-darwin-24", "3.4.0", "sqlite3-2.0.0")
+		if err := os.MkdirAll(gemExtensions, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testCase.layout(t, gemExtensions)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := []string{"sqlite3@2.0.0 specifications " + gemDir + " " + testCase.built}
+		if got := installedRows(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: installed = %v, want %v", name, got, want)
+		}
+		var wantWarnings []string
+		if testCase.built == "" {
+			wantWarnings = []string{specDir + ": " + warnSentences[projectscan.WarnSourceLinkRefused]}
+		}
+		if got := warnings(rows); !reflect.DeepEqual(got, wantWarnings) {
+			t.Errorf("%s: warnings = %v, want %v", name, got, wantWarnings)
+		}
+		for _, r := range rows {
+			if complete := r["scan_complete"] == "1"; complete != (testCase.built != "" && r["warning"] == "") {
+				t.Errorf("%s: row %v", name, r)
+			}
+		}
+	}
+}

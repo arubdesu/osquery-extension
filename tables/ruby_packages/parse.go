@@ -33,7 +33,8 @@ type lockEntry struct {
 	// row about one also sets, and SystemDir is set when it is outside every home, one of the
 	// system directories this table reads. ExtensionBuilt is checksumYes when the gem lists native
 	// extensions and RubyGems' build marker for it is there, checksumNo when it lists some and
-	// none is, and empty when it lists none or is a default gem.
+	// the marker is absent, and empty when it lists none, is a default gem, or the marker could not
+	// be looked for.
 	Installed              bool
 	GemDir, ExtensionBuilt string
 	SystemDir              bool

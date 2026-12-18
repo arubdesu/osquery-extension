@@ -282,7 +282,11 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 				if extensionsFinding != nil {
 					withheld = true
 				} else {
-					entry.ExtensionBuilt, stopped = extensionBuilt(reader, extensionDirs, fullName)
+					var finding *projectscan.Warning
+					entry.ExtensionBuilt, finding, stopped = extensionBuilt(reader, extensionDirs, fullName)
+					if finding != nil {
+						findings = append(findings, *finding)
+					}
 				}
 			}
 			entries = append(entries, entry)
@@ -375,30 +379,49 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 }
 
 // extensionBuilt looks for a gem's build marker in each extension directory, with the budget
-// checked before each look. It is checksumYes when one is a regular file and checksumNo when none
-// is, and empty with stopped set when the budget ran out before every one was looked in.
-func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string, stopped bool) {
+// checked before each look. It is checksumYes when one is there and checksumNo when each is
+// absent. It is empty, with finding set, when none is there and one could not be looked for, as a
+// symbolic link this scan does not follow, which RubyGems' File.exist? follows, or an entry that
+// could not be opened, and empty with stopped set when the budget ran out before every one was
+// looked in.
+func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string,
+	finding *projectscan.Warning, stopped bool) {
 	for _, dir := range dirs {
 		if !reader.cont() {
-			return "", true
+			return "", nil, true
 		}
-		if regularFileAt(reader.base, filepath.Join(dir, fullName, buildComplete)) {
-			return checksumYes, false
+		there, err := entryAt(reader.base, filepath.Join(dir, fullName, buildComplete))
+		if there {
+			return checksumYes, nil, false
+		}
+		if err != nil && finding == nil {
+			failure := fileFailure(err)
+			finding = &failure
 		}
 	}
-	return checksumNo, false
+	if finding != nil {
+		return "", finding, false
+	}
+	return checksumNo, nil, false
 }
 
-// regularFileAt reports whether rel below base is a regular file, opened with the scan's refusal
-// of symbolic links.
-func regularFileAt(base, rel string) bool {
+// entryAt reports whether rel below base is there, opened with the scan's refusal of symbolic
+// links, as File.exist? reports it for any entry. err is set when whether it is there is not
+// known: a symbolic link on the way, which is not followed, or an open or stat that failed for
+// another reason than absence.
+func entryAt(base, rel string) (there bool, err error) {
 	file, err := fsscan.OpenBeneath(base, rel)
 	if err != nil {
-		return false
+		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	return err == nil && info.Mode().IsRegular()
+	if _, err := file.Stat(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // dirFailure is the finding for a directory the scan could not list: a symbolic link it does not
