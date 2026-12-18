@@ -1127,6 +1127,23 @@ func directoryIdentity(root, rel string) (directory, error) {
 	return directory{info: info, key: key, keyed: keyed}, nil
 }
 
+// reopened opens the directory at rel, below root, again and compares it with first. replaced is
+// true when it is gone, no longer a directory, a symbolic link refused in its place, or another
+// directory. Any other error, such as a denial after its permissions changed, leaves whether it is
+// the directory first opened undecided, and failure is that error's finding, so the read is
+// reported as unconfirmed rather than as a replacement.
+func reopened(root, rel string, first directory) (replaced bool, failure *projectscan.Warning) {
+	again, err := directoryIdentity(root, rel)
+	switch {
+	case err == nil:
+		return !first.same(again), nil
+	case absent(err), fsscan.ClassifyError(err) == fsscan.ClassRefusedPath:
+		return true, nil
+	}
+	warning := readFailure(err, 0)
+	return false, &warning
+}
+
 // metaRead is what one read of a file in conda-meta gave: its bytes, that it is absent, or the
 // reason it failed.
 type metaRead struct {
@@ -1356,7 +1373,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		if !cont() {
 			return rows, true
 		}
-		if again, err := directoryIdentity(root, env.rel); err != nil || !identity.same(again) {
+		switch replaced, failure := reopened(root, env.rel, identity); {
+		case failure != nil:
+			rows = append(rows, diag("", *failure))
+		case replaced:
 			read.forget(identity)
 			rows = append(rows, diag("", projectscan.Warning{Code: warnEnvironmentReplaced}))
 		}
@@ -1745,8 +1765,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				projectscan.Warning{Code: warnRecordsChanged, Count: max(changed, 1)}))
 		} else if !cont() {
 			stopped = true
-		} else if metaAgain, err := directoryIdentity(root, metaRel); err != nil ||
-			!metaIdentity.same(metaAgain) {
+		} else if replaced, failure := reopened(root, metaRel, metaIdentity); failure != nil {
+			findings = append(findings, diag(condaMetaDir, *failure))
+		} else if replaced {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: warnRecordsChanged, Count: 1}))
 		}
@@ -1758,13 +1779,21 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// the rows are incomplete, with a finding, and the first identity is forgotten, so the
 	// directory is read at the path it moved to. Each linked_by still held is then withheld and
 	// counted in conda_history_changed, as the history it came from may be another directory's.
-	// A stop leaves the identity recorded and the rows incomplete, with the stop as the reason.
+	// A directory that can't be opened again for another reason, see reopened, gets that read
+	// failure instead, keeps its identity, and has its linked_by withheld the same way. A stop leaves the identity recorded and the rows incomplete, with the stop as the reason.
 	if !stopped {
 		if !cont() {
 			stopped = true
-		} else if again, err := directoryIdentity(root, env.rel); err != nil || !identity.same(again) {
-			read.forget(identity)
-			findings = append(findings, diag("", projectscan.Warning{Code: warnEnvironmentReplaced}))
+		} else if replaced, failure := reopened(root, env.rel, identity); replaced || failure != nil {
+			// A directory that can't be opened again is not confirmed to be the one read, so its
+			// linked_by is withheld as for a replaced one, but its identity is kept, as nothing
+			// says it moved.
+			if failure != nil {
+				findings = append(findings, diag("", *failure))
+			} else {
+				read.forget(identity)
+				findings = append(findings, diag("", projectscan.Warning{Code: warnEnvironmentReplaced}))
+			}
 			withheld := 0
 			for index := range listed {
 				if listed[index].LinkedBy != "" {

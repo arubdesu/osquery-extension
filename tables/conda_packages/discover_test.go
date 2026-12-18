@@ -2306,6 +2306,46 @@ func TestAReplacedEnvironmentHasNoTool(t *testing.T) {
 	}
 }
 
+// TestAnEnvironmentDeniedWhenOpenedAgainIsNotReplaced: an environment whose directory can't be
+// opened again once its records are read, because its permissions were taken away, is listed
+// incomplete with the denial, not as moved, removed or replaced, and the linked_by its history
+// gave is withheld and counted in conda_history_changed, as the directory read is not confirmed.
+func TestAnEnvironmentDeniedWhenOpenedAgainIsNotReplaced(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permission bits do not deny the owner here")
+	}
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n"+
+		"+https://conda.anaconda.org/conda-forge/osx-arm64::zlib-1.3.1-0\n")
+	older := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json"), older, older); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(env, 0o755) })
+	recordOpens := 0
+	onReadClosed(t, func(name string) {
+		if name == "zlib-1.3.1-0.json" {
+			if recordOpens++; recordOpens == 3 {
+				if err := os.Chmod(env, 0); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+	if recordOpens != 3 || !reflect.DeepEqual(got, []string{"zlib@1.3.1 home_location  0"}) ||
+		strings.Contains(warned, "moved, removed or replaced") || !strings.Contains(warned, "denied") ||
+		!strings.Contains(warned, warnSentences[warnHistoryChanged]) {
+		t.Errorf("record opened %d times, packages %q, warnings %q, want zlib incomplete without "+
+			"linked_by, the denial, its history counted, and no replacement", recordOpens, got, warned)
+	}
+}
+
 // TestAStopAfterAProbeIsAStop: the budget is checked again after a directory passed its storage
 // probe and before it is listed, and a stop there lists nothing and is reported as a stop, not as
 // an empty directory.
