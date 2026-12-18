@@ -80,36 +80,52 @@ func normalizeSuffix(remote string) string {
 // ipv6Literal accepts, an optional port of one or more digits,
 // and a path of modeledPathChars from a `/`, with each `%` before two hexadecimal digits, which
 // RFC3986_Parser reads as an escape in a path segment, then an optional `?` and a query with no
-// `#`, which may follow the authority with no path, or `file:///` and such a path with no query. Gem::URI
-// parses each of them into an absolute URI, with a host for http and https, and raises for none of
-// them. Any other remote is not decided, as Gem::URI raises for some of them by rules this table
-// does not port.
+// `#` that queryRefused accepts, which may follow the authority with no path, or `file:///` and
+// such a path with no query. Gem::URI parses each of them into an absolute URI, with a host for
+// http and https, and raises for none of them. Any other remote is not decided, as Gem::URI
+// raises for some of them by rules this table does not port.
 func gemRemoteModeled(remote string) bool {
+	shaped, query := gemRemoteShape(remote)
+	return shaped && !queryRefused(query)
+}
+
+// gemRemoteRefused reports whether Gem::URI raises for a GEM remote, as normalize_uri parses it
+// after normalizeSuffix, that is in the forms gemRemoteModeled reads but for a query that
+// queryRefused refuses. Gem::URI::Generic#initialize calls query= for such a remote after every
+// other setter accepted its part, so the raise is certain.
+func gemRemoteRefused(remote string) bool {
+	shaped, query := gemRemoteShape(remote)
+	return shaped && queryRefused(query)
+}
+
+// gemRemoteShape reports whether a GEM remote is in the forms gemRemoteModeled reads, leaving
+// out the check of its query, and returns the query, which is empty when there is none.
+func gemRemoteShape(remote string) (shaped bool, query string) {
 	scheme, rest, found := strings.Cut(remote, "://")
 	if !found {
-		return false
+		return false, ""
 	}
 	// RFC3986_URI's query is every character up to a `#`, and Gem::URI has already refused a
 	// remote with a byte that is not ASCII. No character of user information, host, port or path
 	// is a `?`, so the first one starts the query.
 	rest, query, hasQuery := strings.Cut(rest, "?")
 	if strings.Contains(query, "#") {
-		return false
+		return false, ""
 	}
 	authority, path, hasPath := strings.Cut(rest, "/")
 	if (!hasPath && !hasQuery) || strings.Trim(path, modeledPathChars) != "" || !plainEscapes(path) {
-		return false
+		return false, ""
 	}
 	switch scheme {
 	case "file":
-		return authority == "" && !hasQuery
+		return authority == "" && !hasQuery, query
 	case "http", "https":
 	default:
-		return false
+		return false, ""
 	}
 	if userinfo, after, hasUser := strings.Cut(authority, "@"); hasUser {
 		if strings.Trim(userinfo, modeledUserChars) != "" || !plainEscapes(userinfo) {
-			return false
+			return false, ""
 		}
 		authority = after
 	}
@@ -117,15 +133,35 @@ func gemRemoteModeled(remote string) bool {
 	if strings.HasPrefix(authority, "[") {
 		end := strings.IndexByte(authority, ']')
 		if end < 0 || !ipv6Literal(authority[:end+1]) {
-			return false
+			return false, ""
 		}
 		after := authority[end+1:]
 		port, hasPort = strings.CutPrefix(after, ":")
 		return (after == "" || hasPort) &&
-			(!hasPort || (port != "" && strings.Trim(port, "0123456789") == ""))
+			(!hasPort || (port != "" && strings.Trim(port, "0123456789") == "")), query
 	}
 	return host != "" && strings.Trim(host, modeledHostChars) == "" &&
-		(!hasPort || (port != "" && strings.Trim(port, "0123456789") == ""))
+		(!hasPort || (port != "" && strings.Trim(port, "0123456789") == "")), query
+}
+
+// queryRefused reports whether Gem::URI::Generic#query= at RubyGems 4.1.2 raises
+// InvalidURIError for a query: it deletes each tab, carriage return and line feed, then raises
+// when `/(%\H\H)/n` matches, a `%` followed by two bytes that are not hexadecimal digits. A `%`
+// with one hexadecimal digit after it, as in `%2Z`, or with fewer than two bytes after it, is
+// accepted.
+func queryRefused(query string) bool {
+	query = strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(query)
+	for index := 0; index+2 < len(query); index++ {
+		if query[index] == '%' && !isHexDigit(query[index+1]) && !isHexDigit(query[index+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHexDigit reports whether a byte is an ASCII hexadecimal digit, as Ruby's `\h` matches one.
+func isHexDigit(char byte) bool {
+	return (char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')
 }
 
 // maxIPv6Literal is the length of the longest bracketed IPv6 address, as

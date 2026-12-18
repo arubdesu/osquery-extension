@@ -391,8 +391,9 @@ func optionLine(line string) bool {
 // Source::Rubygems#normalize_uri, which raises for a URI that is not absolute, or an http or https
 // one whose host is nil, and Gem::URI raises for one with a byte that is not ASCII, so a remote
 // with no scheme, an http or https scheme with no `//` after it, or a byte that is not ASCII, in
-// any GEM section, makes the whole file malformed. Any other GEM remote outside the forms
-// gemRemoteModeled reads, in any GEM section, leaves the file undecided, so it is not read. GIT and
+// any GEM section, makes the whole file malformed, as does one gemRemoteRefused reports. Any
+// other GEM remote outside the forms gemRemoteModeled reads, in any GEM section, leaves the file
+// undecided, so it is not read. GIT and
 // PATH read one remote as a string, which Bundler always writes, and any other number, or `true` or
 // `false`, is not read. A GIT remote outside the forms gitRemoteModeled reads is not read either. A
 // PATH remote with a NUL raises in Pathname.new, a GIT remote with one in File.exist? in
@@ -420,6 +421,10 @@ func (parser *lockParser) buildSource() {
 			lower := strings.ToLower(scheme)
 			if !hasScheme || ((lower == "http" || lower == "https") && !strings.HasPrefix(rest, "//")) ||
 				!asciiOnly(remote.text) {
+				parser.malformed()
+				return
+			}
+			if gemRemoteRefused(normalizeSuffix(remote.text)) {
 				parser.malformed()
 				return
 			}

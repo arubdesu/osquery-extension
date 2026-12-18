@@ -196,6 +196,10 @@ func TestMalformedFiles(t *testing.T) {
 		"a GEM remote of true":            {"GEM\n  remote: true\n  specs:\n    rack (3.1.8)\n", 3},
 		"an https remote with no host":    {"GEM\n  remote: https:rubygems.org/\n  specs:\n    rack (3.1.8)\n", 3},
 		"a GEM remote not ASCII":          {"GEM\n  remote: https://gems.example/\u00e9/\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM query escape of %ZZ":       {"GEM\n  remote: https://gems.example/?%ZZ\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM query escape before /":     {"GEM\n  remote: https://gems.example/?%Z\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM query % before &x":         {"GEM\n  remote: https://gems.example?a=100%&x=2\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM query escape with no gem":  {"GEM\n  remote: https://gems.example/?%%%\n  specs:\n\n" + spec, 3},
 		"an override Bundler refuses":     {spec + "OVERRIDES\n  rack, version: \">= 3\"\n", 7},
 		"an override requirement":         {spec + "OVERRIDES\n  \"rack\", version: \"bad\"\n", 7},
 		"an override indented three":      {spec + "OVERRIDES\n   \"rack\", version: \">= 3\"\n", 7},
@@ -951,9 +955,11 @@ func TestAnIPv6GemRemoteIsRead(t *testing.T) {
 
 // TestGemRemotesWithRFC3986PathAndUserCharactersAreRead: Gem::URI's RFC3986 parser reads every
 // character of SEG in a path, including `@`, `:` and the sub-delimiters, and a `%HH` escape in user
-// information, and a query of any characters up to a `#`, with or without a path before it, so
-// normalize_uri accepts these remotes. Each is listed with its host withheld and
-// counted, a credential is counted as dropped, and the file's other sections are listed beside it.
+// information, and a query of any characters up to a `#` with no `%` before two characters that
+// are not hexadecimal digits, with or without a path before it, so normalize_uri accepts these
+// remotes. `%2Z` and a `%` before only the `/` normalize_suffix appends are accepted. Each is
+// listed with its host withheld and counted, a credential is counted as dropped, and the file's
+// other sections are listed beside it.
 func TestGemRemotesWithRFC3986PathAndUserCharactersAreRead(t *testing.T) {
 	for remote, wantDropped := range map[string]int{
 		"https://gems.example/team@ruby/":             0,
@@ -964,7 +970,8 @@ func TestGemRemotesWithRFC3986PathAndUserCharactersAreRead(t *testing.T) {
 		"https://gems.example.com/?token=x":           0,
 		"https://gems.example/team/?channel=stable":   0,
 		"https://gems.example/?a b":                   0,
-		"https://gems.example/?%ZZ":                   0,
+		"https://gems.example/?%2Z":                   0,
+		"https://gems.example/?100%":                  0,
 		"https://gems.example?channel=stable":         0,
 	} {
 		result := parseLockfile([]byte("GEM\n  remote: " + remote + "\n  specs:\n    internal (1.0)\n\n" +

@@ -46,7 +46,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 }, map[warnCode]string{
 	warnLockfileMalformed: "Bundler 4.1.2 raises an error reading this lockfile, for a merge " +
 		"conflict marker, a byte sequence that is not UTF-8, a version, requirement, checksum, " +
-		"override, gem server URI with no scheme, no host or a byte that is not ASCII, path, " +
+		"override, gem server URI with no scheme, no host, a byte that is not ASCII or a query " +
+		"escape it refuses, path, " +
 		"git remote, path root_path option or git " +
 		"sparse_checkout option it refuses, or two checksums of one gem that differ, so none of " +
 		"its gems are listed",
