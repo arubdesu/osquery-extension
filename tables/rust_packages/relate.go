@@ -377,18 +377,21 @@ func declaredKinds(manifest cargoManifest) map[string]map[string]bool {
 
 // edgeIndex finds the record a dependency edge names in constant time: the records by name and
 // version, by name, version and source key, the path packages by name and version, the versions
-// of each name, and the names and versions with a record whose source has no key.
+// of each name, the versions of each name with a record that has a source, which Cargo always
+// keeps, and the names and versions with a record whose source has no key.
 type edgeIndex struct {
-	byVersion map[string][]int
-	byKey     map[string][]int
-	paths     map[string][]int
-	versions  map[string]map[string]bool
-	unkeyed   map[string]bool
+	byVersion       map[string][]int
+	byKey           map[string][]int
+	paths           map[string][]int
+	versions        map[string]map[string]bool
+	sourcedVersions map[string]map[string]bool
+	unkeyed         map[string]bool
 }
 
 func newEdgeIndex(records []cargoRecord) edgeIndex {
 	index := edgeIndex{byVersion: map[string][]int{}, byKey: map[string][]int{}, paths: map[string][]int{},
-		versions: map[string]map[string]bool{}, unkeyed: map[string]bool{}}
+		versions: map[string]map[string]bool{}, sourcedVersions: map[string]map[string]bool{},
+		unkeyed: map[string]bool{}}
 	for position, record := range records {
 		identity := record.name + "\x00" + record.version
 		index.byVersion[identity] = append(index.byVersion[identity], position)
@@ -396,6 +399,12 @@ func newEdgeIndex(records []cargoRecord) edgeIndex {
 			index.versions[record.name] = map[string]bool{}
 		}
 		index.versions[record.name][record.version] = true
+		if record.hasSource {
+			if index.sourcedVersions[record.name] == nil {
+				index.sourcedVersions[record.name] = map[string]bool{}
+			}
+			index.sourcedVersions[record.name][record.version] = true
+		}
 		if !record.hasSource || record.source.Path {
 			index.paths[identity] = append(index.paths[identity], position)
 		}
@@ -415,13 +424,16 @@ func newEdgeIndex(records []cargoRecord) edgeIndex {
 // has its name, or its version, or, for a source in the allowlist that is not a path, where every
 // record of that name and version with a source has a key, its source key. A `path+` source may
 // name a record with no source, whose path Cargo takes from the workspace, so it is absent only
-// when no record has its name and version.
+// when no record has its name and version. An ID with no version names nothing when two versions
+// of its name have a record with a source, as lookup_id finds no package when its name has more
+// than one version, and Cargo keeps every record with a source. A record with no source may be
+// skipped, so it does not count toward the two.
 func (index edgeIndex) absent(id packageID) bool {
 	if len(index.versions[id.name]) == 0 {
 		return true
 	}
 	if !id.hasVersion {
-		return false
+		return len(index.sourcedVersions[id.name]) > 1
 	}
 	identity := id.name + "\x00" + id.version
 	if len(index.byVersion[identity]) == 0 {

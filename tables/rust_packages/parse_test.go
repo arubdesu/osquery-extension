@@ -249,6 +249,28 @@ func TestReplacedPackagesAreDropped(t *testing.T) {
 	}
 }
 
+// TestAReplacementWithNoVersionAndTwoVersionsIsAbsent: lookup_id finds no package for an ID with
+// no version when its name has two versions, so Cargo builds the package itself. A version with
+// only a record with no source, which Cargo may skip, leaves the replacement possible.
+func TestAReplacementWithNoVersionAndTwoVersionsIsAbsent(t *testing.T) {
+	replacing := strings.Replace(registryPackage("idna", "1.0.3"), "checksum = \""+testChecksum+"\"\n",
+		"replace = \"dep\"\n", 1)
+	sourceless := "[[package]]\nname = \"dep\"\nversion = \"2.0.0\"\n\n"
+	for name, test := range map[string]struct {
+		packages []string
+		listed   bool
+	}{
+		"two versions with sources": {[]string{replacing, registryPackage("dep", "1.0.0"), registryPackage("dep", "2.0.0")}, true},
+		"one version":               {[]string{replacing, registryPackage("dep", "1.0.0")}, false},
+		"a version with no source":  {[]string{replacing, registryPackage("dep", "1.0.0"), sourceless}, false},
+	} {
+		result := parseText(cargoLock(test.packages...))
+		if _, found := entryNamed(result, "idna"); result.Malformed || found != test.listed {
+			t.Errorf("%s: result = %+v, want idna listed %v", name, result, test.listed)
+		}
+	}
+}
+
 // TestUndeclaredFormats: a file with no version is format 2 when a package with a source has a
 // checksum, a dependency edge with no version names a package Cargo keeps, or an edge with a
 // version and no source names exactly one package from a registry or git, format 1 when nothing
