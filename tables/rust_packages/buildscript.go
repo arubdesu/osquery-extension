@@ -43,16 +43,24 @@ var maxPackageManifests = maxEntriesPerFile
 // rustc-stable-hash 0.1.2, checked against Cargo 0.101.0's `test_stable_hash` values.
 var cratesIOSourceDirs = []string{"index.crates.io-1949cf8c6b5b557f", "github.com-25cdd57fae9f0462"}
 
+// olderCratesIOSourceDirs are the same two directories as Cargo 1.84 and earlier name them, with
+// the short hash Cargo computed before 1.85 moved to rustc-stable-hash: std's SipHasher over the
+// SourceKind discriminant as eight bytes and then the URL, which TestCratesIOSourceDirectories
+// computes too. A toolchain pinned to one of those versions extracts and builds there. The table
+// does not read those copies, so a package found only there is withheld and counted.
+var olderCratesIOSourceDirs = []string{"index.crates.io-6f17d22bba15001f", "github.com-1ecc6299db9ec823"}
+
 // sourceDirs returns the directories under registrySrcDir a package of a lock file source may be
-// extracted in, in the order they are tried, or none for a source this table does not place.
-func sourceDirs(sourceText string) []string {
+// extracted in, in the order they are tried, and the directories older Cargo versions extract it
+// in, or none for a source this table does not place.
+func sourceDirs(sourceText string) (dirs, older []string) {
 	switch sourceText {
 	case cratesIOSource:
-		return cratesIOSourceDirs
+		return cratesIOSourceDirs, olderCratesIOSourceDirs
 	case cratesIOSparseSource:
-		return cratesIOSourceDirs[:1]
+		return cratesIOSourceDirs[:1], olderCratesIOSourceDirs[:1]
 	}
-	return nil
+	return nil, nil
 }
 
 // buildVerdict is what a package manifest says of code that runs at build: buildUnknown when it
@@ -92,7 +100,7 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 		if entry.Installed || entry.record < 0 || entry.record >= len(lock.records) {
 			continue
 		}
-		dirs := sourceDirs(lock.records[entry.record].sourceText)
+		dirs, older := sourceDirs(lock.records[entry.record].sourceText)
 		if len(dirs) == 0 || !validName(entry.Name) || !validVersion(entry.Version) {
 			continue
 		}
@@ -119,7 +127,7 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 			continue
 		}
 		read++
-		verdict, stopped := packageBuildVerdict(scope, dirs, entry.Name, entry.Version)
+		verdict, stopped := packageBuildVerdict(scope, dirs, older, entry.Name, entry.Version)
 		if stopped || verdict == buildWithheld {
 			halted = halted || stopped
 			withhold(entry)
@@ -165,8 +173,12 @@ func cargoHomeReadable(scope projectscan.ProjectScope) (readable, absent bool) {
 // Every lookup but the last, of a copy read or of one found absent, is checked again after the
 // budget check when a verdict would be given, so the verdicts compared, and the absences they
 // rely on, were on disk together: a copy whose `.cargo-ok` is no longer the same file, or one
-// found absent that has since appeared, makes the package buildWithheld.
-func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, version string) (buildVerdict, bool) {
+// found absent that has since appeared, makes the package buildWithheld. A package with no copy
+// in dirs is buildWithheld when any of older, the directories older Cargo versions extract in, has
+// a directory for it or one whose storage is not established, after a budget check before each
+// probe, as a toolchain pinned to one of those versions builds from a copy this table does not
+// read.
+func packageBuildVerdict(scope projectscan.ProjectScope, dirs, older []string, name, version string) (buildVerdict, bool) {
 	result := buildUnknown
 	// lookup is one copy as it was found: its `.cargo-ok` identity, or nil when it was absent.
 	type lookup struct {
@@ -189,6 +201,14 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 		lookups = append(lookups, lookup{base: extractionBase(dir, name, version), marker: marker})
 	}
 	if result == buildUnknown {
+		for _, dir := range older {
+			if !scope.Continue() {
+				return buildUnknown, true
+			}
+			if absent, _ := extractionStorage(scope, extractionBase(dir, name, version)); !absent {
+				return buildWithheld, false
+			}
+		}
 		return result, false
 	}
 	for _, earlier := range lookups[:len(lookups)-1] {

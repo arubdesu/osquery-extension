@@ -107,7 +107,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"link, could not be checked or is stored where this scan does not read, or has a copy whose .cargo-ok, " +
 		"Cargo.toml or build script file could not be read or establishes nothing, or was read and " +
 		"is outside the form of the normalized manifest this table decides, or differs between the " +
-		"sparse and git registry copies, so runs_at_build is NULL on their rows, and those rows are incomplete",
+		"sparse and git registry copies, or is only in the directory Cargo 1.84 and earlier extract " +
+		"it in, so runs_at_build is NULL on their rows, and those rows are incomplete",
 	warnCargoHomeElsewhere: "this .cargo folder is stored with a cloud storage provider, or on " +
 		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
 		"packages installed with cargo install are not listed",

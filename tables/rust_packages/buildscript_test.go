@@ -90,6 +90,81 @@ func TestCratesIOSourceDirectories(t *testing.T) {
 	if fmt.Sprint(cratesIOSourceDirs) != fmt.Sprint(want) {
 		t.Errorf("cratesIOSourceDirs = %v, want %v", cratesIOSourceDirs, want)
 	}
+	want = []string{"index.crates.io-" + olderShortHash(3, "sparse+https://index.crates.io/"),
+		"github.com-" + olderShortHash(2, "https://github.com/rust-lang/crates.io-index")}
+	if fmt.Sprint(olderCratesIOSourceDirs) != fmt.Sprint(want) {
+		t.Errorf("olderCratesIOSourceDirs = %v, want %v", olderCratesIOSourceDirs, want)
+	}
+}
+
+// olderShortHash is the `short_hash` of a SourceId in Cargo 1.84 and earlier: std's SipHasher,
+// SipHash-2-4 with 64-bit output and zero keys, over the SourceKind discriminant written as eight
+// little-endian bytes (`write_isize`), then the URL's serialization and 0xFF (`str::hash`), and
+// the u64 written as little-endian hex. It gives `github.com-1ecc6299db9ec823`, the git index
+// directory every Cargo before 1.85 used.
+func olderShortHash(kind byte, url string) string {
+	msg := append(append([]byte{kind, 0, 0, 0, 0, 0, 0, 0}, url...), 0xff)
+	v0, v1 := uint64(0x736f6d6570736575), uint64(0x646f72616e646f6d)
+	v2, v3 := uint64(0x6c7967656e657261), uint64(0x7465646279746573)
+	round := func() {
+		v0 += v1
+		v2 += v3
+		v1, v3 = bits.RotateLeft64(v1, 13)^v0, bits.RotateLeft64(v3, 16)^v2
+		v0 = bits.RotateLeft64(v0, 32)
+		v2 += v1
+		v0 += v3
+		v1, v3 = bits.RotateLeft64(v1, 17)^v2, bits.RotateLeft64(v3, 21)^v0
+		v2 = bits.RotateLeft64(v2, 32)
+	}
+	length := len(msg)
+	for ; len(msg) >= 8; msg = msg[8:] {
+		word := binary.LittleEndian.Uint64(msg)
+		v3 ^= word
+		round()
+		round()
+		v0 ^= word
+	}
+	var tail [8]byte
+	copy(tail[:], msg)
+	last := uint64(length&0xff)<<56 | binary.LittleEndian.Uint64(tail[:])
+	v3 ^= last
+	round()
+	round()
+	v0 ^= last
+	v2 ^= 0xff
+	for range 4 {
+		round()
+	}
+	var out [8]byte
+	binary.LittleEndian.PutUint64(out[:], v0^v1^v2^v3)
+	return hex.EncodeToString(out[:])
+}
+
+// TestACopyOnlyInAnOlderCargoDirectoryWithholds: a package extracted only in a directory Cargo
+// 1.84 and earlier use, the sparse one or the git one, has runs_at_build NULL, reads incomplete
+// and is counted, as a toolchain pinned to such a version builds from it. A package with a copy
+// in a current directory keeps its verdict beside an older copy, and one with no copy anywhere
+// keeps NULL without the count.
+func TestACopyOnlyInAnOlderCargoDirectoryWithholds(t *testing.T) {
+	names := []string{"absent", "oldgit", "oldsparse", "both"}
+	older := func(home string, dir int, name string) {
+		testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, "registry", "src", olderCratesIOSourceDirs[dir],
+			name+"-1.0.0", cargoOKFile), cargoOKContent)
+	}
+	got, warnings := runsAtBuildRows(t, names, func(home string) {
+		older(home, 0, "oldsparse")
+		older(home, 1, "oldgit")
+		older(home, 0, "both")
+		extracted(t, home, 0, "both", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: generated("[package]\nname = \"both\"\nversion = \"1.0.0\"\nbuild = false\n")})
+	})
+	want := map[string]string{"absent": "/1", "oldgit": "/0", "oldsparse": "/0", "both": "0/1"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("runs_at_build/scan_complete = %v, want %v", got, want)
+	}
+	if count := unreadCount(warnings); count != "[count=2]" {
+		t.Errorf("warnings = %q, want %s counting 2", warnings, warnBuildManifestsUnread)
+	}
 }
 
 // TestManifestBuildVerdict: a build script and a proc-macro library are read as Cargo reads them
