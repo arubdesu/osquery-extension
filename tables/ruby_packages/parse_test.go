@@ -424,6 +424,9 @@ func TestRemoteLocations(t *testing.T) {
 		"git protocol with a user":         {git("git://git@example.com/repo.git"), kindGit, "", 0, 1},
 		"scp-like with no user":            {git("github.com:rack/rack.git"), kindGit, "", 0, 1},
 		"scp-like with no user and no dot": {git("gitserver:/srv/rack.git"), kindGit, "", 0, 1},
+		"a URL in an scp-like path":        {git("alice@github.com:http://repo.git"), kindGit, "", 1, 1},
+		"scp-like then a double slash":     {git("alice@github.com://repo.git"), kindGit, "", 1, 1},
+		"a user in a URL with a host name": {git("source.example://alice:pw@github.com/repo.git"), kindGit, "", 1, 1},
 		"an ssh host":                      {git("ssh:rack.git"), kindGit, "", 0, 1},
 	} {
 		result := parseLockfile([]byte(testCase.data))

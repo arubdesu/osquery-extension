@@ -157,16 +157,20 @@ const (
 
 // gitLocation reads a GIT section's remote: an http, https, ssh or git URL, or the scp-like
 // `user@host:path` git reads as ssh, in the allowlist, has its host, and the scp-like `host:path`
-// with no user is unchecked, and a local repository, a
-// path with no colon or a `file:///` URL in the allowlist, has none. A file URL with an authority
-// or outside the allowlist is unchecked, with its user information checked as for any URL. A user other than git, a password, a query or a
-// known credential format is counted as dropped.
+// with no user is unchecked, and a local repository, a path with no colon or a `file:///` URL in
+// the allowlist, has none. A file URL with an authority or outside the allowlist is unchecked, with
+// its user information checked as for any URL. A remote is read as a URL only when its first colon
+// starts `://` and no `@` comes before it, so the user of a remote with an `@` before its first
+// colon, as in `alice@host:http://repo.git` or `alice@host://repo.git`, is checked as the scp-like
+// form's, whatever `://` follows. A user other than git, a password, a query or a known
+// credential format is counted as dropped.
 func gitLocation(remote string) (host string, dropped, unchecked bool) {
 	dropped = !credentialFree(remote) || strings.Contains(remote, "?")
-	if !strings.Contains(remote, ":") {
+	colon := strings.IndexByte(remote, ':')
+	if colon < 0 {
 		return "", dropped, false
 	}
-	if strings.Contains(remote, "://") {
+	if strings.HasPrefix(remote[colon:], "://") && !strings.Contains(remote[:colon], "@") {
 		user, hasPassword := urlUserinfo(remote)
 		dropped = dropped || hasPassword || (user != "" && user != "git")
 		_, host, plain := plainURL(remote, false, gitSchemes)
