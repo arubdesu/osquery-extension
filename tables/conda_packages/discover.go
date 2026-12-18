@@ -501,7 +501,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			return finish()
 		}
 		readable, finding = q.environmentsIn(home, envs, sourceHomeLocation, scope.Storage, found,
-			note)
+			note, cont)
 		if finding != nil {
 			unread(envs, *finding)
 		} else if !readable {
@@ -516,7 +516,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			return finish()
 		}
 		readable, finding := q.environmentsIn(home, dir, sourceHomeLocation, scope.Storage, found,
-			note)
+			note, cont)
 		if finding != nil {
 			unread(dir, *finding)
 		} else if !readable {
@@ -670,7 +670,9 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 	}
 	dir := filepath.Join(project.Rel, ".pixi", "envs")
 	found := newEnvironmentSet(home, nil)
-	listEnvironments(home, dir, sourceProject, scope.Storage, found, note)
+	if listEnvironments(home, dir, sourceProject, scope.Storage, found, note, scope.Continue) {
+		return stop()
+	}
 	stopped := false
 	readCandidates(found, read, q.out.full, func(env environment) bool {
 		env.project, env.account = project.Abs, scope.Owner
@@ -812,12 +814,14 @@ func (q *query) namedIn(root, dir string) []string {
 // without listing it, so an environment past maxEnvironmentDirs is read, and one that is a link,
 // which the listing leaves out, is refused as itself. readable reports whether dir was opened,
 // and finding is what stopped it from being opened, which the caller reports at each named
-// environment, as the constraint does not keep a row at dir.
+// environment, as the constraint does not keep a row at dir. Without a constraint, cont is checked
+// after the probe and before the listing, and a stop there returns readable with no finding, so
+// the caller does not take dir for absent and its own next check reports the stop.
 func (q *query) environmentsIn(root, dir, source string, storage fsscan.ErrClass,
-	found *environmentSet, note func(dir, sourceFile string, w projectscan.Warning)) (
-	readable bool, finding *projectscan.Warning) {
+	found *environmentSet, note func(dir, sourceFile string, w projectscan.Warning),
+	cont func() bool) (readable bool, finding *projectscan.Warning) {
 	if q.pathFilter == nil {
-		listEnvironments(root, dir, source, storage, found, note)
+		listEnvironments(root, dir, source, storage, found, note, cont)
 		return true, nil
 	}
 	readable, finding = probeDir(root, dir, storage)
@@ -833,20 +837,24 @@ func (q *query) environmentsIn(root, dir, source string, storage fsscan.ErrClass
 // listEnvironments adds each directory in dir, relative to root, as an environment, once dir
 // passed probeDir's storage checks. An entry that is a symbolic link, a directory stored
 // elsewhere, a listing that failed and one longer than maxEnvironmentDirs are each a finding about
-// dir. An absent dir is silent.
+// dir. An absent dir is silent. cont is checked after the probe, and stopped reports a stop
+// before the listing, which leaves dir unlisted.
 func listEnvironments(root, dir, source string, storage fsscan.ErrClass, found *environmentSet,
-	note func(dir, sourceFile string, w projectscan.Warning)) {
+	note func(dir, sourceFile string, w projectscan.Warning), cont func() bool) (stopped bool) {
 	readable, finding := probeDir(root, dir, storage)
 	if finding != nil {
 		note(dir, "", *finding)
 	}
 	if !readable {
-		return
+		return false
+	}
+	if !cont() {
+		return true
 	}
 	names, links, truncated, err := fsscan.ListSubdirNames(root, dir, maxEnvironmentDirs)
 	if err != nil {
 		note(dir, "", readFailure(err, 0))
-		return
+		return false
 	}
 	if links > 0 {
 		note(dir, "", projectscan.Warning{Code: projectscan.WarnSourceLinkRefused, Count: links})
@@ -857,6 +865,7 @@ func listEnvironments(root, dir, source string, storage fsscan.ErrClass, found *
 	for _, name := range names {
 		found.add(filepath.Join(dir, name), source)
 	}
+	return false
 }
 
 // probeDir opens a directory, relative to root, before anything in it is listed or read, and
@@ -1120,6 +1129,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	}
 	if !readable {
 		return nil, false
+	}
+	if !cont() {
+		return nil, true
 	}
 	identity, err := directoryIdentity(root, env.rel)
 	switch {
@@ -1622,7 +1634,7 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 			// A finding that left envs unopened is the answer for each environment the constraint
 			// names in it, which is not opened, and an absent envs leaves each of them checked.
 			readable, finding := q.environmentsIn(root, envs, sourceSystemLocation,
-				fsscan.ClassNone, found, note)
+				fsscan.ClassNone, found, note, cont)
 			for _, path := range q.namedIn(root, envs) {
 				switch {
 				case finding != nil:

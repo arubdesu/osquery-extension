@@ -2026,3 +2026,34 @@ func TestAnEnvironmentMovedWhileReadIsReadWhereItMoved(t *testing.T) {
 			moved, second, atSecond, replaced, first)
 	}
 }
+
+// TestAStopAfterAProbeIsAStop: the budget is checked again after a directory passed its storage
+// probe and before it is listed, and a stop there lists nothing and is reported as a stop, not as
+// an empty directory.
+func TestAStopAfterAProbeIsAStop(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "envs", "e", condaMetaDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	found := newEnvironmentSet(home, nil)
+	var noted []projectscan.Warning
+	note := func(_, _ string, w projectscan.Warning) { noted = append(noted, w) }
+	if stopped := listEnvironments(home, "envs", sourceHomeLocation, fsscan.ClassNone, found, note,
+		func() bool { return false }); !stopped || len(found.environments) != 0 || len(noted) != 0 {
+		t.Errorf("stopped %v, environments %+v, findings %+v, want a stop and nothing listed", stopped,
+			found.environments, noted)
+	}
+	if stopped := listEnvironments(home, "envs", sourceHomeLocation, fsscan.ClassNone, found, note,
+		func() bool { return true }); stopped || len(found.environments) != 1 {
+		t.Errorf("stopped %v, environments %+v, want e listed", stopped, found.environments)
+	}
+	calls := 0
+	rows, stopped := environmentRows(home, "", fsscan.ClassNone,
+		environment{rel: filepath.Join("envs", "e"), abs: filepath.Join(home, "envs", "e"),
+			source: sourceHomeLocation}, func() bool { calls++; return calls == 1 }, &identities{},
+		&budget{rows: maxRows, bytes: maxOutputBytes})
+	if !stopped || rows != nil || calls != 2 {
+		t.Errorf("rows %+v, stopped %v after %d checks, want a stop at the check after the probe",
+			rows, stopped, calls)
+	}
+}
