@@ -90,7 +90,9 @@ func readStub(data []byte) (stubLine, stubOutcome) {
 		if !utf8.ValidString(extensions) {
 			return stub, stubMalformed
 		}
-		stub.extensions = len(rubySplit(extensions, "\x00")) > 0
+		// `split("\0")` drops empty fields at the end, so it names an extension when anything
+		// but NUL is on the line. It is not split, which would allocate a field per NUL.
+		stub.extensions = strings.TrimRight(extensions, "\x00") != ""
 		if line, ok = readline(); !ok {
 			return stub, stubMissing
 		}
@@ -101,10 +103,12 @@ func readStub(data []byte) (stubLine, stubOutcome) {
 			return stub, stubMalformed
 		}
 		// `split(",").to_h` of `key, value = pair.split("=", 2)`: the last platform key wins, and
-		// one with no `=` has no value.
-		for _, pair := range rubySplit(target, ",") {
-			key, value, hasValue := strings.Cut(pair, "=")
-			if key == "platform" && pair != "" {
+		// one with no `=` has no value. An empty pair, which split drops at the end, is never a
+		// platform key, so the pairs are walked in place rather than split into a slice.
+		for rest, more := target, true; more; {
+			var pair string
+			pair, rest, more = strings.Cut(rest, ",")
+			if key, value, hasValue := strings.Cut(pair, "="); key == "platform" {
 				stub.target, stub.hasTarget = value, hasValue
 			}
 		}
@@ -140,16 +144,6 @@ func rubyChomp(line string) string {
 		return line[:len(line)-1]
 	}
 	return line
-}
-
-// rubySplit is String#split with a string separator and no limit: empty fields at the end are
-// dropped, so an empty string and one of only separators give none.
-func rubySplit(text, separator string) []string {
-	fields := strings.Split(text, separator)
-	for len(fields) > 0 && fields[len(fields)-1] == "" {
-		fields = fields[:len(fields)-1]
-	}
-	return fields
 }
 
 // awkSplit is String#split(" ", limit) with a positive limit: fields separated by runs of ASCII

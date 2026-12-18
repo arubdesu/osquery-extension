@@ -244,3 +244,24 @@ func TestParseBundleConfigBoundsMemory(t *testing.T) {
 		t.Errorf("allocated %d bytes for %d", allocated, len(data))
 	}
 }
+
+// TestReadStubBoundsMemory: a gem specification at the size cap whose extensions or stub-target
+// line is all separators allocates at most twice its size.
+func TestReadStubBoundsMemory(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	head := "# -*- encoding: utf-8 -*-\n# stub: a 1.0 ruby lib\n"
+	for name, line := range map[string]string{"extensions": "# stub: " + strings.Repeat("\x00", maxGemspecSize),
+		"target": "# stub-target: " + strings.Repeat(",", maxGemspecSize)} {
+		data := []byte((head + line)[:maxGemspecSize-1] + "\n")
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		readStub(data)
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 2*maxGemspecSize {
+			t.Errorf("%s: allocated %d bytes for %d", name, allocated, len(data))
+		}
+	}
+}
