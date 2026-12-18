@@ -114,8 +114,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"a package from another channel or built for another platform, which tool linked them " +
 		"is not established, and their linked_by is empty",
 	warnHistoryRelinkUnconfirmed: "packages in this environment were last linked by a history " +
-		"revision followed by a revision another tool wrote, or one whose tool is not " +
-		"established, which may have relinked them without writing a line, such as a forced " +
+		"revision followed by a revision another tool wrote, one whose tool is not " +
+		"established, or one conda's History class wrote, mamba 1's included, which may have relinked them without writing a line, such as a forced " +
 		"reinstall, or by a line that is not their only line in the history and so may " +
 		"restate them, or that is in conda's first revision, or its first after one with no " +
 		"package line, which lists every package the environment holds, or that conda's " +

@@ -1153,18 +1153,22 @@ func parseHistory(data []byte) historyResult {
 	// revision (History.update and write_changes in conda/history.py at 26.11.0), so a revision
 	// that relinks a package without changing its dist writes no line for it, such as
 	// `--force-reinstall`, or conda relinking each noarch Python package when Python's minor
-	// version changes (conda/core/solve.py at 26.11.0). A later revision by the same tool keeps
-	// that tool as the one that last linked the package, whichever it was. A later revision by
-	// another tool, or one whose tool is not established, may have relinked it, so the package's
-	// tool is withheld. later[index] is the one tool every revision after index established,
-	// laterNone when there is none, and laterMixed when they differ or one established none.
+	// version changes (conda/core/solve.py at 26.11.0). A later revision by the same writer keeps
+	// that writer as the one that last linked the package. Revisions are compared by writer, not
+	// by tool: a mamba 1 revision is labeled mamba like a libmamba one, but conda's History class
+	// writes it (mamba 1 links through conda's UnlinkLinkTransaction, to_txn_precs in
+	// mamba/mamba/utils.py at mamba 1.5.9), so it may relink a package without a line just as
+	// conda does. A later revision conda's History class wrote, conda's or mamba 1's, or one
+	// whose tool is not established, may have relinked the package, so its tool is withheld.
+	// later[index] is the one tool every revision after index established, laterNone when there
+	// is none, and laterMixed when they differ, one established none, or one is not libmamba's.
 	const laterNone, laterMixed = "\x00none", "\x00mixed"
 	later := make([]string, len(revisions))
 	next := laterNone
 	for index := len(revisions) - 1; index >= 0; index-- {
 		later[index] = next
 		switch {
-		case tools[index] == "":
+		case tools[index] == "", revisions[index].version != libmambaCondaVersion:
 			next = laterMixed
 		case next == laterNone || next == tools[index]:
 			next = tools[index]

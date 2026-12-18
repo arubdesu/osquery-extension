@@ -547,6 +547,9 @@ func TestALaterRevisionOfAnotherToolWithholdsTheTool(t *testing.T) {
 		"a later conda revision after micromamba's": {head("/bin/micromamba create -p env demo", "3.8.0") +
 			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda install --force-reinstall demo", "26.11.0"),
 			"", true},
+		"a later mamba 1 revision after micromamba's": {head("/bin/micromamba create -p env demo", "3.8.0") +
+			"+conda-forge/osx-arm64::demo-1.0-0\n" +
+			head("/opt/mambaforge/bin/mamba install --force-reinstall demo", "24.9.2"), "", true},
 		"a later revision with no tool": {head("/bin/conda install demo", "26.11.0") +
 			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda-env update", "26.11.0"), "", true},
 		"later revisions of the same tool": {condaCreated + head("/bin/micromamba install demo", "3.8.0") +
