@@ -84,7 +84,8 @@ func JavaBuildWrappersColumns() []table.ColumnDefinition {
 		table.TextColumn("distribution_version"),
 		// bin or all for Gradle, bin for a Maven or mvnd name with -bin, otherwise empty.
 		table.TextColumn("distribution_type"),
-		// The distribution's file name without its extension, as the wrapper names its directory.
+		// The distribution's file name without its extension, as the wrapper jar names its
+		// directory. The only-script mvnw also removes -bin from the name of its directory.
 		table.TextColumn("distribution_name"),
 		// The host of distributionUrl, with its port when it has one. Empty on a home row.
 		table.TextColumn("distribution_host"),

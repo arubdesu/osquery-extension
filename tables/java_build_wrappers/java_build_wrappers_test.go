@@ -329,11 +329,30 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		}
 	}
 	if strings.Contains(strings.Join(warnings(rows), ""), "never.read") {
-		t.Error("mvnw.url was read")
+		t.Error("the contents of mvnw.url are in a warning")
 	}
 
-	// A project_path constraint naming one folder reads only that folder.
+	// A project_path constraint naming one folder lists only that folder.
+	savedSubdirs, savedNames := listSubdirNames, listDirNames
+	t.Cleanup(func() { listSubdirNames, listDirNames = savedSubdirs, savedNames })
+	var listings []string
+	listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+		listings = append(listings, filepath.ToSlash(rel))
+		return savedSubdirs(base, rel, limit)
+	}
+	listDirNames = func(base, rel string, limit int) ([]string, bool, error) {
+		listings = append(listings, filepath.ToSlash(rel))
+		return savedNames(base, rel, limit)
+	}
 	rows = run(t, roster(map[string]string{"alice": home}), onPath(filepath.Join(home, ".m2", "wrapper", "dists")))
+	if len(listings) == 0 {
+		t.Error("the constrained scan listed nothing")
+	}
+	for _, rel := range listings {
+		if strings.HasPrefix(rel, ".gradle") {
+			t.Errorf("the Gradle folder was listed for a constraint naming the Maven one: %s", rel)
+		}
+	}
 	for _, r := range listed(rows) {
 		if r["tool"] == "gradle" {
 			t.Errorf("the Gradle folder was read for a constraint naming the Maven one: %v", r)
@@ -396,7 +415,7 @@ func TestASymbolicLinkMarkerIsUndecided(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	hashDir := filepath.Join(home, ".gradle", "wrapper", "dists", "gradle-8.5-bin", gradle85Hash)
 	homeLayout(t, home, map[string]string{
-		".gradle/wrapper/dists/gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5/lib": "/",
+		".gradle/wrapper/dists/gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5/lib/gradle-launcher-8.5.jar": "",
 		"elsewhere.ok": "",
 	})
 	if err := os.Symlink(filepath.Join(home, "elsewhere.ok"), filepath.Join(hashDir, "gradle-8.5-bin.zip.ok")); err != nil {
