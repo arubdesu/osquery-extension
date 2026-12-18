@@ -700,21 +700,24 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	}
 	// A record with a source outside the allowlist may be the package a key with its name and
 	// version names, so whether Cargo keeps a checksum for it is not decided.
+	// SourceId::cmp compares the source kind first, so only a key with the record's kind can name it.
 	keyed := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		keyed[key.id.name+"\x00"+key.id.version] = true
+		keyed[key.id.name+"\x00"+key.id.version+"\x00"+key.id.source.Prefix] = true
 	}
 	for index, record := range records {
 		if record.hasSource && !record.source.Path && record.source.Unchecked &&
-			keyed[record.name+"\x00"+record.version] {
+			keyed[record.name+"\x00"+record.version+"\x00"+record.source.Prefix] {
 			checksums[index].unknown = true
 		}
 	}
 	assigned := make(map[int]checksumFor)
-	// ambiguousNames and ambiguousVersions are the names, and the names and versions, of keys
-	// matched by rules that depend on the workspace. The records they may name are marked in one
-	// pass after the keys, so the work is linear in records and keys.
-	ambiguousNames, ambiguousVersions := make(map[string]bool), make(map[string]bool)
+	// ambiguous holds the names, or the names and versions, of keys matched by rules that depend
+	// on the workspace, each followed by the key's source kind when it has a source, since
+	// SourceId::cmp compares the kind first and a `path+` key cannot name a registry record. The
+	// records they may name are marked in one pass after the keys, so the work is linear in
+	// records and keys.
+	ambiguous := make(map[string]bool)
 	for _, key := range keys {
 		result.checksumWork++
 		id := key.id
@@ -727,11 +730,7 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			// lookup_id can name only a record with the key's name, and its version when the key
 			// has one, so only those records' checksums depend on the workspace. A file this
 			// function reaches is format 1 in every reading, so the key does not change the format.
-			if id.hasVersion {
-				ambiguousVersions[id.name+"\x00"+id.version] = true
-			} else {
-				ambiguousNames[id.name] = true
-			}
+			ambiguous[ambiguityKey(id.name, id.version, id.hasVersion, id.hasSource, id.source.Prefix)] = true
 			continue
 		}
 		matches := byKey[id.name+"\x00"+id.version+"\x00"+id.source.Key]
@@ -740,8 +739,12 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			continue
 		case 1:
 		default:
-			// Two records Cargo treats as one source leave which one a key names to a hash map.
-			return unknown()
+			// Two records Cargo treats as one source leave which one a key names to a hash map,
+			// which decides nothing for records of another name, version or source.
+			for _, index := range matches {
+				checksums[index].unknown = true
+			}
+			continue
 		}
 		found := checksumFor{}
 		if key.value != "<none>" {
@@ -749,10 +752,18 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 		}
 		assigned[matches[0]] = found
 	}
-	if len(ambiguousNames) > 0 || len(ambiguousVersions) > 0 {
+	if len(ambiguous) > 0 {
 		for index, record := range records {
 			result.checksumWork++
-			if ambiguousNames[record.name] || ambiguousVersions[record.name+"\x00"+record.version] {
+			// A record with no source is a path package to Cargo (get_source_id).
+			kind := sourcePath
+			if record.hasSource {
+				kind = record.source.Prefix
+			}
+			if ambiguous[ambiguityKey(record.name, "", false, false, "")] ||
+				ambiguous[ambiguityKey(record.name, record.version, true, false, "")] ||
+				ambiguous[ambiguityKey(record.name, "", false, true, kind)] ||
+				ambiguous[ambiguityKey(record.name, record.version, true, true, kind)] {
 				checksums[index].unknown = true
 			}
 		}
@@ -768,4 +779,18 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 		}
 	}
 	return checksums
+}
+
+// ambiguityKey is the key assignChecksums marks for a checksum key matched by rules that depend on
+// the workspace, and looks up for each record: the name, the version when the key has one, and the
+// source kind when the key has a source.
+func ambiguityKey(name, version string, hasVersion, hasSource bool, kind string) string {
+	key := name
+	if hasVersion {
+		key += "\x00v" + version
+	}
+	if hasSource {
+		key += "\x00k" + kind
+	}
+	return key
 }

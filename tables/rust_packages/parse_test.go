@@ -347,7 +347,7 @@ func TestMetadataChecksums(t *testing.T) {
 	}
 	// A key lookup_id matches by rules that depend on the workspace leaves only the records it
 	// may name unknown, and another key still assigns its checksum, in either key order.
-	for _, ambiguous := range []string{"app 0.1.0", "app 0.1.0 (path+file:///srv/app)", "app 0.1.0 (git+https://github.com/o/r?branch=main&x=%zz)"} {
+	for _, ambiguous := range []string{"app 0.1.0", "app 0.1.0 (path+file:///srv/app)"} {
 		result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n" +
 			"[metadata]\n\"checksum " + ambiguous + "\" = \"" + other + "\"\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n\n")
 		idna, _ = entryNamed(result, "idna")
@@ -356,6 +356,38 @@ func TestMetadataChecksums(t *testing.T) {
 			!app.ChecksumUnknown || app.Checksum != "" {
 			t.Errorf("a key for %s: %+v, want idna's checksum and app's unknown", ambiguous, result)
 		}
+	}
+	// SourceId::cmp compares the source kind first, so a key whose source is a path, or a git or
+	// registry source outside the allowlist, cannot name a record of another kind, and Cargo skips
+	// it when no record of its kind has its name and version.
+	for _, stale := range []string{"idna 1.0.3 (path+file:///srv/idna)", "idna 1.0.3 (git+https://github.com/o/r?branch=main&x=%zz)",
+		"app 0.1.0 (git+https://github.com/o/r?branch=main&x=%zz)",
+		"app 0.1.0 (registry+https://github.com/rust-lang/crates.io-index?x)"} {
+		result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n" +
+			"[metadata]\n\"checksum " + stale + "\" = \"" + other + "\"\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n\n")
+		idna, _ = entryNamed(result, "idna")
+		app, _ := entryNamed(result, "app")
+		if idna.ChecksumUnknown || !idna.ChecksumRecorded || idna.Checksum != testChecksum ||
+			app.ChecksumUnknown || app.ChecksumRecorded {
+			t.Errorf("a key for %s: %+v, want idna's checksum and app with none", stale, result)
+		}
+	}
+	// A registry key outside the allowlist may name a registry record of its name and version.
+	result = parseText(plain("idna", "1.0.3") + "[metadata]\n\"checksum idna 1.0.3 (registry+https://github.com/rust-lang/crates.io-index?x)\" = \"" +
+		other + "\"\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n\n")
+	if idna, _ = entryNamed(result, "idna"); !idna.ChecksumUnknown || idna.Checksum != "" {
+		t.Errorf("an unchecked registry key: %+v, want idna's checksum unknown", result)
+	}
+	// Two records of one package whose sources CanonicalUrl::new makes equal leave which one a key
+	// names to a hash map, which leaves another package's checksum decided.
+	result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"foo\"\nversion = \"1.0.0\"\nsource = \"" + cratesIO + "\"\n\n" +
+		"[[package]]\nname = \"foo\"\nversion = \"1.0.0\"\nsource = \"" + cratesIO + "/\"\n\n" +
+		"[metadata]\n\"checksum foo 1.0.0 (" + cratesIO + ")\" = \"" + other + "\"\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n\n")
+	if idna, _ = entryNamed(result, "idna"); idna.ChecksumUnknown || idna.Checksum != testChecksum {
+		t.Errorf("a key for two records of one package: %+v, want idna's checksum", result)
+	}
+	if foo, _ := entryNamed(result, "foo"); !foo.ChecksumUnknown || foo.Checksum != "" {
+		t.Errorf("a key for two records of one package: %+v, want foo's checksum unknown", result)
 	}
 	// A key with no source that may name a registry record leaves it unknown even when another
 	// key names it.
@@ -384,7 +416,7 @@ func TestMetadataChecksums(t *testing.T) {
 }
 
 // TestAmbiguousMetadataKeysAreLinear: keys lookup_id matches by rules that depend on the
-// workspace, three path keys for each of many registry packages, leave every package's checksum
+// workspace, three unchecked registry keys for each of many registry packages, leave every package's checksum
 // unknown, and assigning checksums visits each key and each record at most once, rather than every
 // record for each key.
 func TestAmbiguousMetadataKeysAreLinear(t *testing.T) {
@@ -394,7 +426,7 @@ func TestAmbiguousMetadataKeysAreLinear(t *testing.T) {
 		name := fmt.Sprintf("p%05d", index)
 		lock.WriteString(strings.Replace(registryPackage(name, "1.0.0"), "checksum = \""+testChecksum+"\"\n", "", 1))
 		for path := range 3 {
-			fmt.Fprintf(&metadata, "\"checksum %s 1.0.0 (path+file:///x%d)\" = \"%s\"\n", name, path, testChecksum)
+			fmt.Fprintf(&metadata, "\"checksum %s 1.0.0 (registry+https://example.com/x%d?q)\" = \"%s\"\n", name, path, testChecksum)
 		}
 	}
 	result := parseText(lock.String() + "[metadata]\n" + metadata.String())

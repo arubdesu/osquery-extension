@@ -389,6 +389,9 @@ type source struct {
 	Kind, Host string
 	// Path is true for a `path+` source, which Cargo reads as a package on this disk.
 	Path bool
+	// Prefix is the kind before the first `+`: git, registry, sparse or path. SourceId::cmp
+	// compares the kind first, so two sources with different prefixes are never one source.
+	Prefix string
 	// Key is the source as Cargo's SourceId compares it: the kind, a git source's reference, and
 	// the canonical URL (`CanonicalUrl::new`). It is set only for a source in the allowlist.
 	Key string
@@ -461,7 +464,7 @@ func readSource(raw string) source {
 	if kind != sourceSparse && emptySpecialHost(rest) {
 		return source{Refused: true}
 	}
-	read := source{Kind: kindRemote, Clean: credentialFree(raw)}
+	read := source{Kind: kindRemote, Clean: credentialFree(raw), Prefix: kind}
 	switch kind {
 	case sourceGit:
 		read.Kind = kindGit
