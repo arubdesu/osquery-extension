@@ -456,6 +456,34 @@ func TestDeclarationsSelectOnePackageEach(t *testing.T) {
 	}
 }
 
+// TestTheBudgetIsCheckedBeforeEachMemberMatch: a budget that runs out during one member's
+// declaration match starts no other member's match and sets no relationships.
+func TestTheBudgetIsCheckedBeforeEachMemberMatch(t *testing.T) {
+	lockData := cargoLock(
+		lockPackage("app", "1.0.0", "", "core", "serde"),
+		lockPackage("core", "1.0.0", "", "libc"),
+		registryPackage("serde", "1.0.200"),
+		registryPackage("libc", "0.2.150"),
+	)
+	files := map[string]string{
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[workspace]\nmembers = [\"core\"]\n" +
+			"[dependencies]\ncore = { path = \"core\" }\nserde = \"1\"\n",
+		"core/Cargo.toml": "[package]\nname = \"core\"\nversion = \"1.0.0\"\n[dependencies]\nlibc = \"0.2\"\n",
+	}
+	matches := 0
+	saved := matchWorkSeen
+	matchWorkSeen = func(int) { matches++ }
+	defer func() { matchWorkSeen = saved }()
+	reader := memoryReader(files, nil, 100)
+	reader.more = func() bool { return matches == 0 }
+	lock, got := related(t, lockData, reader)
+	if matches != 1 || lock.related || got["serde@1.0.200"] != "/" || got["libc@0.2.150"] != "/" ||
+		len(lock.manifestFindings) != 0 {
+		t.Errorf("%d matches, related %v, rows %v, findings %v, want one match and nothing set", matches,
+			lock.related, got, lock.manifestFindings)
+	}
+}
+
 // TestExactDeclarationsStayOutOfTheEdgeScans: thousands of exact declarations of one package under
 // different names take work proportional to them, as the scans for each edge visit only the
 // declarations that are not exact.

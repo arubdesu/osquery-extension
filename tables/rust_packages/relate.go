@@ -244,7 +244,12 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		// Cargo writes the lock file from a resolve of every feature and platform, so each package
 		// the member declares has an edge from it to a package its requirement and source select,
 		// and each edge is to such a package. Anything else means the lock file lags the manifest,
-		// and the relationships are not established.
+		// and the relationships are not established. Each member's match may take up to
+		// maxMatchWork comparisons, so the budget is checked before each one, and a stop sets
+		// nothing, as a stop while finding the members does.
+		if !reader.more() {
+			return
+		}
 		if !declarationsMatch(workspaceMember.manifest.deps, edgeRecords, records) {
 			unresolved()
 			return
