@@ -70,6 +70,11 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		// and the host of the registry index or git repository when the file records one.
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
+		// On a lock file row of a crates.io package: 1 when the package's Cargo.toml, extracted in
+		// the home's .cargo, gives it a build script or makes it a proc-macro library, code Cargo
+		// runs on this computer while it builds the project, 0 when it gives neither, and NULL when
+		// no such manifest was read or it does not establish either. NULL on every other row.
+		table.IntegerColumn("runs_at_build"),
 		// 1 when the file has a checksum Cargo keeps for the package, 0 when it has none, and NULL
 		// when whether Cargo keeps one depends on the workspace. checksum is the SHA-256 digest of
 		// the package's .crate file in lowercase hexadecimal. recorded = 1 with no checksum is a
@@ -188,6 +193,10 @@ func publish(r row) map[string]string {
 	published["resolved_host"] = ""
 	if validHost(entry.Host) && published["resolved_kind"] != kindLocal {
 		published["resolved_host"] = entry.Host
+	}
+	published["runs_at_build"] = ""
+	if published["source"] == sourceLockfile && published["package_name"] != "" && entry.BuildKnown {
+		published["runs_at_build"] = utils.BoolToIntString(entry.RunsAtBuild)
 	}
 	published["checksum_recorded"] = ""
 	if published["package_name"] != "" && !entry.ChecksumUnknown {

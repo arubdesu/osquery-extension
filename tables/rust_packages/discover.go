@@ -136,7 +136,7 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			continue
 		}
 		rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,
-			Incomplete: !lock.related || entry.typeUnknown})
+			Incomplete: !lock.related || entry.typeUnknown || entry.buildCapped})
 	}
 	for _, finding := range lock.manifestFindings {
 		rows = append(rows, row{SourceFile: cargoManifestFile, Warning: finding})

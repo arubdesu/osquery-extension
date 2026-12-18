@@ -32,10 +32,13 @@ const (
 	warnDependencyTypeUnresolved warnCode = "rust_dependency_type_unresolved"
 	// warnMemberStoredElsewhere is a workspace member directory stored where the scan does not read.
 	warnMemberStoredElsewhere warnCode = "rust_member_stored_elsewhere"
-	warnEntriesTruncated      warnCode = "entries_truncated"
-	warnEntriesDropped        warnCode = "entries_dropped"
-	warnValuesDropped         warnCode = "values_dropped"
-	warnValuesUnchecked       warnCode = "values_unchecked"
+	// warnBuildManifestsUnread is packages whose extracted manifest the package manifest cap left
+	// unread.
+	warnBuildManifestsUnread warnCode = "rust_build_manifests_unread"
+	warnEntriesTruncated     warnCode = "entries_truncated"
+	warnEntriesDropped       warnCode = "entries_dropped"
+	warnValuesDropped        warnCode = "values_dropped"
+	warnValuesUnchecked      warnCode = "values_unchecked"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
@@ -92,6 +95,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"home, and was not read, so which packages are workspace members and which the workspace " +
 		"declares is not established, relationship and dependency_type are empty on the rows of " +
 		"this project's Cargo.lock, and its packages with no source are listed as local packages",
+	warnBuildManifestsUnread: "this project's Cargo.lock pins more crates.io packages than this " +
+		"scan reads the extracted Cargo.toml of in the home's .cargo, so runs_at_build is NULL on " +
+		"the rows of packages past the limit, and those rows are incomplete",
 	warnCargoHomeElsewhere: "this .cargo folder is stored with a cloud storage provider, or on " +
 		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
 		"packages installed with cargo install are not listed",

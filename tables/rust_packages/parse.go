@@ -62,6 +62,12 @@ type lockEntry struct {
 	DependencyType string
 	member         bool
 	record         int
+	// RunsAtBuild is true when the package's extracted manifest gives it a build script or makes it
+	// a proc-macro library, and BuildKnown is false when no manifest establishes either.
+	// buildCapped is set when the package manifest cap left the manifest unread.
+	RunsAtBuild bool
+	BuildKnown  bool
+	buildCapped bool
 	// typeUnknown is set when the manifests leave the dependency type undecided.
 	typeUnknown bool
 }

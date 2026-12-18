@@ -59,6 +59,7 @@ func expandProject(scope projectscan.ProjectScope, values []parseResult) []parse
 		state: state,
 	}
 	relate(&values[0], values[1], reader)
+	readBuildManifests(scope, &values[0])
 	return values
 }
 
