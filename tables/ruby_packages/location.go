@@ -1,6 +1,8 @@
 package ruby_packages
 
 import (
+	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,6 +92,67 @@ func uriRefused(remote string) bool {
 	return strings.Trim(head, uriHeadChars) != "" || !plainEscapes(head) ||
 		(hasFragment && (strings.Trim(fragment, uriFragmentChars) != "" || !plainEscapes(fragment)))
 }
+
+// authorityRefused reports, for a GEM remote with `//` after its scheme, the authority and path
+// RFC3986_Parser#split refuses at v4.1.2, which uriRefused's characters alone allow: more than one
+// `@`, `[` or `]` in the user information, the path, or a host that is not in brackets, a port
+// that is not digits, or a host in brackets with no `]` or with anything but a port after it. A
+// host in brackets is checked against the IP-literal rule: an IPv6 address that net/netip reads,
+// with no zone, which the rule has no form for, or an IPvFuture address, is read. Any other is
+// undecided, as this table does not port the rule's IPv6 grammar, so the file is not read. It is
+// checked on the remote normalize_uri parses, normalizeSuffix's.
+func authorityRefused(remote string) (refused, undecided bool) {
+	_, rest, found := cutScheme(remote)
+	if !found || !strings.HasPrefix(rest, "//") {
+		return false, false
+	}
+	rest = rest[2:]
+	authority, after := rest, ""
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority, after = rest[:end], rest[end:]
+	}
+	// path-abempty's segments have no brackets, and a query takes any character but `#`.
+	path := after
+	if end := strings.IndexAny(after, "?#"); end >= 0 {
+		path = after[:end]
+	}
+	if strings.ContainsAny(path, "[]") || strings.Count(authority, "@") > 1 {
+		return true, false
+	}
+	hostPort := authority
+	if userinfo, after, hasUser := strings.Cut(authority, "@"); hasUser {
+		if strings.ContainsAny(userinfo, "[]") {
+			return true, false
+		}
+		hostPort = after
+	}
+	var port string
+	if strings.HasPrefix(hostPort, "[") {
+		end := strings.IndexByte(hostPort, ']')
+		if end < 0 {
+			return true, false
+		}
+		literal, tail := hostPort[1:end], hostPort[end+1:]
+		if tail != "" && tail[0] != ':' {
+			return true, false
+		}
+		port = strings.TrimPrefix(tail, ":")
+		if strings.Trim(port, "0123456789") != "" {
+			return true, false
+		}
+		if address, err := netip.ParseAddr(literal); err == nil && address.Is6() &&
+			!strings.Contains(literal, "%") {
+			return false, false
+		}
+		return false, !ipvFutureRe.MatchString(literal)
+	}
+	host, port, _ := strings.Cut(hostPort, ":")
+	return strings.ContainsAny(host, "[]") || strings.Trim(port, "0123456789") != "", false
+}
+
+// ipvFutureRe is RFC3986_Parser's IPvFuture: a lowercase v, hexadecimal digits, a dot and one or
+// more of its characters.
+var ipvFutureRe = regexp.MustCompile(`^v[0-9A-Fa-f]+\.[!$&-.0-9:;=A-Z_a-z~]+$`)
 
 // uriHeadChars are the characters a URI's scheme, authority and path can have in Gem::URI's
 // RFC3986_URI, `[` and `]` of an IP literal among them, and uriFragmentChars a fragment's.

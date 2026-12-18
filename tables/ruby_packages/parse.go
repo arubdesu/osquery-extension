@@ -386,8 +386,11 @@ func optionLine(line string) bool {
 // buildSource is TYPES[@type].from_lock(@opts) at a `  specs:` line. A GEM remote goes through
 // Source::Rubygems#normalize_uri, which raises for a URI that is not absolute, or an http or https
 // one whose host is nil, so a remote with no scheme, or an http or https scheme with no `//` after
-// it, is malformed, and Gem::URI raises for one uriRefused reports, such as one with a space. One with `//` and an empty host, such as `https:///x`, has host "" and is read,
-// and the URL allowlist withholds its host. GIT and PATH read one remote as a string, which
+// it, is malformed, and Gem::URI raises for one uriRefused or authorityRefused reports, such as
+// one with a space or a port that is not digits, in any GEM section, so the whole file is. One
+// with a host in brackets authorityRefused leaves undecided is not read. One with `//` and an
+// empty host, such as `https:///x`, has host "" and is read, and the URL allowlist withholds its
+// host. GIT and PATH read one remote as a string, which
 // Bundler always writes, and any other number, or `true` or `false`, is not read. A PATH remote
 // with a NUL raises in Pathname.new, a GIT remote with one in File.exist? in
 // URICredentialsFilter.credential_filtered_uri, and a GIT section's sparse_checkout that is not one
@@ -408,14 +411,22 @@ func (parser *lockParser) buildSource() {
 		remotes: append([]remoteValue(nil), parser.remotes...)}
 	switch parser.section {
 	case sectionGEM:
+		undecided := false
 		for _, remote := range source.remotes {
 			scheme, rest, hasScheme := cutScheme(remote.text)
 			lower := strings.ToLower(scheme)
+			normalized := normalizeSuffix(remote.text)
+			refused, unsure := authorityRefused(normalized)
 			if !hasScheme || ((lower == "http" || lower == "https") && !strings.HasPrefix(rest, "//")) ||
-				uriRefused(normalizeSuffix(remote.text)) {
+				uriRefused(normalized) || refused {
 				parser.malformed()
 				return
 			}
+			undecided = undecided || unsure
+		}
+		if undecided {
+			parser.layoutUnread()
+			return
 		}
 	case sectionGIT, sectionPATH:
 		if parser.section == sectionGIT && parser.sparse.refused() {

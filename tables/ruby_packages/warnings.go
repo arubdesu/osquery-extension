@@ -54,9 +54,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"are listed",
 	warnLockfileLayoutUnread: "this lockfile has a line Bundler never writes, a gem before its " +
 		"section's specs line, a git or path section with other than one remote, a path section " +
-		"with a root_path option or a remote starting with ~ and an account name, the current " +
-		"platform, or more sections or remotes than this scan reads, whose effect this table does " +
-		"not establish, so none of its gems are listed",
+		"with a root_path option or a remote starting with ~ and an account name, a gem server " +
+		"whose IP address in brackets this table does not check, the current platform, or more " +
+		"sections or remotes than this scan reads, whose effect this table does not establish, so " +
+		"none of its gems are listed",
 	warnLockfileLinesUnread: "this lockfile has lines at the top level that are not a section " +
 		"Bundler 4.1.2 reads, which it skips with the lines below them up to the next section, " +
 		"and a later Bundler may read them, so gems they list are not listed",

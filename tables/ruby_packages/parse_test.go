@@ -199,6 +199,12 @@ func TestMalformedFiles(t *testing.T) {
 		"a GEM remote not ASCII":          {"GEM\n  remote: https://gems.example/\u00e9/\n  specs:\n    rack (3.1.8)\n", 3},
 		"a GEM remote with a bad escape":  {"GEM\n  remote: https://gems.example/%zz/\n  specs:\n    rack (3.1.8)\n", 3},
 		"a GEM fragment with a space":     {"GEM\n  remote: https://gems.example/#a b\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM port that is not digits":   {"GEM\n  remote: https://gems.example:nope/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
+		"a GEM path with brackets":        {"GEM\n  remote: https://gems.example/a[b]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
+		"a GEM remote with two users":     {"GEM\n  remote: https://a@b@gems.example/\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM host with a bracket":       {"GEM\n  remote: https://gems]example/\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM IP literal left open":      {"GEM\n  remote: https://[::1/\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM IP literal then a name":    {"GEM\n  remote: https://[::1]x/\n  specs:\n    rack (3.1.8)\n", 3},
 		"an override Bundler refuses":     {spec + "OVERRIDES\n  rack, version: \">= 3\"\n", 7},
 		"an override requirement":         {spec + "OVERRIDES\n  \"rack\", version: \"bad\"\n", 7},
 		"an override indented three":      {spec + "OVERRIDES\n   \"rack\", version: \">= 3\"\n", 7},
@@ -245,6 +251,9 @@ func TestLinesBundlerReadsPast(t *testing.T) {
 		"a root_path in a git section":          "GIT\n  remote: https://github.com/rack/rack.git\n  root_path: true\n  specs:\n    rack (3.1.8)\n",
 		"a path remote in the home":             "PATH\n  remote: ~/gems/rack\n  specs:\n    rack (3.1.8)\n",
 		"a path remote of the home":             "PATH\n  remote: ~\n  specs:\n    rack (3.1.8)\n",
+		"a GEM IPv6 literal with a port":        "GEM\n  remote: https://[::1]:8443/\n  specs:\n    rack (3.1.8)\n",
+		"a GEM IPvFuture literal":               "GEM\n  remote: https://[v1.x]/\n  specs:\n    rack (3.1.8)\n",
+		"a GEM remote with an empty port":       "GEM\n  remote: https://gems.example:/\n  specs:\n    rack (3.1.8)\n",
 	} {
 		result := parseLockfile([]byte(data))
 		if result.Malformed || result.LayoutUnread || len(result.Entries) != 1 {
@@ -260,6 +269,7 @@ func TestLayoutsNotRead(t *testing.T) {
 		line int
 	}{
 		"a spec before specs":        {"GEM\n  remote: https://rubygems.org/\n    rack (3.1.8)\n", 3},
+		"a GEM IP literal undecided": {"GEM\n  remote: https://[fe80::1%25en0]/\n  specs:\n    rack (3.1.8)\n", 3},
 		"a git section with two":     {"GIT\n  remote: https://a.example/x.git\n  remote: https://b.example/y.git\n  specs:\n    x (1.0)\n", 4},
 		"a path section with none":   {"PATH\n  specs:\n    x (1.0)\n", 2},
 		"a path remote of true":      {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
