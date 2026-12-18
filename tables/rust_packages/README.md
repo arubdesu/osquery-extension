@@ -441,7 +441,7 @@ SELECT user, package_name, version, resolved_kind, resolved_host, binaries, inst
 FROM rust_packages WHERE source = 'installed';
 ```
 
-The crates.io packages each project pins that run code on this computer while it builds, a build script or a proc-macro library, and the ones whose extracted manifest was not read, which `runs_at_build` leaves NULL. `runs_at_build` is NULL on every row from git, this disk or another registry too, so the query keeps only remote rows whose host is crates.io's, `github.com` for its git index or `index.crates.io` for its sparse index. The table has no column for the source kind, so a git package or another registry on `github.com` is also kept, with `runs_at_build` NULL, and a crates.io row whose host was withheld is left out:
+The crates.io packages each project pins that run code on this computer while it builds, a build script or a proc-macro library, and the ones whose extracted manifest was not read, which `runs_at_build` leaves NULL. `runs_at_build` is NULL on every row from git, this disk or another registry too, so the query keeps only remote rows whose host is crates.io's, `github.com` for its git index or `index.crates.io` for its sparse index. `resolved_kind = 'remote'` leaves out git packages. The table has no column for the registry's URL path, so another registry on `github.com` or `index.crates.io` is also kept, with `runs_at_build` NULL, and a crates.io row whose host was withheld is left out:
 
 ```sql
 SELECT project_path, package_name, version, resolved_host, runs_at_build FROM rust_packages
