@@ -2553,13 +2553,14 @@ func TestACondaMetaReplacedAfterTheLastRecheckWithholdsLinkedBy(t *testing.T) {
 
 // TestACondaMetaReplacedOutsideTheIdentityCheckWithholdsLinkedBy: a conda-meta replaced after its
 // records were read, where the final identity check after the second listing is not reached, as
-// the second listing finds a name added, or a regular file, or another finding left the rows
-// incomplete first, still has each linked_by the first history gave withheld and counted in
+// the second listing finds a name added, or a regular file, or can't list a conda-meta denied
+// meanwhile, or another finding left the rows incomplete first, still has each linked_by the first history gave withheld and counted in
 // conda_history_changed, as the history it came from may be the other directory's.
 func TestACondaMetaReplacedOutsideTheIdentityCheckWithholdsLinkedBy(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		unparsed bool
+		deny     bool
 		atClose  int
 		replace  func(t *testing.T, env, meta string)
 	}{
@@ -2571,6 +2572,7 @@ func TestACondaMetaReplacedOutsideTheIdentityCheckWithholdsLinkedBy(t *testing.T
 		{name: "regular file", atClose: 3, replace: func(t *testing.T, env, meta string) {
 			testutil.WriteFile(t, meta, "")
 		}},
+		{name: "denied", deny: true, atClose: 3},
 		{name: "another finding", unparsed: true, atClose: 2, replace: func(t *testing.T, env, meta string) {
 			writeRecord(t, env, "demo", "1.0", "0")
 			testutil.WriteFile(t, filepath.Join(meta, "bad-1.0-0.json"), "{")
@@ -2578,10 +2580,14 @@ func TestACondaMetaReplacedOutsideTheIdentityCheckWithholdsLinkedBy(t *testing.T
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.deny && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("permission bits do not deny the owner here")
+			}
 			noSystem(t)
 			home := filepath.Join(t.TempDir(), "alice")
 			env := filepath.Join(home, ".conda", "envs", "e")
 			meta := filepath.Join(env, condaMetaDir)
+			t.Cleanup(func() { _ = os.Chmod(meta, 0o755) })
 			mamba := "==> 2026-12-01 16:40:02 <==\n" + createdFirst +
 				"# cmd: micromamba install demo\n# conda version: 3.8.0\n+conda-forge/osx-arm64::demo-1.0-0\n"
 			writeRecord(t, env, "demo", "1.0", "0")
@@ -2596,6 +2602,12 @@ func TestACondaMetaReplacedOutsideTheIdentityCheckWithholdsLinkedBy(t *testing.T
 				}
 				if closes++; closes == test.atClose {
 					replaced = true
+					if test.deny {
+						if err := os.Chmod(meta, 0); err != nil {
+							t.Error(err)
+						}
+						return
+					}
 					if err := os.Rename(meta, filepath.Join(env, "conda-meta.old")); err != nil {
 						t.Error(err)
 					}

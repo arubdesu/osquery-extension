@@ -136,7 +136,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"revision that linked them may not be written yet, which tool linked them is not " +
 		"established, and their linked_by is empty",
 	warnHistoryChanged: "this environment's conda-meta/history or pixi marker changed, or the " +
-		"environment was replaced or could not be opened again to confirm it was not, while its " +
+		"environment or its conda-meta was replaced or could not be opened again to confirm it " +
+		"was not, while its " +
 		"package records were read, so which tool linked them is not established and their " +
 		"linked_by is empty",
 	warnEntriesDropped: "package records in this environment have a name, version or build " +
