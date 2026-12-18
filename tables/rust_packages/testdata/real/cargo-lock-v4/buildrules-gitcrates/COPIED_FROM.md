@@ -8,7 +8,7 @@
 - License (SPDX): Apache-2.0
 - Retrieved: 2026-12-16
 - File size: 1825 bytes
-- Tool version: format 4 (version = 4), which Cargo 1.83 and later write for a new file. The commit is dated 2026-11-30
+- Tool version: format 4 (version = 4), the default for a new file from Cargo 1.83, which still writes an older format for a package whose `rust-version` is below 1.83. The commit is dated 2026-11-30
 - Covers: format 4 with three packages from two git repositories pinned with `?rev=` and the commit as the fragment, four crates.io packages, and the project as a package with no source
 - Copyright line: none in the repository's LICENSE file, which is the Apache-2.0 text with its appendix template unfilled, and the repository has no NOTICE file
 

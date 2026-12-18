@@ -93,9 +93,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"dependency_type are empty on the rows of this project's Cargo.lock, and its packages with " +
 		"no source are listed as local packages",
 	warnDependencyTypeUnresolved: "packages in this project's Cargo.lock are linked from a " +
-		"workspace member that no table of its Cargo.toml declares them in, or that declares one " +
-		"name in tables of different kinds which resolve to several packages, so their " +
-		"dependency_type is empty",
+		"workspace member that declares one name in tables of different kinds which resolve to " +
+		"several packages, so their dependency_type is empty",
 	warnMemberStoredElsewhere: "a workspace member directory this Cargo.toml names is stored with " +
 		"a cloud storage provider, or on a network or userspace filesystem unlike this account's " +
 		"home, and was not read, so which packages are workspace members and which the workspace " +

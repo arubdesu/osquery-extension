@@ -7,7 +7,7 @@
 - License (SPDX): MIT
 - Retrieved: 2026-12-16
 - File size: 15050 bytes
-- Tool version: format 4 (version = 4), which Cargo 1.83 and later write for a new file. The commit is dated 2025-12-08, when Cargo 1.91 was the stable release
+- Tool version: format 4 (version = 4), the default for a new file from Cargo 1.83, which still writes an older format for a package whose `rust-version` is below 1.83. The commit is dated 2025-12-08, when Cargo 1.91 was the stable release
 - Covers: format 4 with 57 crates.io packages, two packages from a sparse registry on pkgs.dev.azure.com, and the project as a package with no source
 - Copyright line: Copyright (c) Microsoft Corporation.
 

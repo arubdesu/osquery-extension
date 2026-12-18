@@ -12,8 +12,10 @@ import (
 // replace a walk, and the table README for what that costs. The scan itself is pkg/projectscan's,
 // and this file supplies what is specific to Cargo.
 //
-// Only the project root is read. A workspace's Cargo.lock at its root lists the packages of every
-// member, and a member directory recorded on its own, below the workspace root, has no Cargo.lock.
+// Cargo.lock is looked for only at the project root. A workspace's Cargo.lock at its root lists the
+// packages of every member, and a member directory recorded on its own, below the workspace root,
+// has no Cargo.lock. Beside a Cargo.lock with packages, expandProject reads the root's Cargo.toml
+// and the member and path dependency manifests it names below the root (relate.go and manifest.go).
 
 // projectFiles are the files read in a project, in order.
 var projectFiles = []string{cargoLockFile, cargoManifestFile}
