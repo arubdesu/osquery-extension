@@ -251,7 +251,7 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // CachePath. A finding about one of its files is a row too, and the clone's rows read
 // scan_complete = 0. A clone whose git files pre-commit and git would not have written lists
 // nothing. scope.Continue is called before .git is opened and before FETCH_HEAD, .gitmodules,
-// HEAD's log, the shallow fetch's other files (shallowFetchRecorded), setup.py, HEAD and
+// HEAD's log, each of the shallow fetch's other files and times (shallowFetchRecorded), setup.py, HEAD and
 // .git/config are read, and a clone it stops there has no rows. It is called
 // again before each environment directory's storage check, its install state, its .install_state_v1 after no
 // .install_state_v2 was found, the listing of an environment with no install state whose
@@ -354,7 +354,12 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 				if !scope.Continue() {
 					return nil, true
 				}
-				if !shallowFetchRecorded(home, owner, cloneRel, checkedOut, checkoutTime, fetched) {
+				recorded, halted := shallowFetchRecorded(home, owner, cloneRel, checkedOut,
+					checkoutTime, fetched, scope.Continue)
+				if halted {
+					return nil, true
+				}
+				if !recorded {
 					checkedOut = ""
 				}
 			}
@@ -583,47 +588,54 @@ func singleReflogEntry(data []byte) (reflogEntry, bool) {
 // example in a post-checkout hook, then succeeded at the same commit after the fetch of every
 // ref. FETCH_HEAD's line for merge must also name the commit checked out, which rules out an
 // annotated tag, whose line names the tag object, and FETCH_HEAD must have been written before
-// HEAD's log (fetchedBeforeCheckout), checkedAt being the time the checkout entry records.
+// HEAD's log (fetchedBeforeCheckout), checkedAt being the time the checkout entry records. The
+// caller calls proceed before .git/shallow is read, and this calls it again before each later
+// read or open, and stopped is set, with nothing more read, when it returned false.
 func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
-	fetched fetchRecord) bool {
+	fetched fetchRecord, proceed func() bool) (recorded, stopped bool) {
 	if fetched.mergeObject != commit {
-		return false
+		return false, false
 	}
 	opts := seams.ReadOpts(maxShallowSize, owner)
 	shallow, err := fsscan.ReadProjectFile(home, cloneRel, shallowFile, opts)
-	if err != nil || string(shallow) != commit+"\n" ||
-		!fetchedBeforeCheckout(home, cloneRel, checkedAt) {
-		return false
+	if err != nil || string(shallow) != commit+"\n" {
+		return false, false
+	}
+	if ordered, halted := fetchedBeforeCheckout(home, cloneRel, checkedAt, proceed); !ordered {
+		return false, halted
+	}
+	if !proceed() {
+		return false, true
 	}
 	if fetched.mergeBranch == "" {
 		refLogs, err := fsscan.OpenBeneath(home, filepath.Join(cloneRel, refLogsDir))
 		if err == nil {
 			_ = refLogs.Close()
 		}
-		return err != nil && fsscan.ClassifyError(err) == fsscan.ClassAbsent
+		return err != nil && fsscan.ClassifyError(err) == fsscan.ClassAbsent, false
 	}
 	tracking := "refs/remotes/origin/" + fetched.mergeBranch
 	if !validRefName(tracking) {
-		return false
+		return false, false
 	}
 	data, err := fsscan.ReadProjectFile(home, cloneRel, ".git/logs/"+tracking,
 		seams.ReadOpts(maxHeadLogSize, owner))
 	if err != nil {
-		return false
+		return false, false
 	}
 	entry, ok := singleReflogEntry(data)
 	if !ok || strings.Trim(entry.old, "0") != "" || entry.updated != fetched.mergeObject {
-		return false
+		return false, false
 	}
 	match := shallowFetchMessageRe.FindStringSubmatch(entry.message)
 	if match == nil {
-		return false
+		return false, false
 	}
 	switch match[1] {
 	case fetched.mergeBranch, "heads/" + fetched.mergeBranch, "refs/heads/" + fetched.mergeBranch:
-		return true
+		return true, false
 	}
-	return false
+	return false, false
 }
 
 // fetchedBeforeCheckout reports whether FETCH_HEAD was last modified before HEAD's log and no
@@ -638,14 +650,22 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 // follow a later fetch, and the time inside the entry, which the rewrite copies, bounds the fetch
 // too. git records that time in whole seconds, so a FETCH_HEAD modified in the same second
 // passes that bound. Two equal modification times, which a file system that keeps times to the
-// second can give, or a time that cannot be read, leave the order undecided.
-func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64) bool {
+// second can give, or a time that cannot be read, leave the order undecided. proceed is called
+// before each time is read, and stopped is set when it returned false.
+func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
+	proceed func() bool) (ordered, stopped bool) {
+	if !proceed() {
+		return false, true
+	}
 	fetchTime, ok := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
 	if !ok || fetchTime.Unix() > checkedAt {
-		return false
+		return false, false
+	}
+	if !proceed() {
+		return false, true
 	}
 	logTime, ok := modTime(home, filepath.Join(cloneRel, headLogFile))
-	return ok && fetchTime.Before(logTime)
+	return ok && fetchTime.Before(logTime), false
 }
 
 // modTime returns the modification time of a file, relative to the home, opened without

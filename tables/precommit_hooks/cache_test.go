@@ -266,14 +266,15 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 		return func() bool { allowed--; return allowed >= 0 }
 	}
 	for reads, stage := range []string{".git is opened", "FETCH_HEAD is read",
-		".gitmodules is looked for", "HEAD's log is read", ".git/shallow is read", "HEAD is read",
-		".git/config is read"} {
+		".gitmodules is looked for", "HEAD's log is read", ".git/shallow is read",
+		"FETCH_HEAD's time is read", "HEAD's log's time is read", ".git/logs/refs is looked for",
+		"HEAD is read", ".git/config is read"} {
 		if rows, stopped := cloneRows(scope(budget(reads)), "", cloneRel, maxRows+1); !stopped ||
 			len(rows) != 0 {
 			t.Errorf("rows = %+v, stopped %v, want no rows before %s", rows, stopped, stage)
 		}
 	}
-	rows, stopped := cloneRows(scope(budget(7)), "", cloneRel, maxRows+1)
+	rows, stopped := cloneRows(scope(budget(10)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
@@ -281,12 +282,12 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, cloneRel, "py_env-python3.9", "lib"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rows, stopped = cloneRows(scope(budget(12)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(15)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the listing", rows, stopped)
 	}
 	// .install_state_v1 is read only when Continue allows it after the .install_state_v2 probe.
-	rows, stopped = cloneRows(scope(budget(11)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(14)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the v1 read", rows, stopped)
 	}
@@ -322,8 +323,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 13 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 13 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 16 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 16 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -345,9 +346,10 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
 	// The store's probe and listing, the first clone's probe, listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow, HEAD and .git/config, and its one environment's
-	// probe and install state are allowed.
-	allowed := 13
+	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD and HEAD's log, whether
+	// .git/logs/refs exists, HEAD and .git/config, and its one environment's probe and install
+	// state are allowed.
+	allowed := 16
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -1199,10 +1201,11 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 		t.Errorf("cap 1: rows = %q, want %q", got, want)
 	}
 	// The store's probe and listing, and for each clone its probe, its listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow, HEAD, .git/config and its environments' probes and
-	// install states: the first clone's one, and the second clone's first.
-	if reads != 24 {
-		t.Errorf("cap 1: %d reads, want 24", reads)
+	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD and HEAD's log, whether
+	// .git/logs/refs exists, HEAD, .git/config and its environments' probes and install states:
+	// the first clone's one, and the second clone's first.
+	if reads != 30 {
+		t.Errorf("cap 1: %d reads, want 30", reads)
 	}
 
 }
