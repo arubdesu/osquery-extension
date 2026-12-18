@@ -791,7 +791,10 @@ func TestRound4LockFileValues(t *testing.T) {
 	}
 	good, bad := withChecksum(cratesIO, testChecksum), withChecksum(cratesIO+"/", "abc")
 	first, second := parseText(cargoLock(good, bad)), parseText(cargoLock(bad, good))
-	if first.DroppedValues != second.DroppedValues || first.DroppedValues != 0 || len(first.Entries) != 1 ||
+	if len(first.Entries) != 1 || len(second.Entries) != 1 {
+		t.Fatalf("rows by order: %d and %d, want one each", len(first.Entries), len(second.Entries))
+	}
+	if first.DroppedValues != second.DroppedValues || first.DroppedValues != 0 ||
 		!first.Entries[0].ChecksumUnknown || !second.Entries[0].ChecksumUnknown {
 		t.Errorf("dropped checksums by order: %d and %d, want 0 for both with the checksum unknown",
 			first.DroppedValues, second.DroppedValues)

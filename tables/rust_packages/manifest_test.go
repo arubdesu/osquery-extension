@@ -1555,7 +1555,19 @@ func TestAnEdgeWithNoSourceNamesThePathPackage(t *testing.T) {
 		lockPackage("idna", "1.0.3", cratesIO, "serde 1.0.200 ("+cratesIO+")"),
 		lockPackage("serde", "1.0.200", ""), lockPackage("serde", "1.0.200", "path+file:///srv/serde"),
 		registryPackage("serde", "1.0.200"))
-	if lock, got := related(t, twoPaths, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100)); lock.related {
+	pathRecords := 0
+	for _, record := range parseCargo([]byte(twoPaths)).records {
+		if record.name == "serde" && (!record.hasSource || record.source.Path) {
+			pathRecords++
+		}
+	}
+	if pathRecords != 2 {
+		t.Fatalf("two path packages: %d path records parsed, want 2", pathRecords)
+	}
+	// The path manifest the first case reads is there too, so only the second path record can
+	// leave the edge unresolved.
+	if lock, got := related(t, twoPaths, memoryReader(map[string]string{cargoManifestFile: manifest,
+		"vendor/serde/Cargo.toml": "[package]\nname = \"serde\"\nversion = \"1.0.200\"\n"}, nil, 100)); lock.related {
 		t.Errorf("two path packages: rows = %v, want unresolved", got)
 	}
 }
