@@ -2673,3 +2673,24 @@ func TestForgettingASharedIdentityKeepsAnotherAccountsRead(t *testing.T) {
 		t.Error("the first account's forget left its read in the shared set")
 	}
 }
+
+// TestAPixiSolveGroupEnvironmentIsRead: pixi v0.87.0 installs the environment of a solve group in
+// the project's .pixi/solve-group-envs/<group>, which is read as .pixi/envs is, with the project as
+// project_path and the group's directory as environment_path.
+func TestAPixiSolveGroupEnvironmentIsRead(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "app")
+	env := filepath.Join(project, ".pixi", "solve-group-envs", "prod")
+	writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
+	writeClaudeProjects(t, home, project)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got, want := packages(rows), []string{"openssl@3.4.0 project  1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("packages = %q, want %q", got, want)
+	}
+	for _, r := range rows {
+		if r["package_name"] == "openssl" && (r["project_path"] != project || r["environment_path"] != env) {
+			t.Errorf("row %v, want project_path %s and environment_path %s", r, project, env)
+		}
+	}
+}

@@ -54,7 +54,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Items:   "packages",
 	File:    "conda environment file",
 	Files:   "conda environment files",
-	Sources: "conda environment in .pixi/envs",
+	Sources: "conda environment in .pixi/envs or .pixi/solve-group-envs",
 	Unread:  "its environments list no packages or were not read",
 }, map[warnCode]string{
 	warnRecordsIgnored: "package records in this environment's conda-meta are named for a " +

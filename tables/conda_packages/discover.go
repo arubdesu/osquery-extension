@@ -25,8 +25,9 @@ import (
 //     the default locations of the conda installers and of micromamba, and the environments in
 //     each of their envs directories, in ~/.conda/envs and in pixi global's ~/.pixi/envs.
 //   - In each project a developer client recorded, as the other package tables find projects:
-//     the environments pixi keeps in .pixi/envs. A prefix conda or micromamba created in a project,
-//     such as the .conda one VS Code creates, is in environments.txt and is read from there.
+//     the environments pixi keeps in .pixi/envs and .pixi/solve-group-envs. A prefix conda or
+//     micromamba created in a project, such as the .conda one VS Code creates, is in
+//     environments.txt and is read from there.
 //   - At the system locations the conda installers and Homebrew casks install to, outside every
 //     home, read once per query with no user.
 //
@@ -704,9 +705,16 @@ func (q *query) homeStopCode() projectscan.Code {
 	return projectscan.WarnBudgetExhaustedInHome
 }
 
-// projectRows lists the packages of the environments pixi keeps in a project's .pixi/envs, one
-// directory per environment the project's manifest defines (ENVIRONMENTS_DIR in
-// crates/pixi_consts/src/consts.rs at pixi v0.87.0). An environment pixi was configured to keep
+// pixiEnvironmentDirs are the directories of environments pixi keeps in a project, relative to its
+// root: .pixi/envs, one directory per environment the project's manifest defines, and
+// .pixi/solve-group-envs, one directory per solve group, where pixi installs the environment of a
+// group the manifest sets with solve-group (ENVIRONMENTS_DIR and SOLVE_GROUP_ENVIRONMENTS_DIR in
+// crates/pixi_consts/src/consts.rs, Workspace::solve_group_environments_dir in
+// crates/pixi_core/src/workspace/mod.rs and SolveGroup::dir in solve_group.rs at pixi v0.87.0).
+var pixiEnvironmentDirs = []string{filepath.Join(".pixi", "envs"), filepath.Join(".pixi", "solve-group-envs")}
+
+// projectRows lists the packages of the environments pixi keeps in a project's .pixi/envs and
+// .pixi/solve-group-envs, see pixiEnvironmentDirs. An environment pixi was configured to keep
 // outside the project, with its detached-environments setting, is not read.
 func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Project) []row {
 	home := scope.Home
@@ -725,28 +733,30 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 		}
 		return rows
 	}
-	if !scope.Continue() {
-		return stop()
-	}
-	dir := filepath.Join(project.Rel, ".pixi", "envs")
-	found := newEnvironmentSet(home, nil)
-	if listEnvironments(home, dir, sourceProject, scope.Storage, found, note, scope.Continue) {
-		return stop()
-	}
-	stopped := false
-	readCandidates(found, read, &q.environments, q.out.full, func(env environment) bool {
-		env.project, env.account = project.Abs, scope.Owner
-		var environment []row
-		environment, stopped = environmentRows(home, scope.Owner, scope.Storage, env,
-			scope.Continue, read, &q.out)
-		rows = append(rows, environment...)
-		return stopped
-	})
-	if found.truncated {
-		note(dir, "", projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: found.limit})
-	}
-	if stopped {
-		return stop()
+	for _, envs := range pixiEnvironmentDirs {
+		if !scope.Continue() {
+			return stop()
+		}
+		dir := filepath.Join(project.Rel, envs)
+		found := newEnvironmentSet(home, nil)
+		if listEnvironments(home, dir, sourceProject, scope.Storage, found, note, scope.Continue) {
+			return stop()
+		}
+		stopped := false
+		readCandidates(found, read, &q.environments, q.out.full, func(env environment) bool {
+			env.project, env.account = project.Abs, scope.Owner
+			var environment []row
+			environment, stopped = environmentRows(home, scope.Owner, scope.Storage, env,
+				scope.Continue, read, &q.out)
+			rows = append(rows, environment...)
+			return stopped
+		})
+		if found.truncated {
+			note(dir, "", projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: found.limit})
+		}
+		if stopped {
+			return stop()
+		}
 	}
 	return rows
 }

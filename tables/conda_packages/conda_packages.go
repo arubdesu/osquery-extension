@@ -78,8 +78,8 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("environment_path"),
 		// How the environment was found: environments_list for a prefix
 		// ~/.conda/environments.txt records, home_location for a fixed location in the home,
-		// project for an environment in a recorded project's .pixi/envs, and system_location for
-		// a fixed location outside every home.
+		// project for an environment in a recorded project's .pixi/envs or
+		// .pixi/solve-group-envs, and system_location for a fixed location outside every home.
 		table.TextColumn("source"),
 		// The package record the row comes from, `conda-meta/<name>-<version>-<build>.json`,
 		// relative to environment_path.
