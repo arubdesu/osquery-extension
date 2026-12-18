@@ -145,6 +145,29 @@ func TestMavenHashNotHex(t *testing.T) {
 	}
 }
 
+// TestMavenShortHashWithALeadingZero: the jar's Integer.toHexString and only-mvnw's printf %x
+// write the 32-bit hash with no leading zero, so 00 and 0123 are no wrapper's name: the hash is
+// withheld, counted in values_dropped, and installed is NULL. 0 alone is the hash 0, and a
+// 64-digit name may start with 0, as mvnw.cmd writes two digits per byte.
+func TestMavenShortHashWithALeadingZero(t *testing.T) {
+	m := ".m2/wrapper/dists/apache-maven-3.9.6/"
+	sha := "0" + strings.Repeat("a", 63)
+	got, found := homeRows(t, map[string]string{
+		m + "00/bin/mvn":   "#!/bin/sh",
+		m + "00/lib":       "/",
+		m + "0123/bin/mvn": "#!/bin/sh",
+		m + "0123/lib":     "/",
+		m + "0/bin/mvn":    "#!/bin/sh",
+		m + "0/lib":        "/",
+		m + sha + "/bin":   "/",
+	}, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "  0,  0,0 1 1,"+sha+" 1 1" ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
+		t.Errorf("rows = %q, warnings = %s", got, found)
+	}
+}
+
 // TestMavenCustomNameUnderAHashNoWrapperWrites: a custom name is reported only when the jar alone
 // runs against a directory, and a hash directory no wrapper writes is not known to be the jar's,
 // so its custom name is dropped as well as its hash.

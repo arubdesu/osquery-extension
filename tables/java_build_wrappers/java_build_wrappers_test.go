@@ -363,8 +363,8 @@ func TestDistributionFilesThatDoNotSettleAVersion(t *testing.T) {
 		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-launcher-8.5.jar":        "",
 		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-launcher-8.5-extra.jar":  "",
 		g + "gradle-8.5-bin/ccc333/gradle-8.5/lib/gradle-base-services-8.5.jar":   jarWith(t, "other", ""),
-		m + "apache-maven-3.9.6/0a0b0c0d/bin/mvn":                                 "#!/bin/sh",
-		m + "apache-maven-3.9.6/0a0b0c0d/lib/maven-core-3.9.5.jar": jarWith(t, mavenBuildEntry,
+		m + "apache-maven-3.9.6/1a0b0c0d/bin/mvn":                                 "#!/bin/sh",
+		m + "apache-maven-3.9.6/1a0b0c0d/lib/maven-core-3.9.5.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.6\n"),
 	})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -375,7 +375,7 @@ func TestDistributionFilesThatDoNotSettleAVersion(t *testing.T) {
 	}
 	sort.Strings(got)
 	// aaa111's receipt jars are named 8.5 and 8.5.1, which state different versions.
-	want := []string{"0a0b0c0d   1 0", "aaa111   1 0", "bbb222 8.5  1 0", "ccc333 8.5  0 1"}
+	want := []string{"1a0b0c0d   1 0", "aaa111   1 0", "bbb222 8.5  1 0", "ccc333 8.5  0 1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -848,13 +848,13 @@ func TestMvndLayouts(t *testing.T) {
 	got, _ := homeRows(t, map[string]string{
 		m + "maven-mvnd-1.0.2-linux-amd64/394eba24/bin/mvn":              "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-linux-amd64/394eba24/lib":                  "/",
-		m + "maven-mvnd-corp-linux-amd64/0a0b0c0d/bin/mvnd.sh":           "#!/bin/sh",
-		m + "maven-mvnd-corp-linux-amd64/0a0b0c0d/mvn/bin":               "/",
+		m + "maven-mvnd-corp-linux-amd64/1a0b0c0d/bin/mvnd.sh":           "#!/bin/sh",
+		m + "maven-mvnd-corp-linux-amd64/1a0b0c0d/mvn/bin":               "/",
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/apache-maven-3.9.6-bin.zip": "zip",
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/mvn/lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.6\n"),
 	}, "distribution_hash", "tool", "version", "distribution_version", "installed")
-	want := []string{"0a0b0c0d mvnd   1", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  1"}
+	want := []string{"1a0b0c0d mvnd   1", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

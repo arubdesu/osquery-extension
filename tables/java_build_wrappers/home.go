@@ -56,11 +56,12 @@ const (
 )
 
 // The hash grammars: Gradle's base-36 MD5, at most 25 characters with no leading zero, as
-// BigInteger.toString(36) writes it, and Maven's, the 32-bit hash
-// in hexadecimal of the jar and of mvnw, or mvnw.cmd's SHA-256.
+// BigInteger.toString(36) writes it, and Maven's, the 32-bit hash in hexadecimal with no leading
+// zero, as the jar's Integer.toHexString and only-mvnw's printf %x write it, or mvnw.cmd's
+// SHA-256, two digits per byte.
 var (
 	gradleHashRe  = regexp.MustCompile(`^(?:0|[1-9a-z][0-9a-z]{0,24})$`)
-	mavenHashRe   = regexp.MustCompile(`^([0-9a-f]{1,8}|[0-9a-f]{64})$`)
+	mavenHashRe   = regexp.MustCompile(`^(?:0|[1-9a-f][0-9a-f]{0,7}|[0-9a-f]{64})$`)
 	lowerSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
