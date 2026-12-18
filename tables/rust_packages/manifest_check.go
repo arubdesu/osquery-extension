@@ -432,13 +432,14 @@ func checkProfiles(value any) manifestVerdict {
 }
 
 // structTable returns a value Cargo deserializes as a derived struct when it is a table, with
-// manifestRead. An array is manifestUnresolved, as isArray says, and any other value, which Cargo's
-// deserializer refuses, is manifestMalformed. Either way the table is nil.
+// manifestRead. An array, as isArray says, and a date or time, which isDatetime says Cargo does
+// not refuse, are manifestUnresolved, and any other value, which Cargo's deserializer refuses, is
+// manifestMalformed. Either way the table is nil.
 func structTable(value any) (map[string]any, manifestVerdict) {
 	if table, isTable := value.(map[string]any); isTable {
 		return table, manifestRead
 	}
-	if isArray(value) {
+	if isArray(value) || isDatetime(value) {
 		return nil, manifestUnresolved
 	}
 	return nil, manifestMalformed

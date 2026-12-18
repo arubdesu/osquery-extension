@@ -1838,3 +1838,29 @@ func TestTheMemberCapCountsMemberManifests(t *testing.T) {
 		}
 	}
 }
+
+// TestManifestDatetimesInPlaceOfAStruct: the toml crate hands a date or time to a derived struct
+// as one key the struct does not know, so Cargo does not refuse one where it reads a struct or a
+// dependency table, and the manifest is unresolved rather than malformed.
+func TestManifestDatetimesInPlaceOfAStruct(t *testing.T) {
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	for text, want := range map[string]manifestVerdict{
+		pkg + "[profile]\ndev = 1979-05-27T07:32:00Z\n":               manifestUnresolved,
+		"profile = 1979-05-27\n" + pkg:                                manifestUnresolved,
+		"lib = 07:32:00\n" + pkg:                                      manifestUnresolved,
+		"workspace = 1979-05-27\n" + pkg:                              manifestUnresolved,
+		pkg + "[target]\n\"x86_64-unknown-linux-gnu\" = 1979-05-27\n": manifestUnresolved,
+		pkg + "[dependencies]\nserde = 1979-05-27\n":                  manifestUnresolved,
+		pkg + "[features]\ndefault = 1979-05-27\n":                    manifestMalformed,
+		pkg + "[profile]\ndev = 3\n":                                  manifestMalformed,
+	} {
+		if _, verdict := parseManifest([]byte(text)); verdict != want {
+			t.Errorf("%q: verdict %d, want %d", text, verdict, want)
+		}
+	}
+	lock, got := related(t, cargoLock(lockPackage("app", "0.1.0", "", "serde"), registryPackage("serde", "1.0.219")),
+		memoryReader(map[string]string{cargoManifestFile: pkg + "[dependencies]\nserde = \"1\"\n[profile]\ndev = 1979-05-27T07:32:00Z\n"}, nil, 100))
+	if lock.related || len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("a date as a profile: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
+	}
+}

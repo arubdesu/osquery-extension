@@ -1007,3 +1007,19 @@ func TestAChecksumOnAPackageWithNoSource(t *testing.T) {
 		t.Errorf("%+v, want the checksum of app withheld and counted, and serde's kept", result)
 	}
 }
+
+// TestADatetimeInPlaceOfTheMetadataTable: the toml crate hands a date or time to Cargo's
+// BTreeMap<String, String> as one entry whose key does not start with `checksum `, so Cargo reads
+// the file and the metadata has no checksum.
+func TestADatetimeInPlaceOfTheMetadataTable(t *testing.T) {
+	for _, value := range []string{"1979-05-27T07:32:00Z", "1979-05-27", "07:32:00", "1979-05-27T07:32:00"} {
+		result := parseText("version = 4\nmetadata = " + value + "\n\n" + registryPackage("idna", "1.0.3"))
+		idna, listed := entryNamed(result, "idna")
+		if result.Malformed || !listed || result.ChecksumsIgnored || idna.Checksum != testChecksum {
+			t.Errorf("metadata = %s: %+v, want idna listed with its checksum", value, result)
+		}
+	}
+	if result := parseText("version = 4\n[metadata]\nother = 1979-05-27\n\n" + registryPackage("idna", "1.0.3")); !result.Malformed {
+		t.Errorf("a date as a metadata value: %+v, want malformed", result)
+	}
+}

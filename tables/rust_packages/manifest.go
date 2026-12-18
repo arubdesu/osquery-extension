@@ -474,6 +474,10 @@ func readDependency(entry any, dep *manifestDep, inWorkspace bool) manifestVerdi
 	if !isTable {
 		text, isString := entry.(string)
 		switch {
+		case isDatetime(entry):
+			// Cargo reads a date or time as a table of one key it does not know, as isDatetime
+			// says, and then decides on a dependency with no source.
+			return manifestUnresolved
 		case !isString:
 			return manifestMalformed
 		case !versionRequirement(text):

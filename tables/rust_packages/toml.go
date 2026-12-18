@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
@@ -414,6 +415,18 @@ func isArray(value any) bool {
 		return true
 	}
 	return false
+}
+
+// isDatetime reports whether a TOML value is a date, a time or both, which the decoder gives as a
+// time.Time. The toml crate Cargo 0.101.0 uses, 1.1.5, hands one to the visitor's visit_map
+// (ValueDeserializer::deserialize_any in crates/toml/src/de/deserializer/value.rs) as a map of one
+// key, `$__toml_private_datetime`, to the value as a string (toml_datetime's DatetimeDeserializer).
+// A map of strings, such as the lock file's `[metadata]`, reads that one entry, and a derived
+// struct ignores the key and takes each field's default, so where Cargo deserializes a struct a
+// date or time is not refused.
+func isDatetime(value any) bool {
+	_, isTime := value.(time.Time)
+	return isTime
 }
 
 // structList returns the tables of a TOML array whose elements Cargo deserializes as derived

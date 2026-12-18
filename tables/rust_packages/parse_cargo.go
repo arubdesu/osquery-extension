@@ -536,9 +536,11 @@ type metadataKey struct {
 // readMetadataKeys reads the `[metadata]` table, which Cargo deserializes as a map of strings to
 // strings, and returns its checksum entries in key order, as Cargo's BTreeMap iterates them. It
 // reports false when Cargo refuses the table: a value that is not a string, or a checksum key
-// whose ID Cargo refuses.
+// whose ID Cargo refuses. A date or time in place of the table has no checksum.
 func readMetadataKeys(value any) ([]metadataKey, bool) {
-	if value == nil {
+	// A date or time, which isDatetime says Cargo reads as one entry whose key does not start with
+	// `checksum `, has no checksum.
+	if value == nil || isDatetime(value) {
 		return nil, true
 	}
 	table, isTable := value.(map[string]any)
