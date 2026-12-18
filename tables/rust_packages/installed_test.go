@@ -387,27 +387,35 @@ func cargoHome(t *testing.T, record, details string) string {
 	return home
 }
 
-// TestAnInstallRecordThatChangesIsNotPaired: .crates.toml is read again after .crates2.json, and
-// one that changed in between, as during a cargo install, gives its packages no build details,
-// marks them incomplete and is one row, while an unchanged one keeps its details.
+// TestAnInstallRecordThatChangesIsNotPaired: .crates.toml and .crates2.json are read again after
+// the first reads, and either one that changed in between, as during a cargo install, gives its
+// packages no build details, marks them incomplete and is one row about that file, while unchanged
+// files keep the details.
 func TestAnInstallRecordThatChangesIsNotPaired(t *testing.T) {
 	record := "[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"
 	details := `{"installs":{"` + ripgrepKey + `":` + installInfo(`"rg"`, `"f"`, "debug") + `}}`
-	for _, changed := range []bool{false, true} {
+	for _, changed := range []string{"", installRecordFile, installDetailsFile} {
 		home := cargoHome(t, record, details)
 		calls := 0
 		scope := projectscan.HomeScope{Home: home, Owner: ownerID(), Wanted: func(string) bool { return true },
 			Continue: func() bool {
-				// The fourth check is before .crates.toml is read again.
-				if calls++; calls == 4 && changed {
-					testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installRecordFile),
-						record+"\"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"bat\"]\n")
+				// The fourth check is before the files are read again.
+				if calls++; calls == 4 {
+					switch changed {
+					case installRecordFile:
+						testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installRecordFile),
+							record+"\"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"bat\"]\n")
+					case installDetailsFile:
+						// A reinstall with the same executables leaves .crates.toml as it was.
+						testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installDetailsFile),
+							`{"installs":{"`+ripgrepKey+`":`+installInfo(`"rg"`, `"f"`, "release")+`}}`)
+					}
 				}
 				return true
 			}}
 		rows := installedRows(scope)
 		var detailed, complete bool
-		ripgreps, warnings := 0, 0
+		ripgreps, warnings, warnedFile := 0, 0, ""
 		for _, r := range rows {
 			if r.Entry.Name == "ripgrep" {
 				ripgreps++
@@ -415,15 +423,17 @@ func TestAnInstallRecordThatChangesIsNotPaired(t *testing.T) {
 			}
 			if r.Warning.Code == warnInstallRecordChanged {
 				warnings++
+				warnedFile = r.SourceFile
 			}
 		}
 		wantWarnings := 0
-		if changed {
+		if changed != "" {
 			wantWarnings = 1
 		}
-		if ripgreps != 1 || detailed == changed || complete == changed || warnings != wantWarnings || calls != 4 {
-			t.Errorf("changed %v: %d ripgrep rows, details %v, complete %v, %d change warnings, %d checks, want one ripgrep row with details and completeness %v and %d warnings",
-				changed, ripgreps, detailed, complete, warnings, calls, !changed, wantWarnings)
+		if ripgreps != 1 || detailed != (changed == "") || complete != (changed == "") ||
+			warnings != wantWarnings || warnedFile != changed || calls != 4 {
+			t.Errorf("changed %q: %d ripgrep rows, details %v, complete %v, %d change warnings about %q, %d checks, want one ripgrep row with details and completeness %v and %d warnings",
+				changed, ripgreps, detailed, complete, warnings, warnedFile, calls, changed == "", wantWarnings)
 		}
 	}
 }

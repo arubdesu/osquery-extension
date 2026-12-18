@@ -22,7 +22,7 @@ const (
 	// warnInstallRecordUnchecked a .crates2.json Cargo may refuse.
 	warnInstallRecordMalformed warnCode = "rust_install_record_malformed"
 	warnInstallRecordUnchecked warnCode = "rust_install_record_unchecked"
-	// warnInstallRecordChanged is a .crates.toml that changed while .crates2.json was read.
+	// warnInstallRecordChanged is a .crates.toml or .crates2.json that changed between the reads.
 	warnInstallRecordChanged warnCode = "rust_install_record_changed"
 	// warnCargoHomeElsewhere is a home's .cargo folder stored where the scan does not read.
 	warnCargoHomeElsewhere warnCode = "cargo_home_stored_elsewhere"
@@ -78,9 +78,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"table does not check, an unpaired UTF-16 surrogate escape, a number past the range of a 64-bit " +
 		"float or deep nesting, so the packages .crates.toml lists are listed without how they " +
 		"were built",
-	warnInstallRecordChanged: "this .crates.toml changed while this scan read .crates2.json, so " +
-		"the two files may describe different installs, and the packages .crates.toml lists are " +
-		"listed without how they were built",
+	warnInstallRecordChanged: "this install record changed between this scan's reads of " +
+		".crates.toml and .crates2.json, so the two files may describe different installs, and " +
+		"the packages .crates.toml lists are listed without how they were built",
 	warnManifestMalformed: "this Cargo.toml could not be parsed as TOML, or has a structure Cargo " +
 		"refuses, so which packages the workspace declares is not established, relationship and " +
 		"dependency_type are empty on the rows of this project's Cargo.lock, and its packages with " +

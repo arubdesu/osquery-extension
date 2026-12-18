@@ -140,6 +140,7 @@ func installedRows(scope projectscan.HomeScope) []row {
 	if !stopped {
 		detailsData, err := fsscan.ReadProjectFile(home, cargoHomeDir, installDetailsFile,
 			seams.ReadOpts(maxInstallRecordSize, owner))
+		detailsRead := err == nil
 		switch {
 		case err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err):
 			detailFindings = append(detailFindings, installFailure(err))
@@ -157,13 +158,17 @@ func installedRows(scope projectscan.HomeScope) []row {
 				// details, as an unchecked file does.
 				unmatched, dropped := uncheckedDetails(details.Records), 0
 				if unmatched == 0 && len(installs) > 0 {
-					// Cargo writes the two files one after the other, so .crates.toml is read again
-					// and the details are attached only when it is the file the packages came from.
+					// Cargo writes the two files one after the other, so each is read again, and the
+					// details are attached only when both are the files the packages and the details
+					// came from.
 					switch {
 					case !scope.Continue():
 						stopped = true
-					case !sameFile(recordData, recordRead, home, owner):
+					case !sameFile(installRecordFile, recordData, recordRead, home, owner):
 						findings = append(findings, projectscan.Warning{Code: warnInstallRecordChanged})
+					case !sameFile(installDetailsFile, detailsData, detailsRead, home, owner):
+						detailFindings = append(detailFindings,
+							projectscan.Warning{Code: warnInstallRecordChanged})
 					default:
 						unmatched, dropped = matchDetails(installs, details.Records)
 					}
@@ -194,10 +199,10 @@ func installedRows(scope projectscan.HomeScope) []row {
 	return rows
 }
 
-// sameFile reports whether reading .crates.toml again gives the bytes the first read did, data,
-// and fails or succeeds as it did, read.
-func sameFile(data []byte, read bool, home, owner string) bool {
-	again, err := fsscan.ReadProjectFile(home, cargoHomeDir, installRecordFile,
+// sameFile reports whether reading an install record again gives the bytes the first read did,
+// data, and fails or succeeds as it did, read.
+func sameFile(file string, data []byte, read bool, home, owner string) bool {
+	again, err := fsscan.ReadProjectFile(home, cargoHomeDir, file,
 		seams.ReadOpts(maxInstallRecordSize, owner))
 	return (err == nil) == read && bytes.Equal(again, data)
 }
