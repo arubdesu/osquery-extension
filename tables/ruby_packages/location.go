@@ -76,16 +76,18 @@ func normalizeSuffix(remote string) string {
 // normalizeSuffix, is in the small set of forms this table reads without porting Gem::URI: a
 // lowercase `http://` or `https://`, optional user information of plainUserChars and `:` before
 // one `@`, a host of ASCII letters, digits, `-` and `.`, an optional port of one or more digits,
-// and a path of modeledPathChars from a `/`, or `file:///` and such a path. Gem::URI parses each of
-// them into an absolute URI, with a host for http and https, and raises for none of them. Any other
-// remote is not decided, as Gem::URI raises for some of them by rules this table does not port.
+// and a path of modeledPathChars from a `/`, with each `%` before two hexadecimal digits, which
+// RFC3986_Parser reads as an escape in a path segment, or `file:///` and such a path. Gem::URI
+// parses each of them into an absolute URI, with a host for http and https, and raises for none of
+// them. Any other remote is not decided, as Gem::URI raises for some of them by rules this table
+// does not port.
 func gemRemoteModeled(remote string) bool {
 	scheme, rest, found := strings.Cut(remote, "://")
 	if !found {
 		return false
 	}
 	authority, path, hasPath := strings.Cut(rest, "/")
-	if !hasPath || strings.Trim(path, modeledPathChars) != "" {
+	if !hasPath || strings.Trim(path, modeledPathChars) != "" || !plainEscapes(path) {
 		return false
 	}
 	switch scheme {
@@ -109,17 +111,20 @@ func gemRemoteModeled(remote string) bool {
 // gitRemoteModeled reports whether a GIT remote is in the forms this table reads, where
 // URICredentialsFilter.credential_filtered_uri either finds the file, or Gem::URI parses the remote
 // into a Generic, HTTP, HTTPS or File URI or raises the InvalidURIError it rescues, so it never
-// raises: a path with no colon, git's scp-like form with an `@` before the first colon, a single
-// letter and a colon, which is a Windows drive, git's scp-like `host:path` with no user, whose host
-// of ASCII letters, digits, `-` and `.` Gem::URI either reads as a scheme with no class of its own,
-// which makes a Generic URI, or refuses as a scheme with the InvalidURIError the filter rescues, or a
-// lowercase http, https, ssh, git or file scheme and `://`. A host that names a scheme Gem::URI has
+// raises: a path with no colon or with a `/` before its first colon, which Gem::URI reads as a
+// relative reference with no scheme or refuses with InvalidURIError, git's scp-like form with an
+// `@` before the first colon, a single letter and a colon, which is a Windows drive, git's
+// scp-like `host:path` with no user, whose host of ASCII letters, digits, `-` and `.` Gem::URI
+// either reads as a scheme with no class of its own, which makes a Generic URI, or refuses as a
+// scheme with the InvalidURIError the filter rescues, or a lowercase http, https, ssh, git or file
+// scheme and `://`. A host that names a scheme Gem::URI has
 // a class for, in any case, is not read, as some of those classes raise other errors, such as
 // MailTo's InvalidComponentError for `mailto:`, which the filter does not rescue. Any other remote
 // is not decided.
 func gitRemoteModeled(remote string) bool {
 	colon := strings.IndexByte(remote, ':')
-	if colon < 0 || strings.Contains(remote[:colon], "@") || (colon == 1 && isLetter(remote[0])) {
+	if localPath(remote) || strings.Contains(remote[:colon], "@") ||
+		(colon == 1 && isLetter(remote[0])) {
 		return true
 	}
 	if host := remote[:colon]; host != "" && strings.Trim(host, modeledHostChars) == "" &&
@@ -147,18 +152,26 @@ func asciiOnly(text string) bool {
 	return true
 }
 
+// localPath reports whether git reads a remote as a local path rather than an scp-like address:
+// one with no colon, or with a `/` before its first colon (url_is_local_not_ssh in git's path.c).
+func localPath(remote string) bool {
+	colon := strings.IndexByte(remote, ':')
+	slash := strings.IndexByte(remote, '/')
+	return colon < 0 || (slash >= 0 && slash < colon)
+}
+
 // modeledPathChars are the characters of a path in the forms gemRemoteModeled reads, and
 // modeledHostChars a host's there and in git's scp-like form with no user that gitRemoteModeled
 // reads.
 const (
-	modeledPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~.-+/$"
+	modeledPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~.-+/$%"
 	modeledHostChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-."
 )
 
 // gitLocation reads a GIT section's remote: an http, https, ssh or git URL, or the scp-like
 // `user@host:path` git reads as ssh, in the allowlist, has its host, and the scp-like `host:path`
-// with no user is unchecked, and a local repository, a path with no colon or a `file:///` URL in
-// the allowlist, has none. A file URL with an authority or outside the allowlist is unchecked, with
+// with no user is unchecked, and a local repository, a path with no colon or with a `/` before its
+// first colon, or a `file:///` URL in the allowlist, has none. A file URL with an authority or outside the allowlist is unchecked, with
 // its user information checked as for any URL. A remote is read as a URL only when its first colon
 // starts `://` and no `@` comes before it, so the user of a remote with an `@` before its first
 // colon, as in `alice@host:http://repo.git` or `alice@host://repo.git`, is checked as the scp-like
@@ -166,10 +179,10 @@ const (
 // credential format is counted as dropped.
 func gitLocation(remote string) (host string, dropped, unchecked bool) {
 	dropped = !credentialFree(remote) || strings.Contains(remote, "?")
-	colon := strings.IndexByte(remote, ':')
-	if colon < 0 {
+	if localPath(remote) {
 		return "", dropped, false
 	}
+	colon := strings.IndexByte(remote, ':')
 	if strings.HasPrefix(remote[colon:], "://") && !strings.Contains(remote[:colon], "@") {
 		user, hasPassword := urlUserinfo(remote)
 		dropped = dropped || hasPassword || (user != "" && user != "git")
