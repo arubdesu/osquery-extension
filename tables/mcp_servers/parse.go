@@ -156,6 +156,12 @@ func extractEnvelope(raw []byte) (envelopeEntries, int, error) {
 func decodeInto(out map[string]rawServerEntry, in map[string]json.RawMessage) int {
 	skipped := 0
 	for name, value := range in {
+		// An empty name is not a server this table can list: every pass reads a row with no
+		// name as a diagnostic, so it would publish as complete and escape the merge.
+		if name == "" {
+			skipped++
+			continue
+		}
 		var entry rawServerEntry
 		if err := json.Unmarshal(value, &entry); err != nil {
 			skipped++

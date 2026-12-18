@@ -1742,3 +1742,49 @@ func TestACancellationBetweenSourcesShadowsEarlierServers(t *testing.T) {
 		})
 	}
 }
+
+// TestAnEmptyServerNameIsSkipped: a declaration keyed by an empty name was published as a row
+// with no server name and scan_complete = 1, which the plugin merge then took for a diagnostic,
+// so a later definition did not replace it and an unread bundle after it did not shadow it. An
+// empty name is now a skipped entry, so its source reports parse_failed when nothing else in it
+// decodes, and entries_skipped beside a healthy sibling, whose row reads scan_complete = 0.
+func TestAnEmptyServerNameIsSkipped(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"),
+		`{"mcpServers":{"":{"command":"hello"},"ok":{"command":"ok"}}}`)
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[{"":{"command":"hello"}},{"":{"command":"world"}},"./b.mcpb"]}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	type finding struct {
+		code warnCode
+		file string
+	}
+	found := map[finding]int{}
+	var healthy *Server
+	rows := discoverForTest("alice", home)
+	for i, row := range rows {
+		switch {
+		case row.rawName == "ok":
+			healthy = &rows[i]
+		case row.Command != "":
+			t.Errorf("row %q with command %q listed, want no row for an empty name",
+				row.ServerName, row.Command)
+		case row.ServerName == "" && !row.Warning.empty():
+			found[finding{row.Warning.Code, filepath.Base(row.SourcePath)}] += max(row.Warning.Count, 1)
+		}
+	}
+	for key, want := range map[finding]int{
+		{warnEntriesSkipped, ".mcp.json"}: 1,
+		{warnParseFailed, "plugin.json"}:  2,
+	} {
+		if found[key] != want {
+			t.Errorf("%s about %s: %d, want %d; found %v", key.code, key.file, found[key], want, found)
+		}
+	}
+	if healthy == nil || healthy.ScanComplete {
+		t.Errorf("ok = %+v, want listed with scan_complete = 0", healthy)
+	}
+}

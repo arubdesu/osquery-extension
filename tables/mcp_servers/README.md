@@ -379,7 +379,7 @@ A user whose scan fell short. Some of the user's configuration is not listed, an
 | `source_unreadable` | this configuration file could not be read, so any servers it declares are not listed | `reason=` |
 | `source_too_large` | this configuration file is larger than the limit this scan reads, so the servers it declares are not listed | `limit=` |
 | `parse_failed` | this configuration file could not be parsed, so the servers it declares are not listed | TOML: `line=` and `key=`; JSON: `offset=`, with `shape=value_has_the_wrong_type`, `key=` and `value=` for a value of the wrong type; otherwise `shape=` |
-| `entries_skipped` | server entries in this file could not be decoded and are not listed | `count=` |
+| `entries_skipped` | server entries in this file could not be decoded, or have an empty name under `mcpServers` or `servers`, and are not listed | `count=` |
 | `plugin_declaration_shadowed` | a higher-precedence declaration for this server could not be read, so this definition may not be the one the client loads | none |
 
 **Descriptive: `scan_complete` is unchanged.** These describe what the table reads, or a field left empty on a server that is still listed. The column drops, `env_*`, `identity_dropped`, `unknown_launcher_option` and the two plugin-selection codes sit on the server row they describe. The recorded-project codes are rows of their own, and their sentences start with "recorded project".
