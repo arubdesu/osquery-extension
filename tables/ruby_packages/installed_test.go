@@ -389,6 +389,39 @@ func TestAStopBetweenSpecificationDirectoriesLeavesTheGemsIncomplete(t *testing.
 	}
 }
 
+// TestASystemDirectoryCutShortKeepsItsDiagnostics: the system row cap leaves out the gem rows of
+// the directory it stops in, and keeps that directory's diagnostic rows, such as a gem
+// specification with no stub line, before the truncation row.
+func TestASystemDirectoryCutShortKeepsItsDiagnostics(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
+	}
+	t.Cleanup(func() { systemRoots, maxSystemRows = func() []systemRoot { return nil }, maxRows })
+	root := filepath.Join(systemTempDir(t), "Gems")
+	installGem(t, filepath.Join(root, "2.6.0"), "a", "1.0", "ruby", false, false)
+	installGem(t, filepath.Join(root, "2.6.0"), "b", "1.0", "ruby", false, false)
+	testutil.WriteFile(t, filepath.Join(root, "2.6.0", specDir, "c-1.0.gemspec"), "Gem::Specification.new\n")
+	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
+	maxSystemRows = 1
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
+	var codes []warnCode
+	listed := 0
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			listed++
+		} else {
+			codes = append(codes, r.Warning.Code)
+		}
+		if r.ScanComplete {
+			t.Errorf("row %+v is complete", r)
+		}
+	}
+	if want := []warnCode{warnGemspecStubMissing, warnSystemRowsTruncated}; listed != 1 ||
+		!reflect.DeepEqual(codes, want) {
+		t.Errorf("%d gems, findings %v, want 1 gem and %v", listed, codes, want)
+	}
+}
+
 // TestSystemDirectoriesCutShortAreIncomplete: the kept rows of the directory the system row cap
 // stops in are incomplete, and so are the rows of a directory whose path gem_dir does not report,
 // which a ruby_gem_dir_not_reported row reports.
@@ -609,6 +642,49 @@ func TestReadingStopsPastTheOutputCaps(t *testing.T) {
 		}
 		if listed != 2 {
 			t.Errorf("%s: %d gems read, want 2, the first past the cap of 1", name, listed)
+		}
+	}
+}
+
+// TestNothingIsProbedPastTheOutputCaps: once a gem directory's rows take a home or a project past
+// the query's row cap, no later root or base is probed or listed to find another gem directory.
+func TestNothingIsProbedPastTheOutputCaps(t *testing.T) {
+	saved, savedSeams := collectCaps, seams
+	t.Cleanup(func() { collectCaps, seams = saved, savedSeams })
+	collectCaps.Rows = 1
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, abi := range []string{"3.3.0", "3.4.0"} {
+		installGem(t, filepath.Join(home, ".gem", "ruby", abi), "a", abi, "ruby", false, false)
+		installGem(t, filepath.Join(home, "app", "vendor", "bundle", "ruby", abi), "a", abi, "ruby",
+			false, false)
+	}
+	installGem(t, filepath.Join(home, ".local", "share", "gem", "ruby", "3.4.0"), "b", "1.0", "ruby",
+		false, false)
+	installGem(t, filepath.Join(home, "app", ".bundle", "ruby", "3.4.0"), "b", "1.0", "ruby", false,
+		false)
+	var probed []string
+	seams.ProbeProject = func(base, rel string) error {
+		probed = append(probed, rel)
+		return savedSeams.ProbeProject(base, rel)
+	}
+	homeScope := projectscan.HomeScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Wanted: func(string) bool { return true }, Continue: func() bool { return true }}
+	projectScope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Continue: func() bool { return true }}
+	projectScope.Project.Abs, projectScope.Project.Rel = filepath.Join(home, "app"), "app"
+	for name, testCase := range map[string]struct {
+		read  func() []row
+		after string
+	}{
+		"home":    {func() []row { return installedHomeRows(homeScope) }, filepath.Join(".local", "share")},
+		"project": {func() []row { return installedProjectRows(projectScope) }, filepath.Join("app", ".bundle", "ruby")},
+	} {
+		probed = nil
+		testCase.read()
+		for _, rel := range probed {
+			if strings.HasPrefix(rel, testCase.after) {
+				t.Errorf("%s: probed %s past the cap", name, rel)
+			}
 		}
 	}
 }
@@ -1120,6 +1196,52 @@ func TestAnExtensionsDirectoryReportedRefusedIsNotReadAsAbsent(t *testing.T) {
 	}
 	if item := items[0]; item.entry.Name != "json" || item.entry.ExtensionBuilt != "" || item.complete {
 		t.Errorf("item %+v, want json with extension_built NULL, incomplete", item)
+	}
+}
+
+// TestADefaultSpecDirInsideAReportedRefusalIsNotProbed: a directory whose refusal a gem
+// directory's extension lookup reported, read later as a BUNDLE_PATH gem directory's
+// specifications, is not entered: specifications/default inside it is not probed, and no second
+// row is added about it.
+func TestADefaultSpecDirInsideAReportedRefusalIsNotProbed(t *testing.T) {
+	gemDir := filepath.Join("vendor", "bundle")
+	extensions := filepath.Join(gemDir, extensionsDir)
+	refused := filepath.Join(extensions, specDir)
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		gemfileLockFile:  minimalLock("rack", "3.0.0"),
+		bundleConfigFile: "---\nBUNDLE_PATH: \"" + filepath.ToSlash(extensions) + "\"\n"})
+	installGem(t, filepath.Join(project, gemDir), "json", "2.7.0", "ruby", true, false)
+	testutil.WriteFile(t, filepath.Join(project, refused, "default", "psych-5.1.0.gemspec"),
+		gemspec("psych", "5.1.0", "ruby", false))
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	var inside []string
+	seams.ProbeProject = func(base, rel string) error {
+		switch {
+		case rel == filepath.Join("web", refused):
+			return fsscan.ErrNetworkFilesystem
+		case strings.HasPrefix(rel, filepath.Join("web", refused)+string(filepath.Separator)):
+			inside = append(inside, rel)
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if len(inside) > 0 {
+		t.Errorf("probed %v inside the refused directory", inside)
+	}
+	if got := packages(rows); !reflect.DeepEqual(got, []string{"json@2.7.0-ruby specifications",
+		"rack@3.0.0-ruby Gemfile.lock"}) {
+		t.Errorf("packages = %v", got)
+	}
+	var about []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			about = append(about, r["gem_dir"]+" "+r["source_file"])
+		}
+	}
+	if want := []string{filepath.Join(project, gemDir) + " " + specDir}; !reflect.DeepEqual(about, want) {
+		t.Errorf("findings about %v, want %v", about, want)
 	}
 }
 

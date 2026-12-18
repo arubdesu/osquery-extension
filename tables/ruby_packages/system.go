@@ -128,7 +128,8 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 			abs := filepath.Join(base, dir)
 			unreported := publishedSystemDir(abs) == ""
 			start := len(rows)
-			for _, r := range gemRows(items, "", abs) {
+			gems := gemRows(items, "", abs)
+			for index, r := range gems {
 				r.Entry.SystemDir = true
 				r.ScanComplete = r.ScanComplete && !unreported
 				if r.Entry.Listed() {
@@ -143,8 +144,16 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 						limit = collectCaps.Bytes
 					}
 					if limit > 0 {
-						for index := start; index < len(rows); index++ {
-							rows[index].ScanComplete = false
+						for kept := start; kept < len(rows); kept++ {
+							rows[kept].ScanComplete = false
+						}
+						// The directory's diagnostic rows past the cap are kept, as the scan keeps
+						// diagnostics whatever the caps, and only its gem rows are left out.
+						for _, rest := range gems[index:] {
+							if !rest.Entry.Listed() {
+								rest.Entry.SystemDir, rest.ScanComplete = true, false
+								rows = append(rows, rest)
+							}
 						}
 						if unreported && len(rows) > start {
 							rows = append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},

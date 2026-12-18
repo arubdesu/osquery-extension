@@ -369,14 +369,18 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 			}
 			return incomplete(items), true
 		}
+		if !listed && source == specDir {
+			// specifications/default is inside specifications, so when specifications is not
+			// listed, as absent, or refused whether or not its refusal was reported before,
+			// specifications/default is not probed, which would open a path in the refused
+			// directory, and the finding about specifications covers it.
+			if finding != nil {
+				items = append(items, gemItem{source: source, warning: *finding})
+			}
+			return items, false
+		}
 		if finding != nil {
 			findings = append(findings, *finding)
-			if source == specDir {
-				// specifications/default is inside the refused directory, so it is not probed,
-				// which would open a path there, and the finding about specifications covers it.
-				items = append(items, gemItem{source: source, warning: *finding})
-				return items, false
-			}
 		}
 		var names []string
 		var truncated bool
@@ -813,7 +817,9 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 			gems := gemRows(items, abs, abs)
 			count.add(gems)
 			rows = append(rows, gems...)
-			if halted {
+			// Past a cap, no other gem directory is read, so no other root or base is probed or
+			// listed to find one.
+			if halted || count.full() {
 				return rows
 			}
 		}
@@ -1023,7 +1029,9 @@ func installedProjectRows(scope projectscan.ProjectScope) []row {
 			gems := gemRows(items, "", abs)
 			count.add(gems)
 			rows = append(rows, gems...)
-			if halted {
+			// Past a cap, no other gem directory is read, so no other root or base is probed or
+			// listed to find one.
+			if halted || count.full() {
 				return rows
 			}
 		}
