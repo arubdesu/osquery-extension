@@ -117,6 +117,9 @@ type parseResult struct {
 	ValueLimit int
 	// records are the lock file's package records, which the manifests are matched to.
 	records []cargoRecord
+	// checksumWork counts the `[metadata]` keys and records assignChecksums visits in its
+	// format 1 matching, which the tests bound to show the work is linear.
+	checksumWork int
 	// recordsUnread is true when a package record is written as an array, which is not read.
 	recordsUnread bool
 	// manifestData is a Cargo.toml as read, parsed only beside a lock file, and manifestPresent

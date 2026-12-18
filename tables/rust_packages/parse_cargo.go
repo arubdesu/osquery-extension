@@ -707,7 +707,12 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 		}
 	}
 	assigned := make(map[int]checksumFor)
+	// ambiguousNames and ambiguousVersions are the names, and the names and versions, of keys
+	// matched by rules that depend on the workspace. The records they may name are marked in one
+	// pass after the keys, so the work is linear in records and keys.
+	ambiguousNames, ambiguousVersions := make(map[string]bool), make(map[string]bool)
 	for _, key := range keys {
+		result.checksumWork++
 		id := key.id
 		// lookup_id finds no package for a key whose name, or name and version, no record has,
 		// so Cargo skips the key whatever its source.
@@ -718,10 +723,10 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			// lookup_id can name only a record with the key's name, and its version when the key
 			// has one, so only those records' checksums depend on the workspace. A file this
 			// function reaches is format 1 in every reading, so the key does not change the format.
-			for index, record := range records {
-				if record.name == id.name && (!id.hasVersion || record.version == id.version) {
-					checksums[index].unknown = true
-				}
+			if id.hasVersion {
+				ambiguousVersions[id.name+"\x00"+id.version] = true
+			} else {
+				ambiguousNames[id.name] = true
 			}
 			continue
 		}
@@ -739,6 +744,14 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			found = checksumFor{recorded: true, value: key.value}
 		}
 		assigned[matches[0]] = found
+	}
+	if len(ambiguousNames) > 0 || len(ambiguousVersions) > 0 {
+		for index, record := range records {
+			result.checksumWork++
+			if ambiguousNames[record.name] || ambiguousVersions[record.name+"\x00"+record.version] {
+				checksums[index].unknown = true
+			}
+		}
 	}
 	result.ChecksumsIgnored = slices.ContainsFunc(checksums, func(checksum checksumFor) bool {
 		return checksum.unknown

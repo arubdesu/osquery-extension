@@ -1,6 +1,7 @@
 package rust_packages
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"strconv"
@@ -370,6 +371,36 @@ func TestMetadataChecksums(t *testing.T) {
 	result = parseText(plain("idna", "1.0.3") + "[metadata]\n\"checksum idna 1.0.3\" = \"" + testChecksum + "\"\n")
 	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || idna.ChecksumUnknown || idna.LockfileVersion != "2" {
 		t.Errorf("a short key: %+v, want every checksum discarded", result)
+	}
+}
+
+// TestAmbiguousMetadataKeysAreLinear: keys lookup_id matches by rules that depend on the
+// workspace, three path keys for each of many registry packages, leave every package's checksum
+// unknown, and assigning checksums visits each key and each record at most once, rather than every
+// record for each key.
+func TestAmbiguousMetadataKeysAreLinear(t *testing.T) {
+	const packages = 300
+	var lock, metadata strings.Builder
+	for index := range packages {
+		name := fmt.Sprintf("p%05d", index)
+		lock.WriteString(strings.Replace(registryPackage(name, "1.0.0"), "checksum = \""+testChecksum+"\"\n", "", 1))
+		for path := range 3 {
+			fmt.Fprintf(&metadata, "\"checksum %s 1.0.0 (path+file:///x%d)\" = \"%s\"\n", name, path, testChecksum)
+		}
+	}
+	result := parseText(lock.String() + "[metadata]\n" + metadata.String())
+	if len(result.Entries) != packages || !result.ChecksumsIgnored {
+		t.Fatalf("entries = %d, ignored = %v, want %d and checksums ignored", len(result.Entries),
+			result.ChecksumsIgnored, packages)
+	}
+	for _, entry := range result.Entries {
+		if !entry.ChecksumUnknown || entry.ChecksumRecorded {
+			t.Fatalf("%s: %+v, want its checksum unknown", entry.Name, entry)
+		}
+	}
+	if keys := 3 * packages; result.checksumWork > keys+packages {
+		t.Errorf("checksum work = %d, want at most %d for %d keys and %d records", result.checksumWork,
+			keys+packages, keys, packages)
 	}
 }
 
