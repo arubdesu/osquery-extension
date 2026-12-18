@@ -1584,14 +1584,21 @@ func TestAnEdgeWithNoSourceNamesThePathPackage(t *testing.T) {
 	if !lock.related || got["idna@1.0.3"] != "direct_root/prod" {
 		t.Fatalf("rows = %v, findings = %v, want relationships", got, lock.manifestFindings)
 	}
+	pathRows, registryRows := 0, 0
 	for _, entry := range lock.Entries {
-		want := "indirect"
-		if entry.Name == "serde" && entry.Host == "" {
-			want = "direct_root"
+		switch {
+		case entry.Name != "serde":
+		case entry.Kind == "local" && entry.Host == "" && entry.Relationship == "direct_root":
+			pathRows++
+		case entry.Kind == "remote" && entry.Host == "github.com" && entry.Relationship == "indirect":
+			registryRows++
+		default:
+			t.Errorf("%+v, want the path serde direct_root or the registry serde indirect", entry)
 		}
-		if entry.Name == "serde" && entry.Relationship != want {
-			t.Errorf("%+v, want %s", entry, want)
-		}
+	}
+	if pathRows != 1 || registryRows != 1 {
+		t.Errorf("%d path serde rows and %d registry serde rows, want one of each: %+v", pathRows, registryRows,
+			lock.Entries)
 	}
 	twoPaths := cargoLock(lockPackage("app", "0.1.0", "", "idna", "serde 1.0.200"),
 		lockPackage("idna", "1.0.3", cratesIO, "serde 1.0.200 ("+cratesIO+")"),
