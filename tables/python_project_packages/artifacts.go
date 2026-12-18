@@ -318,9 +318,13 @@ func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool)
 // package from an index, with no source type or the type `legacy`, has kinds, read from its files
 // list (poetryFilesArtifacts). A package with no files list of its own takes its name's
 // [metadata.files] list in lock-version 1.0 and 1.1, which is read only when one record has that
-// name, as the list holds the files of every version of the name. A git, directory, file or url
-// source has none, which is not a withheld value. Any other type is withheld. A source whose type
-// is not a string, whose location is already withheld, gives none.
+// name, as the list holds the files of every version of the name. A `legacy` source without a
+// `reference` that is a string other than empty is withheld, as Poetry's chooser looks up the
+// source by that name (`assert package.source_reference is not None` and `name.lower()` in
+// `Chooser._get_repository` and `RepositoryPool._get_prioritized_repository`) and fails without
+// one. A git, directory, file or url source has none, which is not a withheld value. Any other
+// type is withheld. A source whose type is not a string, whose location is already withheld,
+// gives none.
 func poetryArtifacts(table map[string]any, source poetryPackageSource, typed bool,
 	cache *poetrySharedFiles, name, version string) (artifactKinds, bool) {
 	switch {
@@ -329,7 +333,13 @@ func poetryArtifacts(table map[string]any, source poetryPackageSource, typed boo
 	case source.kind == "git" || source.kind == "directory" || source.kind == "file" ||
 		source.kind == "url":
 		return 0, false
-	case source.kind != "" && source.kind != "legacy":
+	case source.kind == "legacy":
+		// poetrySource reads `resolved_reference` over `reference`, so the table is read here.
+		fields, _ := table["source"].(map[string]any)
+		if reference, isText := fields["reference"].(string); !isText || reference == "" {
+			return 0, true
+		}
+	case source.kind != "":
 		return 0, true
 	}
 	files, present := table["files"]
