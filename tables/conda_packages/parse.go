@@ -829,10 +829,14 @@ func percentDecodeRaises(text string) bool {
 // for a host other than localhost, a UNC path starting with `//` or `\\`, a backslash, a
 // drive-relative form such as `C:foo` or `file:///C:foo`, and a relative path such as `./x` or
 // `~/x`. A path in one of those forms with a byte localPathSafe does not accept is undecided, see
-// localChannelUnsafe.
+// localChannelUnsafe. A path with `/t/` is not local either: conda builds a channel from a local
+// path with path_to_url and from a file URL with Channel.from_url, and both reach
+// split_anaconda_token, which removes the first `/t/<token>` (conda/common/url.py at 26.11.0), so
+// `/t/tok@example.com/a` is read as a channel on the host example.com with a token, and
+// `file:///t/tok` as `https://file`.
 func localChannel(channel string) bool {
 	path, isLocal := localChannelPath(channel)
-	return isLocal && localPathSafe(path)
+	return isLocal && !strings.Contains(channel, "/t/") && localPathSafe(path)
 }
 
 // localChannelUnsafe reports whether a channel is in a form localChannel accepts but for a byte

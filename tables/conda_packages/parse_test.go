@@ -1139,6 +1139,25 @@ func TestALocalPathOutsideTheSafeBytesIsUndecided(t *testing.T) {
 	}
 }
 
+// TestALocalChannelWithATokenPathIsWithheld: conda's split_anaconda_token removes the first
+// `/t/<token>` from a local path or file URL channel, so such a channel is not read as local and
+// is withheld and counted, leaving the record's environment incomplete, rather than listed as a
+// decided local channel.
+func TestALocalChannelWithATokenPathIsWithheld(t *testing.T) {
+	for _, channel := range []string{"/t/tok", "/t/tok@example.com/a", "/a/t/tok/b", "C:/t/tok/a",
+		"file:///t/tok", "file:///t/", "file:///t/tok@example.com/a", "file:///a/t/tok/b",
+		"file:///C:/t/tok/a"} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"` + channel + `"`})))
+		if got.outcome != recordListed || got.entry.Channel != "" ||
+			(got.droppedValues == 0 && !got.undecided) {
+			t.Errorf("channel %s: %+v, want listed with the channel withheld and counted", channel, got)
+		}
+	}
+	if !localChannel("/home/alice/t") || !localChannel("/home/alice/tt/conda-bld") {
+		t.Errorf("localChannel refuses a path with no /t/ segment")
+	}
+}
+
 // TestARecordJSONLoadsDecodesOtherwiseIsUndecided: conda passes a record's bytes to json.loads,
 // which decodes UTF-16 and UTF-32, with or without a byte order mark, and UTF-8 with encoded
 // surrogates, so such a record is undecided rather than unparsed, and is not decoded.
