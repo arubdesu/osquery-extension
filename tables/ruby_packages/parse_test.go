@@ -670,6 +670,10 @@ func TestAContentAddressedChecksumOutsideThePlainCaseIsWithheld(t *testing.T) {
 			"CONTENT ADDRESSES\n" + address("nokogiri", "12345678", nokoSum) +
 			"\nCHECKSUMS\n  nokogiri (1.16.0-x86_64-linux) " + otherSum + "\n",
 			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -"},
+		"a CHECKSUMS line beside an address with none": {gemSection("    nokogiri (1.16.0-x86_64-linux)") +
+			"CONTENT ADDRESSES\n  nokogiri (1.16.0-x86_64-linux) 12345678 abi=3.4\n" +
+			"\nCHECKSUMS\n  nokogiri (1.16.0-x86_64-linux) " + nokoSum + "\n",
+			"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -"},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if got := briefs(result); !reflect.DeepEqual(got, []string{testCase.want}) || result.DroppedValues != 1 {
@@ -703,6 +707,21 @@ func TestAContentAddressedChecksumOutsideThePlainCaseIsWithheld(t *testing.T) {
 	}
 	if result := parseLockfile([]byte(atTheCap("deadbeef abi=3.3 sha256=notvalid"))); !result.Malformed {
 		t.Errorf("a checksum Bundler refuses past the cap: malformed %v, want malformed", result.Malformed)
+	}
+	// An address's checksum past the checksum cap may differ from the gem's CHECKSUMS line.
+	fillers := make([]string, maxRecordsPerFile-1)
+	for index := range fillers {
+		fillers[index] = "a" + strconv.Itoa(index) + "=x"
+	}
+	pastTheCap := gemSection("    filler (1.0.0)", "    nokogiri (1.16.0-x86_64-linux)") +
+		"CHECKSUMS\n  nokogiri (1.16.0-x86_64-linux) " + nokoSum + "\n  filler (1.0.0) " +
+		strings.Join(fillers, ",") + "\n\nCONTENT ADDRESSES\n" + address("nokogiri", "12345678", otherSum)
+	result = parseLockfile([]byte(pastTheCap))
+	want = []string{"filler@1.0.0-ruby - remote rubygems.org 1 -",
+		"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -"}
+	if got := briefs(result); !reflect.DeepEqual(got, want) || !result.RecordCapReached || result.DroppedValues != 2 {
+		t.Errorf("an address checksum past the cap: entries = %q, cap %v, %d dropped, want %q, cap, 2",
+			got, result.RecordCapReached, result.DroppedValues, want)
 	}
 }
 

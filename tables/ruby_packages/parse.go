@@ -859,9 +859,12 @@ func (parser *lockParser) finish() parseResult {
 				addressSets = append(addressSets, set)
 				addressChecksums = addressChecksums || set != nil
 			}
-			if spec.addressNamed && (addressChecksums || spec.replaced || spec.addressesShort) {
+			if spec.addressNamed && (addressChecksums || own != nil || spec.replaced ||
+				spec.addressesShort || parser.checksumsShort) {
 				// A content-addressed gem's checksum is reported only in the plain case, and is
-				// otherwise NULL and counted.
+				// otherwise NULL and counted: its own CHECKSUMS line beside an address with no
+				// checksum, or one the checksum cap may have left unkept, is not the checksum of
+				// the variant Bundler installs for that address.
 				checksum, unreported, plain := addressChecksum(own, addressSets,
 					spec.replaced || spec.addressesShort || parser.checksumsShort)
 				if plain {
