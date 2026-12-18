@@ -161,15 +161,19 @@ func defaultSystemLocations(goos string, programData func() (string, error)) (ro
 }
 
 // programDataLocations splits the ProgramData known folder, such as `C:\ProgramData` or
-// `D:\ProgramData`, into its drive's root and the all-users installation directories below it.
-// A folder that is not a path on a drive, such as a UNC path, is not read, and nothing is
-// returned.
+// `D:\ProgramData`, into its drive's root and the all-users installation directories below it:
+// the Windows installers' all-users default, `%ALLUSERSPROFILE%\<name>` with the installer's name
+// lowercased (default_prefix_all_users in constructor/winexe.py in conda/constructor at 3.18.0),
+// for Anaconda, Miniconda, Miniforge and Mambaforge, whose installer miniforge built for Windows
+// until its deprecation (MINIFORGE_NAME in .github/workflows/ci.yml in conda-forge/miniforge at
+// 24.9.2-0). A folder that is not a path on a drive, such as a UNC path, is not read, and nothing
+// is returned.
 func programDataLocations(dir string) (root string, rels []string) {
 	if len(dir) < 3 || !windowsDrive(dir) || dir[2] != '\\' {
 		return "", nil
 	}
 	below := strings.Trim(dir[3:], `\`)
-	for _, name := range []string{"anaconda3", "miniconda3", "miniforge3"} {
+	for _, name := range []string{"anaconda3", "mambaforge", "miniconda3", "miniforge3"} {
 		if below == "" {
 			rels = append(rels, name)
 		} else {

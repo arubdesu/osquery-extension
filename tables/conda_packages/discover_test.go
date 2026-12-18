@@ -1746,9 +1746,11 @@ func TestANamedProjectAStopInterruptsGetsTheStop(t *testing.T) {
 // folder on whichever drive it is, and a folder that is not on a drive is not read.
 func TestProgramDataLocations(t *testing.T) {
 	for dir, want := range map[string][]string{
-		`D:\ProgramData`:      {`D:\`, `ProgramData\anaconda3`, `ProgramData\miniconda3`, `ProgramData\miniforge3`},
-		`C:\Data\Shared\`:     {`C:\`, `Data\Shared\anaconda3`, `Data\Shared\miniconda3`, `Data\Shared\miniforge3`},
-		`E:\`:                 {`E:\`, "anaconda3", "miniconda3", "miniforge3"},
+		`D:\ProgramData`: {`D:\`, `ProgramData\anaconda3`, `ProgramData\mambaforge`, `ProgramData\miniconda3`,
+			`ProgramData\miniforge3`},
+		`C:\Data\Shared\`: {`C:\`, `Data\Shared\anaconda3`, `Data\Shared\mambaforge`, `Data\Shared\miniconda3`,
+			`Data\Shared\miniforge3`},
+		`E:\`:                 {`E:\`, "anaconda3", "mambaforge", "miniconda3", "miniforge3"},
 		`\\server\share\data`: {""},
 		`C:ProgramData`:       {""},
 	} {
@@ -1768,8 +1770,8 @@ func TestAnUnresolvedProgramDataFolderIsAFinding(t *testing.T) {
 		t.Errorf("unresolved: %q, %q, %v, want no location and the error", root, rels, err)
 	}
 	resolved := func() (string, error) { return `D:\ProgramData`, nil }
-	if root, rels, err := defaultSystemLocations("windows", resolved); err != nil || root != `D:\` || len(rels) != 3 {
-		t.Errorf("resolved: %q, %q, %v, want three locations on D:", root, rels, err)
+	if root, rels, err := defaultSystemLocations("windows", resolved); err != nil || root != `D:\` || len(rels) != 4 {
+		t.Errorf("resolved: %q, %q, %v, want four locations on D:", root, rels, err)
 	}
 	if _, rels, err := defaultSystemLocations("linux", failed); err != nil || len(rels) == 0 {
 		t.Errorf("linux: %q, %v, want the /opt locations, ProgramData not asked", rels, err)
