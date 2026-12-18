@@ -55,12 +55,12 @@ type parseResult struct {
 	// no version.
 	Dropped int
 	// DroppedValues counts values withheld from a listed entry, once per entry for each kind: a
-	// remote with user information, a query or a known credential format, a checksum in a form
-	// this table does not report, and a BUNDLED WITH version it does not report.
+	// remote with user information, a GIT remote with a query, a known credential format, a
+	// checksum in a form this table does not report, and a BUNDLED WITH version it does not report.
 	DroppedValues int
-	// Unchecked counts listed entries whose source has a remote outside the URL allowlist, which
-	// Bundler's URI parser or git reads by rules this table does not port, so its host is withheld
-	// and Bundler may refuse the file.
+	// Unchecked counts listed entries whose source has a remote in the forms this table reads but
+	// outside the URL allowlist, which Bundler's URI parser or git reads by rules this table does
+	// not port, so its host is withheld.
 	Unchecked int
 	// UnreadLines counts the lines at the top level that are not a section Bundler 4.1.2 reads.
 	// Bundler skips them and the lines under them, and a later Bundler may read them.
