@@ -303,7 +303,9 @@ func TestWorkspaceMembers(t *testing.T) {
 		t.Errorf("an outside path dependency: verdict = %d, want unresolved", found.verdict)
 	}
 	standalone, _ := parseManifest([]byte(member("app", "[dependencies]\nlocal = { path = \"local\" }\n")))
-	if found := findMembers(standalone, memoryReader(files, nil, 100)); len(found.members) != 1 ||
+	withLocal := maps.Clone(files)
+	withLocal["local/Cargo.toml"] = member("local", "")
+	if found := findMembers(standalone, memoryReader(withLocal, nil, 100)); len(found.members) != 1 ||
 		found.members[0].dir != "." {
 		t.Errorf("a package with no [workspace] = %+v, want itself as the only member", found)
 	}
@@ -1283,7 +1285,7 @@ func TestDeclarationsMatchTheLockFile(t *testing.T) {
 		"an inherited requirement the version fails": {registry, pkg + "[dependencies]\nserde.workspace = true\n" +
 			"[workspace]\n[workspace.dependencies]\nserde = \"=1.0.219\"\n"},
 	} {
-		lock, got := related(t, test.lock, memoryReader(map[string]string{cargoManifestFile: test.manifest}, nil, 100))
+		lock, got := related(t, test.lock, memoryReader(pathPackages(test.manifest), nil, 100))
 		if lock.related || len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved {
 			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
 		}
@@ -1301,7 +1303,7 @@ func TestDeclarationsMatchTheLockFile(t *testing.T) {
 		"an inherited requirement": {registry, pkg + "[dependencies]\nserde.workspace = true\n[workspace]\n[workspace.dependencies]\nserde = \"=1.0.200\"\n",
 			"serde@1.0.200", "direct_root/prod"},
 	} {
-		lock, got := related(t, test.lock, memoryReader(map[string]string{cargoManifestFile: test.manifest}, nil, 100))
+		lock, got := related(t, test.lock, memoryReader(pathPackages(test.manifest), nil, 100))
 		if !lock.related || got[test.row] != test.want {
 			t.Errorf("%s: rows = %v, findings = %v, want %s %s", name, got, lock.manifestFindings, test.row, test.want)
 		}
@@ -1346,7 +1348,8 @@ func TestAnEdgeWithNoSourceNamesThePathPackage(t *testing.T) {
 	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna", "serde 1.0.200"),
 		lockPackage("idna", "1.0.3", cratesIO, "serde 1.0.200 ("+cratesIO+")"),
 		lockPackage("serde", "1.0.200", ""), registryPackage("serde", "1.0.200"))
-	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest,
+		"vendor/serde/Cargo.toml": "[package]\nname = \"serde\"\nversion = \"1.0.200\"\n"}, nil, 100))
 	if !lock.related || got["idna@1.0.3"] != "direct_root/prod" {
 		t.Fatalf("rows = %v, findings = %v, want relationships", got, lock.manifestFindings)
 	}
@@ -1414,7 +1417,8 @@ func TestDeclarationsThatNameOnePackageTwice(t *testing.T) {
 		"one name normalized": {"a-b = { package = \"dep\", path = \"dep\" }\n[dev-dependencies]\n" +
 			"a_b = { package = \"dep\", path = \"dep\" }\n", true},
 	} {
-		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: pkg + test.declarations}, nil, 100))
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: pkg + test.declarations,
+			"dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n"}, nil, 100))
 		if lock.related != test.related {
 			t.Errorf("%s: related = %v, rows = %v, findings = %v, want related = %v", name, lock.related, got,
 				lock.manifestFindings, test.related)
@@ -1471,5 +1475,49 @@ func TestMemberPathDependenciesSelectTheMember(t *testing.T) {
 		if !test.related && (len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved) {
 			t.Errorf("%s: findings = %v, want unresolved", name, lock.manifestFindings)
 		}
+	}
+}
+
+// pathPackages is a project with a root manifest and the manifests of the path packages `sub`
+// 0.1.0 and `serde` 1.0.200 beside it.
+func pathPackages(manifest string) map[string]string {
+	return map[string]string{cargoManifestFile: manifest,
+		"sub/Cargo.toml":   "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n",
+		"serde/Cargo.toml": "[package]\nname = \"serde\"\nversion = \"1.0.200\"\n"}
+}
+
+// TestPathDependenciesOfAWorkspaceOfOne: a path dependency of a root package with no [workspace]
+// selects the package in its directory's manifest, so an edge to another version of its name is
+// unresolved, and so is a dependency whose manifest is missing, has no package or another name,
+// inherits its version, is outside the project or is past the budget.
+func TestPathDependenciesOfAWorkspaceOfOne(t *testing.T) {
+	const root = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ndep = { path = \"dep\" }\n"
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "dep"), lockPackage("dep", "2.0.0", ""))
+	dep := func(body string) map[string]string {
+		return map[string]string{cargoManifestFile: root, "dep/Cargo.toml": body}
+	}
+	lock, got := related(t, lockData, memoryReader(dep("[package]\nname = \"dep\"\nversion = \"2.0.0\"\n"), nil, 100))
+	if !lock.related || got["dep@2.0.0"] != "direct_root/prod" {
+		t.Errorf("the manifest's version: rows = %v, findings = %v, want dep direct", got, lock.manifestFindings)
+	}
+	for name, test := range map[string]struct {
+		files  map[string]string
+		budget int
+	}{
+		"another version":      {dep("[package]\nname = \"dep\"\nversion = \"1.0.0\"\n"), 100},
+		"no manifest":          {map[string]string{cargoManifestFile: root}, 100},
+		"no package":           {dep("[workspace]\n"), 100},
+		"another name":         {dep("[package]\nname = \"other\"\nversion = \"2.0.0\"\n"), 100},
+		"an inherited version": {dep("[package]\nname = \"dep\"\nversion.workspace = true\n"), 100},
+		"past the budget":      {dep("[package]\nname = \"dep\"\nversion = \"2.0.0\"\n"), 0},
+	} {
+		lock, got := related(t, lockData, memoryReader(test.files, nil, test.budget))
+		if lock.related || got["dep@2.0.0"] != "/" {
+			t.Errorf("%s: rows = %v, findings = %v, want unresolved", name, got, lock.manifestFindings)
+		}
+	}
+	outside, _ := parseManifest([]byte("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ndep = { path = \"../dep\" }\n"))
+	if found := findMembers(outside, memoryReader(map[string]string{"../dep/Cargo.toml": "[package]\nname = \"dep\"\n"}, nil, 100)); found.verdict != manifestUnresolved {
+		t.Errorf("a path outside the project: %+v, want unresolved", found)
 	}
 }

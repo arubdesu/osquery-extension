@@ -77,7 +77,7 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 		if !decided {
 			return false
 		}
-		item := declaration{source: source, anyVersion: !dep.hasReq, version: dep.memberVersion,
+		item := declaration{source: source, anyVersion: !dep.hasReq, version: dep.targetVersion,
 			alias: aliasOf(dep)}
 		if dep.hasReq {
 			if item.comparators, decided = parseRequirement(dep.req); !decided {

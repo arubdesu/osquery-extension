@@ -93,9 +93,9 @@ type manifestDep struct {
 	// renamed is set for a dependency with a `package` key, its own or, for an inherited one,
 	// [workspace.dependencies]'s.
 	renamed bool
-	// memberVersion is the version of the workspace member a path dependency names, from the
-	// member's manifest, set by findMembers.
-	memberVersion string
+	// targetVersion is the version of the package a path dependency names, from the manifest in
+	// its directory, set by findMembers.
+	targetVersion string
 }
 
 // cargoManifest is what this table reads of a Cargo.toml.
@@ -579,14 +579,44 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 			return workspaceResult{verdict: manifestUnresolved}
 		}
 		// An inherited dependency or key needs a workspace, and Cargo refuses one without. A path
-		// dependency is checked as a member's is, though it is no member here.
-		for _, dep := range root.deps {
+		// dependency's path is checked as a member's is, though it is no member here, and its
+		// manifest is read for the package it names, as for a member's path dependency in add.
+		targets := map[string]cargoManifest{".": root}
+		for index, dep := range root.deps {
 			if dep.inherited {
 				return workspaceResult{verdict: manifestUnresolved}
 			}
-			if _, _, ok := resolvePath(reader.root, ".", dep.path); dep.hasPath && !ok {
+			if !dep.hasPath {
+				continue
+			}
+			target, outside, ok := resolvePath(reader.root, ".", dep.path)
+			if !ok || outside {
 				return workspaceResult{verdict: manifestUnresolved}
 			}
+			found, read := targets[target]
+			if !read {
+				if len(targets) > maxMembers {
+					return workspaceResult{verdict: manifestUnresolved}
+				}
+				if !reader.more() {
+					return workspaceResult{verdict: manifestUnresolved, stopped: true}
+				}
+				data, err := reader.read(filepath.Join(filepath.FromSlash(target), cargoManifestFile))
+				if err != nil {
+					return workspaceResult{verdict: manifestUnresolved}
+				}
+				var verdict manifestVerdict
+				if found, verdict = parseManifest(data); verdict != manifestRead {
+					return workspaceResult{verdict: manifestUnresolved}
+				}
+				targets[target] = found
+			}
+			// A version the dependency inherits is from a workspace this table does not read.
+			if !found.hasPackage || found.name != dep.pkg || found.versionInherited || found.version == "" {
+				return workspaceResult{verdict: manifestUnresolved}
+			}
+			dep.targetVersion = found.version
+			root.deps[index] = dep
 		}
 		if !packageResolved(root, cargoManifest{}) {
 			return workspaceResult{verdict: manifestUnresolved}
@@ -775,11 +805,11 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 			finder.verdict = manifestUnresolved
 			return false
 		}
-		dep.memberVersion = found.version
+		dep.targetVersion = found.version
 		if found.versionInherited {
-			dep.memberVersion = finder.root.workspaceVersion
+			dep.targetVersion = finder.root.workspaceVersion
 		}
-		if dep.memberVersion == "" {
+		if dep.targetVersion == "" {
 			finder.verdict = manifestUnresolved
 			return false
 		}
