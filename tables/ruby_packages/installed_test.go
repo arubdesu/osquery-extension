@@ -109,6 +109,28 @@ func TestListsGemsInstalledInAHome(t *testing.T) {
 	}
 }
 
+// TestListsTheDefaultGemDirectoriesOfOtherEngines: a version manager's JRuby installs into
+// `<prefix>/lib/ruby/gems/shared` and its TruffleRuby into `<prefix>/lib/gems`, their engines'
+// Gem.default_dir, and the gems of both are listed.
+func TestListsTheDefaultGemDirectoriesOfOtherEngines(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	jruby := filepath.Join(home, ".rbenv", "versions", "jruby-9.4.8.0", "lib", "ruby", "gems", "shared")
+	truffle := filepath.Join(home, ".rbenv", "versions", "truffleruby-25.0.0", "lib", "gems")
+	rvmTruffle := filepath.Join(home, ".rvm", "rubies", "truffleruby-25.0.0", "lib", "gems")
+	installGem(t, jruby, "rake", "13.0.0", "ruby", false, false)
+	installGem(t, truffle, "rack", "3.0.8", "ruby", false, false)
+	installGem(t, rvmTruffle, "json", "2.9.1", "ruby", false, false)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{
+		"json@2.9.1 specifications " + rvmTruffle + " ",
+		"rack@3.0.8 specifications " + truffle + " ",
+		"rake@13.0.0 specifications " + jruby + " ",
+	}
+	if got := installedRows(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Fatalf("installed = %v, warnings %v, want %v", got, warnings(rows), want)
+	}
+}
+
 // TestCountsGemSpecificationsNotRead: a specification with no stub line, one with a stub line
 // RubyGems raises an error reading and one with a value this table does not report are each
 // counted, and the directory's other gems are incomplete.

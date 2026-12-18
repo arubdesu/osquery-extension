@@ -27,7 +27,7 @@ import (
 //   - a Ruby built with its default prefix, `/usr/local/lib/ruby/gems/<ABI version>`
 //   - ruby-install run as root, `/opt/rubies/<ruby>-<version>` (ruby-install.sh at v0.10.2), which
 //     chruby reads too, and rvm's multi-user installation in /usr/local/rvm (scripts/initialize
-//     at 1.29.12)
+//     at 1.29.12), with TruffleRuby's `<prefix>/lib/gems` below each Ruby there as well
 //
 // A Linux distribution's packaged Ruby and gems are not read: the OS package tables list the
 // packages, and their gem directories are the distribution's own layout. A system directory is
@@ -59,8 +59,8 @@ func defaultSystemRoots() []systemRoot {
 	}
 	shared := []systemRoot{
 		{"/usr/local/lib/ruby/gems", []step{list(anyName)}},
-		{"/opt/rubies", append([]step{list(anyName)}, rubyPrefix...)},
-		{"/usr/local/rvm/rubies", append([]step{list(anyName)}, rubyPrefix...)},
+		{"/opt/rubies", []step{list(anyName), managedPrefix}},
+		{"/usr/local/rvm/rubies", []step{list(anyName), managedPrefix}},
 		{"/usr/local/rvm/gems", []step{list(anyName)}},
 	}
 	switch runtime.GOOS {

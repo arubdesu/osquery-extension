@@ -93,7 +93,7 @@ Gem directories are found at fixed paths, with a one-level listing where a compo
 | ruby-install, which chruby also reads | `.rubies/<ruby>-<version>/lib/ruby/gems/<ABI version>` | `ruby-install.sh`, ruby-install 0.10.2 |
 | rvm | `.rvm/rubies/<ruby>/lib/ruby/gems/<ABI version>` and `.rvm/gems/<ruby>[@<gemset>]` | `scripts/initialize`, rvm 1.29.12 |
 
-`<engine>` is read only when it is `ruby`, `jruby` or `truffleruby`, and an ABI or Ruby version directory only when it starts with three dot-separated numbers, so `~/.gem/specs`, RubyGems' cache of remote specifications, is not taken for a gem directory. A version manager root moved with an environment variable, such as `RBENV_ROOT`, `ASDF_DATA_DIR` or `MISE_DATA_DIR`, is not read, because the environment is a per-shell setting. Each row of a gem directory in a home has that directory as `project_path` as well as `gem_dir`, so `WHERE project_path = '<gem dir>'` reads that directory only.
+Below each version manager's Ruby prefix, every directory in `lib/ruby/gems` is read, which holds MRI's `<ABI version>` and JRuby's `shared` (`Gem.default_dir` in JRuby's `rubygems/defaults/jruby.rb` at 9.4.8.0), and `lib/gems` is read as one gem directory, TruffleRuby's, which has no ABI directory (`Gem.default_dir` in TruffleRuby's `rubygems/defaults/truffleruby.rb` at vm-25.0.0). A prefix without one of them is skipped without a row. `<engine>` is read only when it is `ruby`, `jruby` or `truffleruby`, and an ABI or Ruby version directory only when it starts with three dot-separated numbers, so `~/.gem/specs`, RubyGems' cache of remote specifications, is not taken for a gem directory. A version manager root moved with an environment variable, such as `RBENV_ROOT`, `ASDF_DATA_DIR` or `MISE_DATA_DIR`, is not read, because the environment is a per-shell setting. Each row of a gem directory in a home has that directory as `project_path` as well as `gem_dir`, so `WHERE project_path = '<gem dir>'` reads that directory only.
 
 ### Gem directories in a project
 
@@ -114,6 +114,8 @@ These are outside every home, at fixed paths, with a listing only where a compon
 | Linux | Homebrew's Ruby | the same paths in `/home/linuxbrew/.linuxbrew` |
 | macOS and Linux | a Ruby built with its default prefix | `/usr/local/lib/ruby/gems/<ABI version>` |
 | macOS and Linux | ruby-install run as root, and rvm's multi-user installation | `/opt/rubies/<ruby>/lib/ruby/gems/<ABI version>`, `/usr/local/rvm/rubies/<ruby>/lib/ruby/gems/<ABI version>` and `/usr/local/rvm/gems/<ruby>` |
+
+Below `/opt/rubies/<ruby>` and `/usr/local/rvm/rubies/<ruby>`, `lib/gems`, TruffleRuby's default gem directory, is read as well, as it is below a version manager's Ruby in a home.
 
 A Linux distribution's packaged Ruby and gems are not read: the OS package tables list the packages, and the directories are each distribution's own layout. Windows has no system gem directory this table reads.
 

@@ -22,7 +22,8 @@ import (
 //     (Gem.user_dir), or `~/.local/share/gem/...` when `~/.gem` is absent, which is also where
 //     chruby points GEM_HOME, with the full Ruby version (chruby.sh at v0.3.9)
 //   - in each home, the Rubies a version manager installs, each the prefix of its own default
-//     gem directory, `<prefix>/lib/ruby/gems/<ABI version>` (Gem.default_dir): rbenv's
+//     gem directory (Gem.default_dir), `<prefix>/lib/ruby/gems/<ABI version>` for MRI,
+//     `<prefix>/lib/ruby/gems/shared` for JRuby and `<prefix>/lib/gems` for TruffleRuby: rbenv's
 //     `~/.rbenv/versions/<version>` (libexec/rbenv and rbenv-prefix at v1.3.2), asdf's
 //     `~/.asdf/installs/ruby/<version>` (internal/config and internal/installs at v0.20.2),
 //     mise's `~/.local/share/mise/installs/ruby/<version>` (crates/mise-util/src/env.rs at
@@ -70,11 +71,13 @@ const (
 	maxExtensionDirs = 64
 )
 
-// step is one component of the path to gem directories: a fixed relative path, or a level whose
-// directories are listed and kept when keep accepts the name.
+// step is one component of the path to gem directories: a fixed relative path, a level whose
+// directories are listed and kept when keep accepts the name, or branches, each followed from the
+// same directory, so a directory listed before them is listed once.
 type step struct {
-	fixed string
-	keep  func(name string) bool
+	fixed    string
+	keep     func(name string) bool
+	branches [][]step
 }
 
 // The listing levels' name rules.
@@ -90,8 +93,15 @@ var (
 	fixed          = func(path string) step { return step{fixed: filepath.FromSlash(path)} }
 	// engineScope is `<engine>/<ABI version>`, Bundler.ruby_scope and Gem.user_dir's last two.
 	engineScope = []step{list(engineName), list(abiVersionName)}
-	// rubyPrefix is a Ruby's default gem directories below its prefix.
+	// rubyPrefix is a Ruby's default gem directories below its prefix: MRI's `<ABI version>` and
+	// JRuby's `shared` (Gem.default_dir in JRuby's rubygems/defaults/jruby.rb).
 	rubyPrefix = []step{fixed("lib/ruby/gems"), list(anyName)}
+	// truffleRubyPrefix is TruffleRuby's default gem directory below its prefix, which has no ABI
+	// directory (Gem.default_dir in TruffleRuby's rubygems/defaults/truffleruby.rb at vm-25.0.0).
+	truffleRubyPrefix = []step{fixed("lib/gems")}
+	// managedPrefix is the default gem directories below a version manager's Ruby prefix, of
+	// whichever engine it is.
+	managedPrefix = step{branches: [][]step{rubyPrefix, truffleRubyPrefix}}
 )
 
 // homeRoots are the paths to gem directories in each home.
@@ -106,11 +116,11 @@ func homeRoots() [][]step {
 	return [][]step{
 		under([]step{fixed(".gem")}, engineScope),
 		under([]step{fixed(".local/share/gem")}, engineScope),
-		under([]step{fixed(".rbenv/versions"), list(anyName)}, rubyPrefix),
-		under([]step{fixed(".asdf/installs/ruby"), list(anyName)}, rubyPrefix),
-		under([]step{fixed(".local/share/mise/installs/ruby"), list(anyName)}, rubyPrefix),
-		under([]step{fixed(".rubies"), list(anyName)}, rubyPrefix),
-		under([]step{fixed(".rvm/rubies"), list(anyName)}, rubyPrefix),
+		{fixed(".rbenv/versions"), list(anyName), managedPrefix},
+		{fixed(".asdf/installs/ruby"), list(anyName), managedPrefix},
+		{fixed(".local/share/mise/installs/ruby"), list(anyName), managedPrefix},
+		{fixed(".rubies"), list(anyName), managedPrefix},
+		{fixed(".rvm/rubies"), list(anyName), managedPrefix},
 		{fixed(".rvm/gems"), list(anyName)},
 	}
 }
@@ -184,6 +194,16 @@ func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, finding
 	stopped bool) {
 	if len(steps) == 0 {
 		return []string{rel}, nil, false
+	}
+	if steps[0].branches != nil {
+		for _, branch := range steps[0].branches {
+			found, more, halted := gemDirs(reader, rel, append(slices.Clip(branch), steps[1:]...))
+			dirs, findings = append(dirs, found...), append(findings, more...)
+			if halted {
+				return dirs, findings, true
+			}
+		}
+		return dirs, findings, false
 	}
 	if steps[0].keep == nil {
 		return gemDirs(reader, filepath.Join(rel, steps[0].fixed), steps[1:])
