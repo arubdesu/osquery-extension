@@ -606,7 +606,11 @@ func TestInstallDetailsListingFewerExecutables(t *testing.T) {
 		attempt := slices.Clone(installs)
 		details := parseInstallDetails([]byte(`{"installs":{"` + key + `":` + installInfo(bins, `"f"`, "debug") + `}}`))
 		unmatched, _ := matchDetails(attempt, details.Records)
-		if attempt[0].entry.Details != want || (unmatched == 1) == want {
+		wantUnmatched := 1
+		if want {
+			wantUnmatched = 0
+		}
+		if attempt[0].entry.Details != want || unmatched != wantUnmatched {
 			t.Errorf("record bins %s: details = %v, unmatched = %d, want details %v", bins,
 				attempt[0].entry.Details, unmatched, want)
 		}
@@ -627,7 +631,11 @@ func TestInstallDetailsMissingADroppedExecutable(t *testing.T) {
 		attempt := slices.Clone(installs)
 		details := parseInstallDetails([]byte(`{"installs":{"` + key + `":` + installInfo(bins, `"f"`, "debug") + `}}`))
 		unmatched, _ := matchDetails(attempt, details.Records)
-		if attempt[0].entry.Details != want || (unmatched == 1) == want {
+		wantUnmatched := 1
+		if want {
+			wantUnmatched = 0
+		}
+		if attempt[0].entry.Details != want || unmatched != wantUnmatched {
 			t.Errorf("record bins %.20s: details = %v, unmatched = %d, want details %v", bins,
 				attempt[0].entry.Details, unmatched, want)
 		}
