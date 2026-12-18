@@ -1,6 +1,7 @@
 package rust_packages
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -210,9 +211,9 @@ func markerIdentity(home, base string) (os.FileInfo, error) {
 	return file.Stat()
 }
 
-// extractionVerdict reads the Cargo.toml of an extracted package in base, and build.rs when the
-// manifest leaves the build script to it, and reports what they say, and whether the budget
-// stopped the reads.
+// extractionVerdict reads the Cargo.toml of an extracted package in base, and the build script
+// file when the manifest leaves the verdict to it, and reports what they say, and whether the
+// budget stopped the reads.
 func extractionVerdict(scope projectscan.ProjectScope, base, name, version string) (verdict buildVerdict, stopped bool) {
 	if !scope.Continue() {
 		return buildUnknown, true
@@ -222,40 +223,40 @@ func extractionVerdict(scope projectscan.ProjectScope, base, name, version strin
 	if err != nil {
 		return buildUnknown, false
 	}
-	verdict, needsBuildScript, links := manifestBuildVerdict(data, name, version)
-	if !needsBuildScript {
-		return verdict, false
+	manifest := manifestBuildVerdict(data, name, version)
+	if manifest.script == "" {
+		return manifest.verdict, false
 	}
 	if !scope.Continue() {
 		return buildUnknown, true
 	}
-	// Cargo takes build.rs beside the manifest as the build script when it is a file
-	// (normalize_build, `is_file`, which follows a link). Reading none of it, the size cap
-	// refuses any file with content, so a regular file is one either way.
-	_, err = fsscan.ReadProjectFile(scope.Home, base, buildScriptFile,
+	// Cargo takes the build script's file when it is a file (normalize_build, `is_file`, which
+	// follows a link, for build.rs, and the compiler's read for a path). Reading none of it, the
+	// size cap refuses any file with content, so a regular file is one either way.
+	_, err = fsscan.ReadProjectFile(scope.Home, base, filepath.FromSlash(manifest.script),
 		seams.ReadOpts(0, scope.Owner))
 	switch fsscan.ClassifyError(err) {
 	case fsscan.ClassNone, fsscan.ClassTooLarge:
 		return buildRuns, false
 	case fsscan.ClassAbsent, fsscan.ClassNotRegular:
-		// With `links` and no build script Cargo refuses the manifest.
-		if links {
+		if manifest.scriptRequired {
 			return buildWithheld, false
 		}
-		return buildNone, false
+		return manifest.verdict, false
 	}
 	return buildUnknown, false
 }
 
 // packageKeys are the keys of TomlPackage in Cargo 0.101.0 (crates/cargo-util-schemas/src/
-// manifest/mod.rs) other than `metabuild`, a build target this table does not read,
-// `cargo-features`, which Cargo refuses there, `im-a-teapot`, `default-target` and
+// manifest/mod.rs) that the normalized manifest `cargo package` writes may have, other than
+// `metabuild`, a build target this table does not read, `im-a-teapot`, `default-target` and
 // `forced-target`, which Manifest::feature_gate refuses without a `cargo-features` entry, and
-// `default-run`, which Cargo refuses when no binary target has its name. libKeys are
-// TomlTarget's, without the old spellings `crate_type` and `proc_macro`.
+// `default-run`, which Cargo refuses when no binary target has its name. `workspace` is not
+// among them, as prepare_toml_for_publish removes it. libKeys are TomlTarget's, without the old
+// spellings `crate_type` and `proc_macro`.
 var (
 	packageKeys = keySet("edition", "rust-version", "name", "version", "authors", "build",
-		"links", "exclude", "include", "publish", "workspace", "autolib", "autobins",
+		"links", "exclude", "include", "publish", "autolib", "autobins",
 		"autoexamples", "autotests", "autobenches", "description", "homepage", "documentation",
 		"readme", "keywords", "categories", "license", "license-file", "repository", "resolver",
 		"metadata")
@@ -263,15 +264,14 @@ var (
 		"doc-scrape-examples", "proc-macro", "harness", "required-features", "edition")
 	// packageForms are the values this table takes for packageKeys other than name and version,
 	// which must be the directory's, build, which buildScriptVerdict reads, and metadata, which
-	// may be any value: the types TomlPackage deserializes, with no `{ workspace = true }`, which
-	// a package outside a workspace cannot inherit, and for `edition`, `rust-version` and
-	// `resolver` the values Cargo takes (stable editions, RustVersion, ResolveBehavior::
-	// from_manifest). libForms are the same for libKeys other than name, crate-type, path and
-	// proc-macro, which procMacroVerdict reads.
+	// may be any value: the types the writer emits, with no `{ workspace = true }`, which it
+	// replaces with the value, and for `edition`, `rust-version` and `resolver` the values Cargo
+	// takes (stable editions, RustVersion, ResolveBehavior::from_manifest). libForms are the same
+	// for libKeys other than name, crate-type, path and proc-macro, which procMacroVerdict reads.
 	packageForms = map[string]func(any) bool{
 		"edition": isEdition, "rust-version": isRustVersion, "authors": isStrings,
 		"links": isText, "exclude": isStrings, "include": isStrings, "publish": isStringsOrBool,
-		"workspace": isText, "autolib": isBool, "autobins": isBool, "autoexamples": isBool,
+		"autolib": isBool, "autobins": isBool, "autoexamples": isBool,
 		"autotests": isBool, "autobenches": isBool, "description": isText, "homepage": isText,
 		"documentation": isText, "readme": isTextOrBool, "keywords": isStrings,
 		"categories": isStrings, "license": isText, "license-file": isText, "repository": isText,
@@ -334,79 +334,87 @@ func onlyKeys(table map[string]any, allowed map[string]bool) bool {
 	return true
 }
 
+// manifestBuild is what a package's extracted Cargo.toml says of code that runs at build. When
+// script is set, the verdict depends on that file, relative to the manifest's directory: buildRuns
+// when it is a file, and otherwise buildWithheld when scriptRequired is set, as Cargo then has a
+// build script it cannot compile or refuses the manifest, and verdict when it is not.
+type manifestBuild struct {
+	verdict        buildVerdict
+	script         string
+	scriptRequired bool
+}
+
 // manifestBuildVerdict reads a package's normalized Cargo.toml for a build script and a
 // proc-macro library, the two kinds of code Cargo runs while it builds a package that depends on
-// this one. A top-level `cargo-features` or `project` is buildWithheld, `project` whether or not
-// `[package]` is present, as Cargo reads `[project]` in its place. Otherwise the manifest must
-// name the package and version its directory does, or establishes nothing. Past that, a verdict
-// is given only when the build settings are in the forms buildScriptVerdict and procMacroVerdict
-// decide, with no `[package]` or `[lib]` key outside packageKeys and libKeys or with a value
-// outside packageForms and libForms, and a `rust-version` editionAllows takes, and is
-// buildWithheld otherwise, whatever else the manifest says. Cargo refuses `package.links`
-// without a build script, so with `links` a manifest is buildWithheld when `package.build` is
-// false or a proc-macro library is all that gives buildRuns, and leaves the build script to
-// build.rs, which must then be a file, when `package.build` is absent. needsBuildScript is set
-// when the manifest has no `package.build` and is not a proc-macro, or has `links`, so whether
-// build.rs is a file decides, and links reports `links`.
-func manifestBuildVerdict(data []byte, name, version string) (verdict buildVerdict, needsBuildScript, links bool) {
+// this one. A verdict is given only for a manifest in the form `cargo package` writes for
+// crates.io that publishedForm checks: the generated preamble, only the tables the writer emits,
+// each of the type it emits, and a `[package]` that names a crates.io package name and the
+// version the directory does, with only packageKeys of the values packageForms takes and a
+// `rust-version` editionAllows takes. Any other manifest is buildWithheld, whatever its build
+// settings say. Within the form, buildScriptVerdict and procMacroVerdict read the build settings.
+// Cargo refuses `package.links` without a build script, so with `links` a manifest is
+// buildWithheld when `package.build` is false, and its build script file must exist when
+// `package.build` is absent.
+func manifestBuildVerdict(data []byte, name, version string) manifestBuild {
+	withheld := manifestBuild{verdict: buildWithheld}
+	if !bytes.HasPrefix(data, []byte(generatedPreamble)) || !cratesIONameRe.MatchString(name) {
+		return withheld
+	}
 	document, _, ok := decodeTOML(data)
 	if !ok {
-		return buildUnknown, false, false
-	}
-	_, features := document["cargo-features"]
-	_, project := document["project"]
-	if features || project {
-		return buildWithheld, false, false
+		return withheld
 	}
 	pkg, isTable := document["package"].(map[string]any)
 	if !isTable || pkg["name"] != name || pkg["version"] != version {
-		return buildUnknown, false, false
+		return withheld
 	}
 	edition, _ := pkg["edition"].(string)
 	rustVersion, _ := pkg["rust-version"].(string)
-	if !onlyKeys(pkg, packageKeys) || !formsHold(pkg, packageForms) || !editionAllows(edition, rustVersion) {
-		return buildWithheld, false, false
+	if !onlyKeys(pkg, packageKeys) || !formsHold(pkg, packageForms) || !editionAllows(edition, rustVersion) ||
+		!publishedForm(document) {
+		return withheld
 	}
-	_, links = pkg["links"]
-	build, buildSet := buildScriptVerdict(pkg)
+	_, links := pkg["links"]
+	script, build := buildScriptVerdict(pkg)
 	library := procMacroVerdict(document)
 	switch {
-	case build == buildWithheld || library == buildWithheld:
-		return buildWithheld, false, links
-	case links && buildSet && build != buildRuns:
-		return buildWithheld, false, links
-	case links && !buildSet:
-		return buildUnknown, true, links
-	case build == buildRuns || library == buildRuns:
-		return buildRuns, false, links
-	case !buildSet:
-		return buildUnknown, true, links
+	case build == buildWithheld || library == buildWithheld, links && build == buildNone:
+		return withheld
+	case script != "" && build == buildRuns:
+		// An explicit path: Cargo compiles that file, which must exist.
+		return manifestBuild{verdict: buildWithheld, script: script, scriptRequired: true}
+	case script != "" && (links || library != buildRuns):
+		// No `package.build`: build.rs decides, and with `links` it must be a file.
+		return manifestBuild{verdict: library, script: script, scriptRequired: links}
+	case script != "":
+		return manifestBuild{verdict: buildRuns}
 	}
-	return buildNone, false, links
+	return manifestBuild{verdict: max(build, library)}
 }
 
-// buildScriptVerdict reads `package.build` as normalize_build and validate_build_name do: false
-// is no build script, and true, or one relative path of segments buildPathSegment matches, none
-// `.` or `..`, which always has a file stem, is one. It reports false in set when the key is
-// absent. Any other value, a list included, which Cargo reads only with the
-// `multiple-build-scripts` feature and checks for duplicate stems, is buildWithheld.
-func buildScriptVerdict(pkg map[string]any) (verdict buildVerdict, set bool) {
+// buildScriptVerdict reads `package.build` in the forms the writer emits, as normalize_build and
+// validate_build_name read them: false is no build script, and one relative path of segments
+// buildPathSegment matches, none `.` or `..`, which always has a file stem, is one, whose file
+// must then exist. An absent key leaves it to build.rs beside the manifest. script is the file
+// that decides, empty for false. Any other value, `true`, which prepare_toml_for_publish writes as
+// the path, and a list, which Cargo reads only with the `multiple-build-scripts` feature,
+// included, is buildWithheld.
+func buildScriptVerdict(pkg map[string]any) (script string, verdict buildVerdict) {
 	value, present := pkg["build"]
 	if !present {
-		return buildUnknown, false
+		return buildScriptFile, buildUnknown
 	}
 	switch typed := value.(type) {
 	case bool:
-		if typed {
-			return buildRuns, true
+		if !typed {
+			return "", buildNone
 		}
-		return buildNone, true
 	case string:
 		if validBuildPath(typed) {
-			return buildRuns, true
+			return typed, buildRuns
 		}
 	}
-	return buildWithheld, true
+	return "", buildWithheld
 }
 
 // validBuildPath reports whether path is a relative path of segments buildPathSegment matches,
