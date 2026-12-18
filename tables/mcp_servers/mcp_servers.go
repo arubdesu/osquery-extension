@@ -133,12 +133,16 @@ func MCPServersColumns() []table.ColumnDefinition {
 // MCPServersGenerate is the table plugin callback. plugins.go registers it through
 // utils.RecoverPanics, so an internal bug yields an error to the operator without taking down
 // the extension process.
-// KNOWN GAP: no test in this repository executes SQL
-// against a registered table, for this table or any other. The tests below call generate
-// directly with a hand-built QueryContext, which proves the generator honours a constraint
-// it is handed but says nothing about whether osquery hands it one. The row counts quoted
-// in the pull request come from running osqueryi by hand, so nothing fails in CI if they
-// stop being true.
+//
+// TestEndToEndThroughTheExtensionSocket in the repository root's e2e_test.go registers this
+// table with a fake osquery manager over Thrift and sends it the generate request osquery sends,
+// with the context JSON osquery writes, through the extension's socket. It checks a clean row, one
+// diagnostic for one broken file, that a user equality reaches this function, and that the
+// registration declares user with the options osquery's planner reads.
+// KNOWN GAP: no test runs SQL. osquery-go has no SQL engine, and the planner is osquery's SQLite
+// virtual table code, so without an osqueryd binary nothing checks that osquery passes a WHERE
+// user = constraint on, a filter osquery applies after the rows return, such as an empty
+// warning, or the uid join against users.
 func MCPServersGenerate(ctx context.Context, queryContext table.QueryContext, socketPath string) ([]map[string]string, error) {
 	return generate(ctx, queryContext,
 		utils.SocketClienter(socketPath))

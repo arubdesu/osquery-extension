@@ -72,8 +72,20 @@ go_library(
 
 go_test(
     name = "osquery-extension_test",
-    srcs = ["plugins_test.go"],
+    srcs = [
+        "e2e_test.go",
+        "plugins_test.go",
+    ],
     embed = [":osquery-extension_lib"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/testutil",
+        "@com_github_apache_thrift//lib/go/thrift",
+        "@com_github_osquery_osquery_go//:osquery-go",
+        "@com_github_osquery_osquery_go//gen/osquery",
+        "@com_github_osquery_osquery_go//plugin/table",
+        "@com_github_osquery_osquery_go//transport",
+    ],
 )
 
 go_binary(
