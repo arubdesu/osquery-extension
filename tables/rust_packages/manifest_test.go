@@ -1148,12 +1148,20 @@ func TestAReplacementOnThisDisk(t *testing.T) {
 	if _, listed := entryNamed(result, "foo"); listed || result.Dropped != 1 {
 		t.Errorf("parsed: %+v, want foo dropped as replaced", result)
 	}
-	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+	project := map[string]string{cargoManifestFile: "[package]\n" +
 		"name = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nbar = { path = \"bar\" }\n" +
-		"foo = \"1.0\"\n"}, nil, 100))
+		"foo = \"1.0\"\n", "bar/Cargo.toml": "[package]\nname = \"bar\"\nversion = \"1.0.0\"\n"}
+	lock, got := related(t, lockData, memoryReader(project, nil, 100))
 	if lock.related || got["bar@1.0.0"] != "/" || len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0].Code != warnManifestUnresolved {
 		t.Errorf("related: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
+	}
+	// The same project without the replacement is related, so the replacement alone leaves it
+	// unresolved above.
+	unreplaced := strings.Replace(lockData, "replace = \"bar 1.0.0 (path+file:///Users/alice/app/bar)\"\n", "", 1)
+	if lock, got := related(t, unreplaced, memoryReader(project, nil, 100)); !lock.related ||
+		got["foo@1.0.0"] != "direct_root/prod" || len(lock.manifestFindings) != 0 {
+		t.Errorf("without the replacement: rows = %v, findings = %v, want related", got, lock.manifestFindings)
 	}
 }
 
