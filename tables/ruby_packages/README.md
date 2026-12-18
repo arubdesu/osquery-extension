@@ -213,7 +213,7 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | `package_name` | letters, digits, `.`, `_` and `-`, beginning with a letter or digit and with at least one letter, at most 128 bytes | a spec |
 | `version` | required, at most 128 bytes, digits then dot-separated parts of letters and digits, and written as Gem::Version#to_s writes it, so `1.0.0-rc1`, which RubyGems reads as `1.0.0.pre.rc1`, fails | a spec |
 | `platform` | at most 64 bytes, lowercase letters, digits and `_` in parts joined by `-`, any of which may have dots, the first only between other characters, as in `universal.x86_64-darwin-16` or `java1.8`, and written as Gem::Platform#to_s at RubyGems 4.1.2 writes it, so `i686-linux`, which it reads as `x86-linux`, fails | a spec |
-| the remote, for a credential | a user other than `git`, a password, a query, or a known credential format anywhere in it | only the kind and the host are reported: each is counted in `values_dropped`, and the host is reported when it is in the allowlist |
+| the remote, for a credential | any user information in a gem server remote, a user other than `git` or a password in a git remote, a query, or a known credential format anywhere in it | only the kind and the host are reported: each is counted in `values_dropped`, and the host is reported when it is in the allowlist |
 | the remote, for the allowlist | see "URL allowlist" | the host is withheld and counted in `values_unchecked` |
 | `resolved_host` | a DNS name in lowercase, each label 1 to 63 characters with a letter or digit at both ends and none starting with `xn--`, with an optional port from 1 to 65535, at most 253 bytes | the host is withheld |
 | `checksum` | `sha256=` and 64 lowercase hexadecimal digits. Bundler also reads the digest in uppercase hexadecimal or base64, and such a checksum is checked against the others for the gem as Bundler checks it, and not reported | a value |
@@ -235,7 +235,7 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `ruby_lockfile_not_selected` | Bundler run at this project's root reads gems.locked when the root has a gems.rb, and Gemfile.lock when it has a Gemfile and no gems.rb, so it does not read this lockfile unless BUNDLE_GEMFILE or BUNDLE_LOCKFILE names it, and its gems are listed as the file states them | none |
 | `ruby_lockfile_selection_undecided` | the gems.rb or Gemfile beside this lockfile, which decides whether Bundler run at this project's root reads it, is a symbolic link, which this table does not follow, or could not be opened, so whether Bundler reads this lockfile is not known, and its gems are listed as the file states them | none |
 | `entries_dropped` | gems in this lockfile or gem directory have a name, version or platform outside the RubyGems grammar or in a form Bundler and RubyGems never write, longer than this table reports, containing a known credential format, no version or one RubyGems reads as 0, or the current platform, and are not listed | `count=` |
-| `values_dropped` | values in this lockfile, a gem server or git remote with user information other than git, a query or a known credential format, a checksum in a form other than sha256 in lowercase hexadecimal, or a BUNDLED WITH version in a form Bundler never writes, are not reported, and the gems are listed without them, and a remote's kind and host are still reported when they pass their checks | `count=` |
+| `values_dropped` | values in this lockfile, a gem server remote with user information, a git remote with a user other than git or a password, a query or a known credential format, a checksum in a form other than sha256 in lowercase hexadecimal, or a BUNDLED WITH version in a form Bundler never writes, are not reported, and the gems are listed without them, and a remote's kind and host are still reported when they pass their checks | `count=` |
 | `values_unchecked` | values in this lockfile, a gem server or git remote outside the URL allowlist, are in a form Bundler's URI parser or git reads by rules this table does not port, so Bundler may refuse the file or fetch from another host, and its gems are listed without that host | `count=`, the gems |
 | `entries_truncated` | this lockfile or directory lists more gems, declared names, checksums or directories than this scan reads, so gems past the limit are not listed, checksums past it are not checked against each other, which Bundler refuses a file for when they differ, and relationships are left empty where the unread declarations may change them | `limit=` |
 | `ruby_bundle_config_unread` | this project's .bundle/config is not in the form Bundler writes that this table reads, so a BUNDLE_PATH it may set is not read, and gems installed there are not listed | none |
@@ -307,7 +307,7 @@ As in [go_modules](../go_modules/README.md#accounts-that-share-a-home): a home i
 
 ## Narrowing by project
 
-`WHERE project_path = '/Users/alice/code/web'` reaches the table as an equality constraint, and only the named directory is read, as a project or, when it is a gem directory in a home, as that gem directory. No client's list and no system gem directory is read, so a project opened only from a terminal is listed when it is named. The literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case. A named path no row matches gets a `project_path_without_rows` or `project_path_outside_scanned_homes` row, and one not in the reported form a `project_path_not_published_form` row, as in [js_packages](../js_packages/README.md#narrowing-by-project).
+`WHERE project_path = '/Users/alice/code/web'` reaches the table as an equality constraint, and only the named directory is read, as a project or, when it is a gem directory in a home, as that gem directory. To find a named gem directory, the directories in "Gem directories in a home" are listed as for any query, and only the named one is read. No client's list and no system gem directory is read, so a project opened only from a terminal is listed when it is named. The literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case. A named path no row matches gets a `project_path_without_rows` or `project_path_outside_scanned_homes` row, and one not in the reported form a `project_path_not_published_form` row, as in [js_packages](../js_packages/README.md#narrowing-by-project).
 
 ## Joining with `users`
 
@@ -327,12 +327,12 @@ FROM ruby_packages t LEFT JOIN users u ON u.uuid = t.user_id;
 
 ## Example queries
 
-Every project with a version of a gem an advisory names, with each platform variant and the file's completeness:
+Every project whose lockfile pins a version of a gem an advisory names, with each platform variant and the file's completeness. `source = 'lockfile'` leaves out installed rows, whose `project_path` is a gem directory for one in a home (see "Installed gems"):
 
 ```sql
 SELECT user, project_path, source_file, package_name, version, platform, relationship, scan_complete
 FROM ruby_packages
-WHERE package_name = 'nokogiri' AND version = '1.16.0';
+WHERE source = 'lockfile' AND package_name = 'nokogiri' AND version = '1.16.0';
 ```
 
 The range of versions of one gem that lockfiles pin, counting a project once however many platform variants it pins:
@@ -340,7 +340,7 @@ The range of versions of one gem that lockfiles pin, counting a project once how
 ```sql
 SELECT version, COUNT(DISTINCT project_path) AS projects
 FROM ruby_packages
-WHERE package_name = 'rails'
+WHERE source = 'lockfile' AND package_name = 'rails'
 GROUP BY version ORDER BY projects DESC;
 ```
 
@@ -358,11 +358,11 @@ SELECT user, project_path, source_file, package_name, version, platform FROM rub
 WHERE checksum_recorded = 0 AND resolved_kind = 'remote';
 ```
 
-Lockfiles written by a Bundler older than 2.5, which records no checksums:
+Lockfiles with no `CHECKSUMS` section, with the Bundler version each records. Bundler before 2.5 never writes one, and Bundler 4.1.2 writes one in a new lockfile unless `lockfile_checksums` is turned off, but does not add one to a lockfile that has none (`Bundler::Definition#initialize` and `Settings::DEFAULT_CONFIG` at v4.1.2), so the absence alone does not date the file:
 
 ```sql
 SELECT DISTINCT user, project_path, source_file, bundler_version FROM ruby_packages
-WHERE package_name != '' AND checksum_recorded IS NULL;
+WHERE source = 'lockfile' AND checksum_recorded IS NULL;
 ```
 
 Every installed copy of a gem an advisory names, with where it is and whether its native extension was built:
