@@ -720,7 +720,11 @@ func TestRepoLocation(t *testing.T) {
 		{"Ssh://git@example.com/hooks", "", "", false},
 		// git reads `://` as a URL only after a scheme of a letter or digit, then letters,
 		// digits, `+`, `.` and `-`, ended by the first colon (is_url in url.c).
-		{"vendor/hooks://repo", kindFile, "", true},
+		// Round 24, CodeRabbit: git then reads the text before `://` as a protocol and refuses
+		// it (parse_connect_url in connect.c), so a path with `://` names nothing git fetches.
+		{"vendor/hooks://repo", "", "", false},
+		{"/srv/hooks://repo", "", "", false},
+		{"../hooks", kindFile, "", true},
 		// git reads the text before `://` as a scheme, and refuses it.
 		{"host:path://x", "", "", false},
 		{"1abc://x", "", "", false},

@@ -227,9 +227,6 @@ func repoLocation(raw string) (location, bool) {
 		return location{}, false
 	}
 	clean := credentialFree(raw)
-	if strings.HasPrefix(raw, "/") {
-		return location{Kind: kindFile}, clean
-	}
 	scheme, rest, hasColon := strings.Cut(raw, ":")
 	// git hands a location that starts with a scheme, or with nothing, and `::` to the remote
 	// helper of that name, and the text after the `::` to the helper (transport_get in
@@ -247,12 +244,23 @@ func repoLocation(raw string) (location, bool) {
 		}
 		return location{}, false
 	}
+	isURL := schemeRe.MatchString(scheme) && strings.HasPrefix(rest, "//")
+	// git connects to a location it does not read as a URL by reading the text before its first
+	// `://` as a protocol, which it refuses (parse_connect_url and get_protocol in connect.c), so
+	// such a path names nothing git fetches, unless it is a bundle file, which this table cannot
+	// tell apart.
+	if !isURL && strings.Contains(raw, "://") {
+		return location{}, false
+	}
+	if strings.HasPrefix(raw, "/") {
+		return location{Kind: kindFile}, clean
+	}
 	// git reads a URL only when the text before the first colon is a scheme and `//` follows
 	// the colon (is_url in url.c).
 	// git checks for a URL and a helper before it reads a location as a path or an scp-like
 	// address (transport_get in transport.c, parse_connect_url in connect.c), so on Windows
 	// `c://host/repo` names the helper git-remote-c rather than a drive.
-	if !schemeRe.MatchString(scheme) || !strings.HasPrefix(rest, "//") {
+	if !isURL {
 		// git reads a location as a path when a `/` comes before its first colon
 		// (url_is_local_not_ssh in connect.c), so `./x:y` is a path and `.host:path` an
 		// scp-like address. git for Windows also reads a drive and a colon as a path.
