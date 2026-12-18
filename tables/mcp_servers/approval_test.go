@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1095,5 +1096,32 @@ func TestApprovalResolutionScalesWithSources(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("20,000 lookups over 90,000-name sources took %v", elapsed)
+	}
+}
+
+// TestAHomeRecordedAsAProjectReportsItsSettingsOnce: the home recorded as a project has one
+// .claude/settings.json, which is the account-wide settings file, so a failure reading it is one
+// approval_settings_unreadable row, not one for the account and another for the project.
+func TestAHomeRecordedAsAProjectReportsItsSettingsOnce(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{`+strconv.Quote(home)+`:{"hasTrustDialogAccepted":true}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".mcp.json"),
+		`{"mcpServers":{"srv":{"command":"npx","args":["x"]}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{`)
+	rows, approval := 0, approvalState("")
+	for _, row := range discoverForTest("alice", home) {
+		if row.ServerName == "srv" {
+			approval = row.Approval
+		}
+		if row.Warning.Code == warnApprovalSettingsUnreadable && row.Warning.Key == "settings_json" {
+			rows++
+		}
+	}
+	if approval != approvalUnknown {
+		t.Fatalf("srv approval = %q, want unknown (fixture wrong)", approval)
+	}
+	if rows != 1 {
+		t.Errorf("%d approval_settings_unreadable rows for settings.json, want 1", rows)
 	}
 }

@@ -426,6 +426,12 @@ func projectApprovalSettings(home, owner, projRel string, trusted bool,
 		{relFile: filepath.Join(".claude", "settings.json"), eligibility: committed},
 		{relFile: filepath.Join(".claude", "settings.local.json"), eligibility: local},
 	} {
+		// In the home, .claude/settings.json is the account-wide settings file, which the caller
+		// has already read and merged as the lowest layer with every approval it records, so a
+		// second read adds no evidence and reports any failure twice.
+		if projRel == "." && source.relFile == filepath.FromSlash(claudeSettingsRel) {
+			continue
+		}
 		if !budgetRemains() {
 			out.Known = false
 			return out, warnings, true

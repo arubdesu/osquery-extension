@@ -831,6 +831,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			declared bool
 		}
 		cache := map[readKey]cachedRead{}
+		// The findings already reported about a file this version read, by file and rendered
+		// warning. The root .mcp.json declared again by the manifest is read twice, once per link
+		// policy, and the same finding about the same file is one row. Inline declarations are
+		// not keyed: each is its own declaration in the manifest.
+		reported := map[string]bool{}
 		// shadowEarlier marks every server row taken so far as possibly replaced by the current
 		// source, which is later and so higher precedence. Used when that source failed to parse,
 		// and when it was not read and no read established that it is absent, because either way
@@ -981,7 +986,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				if row.rawName == "" {
 					// A diagnostic from this source, which belongs to no name and so
 					// cannot be superseded by one.
-					if !repeated {
+					finding := fsscan.SamePathKey(row.SourcePath) + "\x00" + row.Warning.render()
+					if !repeated && (source.Inline != nil || !reported[finding]) {
+						if source.Inline == nil {
+							reported[finding] = true
+						}
 						rows = append(rows, row)
 					}
 					continue

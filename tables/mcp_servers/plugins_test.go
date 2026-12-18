@@ -1788,3 +1788,24 @@ func TestAnEmptyServerNameIsSkipped(t *testing.T) {
 		t.Errorf("ok = %+v, want listed with scan_complete = 0", healthy)
 	}
 }
+
+// TestARedeclaredPluginRootReportsItsParseFailureOnce: a manifest that declares the plugin's
+// root .mcp.json reads it a second time under the declared rules, and a parse failure in it was
+// reported once for each read.
+func TestARedeclaredPluginRootReportsItsParseFailureOnce(t *testing.T) {
+	home := t.TempDir()
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{`)
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":"./.mcp.json"}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	failures := 0
+	for _, row := range discoverForTest("alice", home) {
+		if row.Warning.Code == warnParseFailed {
+			failures++
+		}
+	}
+	if failures != 1 {
+		t.Errorf("%d parse_failed rows, want 1", failures)
+	}
+}
