@@ -85,7 +85,7 @@ func TerraformProvidersGenerate(ctx context.Context, queryContext table.QueryCon
 }
 
 // generate is TerraformProvidersGenerate with the osquery client injected, so tests drive it
-// through a mock. main.go registers the table through utils.RecoverPanics, so a panic here
+// through a mock. plugins.go registers the table through utils.RecoverPanics, so a panic here
 // becomes an error for the query rather than ending the extension process.
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {

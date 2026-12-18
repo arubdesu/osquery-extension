@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 load("@bazel_gazelle//:def.bzl", "gazelle")
 # load(":rules.bzl", "foo_binary")
 
@@ -32,6 +32,7 @@ go_library(
     # keep
     srcs = [
         "main.go",
+        "plugins.go",
         ":version_config",
     ],
     importpath = "github.com/macadmins/osquery-extension",
@@ -67,6 +68,12 @@ go_library(
         "@com_github_osquery_osquery_go//:osquery-go",
         "@com_github_osquery_osquery_go//plugin/table",
     ],
+)
+
+go_test(
+    name = "osquery-extension_test",
+    srcs = ["plugins_test.go"],
+    embed = [":osquery-extension_lib"],
 )
 
 go_binary(

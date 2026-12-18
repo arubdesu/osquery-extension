@@ -130,7 +130,7 @@ func MCPServersColumns() []table.ColumnDefinition {
 	}
 }
 
-// MCPServersGenerate is the table plugin callback. main.go registers it through
+// MCPServersGenerate is the table plugin callback. plugins.go registers it through
 // utils.RecoverPanics, so an internal bug yields an error to the operator without taking down
 // the extension process.
 // KNOWN GAP: no test in this repository executes SQL

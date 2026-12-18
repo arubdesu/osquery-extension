@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// TableName is the name main.go registers this table under, and the name a worker's recovered
+// TableName is the name plugins.go registers this table under, and the name a worker's recovered
 // panic is reported under.
 const TableName = "alt_system_info"
 
