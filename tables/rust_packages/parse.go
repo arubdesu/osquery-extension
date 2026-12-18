@@ -446,7 +446,10 @@ func readSource(raw string) source {
 	}) < 0 {
 		return source{Refused: true}
 	}
-	if (kind == sourceRegistry || kind == sourceGit) && emptySpecialHost(rest) {
+	// Cargo parses the URL after the kind with Url::parse for every kind but sparse
+	// (TomlLockfileSourceId::new), so an http or https URL with an empty host is refused for a
+	// path source too.
+	if kind != sourceSparse && emptySpecialHost(rest) {
 		return source{Refused: true}
 	}
 	read := source{Kind: kindRemote, Clean: credentialFree(raw)}

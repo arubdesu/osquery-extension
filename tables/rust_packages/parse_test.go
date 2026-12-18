@@ -112,6 +112,19 @@ func TestSourcesCargoRefuses(t *testing.T) {
 	}
 }
 
+// TestAPathSourceWithAnEmptyHostIsRefused: Cargo parses a path source's URL with Url::parse, which
+// refuses an https URL with an empty host, so the file is malformed, while a file URL is read.
+func TestAPathSourceWithAnEmptyHostIsRefused(t *testing.T) {
+	for source, malformed := range map[string]bool{"path+https://:443/index": true, "path+https://alice@/x": true,
+		"path+file:///srv/crate": false} {
+		result := parseText(cargoLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\nsource = " +
+			strconv.Quote(source) + "\n"))
+		if result.Malformed != malformed {
+			t.Errorf("%q: %+v, want malformed %v", source, result, malformed)
+		}
+	}
+}
+
 // TestSourceChecks: a password, a user other than git, a credential or an unexplained query is a
 // dropped value with the host still reported, and a URL outside the allowlist is listed with no
 // host and counted as unchecked.
