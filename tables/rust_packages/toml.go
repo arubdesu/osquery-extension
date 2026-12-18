@@ -360,8 +360,9 @@ func skipTOMLString(data []byte, index int) int {
 }
 
 // decodeTOML checks a TOML lock file's nesting, value count and estimated decode allocation and
-// decodes it into a generic document, or returns the result that refuses it: not TOML is
-// malformed, with the line of the first syntax error, a number past the decoder's range is
+// decodes it into a generic document, or returns the result that refuses it: not TOML, or a
+// key or table defined twice as tomlRedefinition finds it, is malformed, with the line of the
+// first syntax error or of that key, a number past the decoder's range is
 // NumberUnreadable, and a file past a pre-scan limit or the estimate is TooManyValues.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	// Cargo reads the file as UTF-8 (`read_to_string` in `load_pkg_lockfile`) and refuses other
@@ -392,6 +393,11 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 			}
 		}
 		return nil, result, false
+	}
+	// The decoder accepts some keys and tables defined twice that the toml crate Cargo uses
+	// refuses, so a decoded document is checked for them before it is taken as one Cargo reads.
+	if line, refused := tomlRedefinition(scanned); refused {
+		return nil, parseResult{Malformed: true, ErrorLine: line}, false
 	}
 	return document, parseResult{}, true
 }

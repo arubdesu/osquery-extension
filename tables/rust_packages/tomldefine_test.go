@@ -1,0 +1,120 @@
+package rust_packages
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BurntSushi/toml"
+)
+
+// TestTOMLRedefinitionsCargoRefuses: each document is one the toml crate 1.1.5 refuses as
+// `duplicate key` or `cannot extend value`, at the line given. The ones marked accepted are
+// documents BurntSushi/toml v1.6.0 decodes, which a decode alone would take as files Cargo reads.
+func TestTOMLRedefinitionsCargoRefuses(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		text     string
+		line     int
+		accepted bool
+	}{
+		"a key after a dotted key made it a table":  {"a.b = 1\na = 2\n", 2, true},
+		"a dotted key extends an inline table":      {"note = { a = 1 }\nnote.b = 2\n", 2, true},
+		"a header after a dotted key":               {"a.b = 1\n[a]\n", 2, false},
+		"a header after a dotted key in a table":    {"[fruit]\napple.color = 1\n[fruit.apple]\n", 3, false},
+		"a deeper header after a dotted key":        {"[fruit]\napple.taste.sweet = true\n[fruit.apple.taste]\n", 3, false},
+		"a dotted key into a header's table":        {"[a.b]\nc = 1\n[a]\nb.d = 2\n", 4, false},
+		"a members list after members.note":         {"[workspace]\nmembers.note = 1\nmembers = [\"crates/a\"]\n", 3, true},
+		"a header naming an inline table":           {"a = { b = 1 }\n[a]\n", 2, false},
+		"a header through an inline table":          {"a = { b = 1 }\n[a.c]\n", 2, false},
+		"an array header naming a table":            {"[a]\n[[a]]\n", 2, false},
+		"an array header naming an inline array":    {"a = [{ b = 1 }]\n[[a]]\n", 2, false},
+		"a dotted key through a value":              {"a = 1\na.b = 2\n", 2, false},
+		"a dotted key through an array":             {"a = [1]\na.b = 2\n", 2, false},
+		"a quoted key equal to a bare one":          {"a.b = 1\n\"a\" = 2\n", 2, true},
+		"an escaped key equal to a bare one":        {"a.b = 1\n\"\\u0061\" = 2\n", 2, true},
+		"an inline key after an inline dotted key":  {"x = { a.b = 1, a = 2 }\n", 1, false},
+		"an inline dotted key into an inline table": {"x = { a = { b = 1 }, a.c = 2 }\n", 1, false},
+		"a nested inline table in an array":         {"x = [{ a.b = 1, a = 2 }]\n", 1, false},
+		"an array table's dotted key":               {"[[p]]\nq.r = 1\nq = 2\n", 3, true},
+	} {
+		var document map[string]any
+		_, err := toml.Decode(testCase.text, &document)
+		if testCase.accepted && err != nil {
+			t.Errorf("%s: BurntSushi/toml refuses it: %v", name, err)
+		}
+		if line, refused := tomlRedefinition([]byte(testCase.text)); !refused || line != testCase.line {
+			t.Errorf("%s: refused %v at line %d, want line %d", name, refused, line, testCase.line)
+		}
+	}
+}
+
+// TestTOMLDefinitionsCargoReads: documents the toml crate 1.1.5 reads, from the TOML 1.1
+// specification's examples of tables, dotted keys, inline tables and arrays of tables, are not
+// refused, and neither is any Cargo.lock, Cargo.toml or install record in testdata.
+func TestTOMLDefinitionsCargoReads(t *testing.T) {
+	for _, text := range []string{
+		"[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true\n",
+		"[x.y.z.w]\n[x]\n",
+		"a.b = 1\n[a.c]\nd = 2\n",
+		"[a]\nb.c = 1\n[a.b.d]\ne = 2\n",
+		"name = \"Orange\"\nphysical.color = \"orange\"\nphysical.shape = \"round\"\nsite.\"google.com\" = true\n",
+		"[dog.\"tater.man\"]\ntype.name = \"pug\"\n",
+		"[ j . \"ʞ\" . 'l' ]\n# comment\n",
+		"[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"x\"\n" +
+			"[[fruits.varieties]]\nname = \"y\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"z\"\n",
+		"animal = { type.name = \"pug\" }\npoint = { x = 1, y = 2 }\n",
+		"x = { a.b = 1, a.c = 2, d = [ { e = 1 }, { e = 2 } ] }\n",
+		"x = {\n  a = 1, # comment\n  b = \"}\",\n}\n",
+		"a = 1979-05-27 07:32:00Z\nb = [ 1979-05-27 , 2 ]\nc = 'lit # not a comment'\nd = \"\"\"\n[e]\n\"\"\"\n[e]\n",
+		"\"\" = 1\n'quoted \"x\"' = 2\n\"\\x41\\e\" = 3\n",
+	} {
+		var document map[string]any
+		if _, err := toml.Decode(text, &document); err != nil {
+			t.Errorf("%q: BurntSushi/toml refuses it: %v", text, err)
+			continue
+		}
+		if line, refused := tomlRedefinition([]byte(text)); refused {
+			t.Errorf("%q: refused at line %d", text, line)
+		}
+	}
+	err := filepath.WalkDir("testdata", func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		switch entry.Name() {
+		case cargoLockFile, cargoManifestFile, installRecordFile:
+		default:
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if line, refused := tomlRedefinition(data); refused {
+			t.Errorf("%s: refused at line %d", path, line)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFilesCargoRefusesForARedefinitionListNothing: a lock file, an install record and a root
+// manifest that BurntSushi/toml decodes and Cargo refuses for a redefined key are each refused:
+// the lock file and install record list no package, with the key's line, and the manifest is
+// malformed, so the workspace's relationships are not established.
+func TestFilesCargoRefusesForARedefinitionListNothing(t *testing.T) {
+	lock := parseCargo([]byte("version = 4\na.b = 1\na = 2\n[[package]]\nname = \"idna\"\nversion = \"1.0.0\"\n"))
+	if !lock.Malformed || lock.ErrorLine != 3 || len(lock.Entries) != 0 {
+		t.Errorf("lock file: %+v, want malformed at line 3 with no entries", lock)
+	}
+	installs, record := parseInstallRecord([]byte("note = { a = 1 }\nnote.b = 2\n[v1]\n" +
+		"\"demo 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"demo\"]\n"))
+	if !record.Malformed || record.ErrorLine != 2 || len(installs) != 0 {
+		t.Errorf("install record: %+v, %d installs, want malformed at line 2 with none", record, len(installs))
+	}
+	if _, verdict := parseManifest([]byte("[workspace]\nmembers.note = 1\nmembers = [\"crates/a\"]\n")); verdict != manifestMalformed {
+		t.Errorf("manifest: verdict %v, want malformed", verdict)
+	}
+}
