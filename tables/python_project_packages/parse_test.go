@@ -246,6 +246,25 @@ func TestUVLocations(t *testing.T) {
 	}
 }
 
+// TestUVURLSourceNotGit: uv reads a `url` source as an archive at the URL, so a URL that would be
+// a git location elsewhere has no kind and no host, rather than `git` (CodeRabbit).
+func TestUVURLSourceNotGit(t *testing.T) {
+	for _, location := range []string{"ssh://git@example.com/demo-1.0.tar.gz",
+		"git+https://example.com/demo-1.0.tar.gz", "git@example.com:demo-1.0.tar.gz"} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+			"source = { url = \"" + location + "\" }\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
+		entry, listed := byName(result)["demo@1.0"]
+		if result.Malformed || !listed || entry.Kind != "" || entry.Host != "" {
+			t.Errorf("%s: %+v, want demo@1.0 with no kind or host", location, result)
+		}
+	}
+	result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
+		"source = { url = \"https://files.example.com/demo-1.0.tar.gz\" }\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
+	if entry := byName(result)["demo@1.0"]; entry.Kind != kindRemote || entry.Host != "files.example.com" {
+		t.Errorf("https url source: %+v, want remote from files.example.com", result)
+	}
+}
+
 // TestTOMLLimits: nesting and the value count are measured outside strings and comments, and a
 // multi-line string that ends with extra quotes does not hide the brackets after it.
 func TestTOMLLimits(t *testing.T) {
