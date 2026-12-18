@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
@@ -807,5 +808,45 @@ func TestOneCancellationIsOneRow(t *testing.T) {
 			t.Errorf("cancelled at budget check %d of %d: %d cancelled_during_home rows, want one",
 				point, counter.calls, stops)
 		}
+	}
+}
+
+// TestARejectedProjectListSurvivesCancellation: an oversized ~/.claude.json costs the account its
+// recorded projects, and a query cancelled at any budget check after that file was read still
+// reports project_list_unreadable beside the file's own source_too_large row.
+func TestARejectedProjectListSurvivesCancellation(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{}}`+strings.Repeat(" ", devclients.ClaudeListMaxSize+1))
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	tested := 0
+	for point := range counter.calls + 1 {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		tooLarge, listed := false, false
+		for _, row := range rows {
+			if row.Warning.Code == warnSourceTooLarge && filepath.Base(row.SourcePath) == ".claude.json" {
+				tooLarge = true
+			}
+			if row.Warning.Code == warnProjectListUnreadable &&
+				row.Warning.Source == devclients.OriginClaudeJSON &&
+				row.Warning.Class == fsscan.ClassTooLarge {
+				listed = true
+			}
+		}
+		if !tooLarge {
+			continue
+		}
+		tested++
+		if !listed {
+			t.Errorf("cancelled at budget check %d of %d: no project_list_unreadable row for claude_json",
+				point, counter.calls)
+		}
+	}
+	if tested == 0 {
+		t.Fatal("no cancellation point came after ~/.claude.json was read (fixture wrong)")
 	}
 }

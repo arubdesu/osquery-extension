@@ -825,6 +825,27 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 		seen, homeProbes)
 	out = append(out, rows...)
 
+	// A list file that exists and could not be read costs the account every project-local
+	// configuration it records and their approval state, because the project list is that
+	// file. The read failure on the file itself is a separate row, about its own servers. One
+	// row per list, naming it, so a reader can tell which client's projects are missing.
+	//
+	// Absence is silent, which is why this is keyed on a failed read rather than on empty
+	// bytes: most homes have no Codex installed and most have no Claude Code, and a warning
+	// for every account that simply does not use a client would be noise on every host.
+	//
+	// Reported here, as soon as pass 1 has read the file, rather than in pass 4, because a
+	// query stopped before pass 4 has still lost those projects and the failure is already
+	// known.
+	if lists.claudeFailure != fsscan.ClassNone {
+		out = append(out, diagnosticRow(user, home, "", warning{Code: warnProjectListUnreadable,
+			Class: lists.claudeFailure, Source: devclients.OriginClaudeJSON}))
+	}
+	if lists.codexFailure != fsscan.ClassNone {
+		out = append(out, diagnosticRow(user, home, "", warning{Code: warnProjectListUnreadable,
+			Class: lists.codexFailure, Source: devclients.OriginCodexTOML}))
+	}
+
 	// One diagnostic covering both ways the budget can run out during pass 1: a break out of
 	// the loop, and the loop completing while the deadline passed during its last read. A
 	// home whose final read was slow, the network-backed case this budget exists for, would
@@ -883,22 +904,6 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 		refs, warnings := codexProjects(home, lists.codex)
 		projectGroups = append(projectGroups, refs)
 		projectWarnings = append(projectWarnings, warnings...)
-	}
-	// A list file that exists and could not be read costs the account every project-local
-	// configuration it records and their approval state, because the project list is that
-	// file. The read failure on the file itself is a separate row, about its own servers. One
-	// row per list, naming it, so a reader can tell which client's projects are missing.
-	//
-	// Absence is silent, which is why this is keyed on a failed read rather than on empty
-	// bytes: most homes have no Codex installed and most have no Claude Code, and a warning
-	// for every account that simply does not use a client would be noise on every host.
-	if lists.claudeFailure != fsscan.ClassNone {
-		projectWarnings = append(projectWarnings, warning{Code: warnProjectListUnreadable,
-			Class: lists.claudeFailure, Source: devclients.OriginClaudeJSON})
-	}
-	if lists.codexFailure != fsscan.ClassNone {
-		projectWarnings = append(projectWarnings, warning{Code: warnProjectListUnreadable,
-			Class: lists.codexFailure, Source: devclients.OriginCodexTOML})
 	}
 	workspaceRefs, workspaceWarnings, workspaceStored, workspaceStopped := vscodeWorkspaceProjects(
 		ctx, home, owner, appData, homeStorage, deadline)
