@@ -47,7 +47,7 @@ go_test(
         "ruby_packages_test.go",
         "stub_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = ["README.md"] + glob(["testdata/**"]),
     embed = [":ruby_packages"],
     deps = [
         "//pkg/fsscan",

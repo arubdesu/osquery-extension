@@ -3,6 +3,7 @@ package ruby_packages
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -327,5 +328,33 @@ func TestAnUnreachableRosterIsOneRow(t *testing.T) {
 	rows := run(t, unreachable{}, table.QueryContext{})
 	if len(rows) != 1 || !strings.HasPrefix(rows[0]["warning"], warnSentences[projectscan.WarnRosterUnreachable]) {
 		t.Errorf("rows = %v, want one roster_unreachable row", rows)
+	}
+}
+
+// TestReadmeWarningSentencesMatchTheCatalog: the README's warning code tables give each code's
+// sentence as warnings.go renders it, so a query can match the sentence the README gives.
+func TestReadmeWarningSentencesMatchTheCatalog(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, line := range strings.Split(string(readme), "\n") {
+		cells := strings.Split(line, " | ")
+		if len(cells) != 3 || !strings.HasPrefix(cells[0], "| `") || !strings.HasSuffix(cells[0], "`") {
+			continue
+		}
+		code := warnCode(strings.Trim(strings.TrimPrefix(cells[0], "| "), "`"))
+		sentence, known := warnSentences[code]
+		if !known || strings.HasPrefix(cells[1], "as in ") {
+			continue
+		}
+		checked++
+		if cells[1] != sentence {
+			t.Errorf("README sentence for %s:\n%s\nwarnings.go:\n%s", code, cells[1], sentence)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no warning sentences found in README.md")
 	}
 }

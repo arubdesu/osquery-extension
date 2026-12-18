@@ -731,6 +731,24 @@ func TestAContentAddressedChecksumWithNoChecksumsSectionIsCounted(t *testing.T) 
 	}
 }
 
+// TestAReplacingSpecsContentAddressIsKeptForIt: a spec that replaces another starts with no
+// content addresses, as Bundler's new LazySpecification does, so an address the replaced spec also
+// had is kept for it, and its checksum in a file with no CHECKSUMS section is counted.
+func TestAReplacingSpecsContentAddressIsKeptForIt(t *testing.T) {
+	data := gemSection("    nokogiri (1.16.0-x86_64-linux)") +
+		"CONTENT ADDRESSES\n  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4\n" +
+		"\nGEM\n  remote: https://mirror.example.com/\n  specs:\n    nokogiri (1.16.0-x86_64-linux)\n\n" +
+		"CONTENT ADDRESSES\n  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum + "\n" +
+		"\nRUBY ABIS\n  3.4\n\nBUNDLED WITH\n   4.1.2\n"
+	result := parseLockfile([]byte(data))
+	want := []string{"nokogiri@1.16.0-x86_64-linux - remote mirror.example.com - -"}
+	if got := briefs(result); result.Malformed || result.LayoutUnread || !reflect.DeepEqual(got, want) ||
+		result.DroppedValues != 1 {
+		t.Errorf("entries = %q, %d dropped, result %+v, want %q, 1 dropped", got,
+			result.DroppedValues, result, want)
+	}
+}
+
 // TestAContentAddressedChecksumOutsideThePlainCaseIsWithheld: a content-addressed gem's checksum
 // is withheld and counted when a later spec of the same full name replaced the one an address
 // named, when its CHECKSUMS line has a different sha256 from its addresses', and when the content

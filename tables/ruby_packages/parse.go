@@ -172,6 +172,9 @@ type lockSpec struct {
 	// when a CONTENT ADDRESSES line named the spec or one it replaced, and addressesShort when
 	// the content address cap left one of its addresses unkept.
 	replaced, addressNamed, addressesShort bool
+	// generation is the number of replacements read before this spec, so the content addresses
+	// a replaced spec kept are not taken as kept for the spec that replaced it.
+	generation int
 }
 
 // lockParser is the state Bundler::LockfileParser keeps while it reads a file.
@@ -213,8 +216,10 @@ type lockParser struct {
 	// may have one recorded. addressKeys counts the content addresses kept.
 	checksumsShort bool
 	addressKeys    int
-	// addressSeen has each spec's index and content address kept, so a repeated one is kept once.
-	addressSeen map[string]bool
+	// addressSeen has each spec's index, generation and content address kept, so a repeated one
+	// is kept once for each spec, and replacements counts the specs that replaced another.
+	addressSeen  map[string]bool
+	replacements int
 	// bundledText is the last BUNDLED WITH line Gem::Version.correct? accepts, stripped.
 	hasBundled  bool
 	bundledText string
@@ -578,6 +583,9 @@ func (parser *lockParser) readSpec(line string) {
 		spec := lockSpec{nameVersion: read, source: parser.current}
 		if index, seen := parser.byKey[string(key)]; seen {
 			spec.replaced, spec.addressNamed = true, parser.specs[index].addressNamed
+			// Bundler's replacing LazySpecification starts with no content addresses.
+			parser.replacements++
+			spec.generation = parser.replacements
 			parser.specs[index] = spec
 			parser.spec = index
 			return
@@ -698,6 +706,7 @@ func (parser *lockParser) readContentAddress(line string) {
 	spec := &parser.specs[index]
 	spec.addressNamed = true
 	seenKey := append(strconv.AppendInt(parser.storeKey[:0], int64(index), 10), 0)
+	seenKey = append(strconv.AppendInt(seenKey, int64(spec.generation), 10), 0)
 	seenKey = append(seenKey, read.address...)
 	parser.storeKey = seenKey
 	switch {

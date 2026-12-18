@@ -77,7 +77,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesDropped: "values in this lockfile, a gem server remote with user information, a " +
 		"git remote with a user other than git, a password or a query, a known credential " +
 		"format, a checksum in a form " +
-		"other than sha256 in lowercase hexadecimal, or a BUNDLED WITH version in a form Bundler " +
+		"other than sha256 in lowercase hexadecimal, a checksum on a CONTENT ADDRESSES line in a " +
+		"file with no CHECKSUMS section, or a BUNDLED WITH version in a form Bundler " +
 		"never writes, are not reported, and the gems are listed without them, and a remote's " +
 		"kind and host are still reported when they pass their checks",
 	warnValuesUnchecked: "values in this lockfile, a gem server or git remote outside the URL " +
