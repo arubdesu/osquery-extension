@@ -85,8 +85,10 @@ type tomlDefinitions struct {
 // decoder parses the value with Go's time package, which refuses 60. No column reports a date or
 // time, so the copy decodes to the same rows Cargo's reading gives. It reads the document as
 // tomlRedefinition does, key by key and value by value, so only a value, never a string, comment,
-// key or header, is changed, and it stops at the first expression it cannot follow, which the
-// decoder or tomlRedefinition then refuses. It runs after tomlLimits, which bounds the nesting it
+// key or header, is changed. It reads past an offset or an inline table key the crate refuses, so
+// a leap second after one is still changed and tomlRedefinition reports the refused value on its
+// own line, and it stops at the first expression it cannot follow, which the decoder or
+// tomlRedefinition then refuses. It runs after tomlLimits, which bounds the nesting it
 // follows, reads the document once and copies it at most once.
 func tomlLeapSeconds(data []byte) []byte {
 	if !bytes.Contains(data, []byte(":60")) {
@@ -299,7 +301,8 @@ func (scan *tomlDefinitions) value() (*tomlNode, int, bool) {
 			if !ok {
 				return nil, at, false
 			}
-			if !defineInline(table, path, value) {
+			// tomlLeapSeconds reads past a key the crate refuses, so tomlRedefinition reports it.
+			if scan.leaps == nil && !defineInline(table, path, value) {
 				return nil, keyStart, false
 			}
 			scan.blank()
@@ -320,7 +323,7 @@ func (scan *tomlDefinitions) value() (*tomlNode, int, bool) {
 	for end < len(scan.data) && bytes.IndexByte([]byte(" \t\r\n,]}#"), scan.data[end]) < 0 {
 		end++
 	}
-	if end == start || tomlOffsetRefused(scan.data[start:end]) {
+	if end == start || scan.leaps == nil && tomlOffsetRefused(scan.data[start:end]) {
 		return nil, start, false
 	}
 	if scan.leaps != nil {

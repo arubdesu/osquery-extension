@@ -122,7 +122,8 @@ func TestFilesCargoRefusesForARedefinitionListNothing(t *testing.T) {
 // TestALeapSecondCargoReads: toml_datetime 1.1.1 takes a second of 60 (`Datetime::from_str` in
 // src/datetime.rs refuses only a second past 60), which Go's time package refuses, so a lock file,
 // manifest and install record with one are read as Cargo reads them. A second of 61 stays
-// refused, and a `:60` inside a string, comment or key is never changed.
+// refused, a `:60` inside a string, comment or key is never changed, and a refused value before a
+// leap second is reported on its own line.
 func TestALeapSecondCargoReads(t *testing.T) {
 	for _, value := range []string{"1979-05-27T07:32:60Z", "1979-05-27 07:32:60.999+23:59", "1979-05-27t07:32:60z",
 		"1979-05-27T07:32:60", "07:32:60", "07:32:60.5  # a comment"} {
@@ -136,6 +137,13 @@ func TestALeapSecondCargoReads(t *testing.T) {
 		result := parseText("version = 4\nmetadata = " + value + "\n\n" + registryPackage("idna", "1.0.3"))
 		if !result.Malformed || result.ErrorLine != 2 || len(result.Entries) != 0 {
 			t.Errorf("metadata = %s: %+v, want malformed at line 2", value, result)
+		}
+	}
+	// An offset or inline table Cargo refuses before a leap second is reported on its own line.
+	for _, value := range []string{"1979-05-27T07:32:00+24:00", "1979-05-27T07:32:00+23:60", "{ x = {}, x.y = 1 }"} {
+		result := parseText("version = 4\na = " + value + "\nb = 1979-05-27T07:32:60Z\n\n" + registryPackage("idna", "1.0.3"))
+		if !result.Malformed || result.ErrorLine != 2 || len(result.Entries) != 0 {
+			t.Errorf("a = %s before a leap second: %+v, want malformed at line 2", value, result)
 		}
 	}
 	manifest := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[package.metadata]\n" +
