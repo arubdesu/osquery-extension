@@ -438,12 +438,14 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\"\nsubdirectory = \"\"")},
 			// A url source has no artifact kinds, so nothing is counted.
 			map[string]want{"demo": {"main,test", dependencyTypeProd, ""}}, 0},
+		// Each record has its own hash, so a row listed twice in place of the other fails
+		// (CodeRabbit).
 		"git urls written differently": {[]string{
-			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
 				git("https://github.com/o/r.git", `resolved_reference = "abc"`)),
-			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("b"),
 				git("https://github.com//o/r.git", `resolved_reference = "abc"`))},
-			map[string]want{"demo@1": {"", "", ""}, "demo@2": {"", "", ""}}, 4},
+			map[string]want{"demo@a": {"", "", "a"}, "demo@b": {"", "", "b"}}, 4},
 		// A later record certainly equal to the first replaces its groups again, whatever an
 		// undecided record between them did.
 		"certain replacement after an undecided one": {[]string{
@@ -455,11 +457,11 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				git("https://github.com/o/a.git", `resolved_reference = "abc"`))},
 			map[string]want{"demo@a": {"test", dependencyTypeDev, "a"}, "demo@b": {"", "", "b"}}, 2},
 		"directory urls written differently": {[]string{
-			poetryPackage("demo", "1.0", `groups = ["main"]`,
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
 				"[package.source]\ntype = \"directory\"\nurl = \"demo\""),
-			poetryPackage("demo", "1.0", `groups = ["test"]`,
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("b"),
 				"[package.source]\ntype = \"directory\"\nurl = \"./demo\"")},
-			map[string]want{"demo@1": {"", "", ""}, "demo@2": {"", "", ""}}, 4},
+			map[string]want{"demo@a": {"", "", "a"}, "demo@b": {"", "", "b"}}, 4},
 	} {
 		result := parsePoetry([]byte(poetryLock("2.1", testCase.packages...)))
 		if result.Malformed || len(result.Entries) != len(testCase.want) ||

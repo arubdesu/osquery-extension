@@ -113,9 +113,16 @@ func TestUVGroupKeysOrderUnknown(t *testing.T) {
 			`dev-dependencies = { Dev = [{ name = "a" }], dev = [{ name = "b" }] } }]` + "\n")
 		result := parseUV(data)
 		entries := byName(result)
-		if result.Malformed || result.Unchecked == 0 || len(result.Entries) != len(entries) ||
-			entries["b@1.0"].Name == "" || (entries["a@1.0"].Name != "") != withA {
-			t.Errorf("a locked %v: %+v, want b listed, a listed only when locked, and the file "+
+		// Exactly b, and a when locked, are listed, so an extra row such as root@0 fails
+		// (CodeRabbit).
+		listed := 1
+		if withA {
+			listed = 2
+		}
+		if result.Malformed || result.Unchecked == 0 || len(result.Entries) != listed ||
+			len(entries) != listed || entries["b@1.0"].Name == "" ||
+			(entries["a@1.0"].Name != "") != withA {
+			t.Errorf("a locked %v: %+v, want only b listed, and a only when locked, and the file "+
 				"unchecked", withA, result)
 		}
 		// Whether each is declared is not known, so its relationship is withheld, not indirect.
