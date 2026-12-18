@@ -14,6 +14,8 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -369,5 +371,83 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 		if r["scan_complete"] != "0" || r["gem_dir"] != "" {
 			t.Errorf("row %v", r)
 		}
+	}
+}
+
+// TestProjectGemDirectoriesAreReportedOnce: a linked vendor/bundle is one finding, also when
+// BUNDLE_PATH names it again, and a regular file where a gem directory is looked for is none.
+func TestProjectGemDirectoriesAreReportedOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test may not have")
+	}
+	linked := warnSentences[warnGemDirLinkRefused] + " [count=1]"
+	for name, testCase := range map[string]struct {
+		config string
+		layout func(t *testing.T, project string)
+		want   []string
+	}{
+		"a linked vendor/bundle": {"", func(t *testing.T, project string) {
+			if err := os.Symlink(t.TempDir(), filepath.Join(project, "vendor", "bundle")); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{linked}},
+		"BUNDLE_PATH naming a linked vendor/bundle": {"---\nBUNDLE_PATH: \"vendor/bundle\"\n",
+			func(t *testing.T, project string) {
+				if err := os.Symlink(t.TempDir(), filepath.Join(project, "vendor", "bundle")); err != nil {
+					t.Fatal(err)
+				}
+			}, []string{linked}},
+		"a regular file at vendor/bundle": {"", func(t *testing.T, project string) {
+			testutil.WriteFile(t, filepath.Join(project, "vendor", "bundle"), "")
+		}, nil},
+	} {
+		files := map[string]string{gemfileFile: "", gemfileLockFile: minimalLock("a", "1.0"),
+			"vendor/keep": ""}
+		if testCase.config != "" {
+			files[bundleConfigFile] = testCase.config
+		}
+		home, project := projectWith(t, files)
+		testCase.layout(t, project)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := warnings(rows); !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: warnings = %v, want %v", name, got, testCase.want)
+		}
+	}
+}
+
+// TestACloudStoredGemDirectoryIsReportedAsCloudStored: a listing a cloud provider's placeholder
+// refuses is a source_cloud_placeholder finding, as for a file.
+func TestACloudStoredGemDirectoryIsReportedAsCloudStored(t *testing.T) {
+	if got := dirFailure(fsscan.ErrCloudPlaceholder); got.Code != projectscan.WarnSourceCloudPlaceholder {
+		t.Errorf("finding = %+v", got)
+	}
+}
+
+// TestADirectoryStoredElsewhereIsNotListed: a directory listed to find gem directories is probed
+// for where it is stored before it is listed, so one on a network filesystem is a finding about
+// that directory and nothing below it is listed.
+func TestADirectoryStoredElsewhereIsNotListed(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rbenv := filepath.Join(home, ".rbenv", "versions")
+	installGem(t, filepath.Join(rbenv, "3.4.5", "lib", "ruby", "gems", "3.4.0"), "a", "1.0", "ruby",
+		false, false)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	probe := seams.ProbeProject
+	seams.ProbeProject = func(home, rel string) error {
+		if strings.HasPrefix(rel, filepath.Join(".rbenv", "versions")) {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return probe(home, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var about []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			about = append(about, r["gem_dir"])
+		}
+	}
+	if len(installedRows(rows)) != 0 || !reflect.DeepEqual(about, []string{rbenv}) {
+		t.Errorf("installed %v, findings about %v, want one about %s", installedRows(rows), about, rbenv)
 	}
 }

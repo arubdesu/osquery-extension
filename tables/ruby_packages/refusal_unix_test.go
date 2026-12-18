@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -145,5 +146,46 @@ func TestAnUnreadableHomeIsOneRow(t *testing.T) {
 	if len(rows) != 1 || !strings.HasPrefix(rows[0]["warning"], warnSentences[projectscan.WarnHomeUnreadable]) ||
 		rows[0]["uid"] != wantUID {
 		t.Errorf("rows = %v, want one home_unreadable row", rows)
+	}
+}
+
+// TestALinkedGemfileLeavesTheSelectionUndecided: Bundler takes a gems.rb or Gemfile only when
+// File.file? follows it to a regular file, and this table does not follow links, so a lockfile
+// whose selection depends on a linked one is listed incomplete with a
+// ruby_lockfile_selection_undecided row, whatever the link points at.
+func TestALinkedGemfileLeavesTheSelectionUndecided(t *testing.T) {
+	undecided := warnSentences[warnLockfileSelectionUndecided]
+	notSelected := warnSentences[warnLockfileNotSelected]
+	for name, testCase := range map[string]struct {
+		files map[string]string
+		link  string
+		want  []string
+	}{
+		"a dangling Gemfile":         {map[string]string{gemfileLockFile: minimalLock("a", "1.0")}, gemfileFile, []string{gemfileLockFile + ": " + undecided}},
+		"a Gemfile linked to a file": {map[string]string{gemfileLockFile: minimalLock("a", "1.0"), "real": ""}, gemfileFile, []string{gemfileLockFile + ": " + undecided}},
+		"a dangling gems.rb": {map[string]string{gemfileFile: "", gemfileLockFile: minimalLock("a", "1.0"),
+			gemsLockedFile: minimalLock("b", "1.0")}, gemsRBFile, []string{gemfileLockFile + ": " + undecided, gemsLockedFile + ": " + undecided}},
+		"a linked Gemfile beside a gems.rb": {map[string]string{gemsRBFile: "", gemfileLockFile: minimalLock("a", "1.0"),
+			gemsLockedFile: minimalLock("b", "1.0")}, gemfileFile, []string{gemfileLockFile + ": " + notSelected}},
+	} {
+		home, project := projectWith(t, testCase.files)
+		if err := os.Symlink(filepath.Join(project, "real"), filepath.Join(project, testCase.link)); err != nil {
+			t.Fatal(err)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := append([]string(nil), testCase.want...)
+		sort.Strings(want)
+		if got := warnings(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: warnings = %v, want %v", name, got, want)
+		}
+		for _, r := range rows {
+			marked := false
+			for _, warning := range want {
+				marked = marked || strings.HasPrefix(warning, r["source_file"]+": ")
+			}
+			if wantComplete := map[bool]string{true: "0", false: "1"}[marked || r["warning"] != ""]; r["scan_complete"] != wantComplete {
+				t.Errorf("%s: row %v, want scan_complete = %s", name, r, wantComplete)
+			}
+		}
 	}
 }

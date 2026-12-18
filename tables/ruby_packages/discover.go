@@ -1,9 +1,10 @@
 package ruby_packages
 
 import (
-	"slices"
+	"path/filepath"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
@@ -28,13 +29,12 @@ const (
 	gemfileFile     = "Gemfile"
 )
 
-// projectFiles are the lockfiles read in a project, in order, scanFiles every file read at the
-// root, the lockfiles and then .bundle/config, for the BUNDLE_PATH installed gems are read from,
-// and lookedFor the names only opened to see whether they are there.
+// projectFiles are the lockfiles read in a project, in order, and scanFiles every file read at
+// the root, the lockfiles and then .bundle/config, for the BUNDLE_PATH installed gems are read
+// from.
 var (
 	projectFiles = []string{gemfileLockFile, gemsLockedFile}
 	scanFiles    = append(append([]string(nil), projectFiles...), bundleConfigFile)
-	lookedFor    = []string{gemsRBFile, gemfileFile}
 )
 
 // maxLockfileSize bounds the read of one lockfile. rubygems/rubygems.org's Gemfile.lock, among the
@@ -74,13 +74,15 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Seams:             func() projectscan.Seams { return seams },
 	Parse:             parseFile,
 	Build:             buildRows,
-	// A looked-for name that is there is marked, as is a lockfile with a finding.
+	// A lockfile with a finding is marked.
 	Noted:   func(value parseResult) parseResult { value.Noted = true; return value },
 	Publish: publish,
-	Stat:    lookedFor,
-	// The gems installed in each home's gem directories, and in each project's.
-	HomeRows:    installedHomeRows,
-	ProjectRows: installedProjectRows,
+	// The gems installed in each home's gem directories, and in each project's, and which
+	// lockfile Bundler run at the root reads, which depends on gems.rb and Gemfile.
+	HomeRows: installedHomeRows,
+	ProjectRows: func(scope projectscan.ProjectScope, values []parseResult) []row {
+		return append(selectionRows(scope, values), installedProjectRows(scope, values)...)
+	},
 }
 
 // parseFile parses one lockfile read in full. Each reason the file's listing is short is one
@@ -137,24 +139,92 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 }
 
 // buildRows lists one row per gem in each of a project's lockfiles, in the order of projectFiles.
-// A gem both lockfiles pin is a row for each, because source_file says where each came from. A
-// lockfile Bundler run at the root does not read, Gemfile.lock beside a gems.rb or with no
-// Gemfile, and gems.locked with no gems.rb, has a diagnostic row of its own, and its rows are
-// marked incomplete, as they may not be what Bundler uses.
+// A gem both lockfiles pin is a row for each, because source_file says where each came from.
+// selectionRows then marks a lockfile Bundler run at the root does not read.
 func buildRows(_ devclients.Project, files []parseResult) []row {
-	gemsRB := files[len(scanFiles)+slices.Index(lookedFor, gemsRBFile)].Noted
-	gemfile := files[len(scanFiles)+slices.Index(lookedFor, gemfileFile)].Noted
 	var rows []row
 	for index, name := range projectFiles {
-		file := files[index]
-		notSelected := file.Present && ((name == gemfileLockFile && (gemsRB || !gemfile)) ||
-			(name == gemsLockedFile && !gemsRB))
-		for _, entry := range file.Entries {
-			rows = append(rows, row{Entry: entry, SourceFile: name, Incomplete: notSelected})
+		for _, entry := range files[index].Entries {
+			rows = append(rows, row{Entry: entry, SourceFile: name})
 		}
-		if notSelected {
+	}
+	return rows
+}
+
+// presence is what a look for gems.rb or Gemfile found.
+type presence int
+
+const (
+	// absent is no entry, or a directory, device or other entry that is not a regular file,
+	// which Bundler's File.file? check does not take for a Gemfile.
+	absent presence = iota
+	// present is a regular file.
+	present
+	// undecided is a symbolic link, which this table does not follow, or an entry it could not
+	// open, so whether File.file? takes it is not known.
+	undecided
+)
+
+// lookFor opens a name at the project root, never reading it, to see whether Bundler would take
+// it for a Gemfile.
+func lookFor(scope projectscan.ProjectScope, name string) presence {
+	if !scope.Continue() {
+		return undecided
+	}
+	file, err := fsscan.OpenBeneath(scope.Home, filepath.Join(scope.Project.Rel, name))
+	if err != nil {
+		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
+			return absent
+		}
+		return undecided
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	switch {
+	case err != nil:
+		return undecided
+	case info.Mode().IsRegular():
+		return present
+	}
+	return absent
+}
+
+// selectionRows marks each lockfile Bundler run at the root does not read, Gemfile.lock beside a
+// gems.rb or with no Gemfile and gems.locked with no gems.rb, with a ruby_lockfile_not_selected
+// row, and each one whose selection depends on a gems.rb or Gemfile that is a symbolic link or
+// could not be opened with a ruby_lockfile_selection_undecided row. Either row marks the
+// lockfile's gem rows incomplete, as they may not be what Bundler uses.
+func selectionRows(scope projectscan.ProjectScope, files []parseResult) []row {
+	if !files[0].Present && !files[1].Present {
+		return nil
+	}
+	gemsRB := lookFor(scope, gemsRBFile)
+	gemfile := absent
+	if gemsRB != present {
+		gemfile = lookFor(scope, gemfileFile)
+	}
+	// Gemfile.lock is read when there is no gems.rb and there is a Gemfile, and gems.locked when
+	// there is a gems.rb.
+	decisions := map[string]presence{gemsLockedFile: gemsRB, gemfileLockFile: absent}
+	switch {
+	case gemsRB == present:
+	case gemsRB == undecided || gemfile == undecided:
+		decisions[gemfileLockFile] = undecided
+	case gemfile == present:
+		decisions[gemfileLockFile] = present
+	}
+	var rows []row
+	for index, name := range projectFiles {
+		if !files[index].Present {
+			continue
+		}
+		switch decisions[name] {
+		case absent:
 			rows = append(rows, row{SourceFile: name, Incomplete: true,
 				Warning: projectscan.Warning{Code: warnLockfileNotSelected}})
+		case undecided:
+			rows = append(rows, row{SourceFile: name, Incomplete: true,
+				Warning: projectscan.Warning{Code: warnLockfileSelectionUndecided}})
 		}
 	}
 	return rows

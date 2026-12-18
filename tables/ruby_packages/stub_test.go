@@ -3,6 +3,7 @@ package ruby_packages
 import (
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -95,6 +96,8 @@ func TestInstalledEntry(t *testing.T) {
 	}
 	targeted := stub("a", "1.0", "deadbeef")
 	targeted.target, targeted.hasTarget = "arm64-darwin", true
+	escaping := stub("a", "1.0", "/../../../outside")
+	escaping.target, escaping.hasTarget = "arm64-darwin", true
 	for name, testCase := range map[string]struct {
 		stub               stubLine
 		platform, fullName string
@@ -104,6 +107,7 @@ func TestInstalledEntry(t *testing.T) {
 		"no platform":               {stub("rack", "3.0.8"), "ruby", "rack-3.0.8", false},
 		"a platform":                {stub("a", "1.0", "x86_64-linux-gnu"), "x86_64-linux-gnu", "a-1.0-x86_64-linux-gnu", false},
 		"content addressed":         {targeted, "arm64-darwin", "a-1.0-deadbeef", false},
+		"a target with no address":  {escaping, "", "", true},
 		"no version":                {stub("a"), "", "", true},
 		"a refused version":         {stub("a", "1..0", "ruby"), "", "", true},
 		"a version not as written":  {stub("a", "1.0-rc1", "ruby"), "", "", true},
@@ -152,7 +156,7 @@ func TestParseBundleConfig(t *testing.T) {
 // TestBundlePathIn: a BUNDLE_PATH is resolved against the project root and read only inside it.
 func TestBundlePathIn(t *testing.T) {
 	root := testutil.AbsPath("work", "web")
-	for value, want := range map[string]string{
+	cases := map[string]string{
 		"vendor/gems":                         "vendor/gems",
 		".":                                   ".",
 		"vendor/../gems":                      "gems",
@@ -160,7 +164,13 @@ func TestBundlePathIn(t *testing.T) {
 		"../shared":                           "",
 		"~/gems":                              "",
 		testutil.AbsPath("work", "elsewhere"): "",
-	} {
+	}
+	if runtime.GOOS == "windows" {
+		// Rooted at the current drive, or relative to a drive's own directory, neither of which
+		// expand_path resolves against the project root.
+		cases[`\gems`], cases["/gems"], cases["C:gems"] = "", "", ""
+	}
+	for value, want := range cases {
 		rel, inside := bundlePathIn(root, value)
 		if (want == "") == inside || (inside && rel != filepath.FromSlash(want)) {
 			t.Errorf("%q: %q %v, want %q", value, rel, inside, want)

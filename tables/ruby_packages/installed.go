@@ -1,6 +1,7 @@
 package ruby_packages
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -119,6 +120,25 @@ type gemReader struct {
 	// reportLinks makes a symbolic link in a listed directory a finding. A system directory's,
 	// such as Ruby.framework's Current, is the layout its vendor ships.
 	reportLinks bool
+	// storage, when set, is checked before each directory is listed or read as a gem directory:
+	// read is false for one that is absent, or stored where this scan does not read, which
+	// finding then reports. It reports a directory's finding the first time only.
+	storage func(rel string) (read bool, finding *projectscan.Warning)
+}
+
+// storageCheck is a gemReader's storage for a home: gemDirStorage, with each directory's result
+// kept so a directory reached twice is probed and reported once.
+func storageCheck(home string, homeStorage fsscan.ErrClass) func(string) (bool,
+	*projectscan.Warning) {
+	checked := map[string]bool{}
+	return func(rel string) (bool, *projectscan.Warning) {
+		if read, done := checked[rel]; done {
+			return read, nil
+		}
+		read, finding := gemDirStorage(home, rel, homeStorage)
+		checked[rel] = read
+		return read, finding
+	}
 }
 
 // homeReader reads below a home with the scan's refusals.
@@ -149,9 +169,22 @@ func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, finding
 	if !reader.cont() {
 		return nil, nil, true
 	}
+	if reader.storage != nil {
+		read, finding := reader.storage(rel)
+		if finding != nil {
+			findings = append(findings, dirFinding{rel, *finding})
+		}
+		if !read {
+			return nil, findings, false
+		}
+	}
 	names, links, truncated, err := fsscan.ListSubdirNames(reader.base, rel, maxGemDirEntries)
 	if err != nil {
-		return nil, []dirFinding{{rel, dirFailure(err)}}, false
+		if fsscan.ClassifyError(err) == fsscan.ClassNotRegular {
+			// A regular file where a directory is looked for holds no gem directory.
+			return nil, findings, false
+		}
+		return nil, append(findings, dirFinding{rel, dirFailure(err)}), false
 	}
 	if links > 0 && reader.reportLinks {
 		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnGemDirLinkRefused,
@@ -369,10 +402,13 @@ func regularFileAt(base, rel string) bool {
 }
 
 // dirFailure is the finding for a directory the scan could not list: a symbolic link it does not
-// follow, or a failure as a source file reports it.
+// follow, one a cloud provider stores, or a failure as a source file reports it.
 func dirFailure(err error) projectscan.Warning {
-	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+	switch fsscan.ClassifyError(err) {
+	case fsscan.ClassRefusedPath:
 		return projectscan.Warning{Code: warnGemDirLinkRefused, Count: 1}
+	case fsscan.ClassCloudPlaceholder:
+		return projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}
 	}
 	if failure, report := projectscan.ReadFailure(err, 0); report {
 		return failure
@@ -438,6 +474,7 @@ func gemDirStorage(home, rel string, homeStorage fsscan.ErrClass) (read bool,
 // find gem directories that has a finding is a row with that directory as project_path.
 func installedHomeRows(scope projectscan.HomeScope) []row {
 	reader := homeReader(scope.Home, scope.Owner, scope.Continue)
+	reader.storage = storageCheck(scope.Home, scope.Storage)
 	var rows []row
 	seen := map[string]bool{}
 	for _, root := range homeRoots() {
@@ -457,7 +494,7 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 			if !scope.Continue() {
 				return rows
 			}
-			read, finding := gemDirStorage(scope.Home, dir, scope.Storage)
+			read, finding := reader.storage(dir)
 			if finding != nil {
 				rows = append(rows, row{ProjectPath: abs, Entry: lockEntry{GemDir: abs, Installed: true},
 					Warning: *finding})
@@ -501,11 +538,14 @@ var projectBases = []string{filepath.FromSlash("vendor/bundle"), ".bundle"}
 func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) []row {
 	project := scope.Project
 	reader := homeReader(scope.Home, scope.Owner, scope.Continue)
+	reader.storage = storageCheck(scope.Home, scope.Storage)
 	var rows []row
 	bases := append([]string(nil), projectBases...)
 	if config := values[slices.Index(scanFiles, bundleConfigFile)]; config.BundlePath != "" {
 		if rel, inside := bundlePathIn(project.Abs, config.BundlePath); inside {
-			bases = append(bases, rel)
+			if !slices.Contains(bases, rel) {
+				bases = append(bases, rel)
+			}
 		} else {
 			rows = append(rows, row{SourceFile: bundleConfigFile,
 				Warning: projectscan.Warning{Code: warnBundlePathOutside}})
@@ -514,6 +554,9 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 	seen := map[string]bool{}
 	for _, base := range bases {
 		baseRel := filepath.Join(project.Rel, base)
+		if seen[baseRel] {
+			continue
+		}
 		dirs, findings, stopped := gemDirs(reader, baseRel, engineScope)
 		for _, finding := range findings {
 			abs := filepath.Join(scope.Home, finding.rel)
@@ -529,7 +572,7 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 				return rows
 			}
 			abs := filepath.Join(scope.Home, dir)
-			read, finding := gemDirStorage(scope.Home, dir, scope.Storage)
+			read, finding := reader.storage(dir)
 			if finding != nil {
 				rows = append(rows, row{Entry: lockEntry{GemDir: abs, Installed: true}, Warning: *finding})
 			}
@@ -551,12 +594,17 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 
 // bundlePathIn resolves a BUNDLE_PATH as Bundler does, `Pathname#expand_path` against the project
 // root, and returns it relative to the root when it is inside it. A path starting with `~`, which
-// expand_path takes to a home, is outside.
+// expand_path takes to a home, is outside, and so on Windows is one rooted at the current drive,
+// `\gems`, or relative to a drive's own directory, `C:gems`, which expand_path does not resolve
+// against the project root.
 func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
 	if strings.HasPrefix(bundlePath, "~") {
 		return "", false
 	}
 	path := filepath.FromSlash(bundlePath)
+	if !filepath.IsAbs(path) && (filepath.VolumeName(path) != "" || (path != "" && os.IsPathSeparator(path[0]))) {
+		return "", false
+	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}

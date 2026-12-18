@@ -12,23 +12,24 @@ type warnCode = projectscan.Code
 // python_project_packages tables report too, such as a truncated file or a dropped value, keep
 // their names.
 const (
-	warnLockfileMalformed    warnCode = "ruby_lockfile_malformed"
-	warnLockfileUnsupported  warnCode = "ruby_lockfile_version_unsupported"
-	warnLockfileLayoutUnread warnCode = "ruby_lockfile_layout_unread"
-	warnLockfileLinesUnread  warnCode = "ruby_lockfile_lines_unread"
-	warnLockfileNotSelected  warnCode = "ruby_lockfile_not_selected"
-	warnEntriesTruncated     warnCode = "entries_truncated"
-	warnEntriesDropped       warnCode = "entries_dropped"
-	warnValuesDropped        warnCode = "values_dropped"
-	warnValuesUnchecked      warnCode = "values_unchecked"
-	warnGemspecStubMissing   warnCode = "ruby_gemspec_stub_missing"
-	warnGemspecStubMalformed warnCode = "ruby_gemspec_stub_malformed"
-	warnGemDirLinkRefused    warnCode = "ruby_gem_dir_link_refused"
-	warnBundleConfigUnread   warnCode = "ruby_bundle_config_unread"
-	warnBundlePathOutside    warnCode = "ruby_bundle_path_outside_project"
-	warnSystemRowsTruncated  warnCode = "ruby_system_rows_truncated"
-	warnSystemScanStopped    warnCode = "ruby_system_scan_stopped"
-	warnGemDirNotReported    warnCode = "ruby_gem_dir_not_reported"
+	warnLockfileMalformed          warnCode = "ruby_lockfile_malformed"
+	warnLockfileUnsupported        warnCode = "ruby_lockfile_version_unsupported"
+	warnLockfileLayoutUnread       warnCode = "ruby_lockfile_layout_unread"
+	warnLockfileLinesUnread        warnCode = "ruby_lockfile_lines_unread"
+	warnLockfileNotSelected        warnCode = "ruby_lockfile_not_selected"
+	warnLockfileSelectionUndecided warnCode = "ruby_lockfile_selection_undecided"
+	warnEntriesTruncated           warnCode = "entries_truncated"
+	warnEntriesDropped             warnCode = "entries_dropped"
+	warnValuesDropped              warnCode = "values_dropped"
+	warnValuesUnchecked            warnCode = "values_unchecked"
+	warnGemspecStubMissing         warnCode = "ruby_gemspec_stub_missing"
+	warnGemspecStubMalformed       warnCode = "ruby_gemspec_stub_malformed"
+	warnGemDirLinkRefused          warnCode = "ruby_gem_dir_link_refused"
+	warnBundleConfigUnread         warnCode = "ruby_bundle_config_unread"
+	warnBundlePathOutside          warnCode = "ruby_bundle_path_outside_project"
+	warnSystemRowsTruncated        warnCode = "ruby_system_rows_truncated"
+	warnSystemScanStopped          warnCode = "ruby_system_scan_stopped"
+	warnGemDirNotReported          warnCode = "ruby_gem_dir_not_reported"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for gems, and this
@@ -60,6 +61,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"root has a gems.rb, and Gemfile.lock when it has a Gemfile and no gems.rb, so it does " +
 		"not read this lockfile unless BUNDLE_GEMFILE or BUNDLE_LOCKFILE names it, and its gems " +
 		"are listed as the file states them",
+	warnLockfileSelectionUndecided: "the gems.rb or Gemfile beside this lockfile, which decides " +
+		"whether Bundler run at this project's root reads it, is a symbolic link, which this " +
+		"table does not follow, or could not be opened, so whether Bundler reads this lockfile is " +
+		"not known, and its gems are listed as the file states them",
 	warnEntriesDropped: "gems in this lockfile or gem directory have a name, version or platform " +
 		"outside the RubyGems grammar or in a form Bundler and RubyGems never write, longer than " +
 		"this table reports, containing a known credential format, no version or one RubyGems " +

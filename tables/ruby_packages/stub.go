@@ -208,9 +208,14 @@ func installedEntry(stub stubLine) (entry lockEntry, fullName string, dropped bo
 		!validVersion(stub.version) {
 		return lockEntry{}, "", true
 	}
-	// Gem::Platform.new(target_platform || suffix).
+	// Gem::Platform.new(target_platform || suffix). RubyGems writes a stub-target line only for a
+	// content-addressed gem, whose suffix is the address, and the suffix of any other is a path
+	// component of its extension directory this table does not check, so such a gem is dropped.
 	text, present := stub.suffix, stub.hasSuffix
 	if stub.hasTarget {
+		if !contentAddressed(stub) {
+			return lockEntry{}, "", true
+		}
 		text, present = stub.target, true
 	}
 	if present && text == platformCurrent {
