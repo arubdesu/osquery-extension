@@ -71,7 +71,8 @@ const (
 // readBuildManifests sets RunsAtBuild on each lock file entry of a crates.io package whose
 // extracted source is in the home's .cargo: it reads `.cargo-ok`, then Cargo.toml, then checks
 // for build.rs when the manifest leaves the build script to it, each read through
-// fsscan.ReadProjectFile, which refuses a link at any component, after scope.Continue. At most
+// fsscan.ReadProjectFile, which refuses a link at any component, after scope.Continue, which
+// is also checked before each open of `.cargo-ok` for its identity. At most
 // maxPackageManifests packages are read, in the entries' order. Each entry past the cap, left
 // unread once the budget stops the reads, or whose verdict is buildWithheld, is marked
 // buildWithheld and counted in one finding, which has the cap only when an entry was past it. A
@@ -168,8 +169,8 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 // extractedBuildVerdict reads one package's extracted source in dir, reporting false in present
 // when it has no `.cargo-ok`. A `.cargo-ok` with other content, which Cargo extracts again, or a
 // file that cannot be read, establishes nothing. So does an extraction whose `.cargo-ok` is not
-// the same file after the last read as after the first, by its identity, size and modification
-// time: Cargo removes a package's directory before it extracts it again and writes a new
+// the same file after the last read as before its bytes were read, by its identity, size and
+// modification time: Cargo removes a package's directory before it extracts it again and writes a new
 // `.cargo-ok` with `create_new` only after the files (`unpack_package`), so the files read may be
 // from an extraction Cargo had not completed, even when the new `.cargo-ok` has the same bytes.
 func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version string) (verdict buildVerdict, present, stopped bool) {
@@ -177,21 +178,30 @@ func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version st
 	if !scope.Continue() {
 		return buildUnknown, false, true
 	}
-	ok, err := fsscan.ReadProjectFile(scope.Home, base, cargoOKFile,
-		seams.ReadOpts(int64(len(cargoOKContent)), scope.Owner))
+	// The identity is taken before the bytes are read, so a `.cargo-ok` replaced after the read
+	// differs from it at the last check rather than becoming the one compared.
+	marker, err := markerIdentity(scope.Home, base)
 	switch {
 	case fsscan.ClassifyError(err) == fsscan.ClassAbsent:
 		return buildUnknown, false, false
-	case err != nil || string(ok) != cargoOKContent:
+	case err != nil:
 		return buildUnknown, true, false
 	}
-	marker, err := markerIdentity(scope.Home, base)
-	if err != nil {
+	if !scope.Continue() {
+		return buildUnknown, true, true
+	}
+	ok, err := fsscan.ReadProjectFile(scope.Home, base, cargoOKFile,
+		seams.ReadOpts(int64(len(cargoOKContent)), scope.Owner))
+	if err != nil || string(ok) != cargoOKContent || !marker.Mode().IsRegular() ||
+		marker.Size() != int64(len(cargoOKContent)) {
 		return buildUnknown, true, false
 	}
 	verdict, stopped = extractionVerdict(scope, base, name, version)
-	if stopped || verdict == buildUnknown {
+	if stopped || verdict == buildUnknown || verdict == buildWithheld {
 		return buildUnknown, true, stopped
+	}
+	if !scope.Continue() {
+		return buildUnknown, true, true
 	}
 	if after, err := markerIdentity(scope.Home, base); err != nil || !os.SameFile(marker, after) ||
 		marker.Size() != after.Size() || !marker.ModTime().Equal(after.ModTime()) {

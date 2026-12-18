@@ -351,9 +351,10 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		t.Errorf("known = %d, capped = %d, findings = %v, want %d, 2 and one count with the cap", known,
 			capped, lock.manifestFindings, maxPackageManifests)
 	}
-	// The probe, then the sparse copy's `.cargo-ok` and Cargo.toml and the git copy's `.cargo-ok`.
+	// The probe, then the sparse copy's `.cargo-ok` identity, its bytes, Cargo.toml and the
+	// identity again, and the git copy's `.cargo-ok` identity.
 	lock = parseCargo([]byte(cargoLock(records[:3]...)))
-	readBuildManifests(testScope(home, 4), &lock)
+	readBuildManifests(testScope(home, 6), &lock)
 	if !lock.Entries[0].BuildKnown || lock.Entries[1].BuildKnown || !lock.Entries[1].buildWithheld ||
 		!lock.Entries[2].buildWithheld || len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 2}) {
@@ -366,8 +367,9 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		t.Errorf("no budget: %+v, findings = %v, want both counted", lock.Entries, lock.manifestFindings)
 	}
 	// A budget that runs out on the last package the cap allows reads one package fewer than the
-	// cap, so the count has no limit. With only git copies each package takes three reads: the
-	// sparse and git `.cargo-ok` and the git Cargo.toml.
+	// cap, so the count has no limit. With only git copies each package takes five budget checks:
+	// the sparse `.cargo-ok` identity, and the git `.cargo-ok` identity, its bytes, Cargo.toml and
+	// the identity again.
 	gitHome := t.TempDir()
 	for index := range maxPackageManifests {
 		name := fmt.Sprintf("p%03d", index)
@@ -375,7 +377,7 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 			cargoManifestFile: generated("[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nbuild = false\n")})
 	}
 	lock = parseCargo([]byte(cargoLock(records[:maxPackageManifests]...)))
-	readBuildManifests(testScope(gitHome, 1+3*(maxPackageManifests-1)), &lock)
+	readBuildManifests(testScope(gitHome, 1+5*(maxPackageManifests-1)), &lock)
 	if len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 1}) {
 		t.Errorf("a budget out on the last package: findings = %v, want one counted with no limit",
@@ -622,5 +624,49 @@ func TestAMarkerReplacedDuringTheReadsWithholds(t *testing.T) {
 		if entry.BuildKnown != wantKnown || entry.buildWithheld == wantKnown || len(lock.manifestFindings) != map[bool]int{true: 0, false: 1}[wantKnown] {
 			t.Errorf("%s: entry = %+v, findings = %v, want known %v", change, entry, lock.manifestFindings, wantKnown)
 		}
+	}
+}
+
+// TestAMarkerReplacedAfterItsReadWithholds: a `.cargo-ok` replaced by an incomplete one right
+// after its bytes were read differs from the identity taken before the read, so the package is
+// withheld and counted rather than compared with the replacement.
+func TestAMarkerReplacedAfterItsReadWithholds(t *testing.T) {
+	home := t.TempDir()
+	base := extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+		cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	replaced := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if !replaced && strings.HasSuffix(file.Name(), filepath.Join("demo-1.0.0", cargoOKFile)) {
+			replaced = true
+			marker := filepath.Join(base, cargoOKFile)
+			testutil.WriteFile(t, marker+".new", "")
+			if err := os.Rename(marker+".new", marker); err != nil {
+				t.Error(err)
+			}
+		}
+		return false, nil
+	}
+	lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+	readBuildManifests(testScope(home, 100), &lock)
+	if entry := lock.Entries[0]; !replaced || entry.BuildKnown || !entry.buildWithheld || len(lock.manifestFindings) != 1 {
+		t.Errorf("replaced %v, entry = %+v, findings = %v, want withheld and counted", replaced, entry,
+			lock.manifestFindings)
+	}
+}
+
+// TestTheBudgetIsCheckedBeforeTheLastMarkerOpen: a budget that runs out after the manifest is
+// read stops the reads before `.cargo-ok` is opened again, so the package is left unread and
+// counted.
+func TestTheBudgetIsCheckedBeforeTheLastMarkerOpen(t *testing.T) {
+	home := t.TempDir()
+	extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+		cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+	lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+	// The probe, the `.cargo-ok` identity, its bytes and Cargo.toml.
+	readBuildManifests(testScope(home, 4), &lock)
+	if entry := lock.Entries[0]; entry.BuildKnown || !entry.buildWithheld || len(lock.manifestFindings) != 1 {
+		t.Errorf("entry = %+v, findings = %v, want unread and counted", entry, lock.manifestFindings)
 	}
 }
