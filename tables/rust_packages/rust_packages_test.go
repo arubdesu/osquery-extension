@@ -13,6 +13,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -330,6 +331,52 @@ func TestANamedProjectIsReadAlone(t *testing.T) {
 	}
 	if len(flagged) != 2 || !flagged[empty] || !flagged[noPackages] {
 		t.Errorf("warnings for %v, want one each for %q and %q", flagged, empty, noPackages)
+	}
+}
+
+// TestAStopThatSkipsExpandMarksTheRowsIncomplete: a stop between the last file read and Expand,
+// here at an Observe check, leaves the member manifests unread, so the scan marks every row of
+// the project incomplete beside a budget warning. buildRows already marks rows with no
+// relationships incomplete, so Build here clears that, as a scanner whose Build trusts its values
+// would, and the scan alone must mark them.
+func TestAStopThatSkipsExpandMarksTheRowsIncomplete(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{cargoLockFile: cargoLock(appPackage, registryPackage("idna", "1.0.3")),
+		cargoManifestFile: appManifest})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	scan := scanner
+	scan.Parse = func(file string, data []byte) projectscan.Parsed[parseResult] {
+		if file == projectFiles[len(projectFiles)-1] {
+			cancel()
+		}
+		return parseFile(file, data)
+	}
+	scan.Observe = func(string, fsscan.ErrClass, string) bool { return false }
+	scan.Build = func(project devclients.Project, values []parseResult) []row {
+		built := buildRows(project, values)
+		for index := range built {
+			built[index].Incomplete = false
+		}
+		return built
+	}
+	expanded := false
+	scan.Expand = func(scope projectscan.ProjectScope, values []parseResult) []parseResult {
+		expanded = true
+		return expandProject(scope, values)
+	}
+	found := scan.DiscoverAll(ctx, roster(map[string]string{"alice": home}), nil, nil)
+	listed, warned := 0, false
+	for _, r := range found {
+		if r.Entry.Listed() {
+			listed++
+			if r.ScanComplete {
+				t.Errorf("row %+v is complete with Expand skipped", r)
+			}
+		}
+		warned = warned || !r.Warning.Empty()
+	}
+	if listed == 0 || expanded || !warned {
+		t.Errorf("rows = %+v, expanded = %v, want rows, Expand skipped and a budget warning", found, expanded)
 	}
 }
 
