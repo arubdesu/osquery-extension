@@ -345,6 +345,17 @@ func extractionVerdict(scope projectscan.ProjectScope, base, name, version strin
 	if manifest.script == "" {
 		return manifest.verdict, false
 	}
+	// A script in a subdirectory may be on a mount inside the extraction, which the probe of the
+	// extraction does not see, so its directory is probed with the same rules before the script is
+	// opened. A directory that is not there leaves the script absent, as the read below finds it.
+	if dir := filepath.Dir(filepath.FromSlash(manifest.script)); dir != "." {
+		if !scope.Continue() {
+			return buildUnknown, true
+		}
+		if absent, readable := extractionStorage(scope, filepath.Join(base, dir)); !absent && !readable {
+			return buildWithheld, false
+		}
+	}
 	if !scope.Continue() {
 		return buildUnknown, true
 	}

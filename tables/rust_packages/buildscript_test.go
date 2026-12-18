@@ -769,6 +769,45 @@ func TestAnInconclusiveExtractionProbeWithholds(t *testing.T) {
 	}
 }
 
+// TestAnExplicitBuildScriptDirectoryIsProbed: the directory of a build script the manifest names
+// in a subdirectory is probed before the script is opened, as a mount inside the extraction is not
+// one the probe of the extraction sees, so a script on a network filesystem the home is not on, or
+// one whose directory probe fails, is not opened and the package is withheld and counted, while a
+// script on the home's own kind of storage runs at build.
+func TestAnExplicitBuildScriptDirectoryIsProbed(t *testing.T) {
+	scriptDir := filepath.Join(extractionBase(cratesIOSourceDirs[0], "demo", "1.0.0"), "scripts")
+	for name, failure := range map[string]error{
+		"local": nil, "network": fsscan.ErrNetworkFilesystem, "failed": errors.New("probe failed"),
+	} {
+		home := t.TempDir()
+		extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile:  generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = \"scripts/build.rs\"\n"),
+			"scripts/build.rs": "fn main() {}\n"})
+		saved := seams
+		probed, opened := false, false
+		seams.ProbeProject = func(base, rel string) error {
+			if rel == scriptDir {
+				probed = true
+				return failure
+			}
+			return saved.ProbeProject(base, rel)
+		}
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			opened = opened || strings.HasSuffix(filepath.ToSlash(file.Name()), "scripts/build.rs")
+			return false, nil
+		}
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+		readBuildManifests(testScope(home, 100), &lock)
+		seams = saved
+		entry, read := lock.Entries[0], failure == nil
+		if !probed || opened != read || entry.BuildKnown != read || entry.RunsAtBuild != read ||
+			entry.buildWithheld == read || len(lock.manifestFindings) != map[bool]int{true: 0, false: 1}[read] {
+			t.Errorf("%s: probed %v, opened %v, entry = %+v, findings = %v, want read %v", name, probed, opened,
+				entry, lock.manifestFindings, read)
+		}
+	}
+}
+
 // TestARefusedCargoHomeWithholdsAndCounts: a .cargo the storage checks refuse, in a cloud storage
 // provider's folder or on a network filesystem the home is not on, is not read, so every package
 // it would be read for is withheld and counted, while a home with no .cargo marks nothing, as it
