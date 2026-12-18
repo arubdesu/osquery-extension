@@ -388,10 +388,10 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 			if halted {
 				return nil, true
 			}
-			if !scope.Continue() {
-				return nil, true
-			}
 			if unchanged {
+				if !scope.Continue() {
+					return nil, true
+				}
 				origin, clean = readOrigin(home, owner, cloneRel)
 			}
 		}
