@@ -340,3 +340,32 @@ func TestArtifactKindsPublished(t *testing.T) {
 		}
 	}
 }
+
+// TestPoetryArtifactsOfAnUnreportableName: a package whose name the table cannot report is
+// dropped without its files list being classified, so a long name with many files costs about
+// what decoding the file costs, rather than a normalization of the name for each file (Sol).
+func TestPoetryArtifactsOfAnUnreportableName(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	name := "x" + strings.Repeat("-", 256<<10) + "y"
+	var files strings.Builder
+	files.WriteString("files = [")
+	for index := range 1000 {
+		if index > 0 {
+			files.WriteString(", ")
+		}
+		files.WriteString(`{file = "x_y-1.0.zip", hash = "` + sdistHash + `"}`)
+	}
+	files.WriteString("]")
+	data := []byte(poetryLock("2.1", poetryPackage(name, "1.0", `groups = ["main"]`, files.String())))
+	result, allocated := allocatedBy(parsePoetry, data)
+	if result.Malformed || len(result.Entries) != 0 || result.Dropped != 1 {
+		t.Fatalf("result: %+v, want the one package dropped", result)
+	}
+	if limit := uint64(16 << 20); allocated > limit {
+		t.Errorf("allocated %d MiB for a %d KiB file, want at most %d MiB", allocated>>20,
+			len(data)>>10, limit>>20)
+	}
+	t.Logf("allocated %d KiB for a %d KiB file", allocated>>10, len(data)>>10)
+}

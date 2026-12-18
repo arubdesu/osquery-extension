@@ -237,15 +237,16 @@ var (
 // readers also offer `.tar`, `.tar.xz` and `.tar.Z`, which the cache does not find, and Poetry
 // fails on them. The extension is also the one poetry-core's `splitext(name, is_filename=True)`
 // reads (poetryExtension), as the index readers skip a file whose extension that gives is not
-// offered and `Link.is_wheel` reads it too.
-func poetryIndexFile(file, name, version string) (wheel, sdist bool) {
+// offered and `Link.is_wheel` reads it too. normalized is the package's name as pep503Name gives
+// it, computed once for the whole list.
+func poetryIndexFile(file, normalized, version string) (wheel, sdist bool) {
 	for index := 0; index < len(file); index++ {
 		if file[index] <= ' ' || file[index] > '~' || file[index] == '/' || file[index] == '\\' {
 			return false, false
 		}
 	}
 	same := func(parts []string) bool {
-		return parts != nil && pep503Name(parts[1]) == pep503Name(name) && parts[2] == version
+		return parts != nil && pep503Name(parts[1]) == normalized && parts[2] == version
 	}
 	extension := poetryExtension(file)
 	if extension == ".whl" && same(poetryWheelFileRe.FindStringSubmatch(file)) {
@@ -299,12 +300,13 @@ func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool)
 		return 0, false
 	}
 	var sdist, wheel bool
+	normalized := pep503Name(name)
 	for _, file := range files {
 		text, isText := file["file"].(string)
 		if !isText || !poetryLockedHash(file["hash"]) {
 			return 0, false
 		}
-		isWheel, isSdist := poetryIndexFile(text, name, version)
+		isWheel, isSdist := poetryIndexFile(text, normalized, version)
 		if !isWheel && !isSdist {
 			return 0, false
 		}
@@ -324,10 +326,13 @@ func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool)
 // `Chooser._get_repository` and `RepositoryPool._get_prioritized_repository`) and fails without
 // one. A git, directory, file or url source has none, which is not a withheld value. Any other
 // type is withheld. A source whose type is not a string, whose location is already withheld,
-// gives none.
+// gives none. A package whose name or version the table cannot report is dropped, so its files
+// are not read, whatever their number.
 func poetryArtifacts(table map[string]any, source poetryPackageSource, typed bool,
 	cache *poetrySharedFiles, name, version string) (artifactKinds, bool) {
 	switch {
+	case !validName(name) || !validVersion(version):
+		return 0, false
 	case !typed:
 		return 0, false
 	case source.kind == "git" || source.kind == "directory" || source.kind == "file" ||
