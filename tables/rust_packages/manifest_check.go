@@ -132,9 +132,15 @@ var (
 	}
 	editionV  = oneOf("2015", "2018", "2021", "2024")
 	resolverV = oneOf("1", "2", "3")
-	// rustVersionV is unresolved for any value outside the grammar, a non-string included.
+	// rustVersionV is malformed for a value that is not a string, which RustVersion's
+	// deserializer refuses (`{ workspace = true }` in [package] is read before it), and
+	// unresolved for a string outside the grammar.
 	rustVersionV valueCheck = func(value any) manifestVerdict {
-		if text, isString := value.(string); isString && rustVersionRe.MatchString(text) {
+		text, isString := value.(string)
+		switch {
+		case !isString:
+			return manifestMalformed
+		case rustVersionRe.MatchString(text):
 			return manifestRead
 		}
 		return manifestUnresolved
@@ -237,11 +243,26 @@ func editionAllows(edition, rustVersion string) bool {
 // dependency must be used. An optional dependency that no feature key names and no `dep:` names
 // has an implicit feature in every edition, as build_feature_map adds it (Cargo 0.101.0
 // `src/workspace/summary.rs` lines 232 to 241, with no edition check). A feature that lists itself,
-// and anything else, a feature-metadata table included, are unresolved.
+// and anything else, a feature-metadata table included, are unresolved. Every value's type is
+// checked first, so a value FeatureDefinition's deserializer refuses, one that is neither a list
+// of strings nor a table, such as `a = "b"` or `a = [1]`, is malformed whatever its siblings are.
 func checkFeatures(value any, deps []manifestDep) manifestVerdict {
 	table, isTable := value.(map[string]any)
 	if !isTable {
 		return manifestMalformed
+	}
+	verdict := manifestRead
+	for _, entry := range table {
+		if _, isList := stringList(entry); isList {
+			continue
+		}
+		if _, isMetadata := entry.(map[string]any); !isMetadata {
+			return manifestMalformed
+		}
+		verdict = manifestUnresolved
+	}
+	if verdict != manifestRead {
+		return verdict
 	}
 	type depInfo struct{ optional, normal bool }
 	byKey := map[string]depInfo{}
@@ -321,46 +342,70 @@ func featureOnItself(lists map[string][]string) bool {
 }
 
 // checkProfiles checks [profile]: the built-in profiles, each with the settings this table takes
-// as Cargo validates them. A custom profile, `inherits`, a package or build-override profile and
-// any other key are not resolved.
+// as Cargo validates them. A setting of a type TomlProfile's deserializer refuses, such as
+// `codegen-units = "8"`, `lto = 1`, `strip = []`, `debug = 3` or `opt-level = false`, is
+// malformed, and a value of the type outside the ones this table takes is not resolved. A custom
+// profile, `inherits`, a package or build-override profile and any other key are not resolved.
 func checkProfiles(value any) manifestVerdict {
 	// TomlProfiles is a derived newtype struct, and each profile a derived TomlProfile.
 	profiles, verdict := structTable(value)
 	if profiles == nil {
 		return verdict
 	}
-	integer := func(low, high int64) func(any) bool {
-		return func(value any) bool {
-			number, isInt := value.(int64)
-			return isInt && number >= low && number <= high
-		}
+	// setting checks a value by its Cargo type first: a type the deserializer refuses is
+	// malformed. booleans and texts say whether a boolean and a string are of the type, and
+	// numbers whether an integer is: an integer numbers returns false for is malformed. Then a
+	// value of the type is read when it is a boolean, an integer in low to high or one of words,
+	// and is unresolved otherwise, unless strict is set, for a string the deserializer itself
+	// checks, which is then malformed.
+	type setting struct {
+		booleans, texts, strict bool
+		numbers                 func(int64) bool
+		low, high               int64
+		words                   []string
 	}
-	// either takes a boolean when booleans is set, an integer numbers accepts, or one of words.
-	either := func(booleans bool, numbers func(any) bool, words ...string) valueCheck {
+	anyInt := func(int64) bool { return true }
+	check := func(rule setting) valueCheck {
 		return func(value any) manifestVerdict {
-			_, isBool := value.(bool)
-			text, isString := value.(string)
-			switch {
-			case isBool && booleans, numbers != nil && numbers(value):
-				return manifestRead
-			case isString:
-				for _, word := range words {
-					if text == word {
-						return manifestRead
-					}
+			switch typed := value.(type) {
+			case bool:
+				return verdictOf(rule.booleans)
+			case int64:
+				switch {
+				case rule.numbers == nil || !rule.numbers(typed):
+					return manifestMalformed
+				case typed >= rule.low && typed <= rule.high:
+					return manifestRead
 				}
+				return manifestUnresolved
+			case string:
+				switch {
+				case !rule.texts:
+					return manifestMalformed
+				case slices.Contains(rule.words, typed):
+					return manifestRead
+				case rule.strict:
+					return manifestMalformed
+				}
+				return manifestUnresolved
 			}
-			return manifestUnresolved
+			return manifestMalformed
 		}
 	}
+	// TomlOptLevel takes any integer and the strings `s` and `z`, TomlDebugInfo a boolean, 0 to 2
+	// and its names, StringOrBool a boolean or any string, and codegen-units is a u32.
 	checks := map[string]valueCheck{
-		"opt-level":        either(false, integer(0, 3), "s", "z"),
-		"debug":            either(true, integer(0, 2), "none", "line-directives-only", "line-tables-only", "limited", "full"),
-		"lto":              either(true, nil, "thin", "fat", "off"),
-		"codegen-units":    either(false, integer(1, 1<<32-1)),
+		"opt-level": check(setting{texts: true, strict: true, numbers: anyInt, low: 0, high: 3,
+			words: []string{"s", "z"}}),
+		"debug": check(setting{booleans: true, texts: true, strict: true,
+			numbers: func(value int64) bool { return value >= 0 && value <= 2 }, low: 0, high: 2,
+			words: []string{"none", "line-directives-only", "line-tables-only", "limited", "full"}}),
+		"lto": check(setting{booleans: true, texts: true, words: []string{"thin", "fat", "off"}}),
+		"codegen-units": check(setting{numbers: func(value int64) bool { return value >= 0 && value <= 1<<32-1 },
+			low: 1, high: 1<<32 - 1}),
 		"debug-assertions": boolV, "rpath": boolV, "overflow-checks": boolV, "incremental": boolV,
 		"panic":           oneOf("unwind", "abort"),
-		"strip":           either(true, nil, "none", "debuginfo", "symbols"),
+		"strip":           check(setting{booleans: true, texts: true, words: []string{"none", "debuginfo", "symbols"}}),
 		"split-debuginfo": oneOf("off", "packed", "unpacked"),
 	}
 	for name, profile := range profiles {
