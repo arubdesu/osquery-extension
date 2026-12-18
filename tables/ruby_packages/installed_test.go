@@ -44,6 +44,18 @@ func installGem(t *testing.T, gemDir, name, version, platform string, extensions
 	}
 }
 
+// systemTempDir is a test directory for a system gem directory, with any symbolic link in its
+// path resolved, such as macOS's /var, since a system directory is opened from the filesystem
+// root with a link in any folder refused.
+func systemTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // installedRows returns "<name>@<version> <source_file> <gem_dir> <extension_built>" for each
 // installed gem row.
 func installedRows(rows []map[string]string) []string {
@@ -247,7 +259,7 @@ func TestSystemGemDirectories(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
 	}
-	root := filepath.Join(t.TempDir(), "Gems")
+	root := filepath.Join(systemTempDir(t), "Gems")
 	gemDir := filepath.Join(root, "2.6.0")
 	installGem(t, gemDir, "nokogiri", "1.13.8", "ruby", true, true)
 	testutil.WriteFile(t, filepath.Join(gemDir, defaultSpecDir, "json-2.1.0.gemspec"),
@@ -383,7 +395,7 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
 	}
 	t.Cleanup(func() { systemRoots, maxSystemRows = func() []systemRoot { return nil }, maxRows })
-	root := filepath.Join(t.TempDir(), "Gems")
+	root := filepath.Join(systemTempDir(t), "Gems")
 	installGem(t, filepath.Join(root, "2.6.0"), "a", "1.0", "ruby", false, false)
 	installGem(t, filepath.Join(root, "2.6.0"), "b", "1.0", "ruby", false, false)
 	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
@@ -392,7 +404,7 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 	if len(rows) != 2 || rows[0].ScanComplete || rows[1].Warning.Code != warnSystemRowsTruncated {
 		t.Errorf("rows past the cap = %+v", rows)
 	}
-	cut := filepath.Join(t.TempDir(), "Cut Gems")
+	cut := filepath.Join(systemTempDir(t), "Cut Gems")
 	installGem(t, filepath.Join(cut, "2.6.0"), "a", "1.0", "ruby", false, false)
 	installGem(t, filepath.Join(cut, "2.6.0"), "b", "1.0", "ruby", false, false)
 	systemRoots = func() []systemRoot { return []systemRoot{{cut, []step{list(anyName)}}} }
@@ -402,7 +414,7 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 		t.Errorf("rows past the cap in an unreported directory = %+v", rows)
 	}
 	maxSystemRows = maxRows
-	spaced := filepath.Join(t.TempDir(), "Ruby Gems")
+	spaced := filepath.Join(systemTempDir(t), "Ruby Gems")
 	installGem(t, filepath.Join(spaced, "2.6.0"), "a", "1.0", "ruby", false, false)
 	systemRoots = func() []systemRoot { return []systemRoot{{spaced, []step{list(anyName)}}} }
 	clienter := roster(map[string]string{"alice": t.TempDir()})

@@ -202,7 +202,7 @@ func TestAnUninspectableSystemDirectoryIsReported(t *testing.T) {
 		t.Skip("root opens any directory")
 	}
 	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
-	parent := filepath.Join(t.TempDir(), "rvm")
+	parent := filepath.Join(systemTempDir(t), "rvm")
 	installGem(t, filepath.Join(parent, "gems", "ruby-3.4.5"), "a", "1.0", "ruby", false, false)
 	if err := os.Chmod(parent, 0); err != nil {
 		t.Fatal(err)
@@ -210,10 +210,31 @@ func TestAnUninspectableSystemDirectoryIsReported(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
 	root := filepath.Join(parent, "gems")
 	systemRoots = func() []systemRoot {
-		return []systemRoot{{root, []step{list(anyName)}}, {filepath.Join(t.TempDir(), "absent"), []step{list(anyName)}}}
+		return []systemRoot{{root, []step{list(anyName)}}, {filepath.Join(systemTempDir(t), "absent"), []step{list(anyName)}}}
 	}
 	rows := systemRows(context.Background(), time.Now().Add(time.Minute))
 	if len(rows) != 1 || rows[0].Entry.GemDir != root || rows[0].Warning.Code == "" {
 		t.Errorf("rows = %+v, want one finding about %s", rows, root)
+	}
+}
+
+// TestASystemDirectoryBelowALinkIsRefused: a symbolic link in a folder above a system gem
+// directory's fixed path, which an Lstat of the last component does not see, is refused and
+// reported, and no gem is read through it.
+func TestASystemDirectoryBelowALinkIsRefused(t *testing.T) {
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	base := systemTempDir(t)
+	installGem(t, filepath.Join(base, "other", "lib", "ruby", "gems", "3.4.0"), "rack", "3.0.0",
+		"ruby", false, false)
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(filepath.Join(base, "other"), alias); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(alias, "lib", "ruby", "gems")
+	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute))
+	if len(rows) != 1 || rows[0].Entry.Listed() || rows[0].Entry.GemDir != root ||
+		rows[0].Warning.Code != warnGemDirLinkRefused {
+		t.Errorf("rows = %+v, want one ruby_gem_dir_link_refused row about %s", rows, root)
 	}
 }

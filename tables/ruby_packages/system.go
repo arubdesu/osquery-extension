@@ -33,7 +33,9 @@ import (
 // packages, and their gem directories are the distribution's own layout. A system directory is
 // read with its own owner as the owner its files must have, or root, as a home's are read with
 // the account's, and its symbolic links, such as Ruby.framework's Current, are not followed and
-// not reported. Its rows belong to no account, so `user` and `project_path` are empty, and a
+// not reported. Its fixed path is opened from the filesystem root one component at a time, so a
+// symbolic link in any folder on that path, such as /home/linuxbrew, is refused and is a
+// ruby_gem_dir_link_refused row about the fixed path. Its rows belong to no account, so `user` and `project_path` are empty, and a
 // query that names a user or a project path does not read them.
 
 // systemRoot is a fixed directory and the steps from it to gem directories.
@@ -108,8 +110,9 @@ func systemRows(ctx context.Context, deadline time.Time) []row {
 		if !ok {
 			continue
 		}
-		// The reads start at the root's parent, as OpenBeneath opens components below its base.
-		base, start := filepath.Dir(root.base), filepath.Base(root.base)
+		// The reads start at systemBase, as OpenBeneath refuses a symbolic link only in the
+		// components below its base, so one in a folder above the fixed path is refused too.
+		base, start := systemBase, strings.TrimPrefix(root.base, systemBase)
 		reader := gemReader{base: base, owner: owner, cont: cont,
 			read: func(rel string) ([]byte, error) {
 				return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, owner))
