@@ -166,6 +166,8 @@ func installedRows(scope projectscan.HomeScope) []row {
 						stopped = true
 					case !sameFile(installRecordFile, recordData, recordRead, home, owner):
 						findings = append(findings, projectscan.Warning{Code: warnInstallRecordChanged})
+					case !scope.Continue():
+						stopped = true
 					case !sameFile(installDetailsFile, detailsData, detailsRead, home, owner):
 						detailFindings = append(detailFindings,
 							projectscan.Warning{Code: warnInstallRecordChanged})
@@ -200,11 +202,16 @@ func installedRows(scope projectscan.HomeScope) []row {
 }
 
 // sameFile reports whether reading an install record again gives the bytes the first read did,
-// data, and fails or succeeds as it did, read.
+// data, when the first read succeeded, read, or finds the file absent again when it was absent.
+// Any other failure on the second read, such as a link or a file past the size cap that appeared
+// in between, is a change.
 func sameFile(file string, data []byte, read bool, home, owner string) bool {
 	again, err := fsscan.ReadProjectFile(home, cargoHomeDir, file,
 		seams.ReadOpts(maxInstallRecordSize, owner))
-	return (err == nil) == read && bytes.Equal(again, data)
+	if !read {
+		return err != nil && (fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err))
+	}
+	return err == nil && bytes.Equal(again, data)
 }
 
 // recordRefusal returns the finding for a .crates.toml that lists nothing, and whether it does.

@@ -388,28 +388,30 @@ func cargoHome(t *testing.T, record, details string) string {
 }
 
 // TestAnInstallRecordThatChangesIsNotPaired: .crates.toml and .crates2.json are read again after
-// the first reads, and either one that changed in between, as during a cargo install, gives its
-// packages no build details, marks them incomplete and is one row about that file, while unchanged
-// files keep the details.
+// the first reads, each after a budget check, and either one that changed in between, as during a
+// cargo install, gives its packages no build details, marks them incomplete and is one row about
+// that file, while unchanged files keep the details. A stop before the second read of
+// .crates2.json leaves the packages without details and incomplete.
 func TestAnInstallRecordThatChangesIsNotPaired(t *testing.T) {
 	record := "[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"
 	details := `{"installs":{"` + ripgrepKey + `":` + installInfo(`"rg"`, `"f"`, "debug") + `}}`
-	for _, changed := range []string{"", installRecordFile, installDetailsFile} {
+	const stop = "stop"
+	for _, changed := range []string{"", installRecordFile, installDetailsFile, stop} {
 		home := cargoHome(t, record, details)
 		calls := 0
 		scope := projectscan.HomeScope{Home: home, Owner: ownerID(), Wanted: func(string) bool { return true },
 			Continue: func() bool {
-				// The fourth check is before the files are read again.
-				if calls++; calls == 4 {
-					switch changed {
-					case installRecordFile:
-						testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installRecordFile),
-							record+"\"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"bat\"]\n")
-					case installDetailsFile:
-						// A reinstall with the same executables leaves .crates.toml as it was.
-						testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installDetailsFile),
-							`{"installs":{"`+ripgrepKey+`":`+installInfo(`"rg"`, `"f"`, "release")+`}}`)
-					}
+				// The fourth check is before the files are read again, the fifth between them.
+				switch calls++; {
+				case calls == 4 && changed == installRecordFile:
+					testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installRecordFile),
+						record+"\"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"bat\"]\n")
+				case calls == 4 && changed == installDetailsFile:
+					// A reinstall with the same executables leaves .crates.toml as it was.
+					testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installDetailsFile),
+						`{"installs":{"`+ripgrepKey+`":`+installInfo(`"rg"`, `"f"`, "release")+`}}`)
+				case calls == 5 && changed == stop:
+					return false
 				}
 				return true
 			}}
@@ -426,14 +428,58 @@ func TestAnInstallRecordThatChangesIsNotPaired(t *testing.T) {
 				warnedFile = r.SourceFile
 			}
 		}
-		wantWarnings := 0
-		if changed != "" {
-			wantWarnings = 1
+		wantWarnings, wantFile, wantCalls := 0, "", 5
+		switch changed {
+		case installRecordFile:
+			wantWarnings, wantFile, wantCalls = 1, changed, 4
+		case installDetailsFile:
+			wantWarnings, wantFile = 1, changed
 		}
 		if ripgreps != 1 || detailed != (changed == "") || complete != (changed == "") ||
-			warnings != wantWarnings || warnedFile != changed || calls != 4 {
-			t.Errorf("changed %q: %d ripgrep rows, details %v, complete %v, %d change warnings about %q, %d checks, want one ripgrep row with details and completeness %v and %d warnings",
-				changed, ripgreps, detailed, complete, warnings, warnedFile, calls, changed == "", wantWarnings)
+			warnings != wantWarnings || warnedFile != wantFile || calls != wantCalls {
+			t.Errorf("changed %q: %d ripgrep rows, details %v, complete %v, %d change warnings about %q, %d checks, want one ripgrep row with details and completeness %v, %d warnings and %d checks",
+				changed, ripgreps, detailed, complete, warnings, warnedFile, calls, changed == "", wantWarnings, wantCalls)
+		}
+	}
+}
+
+// TestAMissingDetailsFileThatCannotBeReadLaterIsAChange: a .crates2.json missing on the first read
+// that is past the size cap on the second read is a change, so the packages are incomplete with
+// one rust_install_record_changed row about it, while one still missing keeps them complete.
+func TestAMissingDetailsFileThatCannotBeReadLaterIsAChange(t *testing.T) {
+	record := "[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"
+	for _, appears := range []bool{false, true} {
+		home := cargoHome(t, record, "")
+		calls := 0
+		scope := projectscan.HomeScope{Home: home, Owner: ownerID(), Wanted: func(string) bool { return true },
+			Continue: func() bool {
+				if calls++; calls == 4 && appears {
+					testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installDetailsFile),
+						strings.Repeat(" ", maxInstallRecordSize+1))
+				}
+				return true
+			}}
+		rows := installedRows(scope)
+		ripgreps, complete, warnings, warnedFile := 0, false, 0, ""
+		for _, r := range rows {
+			if r.Entry.Name == "ripgrep" {
+				ripgreps++
+				complete = r.ScanComplete
+			}
+			if r.Warning.Code != "" {
+				warnings++
+				if r.Warning.Code == warnInstallRecordChanged {
+					warnedFile = r.SourceFile
+				}
+			}
+		}
+		wantWarnings, wantFile := 0, ""
+		if appears {
+			wantWarnings, wantFile = 1, installDetailsFile
+		}
+		if ripgreps != 1 || complete == appears || warnings != wantWarnings || warnedFile != wantFile {
+			t.Errorf("appears %v: %d ripgrep rows, complete %v, %d warnings, change warning about %q, want one row complete %v and %d warnings about %q",
+				appears, ripgreps, complete, warnings, warnedFile, !appears, wantWarnings, wantFile)
 		}
 	}
 }
