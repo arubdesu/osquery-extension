@@ -231,14 +231,15 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 	if packageResolver && workspaceResolver || hasProject && !legacy {
 		verdict = manifestUnresolved
 	}
-	// Cargo compares the SourceIds, and a path dependency's has its path normalized
-	// (paths::normalize_path), so `tmp/../foo` and `foo` are one source.
+	// Cargo compares the SourceIds after workspace inheritance, and a path dependency's has its
+	// path normalized (paths::normalize_path), so `tmp/../foo` and `foo` are one source. An
+	// inherited declaration is compared with the others by memberFinder.add, which resolves it.
 	sources := map[string]string{}
 	for _, dep := range manifest.deps {
-		source := dep.source
-		if dep.hasPath && relativePath(dep.path, true) {
-			source = "path " + path.Clean(dep.path)
+		if dep.inherited {
+			continue
 		}
+		source := directSource(dep)
 		if seen, found := sources[dep.key]; found && seen != source {
 			verdict = manifestUnresolved
 		}
@@ -270,6 +271,37 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 		}
 	}
 	return verdict
+}
+
+// directSource is the source a declaration that is not inherited names, as checkSections compares
+// it.
+func directSource(dep manifestDep) string {
+	if dep.hasPath && relativePath(dep.path, true) {
+		return "path " + path.Clean(dep.path)
+	}
+	return dep.source
+}
+
+// inheritedSourcesAgree reports whether every key a manifest declares both with `workspace = true`
+// and without names one source in each, after inheritance, as Cargo compares them: only a
+// crates.io declaration on each side is decided, and any other pair, such as two path
+// dependencies whose paths are relative to different directories, is not.
+func inheritedSourcesAgree(deps []manifestDep, workspaceDeps map[string]manifestDep) bool {
+	inherited := map[string]bool{}
+	for _, dep := range deps {
+		if dep.inherited {
+			inherited[dep.key] = true
+		}
+	}
+	for _, dep := range deps {
+		if dep.inherited || !inherited[dep.key] {
+			continue
+		}
+		if directSource(dep) != "registry" || workspaceDeps[dep.key].source != "registry" {
+			return false
+		}
+	}
+	return true
 }
 
 // Each check below takes the worst verdict of every key, rather than returning at the first key
@@ -778,17 +810,26 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 		return false
 	}
 	for index, dep := range manifest.deps {
-		base := dir
 		if dep.inherited {
 			inherited, found := finder.root.workspaceDeps[dep.key]
 			if !found {
 				finder.verdict = manifestUnresolved
 				return false
 			}
-			dep.pkg, dep.path, dep.hasPath, base = inherited.pkg, inherited.path, inherited.hasPath, "."
+			dep.pkg, dep.path, dep.hasPath = inherited.pkg, inherited.path, inherited.hasPath
 			dep.req, dep.hasReq, dep.git, dep.gitRef = inherited.req, inherited.hasReq, inherited.git, inherited.gitRef
 			dep.renamed = inherited.renamed
 			manifest.deps[index] = dep
+		}
+	}
+	if !inheritedSourcesAgree(manifest.deps, finder.root.workspaceDeps) {
+		finder.verdict = manifestUnresolved
+		return false
+	}
+	for index, dep := range manifest.deps {
+		base := dir
+		if dep.inherited {
+			base = "."
 		}
 		if !dep.hasPath {
 			continue

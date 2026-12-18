@@ -398,6 +398,29 @@ cc = "1"
 	}
 }
 
+// TestInheritedSourcesAreComparedAfterInheritance: Cargo compares a key's sources after workspace
+// inheritance, so an inherited crates.io declaration beside a direct one is one source and the
+// project is related, while an inherited path dependency beside a crates.io declaration of the
+// same key is not decided and stays unresolved.
+func TestInheritedSourcesAreComparedAfterInheritance(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "1.0.0", "", "serde"), registryPackage("serde", "1.0.200"))
+	manifest := func(workspaceDep string) string {
+		return "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[workspace]\n[workspace.dependencies]\n" +
+			"serde = " + workspaceDep + "\n[dependencies]\nserde = { workspace = true }\n[build-dependencies]\nserde = \"1\"\n"
+	}
+	lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest(`"1"`)}, nil, 100))
+	if !lock.related || !strings.HasPrefix(got["serde@1.0.200"], "direct_root/") {
+		t.Errorf("crates.io on both sides: related = %v, rows = %v, findings = %v, want related", lock.related, got,
+			lock.manifestFindings)
+	}
+	lock, got = related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest(`{ path = "serde" }`),
+		"serde/Cargo.toml": "[package]\nname = \"serde\"\nversion = \"1.0.200\"\n"}, nil, 100))
+	if lock.related || len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("a path beside crates.io: related = %v, rows = %v, findings = %v, want unresolved", lock.related, got,
+			lock.manifestFindings)
+	}
+}
+
 // TestRelationshipEdgeCases: a member's edge to a workspace member counts with the name it
 // shares, so a renamed registry package of that name declared in another kind of table has no
 // type, a replaced dependency is not resolved, and relating thousands of renamed declarations
