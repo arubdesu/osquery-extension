@@ -26,8 +26,8 @@ import (
 // are found from yaml.v3's nodes (quotedSpans), and any node yaml.v3 gives a tag is withheld too,
 // as is a flow plain scalar ending with `:` or a block scalar header followed by `#`
 // (scalarDisagreements). When yaml.v3 refuses the file, a quoted scalar is taken to start at a
-// quote after white space, a line break, `[`, `{` or `,`, or after a `:` directly after a quoted
-// scalar, and the file is then checked for text
+// quote after white space, a line break, `[`, `{` or `,`, or after a `:` that follows a quoted
+// scalar directly or after spaces, and the file is then checked for text
 // yaml.v3 refuses and one of PyYAML's loaders reads (refusalDisagreement).
 //
 // The scan is one pass over the text. A comment is a `#` at the start of a line or after white
@@ -69,8 +69,8 @@ func directiveLines(data []byte) (count, line int) {
 // unreadableText returns the number of tags and tabs outside comments and the quoted spans in
 // data, and the line of the first, or 0 and 0. A plain span is checked for tabs only, as a `!`
 // after its first character is text. When detect is set, spans is ignored and a quote after white
-// space, a line break, `[`, `{` or `,`, or after a `:` that directly follows a quoted scalar,
-// starts a quoted scalar (quoteStart).
+// space, a line break, `[`, `{` or `,`, or after a `:` that follows a quoted scalar directly or
+// after spaces, starts a quoted scalar (quoteStart).
 func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 	first := -1
 	mark := func(offset int) {
@@ -79,7 +79,7 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 		}
 	}
 	// blank is set after white space or a line break, and opener where a tag can start. closed is
-	// the offset after the last quoted scalar.
+	// the offset after the last quoted scalar and any spaces after it.
 	blank, opener, closed := true, true, -1
 	for offset := 0; offset < len(data); {
 		for !detect && len(spans) > 0 && spans[0].start < offset {
@@ -121,6 +121,9 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 		case char == '\t', char == '!' && opener:
 			mark(offset)
 		}
+		if char == ' ' && offset == closed {
+			closed = offset + 1
+		}
 		blank = char == ' ' || char == '\t'
 		opener = blank || strings.ContainsRune("[{,:", char)
 		offset += size
@@ -133,10 +136,10 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 
 // quoteStart reports whether a quote at offset starts a quoted scalar when yaml.v3 refused the
 // file: after white space or a line break, which blank is set for, or `[`, `{` or `,`, or after a
-// `:` directly after a quoted scalar, which ended at closed. In a flow collection such as
-// `{"entry":"x"}`, all three loaders read a `:` as a value indicator, so the quote after it starts
-// the value. Outside one, `"a":"x"` is refused by all three, as a `:` there needs white space
-// after it.
+// `:` directly after a quoted scalar and any spaces after it, which ended at closed. In a flow
+// collection such as `{"entry":"x"}` or `{"entry" :"x"}`, all three loaders read a `:` as a value
+// indicator, so the quote after it starts the value. Outside one, `"a":"x"` is refused by all
+// three, as a `:` there needs white space after it.
 func quoteStart(data []byte, offset int, blank bool, closed int) bool {
 	if blank || offset == 0 {
 		return blank
@@ -290,22 +293,31 @@ func eachNode(root *yaml.Node, visit func(*yaml.Node)) {
 //     libyaml and yaml.v3 refuse and the pure-Python loader reads as that code point
 //     (refusedEscapes).
 //   - in a flow collection, a `?` after a character other than white space, a line break, `[`,
-//     `{` or `,`. yaml.v3 and the pure-Python loader end a plain scalar there and refuse
-//     `[https://example.com/?a=b]`, and libyaml keeps the `?` in the scalar.
+//     `{` or `,`, or after white space inside a plain scalar. yaml.v3 and the pure-Python loader
+//     end a plain scalar there and refuse `[https://example.com/?a=b]` and `[a ?b]`, and libyaml
+//     keeps the `?` in the scalar.
 //   - in a flow collection, a `:` followed by `[` or `{`. libyaml and yaml.v3 refuse `{x:[1]}`,
 //     and the pure-Python loader reads it as "x": [1].
 //
 // Each is rewritten, the `?` as `x` and the `:` with a space after it, and the places count only
 // when the rewritten file then loads and has no `\'` escape, which libyaml refuses too, so the
-// file is parsed once more at most. Comments, quoted scalars and flow collections are found as
-// unreadableText finds them when yaml.v3 refuses the file (flowMarks). An escape counts when it
-// is in a double-quoted scalar, or every escape does when none is, as text outside one can look
-// like an escape and the rewrite keeps it plain text there.
+// file is parsed once more at most. A file with a `?` rewritten and also a surrogate escape or a
+// `:` rewritten is one neither of PyYAML's loaders reads, so nothing counts and it is not parsed
+// again. Comments, quoted scalars and flow collections are found as unreadableText finds them
+// when yaml.v3 refuses the file (flowMarks). An escape counts when it is in a double-quoted scalar
+// (escapePlaces).
 func refusalDisagreement(data []byte) (count, line int) {
 	regions := textRegions(data)
 	rewritten, escapes := refusedEscapes(data)
 	marks, colons := flowMarks(data, regions)
 	if len(escapes)+len(marks)+len(colons) == 0 {
+		return 0, 0
+	}
+	places, surrogate := escapePlaces(data, regions, escapes, len(marks)+len(colons) > 0)
+	// libyaml reads `\/` and a `?` in a flow plain scalar, and the pure-Python loader reads `\/`,
+	// a surrogate escape and a `:` before a bracket, so a file with rewrites of both kinds is one
+	// neither reads.
+	if (surrogate || len(colons) > 0) && len(marks) > 0 {
 		return 0, 0
 	}
 	if len(marks) > 0 && len(escapes) == 0 {
@@ -327,30 +339,51 @@ func refusalDisagreement(data []byte) (count, line int) {
 	if err != nil || newConstruction(rewritten).checkEscapes(document) != nil {
 		return 0, 0
 	}
-	var places []int
-	for _, offset := range escapes {
-		if found, ok := regionAt(regions, offset); ok && found.double {
-			places = append(places, offset)
-		}
-	}
-	if len(places) == 0 {
-		places = slices.Clone(escapes)
-	}
 	places = append(append(places, marks...), colons...)
 	return len(places), lineOf(data, slices.Min(places))
+}
+
+// escapePlaces returns the escapes refusalDisagreement counts, and whether one of them is a
+// surrogate escape: those in a double-quoted scalar. When there is none and no `?` or `:` is
+// rewritten, so an escape is what yaml.v3 refused, those outside a comment count, or all of them
+// when every one is in a comment, as text outside a double-quoted scalar can look like an escape
+// and the rewrite keeps it plain text there.
+func escapePlaces(data []byte, regions []region, escapes []int, flowRewrites bool) ([]int, bool) {
+	var places []int
+	keep := func(want func(region, bool) bool) {
+		for _, offset := range escapes {
+			if found, ok := regionAt(regions, offset); want(found, ok) {
+				places = append(places, offset)
+			}
+		}
+	}
+	keep(func(found region, ok bool) bool { return ok && found.double })
+	if len(places) == 0 && !flowRewrites {
+		keep(func(found region, ok bool) bool { return !ok || !found.comment })
+		if len(places) == 0 {
+			places = slices.Clone(escapes)
+		}
+	}
+	surrogate := false
+	for _, offset := range places {
+		surrogate = surrogate || data[offset+1] != '/'
+	}
+	return places, surrogate
 }
 
 // flowMarks returns the offsets of each `?` and of each `:` refusalDisagreement rewrites, both
 // outside regions and inside a flow collection, in order. A `[` or `{` outside regions opens a
 // flow collection when it is at the start of the file or after white space, a line break, `[`,
-// `{`, `,` or `:`, or is already inside one, and a `]` or `}` inside one closes it. A `:` directly
-// after a quoted scalar, as in `{"d":[1]}`, is not rewritten, as all three loaders read it as a
-// value indicator.
+// `{`, `,` or `:`, or is already inside one, and a `]` or `}` inside one closes it. A `:` after a
+// quoted scalar, directly or after spaces, as in `{"d":[1]}` or `{"d" :[1]}`, is not rewritten, as
+// all three loaders read it as a value indicator.
 func flowMarks(data []byte, regions []region) (marks, colons []int) {
-	depth, opener, closed := 0, true, -1
+	// inPlain is set once a plain scalar in a flow collection has begun, and stays set across
+	// white space and line breaks inside it, as libyaml continues the scalar there.
+	depth, opener, closed, inPlain := 0, true, -1, false
 	for offset := 0; offset < len(data); {
 		if len(regions) > 0 && regions[0].start == offset {
-			offset, opener = regions[0].end, false
+			offset, opener, inPlain = regions[0].end, false, false
 			if !regions[0].comment {
 				closed = offset
 			}
@@ -366,16 +399,36 @@ func flowMarks(data []byte, regions []region) (marks, colons []int) {
 			depth++
 		case (char == ']' || char == '}') && depth > 0:
 			depth--
-		case char == '?' && depth > 0 && !opener:
+		case char == '?' && depth > 0 && (!opener || inPlain):
 			marks = append(marks, offset)
 		case char == ':' && depth > 0 && offset != closed && offset+1 < len(data) &&
 			(data[offset+1] == '[' || data[offset+1] == '{'):
 			colons = append(colons, offset)
 		}
+		switch {
+		case char == ' ' && offset == closed:
+			closed = offset + 1
+		case depth == 0 || strings.ContainsRune("[]{},", char):
+			inPlain = false
+		case char == ':' && flowValueIndicator(data[offset+1:]):
+			inPlain = false
+		case !strings.ContainsRune(separators, char) && !(char == '?' && opener):
+			inPlain = true
+		}
 		opener = strings.ContainsRune(separators+"[{,:", char)
 		offset += size
 	}
 	return marks, colons
+}
+
+// flowValueIndicator reports whether a `:` in a flow collection followed by after ends a plain
+// scalar: at the end of the file, or before white space, a line break or a flow indicator.
+func flowValueIndicator(after []byte) bool {
+	if len(after) == 0 {
+		return true
+	}
+	next, _ := utf8.DecodeRune(after)
+	return strings.ContainsRune(separators+"[]{},", next)
 }
 
 // region is the offsets of a comment or a quoted scalar, which double is set for when it is
@@ -410,6 +463,9 @@ func textRegions(data []byte) []region {
 			regions = append(regions, region{start: offset, end: end, double: char == '"'})
 			offset, blank, closed = end, false, end
 			continue
+		}
+		if char == ' ' && offset == closed {
+			closed = offset + 1
 		}
 		blank = char == ' ' || char == '\t'
 		offset += size

@@ -308,25 +308,29 @@ func aliasedOversizedHooks(asID bool) string {
 		"]}\nrepos: [" + aliases("r", 520) + "]\n"
 }
 
-// TestRefusalRewriteIsOneParse: a file yaml.v3 refuses only for an escape, a `?` in a flow plain
-// scalar and a `:` before `[` is parsed once more with all three rewritten, so it allocates
-// within twice the bound of one parse.
+// TestRefusalRewriteIsOneParse: a file yaml.v3 refuses only for an escape and a `?` in a flow
+// plain scalar, which libyaml reads, or an escape and a `:` before `[`, which the pure-Python
+// loader reads, is parsed once more with both rewritten, so it allocates within twice the bound of
+// one parse.
 func TestRefusalRewriteIsOneParse(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation")
 	}
-	input := []byte(dense("x: [", "a,", "a", "]\ny: \"\\/\"\nz: [b?c]\nw: {k:[1]}\nrepos: []\n"))
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	result := parseConfig(input)
-	runtime.ReadMemStats(&after)
-	if result.UnreadableYAML != 3 || result.UnreadableYAMLLine != 2 {
-		t.Errorf("result %+v, want 3 unreadable places from line 2", result)
-	}
-	allocated := after.TotalAlloc - before.TotalAlloc
-	if limit := uint64(len(input)) * maxBytesPerInputByte * 2; allocated > limit {
-		t.Errorf("%d bytes allocated for %d bytes read, over %d", allocated, len(input), limit)
+	for _, flow := range []string{"z: [b?c]", "w: {k:[1]}"} {
+		input := []byte(dense("x: [", "a,", "a", "]\ny: \"\\/\"\n"+flow+"\nrepos: []\n"))
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		result := parseConfig(input)
+		runtime.ReadMemStats(&after)
+		if result.UnreadableYAML != 2 || result.UnreadableYAMLLine != 2 {
+			t.Errorf("%s: result %+v, want 2 unreadable places from line 2", flow, result)
+		}
+		allocated := after.TotalAlloc - before.TotalAlloc
+		if limit := uint64(len(input)) * maxBytesPerInputByte * 2; allocated > limit {
+			t.Errorf("%s: %d bytes allocated for %d bytes read, over %d", flow, allocated,
+				len(input), limit)
+		}
 	}
 }
 

@@ -915,6 +915,13 @@ func TestUnreadableYAML(t *testing.T) {
 		// so it is not rewritten, and a quote after it starts the value.
 		"escape after a quoted key's bracket": {strings.Replace(local, "language: python", "language: system\n    first: {\"d\":[1]}\n    second: \"b\\/c\"", 1), want{1, 9}},
 		"JSON value with a query and escape":  {`{"repos":[{"repo":"local","hooks":[{"id":"h1","name":"n","entry":"https://example.com/?x=1\/2","language":"system"}]}]}` + "\n", want{1, 1}},
+		// Round 22: a `?` after a space inside a flow plain scalar is in the scalar for libyaml
+		// and ends it for the pure-Python loader, an escape in a comment is not a place, a
+		// quoted key may have spaces before its `:`, and both rewrites libyaml reads count.
+		"question mark after a space in a flow scalar": {flowHook("args: [a ?b]"), want{1, 4}},
+		"escape in a comment and a flow question mark": {"# see \\/ docs\n" + flowHook("args: [https://example.com/?a=b]"), want{1, 5}},
+		"spaced quoted key before a bracket":           {strings.Replace(local, "language: python", "language: system\n    first: {\"d\" :[1]}\n    second: \"b\\/c\"", 1), want{1, 9}},
+		"slash and a flow question mark":               {flowHook(`args: [a?b, "\/"]`), want{2, 4}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -960,6 +967,11 @@ func TestUnreadableYAML(t *testing.T) {
 		"bang in a comment, bad flow":     {"# note !, todo\nrepos: [\n", malformed},
 		"duplicate anchor and a tab":      {"a: &x 1\nb: &x\t2\n" + local, malformed},
 		"tab in an unclosed JSON value":   {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\":\"a\tb\"}]}\n", malformed},
+		"tab in a spaced unclosed JSON":   {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\" :\"a\tb\"}]}\n", malformed},
+		// libyaml refuses the `:` before a bracket and the pure-Python loader the `?`, and libyaml
+		// refuses a surrogate escape, so no loader reads either file.
+		"flow question mark and a bracket": {"z: [b?c]\nw: {k:[1]}\n" + local, malformed},
+		"flow question mark and surrogate": {"z: [b?c]\nw: \"\\uD800\"\n" + local, malformed},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		ok := result.UnreadableYAML == 0
