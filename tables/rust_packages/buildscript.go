@@ -150,39 +150,62 @@ func cargoHomeReadable(scope projectscan.ProjectScope) bool {
 // Which copy Cargo builds depends on the protocol it uses for crates.io, which this table does
 // not read, so copies that give different verdicts are buildWithheld, and so is a package with a
 // copy that is buildWithheld or establishes nothing, whatever the other copy says. Only a package
-// with no copy is buildUnknown. Each copy's `.cargo-ok` is checked once its own files are read,
-// so copies that agree are checked again, all but the last read, after the budget check, and one
-// whose `.cargo-ok` is no longer the same file is buildWithheld, as the verdicts compared may
-// never have been on disk together.
+// with no copy is buildUnknown. Each copy's `.cargo-ok` is checked once its own files are read.
+// Every lookup but the last, of a copy read or of one found absent, is checked again after the
+// budget check when a verdict would be given, so the verdicts compared, and the absences they
+// rely on, were on disk together: a copy whose `.cargo-ok` is no longer the same file, or one
+// found absent that has since appeared, makes the package buildWithheld.
 func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, version string) (buildVerdict, bool) {
 	result := buildUnknown
-	type copyMarker struct {
+	// lookup is one copy as it was found: its `.cargo-ok` identity, or nil when it was absent.
+	type lookup struct {
 		base   string
 		marker os.FileInfo
 	}
-	var read []copyMarker
+	lookups := make([]lookup, 0, len(dirs))
 	for _, dir := range dirs {
 		verdict, marker, present, stopped := extractedBuildVerdict(scope, dir, name, version)
 		switch {
 		case stopped:
 			return buildUnknown, true
 		case !present:
+			lookups = append(lookups, lookup{base: extractionBase(dir, name, version)})
 			continue
-		case verdict == buildUnknown, verdict == buildWithheld, len(read) > 0 && verdict != result:
+		case verdict == buildUnknown, verdict == buildWithheld, result != buildUnknown && verdict != result:
 			return buildWithheld, false
 		}
 		result = verdict
-		read = append(read, copyMarker{base: extractionBase(dir, name, version), marker: marker})
+		lookups = append(lookups, lookup{base: extractionBase(dir, name, version), marker: marker})
 	}
-	for _, earlier := range read[:max(len(read)-1, 0)] {
+	if result == buildUnknown {
+		return result, false
+	}
+	for _, earlier := range lookups[:len(lookups)-1] {
 		if !scope.Continue() {
 			return buildUnknown, true
 		}
-		if !markerUnchanged(scope.Home, earlier.base, earlier.marker) {
+		if earlier.marker == nil && !copyStillAbsent(scope, earlier.base) ||
+			earlier.marker != nil && !markerUnchanged(scope.Home, earlier.base, earlier.marker) {
 			return buildWithheld, false
 		}
 	}
 	return result, false
+}
+
+// copyStillAbsent reports whether an extraction found absent still has no `.cargo-ok`, as
+// extractedBuildVerdict finds one absent: no directory, or a directory on the home's own kind of
+// storage with no `.cargo-ok`. A directory on other storage is not opened and is not absent.
+func copyStillAbsent(scope projectscan.ProjectScope, base string) bool {
+	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, base)); storage {
+	case fsscan.ClassAbsent:
+		return true
+	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem, fsscan.ClassCloudPlaceholder:
+		if storage != scope.Storage || storage == fsscan.ClassCloudPlaceholder {
+			return false
+		}
+	}
+	_, err := markerIdentity(scope.Home, base)
+	return fsscan.ClassifyError(err) == fsscan.ClassAbsent
 }
 
 // extractionBase is the directory, relative to the home, Cargo extracts a package of the registry

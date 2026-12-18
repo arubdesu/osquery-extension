@@ -752,3 +752,75 @@ func TestAnEarlierCopyReextractedDuringTheLaterReadWithholds(t *testing.T) {
 			lock.manifestFindings)
 	}
 }
+
+// TestACopyThatChangesAfterItsCheckWithholds: the sparse copy says no build script when it is read
+// and the git copy is absent. When the sparse copy is extracted again with a build script while
+// the git copy is looked up, the sparse copy's `.cargo-ok` is checked again after that lookup, so
+// the package is withheld and counted, while copies left as they are keep their verdict.
+func TestACopyThatChangesAfterItsCheckWithholds(t *testing.T) {
+	for _, change := range []bool{false, true} {
+		home := t.TempDir()
+		sparse := extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+		saved := seams
+		reextracted := false
+		seams.ProbeProject = func(base, rel string) error {
+			gitBase := filepath.Join(cratesIOSourceDirs[1], "demo-1.0.0")
+			if change && !reextracted && strings.HasSuffix(rel, gitBase) {
+				reextracted = true
+				testutil.WriteFile(t, filepath.Join(sparse, cargoManifestFile),
+					generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n"))
+				testutil.WriteFile(t, filepath.Join(sparse, buildScriptFile), "fn main() {}\n")
+				marker := filepath.Join(sparse, cargoOKFile)
+				testutil.WriteFile(t, marker+".new", cargoOKContent)
+				if err := os.Rename(marker+".new", marker); err != nil {
+					t.Error(err)
+				}
+			}
+			return saved.ProbeProject(base, rel)
+		}
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+		readBuildManifests(testScope(home, 100), &lock)
+		seams = saved
+		entry := lock.Entries[0]
+		if reextracted != change || entry.BuildKnown == change || entry.buildWithheld != change ||
+			entry.RunsAtBuild || len(lock.manifestFindings) != map[bool]int{false: 0, true: 1}[change] {
+			t.Errorf("reextracted %v: entry = %+v, findings = %v, want withheld %v", change, entry,
+				lock.manifestFindings, change)
+		}
+	}
+}
+
+// TestACopyThatAppearsAfterItWasFoundAbsentWithholds: the sparse copy is absent when it is looked
+// up and the git copy says no build script. When a sparse copy with a build script appears while
+// the git copy is read, the sparse copy's absence is checked again after that read, so the
+// package is withheld and counted, while a sparse copy that stays absent leaves the git copy's
+// verdict.
+func TestACopyThatAppearsAfterItWasFoundAbsentWithholds(t *testing.T) {
+	for _, appear := range []bool{false, true} {
+		home := t.TempDir()
+		extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+		saved := seams
+		appeared := false
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			gitManifest := filepath.Join(cratesIOSourceDirs[1], "demo-1.0.0", cargoManifestFile)
+			if appear && !appeared && strings.HasSuffix(file.Name(), gitManifest) {
+				appeared = true
+				extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+					cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n"),
+					buildScriptFile:   "fn main() {}\n"})
+			}
+			return false, nil
+		}
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+		readBuildManifests(testScope(home, 100), &lock)
+		seams = saved
+		entry := lock.Entries[0]
+		if appeared != appear || entry.BuildKnown == appear || entry.buildWithheld != appear ||
+			entry.RunsAtBuild || len(lock.manifestFindings) != map[bool]int{false: 0, true: 1}[appear] {
+			t.Errorf("appeared %v: entry = %+v, findings = %v, want withheld %v", appear, entry,
+				lock.manifestFindings, appear)
+		}
+	}
+}
