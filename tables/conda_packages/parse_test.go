@@ -1714,3 +1714,32 @@ func TestALoneSurrogateNameDoesNotMatchTheFileName(t *testing.T) {
 		}
 	}
 }
+
+// TestANonUTF8FileNamePartIsUndecided: a record whose file name's name, version or build is not
+// UTF-8 is decoded by os.scandir with the file system encoding, with surrogate escapes under
+// UTF-8, so a record stating `foo\udc80` for `foo\x80` can match it and be loaded by conda
+// (PrefixData._load_single_record in conda/core/prefix_data.py at 26.11.0). The record is
+// undecided, not ignored, whatever it states, and one stating a value that is not a string is
+// still ignored.
+func TestANonUTF8FileNamePartIsUndecided(t *testing.T) {
+	for _, test := range []struct{ file, key, value string }{
+		{"foo\x80-1.0-0.json", "name", `"foo\udc80"`},
+		{"foo\x80-1.0-0.json", "name", `"foo"`},
+		{"foo-1.0\xff-0.json", "version", `"1.0\udcff"`},
+		{"foo-1.0-0\x80.json", "build", `"0\udc80"`},
+	} {
+		for _, buildNumber := range []string{`"bad"`, `0`} {
+			members := map[string]string{"name": `"foo"`, "version": `"1.0"`, "build": `"0"`,
+				"build_number": buildNumber}
+			members[test.key] = test.value
+			if got := parseRecord(test.file, []byte(record(members))); got.outcome != recordUndecoded {
+				t.Errorf("%q with %s %s and build_number %s: outcome %v, want undecided", test.file,
+					test.key, test.value, buildNumber, got.outcome)
+			}
+		}
+	}
+	members := map[string]string{"name": `1`, "version": `"1.0"`, "build": `"0"`, "build_number": `0`}
+	if got := parseRecord("foo\x80-1.0-0.json", []byte(record(members))); got.outcome != recordIgnored {
+		t.Errorf("a name that is a number: outcome %v, want ignored", got.outcome)
+	}
+}

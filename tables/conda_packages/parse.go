@@ -138,7 +138,8 @@ const (
 	// Infinity or -Infinity, which this table does not read.
 	recordUnsupported
 	// recordUndecoded is one json.loads decodes as UTF-16 or UTF-32, or as UTF-8 with an encoded
-	// surrogate, see pyDecodedOtherwise, which this table does not decode. It is not listed and
+	// surrogate, see pyDecodedOtherwise, which this table does not decode, or one whose file name's
+	// name, version or build is not UTF-8 and states a string for it. It is not listed and
 	// is counted as undecided, so no row of its environment is complete.
 	recordUndecoded
 )
@@ -226,12 +227,19 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	}
 	var stated [3]string
 	for index, key := range []string{"name", "version", "build"} {
-		// A value that is not a string, null included, never equals the file name's part. Nor does
-		// one with a lone surrogate escape, which json.loads keeps as that code point and
-		// encoding/json reads as U+FFFD, as a UTF-8 file name never decodes to a surrogate.
+		// A value that is not a string, null included, never equals the file name's part. A part
+		// that is not UTF-8 is decoded by os.scandir with the file system encoding, with surrogate
+		// escapes under UTF-8, so a value stating the same escapes can equal it, and the record is
+		// undecided rather than compared. Otherwise a value with a lone surrogate escape, which
+		// json.loads keeps as that code point and encoding/json reads as U+FFFD, never equals a
+		// UTF-8 part, as a UTF-8 file name never decodes to a surrogate.
 		value, isString := jsonString(wanted[key])
-		if !isString || value != parts[index] ||
-			(utf8.ValidString(parts[index]) && jsonLoneSurrogate(wanted[key])) {
+		switch {
+		case !isString:
+			return parsedRecord{outcome: recordIgnored}
+		case !utf8.ValidString(parts[index]):
+			return parsedRecord{outcome: recordUndecoded}
+		case value != parts[index] || jsonLoneSurrogate(wanted[key]):
 			return parsedRecord{outcome: recordIgnored}
 		}
 		stated[index] = value
