@@ -310,6 +310,12 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		var err error
 		if listed {
 			names, truncated, err = fsscan.ListDirNamesCapped(reader.base, dir, maxGemspecs)
+			if fsscan.ClassifyError(err) == fsscan.ClassNotRegular {
+				// A regular file where the directory is looked for holds no gem specification,
+				// as Dir.glob finds none below it. A home's or project's probe already skips one,
+				// and a system gem directory's reader has none.
+				err = nil
+			}
 		}
 		if err != nil {
 			if source == specDir {
@@ -445,6 +451,11 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 		}
 		names, links, truncated, err := fsscan.ListSubdirNames(reader.base, dir, maxExtensionDirs)
 		switch {
+		case fsscan.ClassifyError(err) == fsscan.ClassNotRegular:
+			// A regular file where the directory is looked for holds no build marker, as
+			// File.exist? finds none below it. A home's or project's probe already skips one,
+			// and a system gem directory's reader has none.
+			return nil, true
 		case err != nil:
 			failure := dirFailure(err)
 			finding = &failure

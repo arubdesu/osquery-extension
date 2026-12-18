@@ -966,3 +966,40 @@ func TestAStopBeforeTheBundleProbeProbesNothing(t *testing.T) {
 		t.Errorf("rows %+v, probed %v, want neither after a stop", rows, probed)
 	}
 }
+
+// TestARegularFileInASystemGemDirectoryHoldsNothing: a regular file at extensions,
+// specifications or specifications/default in a system gem directory holds nothing, as in a
+// home's, so it gives no row, and a gem with extensions has extension_built 0.
+func TestARegularFileInASystemGemDirectoryHoldsNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
+	}
+	root := filepath.Join(systemTempDir(t), "Gems")
+	extensions, specifications, defaults := filepath.Join(root, "a"), filepath.Join(root, "b"),
+		filepath.Join(root, "c")
+	installGem(t, extensions, "nokogiri", "1.16.0", "ruby", true, false)
+	testutil.WriteFile(t, filepath.Join(extensions, extensionsDir), "")
+	testutil.WriteFile(t, filepath.Join(specifications, specDir), "")
+	installGem(t, defaults, "rack", "3.0.0", "ruby", false, false)
+	testutil.WriteFile(t, filepath.Join(defaults, defaultSpecDir), "")
+	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"nokogiri@1.16.0 specifications " + extensions + " 0",
+		"rack@3.0.0 specifications " + defaults + " "}
+	if got := installedRows(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("installed = %v, want %v", got, want)
+	}
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v, want none", got)
+	}
+	for _, r := range rows {
+		if r["scan_complete"] != "1" {
+			t.Errorf("row %v is incomplete", r)
+		}
+	}
+}
