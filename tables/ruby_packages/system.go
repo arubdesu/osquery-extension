@@ -89,13 +89,18 @@ var maxSystemRows = maxRows
 // started with. A stop for the budget or a cancellation is a ruby_system_scan_stopped row, and
 // the rows of the directory it stopped in are incomplete, as are the kept rows of the directory
 // the row cap stopped in. A directory whose path gem_dir does not report has its rows incomplete
-// and a ruby_gem_dir_not_reported row.
+// and a ruby_gem_dir_not_reported row. A system directory that could not be inspected, for
+// another reason than its absence, is a row about it.
 func systemRows(ctx context.Context, deadline time.Time) []row {
 	cont := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
 	var rows []row
 	listed := 0
 	for _, root := range systemRoots() {
-		owner, ok := dirOwner(root.base)
+		owner, ok, err := dirOwner(root.base)
+		if err != nil {
+			rows = append(rows, row{Entry: lockEntry{GemDir: root.base, Installed: true, SystemDir: true},
+				Warning: dirFailure(err)})
+		}
 		if !ok {
 			continue
 		}
@@ -122,6 +127,10 @@ func systemRows(ctx context.Context, deadline time.Time) []row {
 					if listed >= maxSystemRows {
 						for index := start; index < len(rows); index++ {
 							rows[index].ScanComplete = false
+						}
+						if unreported && len(rows) > start {
+							rows = append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
+								Warning: projectscan.Warning{Code: warnGemDirNotReported}})
 						}
 						return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
 							Warning: projectscan.Warning{Code: warnSystemRowsTruncated, Limit: int64(maxSystemRows)}})

@@ -357,6 +357,15 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 	if len(rows) != 2 || rows[0].ScanComplete || rows[1].Warning.Code != warnSystemRowsTruncated {
 		t.Errorf("rows past the cap = %+v", rows)
 	}
+	cut := filepath.Join(t.TempDir(), "Cut Gems")
+	installGem(t, filepath.Join(cut, "2.6.0"), "a", "1.0", "ruby", false, false)
+	installGem(t, filepath.Join(cut, "2.6.0"), "b", "1.0", "ruby", false, false)
+	systemRoots = func() []systemRoot { return []systemRoot{{cut, []step{list(anyName)}}} }
+	rows = systemRows(context.Background(), time.Now().Add(time.Minute))
+	if len(rows) != 3 || rows[0].ScanComplete || rows[1].Warning.Code != warnGemDirNotReported ||
+		rows[2].Warning.Code != warnSystemRowsTruncated {
+		t.Errorf("rows past the cap in an unreported directory = %+v", rows)
+	}
 	maxSystemRows = maxRows
 	spaced := filepath.Join(t.TempDir(), "Ruby Gems")
 	installGem(t, filepath.Join(spaced, "2.6.0"), "a", "1.0", "ruby", false, false)
@@ -673,5 +682,22 @@ func TestABundlePathOfTheHomeRecordedAsAProject(t *testing.T) {
 	}
 	if got := warnings(rows); len(got) != 0 {
 		t.Errorf("warnings = %v", got)
+	}
+}
+
+// TestAStopBeforeTheSelectionIsDecidedLeavesItOut: a stop for the time budget before gems.rb or
+// Gemfile is opened gives no selection row, as the scan marks the project's rows incomplete for
+// the stop itself.
+func TestAStopBeforeTheSelectionIsDecidedLeavesItOut(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "", gemfileLockFile: minimalLock("a", "1.0")})
+	for _, calls := range []int{0, 1} {
+		scope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+			Continue: budgetOf(calls)}
+		scope.Project.Abs, scope.Project.Rel = project, filepath.Base(project)
+		files := make([]parseResult, len(scanFiles))
+		files[0].Present = true
+		if rows := selectionRows(scope, files); len(rows) != 0 {
+			t.Errorf("a stop after %d opens: rows %+v, want none", calls, rows)
+		}
 	}
 }

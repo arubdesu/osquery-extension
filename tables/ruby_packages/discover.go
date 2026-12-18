@@ -166,48 +166,55 @@ const (
 )
 
 // lookFor opens a name at the project root, never reading it, to see whether Bundler would take
-// it for a Gemfile.
-func lookFor(scope projectscan.ProjectScope, name string) presence {
+// it for a Gemfile. stopped reports that the budget ran out before it was opened.
+func lookFor(scope projectscan.ProjectScope, name string) (found presence, stopped bool) {
 	if !scope.Continue() {
-		return undecided
+		return undecided, true
 	}
 	file, err := fsscan.OpenBeneath(scope.Home, filepath.Join(scope.Project.Rel, name))
 	if err != nil {
 		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
-			return absent
+			return absent, false
 		}
-		return undecided
+		return undecided, false
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	switch {
 	case err != nil:
-		return undecided
+		return undecided, false
 	case info.Mode().IsRegular():
-		return present
+		return present, false
 	}
-	return absent
+	return absent, false
 }
 
 // selectionRows marks each lockfile Bundler run at the root does not read, Gemfile.lock beside a
 // gems.rb or with no Gemfile and gems.locked with no gems.rb, with a ruby_lockfile_not_selected
 // row, and each one whose selection depends on a gems.rb or Gemfile that is a symbolic link or
 // could not be opened with a ruby_lockfile_selection_undecided row. Either row marks the
-// lockfile's gem rows incomplete, as they may not be what Bundler uses.
+// lockfile's gem rows incomplete, as they may not be what Bundler uses. A stop for the time budget
+// or a cancellation before either is opened leaves both rows out, as the scan marks every row of
+// the project incomplete for it.
 func selectionRows(scope projectscan.ProjectScope, files []parseResult) []row {
 	if !files[0].Present && !files[1].Present {
 		return nil
 	}
-	gemsRB := lookFor(scope, gemsRBFile)
+	gemsRB, stopped := lookFor(scope, gemsRBFile)
+	if stopped {
+		return nil
+	}
 	gemfile := absent
 	if gemsRB != present {
-		gemfile = lookFor(scope, gemfileFile)
+		if gemfile, stopped = lookFor(scope, gemfileFile); stopped {
+			return nil
+		}
 	}
 	// Gemfile.lock is read when there is no gems.rb and there is a Gemfile, and gems.locked when
-	// there is a gems.rb.
+	// there is a gems.rb. With no Gemfile, Gemfile.lock is not read whatever gems.rb is.
 	decisions := map[string]presence{gemsLockedFile: gemsRB, gemfileLockFile: absent}
 	switch {
-	case gemsRB == present:
+	case gemsRB == present, gemfile == absent:
 	case gemsRB == undecided || gemfile == undecided:
 		decisions[gemfileLockFile] = undecided
 	case gemfile == present:

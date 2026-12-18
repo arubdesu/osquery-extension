@@ -3,12 +3,14 @@
 package ruby_packages
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -167,6 +169,8 @@ func TestALinkedGemfileLeavesTheSelectionUndecided(t *testing.T) {
 			gemsLockedFile: minimalLock("b", "1.0")}, gemsRBFile, []string{gemfileLockFile + ": " + undecided, gemsLockedFile + ": " + undecided}},
 		"a linked Gemfile beside a gems.rb": {map[string]string{gemsRBFile: "", gemfileLockFile: minimalLock("a", "1.0"),
 			gemsLockedFile: minimalLock("b", "1.0")}, gemfileFile, []string{gemfileLockFile + ": " + notSelected}},
+		"a linked gems.rb and no Gemfile": {map[string]string{gemfileLockFile: minimalLock("a", "1.0"),
+			gemsLockedFile: minimalLock("b", "1.0")}, gemsRBFile, []string{gemfileLockFile + ": " + notSelected, gemsLockedFile + ": " + undecided}},
 	} {
 		home, project := projectWith(t, testCase.files)
 		if err := os.Symlink(filepath.Join(project, "real"), filepath.Join(project, testCase.link)); err != nil {
@@ -187,5 +191,29 @@ func TestALinkedGemfileLeavesTheSelectionUndecided(t *testing.T) {
 				t.Errorf("%s: row %v, want scan_complete = %s", name, r, wantComplete)
 			}
 		}
+	}
+}
+
+// TestAnUninspectableSystemDirectoryIsReported: a system directory the querying account cannot
+// inspect, here below a parent it cannot search, is a row about it rather than skipped silently,
+// and an absent one is skipped.
+func TestAnUninspectableSystemDirectoryIsReported(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens any directory")
+	}
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	parent := filepath.Join(t.TempDir(), "rvm")
+	installGem(t, filepath.Join(parent, "gems", "ruby-3.4.5"), "a", "1.0", "ruby", false, false)
+	if err := os.Chmod(parent, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+	root := filepath.Join(parent, "gems")
+	systemRoots = func() []systemRoot {
+		return []systemRoot{{root, []step{list(anyName)}}, {filepath.Join(t.TempDir(), "absent"), []step{list(anyName)}}}
+	}
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute))
+	if len(rows) != 1 || rows[0].Entry.GemDir != root || rows[0].Warning.Code == "" {
+		t.Errorf("rows = %+v, want one finding about %s", rows, root)
 	}
 }
