@@ -227,6 +227,10 @@ func TestBundlePathIn(t *testing.T) {
 		cases[`\gems`], cases["/gems"], cases[`\work\web\..\gems`] = "", "", ""
 		cases[volume+"gems"], cases[strings.ToLower(volume)+"vendor/gems"] = "gems", "vendor/gems"
 		cases[volume], cases[volume+"../gems"], cases[other+"gems"] = ".", "", ""
+		// Two separators with a `..` in the server or share, which Go does not read as a
+		// volume, are a UNC root to expand_path, so they are not on the root's drive.
+		cases["//host/../work/web/gems"], cases[`\\..\work\web\gems`] = "", ""
+		cases["//?/../work/web/gems"], cases[`\\.\..\work\web\gems`] = "", ""
 	}
 	for value, want := range cases {
 		rel, inside := bundlePathIn(root, value)

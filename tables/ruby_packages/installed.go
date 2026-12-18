@@ -1000,8 +1000,10 @@ func expandHome(bundlePath, home string) string {
 // expand_path resolves a path rooted at the current drive, `\gems`, against the root's drive or
 // UNC share, and one relative to a drive's own directory, `C:gems`, against the root when the
 // root is on that drive, and otherwise against that drive's current directory, a setting of the
-// process running Bundler, so such a path on another drive is outside
-// (rb_file_expand_path_internal in Ruby's file.c).
+// process running Bundler, so such a path on another drive is outside. A path starting with two
+// separators is a UNC root to expand_path, which ignores the root then, so one with a `..` in its
+// server or share, which Go's filepath does not read as a volume, is outside too
+// (rb_file_expand_path_internal in Ruby's win32/file.c).
 func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
 	if strings.HasPrefix(bundlePath, "~") {
 		return "", false
@@ -1015,6 +1017,10 @@ func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
 				return "", false
 			}
 			path = filepath.Join(root, path[len(volume):])
+		case len(path) > 1 && os.IsPathSeparator(path[0]) && os.IsPathSeparator(path[1]):
+			// Two separators that Go does not take for a volume, as with a `..` in the
+			// server or share, such as `\\host\..\gems`, are still a UNC root to expand_path.
+			return "", false
 		case path != "" && os.IsPathSeparator(path[0]):
 			path = filepath.Join(filepath.VolumeName(root), path)
 		default:
