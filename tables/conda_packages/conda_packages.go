@@ -84,7 +84,8 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		// The package record the row comes from, `conda-meta/<name>-<version>-<build>.json`,
 		// relative to environment_path.
 		table.TextColumn("source_file"),
-		// The recorded project for a project environment, and the environment itself otherwise.
+		// The recorded project for a project environment, or the environment when a project_path
+		// constraint names it, and the environment itself otherwise.
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On

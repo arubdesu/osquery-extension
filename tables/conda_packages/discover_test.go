@@ -2694,3 +2694,46 @@ func TestAPixiSolveGroupEnvironmentIsRead(t *testing.T) {
 		}
 	}
 }
+
+// TestANamedPixiEnvironmentIsRead: a project_path constraint naming a pixi environment in a
+// project's .pixi/envs or .pixi/solve-group-envs lists its packages, with the environment as
+// project_path, which the constraint keeps, rather than the warning that the path has no rows. One
+// that is a link is refused at its own path.
+func TestANamedPixiEnvironmentIsRead(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "app")
+	writeClaudeProjects(t, home, project)
+	for _, envs := range pixiEnvironmentDirs {
+		env := filepath.Join(project, envs, "default")
+		writeRecord(t, env, "cuda-version", "12.4", "h3060b56_3")
+		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", env))
+		var at []string
+		for _, r := range rows {
+			if r["project_path"] == env {
+				at = append(at, r["package_name"]+" "+r["source"]+" "+r["environment_path"]+" "+
+					r["scan_complete"]+":"+r["warning"])
+			}
+		}
+		if want := []string{"cuda-version project " + env + " 1:"}; !reflect.DeepEqual(at, want) {
+			t.Errorf("%s: rows at it %q, want %q", env, at, want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	linked := filepath.Join(project, ".pixi", "envs", "linked")
+	if err := os.Symlink(filepath.Join(project, ".pixi", "envs", "default"), linked); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", linked))
+	var at []string
+	for _, r := range rows {
+		if r["project_path"] == linked {
+			at = append(at, r["package_name"]+r["warning"])
+		}
+	}
+	if len(at) != 1 || !strings.Contains(at[0], "symbolic link") {
+		t.Errorf("a linked environment: rows at it %q, want only the refused link", at)
+	}
+}

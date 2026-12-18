@@ -438,7 +438,8 @@ func (b *budget) charge(r row, owner string) {
 
 // homeRows lists the packages of the environments in one home, in the order homeRows finds them:
 // each base location and its envs directory, then ~/.conda/envs, ~/.pixi/envs and, on Windows,
-// %LOCALAPPDATA%\conda\conda\envs, then environments.txt. A prefix found twice, here or in one of
+// %LOCALAPPDATA%\conda\conda\envs, then the pixi environments in projects a project_path
+// constraint names, see namedPixiDirs, then environments.txt. A prefix found twice, here or in one of
 // the account's projects, is read once, under the first way it was found. A directory or file
 // that could not be read is a finding row with the directory as project_path. A location none of
 // whose environments a project_path constraint names is not opened, and an environment the
@@ -544,6 +545,24 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			check(q.namedIn(home, dir)...)
 		}
 	}
+	// A pixi environment the constraint names, `<project>/.pixi/envs/<name>` or
+	// `<project>/.pixi/solve-group-envs/<group>`. pkg/projectscan takes a named path for a project
+	// root and sets the project's root as each ProjectRows row's project_path, so a project read
+	// that way would look for `.pixi/envs` inside the environment, and one that is a link is
+	// skipped without a finding. The environment is read here instead, by name, with itself as
+	// project_path, as the constraint keeps only a row carrying the path it names.
+	for _, dir := range q.namedPixiDirs(home) {
+		if !cont() {
+			return finish()
+		}
+		readable, finding := q.environmentsIn(home, dir, sourceProject, scope.Storage, found,
+			note, cont)
+		if finding != nil {
+			unread(dir, *finding)
+		} else if !readable {
+			check(q.namedIn(home, dir)...)
+		}
+	}
 	if !cont() {
 		return finish()
 	}
@@ -620,6 +639,39 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		}
 	}
 	return finish()
+}
+
+// namedPixiDirs returns the directories, relative to home and sorted, that hold an environment
+// the query's constraint names as a project's pixi environment: a path in home whose parent is a
+// `.pixi/envs` or `.pixi/solve-group-envs` directory, see pixiEnvironmentDirs, other than pixi
+// global's `~/.pixi/envs`, which homeEnvsDirs lists. A query with no constraint gets none, as
+// projectRows reads each recorded project's environments.
+func (q *query) namedPixiDirs(home string) []string {
+	if q.pathFilter == nil {
+		return nil
+	}
+	pixiDirs := make(map[string]struct{}, len(pixiEnvironmentDirs))
+	for _, dir := range pixiEnvironmentDirs {
+		pixiDirs[dir] = struct{}{}
+	}
+	global := filepath.Join(".pixi", "envs")
+	seen := make(map[string]struct{})
+	var dirs []string
+	for path := range q.pathFilter {
+		rel, err := fsscan.ContainProjectPath(home, path, false)
+		if err != nil || filepath.Join(home, rel) != path {
+			continue
+		}
+		dir := filepath.Dir(rel)
+		_, isPixi := pixiDirs[filepath.Join(filepath.Base(filepath.Dir(dir)), filepath.Base(dir))]
+		if _, dup := seen[dir]; !isPixi || dup || dir == global {
+			continue
+		}
+		seen[dir] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	return dirs
 }
 
 // undecidedLines notes the lines of environments.txt that conda and micromamba read as different
