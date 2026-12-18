@@ -69,6 +69,7 @@ A system location's rows have no user, and `project_path` is the environment. Ea
 - An environment outside the locations above that `environments.txt` does not record is not found: one a rattler-based tool other than pixi created, one in a location `envs_dirs` or `root_prefix` configure that conda did not record, or one whose line was removed from the file.
 - pixi environments configured with `detached-environments` are kept outside the project and are not read, nor are environments pixi caches for `pixi exec`.
 - An environment in a project that no developer client recorded, and not in `environments.txt`, is not found.
+- On Windows, `%APPDATA%` and `%LOCALAPPDATA%` are read only at their default places in the profile, `AppData\Roaming` and `AppData\Local`. An account whose Roaming or Local AppData folder is redirected, such as by Folder Redirection, has its base installations and `envs` directory there, such as micromamba 2's `%APPDATA%\mamba` or conda's `%LOCALAPPDATA%\conda\conda\envs`, missed, unless `environments.txt` records them, as resolving another account's redirected folder needs its registry hive, which this table does not read. `scan_complete` is about each environment read, so it is not affected.
 
 ## `linked_by`
 
