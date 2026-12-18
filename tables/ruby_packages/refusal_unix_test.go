@@ -262,3 +262,23 @@ func TestALinkedSpecificationsInASystemDirectoryIsOneFinding(t *testing.T) {
 		t.Errorf("stopped %v, items %+v, want one finding about specifications", stopped, items)
 	}
 }
+
+// TestALinkDoesNotMakeARegularFileARubyABIDirectory: a link in specifications, which the second
+// listing does not follow, leaves a regular file named like a Ruby ABI directory uncounted, while
+// a link with such a name is counted.
+func TestALinkDoesNotMakeARegularFileARubyABIDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0", specDir)
+	testutil.WriteFile(t, filepath.Join(home, rel, "3.4"), "")
+	target := t.TempDir()
+	for _, name := range []string{"old-specs", "3.3"} {
+		if err := os.Symlink(target, filepath.Join(home, rel, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count, stopped := abiDirCount(homeReader(home, ownerID(), func() bool { return true }), rel,
+		[]string{"3.3", "3.4"})
+	if count != 1 || stopped {
+		t.Errorf("count %d, stopped %v, want the link 3.3 counted and the file 3.4 not", count, stopped)
+	}
+}

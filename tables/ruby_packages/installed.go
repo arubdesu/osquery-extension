@@ -1,12 +1,14 @@
 package ruby_packages
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -430,18 +432,36 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 // finds none below it. specifications is listed again for its directories, with the budget
 // checked first, and every directory in that listing named like a Ruby ABI directory is counted,
 // whether or not the first listing had it, so one renamed between the listings is still counted.
-// When that listing fails, is past its cap or has a link, every name is counted. stopped reports
-// that the budget ran out.
+// When that listing has a link, each name of the first listing that is not a directory in the
+// second is read as a link, with the budget checked first, and counted unless it is not one, so a
+// link elsewhere in specifications does not make a regular file count. Where a link cannot be read
+// this way, Windows included, the name is counted. When the listing fails or is past its cap,
+// every name is counted. stopped reports that the budget ran out.
 func abiDirCount(reader gemReader, dir string, names []string) (count int, stopped bool) {
 	if !reader.cont() {
 		return len(names), true
 	}
 	dirs, links, truncated, err := fsscan.ListSubdirNames(reader.base, dir, maxGemspecs)
-	if err != nil || truncated || links > 0 {
+	if err != nil || truncated {
 		return len(names), false
 	}
 	for _, name := range dirs {
 		if abiDirRe.MatchString(name) {
+			count++
+		}
+	}
+	if links == 0 {
+		return count, false
+	}
+	for index, name := range names {
+		if _, found := slices.BinarySearch(dirs, name); found {
+			continue
+		}
+		if !reader.cont() {
+			return count + len(names) - index, true
+		}
+		// readlinkat fails with EINVAL for an entry that is not a link.
+		if _, err := fsscan.ReadLinkBeneath(reader.base, dir, name); !errors.Is(err, syscall.EINVAL) {
 			count++
 		}
 	}
