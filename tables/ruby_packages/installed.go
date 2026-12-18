@@ -1,15 +1,12 @@
 package ruby_packages
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -250,13 +247,21 @@ func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, finding
 	if halted || !read {
 		return nil, findings, halted
 	}
-	names, links, truncated, err := fsscan.ListSubdirNames(reader.base, rel, maxGemDirEntries)
+	names, linkNames, truncated, err := listEntries(reader.base, rel, maxGemDirEntries)
 	if err != nil {
 		if fsscan.ClassifyError(err) == fsscan.ClassNotRegular {
 			// A regular file where a directory is looked for holds no gem directory.
 			return nil, findings, false
 		}
 		return nil, append(findings, dirFinding{rel, dirFailure(err)}), false
+	}
+	// A link counts only when a directory with its name would be read, so a .bundle/config link,
+	// which readBundleConfig follows, is not counted when .bundle is listed for `<engine>`.
+	links := 0
+	for _, name := range linkNames {
+		if steps[0].keep(name) {
+			links++
+		}
 	}
 	if links > 0 && reader.reportLinks {
 		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnGemDirLinkRefused,
@@ -457,48 +462,21 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 // abiDirCount counts the Ruby ABI directories in specifications, dir, once its first listing
 // found names, names, that may be one: a directory, or a symbolic link, which is not followed
 // and may stand for one. A regular file with such a name holds no gem specification, as Dir.glob
-// finds none below it. specifications is listed again for its directories, with the budget
-// checked first, and every directory in that listing named like a Ruby ABI directory is counted,
-// whether or not the first listing had it, so one renamed between the listings is still counted.
-// When that listing has a link, each name of the first listing that is not a directory in the
-// second is read as a link, with the budget checked first, and counted unless it is not one or is
-// gone, so a link elsewhere in specifications does not make a regular file or a removed name count. Where a link cannot be read
-// this way, Windows included, the name is counted, and when the budget runs out every name left
-// that is not a directory in the second listing is counted. When the listing fails or is past its
-// cap, every name is counted. stopped reports that the budget ran out.
+// finds none below it. specifications is listed again, with the budget checked first, for the
+// name and type of each entry together, and every directory or link in that listing named like a
+// Ruby ABI directory is counted, whether or not the first listing had it, so one renamed between
+// the listings is still counted and a name gone since the first is not. When the listing fails or
+// is past its cap, every name is counted. stopped reports that the budget ran out.
 func abiDirCount(reader gemReader, dir string, names []string) (count int, stopped bool) {
 	if !reader.cont() {
 		return len(names), true
 	}
-	dirs, links, truncated, err := fsscan.ListSubdirNames(reader.base, dir, maxGemspecs)
+	dirs, links, truncated, err := listEntries(reader.base, dir, maxGemspecs)
 	if err != nil || truncated {
 		return len(names), false
 	}
-	for _, name := range dirs {
+	for _, name := range append(dirs, links...) {
 		if abiDirRe.MatchString(name) {
-			count++
-		}
-	}
-	if links == 0 {
-		return count, false
-	}
-	for index, name := range names {
-		if _, found := slices.BinarySearch(dirs, name); found {
-			continue
-		}
-		if !reader.cont() {
-			// The names left that the second listing had as directories are counted already.
-			for _, rest := range names[index:] {
-				if _, found := slices.BinarySearch(dirs, rest); !found {
-					count++
-				}
-			}
-			return count, true
-		}
-		// readlinkat fails with EINVAL for an entry that is not a link, and with ENOENT for a
-		// name gone since the first listing, which holds no gem specification.
-		if _, err := fsscan.ReadLinkBeneath(reader.base, dir, name); !errors.Is(err, syscall.EINVAL) &&
-			!errors.Is(err, fs.ErrNotExist) {
 			count++
 		}
 	}

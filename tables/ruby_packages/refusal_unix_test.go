@@ -284,28 +284,6 @@ func TestALinkDoesNotMakeARegularFileARubyABIDirectory(t *testing.T) {
 	}
 }
 
-// TestAStopWhileReadingLinksCountsEachRubyABINameOnce: a budget that runs out before the first
-// name is read as a link counts the names left that are not directories, and not again the
-// directories the second listing already counted.
-func TestAStopWhileReadingLinksCountsEachRubyABINameOnce(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "alice")
-	rel := filepath.Join(".gem", "ruby", "3.4.0", specDir)
-	for _, name := range []string{"3.4", "3.5"} {
-		if err := os.MkdirAll(filepath.Join(home, rel, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(home, rel, "old-specs")); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	count, stopped := abiDirCount(homeReader(home, ownerID(), func() bool { calls++; return calls == 1 }),
-		rel, []string{"3.3", "3.4", "3.5"})
-	if count != 3 || !stopped {
-		t.Errorf("count %d, stopped %v, want 3 names counted once each and a stop", count, stopped)
-	}
-}
-
 // TestAStopBeforeTheBundleConfigLinkFollowsNothing: the budget is checked again before a
 // .bundle/config link is followed, so a stop after the first open probes nothing at its target.
 func TestAStopBeforeTheBundleConfigLinkFollowsNothing(t *testing.T) {
@@ -332,5 +310,54 @@ func TestAStopBeforeTheBundleConfigLinkFollowsNothing(t *testing.T) {
 	want := []string{filepath.Join(filepath.Base(project), ".bundle")}
 	if !reflect.DeepEqual(probed, want) {
 		t.Errorf("probed %v, want only %v", probed, want)
+	}
+}
+
+// TestALinkedBundleConfigIsNotAnEngineDirectoryLink: a .bundle/config link, which
+// readBundleConfig follows, is not an engine directory, so listing .bundle for `<engine>` does not
+// count it as a refused link, while a link named like an engine still is.
+func TestALinkedBundleConfigIsNotAnEngineDirectoryLink(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		"conf/config": "---\nBUNDLE_PATH: \"custom\"\n"})
+	installGem(t, filepath.Join(project, "custom", "ruby", "3.4.0"), "rack", "3.0.0", "ruby", false, false)
+	if err := os.MkdirAll(filepath.Join(project, ".bundle"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "conf", "config"), filepath.Join(project, bundleConfigFile)); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v, want none", got)
+	}
+	if got := installedRows(rows); len(got) != 1 || !strings.HasPrefix(got[0], "rack@") {
+		t.Errorf("installed = %v, want rack", got)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(project, ".bundle", "jruby")); err != nil {
+		t.Fatal(err)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{warnSentences[warnGemDirLinkRefused] + " [count=1]"}
+	if got := warnings(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("warnings = %v, want %v", got, want)
+	}
+}
+
+// TestARubyABILinkRenamedBetweenListingsIsCounted: a link the first listing of specifications
+// saw as 3.4, renamed to 3.5 before the second, is still counted, as the second listing gives
+// each entry's name and type together.
+func TestARubyABILinkRenamedBetweenListingsIsCounted(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0", specDir)
+	if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, rel, "3.5")); err != nil {
+		t.Fatal(err)
+	}
+	count, stopped := abiDirCount(homeReader(home, ownerID(), func() bool { return true }), rel,
+		[]string{"3.4"})
+	if count != 1 || stopped {
+		t.Errorf("count %d, stopped %v, want the renamed link counted", count, stopped)
 	}
 }

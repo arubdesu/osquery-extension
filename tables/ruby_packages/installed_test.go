@@ -1259,8 +1259,8 @@ func TestABundlePathNamingAGemDirectoryAlreadyReadIsListed(t *testing.T) {
 }
 
 // TestARubyABINameGoneBetweenListingsIsNotCounted: a name the first listing of specifications
-// saw, gone before the second, is not counted when the second listing has a symbolic link, as
-// readlinkat finds no entry to read.
+// saw, gone before the second, is not counted when the second listing has a symbolic link with
+// another name, as the second listing gives each entry's name and type together.
 func TestARubyABINameGoneBetweenListingsIsNotCounted(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege the test may not have")
