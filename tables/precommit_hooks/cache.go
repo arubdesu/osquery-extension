@@ -341,6 +341,8 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 	}
 	if entry.RepoKind != kindLocal {
 		checkedOut, checkoutTime := "", int64(0)
+		// fetchedAt is FETCH_HEAD's modification time as the order check read it.
+		var fetchedAt time.Time
 		if fetched.rev != "" && fetched.shallowShape {
 			if !scope.Continue() {
 				return nil, true
@@ -355,8 +357,9 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 				if !scope.Continue() {
 					return nil, true
 				}
-				recorded, halted := shallowFetchRecorded(home, owner, cloneRel, checkedOut,
+				recorded, at, halted := shallowFetchRecorded(home, owner, cloneRel, checkedOut,
 					checkoutTime, fetched, scope.Continue)
+				fetchedAt = at
 				if halted {
 					return nil, true
 				}
@@ -381,10 +384,12 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 			fetched.dropped++
 		}
 		// The location is the one cloned only when the files show pre-commit's shallow clone and
-		// .git/config was not written after its fetch (configBeforeFetch).
+		// .git/config was not written after the fetch those files show (configBeforeFetch), nor
+		// while it was read.
 		origin, clean := location{}, false
 		if checkedOut != "" && checkedOut == commit {
-			unchanged, halted := configBeforeFetch(home, cloneRel, scope.Continue)
+			configTime, unchanged, halted := configBeforeFetch(home, cloneRel, fetchedAt,
+				scope.Continue)
 			if halted {
 				return nil, true
 			}
@@ -393,6 +398,13 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 					return nil, true
 				}
 				origin, clean = readOrigin(home, owner, cloneRel)
+				if !scope.Continue() {
+					return nil, true
+				}
+				if again, ok := modTime(home, filepath.Join(cloneRel, gitConfigFile)); !ok ||
+					!again.Equal(configTime) {
+					origin, clean = location{}, false
+				}
 			}
 		}
 		entry.RepoKind, entry.RepoHost, entry.Rev, entry.Commit = origin.Kind, origin.Host,
@@ -602,52 +614,54 @@ func singleReflogEntry(data []byte) (reflogEntry, bool) {
 // annotated tag, whose line names the tag object, and FETCH_HEAD must have been written before
 // HEAD's log (fetchedBeforeCheckout), checkedAt being the time the checkout entry records. The
 // caller calls proceed before .git/shallow is read, and this calls it again before each later
-// read or open, and stopped is set, with nothing more read, when it returned false.
+// read or open, and stopped is set, with nothing more read, when it returned false. fetchedAt is
+// FETCH_HEAD's modification time as fetchedBeforeCheckout read it, when recorded is set.
 func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
-	fetched fetchRecord, proceed func() bool) (recorded, stopped bool) {
+	fetched fetchRecord, proceed func() bool) (recorded bool, fetchedAt time.Time, stopped bool) {
 	if fetched.mergeObject != commit {
-		return false, false
+		return false, time.Time{}, false
 	}
 	opts := seams.ReadOpts(maxShallowSize, owner)
 	shallow, err := fsscan.ReadProjectFile(home, cloneRel, shallowFile, opts)
 	if err != nil || string(shallow) != commit+"\n" {
-		return false, false
+		return false, time.Time{}, false
 	}
-	if ordered, halted := fetchedBeforeCheckout(home, cloneRel, checkedAt, proceed); !ordered {
-		return false, halted
+	ordered, fetchedAt, halted := fetchedBeforeCheckout(home, cloneRel, checkedAt, proceed)
+	if !ordered {
+		return false, time.Time{}, halted
 	}
 	if !proceed() {
-		return false, true
+		return false, time.Time{}, true
 	}
 	if fetched.mergeBranch == "" {
 		refLogs, err := fsscan.OpenBeneath(home, filepath.Join(cloneRel, refLogsDir))
 		if err == nil {
 			_ = refLogs.Close()
 		}
-		return err != nil && fsscan.ClassifyError(err) == fsscan.ClassAbsent, false
+		return err != nil && fsscan.ClassifyError(err) == fsscan.ClassAbsent, fetchedAt, false
 	}
 	tracking := "refs/remotes/origin/" + fetched.mergeBranch
 	if !validRefName(tracking) {
-		return false, false
+		return false, time.Time{}, false
 	}
 	data, err := fsscan.ReadProjectFile(home, cloneRel, ".git/logs/"+tracking,
 		seams.ReadOpts(maxHeadLogSize, owner))
 	if err != nil {
-		return false, false
+		return false, time.Time{}, false
 	}
 	entry, ok := singleReflogEntry(data)
 	if !ok || strings.Trim(entry.old, "0") != "" || entry.updated != fetched.mergeObject {
-		return false, false
+		return false, time.Time{}, false
 	}
 	match := shallowFetchMessageRe.FindStringSubmatch(entry.message)
 	if match == nil {
-		return false, false
+		return false, time.Time{}, false
 	}
 	switch match[1] {
 	case fetched.mergeBranch, "heads/" + fetched.mergeBranch, "refs/heads/" + fetched.mergeBranch:
-		return true, false
+		return true, fetchedAt, false
 	}
-	return false, false
+	return false, time.Time{}, false
 }
 
 // fetchedBeforeCheckout reports whether FETCH_HEAD was last modified before HEAD's log and no
@@ -665,46 +679,44 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 // second too: a log rewritten in a later second no longer orders a fetch made in the checkout's
 // second. Two equal modification times, which a file system that keeps times to the
 // second can give, or a time that cannot be read, leave the order undecided. proceed is called
-// before each time is read, and stopped is set when it returned false.
+// before each time is read, and stopped is set when it returned false. fetchTime is FETCH_HEAD's
+// modification time as read.
 func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
-	proceed func() bool) (ordered, stopped bool) {
+	proceed func() bool) (ordered bool, fetchTime time.Time, stopped bool) {
 	if !proceed() {
-		return false, true
+		return false, time.Time{}, true
 	}
 	fetchTime, ok := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
 	if !ok || fetchTime.Unix() > checkedAt {
-		return false, false
+		return false, time.Time{}, false
 	}
 	if !proceed() {
-		return false, true
+		return false, time.Time{}, true
 	}
 	logTime, ok := modTime(home, filepath.Join(cloneRel, headLogFile))
 	if !ok || (fetchTime.Unix() == checkedAt && logTime.Unix() != checkedAt) {
-		return false, false
+		return false, time.Time{}, false
 	}
-	return fetchTime.Before(logTime), false
+	return fetchTime.Before(logTime), fetchTime, false
 }
 
-// configBeforeFetch reports whether .git/config was last modified no later than FETCH_HEAD.
-// `git remote add` writes it before pre-commit's fetch, and neither the fetch nor the checkout
-// writes it again, while `git remote set-url` or `git config` run later rewrites it with a new
-// modification time and leaves no other record, so the location it gives would not be the one
-// the commit checked out was fetched from. Equal times, which writes less than a tick apart can
-// give, pass. A time that cannot be read fails. proceed is called before each time is read, and
-// stopped is set when it returned false.
-func configBeforeFetch(home, cloneRel string, proceed func() bool) (unchanged, stopped bool) {
+// configBeforeFetch reports whether .git/config was last modified no later than fetchedAt, the
+// modification time of the FETCH_HEAD that showed the shallow clone, as fetchedBeforeCheckout
+// read it, and returns the time it read. `git remote add` writes it before pre-commit's fetch,
+// and neither the fetch nor the checkout writes it again, while `git remote set-url` or `git
+// config` run later rewrites it with a new modification time and leaves no other record, so the
+// location it gives would not be the one the commit checked out was fetched from. The time is
+// compared with the one already read rather than read again, so a fetch made after that read
+// cannot make a later configuration look older. Equal times, which writes less than a tick apart
+// can give, pass. A time that cannot be read fails. proceed is called before the time is read,
+// and stopped is set when it returned false.
+func configBeforeFetch(home, cloneRel string, fetchedAt time.Time,
+	proceed func() bool) (configTime time.Time, unchanged, stopped bool) {
 	if !proceed() {
-		return false, true
+		return time.Time{}, false, true
 	}
 	configTime, ok := modTime(home, filepath.Join(cloneRel, gitConfigFile))
-	if !ok {
-		return false, false
-	}
-	if !proceed() {
-		return false, true
-	}
-	fetchTime, ok := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
-	return ok && !configTime.After(fetchTime), false
+	return configTime, ok && !fetchedAt.IsZero() && !configTime.After(fetchedAt), false
 }
 
 // modTime returns the modification time of a file, relative to the home, opened without

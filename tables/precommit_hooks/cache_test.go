@@ -1089,6 +1089,46 @@ func TestTheLocationIsTheOneCloned(t *testing.T) {
 	}
 }
 
+// TestTheLocationIsTheOneTheRevisionWasFetchedFrom: .git/config is compared with the FETCH_HEAD
+// time that showed the shallow clone, and its time is read again after its contents, so a `git
+// remote set-url` and a fetch made during the scan, or a rewrite while .git/config is read,
+// withhold the location rather than pair the revision read earlier with another host (Round 24,
+// CodeRabbit).
+func TestTheLocationIsTheOneTheRevisionWasFetchedFrom(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	// A clone with no .git/config stops reading at its time, so its count of budget checks is
+	// the check just before .git/config's time is read.
+	missing := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
+	if err := os.Remove(filepath.Join(missing, ".git", "config")); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	counted := func() bool { calls++; return true }
+	cloneRows(projectscan.HomeScope{Home: home, Continue: counted}, "",
+		filepath.Join(cacheRel, "repoaaaaaaaa"), maxRows+1)
+	beforeConfig := calls
+	for name, at := range map[string]int{"repobbbbbbbb": beforeConfig, "repocccccccc": beforeConfig + 1} {
+		clone := writeClone(t, home, name, shallowFetchHead, commitA+"\n")
+		calls = 0
+		rewrite := func() bool {
+			calls++
+			if calls == at {
+				testutil.WriteFile(t, filepath.Join(clone, ".git", "config"),
+					originConfig("https://new.example/x"))
+				setModTime(t, filepath.Join(clone, ".git", "config"), fetchTime.Add(time.Hour))
+				setModTime(t, filepath.Join(clone, ".git", "FETCH_HEAD"), fetchTime.Add(2*time.Hour))
+			}
+			return true
+		}
+		rows, stopped := cloneRows(projectscan.HomeScope{Home: home, Continue: rewrite}, "",
+			filepath.Join(cacheRel, name), maxRows+1)
+		if stopped || len(rows) != 2 || rows[0].Entry.RepoHost != "" || rows[0].Entry.Rev != "v1.25.1" ||
+			rows[1].SourceFile != gitConfigFile {
+			t.Errorf("%s: rows = %+v, want the revision with the location withheld", name, rows)
+		}
+	}
+}
+
 // TestOriginURL: the url of the one origin section, only in the form git remote add writes it.
 func TestOriginURL(t *testing.T) {
 	plain := originConfig("https://example.com/x")
