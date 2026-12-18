@@ -2520,6 +2520,74 @@ func TestAnEmptyCondaMetaRemovedWhileReadIsAFinding(t *testing.T) {
 	}
 }
 
+// TestACondaMetaReplacedByAFileWhileReadIsAFinding: a conda-meta replaced by a regular file
+// before it is listed again is no longer a directory, and is reported as changed rather than as a
+// conda-meta that could not be read.
+func TestACondaMetaReplacedByAFileWhileReadIsAFinding(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	base := filepath.Join(home, "miniforge3")
+	testutil.WriteFile(t, filepath.Join(base, historyFile), "")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	replaced := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if !replaced && filepath.Base(file.Name()) == filepath.Base(historyFile) {
+			replaced = true
+			if err := os.Rename(filepath.Join(base, condaMetaDir), filepath.Join(base, "gone")); err != nil {
+				t.Error(err)
+			}
+			testutil.WriteFile(t, filepath.Join(base, condaMetaDir), "")
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); !replaced || len(rows) != 1 || rows[0]["project_path"] != base || len(got) != 1 ||
+		!strings.HasPrefix(got[0], condaMetaDir+": "+warnSentences[warnRecordsChanged]) ||
+		!strings.Contains(got[0], "[count=1]") {
+		t.Errorf("replaced %v, rows %v, want one conda_records_changed row at %s", replaced, rows, base)
+	}
+}
+
+// TestACondaMetaGoneAtTheSecondListingIsOneChange: a conda-meta holding records that is replaced
+// by a regular file after each record was read again is counted as one change, as the README
+// states, not as one per record.
+func TestACondaMetaGoneAtTheSecondListingIsOneChange(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	meta := filepath.Join(env, condaMetaDir)
+	writeChannelRecord(t, meta, "a", "mirrora")
+	writeChannelRecord(t, meta, "b", "mirrora")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	opened := 0
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if filepath.Base(file.Name()) == "b-1-0.json" {
+			if opened++; opened == 2 {
+				if err := os.Rename(meta, filepath.Join(env, "gone")); err != nil {
+					t.Error(err)
+				}
+				testutil.WriteFile(t, meta, "")
+			}
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var listed []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			listed = append(listed, r["package_name"]+" "+r["scan_complete"])
+		}
+	}
+	sort.Strings(listed)
+	if got := warnings(rows); opened != 2 || !reflect.DeepEqual(listed, []string{"a 0", "b 0"}) || len(got) != 1 ||
+		!strings.HasPrefix(got[0], condaMetaDir+": "+warnSentences[warnRecordsChanged]) ||
+		!strings.Contains(got[0], "[count=1]") {
+		t.Errorf("opened %d, listed %q, warnings %q, want both incomplete and one change", opened, listed, got)
+	}
+}
+
 // TestTheEnvironmentCapCoversAnAccountsProjectsAndHome: the environments read in an account's
 // recorded projects and in its home share one count, so a project with fewer environments than
 // the cap and a home with fewer still reach it together, and the home's are left out with the cap

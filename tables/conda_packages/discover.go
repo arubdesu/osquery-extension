@@ -1254,8 +1254,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	case !metaIdentity.info.IsDir():
 		return gone()
 	}
+	// ListDirNamesUnder returns ErrNotRegular only for a path it opened that is not a directory,
+	// such as a conda-meta replaced by a regular file since it was opened for its identity.
 	names, truncated, err := fsscan.ListDirNamesCapped(root, metaRel, maxMetaEntries)
-	if err != nil {
+	if err != nil && !errors.Is(err, fsscan.ErrNotRegular) {
 		return leave([]row{diag(condaMetaDir, readFailure(err, 0))})
 	}
 	if names == nil {
@@ -1596,10 +1598,13 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		if !cont() {
 			stopped = true
 		} else if again, againTruncated, err := fsscan.ListDirNamesCapped(root, metaRel,
-			maxMetaEntries); err != nil {
+			maxMetaEntries); err != nil && !errors.Is(err, fsscan.ErrNotRegular) {
 			findings = append(findings, diag(condaMetaDir, readFailure(err, 0)))
-		} else if changed := namesChanged(records, recordNames(again)); again == nil || changed > 0 ||
-			againTruncated {
+		} else if again == nil {
+			// Gone, or no longer a directory, is one change, as for the first listing.
+			findings = append(findings, diag(condaMetaDir,
+				projectscan.Warning{Code: warnRecordsChanged, Count: 1}))
+		} else if changed := namesChanged(records, recordNames(again)); changed > 0 || againTruncated {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: warnRecordsChanged, Count: max(changed, 1)}))
 		} else if metaAgain, err := directoryIdentity(root, metaRel); err != nil ||
