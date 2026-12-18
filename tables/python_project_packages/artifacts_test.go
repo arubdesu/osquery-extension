@@ -213,6 +213,10 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		"missing hash": {[]string{`files = [{file = "x-1.0-py3-none-any.whl"}]`}, artifactCase{0, true}},
 		"blake2b hash": {[]string{`files = [{file = "x-1.0.tar.gz", hash = "blake2b:` + strings.Repeat("a", 64) + `"}]`}, artifactCase{0, true}},
 		"md5 hash":     {[]string{`files = [{file = "x-1.0.tar.gz", hash = "md5:` + strings.Repeat("a", 32) + `"}]`}, artifactCase{artifactSdist, false}},
+		// Poetry's chooser reads a build tag's leading digits with int(), which refuses more than
+		// 4,300 digits (Gemini).
+		"long build tag":  {[]string{file("x-1.0-" + strings.Repeat("9", 4301) + "a-py3-none-any.whl")}, artifactCase{0, true}},
+		"build tag 4,300": {[]string{file("x-1.0-" + strings.Repeat("9", 4300) + "-py3-none-any.whl")}, artifactCase{artifactWheel, false}},
 	} {
 		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0",
 			append([]string{`groups = ["main"]`}, testCase.extra...)...))))

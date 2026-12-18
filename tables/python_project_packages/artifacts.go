@@ -225,10 +225,11 @@ func uvArtifacts(read uvPackage, sdist map[string]any, wheels []map[string]any) 
 // poetryWheelFileRe and poetrySdistFileRe are the file names Poetry 2.5.3's index readers take a
 // package's name and version from (`wheel_file_re` and `sdist_file_re` in src/poetry/utils/
 // patterns.py, used by `LinkSource._link_package_name_and_version` in src/poetry/repositories/
-// link_sources/base.py), with the name and version as the first two submatches. Go's leftmost-
-// first submatches are the ones Python's backtracking matcher chooses.
+// link_sources/base.py), with the name and version as the first two submatches, and a wheel's
+// build tag as the third. Go's leftmost-first submatches are the ones Python's backtracking
+// matcher chooses.
 var (
-	poetryWheelFileRe = regexp.MustCompile(`^(.+?)-(\d[^-]*)(?:-\d[^-]*)?-[^-]+-[^-]+-[^-]+\.whl$`)
+	poetryWheelFileRe = regexp.MustCompile(`^(.+?)-(\d[^-]*)(?:-(\d[^-]*))?-[^-]+-[^-]+-[^-]+\.whl$`)
 	poetrySdistFileRe = regexp.MustCompile(
 		`^(.+?)-(\d[^-]*?)(?:\.sdist)?\.(zip|tar\.gz|tar\.bz2)$`)
 )
@@ -257,14 +258,26 @@ func poetryIndexFile(file, normalized, version string) (wheel, sdist bool) {
 		return parts != nil && pep503Name(parts[1]) == normalized && parts[2] == version
 	}
 	extension := poetryExtension(file)
-	if extension == ".whl" && same(poetryWheelFileRe.FindStringSubmatch(file)) {
-		return true, false
+	if extension == ".whl" {
+		parts := poetryWheelFileRe.FindStringSubmatch(file)
+		return same(parts) && poetryBuildTagReadable(parts[3]), false
 	}
 	switch extension {
 	case ".tar.gz", ".tar.bz2", ".zip":
 		return false, same(poetrySdistFileRe.FindStringSubmatch(file))
 	}
 	return false, false
+}
+
+// poetryBuildTagReadable reports whether Python reads a wheel build tag's leading digits as a
+// number: `Chooser._sort_key` (src/poetry/installation/chooser.py) converts them with `int()`,
+// which refuses more than 4,300 digits, so Poetry fails on such a wheel before it chooses one.
+func poetryBuildTagReadable(tag string) bool {
+	digits := 0
+	for digits < len(tag) && tag[digits] >= '0' && tag[digits] <= '9' {
+		digits++
+	}
+	return digits <= 4300
 }
 
 // poetryExtension returns a file name's extension as poetry-core 2.5.0's `splitext(name,
