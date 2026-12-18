@@ -49,6 +49,10 @@ var (
 // osquery's spec-file format. osquery-go never sends the spec to osquery, so they change no
 // query result. They are there for tools that generate table documentation from the specs.
 func tablePlugins(goos, socketPath string, sofaOpts []sofa.Option) []*table.Plugin {
+	hostsFile := "/etc/hosts"
+	if goos == "windows" {
+		hostsFile = `C:\Windows\System32\drivers\etc\hosts`
+	}
 	plugins := []*table.Plugin{
 		newTable("puppet_info", puppet.PuppetInfoColumns(), puppet.PuppetInfoGenerate,
 			table.WithDescription("Information on the last Puppet run."),
@@ -72,7 +76,7 @@ func tablePlugins(goos, socketPath string, sofaOpts []sofa.Option) []*table.Plug
 			everyPlatform),
 		newTable("file_lines", fileline.FileLineColumns(), fileline.FileLineGenerate,
 			table.WithDescription("The lines of the file that the path constraint names."),
-			table.WithExample("SELECT line FROM file_lines WHERE path = '/etc/hosts';"),
+			table.WithExample("SELECT line FROM file_lines WHERE path = '"+hostsFile+"';"),
 			everyPlatform),
 	}
 
@@ -179,7 +183,7 @@ func tablePlugins(goos, socketPath string, sofaOpts []sofa.Option) []*table.Plug
 				func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 					return sofa.SofaSecurityReleaseInfoGenerate(ctx, queryContext, socketPath, sofaOpts...)
 				},
-				table.WithDescription("The information on the security release the device is running, from SOFA."),
+				table.WithDescription("SOFA's security releases for macOS versions at or above the os_version constraint, which defaults to the running macOS version."),
 				table.WithExample("SELECT update_name, product_version, unique_cves_count FROM sofa_security_release_info;"),
 				darwinOnly),
 			newTable("sofa_unpatched_cves", sofa.SofaUnpatchedCVEsColumns(),
@@ -197,7 +201,7 @@ func tablePlugins(goos, socketPath string, sofaOpts []sofa.Option) []*table.Plug
 				func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 					return wifi_network.WifiNetworkGenerate(ctx, queryContext, socketPath)
 				},
-				table.WithDescription("The current Wi-Fi network name, with the rest of the working fields in wifi_info."),
+				table.WithDescription("The current Wi-Fi network name from networksetup and security type from wdutil, with the interface, signal, noise, channel, transmit rate and mode from osquery's wifi_status table."),
 				table.WithExample("SELECT ssid, interface, rssi FROM wifi_network;"),
 				darwinOnly),
 			newTable(alt_system_info.TableName, alt_system_info.AltSystemInfoColumns(),
