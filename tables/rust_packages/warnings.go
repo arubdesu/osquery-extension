@@ -95,9 +95,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"home, and was not read, so which packages are workspace members and which the workspace " +
 		"declares is not established, relationship and dependency_type are empty on the rows of " +
 		"this project's Cargo.lock, and its packages with no source are listed as local packages",
-	warnBuildManifestsUnread: "this project's Cargo.lock pins more crates.io packages than this " +
-		"scan reads the extracted Cargo.toml of in the home's .cargo, so runs_at_build is NULL on " +
-		"the rows of packages past the limit, and those rows are incomplete",
+	warnBuildManifestsUnread: "the extracted Cargo.toml of crates.io packages this project's " +
+		"Cargo.lock pins in the home's .cargo was not read for some packages, past the number this " +
+		"scan reads for one project or after the time budget ran out, so runs_at_build is NULL on " +
+		"their rows, and those rows are incomplete",
 	warnCargoHomeElsewhere: "this .cargo folder is stored with a cloud storage provider, or on " +
 		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
 		"packages installed with cargo install are not listed",

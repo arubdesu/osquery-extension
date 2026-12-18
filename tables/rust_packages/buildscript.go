@@ -26,10 +26,12 @@ const (
 	cargoOKFile          = ".cargo-ok"
 	cargoOKContent       = `{"v":1}`
 	buildScriptFile      = "build.rs"
-	// maxPackageManifests caps the package manifests read for one project, as maxMembers caps the
-	// member manifests.
-	maxPackageManifests = maxMembers
 )
+
+// maxPackageManifests caps the package manifests read for one project at the packages one lock
+// file lists, so every listed package can be looked up, and the time budget is the bound in
+// practice. A variable so a test can lower it.
+var maxPackageManifests = maxEntriesPerFile
 
 // cratesIOSourceDirs are the directories under registrySrcDir of crates.io fetched with the
 // sparse protocol and with the git protocol: `index.crates.io` and `github.com` with the short
@@ -63,11 +65,16 @@ const (
 // extracted source is in the home's .cargo: it reads `.cargo-ok`, then Cargo.toml, then checks
 // for build.rs when the manifest leaves the build script to it, each read through
 // fsscan.ReadProjectFile, which refuses a link at any component, after scope.Continue. At most
-// maxPackageManifests packages are read, in the entries' order, and each entry past the cap is
-// marked buildCapped and counted in one finding. A .cargo the storage checks refuse is not read.
+// maxPackageManifests packages are read, in the entries' order. Each entry past the cap, or left
+// unread once the budget stops the reads, is marked buildCapped and counted in one finding. A
+// .cargo the storage checks refuse is not read.
 func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
-	probed, readable := false, false
+	probed, readable, halted := false, false, false
 	read, capped := 0, 0
+	unread := func(entry *lockEntry) {
+		entry.buildCapped = true
+		capped++
+	}
 	for index := range lock.Entries {
 		entry := &lock.Entries[index]
 		if entry.Installed || entry.record < 0 || entry.record >= len(lock.records) {
@@ -77,31 +84,37 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 		if len(dirs) == 0 || !validName(entry.Name) || !validVersion(entry.Version) {
 			continue
 		}
+		if halted || read >= maxPackageManifests {
+			unread(entry)
+			continue
+		}
 		if !probed {
 			probed = true
 			if !scope.Continue() {
-				return
+				halted = true
+				unread(entry)
+				continue
 			}
 			readable = cargoHomeReadable(scope)
 		}
 		if !readable {
 			return
 		}
-		if read >= maxPackageManifests {
-			entry.buildCapped = true
-			capped++
-			continue
-		}
 		read++
 		verdict, stopped := packageBuildVerdict(scope, dirs, entry.Name, entry.Version)
 		if stopped {
-			return
+			halted = true
+			unread(entry)
+			continue
 		}
 		entry.BuildKnown, entry.RunsAtBuild = verdict != buildUnknown, verdict == buildRuns
 	}
 	if capped > 0 {
-		lock.manifestFindings = append(lock.manifestFindings, projectscan.Warning{
-			Code: warnBuildManifestsUnread, Count: capped, Limit: maxPackageManifests})
+		warning := projectscan.Warning{Code: warnBuildManifestsUnread, Count: capped}
+		if read >= maxPackageManifests {
+			warning.Limit = int64(maxPackageManifests)
+		}
+		lock.manifestFindings = append(lock.manifestFindings, warning)
 	}
 }
 
