@@ -148,8 +148,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"information, so they are not reported, and the packages are listed without them",
 	warnEntriesTruncated: "this environment's conda-meta has more entries or package records " +
 		"than this scan reads, so packages past the limit are not listed",
-	warnEnvironmentsTruncated: "this location has more conda environments than this scan " +
-		"reads, so environments past the limit are not listed",
+	warnEnvironmentsTruncated: "this location has more candidate conda environment directories " +
+		"than this scan reads, so those past the limit were not checked for a conda-meta, and " +
+		"the packages of any environment among them are not listed",
 	warnEnvironmentsOutsideHome: "~/.conda/environments.txt records environments outside " +
 		"this account's home, which are not read for it, so their packages are not listed " +
 		"for this account",

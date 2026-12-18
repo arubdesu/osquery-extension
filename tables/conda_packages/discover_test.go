@@ -156,7 +156,7 @@ func TestSystemEnvironmentsPastTheCapAreReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "more conda environments") {
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "more candidate conda environment") {
 		t.Errorf("warnings = %q, want the environments cap", got)
 	}
 }
@@ -1249,14 +1249,14 @@ func TestANamedHomeEnvironmentPastTheCapGetsTheCap(t *testing.T) {
 			atLast = append(atLast, r["warning"])
 		}
 	}
-	if len(atLast) != 1 || !strings.Contains(atLast[0], "more conda environments") {
+	if len(atLast) != 1 || !strings.Contains(atLast[0], "more candidate conda environment") {
 		t.Errorf("rows at %s = %q, want only the environments cap", last, atLast)
 	}
 	// Without a constraint the cap is one row at the home.
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var capped []string
 	for _, r := range rows {
-		if strings.Contains(r["warning"], "more conda environments") {
+		if strings.Contains(r["warning"], "more candidate conda environment") {
 			capped = append(capped, r["project_path"])
 		}
 	}
@@ -2086,9 +2086,12 @@ func TestStalePrefixesDoNotUseUpTheEnvironmentCap(t *testing.T) {
 	lines = append(lines, live)
 	testutil.WriteFile(t, listFile, strings.Join(lines, "\n")+"\n")
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "more conda environments") ||
+	// The candidates past the cap are not opened, so the finding says they were not checked and
+	// does not claim that the location holds more environments, which the scan has not found.
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "more candidate conda environment") ||
+		!strings.Contains(got[0], "not checked") || strings.Contains(got[0], "more conda environments") ||
 		!strings.Contains(got[0], strconv.Itoa(maxEnvironmentCandidates)) {
-		t.Errorf("warnings %q, want the cap at %d candidates", got, maxEnvironmentCandidates)
+		t.Errorf("warnings %q, want the cap at %d unchecked candidates", got, maxEnvironmentCandidates)
 	}
 }
 

@@ -187,7 +187,7 @@ Every column has a value from a closed set, an integer, a value checked against 
 | `entries_dropped` | Records whose name, version, build or whole file name is not reported, with a count |
 | `values_dropped` | Channel, subdir, build number, download URL or digest values not reported, with a count |
 | `entries_truncated` | More `conda-meta` entries or records than this scan reads |
-| `conda_environments_truncated` | More environments, or more candidate environments, in a home, a project, a system location or an `envs` directory than this scan reads, with the limit reached |
+| `conda_environments_truncated` | More candidate environment directories in a home, a project, a system location or an `envs` directory than this scan reads, with the limit reached. The candidates past the limit are not checked for a `conda-meta`, so the finding does not say how many of them are environments, even when the limit is the 500-environment cap |
 | `conda_environments_outside_home` | `environments.txt` prefixes outside the home, with a count |
 | `conda_environments_malformed` | `environments.txt` lines that are not usable absolute paths, with a count |
 | `conda_environments_undecided` | `environments.txt` lines conda and micromamba read as different prefixes, or that are not UTF-8, which conda reads with the locale's encoding and micromamba as bytes. Such lines are not read, with a count, at `~/.conda`, and at each prefix a `project_path` constraint names that either tool reads from such a line |
