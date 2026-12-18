@@ -348,7 +348,7 @@ func TestTheOutputCapChargesThePublishedRow(t *testing.T) {
 		writeRecord(t, env, "p"+strconv.Itoa(index), "1.0", "0")
 	}
 	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /opt/bin/conda create p0\n# conda version: 26.11.0\n+conda-forge/osx-arm64::p0-1.0-0\n")
+		createdFirst+"# cmd: /opt/bin/conda install p0\n# conda version: 26.11.0\n+conda-forge/osx-arm64::p0-1.0-0\n")
 	target := environment{rel: rel, abs: env, source: sourceEnvironmentsList}
 	all, _ := environmentRows(home, "", fsscan.ClassNone, target, func() bool { return true },
 		&identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
@@ -417,7 +417,7 @@ func TestAHomeEnvironmentsListRecordsIsRead(t *testing.T) {
 // empty with a finding, rather than pixi or the history's tool.
 func TestAMarkerNotEstablishedLeavesLinkedByEmpty(t *testing.T) {
 	noSystem(t)
-	history := "==> 2026-12-01 16:40:02 <==\n# cmd: /opt/bin/conda create openssl\n" +
+	history := "==> 2026-12-01 16:40:02 <==\n" + createdFirst + "# cmd: /opt/bin/conda install openssl\n" +
 		"# conda version: 26.11.0\n+conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0\n"
 	for name, marker := range map[string]string{
 		"number hash": `{"manifest_path": "/a/pixi.toml", "environment_name": "default",
@@ -476,7 +476,7 @@ func TestAHistoryNotUTF8LeavesLinkedByEmpty(t *testing.T) {
 	env := filepath.Join(home, ".conda", "envs", "e")
 	writeRecord(t, env, "openssl", "3.4.0", "h39f12f2_0")
 	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /opt/bin/conda create openssl \xff\n# conda version: 26.11.0\n"+
+		createdFirst+"# cmd: /opt/bin/conda install openssl \xff\n# conda version: 26.11.0\n"+
 		"+conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0\n")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got, warned := packages(rows), warnings(rows)
@@ -495,7 +495,7 @@ func TestAHistoryVersionCondaDoesNotWriteIsCounted(t *testing.T) {
 	env := filepath.Join(home, ".conda", "envs", "e")
 	writeRecord(t, env, "openssl", "3.4.0", "0")
 	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: conda create openssl\n# conda version: 1!!2\n+openssl-3.4.0-0\n")
+		createdFirst+"# cmd: conda install openssl\n# conda version: 1!!2\n+openssl-3.4.0-0\n")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got, warned := packages(rows), warnings(rows)
 	if len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" || len(warned) != 1 ||
@@ -997,6 +997,12 @@ func TestACheckedNamedSystemPathIsNotAnsweredByALaterCap(t *testing.T) {
 }
 
 // unmatchedLine is the start of conda_history_line_unmatched's sentence after the verb.
+// createdFirst is a revision conda wrote creating the environment with a package no test lists,
+// and the start of the next revision's header, so a test's own revision after it is not conda's
+// first, which establishes no tool, see parseHistory.
+const createdFirst = "# cmd: /bin/conda create -n env base0\n# conda version: 26.11.0\n" +
+	"+conda-forge/noarch::base0-1.0-0\n==> 2026-12-01 16:40:01 <==\n"
+
 const unmatchedLine = "does not name their record's channel and subdir"
 
 // TestAHistoryLineNotNamingTheRecordIsCounted: linked_by is reported only for a history line that
@@ -1041,7 +1047,7 @@ func TestAHistoryLineNotNamingTheRecordIsCounted(t *testing.T) {
 			backdate(t, path)
 		}
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /bin/conda create demo\n# conda version: 26.11.0\n"+test.line+"\n")
+			createdFirst+"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"+test.line+"\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), warnings(rows)
 		counted, wantWarnings := strings.HasSuffix(test.want, " 0"), 0
@@ -1063,7 +1069,7 @@ func TestALibmambaLineNamesTheRecordsChannelExactly(t *testing.T) {
 	noSystem(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	mamba := "# cmd: micromamba install demo\n# conda version: 3.8.0\n"
-	conda := "# cmd: /bin/conda create demo\n# conda version: 26.11.0\n"
+	conda := createdFirst + "# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
 	for _, test := range []struct{ head, line, want string }{
 		{mamba, "+conda-forge::demo-1.0-0", "demo@1.0 home_location mamba 1"},
 		{mamba, "+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location mamba 1"},
@@ -1114,7 +1120,7 @@ func TestARecordWithNoReportedSubdirHasNoTool(t *testing.T) {
 				testCase.subdir+`}`)
 		backdate(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"))
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /bin/conda create demo\n# conda version: 26.11.0\n+"+testCase.channel+"::demo-1.0-0\n")
+			createdFirst+"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+testCase.channel+"::demo-1.0-0\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
 		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, unmatchedLine) {
@@ -1136,7 +1142,7 @@ func TestAnEnvironmentReplacedWhileReadWithholdsLinkedBy(t *testing.T) {
 		writeRecord(t, env, "demo", "1.0", "0")
 		history := filepath.Join(env, historyFile)
 		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /bin/conda create demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+			createdFirst+"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
 		saved := seams
 		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
 			if replace && filepath.Base(file.Name()) == "demo-1.0-0.json" {
@@ -1300,7 +1306,7 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 	history := filepath.Join(firstAbs, historyFile)
 	writeHistory := func() {
 		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /bin/conda create pkg1 pkg2 pkg3\n# conda version: 26.11.0\n"+
+			createdFirst+"# cmd: /bin/conda install pkg1 pkg2 pkg3\n# conda version: 26.11.0\n"+
 			"+conda-forge/osx-arm64::pkg1-1.0-0\n+conda-forge/osx-arm64::pkg2-1.0-0\n"+
 			"+conda-forge/osx-arm64::pkg3-1.0-0\n")
 	}
@@ -1372,7 +1378,7 @@ func TestAStopBeforeTheHistoryIsReadAgainIsAStop(t *testing.T) {
 		env := filepath.Join(home, ".conda", "envs", "e")
 		writeRecord(t, env, "demo", "1.0", "0")
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /bin/conda create demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+			createdFirst+"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
 		historyReads, recordRead := 0, false
 		saved := seams
 		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
@@ -1413,7 +1419,7 @@ func TestANamedHomeEnvironmentAStopLeftUnreadGetsTheStop(t *testing.T) {
 	writeRecord(t, first, "demo", "1.0", "0")
 	writeRecord(t, second, "other", "1.0", "0")
 	testutil.WriteFile(t, filepath.Join(first, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /bin/conda create demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+		createdFirst+"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	saved := seams
@@ -1677,7 +1683,7 @@ func TestALocalChannelLineIsCounted(t *testing.T) {
 			  "url": "file:///home/alice/conda-bld/osx-arm64/demo-1.0-0.conda"}`)
 		backdate(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"))
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /bin/conda create demo\n# conda version: 26.11.0\n+"+channel+"::demo-1.0-0\n")
+			createdFirst+"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+channel+"::demo-1.0-0\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
 		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, unmatchedLine) {
@@ -1870,7 +1876,7 @@ func TestATimeReadRefusesAHardLink(t *testing.T) {
 	env := filepath.Join(home, rel)
 	writeRecord(t, env, "demo", "1.0", "0")
 	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /bin/conda create demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
+		createdFirst+"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+conda-forge/osx-arm64::demo-1.0-0\n")
 	record := filepath.Join(env, condaMetaDir, "demo-1.0-0.json")
 	data, err := os.ReadFile(record)
 	if err != nil {
@@ -2010,7 +2016,7 @@ func TestAHistoryLineWithTwoSeparatorsIsCounted(t *testing.T) {
 	env := filepath.Join(home, ".conda", "envs", "e")
 	writeRecord(t, env, "openssl", "3.4.0", "0")
 	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: conda create openssl\n# conda version: 26.11.0\n+weird::name::openssl-3.4.0-0\n")
+		createdFirst+"# cmd: conda install openssl\n# conda version: 26.11.0\n+weird::name::openssl-3.4.0-0\n")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got, warned := packages(rows), warnings(rows)
 	if len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" || len(warned) != 1 ||

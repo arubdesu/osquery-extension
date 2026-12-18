@@ -1114,9 +1114,12 @@ func parseHistory(data []byte) historyResult {
 	// environment then holds, as the state it diffs against holds at most libmamba's own lines.
 	// So its `+` lines may restate packages a tool that writes no history linked, such as
 	// conda-pack, rattler or pixi, or that were linked before the history was removed, and do not
-	// establish who linked them, unless its command created the environment, see revisionCreates,
-	// which conda does in a new or emptied prefix. Such a line is withheld and counted as an
-	// unconfirmed relink.
+	// establish who linked them, whatever its command is. A create is no exception: conda reads a
+	// prefix as an environment only when conda-meta/history is there (PrefixData.is_environment in
+	// conda/core/prefix_data.py at 26.11.0), so `conda create` into a directory that holds records
+	// and no history continues into it without removing them (conda/cli/main_create.py), and its
+	// revision has a `+` line for each record already there. Such a line is withheld and counted as
+	// an unconfirmed relink.
 	baseline := make([]bool, len(revisions))
 	pending := true
 	for index, entry := range revisions {
@@ -1125,7 +1128,7 @@ func parseHistory(data []byte) historyResult {
 			pending = true
 		case entry.version == libmambaCondaVersion && !entry.state:
 		default:
-			baseline[index] = pending && !entry.state && !revisionCreates(entry.cmd)
+			baseline[index] = pending && !entry.state
 			pending = false
 		}
 	}
@@ -1294,41 +1297,6 @@ func revisionTool(cmd, version string) string {
 		}
 	}
 	return found
-}
-
-// revisionCreates reports whether a revision's `# cmd:` line, sys.argv joined by spaces as conda's
-// write_head writes it (conda/history.py at 26.11.0), is a command that creates the environment:
-// the program, then `create` (configure_parser in conda/cli/main_create.py), or `env create`
-// (conda/cli/main_env.py and main_env_create.py). Any other command, an option before the
-// subcommand included, and a missing command are not. A program path with a space in it cannot be
-// split from its arguments, so a command in which a longer run of words from the start could be a
-// program naming a tool, such as `/opt/conda create x/conda install`, is not one either. A
-// command this function reads has only spaces and tabs between its words, as parseHistory leaves
-// a history undecided for any other whitespace, see cmdSplittable.
-func revisionCreates(cmd string) bool {
-	words := strings.Fields(cmd)
-	if !(len(words) >= 2 && words[1] == "create") &&
-		!(len(words) >= 3 && words[1] == "env" && words[2] == "create") {
-		return false
-	}
-	cmd = strings.TrimSpace(cmd)
-	last, previous, ended := -1, -1, 0
-	for end := 0; end <= len(cmd); end++ {
-		if end < len(cmd) && cmd[end] != ' ' && cmd[end] != '\t' {
-			if cmd[end] == '/' || cmd[end] == '\\' {
-				previous, last = last, end
-			}
-			continue
-		}
-		if end == 0 || cmd[end-1] == ' ' || cmd[end-1] == '\t' {
-			continue
-		}
-		ended++
-		if ended > 1 && programToolAt(cmd, end, last, previous) != "" {
-			return false
-		}
-	}
-	return true
 }
 
 // programTool is the tool a program path names: its last path component, without `.exe` or

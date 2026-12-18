@@ -547,7 +547,7 @@ func TestALaterRevisionOfAnotherToolWithholdsTheTool(t *testing.T) {
 			"", true},
 		"a later revision with no tool": {head("/bin/conda install demo", "26.11.0") +
 			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda-env update", "26.11.0"), "", true},
-		"later revisions of the same tool": {head("/bin/conda create -n env demo", "26.11.0") +
+		"later revisions of the same tool": {condaCreated + head("/bin/conda install demo", "26.11.0") +
 			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda install zlib", "26.11.0") +
 			"+conda-forge/osx-arm64::zlib-1.3.1-0\n" + head("/opt/conda/bin/conda update --all", "25.1.1"),
 			linkedByConda, false},
@@ -621,7 +621,7 @@ func TestParseHistoryBoundsWhatItKeeps(t *testing.T) {
 				got.undecided, len(got.linkedBy))
 		}
 	}
-	within := "==> 2026-01-01 00:00:00 <==\n# cmd: conda create -n x x\n# conda version: 26.11.0\n+x-1-0\n"
+	within := condaCreated + "==> 2026-01-01 00:00:00 <==\n# cmd: conda install x\n# conda version: 26.11.0\n+x-1-0\n"
 	if got := parseHistory([]byte(within)); got.undecided || got.linkedBy["x-1-0"] != linkedByConda {
 		t.Errorf("within the bound: %+v, want x linked by conda", got)
 	}
@@ -1010,16 +1010,16 @@ func TestALibmambaRevisionWithANonASCIICommandIsMamba(t *testing.T) {
 // that changed no dist, keeps the earlier tool, and a revision mixing `+` lines with a dist line,
 // which construct_states refuses, leaves the history undecided.
 func TestAWholeStateRevisionReplacesEarlierLinks(t *testing.T) {
-	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda create -n demo demo\n# conda version: 26.11.0\n"
+	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
 	for name, testCase := range map[string]struct {
 		history string
 		want    map[string]string
 	}{
-		"a later whole state without demo": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
+		"a later whole state without demo": {condaCreated + head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
 			"conda-forge/osx-arm64::zlib-1.3.1-0\n", map[string]string{"zlib-1.3.1-0": ""}},
-		"a later revision with no package line": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head,
-			map[string]string{"demo-1.0-0": linkedByConda}},
-		"a link after the whole state": {head + "zlib-1.3.1-0\n" + head + "+conda-forge/osx-arm64::demo-1.0-0\n",
+		"a later revision with no package line": {condaCreated + head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head,
+			map[string]string{"demo-1.0-0": linkedByConda, "base0-1.0-0": ""}},
+		"a link after the whole state": {condaCreated + head + "zlib-1.3.1-0\n" + head + "+conda-forge/osx-arm64::demo-1.0-0\n",
 			map[string]string{"zlib-1.3.1-0": "", "demo-1.0-0": linkedByConda}},
 		"a mixed revision is undecided": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
 			"zlib-1.3.1-0\n+conda-forge/osx-arm64::xz-5.6.3-0\n", map[string]string{}},
@@ -1193,8 +1193,8 @@ func TestAMixedRevisionLeavesTheHistoryUndecided(t *testing.T) {
 // TestAHistoryLineWithTwoSeparatorsIsWithheld: conda splits a dist at its first `::` and this
 // table at its last, so a `+` line with more than one `::` withholds linked_by and is counted.
 func TestAHistoryLineWithTwoSeparatorsIsWithheld(t *testing.T) {
-	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda create -n demo demo\n# conda version: 26.11.0\n"
-	got := parseHistory([]byte(head + "+weird::name/noarch::openssl-3.0-0\n+conda-forge/noarch::zlib-1.3.1-0\n"))
+	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
+	got := parseHistory([]byte(condaCreated + head + "+weird::name/noarch::openssl-3.0-0\n+conda-forge/noarch::zlib-1.3.1-0\n"))
 	if got.linkedBy["openssl-3.0-0"] != "" || !got.lineAmbiguous["openssl-3.0-0"] ||
 		got.linkedBy["zlib-1.3.1-0"] != linkedByConda || got.lineAmbiguous["zlib-1.3.1-0"] {
 		t.Errorf("got %+v, want openssl withheld and counted, zlib conda", got)
@@ -1282,11 +1282,12 @@ func TestALinkThatMayRestateIsWithheld(t *testing.T) {
 	}
 }
 
-// TestTheFirstCondaRevisionEstablishesOnlyACreate: conda's first revision in a history, or its
-// first after a revision with no package line, with only libmamba revisions before it, has a `+`
-// line for every package the environment holds, so it establishes conda only when its command
-// created the environment: `create` or `env create` right after the program.
-func TestTheFirstCondaRevisionEstablishesOnlyACreate(t *testing.T) {
+// TestTheFirstCondaRevisionEstablishesNoTool: conda's first revision in a history, or its first
+// after a revision with no package line, with only libmamba revisions before it, has a `+` line
+// for every package the environment holds, so it establishes no tool, a create included, as
+// `conda create` into a directory with records and no history keeps them and writes a `+` line for
+// each.
+func TestTheFirstCondaRevisionEstablishesNoTool(t *testing.T) {
 	revision := func(cmd, version string) string {
 		return "==> 2026-12-01 10:00:00 <==\n# cmd: " + cmd + "\n# conda version: " + version + "\n"
 	}
@@ -1295,9 +1296,9 @@ func TestTheFirstCondaRevisionEstablishesOnlyACreate(t *testing.T) {
 		history string
 		want    string
 	}{
-		"create":                {revision("/opt/conda/bin/conda create -n env demo", "26.11.0") + line, linkedByConda},
-		"env create":            {revision("/opt/conda/bin/conda env create -f env.yml", "26.11.0") + line, linkedByConda},
-		"mamba 1 create":        {revision("/opt/mambaforge/bin/mamba create -n env demo", "1.5.12") + line, linkedByMamba},
+		"create":                {revision("/opt/conda/bin/conda create -n env demo", "26.11.0") + line, ""},
+		"env create":            {revision("/opt/conda/bin/conda env create -f env.yml", "26.11.0") + line, ""},
+		"mamba 1 create":        {revision("/opt/mambaforge/bin/mamba create -n env demo", "1.5.12") + line, ""},
 		"install":               {revision("/opt/conda/bin/conda install demo", "26.11.0") + line, ""},
 		"an option first":       {revision("/opt/conda/bin/conda --no-plugins create -n env demo", "26.11.0") + line, ""},
 		"env update":            {revision("/opt/conda/bin/conda env update -f env.yml", "26.11.0") + line, ""},
@@ -1441,3 +1442,8 @@ func TestOnlyADistWithOneLineInTheHistoryIsAttributed(t *testing.T) {
 		t.Errorf("other2 with one line: %+v, want conda", got)
 	}
 }
+
+// condaCreated is a revision conda wrote creating an environment with a package no test asks
+// about, so the revision after it is not conda's first, which establishes no tool.
+const condaCreated = "==> 2026-01-01 00:00:00 <==\n# cmd: /bin/conda create -n env base0\n" +
+	"# conda version: 26.11.0\n+conda-forge/noarch::base0-1.0-0\n"

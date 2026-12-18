@@ -136,7 +136,7 @@ func TestListsHomeEnvironments(t *testing.T) {
 	base := filepath.Join(home, "miniforge3")
 	writeRecord(t, base, "openssl", "3.4.0", "h39f12f2_0")
 	testutil.WriteFile(t, filepath.Join(base, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /opt/miniforge3/bin/conda create openssl\n# conda version: 26.11.0\n"+
+		createdFirst+"# cmd: /opt/miniforge3/bin/conda install openssl\n# conda version: 26.11.0\n"+
 		"+conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0\n")
 	writeRecord(t, filepath.Join(base, envsDir, "ml"), "libblas", "3.9.0", "26_osxarm64_openblas")
 	writeRecord(t, filepath.Join(home, ".conda", "envs", "tools"), "ripgrep", "14.1.1", "h0716509_0")
@@ -200,7 +200,7 @@ func TestListsPixiEnvironmentsInProjects(t *testing.T) {
 	writeRecord(t, changed, "pytest", "8.3.4", "pyhd8ed1ab_1")
 	testutil.WriteFile(t, filepath.Join(changed, condaMetaDir, pixiMarker), pixiMarkerJSON)
 	testutil.WriteFile(t, filepath.Join(changed, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: conda create -p . pytest\n# conda version: 26.11.0\n+conda-forge/noarch::pytest-8.3.4-pyhd8ed1ab_1\n")
+		createdFirst+"# cmd: conda install -p . pytest\n# conda version: 26.11.0\n+conda-forge/noarch::pytest-8.3.4-pyhd8ed1ab_1\n")
 	writeClaudeProjects(t, home, project)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{"cuda-version@12.6 project  1", "pytest@8.3.4 project  1"}
