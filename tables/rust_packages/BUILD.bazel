@@ -49,7 +49,7 @@ go_test(
         "rust_packages_test.go",
         "tomldefine_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["README.md"],
     embed = [":rust_packages"],
     deps = [
         "//pkg/fsscan",
