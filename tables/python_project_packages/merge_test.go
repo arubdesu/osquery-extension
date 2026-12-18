@@ -1614,6 +1614,31 @@ func TestPipenvPythonLiterals(t *testing.T) {
 	}
 }
 
+// TestPipenvErrorLineCountsCarriageReturns: pipenv opens `Pipfile.lock` in Python's text mode,
+// which reads a carriage return that is not part of CRLF as a line break, so it advances the line
+// reported for a `NaN` and for a syntax error, while CRLF counts once (CodeRabbit).
+func TestPipenvErrorLineCountsCarriageReturns(t *testing.T) {
+	for document, want := range map[string]struct {
+		unreadable bool
+		line       int
+	}{
+		"{\r\"bad\": NaN}":            {true, 2},
+		"{\r\n\"bad\": NaN}":          {true, 2},
+		"{\r\r\n\"bad\": NaN}":        {true, 3},
+		"{\n\r\"bad\": NaN}":          {true, 3},
+		"{\r\"bad\": tru}":            {false, 2},
+		"{\r\n\"bad\": tru}":          {false, 2},
+		"{\r\r\"a\": NaN,\r\"b\": x}": {false, 4},
+	} {
+		result := parsePipenv([]byte(document))
+		if result.NumberUnreadable != want.unreadable || result.Malformed == want.unreadable ||
+			result.ErrorLine != want.line || len(result.Entries) != 0 {
+			t.Errorf("%q: %+v, want number unreadable %v on line %d", document, result,
+				want.unreadable, want.line)
+		}
+	}
+}
+
 // TestPipenvLongIntegers: Python's json reads an integer of more than 4,300 digits only when its
 // digit limit is raised, so such an integer is unchecked and the packages are still listed, while
 // a float of any length and digits in a string are read.

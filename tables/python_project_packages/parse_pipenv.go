@@ -1988,7 +1988,7 @@ func malformedJSON(data []byte) (parseResult, bool) {
 			return parseResult{Malformed: true}, true
 		}
 		return parseResult{NumberUnreadable: true,
-			ErrorLine: 1 + bytes.Count(data[:first], []byte("\n"))}, true
+			ErrorLine: pythonLine(data, first)}, true
 	}
 	// The first syntax error is the first one Python's json finds, past any literal it reads.
 	if first < 0 {
@@ -2000,9 +2000,22 @@ func malformedJSON(data []byte) (parseResult, bool) {
 		// Offset is the number of bytes read when the error was found, so the offending byte, or
 		// the last byte of a file cut short, is the one before it.
 		offset := min(max(syntaxErr.Offset-1, 0), int64(len(data)))
-		result.ErrorLine = 1 + bytes.Count(data[:offset], []byte("\n"))
+		result.ErrorLine = pythonLine(data, int(offset))
 	}
 	return result, true
+}
+
+// pythonLine returns the line of the byte at offset as Python's text mode counts lines, which
+// pipenv opens `Pipfile.lock` in: a line feed, CRLF and a carriage return that is not part of
+// CRLF each end one line.
+func pythonLine(data []byte, offset int) int {
+	line := 1 + bytes.Count(data[:offset], []byte("\n"))
+	for index, char := range data[:offset] {
+		if char == '\r' && (index+1 == len(data) || data[index+1] != '\n') {
+			line++
+		}
+	}
+	return line
 }
 
 // pythonJSONLiterals returns data with each `NaN`, `Infinity` and `-Infinity` that starts a value
