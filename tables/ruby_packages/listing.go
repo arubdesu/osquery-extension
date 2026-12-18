@@ -16,7 +16,8 @@ import (
 // as a junction on Windows, which a read does not go through. Each name comes from the same listing as
 // its type, so a caller that filters by name counts a link by the name it has in that listing,
 // never by a name from an earlier one. Any other entry, such as a regular file, is skipped.
-// truncated reports that the directory held more than limit entries. An absent directory, or one
+// truncated reports that the directory held more than limit entries, however many reads that
+// takes to see. An absent directory, or one
 // with a regular file partway down its path, returns nothing and no error, a directory that is
 // not one is fsscan.ErrNotRegular, and a refusal is an error, as in fsscan.ListSubdirNames.
 func listEntries(base, rel string, limit int) (dirs, links []string, truncated bool, err error) {
@@ -35,9 +36,21 @@ func listEntries(base, rel string, limit int) (dirs, links []string, truncated b
 	if !info.IsDir() {
 		return nil, nil, false, fmt.Errorf("%w: not a directory", fsscan.ErrNotRegular)
 	}
-	entries, err := dir.ReadDir(limit + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, nil, false, err
+	// A read can return fewer entries than it asked for before the end of the directory: on
+	// Linux, Go counts an entry of unknown type that vanishes before its lstat against the
+	// count and leaves it out (File.readdir in os/dir_unix.go). So the directory is read until
+	// io.EOF or past the cap. Each read after the first goes on from where the last stopped, so
+	// the reads together never list more of the directory than one read of it would.
+	var entries []os.DirEntry
+	for len(entries) <= limit {
+		batch, err := readDirEntries(dir, limit+1-len(entries))
+		entries = append(entries, batch...)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, nil, false, err
+		}
 	}
 	if len(entries) > limit {
 		entries, truncated = entries[:limit], true
@@ -54,6 +67,9 @@ func listEntries(base, rel string, limit int) (dirs, links []string, truncated b
 	slices.Sort(links)
 	return dirs, links, truncated, nil
 }
+
+// readDirEntries is File.ReadDir, a variable so tests can return a short read.
+var readDirEntries = (*os.File).ReadDir
 
 // fileAttributeDirectory is FILE_ATTRIBUTE_DIRECTORY.
 const fileAttributeDirectory = 0x10
