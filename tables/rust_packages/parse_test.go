@@ -271,6 +271,45 @@ func TestAReplacementWithNoVersionAndTwoVersionsIsAbsent(t *testing.T) {
 	}
 }
 
+// TestAReplacementWithNoSourceAndTwoSourcesIsAbsent: lookup_id finds no package for an ID with no
+// source when its name and version have two path packages, or no path package and two packages
+// from a registry or git, so Cargo builds the package itself. A record with no source, which Cargo
+// may keep as a path package, or a source with no key, which may be the other source, leaves the
+// replacement possible.
+func TestAReplacementWithNoSourceAndTwoSourcesIsAbsent(t *testing.T) {
+	replacing := func(target string) string {
+		return strings.Replace(registryPackage("idna", "1.0.3"), "checksum = \""+testChecksum+"\"\n",
+			"replace = \""+target+"\"\n", 1)
+	}
+	withSource := func(version, source string) string {
+		return "[[package]]\nname = \"dep\"\nversion = \"" + version + "\"\nsource = \"" + source + "\"\n\n"
+	}
+	git := withSource("1.0.0", "git+https://example.com/dep#"+strings.Repeat("a", 40))
+	registry, pathA, pathB := registryPackage("dep", "1.0.0"), withSource("1.0.0", "path+file:///a"),
+		withSource("1.0.0", "path+file:///b")
+	unkeyed := withSource("1.0.0", "git+https://code.example/r?branch=%ff")
+	sourceless := func(version string) string {
+		return "[[package]]\nname = \"dep\"\nversion = \"" + version + "\"\n\n"
+	}
+	for name, test := range map[string]struct {
+		packages []string
+		listed   bool
+	}{
+		"a registry and a git source":           {[]string{replacing("dep 1.0.0"), registry, git}, true},
+		"no version, two sources":               {[]string{replacing("dep"), registry, git}, true},
+		"two path sources":                      {[]string{replacing("dep 1.0.0"), pathA, pathB}, true},
+		"no version, another version unsourced": {[]string{replacing("dep"), registry, git, sourceless("2.0.0")}, true},
+		"a path and a registry source":          {[]string{replacing("dep 1.0.0"), registry, pathA}, false},
+		"two sources and one unsourced":         {[]string{replacing("dep 1.0.0"), registry, git, sourceless("1.0.0")}, false},
+		"a git and an unkeyed git source":       {[]string{replacing("dep 1.0.0"), git, unkeyed}, false},
+	} {
+		result := parseText(cargoLock(test.packages...))
+		if _, found := entryNamed(result, "idna"); result.Malformed || found != test.listed {
+			t.Errorf("%s: result = %+v, want idna listed %v", name, result, test.listed)
+		}
+	}
+}
+
 // TestNamesWithNULAreKeptApart: a TOML string may hold NUL, and Cargo reads a record's name and an
 // ID's version as any string (PackageId::try_new, TomlLockfilePackageId::from_str), so the edge
 // `a b\x001.0.0` names name a and version b\x001.0.0, not the record a\x00b 1.0.0. It neither

@@ -385,7 +385,8 @@ func declaredKinds(manifest cargoManifest) map[string]map[string]bool {
 // edgeIndex finds the record a dependency edge names in constant time: the records by name and
 // version, by name, version and source key, the path packages by name and version, the versions
 // of each name, the versions of each name with a record that has a source, which Cargo always
-// keeps, and the names and versions with a record whose source has no key.
+// keeps, the names and versions with a record whose source has no key, and the records of each
+// name and version counted by kind as cargoGraph counts them.
 type edgeIndex struct {
 	byVersion       map[nameVersion][]int
 	byKey           map[nameVersionSource][]int
@@ -393,12 +394,14 @@ type edgeIndex struct {
 	versions        map[string]map[string]bool
 	sourcedVersions map[string]map[string]bool
 	unkeyed         map[nameVersion]bool
+	counts          map[nameVersion]*versionCounts
 }
 
 func newEdgeIndex(records []cargoRecord) edgeIndex {
 	index := edgeIndex{byVersion: map[nameVersion][]int{}, byKey: map[nameVersionSource][]int{},
 		paths: map[nameVersion][]int{}, versions: map[string]map[string]bool{},
-		sourcedVersions: map[string]map[string]bool{}, unkeyed: map[nameVersion]bool{}}
+		sourcedVersions: map[string]map[string]bool{}, unkeyed: map[nameVersion]bool{},
+		counts: newCargoGraph(records).byVersion}
 	for position, record := range records {
 		identity := nameVersion{record.name, record.version}
 		index.byVersion[identity] = append(index.byVersion[identity], position)
@@ -434,20 +437,48 @@ func newEdgeIndex(records []cargoRecord) edgeIndex {
 // when no record has its name and version. An ID with no version names nothing when two versions
 // of its name have a record with a source, as lookup_id finds no package when its name has more
 // than one version, and Cargo keeps every record with a source. A record with no source may be
-// skipped, so it does not count toward the two.
+// skipped, so it does not count toward the two. When one version has a record with a source,
+// keeping a record with no source of another version gives two versions and skipping it leaves
+// the one, so the ID names nothing when that version names nothing for an ID with no source.
 func (index edgeIndex) absent(id packageID) bool {
 	if len(index.versions[id.name]) == 0 {
 		return true
 	}
 	if !id.hasVersion {
-		return len(index.sourcedVersions[id.name]) > 1
+		sourced := index.sourcedVersions[id.name]
+		if len(sourced) != 1 {
+			return len(sourced) > 1
+		}
+		only := ""
+		for version := range sourced {
+			only = version
+		}
+		return index.sourcelessAbsent(nameVersion{id.name, only})
 	}
 	identity := nameVersion{id.name, id.version}
 	if len(index.byVersion[identity]) == 0 {
 		return true
 	}
-	return id.hasSource && !id.source.Path && id.source.Key != "" && !index.unkeyed[identity] &&
+	if !id.hasSource {
+		return index.sourcelessAbsent(identity)
+	}
+	return !id.source.Path && id.source.Key != "" && !index.unkeyed[identity] &&
 		len(index.byKey[nameVersionSource{id.name, id.version, id.source.Key}]) == 0
+}
+
+// sourcelessAbsent reports whether an ID with no source names no package of one name and version
+// in every reading of the records with no source, as lookup_id finds none: two path packages,
+// which `path+` records with two distinct keys always are, or no path package and more than one
+// package, which records from a registry or git with two distinct keys and no `path+` record or
+// record with no source, which Cargo may keep as a path package, are.
+func (index edgeIndex) sourcelessAbsent(identity nameVersion) bool {
+	counts := index.counts[identity]
+	if counts == nil {
+		return true
+	}
+	pathFewest, pathMost := counts.path.distinct()
+	remoteFewest, _ := counts.remote.distinct()
+	return pathFewest >= 2 || (pathMost == 0 && counts.absent == 0 && remoteFewest >= 2)
 }
 
 // resolve returns the record a dependency edge names, as lookup_id finds it: the one record with
