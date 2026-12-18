@@ -52,10 +52,11 @@ func TestReadStub(t *testing.T) {
 		"no name":                             {generated("# stub: \n"), stubLine{}, stubMalformed},
 		"not UTF-8 in a field":                {generated("# stub: a\xff 1.0 ruby lib\n"), stubLine{}, stubMalformed},
 		"not UTF-8 starting the fourth field": {generated("# stub: a 1.0 ruby \xff\n"), stubLine{}, stubMalformed},
-		"not UTF-8 later in the fourth field": {generated("# stub: a 1.0 ruby l\xff\n"),
-			stubLine{name: "a", version: "1.0", suffix: "ruby", hasVersion: true, hasSuffix: true}, stubRead},
-		"not UTF-8 in extensions": {generated("# stub: a 1.0 ruby lib\n# stub: \xff\n"), stubLine{}, stubMalformed},
-		"not UTF-8 in the target": {generated("# stub: a 1.0 ruby lib\n# stub-target: platform=\xff\n"), stubLine{}, stubMalformed},
+		"not UTF-8 later in the fourth field": {generated("# stub: a 1.0 ruby l\xff\n"), stubLine{}, stubMalformed},
+		"not UTF-8 after lib":                 {generated("# stub: native 1 ruby lib\xff\n"), stubLine{}, stubMalformed},
+		"not UTF-8 after a NUL":               {generated("# stub: a 1.0 ruby lib\x00\xfe\n"), stubLine{}, stubMalformed},
+		"not UTF-8 in extensions":             {generated("# stub: a 1.0 ruby lib\n# stub: \xff\n"), stubLine{}, stubMalformed},
+		"not UTF-8 in the target":             {generated("# stub: a 1.0 ruby lib\n# stub-target: platform=\xff\n"), stubLine{}, stubMalformed},
 	} {
 		got, outcome := readStub([]byte(testCase.data))
 		if outcome != testCase.outcome || (outcome == stubRead && !reflect.DeepEqual(got, testCase.want)) {

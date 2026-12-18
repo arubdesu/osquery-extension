@@ -109,8 +109,12 @@ func readStub(data []byte) (stubLine, stubOutcome) {
 			}
 		}
 	}
-	parts, valid := awkSplit(rubyChomp(first)[len(stubPrefix):], 4)
-	if !valid {
+	payload := rubyChomp(first)[len(stubPrefix):]
+	parts, valid := awkSplit(payload, 4)
+	// awkSplit stops checking at the first character of the fourth field, the require paths,
+	// which StubLine then splits on NUL unless it is `lib`, and String#split raises at a byte
+	// sequence that is not UTF-8 anywhere in it.
+	if !valid || !utf8.ValidString(payload) {
 		return stub, stubMalformed
 	}
 	if len(parts) == 0 {
