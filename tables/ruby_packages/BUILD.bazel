@@ -8,6 +8,8 @@ go_library(
         "grammar.go",
         "installed.go",
         "listing.go",
+        "listing_other.go",
+        "listing_windows.go",
         "location.go",
         "parse.go",
         "parse_line.go",
@@ -34,6 +36,7 @@ go_test(
     name = "ruby_packages_test",
     srcs = [
         "installed_test.go",
+        "listing_test.go",
         "norace_test.go",
         "owner_test.go",
         "parse_test.go",

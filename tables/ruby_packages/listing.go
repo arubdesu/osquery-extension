@@ -12,8 +12,8 @@ import (
 
 // listEntries lists at most limit entries directly inside rel, which is relative to base, opened
 // with the scan's refusal of symbolic links on the way, and returns, sorted, the names of the
-// directories and of the links: symbolic links and the entries Go reads as irregular, such as a
-// junction on Windows, which a read does not go through. Each name comes from the same listing as
+// directories and of the links: symbolic links and the entries entryKind reads as irregular, such
+// as a junction on Windows, which a read does not go through. Each name comes from the same listing as
 // its type, so a caller that filters by name counts a link by the name it has in that listing,
 // never by a name from an earlier one. Any other entry, such as a regular file, is skipped.
 // truncated reports that the directory held more than limit entries. An absent directory, or one
@@ -43,7 +43,7 @@ func listEntries(base, rel string, limit int) (dirs, links []string, truncated b
 		entries, truncated = entries[:limit], true
 	}
 	for _, entry := range entries {
-		switch kind := entry.Type(); {
+		switch kind := entryKind(entry); {
 		case kind&(os.ModeSymlink|os.ModeIrregular) != 0:
 			links = append(links, entry.Name())
 		case kind.IsDir():
@@ -53,4 +53,22 @@ func listEntries(base, rel string, limit int) (dirs, links []string, truncated b
 	slices.Sort(dirs)
 	slices.Sort(links)
 	return dirs, links, truncated, nil
+}
+
+// fileAttributeDirectory is FILE_ATTRIBUTE_DIRECTORY.
+const fileAttributeDirectory = 0x10
+
+// listedKind is the type an entry has in a listing on Windows, from the mode Go derives and the
+// entry's Windows file attributes, as fsscan's listedKind gives it. Go gives every reparse point
+// other than a symbolic link, a socket or a deduplicated file os.ModeIrregular, so a regular file
+// a storage provider holds, such as a WOF-compressed, Cloud Files (OneDrive) or ProjFS file, is
+// irregular too. Such a reparse point without FILE_ATTRIBUTE_DIRECTORY is the file it holds and is
+// skipped as a regular file, and a junction, a symbolic link and a provider's directory keep their
+// type.
+func listedKind(mode os.FileMode, attributes uint32) os.FileMode {
+	kind := mode.Type()
+	if kind&os.ModeSymlink == 0 && kind&os.ModeIrregular != 0 && attributes&fileAttributeDirectory == 0 {
+		kind &^= os.ModeIrregular
+	}
+	return kind
 }
