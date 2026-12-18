@@ -1451,6 +1451,84 @@ func TestANamedHomeEnvironmentAStopLeftUnreadGetsTheStop(t *testing.T) {
 	}
 }
 
+// TestANamedPathTheListQueuesAfterAnAbsenceGetsTheStop: a named environment found absent in an
+// envs directory that was not there yet, and then queued by environments.txt, is probed again, so
+// a stop before that probe answers it with the stop rather than as absent.
+func TestANamedPathTheListQueuesAfterAnAbsenceGetsTheStop(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	base := filepath.Join(home, "miniforge3")
+	named := filepath.Join(home, ".conda", "envs", "ml")
+	writeRecord(t, base, "demo", "1.0", "0")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), named+"\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		// conda creates and registers ml after ~/.conda/envs was found absent, and the query is
+		// cancelled before ml is probed.
+		if filepath.Base(file.Name()) == "environments.txt" {
+			writeRecord(t, named, "other", "1.0", "0")
+			cancel()
+		}
+		return false, nil
+	}
+	rows, err := generate(ctx, constrained("project_path", base, named), roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var at []string
+	for _, r := range rows {
+		if r["project_path"] == named {
+			at = append(at, r["warning"])
+		}
+	}
+	if len(at) != 1 || !strings.HasPrefix(at[0], "the query was cancelled part way through this account") {
+		t.Errorf("rows at %s = %q, want only the cancellation", named, at)
+	}
+}
+
+// TestAnEnvironmentMovedBeforeItsListingIsReadWhereItMoved: an environment moved to another
+// candidate path after its identity was recorded and before its conda-meta was listed has that
+// identity forgotten, with a finding at the old path, so it is read at the new one.
+func TestAnEnvironmentMovedBeforeItsListingIsReadWhereItMoved(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	from := filepath.Join(home, ".conda", "envs", "a")
+	to := filepath.Join(home, "elsewhere", "b")
+	writeRecord(t, from, "demo", "1.0", "0")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), to+"\n")
+	metaRel := filepath.Join(".conda", "envs", "a", condaMetaDir)
+	moved := false
+	probeWith(t, func(root, rel string) error {
+		if rel == metaRel && !moved {
+			moved = true
+			if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(from, to); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}
+		return fsscan.ProbeProjectDir(root, rel)
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var listed, replaced []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			listed = append(listed, r["package_name"]+" "+r["environment_path"])
+		}
+		if strings.Contains(r["warning"], "moved, removed or replaced") {
+			replaced = append(replaced, r["project_path"])
+		}
+	}
+	if !moved || !reflect.DeepEqual(listed, []string{"demo " + to}) || !reflect.DeepEqual(replaced, []string{from}) {
+		t.Errorf("listed %q, replaced at %q, want demo at %s and the finding at %s", listed, replaced, to, from)
+	}
+}
+
 // TestAnEmptySystemLocationInAHomeHasOneAnswer: a project_path constraint naming a system location
 // that is also a base location in a home at /opt, with no package in it, is answered once, by the
 // account's project_path_without_rows, not also by system_path_without_rows.

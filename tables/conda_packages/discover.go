@@ -545,7 +545,12 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 				case containErr != nil:
 					malformed++
 				default:
-					found.add(rel, sourceEnvironmentsList)
+					// A named path found absent earlier, such as in an envs directory that was
+					// not there yet, is probed again when the list queues it, so a stop before
+					// that probe reports it unread rather than absent.
+					if found.add(rel, sourceEnvironmentsList) {
+						delete(checked, filepath.Join(home, rel))
+					}
 				}
 			}
 			if outside > 0 {
@@ -722,17 +727,17 @@ func newEnvironmentSet(root string, wanted func(abs string) bool) *environmentSe
 }
 
 // add records the environment at rel, below the set's root, unless it was found already or is
-// not wanted.
-func (set *environmentSet) add(rel, source string) {
+// not wanted, and reports whether it was queued to be read.
+func (set *environmentSet) add(rel, source string) bool {
 	abs := filepath.Join(set.root, rel)
 	if set.wanted != nil && !set.wanted(abs) {
-		return
+		return false
 	}
 	// Compared by the path's exact text: two spellings of one directory are read once by its
 	// identity, see identities, and two directories whose names differ only in case, which a
 	// case-sensitive directory on Windows or macOS can hold, are each read.
 	if _, seen := set.seen[rel]; seen {
-		return
+		return false
 	}
 	if len(set.environments) >= maxEnvironmentCandidates {
 		set.truncated = true
@@ -743,10 +748,11 @@ func (set *environmentSet) add(rel, source string) {
 			set.seen[rel] = struct{}{}
 			set.dropped = append(set.dropped, droppedEnvironment{abs, maxEnvironmentCandidates})
 		}
-		return
+		return false
 	}
 	set.seen[rel] = struct{}{}
 	set.environments = append(set.environments, environment{rel: rel, abs: abs, source: source})
+	return true
 }
 
 // leaveOut records the candidates rest as left out by maxEnvironmentsPerHome, unread. Whether each
@@ -1156,22 +1162,37 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	if !read.first(identity) {
 		return nil, false
 	}
+	// leave ends the read before the records with the rows given, once the directory is opened
+	// again, as at the end of the read below: when it is not the one first opened, it was moved
+	// or replaced after its identity was recorded, so the identity is forgotten, and the
+	// directory is read at the path it moved to, and the finding is added. A stop leaves the
+	// identity recorded, with the stop as the reason.
+	leave := func(rows []row) ([]row, bool) {
+		if !cont() {
+			return rows, true
+		}
+		if again, err := directoryIdentity(root, env.rel); err != nil || !identity.same(again) {
+			read.forget(identity)
+			rows = append(rows, diag("", projectscan.Warning{Code: warnEnvironmentReplaced}))
+		}
+		return rows, false
+	}
 	switch {
 	case finding != nil:
-		return []row{diag(condaMetaDir, *finding)}, false
+		return leave([]row{diag(condaMetaDir, *finding)})
 	case notDirectory:
-		return []row{diag(condaMetaDir, projectscan.Warning{Code: projectscan.WarnSourceUnreadable,
-			Class: fsscan.ClassNotRegular})}, false
+		return leave([]row{diag(condaMetaDir, projectscan.Warning{Code: projectscan.WarnSourceUnreadable,
+			Class: fsscan.ClassNotRegular})})
 	}
 	if !cont() {
 		return nil, true
 	}
 	names, truncated, err := fsscan.ListDirNamesCapped(root, metaRel, maxMetaEntries)
 	if err != nil {
-		return []row{diag(condaMetaDir, readFailure(err, 0))}, false
+		return leave([]row{diag(condaMetaDir, readFailure(err, 0))})
 	}
 	if names == nil {
-		return nil, false
+		return leave(nil)
 	}
 	var findings []row
 	if truncated {
