@@ -109,8 +109,9 @@ func TestUVArtifactKinds(t *testing.T) {
 }
 
 // TestPoetryArtifactKinds: an index package's kinds are its files' names when each is a wheel or
-// a .tar.gz, .tar.bz2 or .zip source archive of the package's name and version, a git or
-// directory source is a source tree, and an empty list records none. Any other name, a url or
+// a .tar.gz, .tar.bz2 or .zip source archive of the package's name and version with a hash Poetry
+// matches, a git or directory source without a subdirectory is a source tree, and an empty list
+// records none. Any other name, a url or
 // file source, and a list Poetry fails on, is withheld and counted (Grok, Gemini, CodeRabbit).
 func TestPoetryArtifactKinds(t *testing.T) {
 	file := func(names ...string) string {
@@ -157,11 +158,55 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		"file sdist":   {[]string{"files = []", source("file", "dist/x-1.0.tar.gz")}, artifactCase{0, true}},
 		"git": {[]string{"files = []", source("git", "https://github.com/o/r.git", `reference = "main"`,
 			`resolved_reference = "`+strings.Repeat("c", 40)+`"`)}, artifactCase{artifactSourceTree, false}},
-		"directory": {[]string{"files = []", source("directory", "../x")}, artifactCase{artifactSourceTree, false}},
+		"directory":        {[]string{"files = []", source("directory", "../x")}, artifactCase{artifactSourceTree, false}},
+		"directory parent": {[]string{"files = []", source("directory", "..")}, artifactCase{artifactSourceTree, false}},
+		"directory slash":  {[]string{"files = []", source("directory", "../x/")}, artifactCase{artifactSourceTree, false}},
+		"directory hidden": {[]string{"files = []", source("directory", "../.x")}, artifactCase{artifactSourceTree, false}},
+		// poetry-core's splitext takes a `.tar` before the last extension into it, so the index
+		// readers do not offer these names (Gemini).
+		"tar stem wheel": {[]string{file("x-1.0-py3-none-any.tar.whl", "x-1.0.tar.gz")}, artifactCase{0, true}},
+		"TAR stem wheel": {[]string{file("x-1.0-py3-none-any.TAR.whl")}, artifactCase{0, true}},
+		// Poetry reads every element's hash and compares it with a lowercase hexadecimal digest it
+		// computes, so it fails on a missing hash or never matches one in another form (Gemini).
+		"uppercase hash": {[]string{`files = [{file = "x-1.0-py3-none-any.whl", hash = "sha256:` + strings.Repeat("A", 64) +
+			`"}, {file = "x-1.0.tar.gz", hash = "` + sdistHash + `"}]`}, artifactCase{0, true}},
+		"missing hash": {[]string{`files = [{file = "x-1.0-py3-none-any.whl"}]`}, artifactCase{0, true}},
+		"blake2b hash": {[]string{`files = [{file = "x-1.0.tar.gz", hash = "blake2b:` + strings.Repeat("a", 64) + `"}]`}, artifactCase{0, true}},
+		"md5 hash":     {[]string{`files = [{file = "x-1.0.tar.gz", hash = "md5:` + strings.Repeat("a", 32) + `"}]`}, artifactCase{artifactSdist, false}},
+		// Poetry appends a subdirectory to the source's path and installs a wheel it names without a
+		// build (Sol).
+		"directory subdirectory": {[]string{"files = []", source("directory", "../x", `subdirectory = "x-1.0-py3-none-any.whl"`)},
+			artifactCase{0, true}},
+		"git subdirectory": {[]string{"files = []", source("git", "https://github.com/o/r.git", `reference = "main"`,
+			`resolved_reference = "`+strings.Repeat("c", 40)+`"`, `subdirectory = "pkg"`)}, artifactCase{0, true}},
+		"directory number subdirectory": {[]string{"files = []", source("directory", "../x", `subdirectory = 1`)},
+			artifactCase{0, true}},
+		"directory empty subdirectory": {[]string{"files = []", source("directory", "../x", `subdirectory = ""`)},
+			artifactCase{artifactSourceTree, false}},
+		// A directory url may name a wheel or an archive, which Poetry installs or builds as one.
+		"directory wheel": {[]string{"files = []", source("directory", "../dist/x-1.0-py3-none-any.whl")}, artifactCase{0, true}},
+		"directory sdist": {[]string{"files = []", source("directory", "../dist/x-1.0.tar.gz")}, artifactCase{0, true}},
 	} {
 		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0",
 			append([]string{`groups = ["main"]`}, testCase.extra...)...))))
 		checkArtifactCase(t, name, result, "x@1.0", testCase.artifactCase)
+	}
+	// A `.tar` before `.zip` makes the extension `.tar.zip`, which the index readers do not offer,
+	// in any case (Gemini).
+	for _, version := range []string{"1.0+a.tar", "1.0+a.TAR"} {
+		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", version, `groups = ["main"]`,
+			`files = [{file = "x-`+version+`.zip", hash = "`+sdistHash+`"}]`))))
+		checkArtifactCase(t, version, result, "x@"+version, artifactCase{0, true})
+	}
+	// A hash this table does not report is dropped too, and each is counted (Gemini).
+	for name, hash := range map[string]string{"number": "123", "bad": `"bad"`,
+		"short": `"sha256:` + strings.Repeat("a", 63) + `"`} {
+		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0", `groups = ["main"]`,
+			`files = [{file = "x-1.0.tar.gz", hash = `+hash+`}]`))))
+		if entry := byName(result)["x@1.0"]; entry.ArtifactKinds != 0 || result.DroppedValues != 2 {
+			t.Errorf("%s hash: kinds %q, %d dropped, want none and 2 dropped", name,
+				entry.ArtifactKinds, result.DroppedValues)
+		}
 	}
 	// A list Poetry fails on drops its hashes and its kinds, each counted.
 	notList := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0", `groups = ["main"]`,

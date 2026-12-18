@@ -547,14 +547,14 @@ func TestPoetrySharedFilesAreReadOnce(t *testing.T) {
 }
 
 // TestPoetryEmptyHash: a hash that is present and empty is recorded and dropped, and a file with
-// no hash is neither.
+// no hash is neither. Each withholds its package's kinds, as Poetry matches neither, counted too.
 func TestPoetryEmptyHash(t *testing.T) {
 	result := parsePoetry([]byte(poetryLock("2.1",
 		poetryPackage("empty", "1.0", `groups = ["main"]`, `files = [{file = "empty-1.0.tar.gz", hash = ""}]`),
 		poetryPackage("none", "1.0", `groups = ["main"]`, `files = [{file = "none-1.0.tar.gz"}]`))))
 	entries := byName(result)
 	if !entries["empty@1.0"].HashesRecorded || entries["none@1.0"].HashesRecorded ||
-		result.DroppedValues != 1 {
+		result.DroppedValues != 3 {
 		t.Errorf("entries %+v, %d dropped values, want empty recorded and dropped, none neither",
 			result.Entries, result.DroppedValues)
 	}

@@ -1008,10 +1008,10 @@ func TestPoetryColumns(t *testing.T) {
 			t.Errorf("%s = %v, want %v", key, got, want)
 		}
 	}
-	// The userinfo and the hash that is not a digest.
-	if result.DroppedValues != 2 || entries["secret@1.0"].HashesRecorded != true ||
+	// The userinfo, the hash that is not a digest and the kinds it withholds.
+	if result.DroppedValues != 3 || entries["secret@1.0"].HashesRecorded != true ||
 		len(entries["secret@1.0"].Hashes) != 0 {
-		t.Errorf("dropped values %d, secret %+v, want 2 and a recorded hash not reported",
+		t.Errorf("dropped values %d, secret %+v, want 3 and a recorded hash not reported",
 			result.DroppedValues, entries["secret@1.0"])
 	}
 
@@ -2531,13 +2531,13 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 		"files hash number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
 			`files = [{file = "foo-1.0-py3-none-any.whl", hash = "`+hash+`"}, `+
 				`{file = "foo-1.0.tar.gz", hash = 123}]`)), want{groups: []string{"main"},
-			depType: dependencyTypeProd, kind: kindRemote, hashes: []string{hash}, dropped: 1}},
+			depType: dependencyTypeProd, kind: kindRemote, hashes: []string{hash}, dropped: 2}},
 		"shared files number": {poetryLock("1.1", poetryPackage("foo", "1.0",
 			`category = "main"`)) + "[metadata.files]\nfoo = 123\n", want{groups: []string{"main"},
 			depType: dependencyTypeProd, kind: kindRemote, dropped: 2}},
 		"shared hash number": {poetryLock("1.1", poetryPackage("foo", "1.0",
 			`category = "main"`)) + "[metadata.files]\nfoo = [{file = \"foo-1.0.tar.gz\", hash = 123}]\n",
-			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote, dropped: 1}},
+			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote, dropped: 2}},
 		"shared files number for a file source": {poetryLock("1.1", poetryPackage("foo", "1.0",
 			`category = "main"`, "[package.source]\ntype = \"file\"\nurl = \"foo-1.0.tar.gz\"")) +
 			"[metadata.files]\nfoo = 123\n", want{malformed: true}},

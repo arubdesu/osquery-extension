@@ -215,7 +215,9 @@ var (
 // (`LinkSource.SUPPORTED_FORMATS`) and `ArtifactCache._get_cached_archives` (src/poetry/utils/
 // cache.py) finds again after the download, so `Executor._download_link` builds it. The index
 // readers also offer `.tar`, `.tar.xz` and `.tar.Z`, which the cache does not find, and Poetry
-// fails on them.
+// fails on them. The extension is also the one poetry-core's `splitext(name, is_filename=True)`
+// reads (poetryExtension), as the index readers skip a file whose extension that gives is not
+// offered and `Link.is_wheel` reads it too.
 func poetryIndexFile(file, name, version string) (wheel, sdist bool) {
 	for index := 0; index < len(file); index++ {
 		if file[index] <= ' ' || file[index] > '~' || file[index] == '/' || file[index] == '\\' {
@@ -225,18 +227,52 @@ func poetryIndexFile(file, name, version string) (wheel, sdist bool) {
 	same := func(parts []string) bool {
 		return parts != nil && pep503Name(parts[1]) == pep503Name(name) && parts[2] == version
 	}
-	if same(poetryWheelFileRe.FindStringSubmatch(file)) {
+	extension := poetryExtension(file)
+	if extension == ".whl" && same(poetryWheelFileRe.FindStringSubmatch(file)) {
 		return true, false
 	}
-	return false, same(poetrySdistFileRe.FindStringSubmatch(file))
+	switch extension {
+	case ".tar.gz", ".tar.bz2", ".zip":
+		return false, same(poetrySdistFileRe.FindStringSubmatch(file))
+	}
+	return false, false
+}
+
+// poetryExtension returns a file name's extension as poetry-core 2.5.0's `splitext(name,
+// is_filename=True)` reads it (src/poetry/core/packages/utils/utils.py): from the last `.`, with a
+// `.tar` before it, in any case, taken in too, so `x-1.0-py3-none-any.tar.whl` has `.tar.whl`.
+func poetryExtension(file string) string {
+	dot := strings.LastIndexByte(file, '.')
+	if dot <= 0 {
+		return ""
+	}
+	if strings.HasSuffix(strings.ToLower(file[:dot]), ".tar") {
+		return file[dot-4:]
+	}
+	return file[dot:]
+}
+
+// poetryLockedHash reports whether Poetry 2.5.3 reads a files list element's `hash` and can match
+// it: a string of an algorithm `hashlib` always has and its digest in lowercase hexadecimal of the
+// length `hashlib.new(algorithm).hexdigest()` gives. Poetry reads `f["hash"]` of every element
+// (`Chooser._is_link_hash_allowed_for_package`) and compares it with the digest it computes
+// (`Chooser._choose_hash_verified_link`, `Executor._validate_archive_hash`), so it fails on an
+// element without one and never matches one in another form. blake2b is left out, as hashlib's
+// blake2b digest is 128 digits and the 64-digit one PyPI names blake2b never matches.
+func poetryLockedHash(value any) bool {
+	hash, isText := value.(string)
+	algorithm, digest, found := strings.Cut(hash, ":")
+	return isText && found && algorithm != "blake2b" && validHash(hash) &&
+		strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 // poetryFilesArtifacts returns the artifact_kinds of an index package's poetry.lock files list
 // and reports whether it is decided. Poetry's chooser installs only a file whose name is in the
 // list when the list is not empty (`Chooser._choose_hash_verified_link`), and builds one whose
 // suffix is not `.whl`. Each name is read by poetryIndexFile, and one it does not decide, an
-// element without a string `file`, or a value that is not a list of tables, leaves the kinds not
-// decided. An empty list records nothing, as Poetry then installs whichever file the index offers.
+// element without a string `file` or with a `hash` poetryLockedHash does not accept, or a value
+// that is not a list of tables, leaves the kinds not decided. An empty list records nothing, as
+// Poetry then installs whichever file the index offers.
 func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool) {
 	files, ok := tableList(value)
 	if !ok {
@@ -245,7 +281,7 @@ func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool)
 	var sdist, wheel bool
 	for _, file := range files {
 		text, isText := file["file"].(string)
-		if !isText {
+		if !isText || !poetryLockedHash(file["hash"]) {
 			return 0, false
 		}
 		isWheel, isSdist := poetryIndexFile(text, name, version)
@@ -260,17 +296,25 @@ func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool)
 // poetryArtifacts returns a poetry.lock package's artifact_kinds and reports whether a value the
 // file records was withheld, as Poetry 2.5.3 installs the package (`Executor._install`): a git or
 // directory source from its source tree, and a package from an index, with no source type or the
-// type `legacy`, from its files list (poetryFilesArtifacts). A package with no files list of its
-// own takes its name's [metadata.files] list in lock-version 1.0 and 1.1, which is read only when
-// one record has that name, as the list holds the files of every version of the name. A file or
-// url source, and any other type, is withheld. A source whose type is not a string, whose
-// location is already withheld, gives none.
+// type `legacy`, from its files list (poetryFilesArtifacts). A git or directory source with a
+// `subdirectory` is withheld, as Poetry appends it to the path (`Executor._prepare_archive`) and
+// `Chef.prepare` installs a wheel it names without a build and builds an archive it names as an
+// sdist. A directory source whose url's last component has an extension is withheld too, as it
+// may name such a file rather than a directory (poetryDirectoryNamed). A package with no files
+// list of its own takes its name's [metadata.files] list in lock-version 1.0 and 1.1, which is
+// read only when one record has that name, as the list holds the files of every version of the
+// name. A file or url source, and any other type, is withheld. A source whose type is not a
+// string, whose location is already withheld, gives none.
 func poetryArtifacts(table map[string]any, source poetryPackageSource, typed bool,
 	cache *poetrySharedFiles, name, version string) (artifactKinds, bool) {
 	switch {
 	case !typed:
 		return 0, false
 	case source.kind == "git" || source.kind == "directory":
+		if source.subdirectory != "" || (source.kind == "directory" &&
+			!poetryDirectoryNamed(source.url)) {
+			return 0, true
+		}
 		return artifactSourceTree, false
 	case source.kind != "" && source.kind != "legacy":
 		return 0, true
@@ -288,4 +332,15 @@ func poetryArtifacts(table map[string]any, source poetryPackageSource, typed boo
 	}
 	kinds, decided := poetryFilesArtifacts(files, name, version)
 	return kinds, !decided
+}
+
+// poetryDirectoryNamed reports whether a directory source's url names a directory as this table
+// decides it: its last component, after any trailing `/` or `\`, is `.` or `..` or has no `.`
+// after its first character, so Python's `PurePath.suffix` gives it no extension on any system.
+// Poetry hands the path to `Chef.prepare`, which installs a file whose suffix is `.whl` unbuilt and
+// builds any other file as an sdist.
+func poetryDirectoryNamed(location string) bool {
+	location = strings.TrimRight(location, "/\\")
+	name := location[strings.LastIndexByte(location, '/')+1:]
+	return name == "." || name == ".." || !strings.Contains(name[min(len(name), 1):], ".")
 }
