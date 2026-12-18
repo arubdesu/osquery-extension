@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -482,6 +483,39 @@ func TestExactDeclarationsStayOutOfTheEdgeScans(t *testing.T) {
 	small, large := elapsed(2000), elapsed(20000)
 	if large > 30*small+100*time.Millisecond {
 		t.Errorf("matching 20,000 exact declarations took %v, 2,000 took %v, want time proportional to them", large, small)
+	}
+}
+
+// TestExactDeclarationsOfOneVersionAllocateWithinTheWorkCap: thousands of exact declarations of
+// one version beside as many edges to it, distinguished only by build metadata, which exact
+// requirements ignore, stop at the work cap without copying the declarations for each edge.
+func TestExactDeclarationsOfOneVersionAllocateWithinTheWorkCap(t *testing.T) {
+	const count = 4096
+	deps := make([]manifestDep, 0, count)
+	packages := make([]string, 0, count)
+	edges := make([]int, 0, count)
+	for number := range count {
+		deps = append(deps, manifestDep{key: "foo", pkg: "foo", kind: dependencyTypeProd, source: "registry",
+			req: "=1.0.0", hasReq: true})
+		packages = append(packages, registryPackage("foo", "1.0.0+b"+strconv.Itoa(number)))
+		edges = append(edges, number)
+	}
+	records := parseCargo([]byte(cargoLock(packages...))).records
+	if len(records) != count {
+		t.Fatalf("%d records, want %d", len(records), count)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	matched := declarationsMatch(deps, edges, records)
+	runtime.ReadMemStats(&after)
+	// The edges need one declaration each, which assignEdges cannot settle within the cap, so
+	// the relationships are left unresolved, as before. Copying the declarations for each edge
+	// allocated 134 MiB. The race detector drops the regexp package's pooled matchers, so the
+	// bound does not apply under it.
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if matched || (!raceEnabled && allocated > 32<<20) {
+		t.Errorf("matched %v after allocating %d MiB, want unresolved within 32 MiB", matched, allocated>>20)
 	}
 }
 

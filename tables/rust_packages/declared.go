@@ -205,42 +205,60 @@ type edge struct {
 // that selects it, by augmenting paths (Kuhn's algorithm). A declaration selects one package, so
 // two edges of one name need two declarations, as `rand = ">=0.7, <0.9"` alone cannot have
 // selected both rand 0.7.3 and rand 0.8.5. Each candidate visited counts toward work, and passing
-// maxMatchWork reports false.
+// maxMatchWork reports false, so the search allocates at most in proportion to the work cap.
 func assignEdges(targets []edge, items []declaration, exactDeclarations map[string][]int, nonExact []int,
 	matches func(declaration, edge) bool, work *int) bool {
-	candidates := make([][]int, len(targets))
+	// Each edge's candidates are the exact declarations of its exact key, shared with every edge
+	// of that key rather than copied, so edges of one key cost no allocation per declaration, and
+	// the non-exact declarations that match it.
+	shared := make([][]int, len(targets))
+	own := make([][]int, len(targets))
 	for at, target := range targets {
-		candidates[at] = append(candidates[at], exactDeclarations[target.exact]...)
-		*work += len(exactDeclarations[target.exact])
+		shared[at] = exactDeclarations[target.exact]
 		for _, index := range nonExact {
 			if matches(items[index], target) {
-				candidates[at] = append(candidates[at], index)
+				own[at] = append(own[at], index)
 			}
 			if *work > maxMatchWork {
 				return false
 			}
 		}
 	}
-	owner := map[int]int{}
-	var augment func(at int, visited map[int]bool) bool
-	augment = func(at int, visited map[int]bool) bool {
-		for _, index := range candidates[at] {
-			if *work++; *work > maxMatchWork {
-				return false
-			}
-			if visited[index] {
-				continue
-			}
-			visited[index] = true
-			if holder, taken := owner[index]; !taken || augment(holder, visited) {
-				owner[index] = at
-				return true
+	// owner is the edge each declaration is assigned to, plus one, and visited the attempt that
+	// last visited it, so neither grows with the work.
+	owner := make([]int, len(items))
+	visited := make([]int, len(items))
+	attempt := 0
+	var augment func(at int) bool
+	// try visits one candidate of edge at, and reports whether it was assigned, and false in
+	// within when the work cap stopped the search.
+	try := func(at, index int) (assigned, within bool) {
+		if *work++; *work > maxMatchWork {
+			return false, false
+		}
+		if visited[index] == attempt {
+			return false, true
+		}
+		visited[index] = attempt
+		if holder := owner[index] - 1; holder < 0 || augment(holder) {
+			owner[index] = at + 1
+			return true, true
+		}
+		return false, *work <= maxMatchWork
+	}
+	augment = func(at int) bool {
+		for _, list := range [2][]int{shared[at], own[at]} {
+			for _, index := range list {
+				if assigned, within := try(at, index); assigned || !within {
+					return assigned
+				}
 			}
 		}
 		return false
 	}
 	for at := range targets {
-		if !augment(at, map[int]bool{}) || *work > maxMatchWork {
+		attempt++
+		if !augment(at) || *work > maxMatchWork {
 			return false
 		}
 	}
