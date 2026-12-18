@@ -996,19 +996,30 @@ func expandHome(bundlePath, home string) string {
 
 // bundlePathIn resolves a BUNDLE_PATH as Bundler does, `Pathname#expand_path` against the project
 // root, and returns it relative to the root when it is inside it. A path still starting with `~`
-// after expandHome, which expand_path takes to another account's home, is outside, and so on
-// Windows is one rooted at the current drive, `\gems`, or relative to a drive's own directory,
-// `C:gems`, which expand_path does not resolve against the project root.
+// after expandHome, which expand_path takes to another account's home, is outside. On Windows
+// expand_path resolves a path rooted at the current drive, `\gems`, against the root's drive or
+// UNC share, and one relative to a drive's own directory, `C:gems`, against the root when the
+// root is on that drive, and otherwise against that drive's current directory, a setting of the
+// process running Bundler, so such a path on another drive is outside
+// (rb_file_expand_path_internal in Ruby's file.c).
 func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
 	if strings.HasPrefix(bundlePath, "~") {
 		return "", false
 	}
 	path := filepath.FromSlash(bundlePath)
-	if !filepath.IsAbs(path) && (filepath.VolumeName(path) != "" || (path != "" && os.IsPathSeparator(path[0]))) {
-		return "", false
-	}
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
+		volume := filepath.VolumeName(path)
+		switch {
+		case volume != "":
+			if len(volume) != 2 || !strings.EqualFold(volume, filepath.VolumeName(root)) {
+				return "", false
+			}
+			path = filepath.Join(root, path[len(volume):])
+		case path != "" && os.IsPathSeparator(path[0]):
+			path = filepath.Join(filepath.VolumeName(root), path)
+		default:
+			path = filepath.Join(root, path)
+		}
 	}
 	rel, err := filepath.Rel(root, filepath.Clean(path))
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

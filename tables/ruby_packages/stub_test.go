@@ -216,9 +216,17 @@ func TestBundlePathIn(t *testing.T) {
 		testutil.AbsPath("work", "elsewhere"): "",
 	}
 	if runtime.GOOS == "windows" {
-		// Rooted at the current drive, or relative to a drive's own directory, neither of which
-		// expand_path resolves against the project root.
-		cases[`\gems`], cases["/gems"], cases["C:gems"] = "", "", ""
+		// Rooted at the current drive, which expand_path resolves against the root's drive, and
+		// relative to a drive's own directory, which it resolves against the root on the root's
+		// drive and against that drive's current directory on another.
+		volume, other := filepath.VolumeName(root), "D:"
+		if strings.EqualFold(volume, other) {
+			other = "C:"
+		}
+		cases[`\work\web\gems`], cases["/work/web/gems"] = "gems", "gems"
+		cases[`\gems`], cases["/gems"], cases[`\work\web\..\gems`] = "", "", ""
+		cases[volume+"gems"], cases[strings.ToLower(volume)+"vendor/gems"] = "gems", "vendor/gems"
+		cases[volume], cases[volume+"../gems"], cases[other+"gems"] = ".", "", ""
 	}
 	for value, want := range cases {
 		rel, inside := bundlePathIn(root, value)
