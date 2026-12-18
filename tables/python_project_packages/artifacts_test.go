@@ -27,10 +27,10 @@ func checkArtifactCase(t *testing.T, name string, result parseResult, key string
 }
 
 // TestUVArtifactKinds: a registry package's kinds are its sdist entry and wheels when uv reads a
-// file name of the right kind from each, at an absolute URL, and extracts the sdist, a git source with no path, a directory and an editable
-// without wheels are source trees, and every other source, a url, a path, a git archive, a
-// source tree with wheels and a registry entry uv cannot build or install from, is withheld and
-// counted (Grok, Gemini, CodeRabbit).
+// file name of the right kind from each, at an absolute URL, and extracts the sdist, and a
+// registry entry uv cannot build or install from is withheld and counted. A package from any
+// other source has none and is not counted, as the column covers registry packages only (Grok,
+// Gemini, Sol, CodeRabbit).
 func TestUVArtifactKinds(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	registry := `{ registry = "https://pypi.org/simple" }`
@@ -83,24 +83,20 @@ func TestUVArtifactKinds(t *testing.T) {
 		"local index sdist hash":  {`{ registry = "../index" }`, []string{sdist("")}, artifactCase{0, true}},
 		"local index wheel path":  {`{ registry = "../index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{artifactWheel, false}},
 		"local index wheel named": {`{ registry = "../index" }`, []string{wheel(`filename = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
-		"url sdist":               {`{ url = "https://files.example.com/x-1.0.tar.gz" }`, []string{sdist("")}, artifactCase{0, true}},
-		"url tar.bz2 and wheel": {`{ url = "https://files.example.com/x-1.0.tar.bz2" }`,
-			[]string{wheel(`url = "https://files.example.com/x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		// A package that is not from a registry has no kinds, and none is counted.
+		"url sdist": {`{ url = "https://files.example.com/x-1.0.tar.gz" }`, []string{sdist("")}, artifactCase{0, false}},
 		"url wheel": {`{ url = "https://files.example.com/x-1.0-py3-none-any.whl" }`,
-			[]string{wheel(`url = "https://files.example.com/x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
-		"url zip host": {`{ url = "https://example.zip/" }`, nil, artifactCase{0, true}},
-		"path sdist":   {`{ path = "../dist/x-1.0.tar.gz" }`, nil, artifactCase{0, true}},
-		"path tar.bz2": {`{ path = "../dist/x-1.0.tar.bz2" }`, nil, artifactCase{0, true}},
+			[]string{wheel(`url = "https://files.example.com/x-1.0-py3-none-any.whl", `)}, artifactCase{0, false}},
+		"path sdist": {`{ path = "../dist/x-1.0.tar.gz" }`, nil, artifactCase{0, false}},
 		"path wheel": {`{ path = "../dist/x-1.0-py3-none-any.whl" }`,
-			[]string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
-		"git archive": {`{ git = "https://github.com/o/r.git?path=dist%2Fx-1.0.tar.gz#` + commit + `" }`, nil, artifactCase{0, true}},
-		"git wheel":   {`{ git = "https://github.com/o/r.git?path=dist%2Fx-1.0-py3-none-any.whl#` + commit + `" }`, nil, artifactCase{0, true}},
-		"git tree":    {`{ git = "https://github.com/o/r.git?rev=main#` + commit + `" }`, nil, artifactCase{artifactSourceTree, false}},
-		"directory":   {`{ directory = "../other" }`, nil, artifactCase{artifactSourceTree, false}},
-		"editable":    {`{ editable = "../other" }`, nil, artifactCase{artifactSourceTree, false}},
+			[]string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, false}},
+		"git archive": {`{ git = "https://github.com/o/r.git?path=dist%2Fx-1.0.tar.gz#` + commit + `" }`, nil, artifactCase{0, false}},
+		"git tree":    {`{ git = "https://github.com/o/r.git?rev=main#` + commit + `" }`, nil, artifactCase{0, false}},
+		"directory":   {`{ directory = "../other" }`, nil, artifactCase{0, false}},
+		"editable":    {`{ editable = "../other" }`, nil, artifactCase{0, false}},
 		"virtual":     {`{ virtual = "../other" }`, nil, artifactCase{0, false}},
 		"directory with a wheel": {`{ directory = "../other" }`, []string{`wheels = [{ filename = "x-1.0-py3-none-any.whl" }]`},
-			artifactCase{0, true}},
+			artifactCase{0, false}},
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"x\"\nversion = \"1.0\"\nsource = " +
 			testCase.source + "\n" + strings.Join(testCase.extra, "\n") + "\n\n")))
@@ -110,9 +106,9 @@ func TestUVArtifactKinds(t *testing.T) {
 
 // TestPoetryArtifactKinds: an index package's kinds are its files' names when each is a wheel or
 // a .tar.gz, .tar.bz2 or .zip source archive of the package's name and version with a hash Poetry
-// matches, a git or directory source without a subdirectory is a source tree, and an empty list
-// records none. Any other name, a url or
-// file source, and a list Poetry fails on, is withheld and counted (Grok, Gemini, CodeRabbit).
+// matches, and an empty list records none. Any other name, and a list Poetry fails on, is withheld
+// and counted. A git, directory, file or url source has none and is not counted, as the column
+// covers registry packages only (Grok, Gemini, Sol, CodeRabbit).
 func TestPoetryArtifactKinds(t *testing.T) {
 	file := func(names ...string) string {
 		var items []string
@@ -149,19 +145,17 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		"other name":    {[]string{file("y-1.0.tar.gz")}, artifactCase{0, true}},
 		"other version": {[]string{file("x-2.0-py3-none-any.whl")}, artifactCase{0, true}},
 		"unnamed":       {[]string{`files = [{hash = "` + sdistHash + `"}]`}, artifactCase{0, true}},
-		"url tar.gz": {[]string{file("x-1.0.tar.gz", "x-1.0-py3-none-any.whl"),
-			source("url", "https://files.example.com/x-1.0.tar.gz")}, artifactCase{0, true}},
-		"url wheel":    {[]string{file("x-1.0-py3-none-any.whl"), source("url", "https://files.example.com/x-1.0-py3-none-any.whl")}, artifactCase{0, true}},
-		"url egg":      {[]string{file("x-1.0.egg"), source("url", "https://files.example.com/x-1.0.egg")}, artifactCase{0, true}},
-		"url no files": {[]string{source("url", "https://files.example.com/x-1.0.tar.gz")}, artifactCase{0, true}},
-		"file wheel":   {[]string{"files = []", source("file", "dist/x-1.0-py3-none-any.whl")}, artifactCase{0, true}},
-		"file sdist":   {[]string{"files = []", source("file", "dist/x-1.0.tar.gz")}, artifactCase{0, true}},
+		// A source that is not an index has no kinds, and none is counted, whatever it names.
+		"url wheel":  {[]string{file("x-1.0-py3-none-any.whl"), source("url", "https://files.example.com/x-1.0-py3-none-any.whl")}, artifactCase{0, false}},
+		"file wheel": {[]string{"files = []", source("file", "dist/x-1.0-py3-none-any.whl")}, artifactCase{0, false}},
 		"git": {[]string{"files = []", source("git", "https://github.com/o/r.git", `reference = "main"`,
-			`resolved_reference = "`+strings.Repeat("c", 40)+`"`)}, artifactCase{artifactSourceTree, false}},
-		"directory":        {[]string{"files = []", source("directory", "../x")}, artifactCase{artifactSourceTree, false}},
-		"directory parent": {[]string{"files = []", source("directory", "..")}, artifactCase{artifactSourceTree, false}},
-		"directory slash":  {[]string{"files = []", source("directory", "../x/")}, artifactCase{artifactSourceTree, false}},
-		"directory hidden": {[]string{"files = []", source("directory", "../.x")}, artifactCase{artifactSourceTree, false}},
+			`resolved_reference = "`+strings.Repeat("c", 40)+`"`)}, artifactCase{0, false}},
+		"directory":       {[]string{"files = []", source("directory", "../x")}, artifactCase{0, false}},
+		"directory wheel": {[]string{"files = []", source("directory", "../dist/x-1.0-py3-none-any.whl/.")}, artifactCase{0, false}},
+		"directory files": {[]string{file("x-1.0.tar.gz"), source("directory", "../x")}, artifactCase{0, false}},
+		"git subdirectory": {[]string{"files = []", source("git", "https://github.com/o/r.git", `reference = "main"`,
+			`resolved_reference = "`+strings.Repeat("c", 40)+`"`, `subdirectory = "x-1.0-py3-none-any.whl"`)}, artifactCase{0, false}},
+		"other type": {[]string{"files = []", source("svn", "https://svn.example.com/x")}, artifactCase{0, true}},
 		// poetry-core's splitext takes a `.tar` before the last extension into it, so the index
 		// readers do not offer these names (Gemini).
 		"tar stem wheel": {[]string{file("x-1.0-py3-none-any.tar.whl", "x-1.0.tar.gz")}, artifactCase{0, true}},
@@ -173,19 +167,6 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		"missing hash": {[]string{`files = [{file = "x-1.0-py3-none-any.whl"}]`}, artifactCase{0, true}},
 		"blake2b hash": {[]string{`files = [{file = "x-1.0.tar.gz", hash = "blake2b:` + strings.Repeat("a", 64) + `"}]`}, artifactCase{0, true}},
 		"md5 hash":     {[]string{`files = [{file = "x-1.0.tar.gz", hash = "md5:` + strings.Repeat("a", 32) + `"}]`}, artifactCase{artifactSdist, false}},
-		// Poetry appends a subdirectory to the source's path and installs a wheel it names without a
-		// build (Sol).
-		"directory subdirectory": {[]string{"files = []", source("directory", "../x", `subdirectory = "x-1.0-py3-none-any.whl"`)},
-			artifactCase{0, true}},
-		"git subdirectory": {[]string{"files = []", source("git", "https://github.com/o/r.git", `reference = "main"`,
-			`resolved_reference = "`+strings.Repeat("c", 40)+`"`, `subdirectory = "pkg"`)}, artifactCase{0, true}},
-		"directory number subdirectory": {[]string{"files = []", source("directory", "../x", `subdirectory = 1`)},
-			artifactCase{0, true}},
-		"directory empty subdirectory": {[]string{"files = []", source("directory", "../x", `subdirectory = ""`)},
-			artifactCase{artifactSourceTree, false}},
-		// A directory url may name a wheel or an archive, which Poetry installs or builds as one.
-		"directory wheel": {[]string{"files = []", source("directory", "../dist/x-1.0-py3-none-any.whl")}, artifactCase{0, true}},
-		"directory sdist": {[]string{"files = []", source("directory", "../dist/x-1.0.tar.gz")}, artifactCase{0, true}},
 	} {
 		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0",
 			append([]string{`groups = ["main"]`}, testCase.extra...)...))))
@@ -215,12 +196,12 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		t.Errorf("files not a list: %d dropped values, want 2", notList.DroppedValues)
 	}
 	// A lock-version 1.1 file source with `..` drops its hashes, as Poetry resolves the path on
-	// the disk, and its kinds, each counted (Gemini).
+	// the disk, counted, and has no kinds to count (Gemini).
 	parent := parsePoetry([]byte(poetryLock("1.1", poetryPackage("x", "1.0", `category = "main"`,
 		source("file", "dist/../x-1.0.tar.gz"))) + "\n[metadata.files]\n" +
 		`x = [{file = "x-1.0.tar.gz", hash = "` + sdistHash + `"}]` + "\n"))
-	if parent.DroppedValues != 2 {
-		t.Errorf("file source with ..: %d dropped values, want 2: %+v", parent.DroppedValues, parent)
+	if parent.DroppedValues != 1 {
+		t.Errorf("file source with ..: %d dropped values, want 1: %+v", parent.DroppedValues, parent)
 	}
 }
 
@@ -255,36 +236,25 @@ func TestPoetrySharedFileArtifacts(t *testing.T) {
 }
 
 // TestPipenvArtifactKinds: a Pipfile.lock records hashes without saying which file each is for,
-// so an index or file package has no kinds, and a version control package, which pip builds from
-// its checkout, is a source tree only when pip clones its URL as written and its line is pip's
-// own. One whose URL pipenv passes without the `git+` prefix, one whose line another line may
-// change, and a `file` with a `git+` prefix this table does not read have none, with the location
-// counted, and one that may take `pip_args` has its kinds withheld and counted (Gemini).
+// so no package has kinds, and none is counted, an index, a file and a version control package
+// alike, whatever its URL or subdirectory names (Grok, Sol).
 func TestPipenvArtifactKinds(t *testing.T) {
 	commit := strings.Repeat("c", 40)
-	for name, testCase := range map[string]struct {
-		entries string
-		want    artifactKinds
-		dropped int
-	}{
-		"index": {`"x": {"version": "==1.0", "index": "pypi"}`, 0, 0},
-		"git":   {`"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0"}`, artifactSourceTree, 0},
-		"prefixed file": {`"x": {"file": "git+https://github.com/o/p.git", "version": "==1.0"}`,
-			artifactSourceTree, 0},
-		"wheel file": {`"x": {"file": "https://files.example.com/x-1.0.whl", "version": "==1.0"}`, 0, 0},
-		"git+ in the path": {`"x": {"git": "https://files.example.com/git+pkg/x-1.0-py3-none-any.whl", "version": "==1.0"}`,
-			0, 1},
-		"prefixed file not read": {`"x": {"file": "git+foo:bar.whl", "version": "==1.0"}`, 0, 1},
-		"line changed by another": {`"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0"}, ` +
-			`"y": {"version": "==2.0", "markers": "python_version >= '3.9' # x"}`, 0, 2},
-		"pip_args": {`"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0", ` +
-			`"pip_args": ["--only-binary=:all:"]}`, 0, 1},
+	for name, entries := range map[string]string{
+		"index": `"x": {"version": "==1.0", "index": "pypi"}`,
+		"git":   `"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0"}`,
+		"git subdirectory wheel": `"x": {"git": "https://github.com/o/r.git", "ref": "` + commit +
+			`", "subdirectory": "pkg.whl", "version": "==1.0"}`,
+		"git wheel URL": `"x": {"git": "https://example.com/repo.whl", "version": "==1.0"}`,
+		"prefixed file": `"x": {"file": "git+https://github.com/o/p.git", "version": "==1.0"}`,
+		"wheel file":    `"x": {"file": "https://files.example.com/x-1.0.whl", "version": "==1.0"}`,
+		"git pip_args":  `"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0", "pip_args": ["--only-binary=:all:"]}`,
 	} {
-		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, `, "default": {`+testCase.entries+`}`)))
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, `, "default": {`+entries+`}`)))
 		entry, listed := byName(result)["x@1.0"]
-		if !listed || entry.ArtifactKinds != testCase.want || result.DroppedValues != testCase.dropped {
-			t.Errorf("%s: kinds %q (listed %v), %d dropped, want %q and %d: %+v", name,
-				entry.ArtifactKinds, listed, result.DroppedValues, testCase.want, testCase.dropped, result)
+		if !listed || entry.ArtifactKinds != 0 || result.DroppedValues != 0 {
+			t.Errorf("%s: kinds %q (listed %v), %d dropped, want none and 0: %+v", name,
+				entry.ArtifactKinds, listed, result.DroppedValues, result)
 		}
 	}
 }
@@ -325,12 +295,12 @@ func TestArtifactKindsMerge(t *testing.T) {
 	}
 }
 
-// TestArtifactKindsPublished: each kind is reported as its closed-set name, and none, or a
-// combination no format gives, as empty.
+// TestArtifactKindsPublished: each kind is reported as its closed-set name, and none, or a bit no
+// kind uses, as empty.
 func TestArtifactKindsPublished(t *testing.T) {
 	for kinds, want := range map[artifactKinds]string{
 		artifactWheel: "wheel", artifactSdist: "sdist", artifactBoth: "sdist,wheel",
-		artifactSourceTree: "source_tree", 0: "", artifactSourceTree | artifactWheel: "",
+		0: "", 4: "",
 	} {
 		published := publish(row{Entry: lockEntry{Name: "demo", Version: "1.0",
 			SourceFile: uvLockFile, ArtifactKinds: kinds}})

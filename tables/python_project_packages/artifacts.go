@@ -6,34 +6,31 @@ import (
 	"strings"
 )
 
-// artifactKinds is what a lock file records for the files an install of a package uses, which
-// tells whether an install from it runs the package's build backend, as the bits of a byte, so it
-// fits the padding of the structs that carry it. wheel is one or more wheels and nothing to build,
-// so an install unpacks a wheel or fails. sdist is a source archive and no wheel, so every install
-// builds it. sdist,wheel is both, so an install builds the archive where no recorded wheel matches
-// the platform or the installer is told not to use wheels. source_tree is a git checkout or a
-// local directory, which every install builds. None is a file that does not say.
+// artifactKinds is what a lock file records for the files an install of a registry package uses,
+// which tells whether an install from it runs the package's build backend, as the bits of a byte,
+// so it fits the padding of the structs that carry it. wheel is one or more wheels and nothing to
+// build, so an install unpacks a wheel or fails. sdist is a source archive and no wheel, so every
+// install builds it. sdist,wheel is both, so an install builds the archive where no recorded wheel
+// matches the platform or the installer is told not to use wheels. None is a file that does not
+// say, and every package that is not from a registry.
 type artifactKinds uint8
 
 const (
 	artifactSdist artifactKinds = 1 << iota
 	artifactWheel
-	artifactSourceTree
 	artifactBoth = artifactSdist | artifactWheel
 )
 
 // The values of the artifact_kinds column, and the closed set it is checked against.
 const (
-	artifactKindsWheel      = "wheel"
-	artifactKindsSdist      = "sdist"
-	artifactKindsBoth       = "sdist,wheel"
-	artifactKindsSourceTree = "source_tree"
+	artifactKindsWheel = "wheel"
+	artifactKindsSdist = "sdist"
+	artifactKindsBoth  = "sdist,wheel"
 )
 
-var allowedArtifactKinds = setOf(artifactKindsWheel, artifactKindsSdist, artifactKindsBoth,
-	artifactKindsSourceTree)
+var allowedArtifactKinds = setOf(artifactKindsWheel, artifactKindsSdist, artifactKindsBoth)
 
-// String returns the artifact_kinds value, or empty for none or a combination no format gives.
+// String returns the artifact_kinds value, or empty for none.
 func (kinds artifactKinds) String() string {
 	switch kinds {
 	case artifactWheel:
@@ -42,8 +39,6 @@ func (kinds artifactKinds) String() string {
 		return artifactKindsSdist
 	case artifactBoth:
 		return artifactKindsBoth
-	case artifactSourceTree:
-		return artifactKindsSourceTree
 	}
 	return ""
 }
@@ -168,30 +163,14 @@ func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string
 
 // uvArtifacts returns a uv.lock package's artifact_kinds and reports whether it is decided, as uv
 // 0.13.14 installs the package (`Package::to_dist` and `to_source_dist` in crates/uv-lock/src/
-// lock/mod.rs). A registry package is read by uvRegistryArtifacts. A git package without a `path`
-// query pair, a directory and an editable are built from the source tree when they have no
-// wheels, as uv fails on one with a wheel that matches (`InvalidWheelSource`). A virtual package is
-// not installed, so it has none. A url or path package, a git package with a `path`, and a source
-// tree with wheels are not decided.
+// lock/mod.rs). Only a registry package has kinds, read by uvRegistryArtifacts. A git, url, path,
+// directory, editable or virtual package has none, which is not a withheld value.
 func uvArtifacts(read uvPackage, sdist map[string]any, wheels []map[string]any) (artifactKinds,
 	bool) {
-	switch read.sourceKind {
-	case "registry":
+	if read.sourceKind == "registry" {
 		return uvRegistryArtifacts(read.sourceValue, sdist, wheels)
-	case "git":
-		if _, archive := uvGitPath(read.sourceValue); archive {
-			return 0, false
-		}
-		fallthrough
-	case "directory", "editable":
-		if len(wheels) > 0 {
-			return 0, false
-		}
-		return artifactSourceTree, true
-	case "virtual":
-		return 0, true
 	}
-	return 0, false
+	return 0, true
 }
 
 // poetryWheelFileRe and poetrySdistFileRe are the file names Poetry 2.5.3's index readers take a
@@ -294,28 +273,21 @@ func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool)
 }
 
 // poetryArtifacts returns a poetry.lock package's artifact_kinds and reports whether a value the
-// file records was withheld, as Poetry 2.5.3 installs the package (`Executor._install`): a git or
-// directory source from its source tree, and a package from an index, with no source type or the
-// type `legacy`, from its files list (poetryFilesArtifacts). A git or directory source with a
-// `subdirectory` is withheld, as Poetry appends it to the path (`Executor._prepare_archive`) and
-// `Chef.prepare` installs a wheel it names without a build and builds an archive it names as an
-// sdist. A directory source whose url's last component has an extension is withheld too, as it
-// may name such a file rather than a directory (poetryDirectoryNamed). A package with no files
-// list of its own takes its name's [metadata.files] list in lock-version 1.0 and 1.1, which is
-// read only when one record has that name, as the list holds the files of every version of the
-// name. A file or url source, and any other type, is withheld. A source whose type is not a
-// string, whose location is already withheld, gives none.
+// file records was withheld, as Poetry 2.5.3 installs the package (`Executor._install`). Only a
+// package from an index, with no source type or the type `legacy`, has kinds, read from its files
+// list (poetryFilesArtifacts). A package with no files list of its own takes its name's
+// [metadata.files] list in lock-version 1.0 and 1.1, which is read only when one record has that
+// name, as the list holds the files of every version of the name. A git, directory, file or url
+// source has none, which is not a withheld value. Any other type is withheld. A source whose type
+// is not a string, whose location is already withheld, gives none.
 func poetryArtifacts(table map[string]any, source poetryPackageSource, typed bool,
 	cache *poetrySharedFiles, name, version string) (artifactKinds, bool) {
 	switch {
 	case !typed:
 		return 0, false
-	case source.kind == "git" || source.kind == "directory":
-		if source.subdirectory != "" || (source.kind == "directory" &&
-			!poetryDirectoryNamed(source.url)) {
-			return 0, true
-		}
-		return artifactSourceTree, false
+	case source.kind == "git" || source.kind == "directory" || source.kind == "file" ||
+		source.kind == "url":
+		return 0, false
 	case source.kind != "" && source.kind != "legacy":
 		return 0, true
 	}
@@ -332,15 +304,4 @@ func poetryArtifacts(table map[string]any, source poetryPackageSource, typed boo
 	}
 	kinds, decided := poetryFilesArtifacts(files, name, version)
 	return kinds, !decided
-}
-
-// poetryDirectoryNamed reports whether a directory source's url names a directory as this table
-// decides it: its last component, after any trailing `/` or `\`, is `.` or `..` or has no `.`
-// after its first character, so Python's `PurePath.suffix` gives it no extension on any system.
-// Poetry hands the path to `Chef.prepare`, which installs a file whose suffix is `.whl` unbuilt and
-// builds any other file as an sdist.
-func poetryDirectoryNamed(location string) bool {
-	location = strings.TrimRight(location, "/\\")
-	name := location[strings.LastIndexByte(location, '/')+1:]
-	return name == "." || name == ".." || !strings.Contains(name[min(len(name), 1):], ".")
 }

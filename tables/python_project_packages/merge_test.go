@@ -433,8 +433,8 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\""),
 			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
 				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\"\nsubdirectory = \"\"")},
-			// A url source's artifact kinds are withheld, counted once for the entry.
-			map[string]want{"demo": {"main,test", dependencyTypeProd, ""}}, 1},
+			// A url source has no artifact kinds, so nothing is counted.
+			map[string]want{"demo": {"main,test", dependencyTypeProd, ""}}, 0},
 		"git urls written differently": {[]string{
 			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
 				git("https://github.com/o/r.git", `resolved_reference = "abc"`)),
@@ -3064,9 +3064,8 @@ func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 		"extras key before": {`"foo[extra]": {"version": "==1.0", ` + args + `}, "foo": {"version": "==1.0", ` +
 			`"extras": ["extra"]}`, "", 1},
 		"split version before": {`"fo": {"version": "o==1.0", ` + args + `}, ` + foo, "", 1},
-		// bar's own pip_args withhold its artifact kinds too.
 		"repository entry before": {`"bar": {"version": "==2.0", "git": "https://x.example/r", ` + args + `}, ` + foo,
-			"", 2},
+			"", 1},
 		"file entry before": {`"alias": {"file": "foo==1.0", ` + args + `}, ` + foo, "", 1},
 		"alias after":       {foo + `, "alias": {"path": "foo==1.0", ` + args + `}`, "pypi.org", 0},
 		"ignored pip_args": {`"alias": {"path": "foo==1.0", "pip_args": [1]}, ` + foo,

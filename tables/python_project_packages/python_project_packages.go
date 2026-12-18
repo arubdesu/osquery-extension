@@ -68,11 +68,11 @@ func PythonProjectPackagesColumns() []table.ColumnDefinition {
 		// the package from when it records one.
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
-		// What the file records for the files an install uses, which says whether an install from
-		// it runs the package's build backend: wheel (wheels only, never built), sdist (a source
-		// archive and no wheel, built on every install), sdist,wheel (built where no recorded
-		// wheel matches the platform), source_tree (a git checkout or local directory, built on
-		// every install), or empty where the file does not say or the value was withheld.
+		// What the file records for the files an install of a registry package uses, which says
+		// whether an install from it runs the package's build backend: wheel (wheels only, never
+		// built), sdist (a source archive and no wheel, built on every install), sdist,wheel
+		// (built where no recorded wheel matches the platform), or empty for a package not from a
+		// registry, where the file does not say, or where the value was withheld.
 		table.TextColumn("artifact_kinds"),
 		// 1 when the file has a hash for any of the package's files. hash_count is the number in
 		// the form `<algorithm>:<hex digest>`, and hashes lists them separated by commas.

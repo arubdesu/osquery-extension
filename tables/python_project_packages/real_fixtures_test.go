@@ -53,11 +53,11 @@ var realLockfiles = []realFixture{
 			{"pydantic-extra-types", "2.10.0", kindGit, "github.com", "*", "*", "*", 0},
 		},
 		absent: []string{"pydantic"},
-		// mkdocs-exclude records only an sdist, and the git package is built from its checkout.
-		artifacts: map[string]int{artifactKindsBoth: 107, artifactKindsSdist: 1,
-			artifactKindsSourceTree: 1},
+		// mkdocs-exclude records only an sdist, and the git package, which is not from a
+		// registry, has no kinds.
+		artifacts: map[string]int{artifactKindsBoth: 107, artifactKindsSdist: 1, "": 1},
 		artifactSpots: map[string]string{"mkdocs-exclude@1.0.2": artifactKindsSdist,
-			"pydantic-extra-types@2.10.0": artifactKindsSourceTree,
+			"pydantic-extra-types@2.10.0": "",
 			"annotated-types@0.7.0":       artifactKindsBoth}},
 	// 69 packages: the editable root and 68 dependencies, every one in a dependency group.
 	{dir: "uv-1-revision-2/itsdangerous", source: uvLockFile, entries: 68,
@@ -108,9 +108,8 @@ var realLockfiles = []realFixture{
 			{"cachecontrol", "0.14.0", kindRemote, "", "", "", "", 2},
 			{"poetry-core", "2.0.0.dev0", kindGit, "github.com", "", "", "", 0},
 		},
-		artifacts: map[string]int{artifactKindsBoth: 69, artifactKindsSdist: 1,
-			artifactKindsSourceTree: 1},
-		artifactSpots: map[string]string{"poetry-core@2.0.0.dev0": artifactKindsSourceTree,
+		artifacts: map[string]int{artifactKindsBoth: 69, artifactKindsSdist: 1, "": 1},
+		artifactSpots: map[string]string{"poetry-core@2.0.0.dev0": "",
 			"httpretty@1.1.4": artifactKindsSdist}},
 	// 77 packages, each with its `groups`. mypy has a wheel for every platform.
 	// 19 packages have a marker string, which this table does not check against Poetry's grammar.
