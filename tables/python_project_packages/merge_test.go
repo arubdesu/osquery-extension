@@ -4246,3 +4246,34 @@ func TestPipenvLineArchiveTail(t *testing.T) {
 		}
 	}
 }
+
+// TestPoetryAmbiguousLongVersionCost: one record with a long version and many records of its name
+// that compare as undecided with it, from git sources with different references, make every name
+// and version ambiguous. Each comparison once built the long name and version key again, so the
+// scan allocated far more than the file's size. The key is built once per record (CodeRabbit).
+func TestPoetryAmbiguousLongVersionCost(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	git := func(reference string) string {
+		return "[package.source]\ntype = \"git\"\nurl = \"https://github.com/o/r.git\"\n" +
+			"reference = \"" + reference + "\"\nresolved_reference = \"" + reference + "\""
+	}
+	// A local label number past 64 bits is a version comparison this table does not decide.
+	packages := []string{poetryPackage("demo", "1.0+"+strings.Repeat("1", 256<<10),
+		`groups = ["main"]`, `files = []`, git("long"))}
+	for index := range 1000 {
+		packages = append(packages, poetryPackage("demo", "1.0+"+strings.Repeat("2", 30)+strconv.Itoa(index),
+			`groups = ["main"]`, `files = []`, git("r"+strconv.Itoa(index))))
+	}
+	data := []byte(poetryLock("2.1", packages...))
+	result, allocated := allocatedBy(parsePoetry, data)
+	if result.Malformed || len(result.Entries) != 1000 {
+		t.Fatalf("%d entries, malformed %v, want 1000 listed", len(result.Entries), result.Malformed)
+	}
+	if limit := uint64(64 << 20); allocated > limit {
+		t.Errorf("allocated %d MiB for a %d KiB file, want at most %d MiB", allocated>>20,
+			len(data)>>10, limit>>20)
+	}
+	t.Logf("allocated %d KiB for a %d KiB file", allocated>>10, len(data)>>10)
+}

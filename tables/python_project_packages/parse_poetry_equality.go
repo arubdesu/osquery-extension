@@ -57,6 +57,9 @@ type poetryRecord struct {
 	// its groups. A later record certainly equal to it, with no undecided package before it,
 	// replaces them again and clears it.
 	replaceable bool
+	// group is the number poetryPackages.add gives the record's name and version
+	// (poetryVersionGroup), so a comparison never builds or hashes that text again.
+	group int
 }
 
 // poetryKeyOf reads the key of a record whose name and version Poetry reads.
@@ -282,14 +285,16 @@ type poetryPackages struct {
 	// merged holds the records that replaced a stored package's groups, which are listed when
 	// their name and version are ambiguous.
 	merged []poetryRecord
-	// ambiguous holds the name and version keys (poetryVersionGroup) of records that are equal to,
-	// or not decided against, a record whose references are not certainly the same.
-	ambiguous map[string]bool
+	// ambiguous holds the name and version groups of records that are equal to, or not decided
+	// against, a record whose references are not certainly the same.
+	ambiguous map[int]bool
+	// groups numbers each name and version key (poetryVersionGroup) once, when a record is added.
+	groups map[string]int
 }
 
 func newPoetryPackages() *poetryPackages {
 	return &poetryPackages{byName: map[string][]int{}, undecided: map[string]bool{},
-		budget: poetryKeyBudget, ambiguous: map[string]bool{}}
+		budget: poetryKeyBudget, ambiguous: map[int]bool{}, groups: map[string]int{}}
 }
 
 // poetryVersionGroup is the key of a record's name and version as written in poetryPackageKey.
@@ -302,6 +307,13 @@ func poetryVersionGroup(key *poetryPackageKey) string {
 // undecided, the record may give its groups to any of them or be a package of its own, so each
 // of those has its groups withheld until a later record certainly replaces them.
 func (keyed *poetryPackages) add(record poetryRecord) {
+	group := poetryVersionGroup(&record.key)
+	id, known := keyed.groups[group]
+	if !known {
+		id = len(keyed.groups)
+		keyed.groups[group] = id
+	}
+	record.group = id
 	name := record.key.name
 	if keyed.undecided[name] {
 		record.withheld = true
@@ -332,8 +344,8 @@ func (keyed *poetryPackages) add(record poetryRecord) {
 		// A record equal to a stored package with the same references compares with every later
 		// package as that package does, so comparing with stored packages finds each such pair.
 		if answer != poetryKeyUnequal && !poetrySameReferences(stored, &record.key) {
-			keyed.ambiguous[poetryVersionGroup(stored)] = true
-			keyed.ambiguous[poetryVersionGroup(&record.key)] = true
+			keyed.ambiguous[keyed.packages[index].group] = true
+			keyed.ambiguous[record.group] = true
 		}
 		if target >= 0 {
 			break
@@ -376,7 +388,7 @@ func (keyed *poetryPackages) candidates() []candidate {
 	found := make([]candidate, 0, len(keyed.packages))
 	records := keyed.packages
 	for _, record := range keyed.merged {
-		if keyed.ambiguous[poetryVersionGroup(&record.key)] {
+		if keyed.ambiguous[record.group] {
 			record.withheld = true
 			records = append(records, record)
 		}
@@ -384,7 +396,7 @@ func (keyed *poetryPackages) candidates() []candidate {
 	for _, record := range records {
 		each := record.found
 		if record.withheld || record.replaceable || keyed.undecided[record.key.name] ||
-			keyed.ambiguous[poetryVersionGroup(&record.key)] {
+			keyed.ambiguous[record.group] {
 			each.groups = checkedList{dropped: true}
 			each.dependencyType, each.declarationWithheld, each.typeWithheld = "", true, true
 		} else {
