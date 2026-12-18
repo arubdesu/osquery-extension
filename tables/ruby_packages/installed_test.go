@@ -451,3 +451,65 @@ func TestADirectoryStoredElsewhereIsNotListed(t *testing.T) {
 		t.Errorf("installed %v, findings about %v, want one about %s", installedRows(rows), about, rbenv)
 	}
 }
+
+// TestAnInstalledRowKeepsOnlyItsValues: the name and version of an installed row are copies, so
+// rows from gem specifications with long stub lines keep only what they report.
+func TestAnInstalledRowKeepsOnlyItsValues(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	const gems = 32
+	paths := strings.Repeat("x", 1<<20)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	entries := make([]lockEntry, 0, gems)
+	for index := range gems {
+		stub, outcome := readStub([]byte(generated("# stub: g" + strconv.Itoa(index) + " 1.0 ruby lib\x00" +
+			paths + "\n")))
+		entry, _, dropped := installedEntry(stub)
+		if outcome != stubRead || dropped {
+			t.Fatalf("gem %d: outcome %d, dropped %v", index, outcome, dropped)
+		}
+		entries = append(entries, entry)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if kept := int64(after.HeapAlloc) - int64(before.HeapAlloc); kept > 8<<20 {
+		t.Errorf("%d rows keep %d bytes, want at most %d", gems, kept, 8<<20)
+	}
+	runtime.KeepAlive(entries)
+}
+
+// TestReadingStopsPastTheOutputCaps: a home's or a project's gem directories are not read once
+// the rows already read are past the query's row cap, which the scan then reports.
+func TestReadingStopsPastTheOutputCaps(t *testing.T) {
+	saved := collectCaps
+	t.Cleanup(func() { collectCaps = saved })
+	collectCaps.Rows = 1
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, abi := range []string{"3.2.0", "3.3.0", "3.4.0"} {
+		installGem(t, filepath.Join(home, ".gem", "ruby", abi), "a", abi, "ruby", false, false)
+		installGem(t, filepath.Join(home, "app", "vendor", "bundle", "ruby", abi), "a", abi, "ruby",
+			false, false)
+	}
+	homeScope := projectscan.HomeScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Wanted: func(string) bool { return true }, Continue: func() bool { return true }}
+	projectScope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Continue: func() bool { return true }}
+	projectScope.Project.Abs, projectScope.Project.Rel = filepath.Join(home, "app"), "app"
+	for name, rows := range map[string][]row{
+		"home":    installedHomeRows(homeScope),
+		"project": installedProjectRows(projectScope, make([]parseResult, len(scanFiles))),
+	} {
+		listed := 0
+		for _, r := range rows {
+			if r.Entry.Listed() {
+				listed++
+			}
+		}
+		if listed != 2 {
+			t.Errorf("%s: %d gems read, want 2, the first past the cap of 1", name, listed)
+		}
+	}
+}

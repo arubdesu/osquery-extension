@@ -476,6 +476,7 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 	reader := homeReader(scope.Home, scope.Owner, scope.Continue)
 	reader.storage = storageCheck(scope.Home, scope.Storage)
 	var rows []row
+	var count collected
 	seen := map[string]bool{}
 	for _, root := range homeRoots() {
 		dirs, findings, stopped := gemDirs(reader, ".", root)
@@ -491,7 +492,7 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 				continue
 			}
 			seen[dir] = true
-			if !scope.Continue() {
+			if count.full() || !scope.Continue() {
 				return rows
 			}
 			read, finding := reader.storage(dir)
@@ -503,7 +504,9 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 				continue
 			}
 			items, halted := readGemDir(reader, dir)
-			rows = append(rows, gemRows(items, abs, abs)...)
+			gems := gemRows(items, abs, abs)
+			count.add(gems)
+			rows = append(rows, gems...)
 			if halted {
 				return rows
 			}
@@ -513,6 +516,43 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 		}
 	}
 	return rows
+}
+
+// collectCaps are the listed rows, and their bytes, past which a home's or a project's gem
+// directories are no longer read: the query's caps, which the scan applies only after HomeRows or
+// ProjectRows returns. Rows past them are never reported, so reading no further bounds what the
+// read keeps, and the scan still finds the cap reached and reports it. A variable so tests can
+// lower it.
+var collectCaps = projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}
+
+// rowFloor is the fewest bytes a published row takes before its values (projectscan.RowBytes):
+// two braces, a comma between columns, and each column's quoted name, colon and quotes.
+var rowFloor = func() int {
+	columns := RubyPackagesColumns()
+	total := 2 + len(columns) - 1
+	for _, column := range columns {
+		total += len(column.Name) + 5
+	}
+	return total
+}()
+
+// collected counts the listed rows read so far and a lower bound on the bytes they publish as.
+type collected struct{ rows, bytes int }
+
+// add counts the listed rows of rows. The name, version and platform are counted, as they are
+// published unchanged, and the paths are not, as publishing can shorten them.
+func (count *collected) add(rows []row) {
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			count.rows++
+			count.bytes += rowFloor + len(r.Entry.Name) + len(r.Entry.Version) + len(r.Entry.Platform)
+		}
+	}
+}
+
+// full reports whether the rows read are past either cap, so no more need be read.
+func (count collected) full() bool {
+	return count.rows > collectCaps.Rows || count.bytes > collectCaps.Bytes
 }
 
 // gemRows turns a gem directory's items into rows with the given project_path.
@@ -551,6 +591,7 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 				Warning: projectscan.Warning{Code: warnBundlePathOutside}})
 		}
 	}
+	var count collected
 	seen := map[string]bool{}
 	for _, base := range bases {
 		baseRel := filepath.Join(project.Rel, base)
@@ -568,7 +609,7 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 				continue
 			}
 			seen[dir] = true
-			if !scope.Continue() {
+			if count.full() || !scope.Continue() {
 				return rows
 			}
 			abs := filepath.Join(scope.Home, dir)
@@ -580,7 +621,9 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 				continue
 			}
 			items, halted := readGemDir(reader, dir)
-			rows = append(rows, gemRows(items, "", abs)...)
+			gems := gemRows(items, "", abs)
+			count.add(gems)
+			rows = append(rows, gems...)
 			if halted {
 				return rows
 			}

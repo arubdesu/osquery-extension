@@ -146,6 +146,11 @@ func plainURL(location string, extras bool, schemes map[string]bool) (scheme, ho
 
 // plainHost reports whether a host, with an optional port, is in the allowlist.
 func plainHost(authority, scheme string) bool {
+	// validHost refuses a longer one, and checking first bounds the split below by the host cap
+	// rather than by the file.
+	if len(authority) > maxHostLen+6 {
+		return false
+	}
 	name, port, hasPort := strings.Cut(authority, ":")
 	if hasPort {
 		number, err := strconv.Atoi(port)

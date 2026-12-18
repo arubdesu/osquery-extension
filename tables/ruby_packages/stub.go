@@ -230,6 +230,8 @@ func installedEntry(stub stubLine) (entry lockEntry, fullName string, dropped bo
 	if contentAddressed(stub) || !ruby {
 		fullName += "-" + stub.suffix
 	}
-	return lockEntry{Name: stub.name, Version: stub.version, Platform: platform, Installed: true},
-		fullName, false
+	// The name and version are copied, as they are slices of the stub line, which can be as long
+	// as the file, and a row keeps them.
+	return lockEntry{Name: strings.Clone(stub.name), Version: strings.Clone(stub.version),
+		Platform: platform, Installed: true}, fullName, false
 }

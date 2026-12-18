@@ -549,6 +549,10 @@ func TestParseBoundsMemoryAndTimeAtTheSizeCap(t *testing.T) {
 		"one long override":        []byte("OVERRIDES\n  \"rack\"" + strings.Repeat(", a: nil", maxLockfileSize/9) + "\n"),
 		"one long content address": []byte(header + "CONTENT ADDRESSES\n  " + long + " deadbeef\n"),
 		"a long name's checksums":  longNameChecksums(),
+		"one long remote": []byte("GEM\n  remote: https://" + strings.Repeat(".", maxLockfileSize-64) +
+			"a/\n  specs:\n    g (1)\n"),
+		"one long git remote": []byte("GIT\n  remote: " + strings.Repeat(".", maxLockfileSize-64) +
+			"a:x\n  specs:\n    g (1)\n"),
 	} {
 		start := time.Now()
 		result, allocated := allocatedBy(data)
