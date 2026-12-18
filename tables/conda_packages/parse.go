@@ -880,7 +880,8 @@ type historyResult struct {
 	// relinkUnconfirmed holds each dist whose last mention is a `+` line of a revision that
 	// established a tool, followed by a revision another tool wrote, or one whose tool is not
 	// established, or a `+` line conda's History class wrote that follows an earlier `+` line
-	// for the dist and so restates it, see parseHistory. Its linkedBy is "".
+	// for the dist and so restates it, or that is in a revision listing every package the
+	// environment holds that did not create it, see parseHistory. Its linkedBy is "".
 	relinkUnconfirmed map[string]bool
 	// lineAmbiguous holds each dist whose last mention is a `+` line with more than one `::`,
 	// which conda's dist_str_to_quad splits at the first and this table at the last, or whose last
@@ -1119,6 +1120,27 @@ func parseHistory(data []byte) historyResult {
 	// is withheld and counted as an unconfirmed relink. libmamba writes the transaction's own links
 	// (History::add_entry in libmamba/src/core/history.cpp at mamba 2.10.0), so its revisions are
 	// not restatements.
+	// A revision conda's History class writes when the state construct_states builds holds
+	// nothing, the first such revision in the history or the first after a revision with no
+	// package line, with only libmamba revisions between, has a `+` line for every dist the
+	// environment then holds, as the state it diffs against holds at most libmamba's own lines.
+	// So its `+` lines may restate packages a tool that writes no history linked, such as
+	// conda-pack, rattler or pixi, or that were linked before the history was removed, and do not
+	// establish who linked them, unless its command created the environment, see revisionCreates,
+	// which conda does in a new or emptied prefix. Such a line is withheld and counted as an
+	// unconfirmed relink.
+	baseline := make([]bool, len(revisions))
+	pending := true
+	for index, entry := range revisions {
+		switch {
+		case !entry.diff && !entry.state:
+			pending = true
+		case entry.version == libmambaCondaVersion && !entry.state:
+		default:
+			baseline[index] = pending && !entry.state && !revisionCreates(entry.cmd)
+			pending = false
+		}
+	}
 	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
 		versionUnknown: make(map[string]bool), channel: make(map[string]string),
 		libmamba: make(map[string]bool), relinkUnconfirmed: make(map[string]bool),
@@ -1145,6 +1167,7 @@ func parseHistory(data []byte) historyResult {
 				result.lineAmbiguous[dist] = true
 				tool = ""
 			case last.restated && revisions[last.revision].version != libmambaCondaVersion,
+				baseline[last.revision] && last.linked,
 				later[last.revision] != laterNone && later[last.revision] != tool:
 				result.relinkUnconfirmed[dist] = true
 				tool = ""
@@ -1283,6 +1306,41 @@ func revisionTool(cmd, version string) string {
 		}
 	}
 	return found
+}
+
+// revisionCreates reports whether a revision's `# cmd:` line, sys.argv joined by spaces as conda's
+// write_head writes it (conda/history.py at 26.11.0), is a command that creates the environment:
+// the program, then `create` (configure_parser in conda/cli/main_create.py), or `env create`
+// (conda/cli/main_env.py and main_env_create.py). Any other command, an option before the
+// subcommand included, and a missing command are not. A program path with a space in it cannot be
+// split from its arguments, so a command in which a longer run of words from the start could be a
+// program naming a tool, such as `/opt/conda create x/conda install`, is not one either. A
+// command this function reads has only spaces and tabs between its words, as parseHistory leaves
+// a history undecided for any other whitespace, see cmdSplittable.
+func revisionCreates(cmd string) bool {
+	words := strings.Fields(cmd)
+	if !(len(words) >= 2 && words[1] == "create") &&
+		!(len(words) >= 3 && words[1] == "env" && words[2] == "create") {
+		return false
+	}
+	cmd = strings.TrimSpace(cmd)
+	last, previous, ended := -1, -1, 0
+	for end := 0; end <= len(cmd); end++ {
+		if end < len(cmd) && cmd[end] != ' ' && cmd[end] != '\t' {
+			if cmd[end] == '/' || cmd[end] == '\\' {
+				previous, last = last, end
+			}
+			continue
+		}
+		if end == 0 || cmd[end-1] == ' ' || cmd[end-1] == '\t' {
+			continue
+		}
+		ended++
+		if ended > 1 && programToolAt(cmd, end, last, previous) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // programTool is the tool a program path names: its last path component, without `.exe` or
