@@ -112,8 +112,8 @@ func probeMemberDir(scope projectscan.ProjectScope, dir string, state *readerSta
 
 // relate sets the lock file's relationships from the manifests. Two members with one name are not
 // resolved. Each workspace member is matched to the one package record with no source and its
-// name and version. Each edge of a member's
-// record names a package the member declares, whose requirement and source select it
+// name and version, and a `path+` record of its name and version, which may be the member
+// itself, is not resolved. Each edge of a member's record names a package the member declares, whose requirement and source select it
 // (declarationsMatch): direct_root when the member is the root package,
 // otherwise direct_workspace, and every other package is indirect. The member's manifest gives
 // the package's dependency type from the tables that declare it. Where the manifests leave the
@@ -182,6 +182,16 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 		if version == "" || matches != 1 || isMember[match] {
 			unresolved()
 			return
+		}
+		// A `path+` record of the member's name and version may name the member itself, which
+		// Cargo merges with its record when the path is the member's directory
+		// (resolver/encode.rs), so it is not resolved.
+		for _, candidate := range byName[manifest.name] {
+			if records[candidate].hasSource && records[candidate].source.Path &&
+				records[candidate].version == version {
+				unresolved()
+				return
+			}
 		}
 		isMember[match], memberRecords[index] = true, match
 	}

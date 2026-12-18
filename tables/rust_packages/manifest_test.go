@@ -1803,3 +1803,17 @@ func TestManifestStructsWrittenAsArrays(t *testing.T) {
 		t.Errorf("a profile written as an array: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
 	}
 }
+
+// TestAPathRecordOfAMemberIsNotResolved: a `path+` record with a workspace member's name and
+// version may be the member itself, which Cargo merges with the member's record, so the
+// relationships are not established rather than the record listed as a complete indirect
+// dependency.
+func TestAPathRecordOfAMemberIsNotResolved(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "0.1.0", ""),
+		lockPackage("app", "0.1.0", "path+file:///home/alice/project"))
+	lock, got := related(t, lockData, memoryReader(map[string]string{
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"}, nil, 100))
+	if lock.related || len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("related = %v, rows = %v, findings = %v, want unresolved", lock.related, got, lock.manifestFindings)
+	}
+}
