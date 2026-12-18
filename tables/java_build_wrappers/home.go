@@ -301,7 +301,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 			}
 		}
 	} else {
-		ok, markerUndecided, stored := scan.gradleMarker(name, hashRel)
+		ok, markerUndecided, stored, refused := scan.gradleMarker(name, hashRel)
 		if scan.stopped {
 			return
 		}
@@ -319,7 +319,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		// so that decides an undecided marker, or one in another zipStorePath.
 		rejected := listed && (len(dirs) != 1 || !launcher && !content.launcherUndecided)
 		switch {
-		case !ok && !markerUndecided && (stored || rejected):
+		case refused, !ok && !markerUndecided && (stored || rejected):
 			unsure = undecided
 			undecided = false
 		case !ok && !markerUndecided:
@@ -473,10 +473,14 @@ func gradleFileName(entry, name string) (string, bool) {
 // may be unable to open for writing or lock. A marker that counts and cannot be inspected leaves installed undecided as well,
 // even beside a regular one, as Gradle opens only the one its URL names. stored is set when a
 // lock or a marker that counts, of any type or one that cannot be inspected, is in the
-// directory, which shows that Gradle keeps its archive and marker there.
-func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, stored bool) {
+// directory, which shows that Gradle keeps its archive and marker there. refused is set when the
+// only lock is a directory, which RandomAccessFile refuses to open on every platform (handleOpen
+// on Unix, CreateFileW without FILE_FLAG_BACKUP_SEMANTICS on Windows), so Gradle stops there
+// whatever the directory holds.
+func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, stored, refused bool) {
 	var lock []string
 	lockUndecided, regularLock := false, false
+	locks, dirLocks := 0, 0
 	markers, undecided := scan.fileNamed(hashRel, func(entries []string) {
 		for _, entry := range entries {
 			base, found := cutSuffixFold(entry, ".lck")
@@ -491,12 +495,18 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, store
 			regular := found && mode.IsRegular()
 			// Gradle opens the lock with RandomAccessFile(lockFile, "rw"), locks it, and stops
 			// when either fails. A lock with no owner write bit, or one that is not a regular
-			// file, such as a FIFO or a directory, may be one it cannot open or lock, depending on
-			// the account, its ACLs and the platform, so it is undecided rather than reusable. A
-			// directory beside the distribution's directory is a second directory, which decides
-			// installed 0 anyway.
+			// file, such as a FIFO, may be one it cannot open or lock, depending on the account,
+			// its ACLs and the platform, so it is undecided rather than reusable. A directory is
+			// never opened, which decides installed 0 when it is the only lock. Beside another
+			// lock it is undecided as well, as another URL's lock and marker can still count.
 			if found && (!regular || mode.Perm()&0o200 == 0) {
 				regular, unsure = false, true
+			}
+			if found || unsure {
+				locks++
+			}
+			if found && mode.IsDir() {
+				dirLocks++
 			}
 			stored = stored || found || unsure
 			lockUndecided = lockUndecided || unsure
@@ -535,10 +545,11 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, store
 		stored = true
 		return mode.IsRegular()
 	})
+	refused = locks == 1 && dirLocks == 1
 	if undecided || (lockUndecided || len(lock) > 1 && markers < len(lock)) && markers > 0 {
-		return false, true, stored
+		return false, true, stored, refused
 	}
-	return markers > 0, false, stored
+	return markers > 0, false, stored, refused
 }
 
 // cutSuffixFold is strings.CutSuffix with the suffix matched in any case.

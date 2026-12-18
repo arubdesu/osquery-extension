@@ -1158,6 +1158,34 @@ func TestALayoutGradleRejectsDecidesAnUndecidedMarker(t *testing.T) {
 	}
 }
 
+// TestADirectoryGradleLockFails: RandomAccessFile(lockFile, "rw") refuses a directory on every
+// platform, so with a directory as the only lock Gradle stops before it checks the marker or the
+// layout, and the URL directory is installed 0 whatever it holds: a marker and nothing else, a
+// launcher inside the lock, or the distribution's directory beside it. Beside a regular lock it
+// is undecided, as the other URL's marker can still count.
+func TestADirectoryGradleLockFails(t *testing.T) {
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{
+		g + "aaa111/gradle-8.5-bin.zip.ok":  "",
+		g + "aaa111/gradle-8.5-bin.zip.lck": "/",
+		g + "bbb222/gradle-8.5-bin.zip.ok":  "",
+		g + "ccc333/gradle-8.5-bin.zip.ok":  "",
+		g + "ccc333/gradle-8.5-bin.zip.lck": "/",
+		g + "ddd444/gradle-8.5-bin.zip.ok":  "",
+		g + "ddd444/gradle-8.5-bin.zip.lck": "/",
+		g + "ddd444/gradle-8.5-bin.tar.ok":  "",
+		g + "ddd444/gradle-8.5-bin.tar.lck": "",
+	}
+	maps.Copy(layout, gradleLib(t, g+"bbb222/gradle-8.5-bin.zip.lck", "8.5", "8.5"))
+	maps.Copy(layout, gradleLib(t, g+"ccc333/gradle-8.5", "8.5", "8.5"))
+	maps.Copy(layout, gradleLib(t, g+"ddd444/gradle-8.5-bin.zip.lck", "8.5", "8.5"))
+	got, found := homeRows(t, layout, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111 0 1,bbb222 0 1,ccc333 0 1,ddd444  0" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestMavenHashSelectsTheScript: only-mvnw.cmd names a URL directory with 64 hex digits and reuses
 // it whenever it is a directory, and the only-script mvnw and the jar name theirs with at most 8,
 // so every 64-digit directory is installed whatever it holds, and a bin directory beside lib with
