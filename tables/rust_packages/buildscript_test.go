@@ -715,6 +715,44 @@ func TestAnExtractionOnOtherStorageIsNotRead(t *testing.T) {
 	}
 }
 
+// TestARefusedCargoHomeWithholdsAndCounts: a .cargo the storage checks refuse, in a cloud storage
+// provider's folder or on a network filesystem the home is not on, is not read, so every package
+// it would be read for is withheld and counted, while a home with no .cargo marks nothing, as it
+// holds no extraction.
+func TestARefusedCargoHomeWithholdsAndCounts(t *testing.T) {
+	for _, refusal := range []string{"cloud", "network", "absent"} {
+		home := t.TempDir()
+		if refusal != "absent" {
+			extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+				cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+		}
+		saved := seams
+		seams.UnderCloudStorage = func(rel string) bool { return refusal == "cloud" && rel == cargoHomeDir }
+		seams.ProbeProject = func(base, rel string) error {
+			if refusal == "network" && rel == cargoHomeDir {
+				return fsscan.ErrNetworkFilesystem
+			}
+			return saved.ProbeProject(base, rel)
+		}
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"), registryPackage("other", "1.0.0"))))
+		readBuildManifests(testScope(home, 100), &lock)
+		seams = saved
+		withheld := refusal != "absent"
+		want := []projectscan.Warning(nil)
+		if withheld {
+			want = []projectscan.Warning{{Code: warnBuildManifestsUnread, Count: 2}}
+		}
+		for _, entry := range lock.Entries {
+			if entry.BuildKnown || entry.buildWithheld != withheld {
+				t.Errorf("%s: entry = %+v, want withheld %v", refusal, entry, withheld)
+			}
+		}
+		if fmt.Sprint(lock.manifestFindings) != fmt.Sprint(want) {
+			t.Errorf("%s: findings = %v, want %v", refusal, lock.manifestFindings, want)
+		}
+	}
+}
+
 // TestAnEarlierCopyReextractedDuringTheLaterReadWithholds: both copies say no build script when
 // each is read, but the sparse copy is extracted again with one while the git copy is read, so the
 // copies on disk differ. The sparse copy's `.cargo-ok` is checked again after the git copy is

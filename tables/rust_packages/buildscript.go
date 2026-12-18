@@ -77,10 +77,11 @@ const (
 // maxPackageManifests packages are read, in the entries' order. Each entry past the cap, left
 // unread once the budget stops the reads, or whose verdict is buildWithheld, is marked
 // buildWithheld and counted in one finding, which has the cap only when an entry was past it. A
-// .cargo the storage checks refuse is not read, and an extraction directory they refuse is
-// buildWithheld.
+// .cargo the storage checks refuse is not read, and every entry it would have been read for is
+// buildWithheld, as is an extraction directory they refuse. A .cargo that is absent is not read
+// and marks nothing, as it holds no extraction.
 func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
-	probed, readable, halted, pastCap := false, false, false, false
+	probed, readable, absent, halted, pastCap := false, false, false, false, false
 	read, withheld := 0, 0
 	withhold := func(entry *lockEntry) {
 		entry.buildWithheld = true
@@ -107,10 +108,15 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 				withhold(entry)
 				continue
 			}
-			readable = cargoHomeReadable(scope)
+			readable, absent = cargoHomeReadable(scope)
+		}
+		if absent {
+			return
 		}
 		if !readable {
-			return
+			halted = true
+			withhold(entry)
+			continue
 		}
 		read++
 		verdict, stopped := packageBuildVerdict(scope, dirs, entry.Name, entry.Version)
@@ -131,18 +137,23 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 }
 
 // cargoHomeReadable reports whether the storage checks pass the home's .cargo, as installedRows
-// probes it: not in a cloud storage provider's folder, and on the home's own kind of storage.
-func cargoHomeReadable(scope projectscan.ProjectScope) bool {
+// probes it: not in a cloud storage provider's folder, and on the home's own kind of storage. It
+// reports absent, and not readable, when there is no .cargo directory, as installedRows finds one
+// absent.
+func cargoHomeReadable(scope projectscan.ProjectScope) (readable, absent bool) {
 	if seams.UnderCloudStorage(cargoHomeDir) {
-		return false
+		return false, false
 	}
-	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, cargoHomeDir)); storage {
-	case fsscan.ClassNone, fsscan.ClassRefusedPath:
-		return storage == fsscan.ClassNone
-	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
-		return storage == scope.Storage
+	probe := seams.ProbeProject(scope.Home, cargoHomeDir)
+	switch storage := fsscan.ClassifyError(probe); {
+	case storage == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe):
+		return false, true
+	case storage == fsscan.ClassNone:
+		return true, false
+	case storage == fsscan.ClassNetworkFilesystem, storage == fsscan.ClassUserspaceFilesystem:
+		return storage == scope.Storage, false
 	}
-	return false
+	return false, false
 }
 
 // packageBuildVerdict reads one package's extracted source in each of dirs that has a
