@@ -1336,8 +1336,12 @@ var defaultsChannels = map[string]bool{"https://repo.anaconda.com/pkgs/main": tr
 // (PackageInfo::long_str and to_json in libmamba/src/specs/package_info.cpp at mamba 2.10.0), which
 // mamba 2 writes without the subdir, such as `conda-forge` (Channel::id in
 // libmamba/src/specs/channel.cpp), and mamba 1 with it, so a line of a revision with libmamba's
-// version marker, libmambaRevision, matches the record's channel exactly, or the channel and
-// `/<subdir>`. conda writes the channel's canonical name and `/<subdir>` (PackageRecord.dist_str in
+// version marker, libmambaRevision, matches the record's channel exactly when the channel has no
+// `/`, or the channel and `/<subdir>`. A channel with a `/`, such as `conda-forge/label/dev`,
+// `pkgs/main` or a URL, is not matched exactly, as any `/` before `::` may state a subdir, and
+// MTransaction::execute writes the channel's platform URL in the history line
+// (libmamba/src/core/transaction.cpp at mamba 2.10.0), so the text alone does not say the line is
+// for the record's platform. conda writes the channel's canonical name and `/<subdir>` (PackageRecord.dist_str in
 // conda/models/records.py at 26.11.0, since conda 4.8.1), and the canonical name is the channel's
 // URL for a channel that is no name under conda's configuration (Channel.canonical_name in
 // conda/models/channel.py), so a line of any other revision matches exactly `<channel>/<subdir>`,
@@ -1351,7 +1355,7 @@ func historyNamesRecord(text, channel, subdir string, libmambaRevision bool) boo
 	if channel == "" || subdir == "" {
 		return false
 	}
-	if text == channel+"/"+subdir || (libmambaRevision && text == channel) {
+	if text == channel+"/"+subdir || (libmambaRevision && text == channel && !strings.Contains(text, "/")) {
 		return true
 	}
 	if name, below := strings.CutPrefix(channel, condaAliasPrefix); below && name != "" &&

@@ -1036,6 +1036,12 @@ func TestAHistoryLineNotNamingTheRecordIsCounted(t *testing.T) {
 		{"https://repo.example.com/conda-forge", "+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location  0"},
 		{"https://conda.anaconda.org/conda-forge/label/dev", "+conda-forge/label/dev/osx-arm64::demo-1.0-0",
 			"demo@1.0 home_location mamba 1"},
+		// A channel with a `/` is not matched exactly, as the line may be for another platform.
+		{"conda-forge/label/dev", "+conda-forge/label/dev::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"pkgs/main", "+pkgs/main::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"https://repo.example.com/conda-forge", "+https://repo.example.com/conda-forge::demo-1.0-0",
+			"demo@1.0 home_location  0"},
+		{"conda-forge/label/dev", "+conda-forge/label/dev/osx-arm64::demo-1.0-0", "demo@1.0 home_location mamba 1"},
 	} {
 		env := filepath.Join(home, ".conda", "envs", "e")
 		if err := os.RemoveAll(env); err != nil {
