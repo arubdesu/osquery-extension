@@ -1,0 +1,248 @@
+package python_project_packages
+
+import "bytes"
+
+// tomlDatetimes reads a TOML document key by key and value by value, as tomlValueScan follows it,
+// and returns the offset of the first bare date-time value whose offset the tools refuse
+// (tomlOffsetRefused), or -1, and, when leapSeconds is set, a copy of data in which each bare
+// local time or date-time with seconds 60 has seconds 59 (tomlLeapSecond), or nil when there is
+// none.
+//
+// The decoder, BurntSushi/toml v1.6.0, parses a date-time with Go's time package, which takes an
+// offset hour up to 24 and a minute up to 60 and refuses a second of 60. Every tool this table
+// reads TOML for refuses that offset: uv 0.13.14's toml_datetime 1.1.3 (`Datetime::from_str`),
+// Poetry 2.5.3's tomllib or tomli (`RE_DATETIME`), and pipenv's vendored tomlkit 0.15.0
+// (`RFC_3339_LOOSE`) and its tomllib fallback. A second of 60 is refused by tomllib, tomli and
+// tomlkit, through Python's `datetime`, so the decoder already refuses it in poetry.lock and the
+// Pipfile, but toml_datetime takes it as a leap second, so uv.lock is decoded from the copy. No
+// column reports a date or time, so the copy decodes to the rows uv reads.
+//
+// It runs after tomlLimits, which bounds the nesting it follows, reads the document once and
+// copies it at most once. Only a value, never a string, comment, key or header, is read or
+// changed. It stops at the first expression it cannot follow, which the decoder then refuses.
+func tomlDatetimes(data []byte, leapSeconds bool) (refused int, copied []byte) {
+	scan := tomlValueScan{data: data, refused: -1, leapSeconds: leapSeconds && bytes.Contains(data, []byte(":60"))}
+	for {
+		scan.blank()
+		if scan.pos >= len(data) {
+			break
+		}
+		if data[scan.pos] == '[' {
+			array := scan.pos+1 < len(data) && data[scan.pos+1] == '['
+			scan.pos++
+			if array {
+				scan.pos++
+			}
+			if !scan.key() || !scan.expect(']') || array && !scan.expect(']') {
+				break
+			}
+			continue
+		}
+		if !scan.key() || !scan.expect('=') || !scan.value() {
+			break
+		}
+	}
+	return scan.refused, scan.copied
+}
+
+// tomlValueScan is the state of one tomlDatetimes: the document, the offset read up to, the
+// offset of the first refused date-time offset, whether leap seconds are rewritten, and the copy
+// they are rewritten in, made at the first one.
+type tomlValueScan struct {
+	data        []byte
+	pos         int
+	refused     int
+	leapSeconds bool
+	copied      []byte
+}
+
+// key skips a key or table header name: bare or quoted parts joined by dots, with spaces and tabs
+// around each dot. A bare part runs to the next byte that cannot be in one, so every bare key the
+// decoder takes is followed.
+func (scan *tomlValueScan) key() bool {
+	for {
+		scan.space()
+		if scan.pos >= len(scan.data) {
+			return false
+		}
+		start := scan.pos
+		if quote := scan.data[start]; quote == '"' || quote == '\'' {
+			end := skipTOMLString(scan.data, start)
+			if end >= len(scan.data) || end == start || scan.data[end] != quote {
+				return false
+			}
+			scan.pos = end + 1
+		} else {
+			for scan.pos < len(scan.data) && bytes.IndexByte([]byte(" \t\r\n=.[]{}\"'#,"), scan.data[scan.pos]) < 0 {
+				scan.pos++
+			}
+			if scan.pos == start {
+				return false
+			}
+		}
+		scan.space()
+		if scan.pos >= len(scan.data) || scan.data[scan.pos] != '.' {
+			return true
+		}
+		scan.pos++
+	}
+}
+
+// value skips one value: a string, an array or inline table read element by element, or a bare
+// number, boolean, date or time, which is checked by tomlOffsetRefused and tomlLeapSecond.
+func (scan *tomlValueScan) value() bool {
+	scan.space()
+	start := scan.pos
+	if start >= len(scan.data) {
+		return false
+	}
+	switch scan.data[start] {
+	case '"', '\'':
+		scan.pos = skipTOMLString(scan.data, start) + 1
+		return true
+	case '[':
+		scan.pos++
+		for {
+			scan.blank()
+			if scan.pos >= len(scan.data) {
+				return false
+			}
+			if scan.data[scan.pos] == ']' {
+				scan.pos++
+				return true
+			}
+			if !scan.value() {
+				return false
+			}
+			scan.blank()
+			if scan.pos < len(scan.data) && scan.data[scan.pos] == ',' {
+				scan.pos++
+			}
+		}
+	case '{':
+		scan.pos++
+		for {
+			scan.blank()
+			if scan.pos >= len(scan.data) {
+				return false
+			}
+			if scan.data[scan.pos] == '}' {
+				scan.pos++
+				return true
+			}
+			if !scan.key() || !scan.expect('=') || !scan.value() {
+				return false
+			}
+			scan.blank()
+			if scan.pos < len(scan.data) && scan.data[scan.pos] == ',' {
+				scan.pos++
+			}
+		}
+	}
+	// A bare value. A date or time runs on through spaces, as tomlDecodeBytes reads one.
+	end := start
+	if tomlDatetime(scan.data[start:]) {
+		for end < len(scan.data) && (scan.data[end] >= '0' && scan.data[end] <= '9' ||
+			bytes.IndexByte([]byte("-:Tt .Zz+"), scan.data[end]) >= 0) {
+			end++
+		}
+	}
+	for end < len(scan.data) && bytes.IndexByte([]byte(" \t\r\n,]}#"), scan.data[end]) < 0 {
+		end++
+	}
+	if end == start {
+		return false
+	}
+	token := scan.data[start:end]
+	if scan.refused < 0 && tomlOffsetRefused(token) {
+		scan.refused = start
+	}
+	if scan.leapSeconds {
+		if at := tomlLeapSecond(token); at >= 0 {
+			if scan.copied == nil {
+				scan.copied = bytes.Clone(scan.data)
+			}
+			scan.copied[start+at], scan.copied[start+at+1] = '5', '9'
+		}
+	}
+	scan.pos = end
+	return true
+}
+
+// expect skips spaces and tabs and then want, and reports whether it was there.
+func (scan *tomlValueScan) expect(want byte) bool {
+	scan.space()
+	if scan.pos >= len(scan.data) || scan.data[scan.pos] != want {
+		return false
+	}
+	scan.pos++
+	return true
+}
+
+// space skips spaces and tabs, the white space inside a line.
+func (scan *tomlValueScan) space() {
+	for scan.pos < len(scan.data) && (scan.data[scan.pos] == ' ' || scan.data[scan.pos] == '\t') {
+		scan.pos++
+	}
+}
+
+// blank skips white space, line ends and comments, which may come between expressions, array
+// elements and, in TOML 1.1, inline table entries.
+func (scan *tomlValueScan) blank() {
+	for scan.pos < len(scan.data) {
+		switch scan.data[scan.pos] {
+		case ' ', '\t', '\r', '\n':
+			scan.pos++
+		case '#':
+			for scan.pos < len(scan.data) && scan.data[scan.pos] != '\n' {
+				scan.pos++
+			}
+		default:
+			return
+		}
+	}
+}
+
+// tomlOffsetRefused reports whether a bare date-time value has an offset hour past 23 or minute
+// past 59, which toml_datetime, tomllib, tomli and tomlkit refuse and Go's time package takes.
+func tomlOffsetRefused(token []byte) bool {
+	token = bytes.TrimRight(token, " ")
+	length := len(token)
+	if !tomlDatetime(token) || length < 6 || (token[length-6] != '+' && token[length-6] != '-') ||
+		token[length-3] != ':' {
+		return false
+	}
+	hours, minutes := token[length-5:length-3], token[length-2:]
+	return string(hours) > "23" || string(minutes) > "59"
+}
+
+// tomlLeapSecond returns the offset in token of the seconds of a bare local time or date-time
+// whose seconds are 60, or -1: `HH:MM:60` or `YYYY-MM-DD` and `T`, `t` or a space and then
+// `HH:MM:60`, each followed by nothing, a fraction or an offset.
+func tomlLeapSecond(token []byte) int {
+	token = bytes.TrimRight(token, " ")
+	seconds := 6
+	if len(token) > 10 && token[4] == '-' {
+		if token[7] != '-' || bytes.IndexByte([]byte("Tt "), token[10]) < 0 ||
+			!tomlDigits(token[:4]) || !tomlDigits(token[5:7]) || !tomlDigits(token[8:10]) {
+			return -1
+		}
+		token, seconds = token[11:], 17
+	}
+	if len(token) < 8 || token[2] != ':' || token[5] != ':' || !tomlDigits(token[:2]) ||
+		!tomlDigits(token[3:5]) || string(token[6:8]) != "60" ||
+		len(token) > 8 && bytes.IndexByte([]byte(".Zz+-"), token[8]) < 0 {
+		return -1
+	}
+	return seconds
+}
+
+// tomlDigits reports whether every byte of field is an ASCII digit.
+func tomlDigits(field []byte) bool {
+	for _, char := range field {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}

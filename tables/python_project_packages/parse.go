@@ -1320,17 +1320,19 @@ func skipTOMLString(data []byte, index int) int {
 }
 
 // decodeTOML checks a TOML lock file's nesting, value count and estimated decode allocation and
-// decodes it into a generic document, or returns the result that refuses it: not TOML is
-// malformed, with the line of the first syntax error, a number past the decoder's range is
-// NumberUnreadable, and a file past a pre-scan limit or the estimate is TooManyValues.
+// decodes it into a generic document, or returns the result that refuses it: not TOML, or a
+// date-time offset the tools refuse (tomlDatetimes), is malformed, with the line of the first
+// syntax error or of that value, a number past the decoder's range is NumberUnreadable, and a
+// file past a pre-scan limit or the estimate is TooManyValues. A second of 60 is refused, as
+// Python's tomllib, tomli and tomlkit refuse it.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
-	document, _, refused, ok := decodeTOMLKeys(data)
+	document, _, refused, ok := decodeTOMLKeys(data, false)
 	return document, refused, ok
 }
 
 // decodeTOMLKeys is decodeTOML that also returns the decoder's metadata, whose key list is in
-// document order.
-func decodeTOMLKeys(data []byte) (map[string]any, toml.MetaData, parseResult, bool) {
+// document order, and, when leapSeconds is set, reads a second of 60 as uv's toml_datetime does.
+func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaData, parseResult, bool) {
 	// uv, Poetry and pipenv read the file as UTF-8 and refuse other bytes, which a UTF-16 byte
 	// order mark is. The decoder reads past a leading UTF-8 mark (`parser.parse`), as uv's TOML
 	// lexer does, so the scans start where it does, and a table header after the mark is at the
@@ -1350,11 +1352,28 @@ func decodeTOMLKeys(data []byte) (map[string]any, toml.MetaData, parseResult, bo
 	if limit := tomlLimits(scanned); limit != 0 {
 		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: limit}, false
 	}
-	if tomlDecodeBytes(scanned) > maxTOMLDecodeBytes {
+	cost := tomlDecodeBytes(scanned)
+	if cost > maxTOMLDecodeBytes {
 		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
 	}
+	// The decoder takes an offset hour of 24 and a minute of 60, which every tool refuses, and,
+	// for uv.lock, refuses a leap second that uv takes, so it reads a copy where such a second is
+	// 59, which costs one more copy of the file. The mark, if any, is left off the copy, as the
+	// decoder skips it.
+	refusedAt, copied := tomlDatetimes(scanned, leapSeconds)
+	source := data
+	if copied != nil {
+		if cost+len(scanned) > maxTOMLDecodeBytes {
+			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
+		}
+		source = copied
+	}
+	refusedLine := 0
+	if refusedAt >= 0 {
+		refusedLine = 1 + bytes.Count(scanned[:refusedAt], []byte("\n"))
+	}
 	var document map[string]any
-	meta, err := toml.Decode(string(data), &document)
+	meta, err := toml.Decode(string(source), &document)
 	if err != nil {
 		result := parseResult{Malformed: true}
 		var parseErr toml.ParseError
@@ -1373,7 +1392,19 @@ func decodeTOMLKeys(data []byte) (map[string]any, toml.MetaData, parseResult, bo
 				result.Malformed, result.NumberUnreadable = false, true
 			}
 		}
+		// A refused offset before the error, or before a number the decoder cannot read, is one
+		// the tool refuses the file at.
+		if refusedLine > 0 && (result.ErrorLine == 0 || refusedLine < result.ErrorLine || result.NumberUnreadable) {
+			line := refusedLine
+			if result.ErrorLine > 0 {
+				line = min(line, result.ErrorLine)
+			}
+			result = parseResult{Malformed: true, ErrorLine: line}
+		}
 		return nil, meta, result, false
+	}
+	if refusedLine > 0 {
+		return nil, meta, parseResult{Malformed: true, ErrorLine: refusedLine}, false
 	}
 	return document, meta, parseResult{}, true
 }
