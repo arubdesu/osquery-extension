@@ -357,9 +357,10 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 			capped, lock.manifestFindings, maxPackageManifests)
 	}
 	// The probe, then the sparse copy's directory probe, its `.cargo-ok` identity, its bytes,
-	// Cargo.toml and the identity again, and the git copy's directory probe.
+	// Cargo.toml and the identity again, the git copy's directory probe, and the sparse copy's
+	// identity checked again after it.
 	lock = parseCargo([]byte(cargoLock(records[:3]...)))
-	readBuildManifests(testScope(home, 7), &lock)
+	readBuildManifests(testScope(home, 8), &lock)
 	if !lock.Entries[0].BuildKnown || lock.Entries[1].BuildKnown || !lock.Entries[1].buildWithheld ||
 		!lock.Entries[2].buildWithheld || len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 2}) {
@@ -372,9 +373,9 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		t.Errorf("no budget: %+v, findings = %v, want both counted", lock.Entries, lock.manifestFindings)
 	}
 	// A budget that runs out on the last package the cap allows reads one package fewer than the
-	// cap, so the count has no limit. With only git copies each package takes six budget checks:
-	// the sparse directory probe, and the git directory probe, its `.cargo-ok` identity, its bytes,
-	// Cargo.toml and the identity again.
+	// cap, so the count has no limit. With only git copies each package takes seven budget checks:
+	// the sparse directory probe, the git directory probe, its `.cargo-ok` identity, its bytes,
+	// Cargo.toml and the identity again, and the sparse copy's absence checked again.
 	gitHome := t.TempDir()
 	for index := range maxPackageManifests {
 		name := fmt.Sprintf("p%03d", index)
@@ -382,7 +383,7 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 			cargoManifestFile: generated("[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nbuild = false\n")})
 	}
 	lock = parseCargo([]byte(cargoLock(records[:maxPackageManifests]...)))
-	readBuildManifests(testScope(gitHome, 1+6*(maxPackageManifests-1)), &lock)
+	readBuildManifests(testScope(gitHome, 1+7*(maxPackageManifests-1)), &lock)
 	if len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 1}) {
 		t.Errorf("a budget out on the last package: findings = %v, want one counted with no limit",
