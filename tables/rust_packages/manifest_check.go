@@ -350,7 +350,8 @@ func featureOnItself(lists map[string][]string) bool {
 // as Cargo validates them. A setting of a type TomlProfile's deserializer refuses, such as
 // `codegen-units = "8"`, `lto = 1`, `strip = []`, `debug = 3` or `opt-level = false`, is
 // malformed, and a value of the type outside the ones this table takes is not resolved. A custom
-// profile, `inherits`, a package or build-override profile and any other key are not resolved.
+// profile, `inherits`, a package or build-override profile and any other key are not resolved,
+// and a custom profile's settings are checked the same way, so a refused type there is malformed.
 func checkProfiles(value any) manifestVerdict {
 	// TomlProfiles is a derived newtype struct, and each profile a derived TomlProfile.
 	profiles, verdict := structTable(value)
@@ -417,8 +418,9 @@ func checkProfiles(value any) manifestVerdict {
 		switch name {
 		case "dev", "release", "test", "bench":
 		default:
+			// A custom profile is a TomlProfile too, so its settings are checked for the types
+			// Cargo's deserializer refuses, while the profile itself stays unresolved.
 			verdict = worse(verdict, manifestUnresolved)
-			continue
 		}
 		settings, profileVerdict := structTable(profile)
 		if profileVerdict == manifestMalformed {
