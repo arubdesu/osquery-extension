@@ -99,6 +99,9 @@ func parseURL(raw string, gradle bool) distributionURL {
 	scheme, rest, found := strings.Cut(raw, ":")
 	if !found || scheme == "" || !onlyChars(scheme, schemeChars) || !isLetter(scheme[0]) {
 		// No scheme: the wrappers resolve the value as a path beside the properties file.
+		if gradle {
+			result.segment, result.parsed = relativeArchive(raw)
+		}
 		return result
 	}
 	authority, hasAuthority := "", strings.HasPrefix(rest, "//")
@@ -186,6 +189,24 @@ func decodeEscapes(text string) string {
 		decoded = append(decoded, text[index])
 	}
 	return string(decoded)
+}
+
+// relativeArchive returns the file name Gradle takes from a distributionUrl with no scheme, which
+// WrapperDistributionUrlConverter resolves as new File(dir, getSchemeSpecificPart()).toURI(), and
+// whether one is taken. Only a path of characters java.net.URI accepts in a relative path and
+// File.toURI writes back as they are is read: no %, which getSchemeSpecificPart decodes, no ?,
+// which would join the file name, no #, no :, which java.net.URI reads as ending a scheme, no
+// leading //, which starts an authority, and no trailing /, after which the name depends on
+// whether the path is a directory. The hash is not derived, as it covers the absolute path.
+func relativeArchive(raw string) (string, bool) {
+	if !onlyChars(raw, pathChars) || strings.Contains(raw, ":") || strings.HasPrefix(raw, "//") {
+		return "", false
+	}
+	segment := raw[strings.LastIndex(raw, "/")+1:]
+	if segment == "" || segment == "." || segment == ".." {
+		return "", false
+	}
+	return segment, true
 }
 
 // lastSegmentStart is where the last segment of a path onlyCharsOrEscapes accepted starts, after

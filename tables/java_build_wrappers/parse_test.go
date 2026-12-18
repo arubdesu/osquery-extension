@@ -131,7 +131,14 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 		"closing bracket in a name":     {raw: "https://a]b/gradle-8.5-bin.zip", hierarchical: true},
 		"IPv6 with a group of 5 digits": {raw: "https://[::12345]/gradle-8.5-bin.zip", hierarchical: true},
 		"space":                         {raw: "https://corp.example.com/a b/gradle-8.5-bin.zip", hierarchical: true},
-		"relative path":                 {raw: "../dists/gradle-8.5-bin.zip"},
+		// Gradle resolves a value with no scheme as a file beside the properties file.
+		"relative path":              {raw: "../dists/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip"},
+		"relative path with a colon": {raw: "../a:b/gradle-8.5-bin.zip"},
+		"relative path with a slash": {raw: "../dists/gradle-8.5-bin.zip/"},
+		"relative path with a query": {raw: "../dists/gradle-8.5-bin.zip?x=1"},
+		"relative path with escapes": {raw: "../dists%2Fgradle-8.5-bin.zip"},
+		"relative path with //":      {raw: "//dists/gradle-8.5-bin.zip"},
+		"relative path ending in ..": {raw: "dists/.."},
 		// getPath reads the path of a URL with no authority.
 		"file URL has no host":   {raw: "file:///opt/gradle-8.5-bin.zip", segment: "gradle-8.5-bin.zip"},
 		"two @ in authority":     {raw: "https://a@b@corp.example.com/x.zip", segment: "x.zip", credential: true, hierarchical: true},
@@ -827,6 +834,18 @@ func TestMavenURLWithoutAFileName(t *testing.T) {
 	if entry := parseGradle([]byte("distributionUrl=https://h.example.com/gradle-8.5-bin.zip%00\n")).Value.entry; entry.Version != "" ||
 		entry.DistributionName != "" {
 		t.Errorf("gradle NUL: got %+v", entry)
+	}
+}
+
+// TestRelativeGradleURL: Gradle resolves a distributionUrl with no scheme beside the properties
+// file and names the distribution after its file name, so the version and name are reported, and
+// the hash, which covers the absolute path, is counted in values_dropped.
+func TestRelativeGradleURL(t *testing.T) {
+	parsedFile := parseGradle([]byte("distributionUrl=../dists/gradle-8.5-bin.zip\n"))
+	entry := parsedFile.Value.entry
+	if entry.Version != "8.5" || entry.DistributionType != typeBin || entry.DistributionName != "gradle-8.5-bin" ||
+		entry.Hash != "" || entry.Host != "" || findingCodes(parsedFile)[warnValuesDropped] != 1 {
+		t.Errorf("got %+v, findings %v", entry, parsedFile.Findings)
 	}
 }
 
