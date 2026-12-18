@@ -273,7 +273,14 @@ func parseCargo(data []byte) parseResult {
 	unread := result.recordsMissing()
 
 	records := make([]cargoRecord, 0, len(tables))
-	seen := make(map[string]struct{}, len(tables))
+	// recordIdentity is a record's package ID as Cargo compares it for duplicates, with its parts
+	// kept apart, since a TOML string may hold any character, NUL included. byURL marks the form
+	// urlIdentity gives, so a source as written and a parsed URL never compare equal.
+	type recordIdentity struct {
+		name, version, source string
+		hasSource, byURL      bool
+	}
+	seen := make(map[recordIdentity]struct{}, len(tables))
 	// sameKind counts, for each name, version and source kind, the records with a source, and
 	// undecided marks the ones with a record whose source is outside the allowlist. urlIdentity
 	// decides only whether rust-url parses two sources to one URL, not whether SourceId::cmp, after
@@ -286,8 +293,8 @@ func parseCargo(data []byte) parseResult {
 		}
 		// Cargo refuses two records with the same name, version and source, compared as written
 		// for a source in the allowlist, which is the only kind whose comparison is decided here.
-		identity := record.name + "\x00" + record.version + "\x00" + strconv.FormatBool(record.hasSource) +
-			"\x00" + record.sourceText
+		identity := recordIdentity{name: record.name, version: record.version, source: record.sourceText,
+			hasSource: record.hasSource}
 		if _, repeat := seen[identity]; repeat {
 			return parseResult{Malformed: true}
 		}
@@ -296,7 +303,8 @@ func parseCargo(data []byte) parseResult {
 		// second record with one is the same package ID too.
 		parsed, decided := urlIdentity(record.sourceText)
 		if record.hasSource && decided {
-			identity = record.name + "\x00" + record.version + "\x00url\x00" + parsed
+			identity = recordIdentity{name: record.name, version: record.version, source: parsed,
+				hasSource: true, byURL: true}
 			if _, repeat := seen[identity]; repeat {
 				return parseResult{Malformed: true}
 			}

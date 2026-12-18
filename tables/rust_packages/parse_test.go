@@ -84,6 +84,17 @@ func TestSources(t *testing.T) {
 	}
 }
 
+// TestRecordsWithNULInTheirNameOrVersionAreDistinct: Cargo compares a record's name, version and
+// source as separate fields, so two records whose parts would join to one text are not a repeat.
+func TestRecordsWithNULInTheirNameOrVersionAreDistinct(t *testing.T) {
+	result := parseText(cargoLock(registryPackage("idna", "1.0.3"),
+		"[[package]]\nname = \"ghost\"\nversion = \"bad\\u0000x\"\n\n",
+		"[[package]]\nname = \"ghost\\u0000bad\"\nversion = \"x\"\n\n"))
+	if _, found := entryNamed(result, "idna"); result.Malformed || !found {
+		t.Errorf("result = %+v, want idna listed and the file not malformed", result)
+	}
+}
+
 // TestSourcesCargoRefuses: a source with no `+`, a kind Cargo does not read, no URL scheme where
 // rust-url needs one, or an https URL with an empty host makes the file malformed, as does such a source in a dependency edge,
 // a `[replace]` target or a `[metadata]` key, and an edge whose third part is not in parentheses.
