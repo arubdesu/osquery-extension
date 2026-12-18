@@ -11,7 +11,6 @@ go_library(
         "discover.go",
         "parse.go",
         "precommit_hooks.go",
-        "tags.go",
         "values.go",
         "warnings.go",
     ],
