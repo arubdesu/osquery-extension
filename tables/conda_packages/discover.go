@@ -1191,8 +1191,11 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	if err != nil {
 		return leave([]row{diag(condaMetaDir, readFailure(err, 0))})
 	}
+	// conda-meta was there when it was probed, so a listing that finds it gone, or no longer a
+	// directory, means a package was unlinked meanwhile, as when the environment is removed, and
+	// the environment is not read as one with no packages.
 	if names == nil {
-		return leave(nil)
+		return leave([]row{diag(condaMetaDir, projectscan.Warning{Code: warnRecordsChanged, Count: 1})})
 	}
 	var findings []row
 	if truncated {

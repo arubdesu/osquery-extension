@@ -2180,3 +2180,40 @@ func TestAStopAfterAProbeIsAStop(t *testing.T) {
 			rows, stopped, calls)
 	}
 }
+
+// TestACondaMetaRemovedAfterItsProbeIsAFinding: a conda-meta found by the probe and gone when it
+// is listed, as when the environment is removed while it is read, is a finding rather than an
+// environment with no packages, and the other environment is still read.
+func TestACondaMetaRemovedAfterItsProbeIsAFinding(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	gone := filepath.Join(home, ".conda", "envs", "a")
+	kept := filepath.Join(home, ".conda", "envs", "b")
+	writeRecord(t, gone, "demo", "1.0", "0")
+	writeRecord(t, kept, "other", "1.0", "0")
+	metaRel := filepath.Join(".conda", "envs", "a", condaMetaDir)
+	removed := false
+	probeWith(t, func(root, rel string) error {
+		err := fsscan.ProbeProjectDir(root, rel)
+		if rel == metaRel && !removed {
+			removed = true
+			if removeErr := os.RemoveAll(filepath.Join(gone, condaMetaDir)); removeErr != nil {
+				t.Fatal(removeErr)
+			}
+		}
+		return err
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var listed, changed []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			listed = append(listed, r["package_name"]+" "+r["scan_complete"])
+		}
+		if strings.Contains(r["warning"], "added to or removed from this environment's conda-meta") {
+			changed = append(changed, r["project_path"])
+		}
+	}
+	if !removed || !reflect.DeepEqual(listed, []string{"other 1"}) || !reflect.DeepEqual(changed, []string{gone}) {
+		t.Errorf("listed %q, changed at %q, want other complete and the finding at %s", listed, changed, gone)
+	}
+}
