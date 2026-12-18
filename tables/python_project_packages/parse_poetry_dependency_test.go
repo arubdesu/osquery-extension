@@ -246,6 +246,22 @@ func TestPoetryRefusedExtraKeepsNoMarker(t *testing.T) {
 	}
 }
 
+// TestPoetryUncheckedURLKeepsMarker: `Requirement` may accept a URL outside the allowlist, such as
+// an ftp one, and build the marker before Poetry's URL handling, so the extra's marker forms make
+// a later package's marker with the other form of the same comparison unchecked (CodeRabbit).
+func TestPoetryUncheckedURLKeepsMarker(t *testing.T) {
+	for later, want := range map[string]int{`"a" in os_name`: 2, `"b" in os_name`: 1} {
+		lock := poetryLock("2.1",
+			poetryPackage("first", "1.0", `groups = ["main"]`,
+				`extras = {test = ['demo @ ftp://example.com/demo.tar.gz ; os_name in "a"']}`, "files = []"),
+			poetryPackage("second", "1.0", `groups = ["main"]`, `markers = '`+later+`'`, "files = []"))
+		result := parsePoetry([]byte(lock))
+		if result.Malformed || result.Unchecked != want || len(result.Entries) != 2 {
+			t.Errorf("%s: %+v, want both packages listed and %d unchecked", later, result, want)
+		}
+	}
+}
+
 // TestPoetryUnsureConstraintKeepsNoMarker: a constraint with a part that raises ValueError, after
 // a part only some releases read, fails in `parse_constraint` either way, before `Requirement`
 // builds the marker, so the requirement is unchecked and its marker's forms do not make a later

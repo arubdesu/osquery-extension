@@ -483,8 +483,16 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 		uri, _, _ := strings.Cut(text[pos:], " ")
 		scheme, _, plain := plainURL(uri, true)
 		pos += len(uri)
-		if skip(); !plain || (scheme != "http" && scheme != "https") ||
-			!strings.HasPrefix(text[pos:], ";") {
+		if skip(); !plain || (scheme != "http" && scheme != "https") {
+			// `Requirement` may pass a URL outside the allowlist and build the marker before
+			// Poetry's URL handling, so its forms are kept as if it were built, which can only
+			// flag a later marker the shared cache may answer from it, never miss one.
+			if marker, found := strings.CutPrefix(text[pos:], ";"); found {
+				poetryMarkerRead(marker, forms, true)
+			}
+			return poetryRequirementUnknown, true
+		}
+		if !strings.HasPrefix(text[pos:], ";") {
 			return poetryRequirementUnknown, true
 		}
 		marker := text[pos+1:]
