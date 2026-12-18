@@ -1319,6 +1319,22 @@ func TestARootEnvironmentReplacedByAFileIsReplaced(t *testing.T) {
 	}
 }
 
+// TestADirectoryReplacedByAFileWithItsInodeIsReplaced: a directory below root that is removed and
+// replaced by a regular file can have its inode reused, as ext4 does, and OpenBeneath opens the
+// file without error, so the file is a replacement although its device and inode are the ones
+// first opened. The first identity is taken from the file itself, as that reuse gives.
+func TestADirectoryReplacedByAFileWithItsInodeIsReplaced(t *testing.T) {
+	root := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(root, "conda-meta"), "x")
+	first, err := directoryIdentity(root, "conda-meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced, failure := reopened(root, "conda-meta", first); !replaced || failure != nil {
+		t.Errorf("replaced %v, failure %+v, want replaced", replaced, failure)
+	}
+}
+
 // TestAnOpenedEnvironmentHasAKey: an environment directory opened beneath its root has a key, on
 // Windows its volume serial number and file index, so identities finds it in one lookup. The same
 // directory has the same key, another directory another, and the same directory recorded once

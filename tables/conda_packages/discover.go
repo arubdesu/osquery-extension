@@ -1144,11 +1144,14 @@ func reopened(root, rel string, first directory) (replaced bool, failure *projec
 	again, err := directoryIdentity(root, rel)
 	switch {
 	case err == nil:
-		return !first.same(again), nil
+		// OpenBeneath opens a regular file without error, and a file put in place of a removed
+		// directory can reuse its inode, so it is replaced when it is no directory, whatever its
+		// identity.
+		return !again.info.IsDir() || !first.same(again), nil
 	case absent(err), fsscan.ClassifyError(err) == fsscan.ClassRefusedPath,
 		errors.Is(err, fsscan.ErrNotRegular):
-		// openRootDir gives ErrNotRegular for a root that is no longer a directory, which
-		// OpenBeneath opens and directoryIdentity returns, so both are a replacement.
+		// openRootDir gives ErrNotRegular for a root that is no longer a directory, so it is a
+		// replacement, as a regular file below root is.
 		return true, nil
 	}
 	warning := readFailure(err, 0)
