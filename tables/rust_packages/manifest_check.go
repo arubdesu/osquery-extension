@@ -324,9 +324,10 @@ func featureOnItself(lists map[string][]string) bool {
 // as Cargo validates them. A custom profile, `inherits`, a package or build-override profile and
 // any other key are not resolved.
 func checkProfiles(value any) manifestVerdict {
-	profiles, isTable := value.(map[string]any)
-	if !isTable {
-		return manifestMalformed
+	// TomlProfiles is a derived newtype struct, and each profile a derived TomlProfile.
+	profiles, verdict := structTable(value)
+	if profiles == nil {
+		return verdict
 	}
 	integer := func(low, high int64) func(any) bool {
 		return func(value any) bool {
@@ -362,7 +363,6 @@ func checkProfiles(value any) manifestVerdict {
 		"strip":           either(true, nil, "none", "debuginfo", "symbols"),
 		"split-debuginfo": oneOf("off", "packed", "unpacked"),
 	}
-	verdict := manifestRead
 	for name, profile := range profiles {
 		switch name {
 		case "dev", "release", "test", "bench":
@@ -370,10 +370,11 @@ func checkProfiles(value any) manifestVerdict {
 			verdict = worse(verdict, manifestUnresolved)
 			continue
 		}
-		settings, isTable := profile.(map[string]any)
-		if !isTable {
+		settings, profileVerdict := structTable(profile)
+		if profileVerdict == manifestMalformed {
 			return manifestMalformed
 		}
+		verdict = worse(verdict, profileVerdict)
 		for key, setting := range settings {
 			if check, known := checks[key]; known {
 				verdict = worse(verdict, check(setting))
@@ -383,6 +384,19 @@ func checkProfiles(value any) manifestVerdict {
 		}
 	}
 	return verdict
+}
+
+// structTable returns a value Cargo deserializes as a derived struct when it is a table, with
+// manifestRead. An array is manifestUnresolved, as isArray says, and any other value, which Cargo's
+// deserializer refuses, is manifestMalformed. Either way the table is nil.
+func structTable(value any) (map[string]any, manifestVerdict) {
+	if table, isTable := value.(map[string]any); isTable {
+		return table, manifestRead
+	}
+	if isArray(value) {
+		return nil, manifestUnresolved
+	}
+	return nil, manifestMalformed
 }
 
 // targetFields are the keys of a [lib] or [[bin]] table this table takes other than name.
@@ -395,11 +409,10 @@ var targetFields = map[string]valueCheck{
 // is_conflicting_artifact_name refuses, and seen holds the binary names before it, which Cargo
 // requires to be unique.
 func checkTarget(value any, lib bool, seen map[string]bool) manifestVerdict {
-	table, isTable := value.(map[string]any)
-	if !isTable {
-		return manifestMalformed
+	table, verdict := structTable(value)
+	if table == nil {
+		return verdict
 	}
-	verdict := manifestRead
 	for key, setting := range table {
 		if check, known := targetFields[key]; known {
 			verdict = worse(verdict, check(setting))

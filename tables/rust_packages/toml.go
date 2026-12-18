@@ -419,6 +419,47 @@ func tableList(value any) ([]map[string]any, bool) {
 	return nil, false
 }
 
+// isArray reports whether a TOML value is an array, written inline or as `[[name]]` sections.
+// Where Cargo deserializes a derived struct, which a TOML table normally gives, the toml crate
+// Cargo 0.101.0 uses, 1.1.5, hands an array to the struct's derived visit_seq
+// (ArrayDeserializer::deserialize_struct in crates/toml/src/de/deserializer/array.rs), which reads
+// the fields by position. Whether Cargo accepts one depends on each struct's fields, so this table
+// reads such an array as undecided rather than refused.
+func isArray(value any) bool {
+	switch value.(type) {
+	case []any, []map[string]any:
+		return true
+	}
+	return false
+}
+
+// structList returns the tables of a TOML array whose elements Cargo deserializes as derived
+// structs, and counts the elements that are arrays, which isArray says are undecided. It reports
+// false when the value is not an array or has an element that is neither. An absent value is an
+// empty list.
+func structList(value any) (tables []map[string]any, arrays int, ok bool) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, 0, true
+	case []map[string]any:
+		return typed, 0, true
+	case []any:
+		tables = make([]map[string]any, 0, len(typed))
+		for _, element := range typed {
+			if table, isTable := element.(map[string]any); isTable {
+				tables = append(tables, table)
+				continue
+			}
+			if !isArray(element) {
+				return nil, 0, false
+			}
+			arrays++
+		}
+		return tables, arrays, true
+	}
+	return nil, 0, false
+}
+
 // stringList returns a TOML array of strings, and reports whether it is one. An absent value is
 // an empty list.
 func stringList(value any) ([]string, bool) {

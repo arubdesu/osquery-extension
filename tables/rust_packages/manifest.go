@@ -195,11 +195,12 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 			return manifest, manifestMalformed
 		}
 		for platform, value := range platforms {
-			tables, isTable := value.(map[string]any)
-			if !isTable {
+			// A platform is a TomlPlatform, a derived struct.
+			tables, platformVerdict := structTable(value)
+			if platformVerdict == manifestMalformed {
 				return manifest, manifestMalformed
 			}
-			verdict = worse(verdict, checkPlatform(platform))
+			verdict = worse(verdict, worse(platformVerdict, checkPlatform(platform)))
 			for name := range tables {
 				if dependencyTables[name] == "" {
 					verdict = worse(verdict, manifestUnresolved)
@@ -255,9 +256,13 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 		verdict = worse(verdict, checkTarget(lib, true, nil))
 	}
 	if bins, present := document["bin"]; present {
-		list, isList := tableList(bins)
+		// Each binary is a TomlTarget, a derived struct.
+		list, arrays, isList := structList(bins)
 		if !isList {
 			return manifestMalformed
+		}
+		if arrays > 0 {
+			verdict = worse(verdict, manifestUnresolved)
 		}
 		seen := map[string]bool{}
 		for _, bin := range list {
@@ -275,15 +280,15 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 // keys packageFields names, each its value or `{ workspace = true }` for one inheritableFields
 // names. Cargo refuses `publish` other than false without a version.
 func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
-	table, isTable := value.(map[string]any)
-	if !isTable {
-		return manifestMalformed
+	table, verdict := structTable(value)
+	if table == nil {
+		return verdict
 	}
 	name, isString := table["name"].(string)
 	if !isString {
 		return manifestMalformed
 	}
-	verdict := checkName(name)
+	verdict = checkName(name)
 	manifest.hasPackage, manifest.name, manifest.version = true, name, defaultMemberValue
 	for key, field := range table {
 		inherit, isTable := field.(map[string]any)
@@ -327,12 +332,11 @@ func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 // readWorkspaceTable reads [workspace]: members and exclude as arrays of strings, a resolver, any
 // `metadata`, the keys [workspace.package] may give members and [workspace.dependencies].
 func readWorkspaceTable(value any, manifest *cargoManifest) manifestVerdict {
-	table, isTable := value.(map[string]any)
-	if !isTable {
-		return manifestMalformed
+	table, verdict := structTable(value)
+	if table == nil {
+		return verdict
 	}
 	manifest.hasWorkspace = true
-	verdict := manifestRead
 	for key, field := range table {
 		var ok bool
 		switch key {
@@ -368,12 +372,11 @@ func readWorkspaceTable(value any, manifest *cargoManifest) manifestVerdict {
 // readWorkspacePackage reads [workspace.package]: the keys inheritableFields names, each of the
 // type [package] requires.
 func readWorkspacePackage(value any, manifest *cargoManifest) manifestVerdict {
-	table, isTable := value.(map[string]any)
-	if !isTable {
-		return manifestMalformed
+	table, verdict := structTable(value)
+	if table == nil {
+		return verdict
 	}
 	manifest.workspacePackage = table
-	verdict := manifestRead
 	for key, field := range table {
 		switch {
 		case key == "version":

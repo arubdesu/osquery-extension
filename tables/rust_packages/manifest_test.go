@@ -1526,3 +1526,37 @@ func TestPathDependenciesOfAWorkspaceOfOne(t *testing.T) {
 		t.Errorf("a path outside the project: %+v, want unresolved", found)
 	}
 }
+
+// TestManifestStructsWrittenAsArrays: the toml crate hands an array where Cargo deserializes a
+// derived struct to the struct's visit_seq, so Cargo may accept `release = []`, which is
+// unresolved rather than malformed, while another type there is still malformed.
+func TestManifestStructsWrittenAsArrays(t *testing.T) {
+	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	for text, want := range map[string]manifestVerdict{
+		pkg + "[profile]\nrelease = []\n":                                       manifestUnresolved,
+		pkg + "[profile]\nrelease = [3]\n":                                      manifestUnresolved,
+		"profile = []\n" + pkg:                                                  manifestUnresolved,
+		pkg + "[[profile.release]]\nlto = true\n":                               manifestUnresolved,
+		pkg + "[target]\n\"x86_64-unknown-linux-gnu\" = [{}, {}, {}, {}, {}]\n": manifestUnresolved,
+		"lib = []\n" + pkg:                                                      manifestUnresolved,
+		"bin = [[\"app\"]]\n" + pkg:                                             manifestUnresolved,
+		"package = [\"app\", \"0.1.0\"]\n":                                      manifestUnresolved,
+		"workspace = [[]]\n":                                                    manifestUnresolved,
+		"[workspace]\npackage = []\n":                                           manifestUnresolved,
+		pkg + "[profile]\nrelease = 3\n":                                        manifestMalformed,
+		pkg + "[target]\n\"x86_64-unknown-linux-gnu\" = 1\n":                    manifestMalformed,
+		"lib = \"app\"\n" + pkg:                                                 manifestMalformed,
+		"bin = [\"app\"]\n" + pkg:                                               manifestMalformed,
+		"package = \"app\"\n":                                                   manifestMalformed,
+	} {
+		if _, verdict := parseManifest([]byte(text)); verdict != want {
+			t.Errorf("%q: verdict %d, want %d", text, verdict, want)
+		}
+	}
+	lock, got := related(t, cargoLock(lockPackage("app", "0.1.0", "", "serde"), registryPackage("serde", "1.0.219")),
+		memoryReader(map[string]string{cargoManifestFile: pkg + "[dependencies]\nserde = \"1\"\n[profile]\nrelease = []\n"}, nil, 100))
+	if lock.related || got["serde@1.0.219"] != "/" || len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0].Code != warnManifestUnresolved {
+		t.Errorf("a profile written as an array: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
+	}
+}
