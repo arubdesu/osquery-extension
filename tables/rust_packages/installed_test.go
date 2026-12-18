@@ -453,7 +453,7 @@ func TestInstalledRowsReachTheTable(t *testing.T) {
 
 	home = cargoHome(t, record, "")
 	if rows := run(t, roster(map[string]string{"alice": home}), onPath(filepath.Join(home, cargoHomeDir))); len(packages(rows)) != 1 ||
-		rows[0]["install_profile"] != "" || rows[0]["scan_complete"] != "1" {
+		len(rows) != 1 || rows[0]["install_profile"] != "" || rows[0]["scan_complete"] != "1" {
 		t.Errorf("rows = %v, want the package, with no .crates2.json and so no build details", rows)
 	}
 	if rows := run(t, roster(map[string]string{"alice": home}), onPath(filepath.Join(home, "elsewhere"))); len(packages(rows)) != 0 {
