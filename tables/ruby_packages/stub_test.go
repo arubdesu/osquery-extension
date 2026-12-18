@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -131,20 +132,33 @@ func TestParseBundleConfig(t *testing.T) {
 		data, path string
 		unread     bool
 	}{
-		"plain":                {"---\nBUNDLE_PATH: vendor/gems\n", "vendor/gems", false},
-		"double quoted":        {"---\nBUNDLE_JOBS: \"4\"\nBUNDLE_PATH: \"vendor/gems\"\n", "vendor/gems", false},
-		"single quoted":        {"BUNDLE_PATH: 'vendor/gems'\n", "vendor/gems", false},
-		"credentials kept out": {"---\nBUNDLE_GEMS__EXAMPLE__COM: \"user:token\"\nBUNDLE_PATH: \".gems\"\n", ".gems", false},
-		"comments":             {"---\n# local\nBUNDLE_PATH: \"g\"\n\n", "g", false},
-		"none":                 {"---\nBUNDLE_DEPLOYMENT: \"true\"\n", "", false},
-		"the last wins":        {"BUNDLE_PATH: a\nBUNDLE_PATH: b\n", "b", false},
-		"an escape":            {"BUNDLE_PATH: \"a\\tb\"\n", "", true},
-		"a null":               {"BUNDLE_PATH: ~\n", "", true},
-		"an integer":           {"BUNDLE_PATH: 12\n", "", true},
-		"empty":                {"BUNDLE_PATH: \"\"\n", "", true},
-		"a block scalar":       {"BUNDLE_PATH: |\n  vendor\n", "", true},
-		"a nested mapping":     {"BUNDLE_PATH:\n  a: b\n", "", true},
-		"Windows line endings": {"---\r\nBUNDLE_PATH: g\r\n", "", true},
+		"plain":                 {"---\nBUNDLE_PATH: vendor/gems\n", "vendor/gems", false},
+		"double quoted":         {"---\nBUNDLE_JOBS: \"4\"\nBUNDLE_PATH: \"vendor/gems\"\n", "vendor/gems", false},
+		"single quoted":         {"BUNDLE_PATH: 'vendor/gems'\n", "vendor/gems", false},
+		"credentials kept out":  {"---\nBUNDLE_GEMS__EXAMPLE__COM: \"user:token\"\nBUNDLE_PATH: \".gems\"\n", ".gems", false},
+		"comments":              {"---\n# local\nBUNDLE_PATH: \"g\"\n\n", "g", false},
+		"none":                  {"---\nBUNDLE_DEPLOYMENT: \"true\"\n", "", false},
+		"the last wins":         {"BUNDLE_PATH: a\nBUNDLE_PATH: b\n", "b", false},
+		"an escape":             {"BUNDLE_PATH: \"a\\tb\"\n", "", true},
+		"a null":                {"BUNDLE_PATH: ~\n", "", true},
+		"an integer":            {"BUNDLE_PATH: 12\n", "", true},
+		"empty":                 {"BUNDLE_PATH: \"\"\n", "", true},
+		"a block scalar":        {"BUNDLE_PATH: |\n  vendor\n", "", true},
+		"a nested mapping":      {"BUNDLE_PATH:\n  a: b\n", "", true},
+		"Windows line endings":  {"---\r\nBUNDLE_PATH: g\r\n", "g", false},
+		"a space inside":        {"---\nBUNDLE_WITHOUT: development test\nBUNDLE_PATH: vendor/my gems\n", "vendor/my gems", false},
+		"a tab after the colon": {"BUNDLE_PATH:\tvendor/bundle\n", "vendor/bundle", false},
+		"two spaces":            {"BUNDLE_PATH:  vendor/bundle\n", "vendor/bundle", false},
+		"every setting unset":   {"--- {}\n", "", false},
+		"settings after {}":     {"--- {}\nBUNDLE_PATH: g\n", "", true},
+		"escaped backslashes":   {"BUNDLE_PATH: \"C:\\\\gems\\\\x\"\n", `C:\gems\x`, false},
+		"an escaped quote":      {"BUNDLE_PATH: \"a\\\"b\"\n", `a"b`, false},
+		"a plain integer key":   {"BUNDLE_JOBS: 4\nBUNDLE_PATH: g\n", "g", false},
+		"trailing space":        {"BUNDLE_PATH: g \n", "", true},
+		"a plain colon":         {"BUNDLE_PATH: a:b\n", "a:b", false},
+		"a comment after":       {"BUNDLE_PATH: g # local\n", "", true},
+		"a date":                {"BUNDLE_PATH: 2024-01-01\n", "", true},
+		"an anchor":             {"BUNDLE_PATH: &a g\n", "", true},
 	} {
 		path, unread := parseBundleConfig([]byte(testCase.data))
 		if path != testCase.path || unread != testCase.unread {
@@ -175,5 +189,22 @@ func TestBundlePathIn(t *testing.T) {
 		if (want == "") == inside || (inside && rel != filepath.FromSlash(want)) {
 			t.Errorf("%q: %q %v, want %q", value, rel, inside, want)
 		}
+	}
+}
+
+// TestParseBundleConfigBoundsMemory: a .bundle/config at the size cap of blank lines allocates at
+// most twice its size.
+func TestParseBundleConfigBoundsMemory(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	data := []byte(strings.Repeat("\n", maxLockfileSize))
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	parseBundleConfig(data)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 2*maxLockfileSize {
+		t.Errorf("allocated %d bytes for %d", allocated, len(data))
 	}
 }
