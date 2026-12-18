@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -40,6 +41,8 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 	}
 	if fetchHead != "" {
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "FETCH_HEAD"), fetchHead)
+		// The fetch comes before the checkout, which writes HEAD's log.
+		setModTime(t, filepath.Join(clone, ".git", "FETCH_HEAD"), fetchTime)
 	}
 	if head != "" {
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "HEAD"), head)
@@ -62,6 +65,17 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 		testutil.WriteFile(t, filepath.Join(clone, environment, installStateV2File), "")
 	}
 	return clone
+}
+
+// fetchTime is when writeClone's FETCH_HEAD was last modified, before any file a test writes.
+var fetchTime = time.Unix(1700000000, 0)
+
+// setModTime sets a file's access and modification times.
+func setModTime(t *testing.T, path string, when time.Time) {
+	t.Helper()
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // checkoutEntry is the entry `git checkout FETCH_HEAD` writes in a new clone's HEAD log.
@@ -812,6 +826,39 @@ func TestOnlyTheShallowCloneLayoutGivesARevision(t *testing.T) {
 		fallback: withheld, noShallow: withheld, otherShallow: withheld,
 		trackedByFallback: withheld, tagWithBranchLog: withheld, otherBranch: withheld,
 		searched: withheld, movedBefore: withheld,
+	} {
+		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
+// TestALaterFetchGivesNoRevision: pre-commit never fetches into a clone that exists, and a later
+// fetch of another tag at the commit checked out rewrites only FETCH_HEAD, so FETCH_HEAD's
+// revision is reported only when the file was modified before HEAD's log, and a FETCH_HEAD
+// modified after it or at the same time gives no revision.
+func TestALaterFetchGivesNoRevision(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	installed := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
+	refetched := writeClone(t, home, "repobbbbbbbb", strings.Replace(shallowFetchHead, "v1.25.1",
+		"v2", 1), commitA+"\n")
+	sameTime := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n")
+	logFile := filepath.Join(".git", "logs", "HEAD")
+	checkout := fetchTime.Add(time.Hour)
+	for _, clone := range []string{installed, refetched, sameTime} {
+		setModTime(t, filepath.Join(clone, logFile), checkout)
+	}
+	setModTime(t, filepath.Join(refetched, ".git", "FETCH_HEAD"), checkout.Add(time.Second))
+	setModTime(t, filepath.Join(sameTime, ".git", "FETCH_HEAD"), checkout)
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
+			" "+r["warning"])
+	}
+	withheld := []string{" 0 ", " 0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
+		" [count=1]"}
+	for clone, want := range map[string][]string{
+		installed: {"v1.25.1 1 "}, refetched: withheld, sameTime: withheld,
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)

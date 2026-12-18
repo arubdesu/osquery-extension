@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -523,11 +524,11 @@ func singleReflogEntry(data []byte) (old, updated, message string, ok bool) {
 // case these files do not tell apart is a remote with no branch, an account git configuration
 // whose branch.<name>.merge names a tag, and a checkout that moved HEAD and then failed, for
 // example in a post-checkout hook, then succeeded at the same commit after the fetch of every
-// ref.
+// ref. FETCH_HEAD must also have been written before HEAD's log (fetchedBeforeCheckout).
 func shallowFetchRecorded(home, owner, cloneRel, commit string, fetched fetchRecord) bool {
 	opts := seams.ReadOpts(maxShallowSize, owner)
 	shallow, err := fsscan.ReadProjectFile(home, cloneRel, shallowFile, opts)
-	if err != nil || string(shallow) != commit+"\n" {
+	if err != nil || string(shallow) != commit+"\n" || !fetchedBeforeCheckout(home, cloneRel) {
 		return false
 	}
 	if fetched.mergeBranch == "" {
@@ -559,6 +560,39 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, fetched fetchRec
 		return true
 	}
 	return false
+}
+
+// fetchedBeforeCheckout reports whether FETCH_HEAD was last modified before HEAD's log, as in
+// pre-commit's shallow clone, whose `git checkout FETCH_HEAD` follows the fetch. pre-commit never
+// fetches into a clone that exists (Store._new_repo in pre_commit/store.py), but a `git fetch` run
+// in it later rewrites FETCH_HEAD, and one of another tag at the commit checked out, of that
+// commit or of HEAD changes nothing else these checks read: HEAD, its log and .git/shallow keep
+// the same contents, and git keeps no log for a tag. FETCH_HEAD would then name a revision that
+// was not the one installed. The file times are the only record of the order, so two equal times,
+// which a file system that keeps times to the second can give, or a time that cannot be read,
+// leave it undecided.
+func fetchedBeforeCheckout(home, cloneRel string) bool {
+	fetchTime, ok := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
+	if !ok {
+		return false
+	}
+	logTime, ok := modTime(home, filepath.Join(cloneRel, headLogFile))
+	return ok && fetchTime.Before(logTime)
+}
+
+// modTime returns the modification time of a file, relative to the home, opened without
+// following a link and not read.
+func modTime(home, rel string) (time.Time, bool) {
+	file, err := fsscan.OpenBeneath(home, rel)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
 }
 
 // isLocalRepo reports whether a clone directory with no .git has setup.py, which
