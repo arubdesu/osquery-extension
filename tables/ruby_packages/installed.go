@@ -318,6 +318,11 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 				dropped++
 				continue
 			}
+			// Gem::StubSpecification#extensions is the stub line of extensions split at NUL.
+			entry.HasExtensions = checksumNo
+			if stub.extensions {
+				entry.HasExtensions = checksumYes
+			}
 			// RubyGems checks a default gem's extensions as built with its Ruby
 			// (BasicSpecification#missing_extensions? returns false for one).
 			if source == specDir && stub.extensions {

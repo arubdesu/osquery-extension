@@ -60,7 +60,8 @@ func installedRows(rows []map[string]string) []string {
 
 // TestListsGemsInstalledInAHome: the user installation directory and version managers' Rubies
 // are read, `~/.gem/specs` is not, and each row names its gem directory as gem_dir and
-// project_path, with extension_built for a gem with extensions that is not a default gem.
+// project_path, with extension_built for a gem with extensions that is not a default gem, and
+// has_extensions for each gem from its stub line of extensions.
 func TestListsGemsInstalledInAHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	user := filepath.Join(home, ".gem", "ruby", "3.4.0")
@@ -93,6 +94,14 @@ func TestListsGemsInstalledInAHome(t *testing.T) {
 			r["relationship"] != "" {
 			t.Errorf("row %v", r)
 		}
+	}
+	declared := map[string]string{}
+	for _, r := range rows {
+		declared[r["package_name"]] = r["has_extensions"]
+	}
+	if want := map[string]string{"bcrypt": "1", "json": "1", "nokogiri": "1", "rack": "0",
+		"sqlite3": "1"}; !reflect.DeepEqual(declared, want) {
+		t.Errorf("has_extensions = %v, want %v", declared, want)
 	}
 	rows = run(t, roster(map[string]string{"alice": home}), onPath(rbenv))
 	if got := installedRows(rows); len(got) != 1 || !strings.HasPrefix(got[0], "json@") {

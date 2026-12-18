@@ -38,6 +38,10 @@ type lockEntry struct {
 	Installed              bool
 	GemDir, ExtensionBuilt string
 	SystemDir              bool
+	// HasExtensions is checksumYes when an installed gem's stub line of extensions names at least
+	// one, checksumNo when it names none, and empty on a lockfile entry, as a lockfile does not
+	// record whether a gem has extensions.
+	HasExtensions string
 }
 
 // Listed reports whether the entry names a gem, which a diagnostic row's does not.

@@ -192,6 +192,7 @@ func TestListsGemsFromARecordedProject(t *testing.T) {
 		"bundler_version": "4.0.3", "resolved_kind": "remote", "resolved_host": "rubygems.org",
 		"checksum_recorded": "1", "checksum": otherSum, "project_path": project, "user": "alice",
 		"uid": wantUID, "user_id": ownerID(), "scan_complete": "1", "warning": "",
+		"extension_built": "", "has_extensions": "",
 	} {
 		if got := byKey["nokogiri-arm64-darwin"][column]; got != want {
 			t.Errorf("%s = %q, want %q", column, got, want)

@@ -137,6 +137,10 @@ Only names ending in `.gemspec` and not starting with a dot are read, as `Gem::U
 
 A gem with a native extension runs code built on this host when it is loaded. RubyGems builds it into `extensions/<platform>/<extension API version>/<full name>/` and writes `gem.build_complete` there when the build succeeds (`Gem::BasicSpecification#extension_dir` and `#missing_extensions?` at v4.1.2). `extension_built` is `1` when that file is there in any `extensions/<platform>/<API version>` directory of the gem's directory, as `File.exist?` reports any entry, `0` when the gem lists extensions and it is absent from each, and NULL for a gem with no extensions, a default gem, which RubyGems treats as built with its Ruby, or a gem in a gem directory whose `extensions` directory was not listed in full. A listing is not in full when it fails, holds a symbolic link, which is not followed, or is past a cap in "Size caps", and a gem with extensions it leaves NULL makes that a finding about `specifications`, a `ruby_gem_dir_link_refused`, `entries_truncated` or `source_` row, so the directory's gems read `scan_complete = 0`. A build marker, or the gem's own directory below an API version directory, that is a symbolic link, which RubyGems follows and this table does not, or that cannot be opened, leaves `extension_built` NULL when no other directory has the marker, with a `source_link_refused` or other `source_` row about `specifications`, so the directory's gems read `scan_complete = 0`. The time budget is checked before each listing of `extensions` and before each build marker is looked for, and a stop there leaves `extension_built` NULL. `<full name>` is `name-version`, with `-platform` for a gem that is not `ruby`, or with the content address when there is one.
 
+`has_extensions` says whether a gem has native extensions, which RubyGems compiles on this host when it installs the gem. On an installed row it is `1` when the gem specification's stub line of extensions, a second `# stub: ` line right after the first, names at least one extension, and `0` when the specification has no such line or it names none, as `Gem::StubSpecification#extensions` reads it at v4.1.2. RubyGems decides from that line alone whether to build (`Gem::StubSpecification#build_extensions` and `#missing_extensions?`). A default gem, in `specifications/default`, can have `has_extensions = 1`, but RubyGems never builds it, since it was built with its Ruby. So a gem that ran an extension build when it was installed is one with `has_extensions = 1` in `specifications`, and `extension_built` then says whether the build finished.
+
+A lockfile row's `has_extensions` is NULL, because a lockfile does not record whether a gem has extensions. Its `platform` tells which variant Bundler installs. `ruby` is the source gem, which RubyGems compiles at install only if it has extensions. A gem from a GIT or PATH section is installed from its own gemspec, which runs any extension build the same way. Any other platform, such as `arm64-darwin` or `x86_64-linux-gnu`, is a precompiled gem for that platform, which usually has no extensions to compile, though nothing in the lockfile promises that. Bundler installs the variant that matches the host's platform, and the `ruby` variant when the lockfile lists no matching one. To tell whether a `ruby` lockfile gem compiles anything, join it with installed rows of the same name and version.
+
 ### What the table does not cover
 
 - A project that the user never opened in one of the clients above. A Ruby project worked on only from a terminal is not listed, unless a query names it with `project_path` (see [Narrowing by project](#narrowing-by-project)).
@@ -168,6 +172,7 @@ A section's remote is reported as a kind and a host only, and the host only for 
 | `checksum_recorded` | INTEGER | `1` when the file's `CHECKSUMS` section, or for a content-addressed gem with none there each of its `CONTENT ADDRESSES` lines, records a checksum for the gem, `0` when it has a `CHECKSUMS` section that records none, as for a gem from git or a path, and NULL when the file has no `CHECKSUMS` section, which Bundler before 2.5 never writes, or when the checksum cap in "Size caps" was reached and none was kept for the gem, since the record may be one past the cap, or a content-addressed gem's checksum is not reported in the plain case in "How a lockfile is read" |
 | `checksum` | TEXT | the sha256 checksum as `sha256=<hex>`, empty when none is recorded or it is not reported |
 | `extension_built` | INTEGER | on an installed row, whether the gem's native extension was built (see "Native extensions"), and NULL on a lockfile row |
+| `has_extensions` | INTEGER | on an installed row, `1` when the gem's stub line of extensions names at least one native extension and `0` when it names none, and NULL on a lockfile row, as a lockfile does not record extensions (see "Native extensions") |
 | `project_path` | TEXT | the project directory, the gem directory for a gem directory in a home, and empty for a system gem directory |
 | `user` | TEXT | the account the project or gem directory was found for, empty for a system gem directory |
 | `uid` | BIGINT | the account's uid, or on Windows the last part of its SID |
@@ -177,7 +182,7 @@ A section's remote is reported as a kind and a host only, and the host only for 
 
 ### Column order
 
-The columns run in the order `js_packages` uses: the gem a hunt filters on, its version and platform, how the lockfile records the project's dependence on it, the kind of record, the file and gem directory it comes from, where it is fetched from, what the lockfile records to verify it, whether its native extension was built, the project and user it was found for, and whether the file's listing is complete.
+The columns run in the order `js_packages` uses: the gem a hunt filters on, its version and platform, how the lockfile records the project's dependence on it, the kind of record, the file and gem directory it comes from, where it is fetched from, what the lockfile records to verify it, whether its native extension was built and whether it has one, the project and user it was found for, and whether the file's listing is complete.
 
 `checksum_recorded` and `checksum` tell an absent record from an unusable one. `0` and empty means the `CHECKSUMS` section records none for the gem. `1` and empty means a record exists and is not in a form this table reports, such as one of another algorithm, which is counted in a `values_dropped` row.
 
@@ -377,6 +382,25 @@ Every installed copy of a gem an advisory names, with where it is and whether it
 SELECT user, gem_dir, package_name, version, platform, extension_built, scan_complete
 FROM ruby_packages
 WHERE source = 'installed' AND package_name = 'nokogiri';
+```
+
+Installed gems that ran a native extension build when they were installed, and whether it finished:
+
+```sql
+SELECT user, gem_dir, package_name, version, platform, extension_built FROM ruby_packages
+WHERE source = 'installed' AND source_file = 'specifications' AND has_extensions = 1;
+```
+
+Gems a lockfile pins as the source gem, `ruby`, with whether a copy installed on this host has native extensions, which RubyGems compiled at install. `has_extensions` is NULL where no installed copy was found:
+
+```sql
+SELECT l.user, l.project_path, l.package_name, l.version, l.resolved_kind,
+       MAX(i.has_extensions) AS has_extensions
+FROM ruby_packages l
+LEFT JOIN ruby_packages i ON i.source = 'installed' AND i.source_file = 'specifications'
+  AND i.package_name = l.package_name AND i.version = l.version
+WHERE l.source = 'lockfile' AND l.platform = 'ruby'
+GROUP BY l.user, l.project_path, l.package_name, l.version, l.resolved_kind;
 ```
 
 Gem directories with gems this table could not list because their specifications have no stub line:

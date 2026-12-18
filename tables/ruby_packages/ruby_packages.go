@@ -83,6 +83,11 @@ func RubyPackagesColumns() []table.ColumnDefinition {
 		// none is, and NULL when it lists none, is a default gem, or the marker could not be looked
 		// for. NULL on a lockfile row.
 		table.IntegerColumn("extension_built"),
+		// On an installed row, 1 when the gem's stub line of extensions names at least one native
+		// extension, which RubyGems builds when it installs a gem that is not a default gem, and 0
+		// when it names none. NULL on a lockfile row, as a lockfile does not record extensions:
+		// platform there tells the source gem, ruby, from a precompiled platform gem.
+		table.IntegerColumn("has_extensions"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
@@ -169,6 +174,7 @@ func publish(r row) map[string]string {
 		published["gem_dir"] = projectscan.PublishedPath(entry.GemDir, r.Home)
 	}
 	published["extension_built"] = projectscan.ClosedValue(entry.ExtensionBuilt, allowedChecksums)
+	published["has_extensions"] = projectscan.ClosedValue(entry.HasExtensions, allowedChecksums)
 	published["bundler_version"] = ""
 	if validVersion(entry.BundlerVersion) {
 		published["bundler_version"] = entry.BundlerVersion
