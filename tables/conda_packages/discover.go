@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1774,6 +1775,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				projectscan.Warning{Code: warnHistoryChanged, Count: withheld}))
 		}
 	}
+	metaConfirmed := false
 	if len(findings) == 0 && !stopped && !capped {
 		if !cont() {
 			stopped = true
@@ -1795,6 +1797,23 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		} else if replaced {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: warnRecordsChanged, Count: 1}))
+			withholdLinkedBy()
+		} else {
+			metaConfirmed = true
+		}
+	}
+	// A read that did not reach the identity check above, as another finding, a changed second
+	// listing or the output cap left it incomplete, has not confirmed that conda-meta is the
+	// directory the history came from. When a linked_by is still held, conda-meta is opened again,
+	// and when it is not that directory, or can't be opened, each linked_by is withheld and
+	// counted in conda_history_changed. The rows are already incomplete, so that count is the only
+	// finding added. A stop leaves the rows incomplete with the stop as the reason.
+	if !metaConfirmed && !stopped && slices.ContainsFunc(listed, func(entry condaEntry) bool {
+		return entry.LinkedBy != ""
+	}) {
+		if !cont() {
+			stopped = true
+		} else if replaced, failure := reopened(root, metaRel, metaIdentity); replaced || failure != nil {
 			withholdLinkedBy()
 		}
 	}

@@ -2551,6 +2551,68 @@ func TestACondaMetaReplacedAfterTheLastRecheckWithholdsLinkedBy(t *testing.T) {
 	}
 }
 
+// TestACondaMetaReplacedOutsideTheIdentityCheckWithholdsLinkedBy: a conda-meta replaced after its
+// records were read, where the final identity check after the second listing is not reached, as
+// the second listing finds a name added, or a regular file, or another finding left the rows
+// incomplete first, still has each linked_by the first history gave withheld and counted in
+// conda_history_changed, as the history it came from may be the other directory's.
+func TestACondaMetaReplacedOutsideTheIdentityCheckWithholdsLinkedBy(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		unparsed bool
+		atClose  int
+		replace  func(t *testing.T, env, meta string)
+	}{
+		{name: "name added", atClose: 3, replace: func(t *testing.T, env, meta string) {
+			writeRecord(t, env, "demo", "1.0", "0")
+			writeRecord(t, env, "other", "2.0", "0")
+			testutil.WriteFile(t, filepath.Join(env, historyFile), "")
+		}},
+		{name: "regular file", atClose: 3, replace: func(t *testing.T, env, meta string) {
+			testutil.WriteFile(t, meta, "")
+		}},
+		{name: "another finding", unparsed: true, atClose: 2, replace: func(t *testing.T, env, meta string) {
+			writeRecord(t, env, "demo", "1.0", "0")
+			testutil.WriteFile(t, filepath.Join(meta, "bad-1.0-0.json"), "{")
+			testutil.WriteFile(t, filepath.Join(env, historyFile), "")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			noSystem(t)
+			home := filepath.Join(t.TempDir(), "alice")
+			env := filepath.Join(home, ".conda", "envs", "e")
+			meta := filepath.Join(env, condaMetaDir)
+			mamba := "==> 2026-12-01 16:40:02 <==\n" + createdFirst +
+				"# cmd: micromamba install demo\n# conda version: 3.8.0\n+conda-forge/osx-arm64::demo-1.0-0\n"
+			writeRecord(t, env, "demo", "1.0", "0")
+			if test.unparsed {
+				testutil.WriteFile(t, filepath.Join(meta, "bad-1.0-0.json"), "{")
+			}
+			testutil.WriteFile(t, filepath.Join(env, historyFile), mamba)
+			closes, replaced := 0, false
+			onReadClosed(t, func(name string) {
+				if name != "demo-1.0-0.json" {
+					return
+				}
+				if closes++; closes == test.atClose {
+					replaced = true
+					if err := os.Rename(meta, filepath.Join(env, "conda-meta.old")); err != nil {
+						t.Error(err)
+					}
+					test.replace(t, env, meta)
+				}
+			})
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+			if !replaced || !reflect.DeepEqual(got, []string{"demo@1.0 home_location  0"}) ||
+				!strings.Contains(warned, condaMetaDir+": "+warnSentences[warnHistoryChanged]) {
+				t.Errorf("replaced %v, packages %q, warnings %q, want demo incomplete with no linked_by",
+					replaced, got, warned)
+			}
+		})
+	}
+}
+
 // TestRecordsRewrittenUnderTheirNamesWhileReadAreAFinding: two records written again under their
 // own names after the first was read, with the same length and time and another channel, keep
 // the listing's names and the directory, and are found by their bytes, so neither row is
