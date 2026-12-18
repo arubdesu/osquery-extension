@@ -321,8 +321,10 @@ func compatibleVersions(records []cargoRecord) bool {
 		differs bool
 		unkeyed bool
 	}
-	seen := make(map[string]string, len(records))
-	byKind := make(map[string]*kindClass, len(records))
+	// nameSourceClass is a name, a source kind or key, and a compatibility class, kept apart.
+	type nameSourceClass struct{ name, source, class string }
+	seen := make(map[nameSourceClass]string, len(records))
+	byKind := make(map[nameSourceClass]*kindClass, len(records))
 	for _, record := range records {
 		if !record.hasSource {
 			continue
@@ -339,7 +341,7 @@ func compatibleVersions(records []cargoRecord) bool {
 			class = "patch " + strconv.FormatUint(version.patch, 10)
 		}
 		kind, _, _ := strings.Cut(record.sourceText, "+")
-		kindKey := record.name + "\x00" + kind + "\x00" + class
+		kindKey := nameSourceClass{record.name, kind, class}
 		group := byKind[kindKey]
 		if group == nil {
 			group = &kindClass{version: record.version}
@@ -353,7 +355,7 @@ func compatibleVersions(records []cargoRecord) bool {
 		if record.source.Key == "" {
 			continue
 		}
-		key := record.name + "\x00" + record.source.Key + "\x00" + class
+		key := nameSourceClass{record.name, record.source.Key, class}
 		if other, found := seen[key]; found && other != record.version {
 			return true
 		}
@@ -385,20 +387,20 @@ func declaredKinds(manifest cargoManifest) map[string]map[string]bool {
 // of each name, the versions of each name with a record that has a source, which Cargo always
 // keeps, and the names and versions with a record whose source has no key.
 type edgeIndex struct {
-	byVersion       map[string][]int
-	byKey           map[string][]int
-	paths           map[string][]int
+	byVersion       map[nameVersion][]int
+	byKey           map[nameVersionSource][]int
+	paths           map[nameVersion][]int
 	versions        map[string]map[string]bool
 	sourcedVersions map[string]map[string]bool
-	unkeyed         map[string]bool
+	unkeyed         map[nameVersion]bool
 }
 
 func newEdgeIndex(records []cargoRecord) edgeIndex {
-	index := edgeIndex{byVersion: map[string][]int{}, byKey: map[string][]int{}, paths: map[string][]int{},
-		versions: map[string]map[string]bool{}, sourcedVersions: map[string]map[string]bool{},
-		unkeyed: map[string]bool{}}
+	index := edgeIndex{byVersion: map[nameVersion][]int{}, byKey: map[nameVersionSource][]int{},
+		paths: map[nameVersion][]int{}, versions: map[string]map[string]bool{},
+		sourcedVersions: map[string]map[string]bool{}, unkeyed: map[nameVersion]bool{}}
 	for position, record := range records {
-		identity := record.name + "\x00" + record.version
+		identity := nameVersion{record.name, record.version}
 		index.byVersion[identity] = append(index.byVersion[identity], position)
 		if index.versions[record.name] == nil {
 			index.versions[record.name] = map[string]bool{}
@@ -418,7 +420,7 @@ func newEdgeIndex(records []cargoRecord) edgeIndex {
 		case record.source.Key == "":
 			index.unkeyed[identity] = true
 		default:
-			key := identity + "\x00" + record.source.Key
+			key := nameVersionSource{record.name, record.version, record.source.Key}
 			index.byKey[key] = append(index.byKey[key], position)
 		}
 	}
@@ -440,12 +442,12 @@ func (index edgeIndex) absent(id packageID) bool {
 	if !id.hasVersion {
 		return len(index.sourcedVersions[id.name]) > 1
 	}
-	identity := id.name + "\x00" + id.version
+	identity := nameVersion{id.name, id.version}
 	if len(index.byVersion[identity]) == 0 {
 		return true
 	}
 	return id.hasSource && !id.source.Path && id.source.Key != "" && !index.unkeyed[identity] &&
-		len(index.byKey[identity+"\x00"+id.source.Key]) == 0
+		len(index.byKey[nameVersionSource{id.name, id.version, id.source.Key}]) == 0
 }
 
 // resolve returns the record a dependency edge names, as lookup_id finds it: the one record with
@@ -465,13 +467,13 @@ func (index edgeIndex) resolve(id packageID) int {
 			version = only
 		}
 	}
-	identity := id.name + "\x00" + version
+	identity := nameVersion{id.name, version}
 	matches := index.byVersion[identity]
 	if id.hasSource {
 		if id.source.Key == "" || index.unkeyed[identity] {
 			return -1
 		}
-		matches = index.byKey[identity+"\x00"+id.source.Key]
+		matches = index.byKey[nameVersionSource{id.name, version, id.source.Key}]
 	} else if paths := index.paths[identity]; len(paths) > 0 {
 		matches = paths
 	}

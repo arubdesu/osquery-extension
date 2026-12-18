@@ -271,6 +271,27 @@ func TestAReplacementWithNoVersionAndTwoVersionsIsAbsent(t *testing.T) {
 	}
 }
 
+// TestNamesWithNULAreKeptApart: a TOML string may hold NUL, and Cargo reads a record's name and an
+// ID's version as any string (PackageId::try_new, TomlLockfilePackageId::from_str), so the edge
+// `a b\x001.0.0` names name a and version b\x001.0.0, not the record a\x00b 1.0.0. It neither
+// makes a format 1 file format 2 nor is a replacement's target.
+func TestNamesWithNULAreKeptApart(t *testing.T) {
+	nulRecord := "[[package]]\nname = \"a\\u0000b\"\nversion = \"1.0.0\"\nsource = \"" + cratesIO + "\"\n\n"
+	plain := strings.Replace(registryPackage("idna", "1.0.3"), "checksum = \""+testChecksum+"\"\n", "", 1)
+	edged := strings.Replace(plain, "\n\n", "\ndependencies = [\"a b\\u00001.0.0\"]\n\n", 1)
+	result := parseText(edged + nulRecord + "[metadata]\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" +
+		testChecksum + "\"\n\n")
+	if entry, found := entryNamed(result, "idna"); result.Malformed || !found || entry.LockfileVersion != "1" ||
+		!entry.ChecksumRecorded || entry.Checksum != testChecksum {
+		t.Errorf("format 1 file: result = %+v, want idna in format 1 with its [metadata] checksum", result)
+	}
+	replacing := strings.Replace(plain, "\n\n", "\nreplace = \"a b\\u00001.0.0\"\n\n", 1)
+	result = parseText(cargoLock(replacing, registryPackage("a", "2.0.0"), nulRecord))
+	if _, found := entryNamed(result, "idna"); result.Malformed || !found || result.Dropped != 1 {
+		t.Errorf("replacement: result = %+v, want idna listed and only a\\x00b dropped", result)
+	}
+}
+
 // TestUndeclaredFormats: a file with no version is format 2 when a package with a source has a
 // checksum, a dependency edge with no version names a package Cargo keeps, or an edge with a
 // version and no source names exactly one package from a registry or git, format 1 when nothing

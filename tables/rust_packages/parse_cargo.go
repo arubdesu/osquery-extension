@@ -119,6 +119,13 @@ func readRecord(table map[string]any) (cargoRecord, bool) {
 	return record, true
 }
 
+// nameVersion is a package name and version as a map key, and nameVersionSource one with a source
+// key or kind, with their parts kept apart, since a TOML string may hold any character, NUL
+// included, so no separator keeps two of them from being one key.
+type nameVersion struct{ name, version string }
+
+type nameVersionSource struct{ name, version, source string }
+
 // cargoGraph counts a file's packages the way `lookup_id` in `into_resolve` finds them, so a
 // lookup can be decided for every reading of the packages with no source. Cargo keeps one package
 // for each PackageId, a name, a version and a SourceId, and SourceId compares a source's kind,
@@ -131,7 +138,7 @@ type cargoGraph struct {
 	byName map[string][2]int
 	// byVersion counts, for each name and version, the packages with a source that is not a path,
 	// those with a `path+` source, and those with no source.
-	byVersion map[string]*versionCounts
+	byVersion map[nameVersion]*versionCounts
 }
 
 // versionCounts counts the records of one name and version: those with a source that is not a
@@ -171,7 +178,7 @@ func (counts keyCounts) distinct() (fewest, most int) {
 }
 
 func newCargoGraph(records []cargoRecord) cargoGraph {
-	graph := cargoGraph{byName: make(map[string][2]int), byVersion: make(map[string]*versionCounts)}
+	graph := cargoGraph{byName: make(map[string][2]int), byVersion: make(map[nameVersion]*versionCounts)}
 	for _, record := range records {
 		counts := graph.byName[record.name]
 		if record.hasSource {
@@ -179,7 +186,7 @@ func newCargoGraph(records []cargoRecord) cargoGraph {
 		}
 		counts[1]++
 		graph.byName[record.name] = counts
-		key := record.name + "\x00" + record.version
+		key := nameVersion{record.name, record.version}
 		versions := graph.byVersion[key]
 		if versions == nil {
 			versions = &versionCounts{}
@@ -212,7 +219,7 @@ func (graph cargoGraph) marksFormat2(id packageID, fromKept bool) (certain, poss
 	if id.hasSource {
 		return false, false
 	}
-	counts := graph.byVersion[id.name+"\x00"+id.version]
+	counts := graph.byVersion[nameVersion{id.name, id.version}]
 	if counts == nil {
 		return false, false
 	}
@@ -285,7 +292,7 @@ func parseCargo(data []byte) parseResult {
 	// undecided marks the ones with a record whose source is outside the allowlist. urlIdentity
 	// decides only whether rust-url parses two sources to one URL, not whether SourceId::cmp, after
 	// CanonicalUrl::new, compares them equal, so such a record may be one package ID with another.
-	sameKind, undecided := map[string]int{}, map[string]bool{}
+	sameKind, undecided := map[nameVersionSource]int{}, map[nameVersionSource]bool{}
 	for _, table := range tables {
 		record, readable := readRecord(table)
 		if !readable {
@@ -375,18 +382,20 @@ func parseCargo(data []byte) parseResult {
 	// A replacement or a withheld source on any record of one identity applies to all of them,
 	// whatever their order, as Cargo keys a replacement by the PackageId.
 	edges := newEdgeIndex(records)
-	recordIdentities := make([]string, len(records))
-	replacedIdentities, uncleanIdentities := map[string]bool{}, map[string]bool{}
+	// A record with no source, or one outside the allowlist, has the zero identity, which no
+	// record with a key has.
+	recordIdentities := make([]nameVersionSource, len(records))
+	replacedIdentities, uncleanIdentities := map[nameVersionSource]bool{}, map[nameVersionSource]bool{}
 	for index, record := range records {
 		if !record.hasSource || record.source.Key == "" {
 			continue
 		}
-		identity := record.name + "\x00" + record.version + "\x00" + record.source.Key
+		identity := nameVersionSource{record.name, record.version, record.source.Key}
 		recordIdentities[index] = identity
 		replacedIdentities[identity] = replacedIdentities[identity] || replaced(record, edges, unread)
 		uncleanIdentities[identity] = uncleanIdentities[identity] || !record.source.Clean
 	}
-	identities := map[string]int{}
+	identities := map[nameVersionSource]int{}
 	merged, checksumDroppedAt := map[int]bool{}, map[int]bool{}
 	for index, record := range records {
 		identity := recordIdentities[index]
@@ -400,7 +409,7 @@ func parseCargo(data []byte) parseResult {
 			result.Dropped++
 			continue
 		}
-		if identity != "" {
+		if identity != (nameVersionSource{}) {
 			if at, seen := identities[identity]; seen {
 				merged[at] = true
 				if result.Entries[at].Host != record.source.Host {
@@ -415,7 +424,7 @@ func parseCargo(data []byte) parseResult {
 			result.Truncated = true
 			continue
 		}
-		if identity != "" {
+		if identity != (nameVersionSource{}) {
 			identities[identity] = len(result.Entries)
 		}
 		entry := lockEntry{Name: strings.Clone(record.name), Version: strings.Clone(record.version),
@@ -491,9 +500,9 @@ func parseCargo(data []byte) parseResult {
 // sourceGroup returns a record's name, version and source kind, the text before the first `+`,
 // which Cargo compares with the URL (`PartialEq for TomlLockfileSourceId`), so only records of one
 // group can be one package ID.
-func sourceGroup(record cargoRecord) string {
+func sourceGroup(record cargoRecord) nameVersionSource {
 	kind, _, _ := strings.Cut(record.sourceText, "+")
-	return record.name + "\x00" + record.version + "\x00" + kind
+	return nameVersionSource{record.name, record.version, kind}
 }
 
 // replaced reports whether Cargo builds another package in a record's place: the record has a
@@ -697,25 +706,25 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	// In a format 1 file every key that names a package names it by its name, version and source,
 	// as Cargo writes them. A key with a part missing, or with a source outside the allowlist or
 	// on this disk, is matched by rules that depend on the workspace.
-	byKey := make(map[string][]int, len(records))
-	names, versions := make(map[string]bool, len(records)), make(map[string]bool, len(records))
+	byKey := make(map[nameVersionSource][]int, len(records))
+	names, versions := make(map[string]bool, len(records)), make(map[nameVersion]bool, len(records))
 	for index, record := range records {
-		names[record.name], versions[record.name+"\x00"+record.version] = true, true
+		names[record.name], versions[nameVersion{record.name, record.version}] = true, true
 		if record.hasSource && !record.source.Path && !record.source.Unchecked {
-			key := record.name + "\x00" + record.version + "\x00" + record.source.Key
+			key := nameVersionSource{record.name, record.version, record.source.Key}
 			byKey[key] = append(byKey[key], index)
 		}
 	}
 	// A record with a source outside the allowlist may be the package a key with its name and
 	// version names, so whether Cargo keeps a checksum for it is not decided.
 	// SourceId::cmp compares the source kind first, so only a key with the record's kind can name it.
-	keyed := make(map[string]bool, len(keys))
+	keyed := make(map[nameVersionSource]bool, len(keys))
 	for _, key := range keys {
-		keyed[key.id.name+"\x00"+key.id.version+"\x00"+key.id.source.Prefix] = true
+		keyed[nameVersionSource{key.id.name, key.id.version, key.id.source.Prefix}] = true
 	}
 	for index, record := range records {
 		if record.hasSource && !record.source.Path && record.source.Unchecked &&
-			keyed[record.name+"\x00"+record.version+"\x00"+record.source.Prefix] {
+			keyed[nameVersionSource{record.name, record.version, record.source.Prefix}] {
 			checksums[index].unknown = true
 		}
 	}
@@ -725,13 +734,13 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	// SourceId::cmp compares the kind first and a `path+` key cannot name a registry record. The
 	// records they may name are marked in one pass after the keys, so the work is linear in
 	// records and keys.
-	ambiguous := make(map[string]bool)
+	ambiguous := make(map[ambiguity]bool)
 	for _, key := range keys {
 		result.checksumWork++
 		id := key.id
 		// lookup_id finds no package for a key whose name, or name and version, no record has,
 		// so Cargo skips the key whatever its source.
-		if !names[id.name] || (id.hasVersion && !versions[id.name+"\x00"+id.version]) {
+		if !names[id.name] || (id.hasVersion && !versions[nameVersion{id.name, id.version}]) {
 			continue
 		}
 		if !id.hasVersion || !id.hasSource || id.source.Path || id.source.Unchecked {
@@ -741,7 +750,7 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			ambiguous[ambiguityKey(id.name, id.version, id.hasVersion, id.hasSource, id.source.Prefix)] = true
 			continue
 		}
-		matchKey := id.name + "\x00" + id.version + "\x00" + id.source.Key
+		matchKey := nameVersionSource{id.name, id.version, id.source.Key}
 		matches := byKey[matchKey]
 		switch len(matches) {
 		case 0:
@@ -793,16 +802,21 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	return checksums
 }
 
-// ambiguityKey is the key assignChecksums marks for a checksum key matched by rules that depend on
-// the workspace, and looks up for each record: the name, the version when the key has one, and the
+// ambiguity is the key assignChecksums marks for a checksum key matched by rules that depend on the
+// workspace, and looks up for each record: the name, the version when the key has one, and the
 // source kind when the key has a source.
-func ambiguityKey(name, version string, hasVersion, hasSource bool, kind string) string {
-	key := name
+type ambiguity struct {
+	name, version, kind   string
+	hasVersion, hasSource bool
+}
+
+func ambiguityKey(name, version string, hasVersion, hasSource bool, kind string) ambiguity {
+	key := ambiguity{name: name, hasVersion: hasVersion, hasSource: hasSource}
 	if hasVersion {
-		key += "\x00v" + version
+		key.version = version
 	}
 	if hasSource {
-		key += "\x00k" + kind
+		key.kind = kind
 	}
 	return key
 }
