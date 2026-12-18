@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -84,17 +85,45 @@ func uvArchiveKind(path string, backslashSeparates bool) (wheel, sdist, decided 
 // prefix, `.` or `..` component, or byte a percent-decoding or the system's path rules may change.
 var uvPlainFileNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
 
+// uvFileURL reports whether uv 0.13.14 fetches a registry file's `url` without failing, as this
+// table decides it: an absolute `http` or `https` URL that Go's net/url parses, with a host
+// validHost accepts and no user information. uv reads any string as the `url` and parses it only
+// when it fetches the file (`UrlString::to_url` in crates/uv-distribution-types/src/file.rs),
+// which fails on a relative or malformed URL (`ToUrlError::InvalidAbsolute`).
+func uvFileURL(location string) bool {
+	parsed, err := url.Parse(location)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		parsed.Opaque == "" && parsed.User == nil && validHost(parsed.Host)
+}
+
+// uvExtractedSdist reports whether uv 0.13.14 extracts a source archive with a plain name, which
+// uvArchiveKind reads as a source archive. `uv_extract::stream::archive` (crates/uv-extract/src/
+// stream.rs) extracts `.zip`, `.tar`, `.tgz`, `.tar.gz` and `.tar.zst`, with the `tar` before `gz`
+// or `zst` in any case, and fails on every other source archive extension uv reads
+// (`UnsupportedCompression`).
+func uvExtractedSdist(name string) bool {
+	dot := strings.LastIndexByte(name, '.')
+	switch name[dot+1:] {
+	case "zip", "tar", "tgz":
+		return true
+	case "gz", "zst":
+		return strings.HasSuffix(strings.ToLower(name[:max(dot, 0)]), ".tar")
+	}
+	return false
+}
+
 // uvRegistrySdistName returns the file name uv 0.13.14 reads from a registry package's `sdist`
 // entry (`Package::to_source_dist`, `SourceDist::filename` and `RemoteSource for UrlString` in
 // crates/uv-distribution-types/src/lib.rs), and reports whether this table decides it. A `url`
-// with no `?`, `#` or `%` names the part after its last `/`. An index on the disk also takes a
-// `path` when there is no `url`, and names its part after the last `/`. A URL index with no `url`
-// fails (`MissingUrl`), as does a disk index with neither (`MissingPath`), and so does a name
-// uvPlainFileNameRe does not match, which this table does not decide.
+// with no `?`, `#` or `%`, which uvFileURL accepts, names the part after its last `/`. An index on
+// the disk also takes a `path` when there is no `url`, and names its part after the last `/`. A
+// URL index with no `url` fails (`MissingUrl`), as does a disk index with neither (`MissingPath`),
+// and so does a name uvPlainFileNameRe does not match, which this table does not decide.
 func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
 	location, isURL := sdist["url"].(string)
 	if isURL {
-		if strings.ContainsAny(location, "?#%") || !strings.Contains(location, "/") {
+		if strings.ContainsAny(location, "?#%") || !strings.Contains(location, "/") ||
+			!uvFileURL(location) {
 			return "", false
 		}
 	} else if location, isURL = sdist["path"].(string); urlIndex || !isURL {
@@ -108,18 +137,19 @@ func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
 // is decided, as uv 0.13.14 installs it (`Package::to_dist`, `Wheel::to_registry_wheel` and
 // `Package::to_source_dist` in crates/uv-lock/src/lock/mod.rs). uv takes the best matching wheel,
 // after reading every wheel's location, which from a URL index is its `url` and from an index on
-// the disk its `url` or `path`, and fails on a wheel without one. Otherwise it builds the `sdist`
-// entry, whose file name must have a source archive's extension. A wheel without the location its
-// index needs, and an `sdist` entry whose file name this table does not decide as a source
-// archive's, leave the kinds not decided. uv refuses the file over a wheel whose name is not a
+// the disk its `url` or `path`, and fails on a wheel without one or with a `url` uvFileURL does
+// not accept. Otherwise it builds the `sdist` entry, whose file name must have a source archive's
+// extension uv extracts (uvExtractedSdist). A wheel without the location its index needs, and an
+// `sdist` entry whose file name this table does not decide as a source archive uv extracts, leave
+// the kinds not decided. uv refuses the file over a wheel whose name is not a
 // wheel's, so each listed wheel is one.
 func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string]any) (
 	artifactKinds, bool) {
 	urlIndex := uvRegistryURL(index)
 	for _, wheel := range wheels {
-		_, hasURL := wheel["url"].(string)
+		location, hasURL := wheel["url"].(string)
 		_, hasPath := wheel["path"].(string)
-		if !hasURL && (urlIndex || !hasPath) {
+		if (hasURL && !uvFileURL(location)) || (!hasURL && (urlIndex || !hasPath)) {
 			return 0, false
 		}
 	}
@@ -129,7 +159,7 @@ func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string
 			return 0, false
 		}
 		// A plain name has no separator or prefix, so the system's path rules do not matter.
-		if _, isSdist, _ := uvArchiveKind(name, false); !isSdist {
+		if _, isSdist, _ := uvArchiveKind(name, false); !isSdist || !uvExtractedSdist(name) {
 			return 0, false
 		}
 	}

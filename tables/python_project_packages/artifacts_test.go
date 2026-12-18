@@ -27,7 +27,7 @@ func checkArtifactCase(t *testing.T, name string, result parseResult, key string
 }
 
 // TestUVArtifactKinds: a registry package's kinds are its sdist entry and wheels when uv reads a
-// file name of the right kind from each, a git source with no path, a directory and an editable
+// file name of the right kind from each, at an absolute URL, and extracts the sdist, a git source with no path, a directory and an editable
 // without wheels are source trees, and every other source, a url, a path, a git archive, a
 // source tree with wheels and a registry entry uv cannot build or install from, is withheld and
 // counted (Grok, Gemini, CodeRabbit).
@@ -43,11 +43,34 @@ func TestUVArtifactKinds(t *testing.T) {
 		extra  []string
 		artifactCase
 	}{
-		"registry both":        {registry, []string{pypiSdist, pypiWheel}, artifactCase{artifactBoth, false}},
-		"registry sdist":       {registry, []string{pypiSdist}, artifactCase{artifactSdist, false}},
-		"registry wheel":       {registry, []string{pypiWheel}, artifactCase{artifactWheel, false}},
-		"registry neither":     {registry, nil, artifactCase{0, false}},
-		"registry tar.bz2":     {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar.bz2", `)}, artifactCase{artifactSdist, false}},
+		"registry both":    {registry, []string{pypiSdist, pypiWheel}, artifactCase{artifactBoth, false}},
+		"registry sdist":   {registry, []string{pypiSdist}, artifactCase{artifactSdist, false}},
+		"registry wheel":   {registry, []string{pypiWheel}, artifactCase{artifactWheel, false}},
+		"registry neither": {registry, nil, artifactCase{0, false}},
+		// uv extracts only .zip, .tar, .tgz, .tar.gz and .tar.zst, and fails on the other source
+		// archive extensions it reads (Gemini).
+		"registry tar.bz2": {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar.bz2", `)}, artifactCase{0, true}},
+		"registry tar.xz":  {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar.xz", `), pypiWheel}, artifactCase{0, true}},
+		"registry tbz":     {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tbz", `)}, artifactCase{0, true}},
+		"registry tlz":     {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tlz", `)}, artifactCase{0, true}},
+		"registry tar.lzma": {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar.lzma", `)},
+			artifactCase{0, true}},
+		"registry zip":        {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.zip", `)}, artifactCase{artifactSdist, false}},
+		"registry tar":        {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar", `)}, artifactCase{artifactSdist, false}},
+		"registry tgz":        {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tgz", `)}, artifactCase{artifactSdist, false}},
+		"registry TAR.zst":    {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.TAR.zst", `)}, artifactCase{artifactSdist, false}},
+		"local index tar.bz2": {`{ registry = "../index" }`, []string{sdist(`path = "x-1.0.tar.bz2", `)}, artifactCase{0, true}},
+		// uv fails on a `url` that is not an absolute URL when it fetches the file (Gemini).
+		"registry sdist relative": {registry, []string{sdist(`url = "not-a-url/x-1.0.tar.gz", `), pypiWheel}, artifactCase{0, true}},
+		"registry sdist bracket":  {registry, []string{sdist(`url = "https://[::1/x-1.0.tar.gz", `)}, artifactCase{0, true}},
+		"registry sdist user": {registry, []string{sdist(`url = "https://user@files.pythonhosted.org/x-1.0.tar.gz", `)},
+			artifactCase{0, true}},
+		"registry sdist ftp": {registry, []string{sdist(`url = "ftp://files.pythonhosted.org/x-1.0.tar.gz", `)}, artifactCase{0, true}},
+		"registry wheel relative": {registry, []string{pypiSdist, wheel(`url = "not-a-url/x-1.0-py3-none-any.whl", `)},
+			artifactCase{0, true}},
+		"registry wheel no host": {registry, []string{wheel(`url = "https:///x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"local index wheel relative url": {`{ registry = "../index" }`,
+			[]string{wheel(`url = "x-1.0-py3-none-any.whl", path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
 		"registry sdist hash":  {registry, []string{sdist("")}, artifactCase{0, true}},
 		"registry sdist path":  {registry, []string{sdist(`path = "x-1.0.tar.gz", `)}, artifactCase{0, true}},
 		"registry sdist wheel": {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
