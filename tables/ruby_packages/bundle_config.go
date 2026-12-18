@@ -50,6 +50,14 @@ var (
 	// datePrefix is the reader's test for a value it passes to Time.new,
 	// `\A\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2})?` with the optional part never deciding it.
 	datePrefix = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}`)
+	// blockHeader is the header Emitter#emit_block_scalar writes for a value with a line break
+	// and no carriage return: `|`, an indentation indicator 2 when the value starts with a space
+	// or a line break, and `-` or `+` for its chomping.
+	blockHeader = regexp.MustCompile(`^\|2?[-+]?$`)
+	// documentEnd is the reader's DOCUMENT_END_RE, a `...` line, which the Emitter writes after
+	// the settings when a block scalar keeps its trailing line breaks. The reader drops it and
+	// every line after it.
+	documentEnd = regexp.MustCompile(`^\.\.\.([ \t]|$)`)
 	// timeOfDay is the time Time.new reads after a date and a space or T followed by a digit:
 	// two-digit hours, minutes and seconds separated by colons. It raises for anything else
 	// there, a missing colon after the hour included (time_init_parse at Ruby 3.2 to 3.4).
@@ -92,12 +100,26 @@ func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
 		return "", true
 	}
 	text := string(data)
-	empty := false
+	empty, block := false, false
 	for index := 0; text != ""; index++ {
 		var line string
 		line, text, _ = strings.Cut(text, "\n")
 		line = strings.TrimSuffix(line, "\r")
+		if block {
+			// Parser#parse_block_scalar takes blank lines and indented ones into the value, up
+			// to the next line that is not indented. The Emitter indents each line by two
+			// spaces and writes an empty line as it is.
+			switch {
+			case strings.TrimLeft(line, " \t") == "", strings.HasPrefix(line, "  "):
+				continue
+			case line[0] == ' ' || line[0] == '\t':
+				return "", true
+			}
+			block = false
+		}
 		switch {
+		case documentEnd.MatchString(line):
+			return bundlePath, false
 		case index == 0 && line == "---":
 			continue
 		case index == 0 && line == "--- {}":
@@ -111,6 +133,15 @@ func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
 			return "", true
 		}
 		value, plain := match[2], false
+		if blockHeader.MatchString(value) {
+			// A value spanning lines is never a path this table reads, so it is only skipped,
+			// for another setting than BUNDLE_PATH.
+			if match[1] == "BUNDLE_PATH" {
+				return "", true
+			}
+			block = true
+			continue
+		}
 		switch {
 		case quotedValue.MatchString(value):
 			value = unquote(value)
