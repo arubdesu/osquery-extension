@@ -93,8 +93,9 @@ var (
 	// The message pre-commit's shallow fetch writes in the log of the remote-tracking ref it
 	// stores for a branch: `fetch` and its arguments, then the action.
 	shallowFetchMessageRe = regexp.MustCompile(`^fetch origin ([^ ]+) --depth=1: storing head$`)
-	// A .git/config section header and key line as git writes them (originURL).
-	configSectionRe = regexp.MustCompile(`^\[([A-Za-z0-9-]+)( "([^"\\]*)")?\]$`)
+	// A .git/config section header and key line as git writes them (originURL). A tab is
+	// allowed only before a key, so a subsection name has none.
+	configSectionRe = regexp.MustCompile(`^\[([A-Za-z0-9-]+)( "([^"\\\t]*)")?\]$`)
 	configKeyRe     = regexp.MustCompile(`^\t([A-Za-z][A-Za-z0-9-]*) = (.*)$`)
 	// A reflog entry before its tab: the old and new object, the identity, the time and zone.
 	reflogFieldsRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) .* ([0-9]+) [+-][0-9]{4}$`)

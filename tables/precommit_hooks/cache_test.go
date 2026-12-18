@@ -1101,6 +1101,8 @@ func TestOriginURL(t *testing.T) {
 		{"two spaces in a header", plain + "[url  \"https://evil.example/\"]\n\tinsteadOf = https://example.com/\n", ""},
 		{"a key before any section", "\tname = x\n" + plain, ""},
 		{"a tab in a comment", "#\tnote\n" + plain, ""},
+		// Round 24, Gemini: a tab in a subsection name is a tab outside the one before a key.
+		{"a tab in a subsection name", plain + "[branch \"a\tb\"]\n\tremote = origin\n", ""},
 	} {
 		url, ok := originURL(testCase.text)
 		if url != testCase.url && ok || ok != (testCase.url != "") {
