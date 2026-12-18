@@ -1,19 +1,19 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
-    name = "java_build_wrappers",
+    name = "build_wrappers",
     srcs = [
+        "build_wrappers.go",
         "content.go",
         "discover.go",
         "home.go",
         "maven_home.go",
-        "java_build_wrappers.go",
         "parse.go",
         "properties.go",
         "url.go",
         "warnings.go",
     ],
-    importpath = "github.com/macadmins/osquery-extension/tables/java_build_wrappers",
+    importpath = "github.com/macadmins/osquery-extension/tables/build_wrappers",
     visibility = ["//visibility:public"],
     deps = [
         "//pkg/devclients",
@@ -26,11 +26,11 @@ go_library(
 )
 
 go_test(
-    name = "java_build_wrappers_test",
+    name = "build_wrappers_test",
     srcs = [
         "alloc_test.go",
+        "build_wrappers_test.go",
         "fips_test.go",
-        "java_build_wrappers_test.go",
         "maven_home_test.go",
         "norace_test.go",
         "parse_test.go",
@@ -40,7 +40,7 @@ go_test(
         "special_unix_test.go",
     ],
     data = glob(["testdata/**"]),
-    embed = [":java_build_wrappers"],
+    embed = [":build_wrappers"],
     deps = [
         "//pkg/fsscan",
         "//pkg/projectscan",

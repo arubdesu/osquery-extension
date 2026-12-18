@@ -1,4 +1,4 @@
-package java_build_wrappers
+package build_wrappers
 
 import (
 	"crypto/fips140"

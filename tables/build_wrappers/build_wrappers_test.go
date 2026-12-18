@@ -1,4 +1,4 @@
-package java_build_wrappers
+package build_wrappers
 
 import (
 	"archive/zip"
@@ -143,7 +143,7 @@ func TestListsProjectWrappers(t *testing.T) {
 		"tool": "gradle", "version": "8.5", "distribution_version": "", "distribution_type": "bin",
 		"distribution_name": "gradle-8.5-bin", "distribution_host": "services.gradle.org", "distribution_url_credential": "0",
 		"distribution_hash": gradle85Hash, "distribution_sha256_recorded": "0", "distribution_sha256": "",
-		"validate_distribution_url": "1", "wrapper_jar_sha256": sha256Hex(syntheticJar),
+		"validate_distribution_url": "1", "wrapper_file_sha256": sha256Hex(syntheticJar),
 		"wrapper_sha256_recorded": "", "wrapper_sha256": "", "wrapper_version": "", "installed": "",
 		"source": "project", "source_file": gradlePropertiesFile, "project_path": project,
 		"user": "alice", "uid": wantUID, "user_id": wantUserID, "scan_complete": "1", "warning": "",
@@ -151,14 +151,14 @@ func TestListsProjectWrappers(t *testing.T) {
 		"tool": "maven", "version": "3.9.6", "distribution_version": "", "distribution_type": "bin",
 		"distribution_name": "apache-maven-3.9.6-bin", "distribution_host": "repo.maven.apache.org", "distribution_url_credential": "0",
 		"distribution_hash": "", "distribution_sha256_recorded": "0", "distribution_sha256": "",
-		"validate_distribution_url": "", "wrapper_jar_sha256": "", "wrapper_sha256_recorded": "0",
+		"validate_distribution_url": "", "wrapper_file_sha256": "", "wrapper_sha256_recorded": "0",
 		"wrapper_sha256": "", "wrapper_version": "3.3.4", "installed": "", "source": "project",
 		"source_file": mavenPropertiesFile, "project_path": project, "user": "alice",
 		"uid": wantUID, "user_id": wantUserID, "scan_complete": "1", "warning": "",
 	}}
 	// Every column of the schema is compared on both rows, empty ones included.
 	for index, wanted := range want {
-		for _, column := range JavaBuildWrappersColumns() {
+		for _, column := range BuildWrappersColumns() {
 			value, named := wanted[column.Name]
 			if !named {
 				t.Errorf("row %d: the test names no value for column %s", index, column.Name)
@@ -167,9 +167,9 @@ func TestListsProjectWrappers(t *testing.T) {
 				t.Errorf("row %d column %s = %q, want %q", index, column.Name, got[index][column.Name], value)
 			}
 		}
-		if len(got[index]) != len(JavaBuildWrappersColumns()) || len(wanted) != len(got[index]) {
+		if len(got[index]) != len(BuildWrappersColumns()) || len(wanted) != len(got[index]) {
 			t.Errorf("row %d has %d columns, the test %d and the schema %d", index, len(got[index]), len(wanted),
-				len(JavaBuildWrappersColumns()))
+				len(BuildWrappersColumns()))
 		}
 	}
 }
@@ -182,7 +182,7 @@ func TestAJarNotReadMakesTheRowIncomplete(t *testing.T) {
 		gradleJarFile: strings.Repeat("x", maxFileSize+1)})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got := listed(rows)
-	if len(got) != 1 || got[0]["wrapper_jar_sha256"] != "" || got[0]["scan_complete"] != "0" {
+	if len(got) != 1 || got[0]["wrapper_file_sha256"] != "" || got[0]["scan_complete"] != "0" {
 		t.Fatalf("rows = %v", rows)
 	}
 	found := warnings(rows)

@@ -1,6 +1,7 @@
-// Package java_build_wrappers implements the java_build_wrappers table: one row per Gradle or
-// Maven wrapper a project on this host configures, from gradle/wrapper/gradle-wrapper.properties
-// and .mvn/wrapper/maven-wrapper.properties at its root, and one per Gradle, Maven or mvnd
+// Package build_wrappers implements the build_wrappers table of build wrappers, which today
+// covers the Gradle and Maven wrappers: one row per Gradle or Maven wrapper a project on this
+// host configures, from gradle/wrapper/gradle-wrapper.properties and
+// .mvn/wrapper/maven-wrapper.properties at its root, and one per Gradle, Maven or mvnd
 // distribution a wrapper downloaded into the account's home, under ~/.gradle/wrapper/dists and
 // ~/.m2/wrapper/dists.
 //
@@ -23,7 +24,7 @@
 // folder. The project path has no grammar, because a user names their directories. It is redacted for known
 // token formats and must be absolute, clean and inside the home it was found in, or it is
 // emptied.
-package java_build_wrappers
+package build_wrappers
 
 import (
 	"context"
@@ -67,11 +68,11 @@ type wrapperEntry struct {
 // Listed reports whether the entry describes a wrapper or distribution.
 func (entry wrapperEntry) Listed() bool { return entry.Tool != "" }
 
-// JavaBuildWrappersColumns returns the table schema. The columns run in the order the other
+// BuildWrappersColumns returns the table schema. The columns run in the order the other
 // project tables use: what runs and its version, where it comes from, what verifies it, the kind
 // of record and the file it comes from, the project and user it was found for, and whether the
 // listing is complete.
-func JavaBuildWrappersColumns() []table.ColumnDefinition {
+func BuildWrappersColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// gradle, maven or mvnd, empty on a Maven project row whose readers may choose different
 		// tools.
@@ -100,7 +101,7 @@ func JavaBuildWrappersColumns() []table.ColumnDefinition {
 		// Gradle's validateDistributionUrl as Boolean.parseBoolean reads it, NULL when unset.
 		table.IntegerColumn("validate_distribution_url"),
 		// The SHA-256 of the committed wrapper jar, empty when there is none.
-		table.TextColumn("wrapper_jar_sha256"),
+		table.TextColumn("wrapper_file_sha256"),
 		// Maven's wrapperSha256Sum, which the mvnw scripts check the jar they download against.
 		table.IntegerColumn("wrapper_sha256_recorded"),
 		table.TextColumn("wrapper_sha256"),
@@ -128,13 +129,13 @@ func JavaBuildWrappersColumns() []table.ColumnDefinition {
 	}
 }
 
-// JavaBuildWrappersGenerate generates the table's rows.
-func JavaBuildWrappersGenerate(ctx context.Context, queryContext table.QueryContext,
+// BuildWrappersGenerate generates the table's rows.
+func BuildWrappersGenerate(ctx context.Context, queryContext table.QueryContext,
 	socketPath string) ([]map[string]string, error) {
 	return generate(ctx, queryContext, utils.SocketClienter(socketPath))
 }
 
-// generate is JavaBuildWrappersGenerate with the osquery client injected, so tests drive it
+// generate is BuildWrappersGenerate with the osquery client injected, so tests drive it
 // through a mock. main.go registers the table through utils.RecoverPanics.
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
@@ -196,9 +197,9 @@ func publish(r row) map[string]string {
 	if sha256Re.MatchString(entry.WrapperSHA256) {
 		columns["wrapper_sha256"] = entry.WrapperSHA256
 	}
-	columns["wrapper_jar_sha256"] = ""
+	columns["wrapper_file_sha256"] = ""
 	if lowerSHA256Re.MatchString(entry.JarSHA256) {
-		columns["wrapper_jar_sha256"] = entry.JarSHA256
+		columns["wrapper_file_sha256"] = entry.JarSHA256
 	}
 	columns["wrapper_version"] = ""
 	if mavenVersionRe.MatchString(entry.WrapperVersion) {

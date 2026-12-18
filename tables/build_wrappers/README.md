@@ -1,6 +1,6 @@
-# `java_build_wrappers`
+# `build_wrappers`
 
-One row per Gradle or Maven wrapper that a project on this host configures, and one per Gradle, Maven or mvnd distribution that a wrapper downloaded into an account's home. `gradlew` and `mvnw` run a jar or script committed to the project, and that code downloads a build tool distribution from the URL in the project's properties file into the account's home and runs it, outside any package manager the host's management tools see. Security uses the table to find projects whose wrapper downloads from an unexpected host, distributions with no SHA-256 pinned, committed wrapper jars that do not match a known checksum, and the distributions already on disk when an advisory names a build tool version.
+A table of the build wrappers that projects on this host configure, and of the distributions those wrappers downloaded. Today it covers the Gradle and Maven wrappers: one row per Gradle or Maven wrapper that a project configures, and one per Gradle, Maven or mvnd distribution that a wrapper downloaded into an account's home. `gradlew` and `mvnw` run a jar or script committed to the project, and that code downloads a build tool distribution from the URL in the project's properties file into the account's home and runs it, outside any package manager the host's management tools see. Security uses the table to find projects whose wrapper downloads from an unexpected host, distributions with no SHA-256 pinned, committed wrapper jars that do not match a known checksum, and the distributions already on disk when an advisory names a build tool version.
 
 The table never runs a wrapper, a build tool or Java, never contacts a host, and never hashes a distribution. Core osquery has no wrapper reader.
 
@@ -12,7 +12,7 @@ A project row, `source = 'project'`, records what a project's properties file co
 - `version` is the version the distribution's file or directory name states, such as `8.5` for `gradle-8.5-bin.zip`. The wrapper does not read a version: it runs whatever the archive contains. A distribution with a custom name, such as a private mirror's `gradle-8.5-corp-a1b2c3-bin.zip`, has no `version`, and its row stays complete, because nothing was misread. `distribution_name` names it.
 - `distribution_version`, on a home row, is the version the downloaded distribution's own files state, read from a file inside one of its jars. It is the version that runs, whatever the distribution is named. A project row has none. A Gradle project row gets it by joining a home row on `distribution_hash` (see [Example queries](#example-queries)). A Maven project row has no `distribution_hash`, so it has no such join.
 - A home row can disappear without the user deleting it. Gradle's own cleanup of the Gradle user home, which a build runs from time to time, deletes a distribution whose version is older than the Gradle running the cleanup and that has no version-specific cache directory left under the Gradle user home's `caches` (`UsedGradleVersionsFromGradleUserHomeCaches`), once its URL directory was last modified over a day ago. It deletes the `.ok` markers first, so a directory it stopped partway reads `installed = 0` (`WrapperDistributionCleanupAction` at v9.9.4). The Maven wrapper never removes an old distribution.
-- `wrapper_jar_sha256` is the SHA-256 of the jar in the project. Gradle lists the checksum of each official wrapper jar at <https://gradle.org/release-checksums/>, and the Maven wrapper jar is in Maven Central with its checksum.
+- `wrapper_file_sha256` is the SHA-256 of the wrapper file committed to the project, which today is the Gradle or Maven wrapper jar. Gradle lists the checksum of each official wrapper jar at <https://gradle.org/release-checksums/>, and the Maven wrapper jar is in Maven Central with its checksum.
 
 ## Sources
 
@@ -161,7 +161,7 @@ A Gradle `.ok` marker counts only as a regular file, as Gradle checks `markerFil
 | `distribution_sha256_recorded` | `1` when the file sets `distributionSha256Sum`, `0` when it does not or, in a Maven file, sets it empty, NULL when a Maven file's readers disagree on it and on a home row |
 | `distribution_sha256` | the value of `distributionSha256Sum` when it is 64 hex digits. Gradle compares it with lowercase hex, so an uppercase value never matches |
 | `validate_distribution_url` | Gradle's `validateDistributionUrl`, `1` or `0`, NULL when unset and on Maven and home rows |
-| `wrapper_jar_sha256` | the SHA-256 of `gradle-wrapper.jar` or `maven-wrapper.jar` beside the properties file, empty when there is none |
+| `wrapper_file_sha256` | the SHA-256 of the wrapper file the project commits beside its wrapper configuration, empty when there is none. Today it is `gradle-wrapper.jar` or `maven-wrapper.jar` beside the properties file |
 | `wrapper_sha256_recorded` | on a Maven project row, `1` when the file sets `wrapperSha256Sum`, which the `mvnw` scripts check a downloaded jar against, and `0` when it does not or sets it empty. NULL when the readers disagree on it and on other rows |
 | `wrapper_sha256` | the value of `wrapperSha256Sum` when it is 64 hex digits |
 | `wrapper_version` | Maven's `wrapperVersion`, which the wrapper plugin writes and no wrapper reads |
@@ -225,7 +225,7 @@ Projects whose wrapper downloads from a host other than the official ones:
 
 ```sql
 SELECT user, project_path, tool, version, distribution_host, distribution_url_credential
-FROM java_build_wrappers
+FROM build_wrappers
 WHERE source = 'project'
   AND distribution_host <> ''
   AND distribution_host NOT IN ('services.gradle.org', 'downloads.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org');
@@ -235,7 +235,7 @@ Project wrappers whose host is not reported, such as a `file:` URL, an IPv6 lite
 
 ```sql
 SELECT user, project_path, tool, version, distribution_url_credential, scan_complete
-FROM java_build_wrappers
+FROM build_wrappers
 WHERE source = 'project'
   AND warning = ''
   AND distribution_host = '';
@@ -245,7 +245,7 @@ Wrappers with no distribution checksum pinned:
 
 ```sql
 SELECT user, project_path, tool, version, distribution_host
-FROM java_build_wrappers
+FROM build_wrappers
 WHERE source = 'project' AND distribution_sha256_recorded = 0;
 ```
 
@@ -254,8 +254,8 @@ Gradle distributions on disk with the projects that configure them, joined on th
 ```sql
 SELECT home.user, home.distribution_name, home.version, home.distribution_version, home.installed,
   project.project_path, project.distribution_host
-FROM java_build_wrappers AS home
-LEFT JOIN java_build_wrappers AS project
+FROM build_wrappers AS home
+LEFT JOIN build_wrappers AS project
   ON project.source = 'project' AND project.tool = 'gradle'
   AND project.distribution_hash != '' AND project.distribution_hash = home.distribution_hash
   AND project.user = home.user
@@ -265,8 +265,8 @@ WHERE home.source = 'home' AND home.tool = 'gradle';
 Committed Gradle wrapper jars, to compare with the checksums Gradle lists:
 
 ```sql
-SELECT wrapper_jar_sha256, COUNT(*) AS projects
-FROM java_build_wrappers
-WHERE source = 'project' AND tool = 'gradle' AND wrapper_jar_sha256 != ''
-GROUP BY wrapper_jar_sha256;
+SELECT wrapper_file_sha256, COUNT(*) AS projects
+FROM build_wrappers
+WHERE source = 'project' AND tool = 'gradle' AND wrapper_file_sha256 != ''
+GROUP BY wrapper_file_sha256;
 ```
