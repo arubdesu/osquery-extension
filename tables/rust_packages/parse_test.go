@@ -715,6 +715,11 @@ func TestSourcesRustURLReadsAsOne(t *testing.T) {
 		"a default http port":               {"registry+http://example.com:80/index", "registry+http://example.com/index"},
 		"a dot segment":                     {"registry+https://example.com/a/../index", index},
 		"a single dot segment":              {"registry+https://example.com/./index", index},
+		"an encoded single dot in the path": {"registry+https://example.com/a/%2E/index", "registry+https://example.com/a/index"},
+		"an encoded dot segment":            {"registry+https://example.com/a/%2e%2e/index", index},
+		"a mixed encoded dot segment":       {"registry+https://example.com/a/.%2E/index", index},
+		"an encoded single dot segment":     {"registry+https://example.com/%2E/index", index},
+		"an encoded trailing dot segment":   {"registry+https://example.com/index/%2e", "registry+https://example.com/index/"},
 		"the scheme's case":                 {"registry+HTTPS://example.com/index", index},
 		"the host's case":                   {"registry+https://EXAMPLE.com/index", index},
 		"a trailing space":                  {index + " ", index},
@@ -732,7 +737,8 @@ func TestSourcesRustURLReadsAsOne(t *testing.T) {
 	for name, pair := range map[string][2]string{
 		"a sparse port, which is not special": {"sparse+https://example.com:443/index/", "sparse+https://example.com/index/"},
 		"an ssh host's case":                  {"git+ssh://git@EXAMPLE.com/o/r", "git+ssh://git@example.com/o/r"},
-		"an encoded dot segment":              {"registry+https://example.com/a/%2e%2e/index", index},
+		"an encoded dot in a segment":         {"registry+https://example.com/a%2eb/index", "registry+https://example.com/a.b/index"},
+		"an encoded dot's case":               {"registry+https://example.com/a%2eb/index", "registry+https://example.com/a%2Eb/index"},
 		"another port":                        {"registry+https://example.com:8443/index", index},
 		"another commit":                      {"git+https://example.com:443/o/r#abc", "git+https://example.com/o/r#def"},
 	} {
@@ -811,7 +817,7 @@ func TestAReplaceTargetPastTheRecordCap(t *testing.T) {
 }
 
 // TestUndecidedSourcesBesideAnother: two records of one name, version and kind, one with a source
-// outside the allowlist, such as a backslash, a `%2e` segment, an uppercase host with a trailing
+// outside the allowlist, such as a backslash, an uppercase host with a trailing
 // `/` or an empty user, may be one package ID, which Cargo refuses or reads as one package with
 // the last record's checksum, whether or not urlIdentity decides the pair, so neither row has a
 // host or a checksum and both are counted. A record beside one of another kind keeps the other's
@@ -823,12 +829,10 @@ func TestUndecidedSourcesBesideAnother(t *testing.T) {
 	}
 	other := strings.Repeat("b", 64)
 	for name, undecided := range map[string]string{
-		"a backslash":           `registry+https://example.com/a\b`,
-		"an encoded dot":        "registry+https://example.com/a/%2e/b",
-		"an encoded dot, upper": "registry+https://example.com/a/%2E/b",
-		"a backslash and a /":   `registry+https://example.com/a\b/`,
-		"an uppercase host":     "registry+https://EXAMPLE.com/a/b/",
-		"an empty user":         "registry+https://@example.com/a/b",
+		"a backslash":         `registry+https://example.com/a\b`,
+		"a backslash and a /": `registry+https://example.com/a\b/`,
+		"an uppercase host":   "registry+https://EXAMPLE.com/a/b/",
+		"an empty user":       "registry+https://@example.com/a/b",
 	} {
 		result := parseText(cargoLock(record("foo", undecided, testChecksum),
 			record("foo", "registry+https://example.com/a/b", other)))

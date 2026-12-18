@@ -574,12 +574,14 @@ func sourceKey(kind, location string) (string, bool) {
 // (`PartialEq for TomlLockfileSourceId`), for the rewrites this table follows: rust-url strips
 // leading and trailing C0 controls and spaces and removes tabs and newlines, lowercases the
 // scheme and the host, reads the port as a number and drops an empty port or the scheme's default
-// one, an empty path is `/`, and it removes `.` and `..` path segments. Each step is one rust-url
-// takes for every such URL, so two sources with one identity are one URL to Cargo, or one of them
-// is refused, and Cargo refuses the file either way. It reports false for a source it does not decide: another kind or scheme, a backslash, a
-// host that is not ASCII or has `%` or brackets, a port that is not a number up to 65535, or a
-// `%2e` in the path. A record beside another of its name, version and kind with a source neither
-// this nor the allowlist decides may be one package ID with it, so both sources are unchecked.
+// one, an empty path is `/`, and it removes `.` and `..` path segments, with `%2e` in either case
+// read as a dot in a segment of only dots. Each step is one rust-url takes for every such URL, so
+// two sources with one identity are one URL to Cargo, or one of them is refused, and Cargo
+// refuses the file either way. It reports false for a source it does not decide: another kind or
+// scheme, a backslash, a host that is not ASCII or has `%` or brackets, or a port that is not a
+// number up to 65535. A record beside another of its name, version and kind with a source
+// neither this nor the allowlist decides may be one package ID with it, so both sources are
+// unchecked.
 func urlIdentity(raw string) (string, bool) {
 	kind, rest, found := strings.Cut(raw, "+")
 	if !found || (kind != sourceRegistry && kind != sourceGit) {
@@ -636,9 +638,6 @@ func urlIdentity(raw string) (string, bool) {
 		pathEnd = len(tail)
 	}
 	path, suffix := tail[:pathEnd], tail[pathEnd:]
-	if strings.Contains(strings.ToLower(path), "%2e") {
-		return "", false
-	}
 	if path == "" {
 		path = "/"
 	}
@@ -648,13 +647,15 @@ func urlIdentity(raw string) (string, bool) {
 	kept := make([]string, 0, len(segments))
 	for index, segment := range segments {
 		last := index == len(segments)-1
-		switch segment {
-		case "..":
+		// rust-url reads `%2e`, in either case, as a dot in a segment that is only dots, and keeps
+		// it as written in any other segment (`parse_path`).
+		switch dots := strings.ToLower(segment); dots {
+		case "..", "%2e%2e", "%2e.", ".%2e":
 			if len(kept) > 0 {
 				kept = kept[:len(kept)-1]
 			}
 			fallthrough
-		case ".":
+		case ".", "%2e":
 			if last {
 				kept = append(kept, "")
 			}
