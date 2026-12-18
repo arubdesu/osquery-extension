@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
 // TestIdentityKeyIsTheFileIDInfo: the key of an open directory is the volume serial number and the
@@ -111,4 +112,30 @@ func TestOpenRootDirRefusesAReparsePoint(t *testing.T) {
 		_ = dir.Close()
 		t.Errorf("a file was opened")
 	}
+}
+
+// TestOpenRootDirRefusesAJunctionInAParent: FILE_FLAG_OPEN_REPARSE_POINT stops only at the last
+// component, so a root reached through a junction in a parent is refused from the path the handle
+// states, and the same directory by its own path, including from a temporary directory whose path
+// may have short 8.3 names, is opened.
+func TestOpenRootDirRefusesAJunctionInAParent(t *testing.T) {
+	parent := t.TempDir()
+	home := filepath.Join(parent, "real", "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Junction(t, filepath.Join(parent, "link"), filepath.Join(parent, "real"))
+	dir, err := openRootDir(filepath.Join(parent, "link", "home"))
+	if err == nil {
+		_ = dir.Close()
+		t.Fatal("a root below a junction was opened")
+	}
+	if fsscan.ClassifyError(err) != fsscan.ClassRefusedPath {
+		t.Errorf("a root below a junction: %v, want a refused path", err)
+	}
+	dir, err = openRootDir(home)
+	if err != nil {
+		t.Fatalf("the same directory by its own path: %v", err)
+	}
+	_ = dir.Close()
 }

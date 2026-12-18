@@ -5,6 +5,8 @@ package conda_packages
 import (
 	"encoding/binary"
 	"os"
+	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -20,6 +22,17 @@ import (
 // path again (sameFile and loadFileId in os/types_windows.go). A reparse point is refused with
 // ERROR_CANT_ACCESS_FILE, which fsscan.ClassifyError reports as a refused path, as it does for a
 // reparse point it refuses, and a file that is not a directory as not regular.
+//
+// FILE_FLAG_OPEN_REPARSE_POINT applies to the last component only, so a junction or symbolic link
+// in a parent of root is still followed. The handle is therefore also refused, the same way, when
+// the path GetFinalPathNameByHandle states for it, which resolves every reparse point on the way,
+// differs from root with only its short 8.3 names expanded by GetLongPathName, which keeps each
+// component's own name. A reparse point in any parent, whether it was there before the open or
+// was swapped in just before it, makes the two differ, so the directory opened is the one root
+// names with no reparse point on the way. A root on a substituted drive, a mapped network drive or
+// a volume mounted in a folder states another path too, and is refused. pkg/fsscan opens the base
+// of the files it reads beneath by path, with os.Lstat and os.OpenRoot, so this check covers the
+// identity handle only, not the reads that follow.
 func openRootDir(root string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(root)
 	if err != nil {
@@ -43,8 +56,69 @@ func openRootDir(root string) (*os.File, error) {
 	case information.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0:
 		_ = windows.CloseHandle(handle)
 		return nil, &os.PathError{Op: "open", Path: root, Err: fsscan.ErrNotRegular}
+	case !openedAt(handle, root):
+		_ = windows.CloseHandle(handle)
+		return nil, &os.PathError{Op: "open", Path: root, Err: windows.ERROR_CANT_ACCESS_FILE}
 	}
 	return os.NewFile(uintptr(handle), root), nil
+}
+
+// fileNameNormalized and volumeNameDOS are GetFinalPathNameByHandle's FILE_NAME_NORMALIZED and
+// VOLUME_NAME_DOS flags (fileapi.h): the normalized path, with a drive letter.
+const (
+	fileNameNormalized = 0x0
+	volumeNameDOS      = 0x0
+)
+
+// openedAt reports whether the directory open at handle is at root with no reparse point on the
+// way: the path GetFinalPathNameByHandle states for it, without its `\\?\` prefix, is root with
+// its short names expanded, compared without case, as NTFS compares names. Either call failing is
+// a mismatch.
+func openedAt(handle windows.Handle, root string) bool {
+	want, err := pathByCall(filepath.Clean(root), func(name *uint16, buffer []uint16) (uint32, error) {
+		return windows.GetLongPathName(name, &buffer[0], uint32(len(buffer)))
+	})
+	if err != nil {
+		return false
+	}
+	got, err := pathByCall("", func(_ *uint16, buffer []uint16) (uint32, error) {
+		return windows.GetFinalPathNameByHandle(handle, &buffer[0], uint32(len(buffer)),
+			fileNameNormalized|volumeNameDOS)
+	})
+	if err != nil {
+		return false
+	}
+	if rest, unc := strings.CutPrefix(got, `\\?\UNC\`); unc {
+		got = `\\` + rest
+	} else {
+		got = strings.TrimPrefix(got, `\\?\`)
+	}
+	return strings.EqualFold(filepath.Clean(got), filepath.Clean(want))
+}
+
+// pathByCall returns the path call writes for path, growing the buffer when call reports, as
+// GetLongPathName and GetFinalPathNameByHandle do, that it needs more room: a length that is not
+// less than the buffer's, counting the terminating NUL.
+func pathByCall(path string, call func(name *uint16, buffer []uint16) (uint32, error)) (string, error) {
+	var name *uint16
+	if path != "" {
+		var err error
+		if name, err = windows.UTF16PtrFromString(path); err != nil {
+			return "", err
+		}
+	}
+	buffer := make([]uint16, windows.MAX_PATH)
+	for range 4 {
+		length, err := call(name, buffer)
+		if err != nil {
+			return "", err
+		}
+		if length < uint32(len(buffer)) {
+			return windows.UTF16ToString(buffer[:length]), nil
+		}
+		buffer = make([]uint16, length)
+	}
+	return "", windows.ERROR_INSUFFICIENT_BUFFER
 }
 
 // fileIDInfo is FILE_ID_INFO (winbase.h): the volume serial number and the 128-bit file ID.
