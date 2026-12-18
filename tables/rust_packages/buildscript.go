@@ -184,8 +184,16 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 		if !scope.Continue() {
 			return buildUnknown, true
 		}
-		if earlier.marker == nil && !copyStillAbsent(scope, earlier.base) ||
-			earlier.marker != nil && !markerUnchanged(scope.Home, earlier.base, earlier.marker) {
+		if earlier.marker != nil {
+			if !markerUnchanged(scope.Home, earlier.base, earlier.marker) {
+				return buildWithheld, false
+			}
+			continue
+		}
+		switch absent, stopped := copyStillAbsent(scope, earlier.base); {
+		case stopped:
+			return buildUnknown, true
+		case !absent:
 			return buildWithheld, false
 		}
 	}
@@ -194,18 +202,23 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 
 // copyStillAbsent reports whether an extraction found absent still has no `.cargo-ok`, as
 // extractedBuildVerdict finds one absent: no directory, or a directory on the home's own kind of
-// storage with no `.cargo-ok`. A directory on other storage is not opened and is not absent.
-func copyStillAbsent(scope projectscan.ProjectScope, base string) bool {
+// storage with no `.cargo-ok`. A directory on other storage is not opened and is not absent. The
+// budget is checked again between the directory probe and the open of `.cargo-ok`, as
+// extractedBuildVerdict checks it, and stopped reports that it ran out there.
+func copyStillAbsent(scope projectscan.ProjectScope, base string) (absent, stopped bool) {
 	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, base)); storage {
 	case fsscan.ClassAbsent:
-		return true
+		return true, false
 	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem, fsscan.ClassCloudPlaceholder:
 		if storage != scope.Storage || storage == fsscan.ClassCloudPlaceholder {
-			return false
+			return false, false
 		}
 	}
+	if !scope.Continue() {
+		return false, true
+	}
 	_, err := markerIdentity(scope.Home, base)
-	return fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	return fsscan.ClassifyError(err) == fsscan.ClassAbsent, false
 }
 
 // extractionBase is the directory, relative to the home, Cargo extracts a package of the registry

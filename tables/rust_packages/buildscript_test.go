@@ -825,3 +825,42 @@ func TestACopyThatAppearsAfterItWasFoundAbsentWithholds(t *testing.T) {
 		}
 	}
 }
+
+// TestACancellationDuringTheLastAbsenceCheckWithholds: the sparse copy's directory exists with no
+// `.cargo-ok` and the git copy says no build script. When the scan is cancelled while the sparse
+// directory is probed again before the verdict, the budget is checked before its `.cargo-ok` is
+// opened, so the package is withheld and counted, while a scan that is not cancelled keeps the git
+// copy's verdict.
+func TestACancellationDuringTheLastAbsenceCheckWithholds(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		home := t.TempDir()
+		sparseBase := extractionBase(cratesIOSourceDirs[0], "demo", "1.0.0")
+		if err := os.MkdirAll(filepath.Join(home, sparseBase), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+		saved := seams
+		probes, cancelled := 0, false
+		seams.ProbeProject = func(base, rel string) error {
+			err := saved.ProbeProject(base, rel)
+			if strings.HasSuffix(rel, sparseBase) {
+				if probes++; probes == 2 && cancel {
+					cancelled = true
+				}
+			}
+			return err
+		}
+		scope := testScope(home, 100)
+		scope.Continue = func() bool { return !cancelled }
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+		readBuildManifests(scope, &lock)
+		seams = saved
+		entry := lock.Entries[0]
+		if probes != 2 || entry.BuildKnown == cancel || entry.buildWithheld != cancel || entry.RunsAtBuild ||
+			len(lock.manifestFindings) != map[bool]int{false: 0, true: 1}[cancel] {
+			t.Errorf("cancelled %v: probes = %d, entry = %+v, findings = %v, want withheld %v", cancel, probes,
+				entry, lock.manifestFindings, cancel)
+		}
+	}
+}
