@@ -967,7 +967,7 @@ type historyResult struct {
 	// established a tool, followed by a revision another tool wrote, or one whose tool is not
 	// established, or that is not the dist's only line in the history and so may restate it, or
 	// that is in a revision listing every package the environment holds that did not create it,
-	// see parseHistory. Its linkedBy is "".
+	// or that is in a revision conda's History class wrote, see parseHistory. Its linkedBy is "".
 	relinkUnconfirmed map[string]bool
 	// lineAmbiguous holds each dist whose last mention is a `+` line with more than one `::`,
 	// which conda's dist_str_to_quad splits at the first and this table at the last, or whose last
@@ -1036,7 +1036,9 @@ func pyLines(text string, visit func(line string)) {
 // without `.exe` or `-script.py`, when that is conda, mamba or micromamba. The command is argv
 // joined by spaces, so a program path with a space in it cannot be split from its arguments, and
 // a command in which argv[0] could name either conda or a mamba is left undetermined rather than
-// guessed, as is one whose first word names neither, such as conda-env or conda-build.
+// guessed, as is one whose first word names neither, such as conda-env or conda-build. Only a
+// libmamba revision establishes linkedBy, see historyClassRevision, and a revision conda's
+// History class wrote has a tool only so a later revision can be compared with an earlier one.
 func parseHistory(data []byte) historyResult {
 	if !utf8.Valid(data) {
 		return historyResult{undecided: true, linkedBy: map[string]string{},
@@ -1206,6 +1208,16 @@ func parseHistory(data []byte) historyResult {
 	// and no history continues into it without removing them (conda/cli/main_create.py), and its
 	// revision has a `+` line for each record already there. Such a line is withheld and counted as
 	// an unconfirmed relink.
+	// historyClassRevision: conda's History class, which conda and mamba 1 use, writes no record
+	// of its own transaction. History.update writes the difference between the state
+	// construct_states builds from the history and the records the prefix holds (conda/history.py
+	// at 26.11.0), so a package a tool that writes no history linked between two of its
+	// revisions, such as rattler or conda-pack, gets a `+` line in the next one, which may be the
+	// package's only line, as if that revision had linked it. libmamba writes the packages its own
+	// transaction linked and unlinked (MTransaction's link_dists and unlink_dists, written by
+	// History::add_entry, in libmamba/src/core/transaction.cpp and history.cpp at mamba 2.10.0).
+	// So only a libmamba revision establishes a tool, and a `+` line in any other revision that
+	// would otherwise have been attributed is withheld and counted as an unconfirmed relink.
 	baseline := make([]bool, len(revisions))
 	pending := true
 	for index, entry := range revisions {
@@ -1245,7 +1257,10 @@ func parseHistory(data []byte) historyResult {
 				tool = ""
 			case last.lines > 1,
 				baseline[last.revision] && last.linked,
-				later[last.revision] != laterNone && later[last.revision] != tool:
+				later[last.revision] != laterNone && later[last.revision] != tool,
+				revisions[last.revision].version != libmambaCondaVersion:
+				// The last case is a revision conda's History class wrote, conda's or mamba 1's,
+				// see historyClassRevision.
 				result.relinkUnconfirmed[dist] = true
 				tool = ""
 			}

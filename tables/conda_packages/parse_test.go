@@ -500,17 +500,19 @@ func TestParseHistory(t *testing.T) {
 	}, "\r\n")
 	got := parseHistory([]byte(history))
 	// zlib's conda revision is followed by micromamba's, and openssl's micromamba revision by one
-	// whose tool is not established, so each may have been relinked since. libzlib's conda
-	// revision is followed only by conda's.
+	// whose tool is not established, so each may have been relinked since. libzlib's and pcre2's
+	// revisions were written by conda's History class, which records a difference against the
+	// prefix rather than its own transaction, so they are withheld too.
 	want := map[string]string{
 		"numpy-1.10.4-py27_0":      "",
 		"zlib-1.3.1-h8359307_2":    "",
 		"openssl-3.4.0-h39f12f2_0": "",
 		"tk-8.6.13-h5083fa2_1":     "",
-		"libzlib-1.3.1-h2466b09_2": linkedByConda,
-		"pcre2-10.44-h297a79d_2":   linkedByConda,
+		"libzlib-1.3.1-h2466b09_2": "",
+		"pcre2-10.44-h297a79d_2":   "",
 	}
-	relinked := map[string]bool{"zlib-1.3.1-h8359307_2": true, "openssl-3.4.0-h39f12f2_0": true}
+	relinked := map[string]bool{"zlib-1.3.1-h8359307_2": true, "openssl-3.4.0-h39f12f2_0": true,
+		"libzlib-1.3.1-h2466b09_2": true, "pcre2-10.44-h297a79d_2": true}
 	if got.revisions != 6 || !reflect.DeepEqual(got.linkedBy, want) || len(got.versionUnknown) != 0 ||
 		!reflect.DeepEqual(got.relinkUnconfirmed, relinked) {
 		t.Errorf("got %d revisions, %v and %v, want 6, %v and %v", got.revisions, got.linkedBy,
@@ -547,10 +549,10 @@ func TestALaterRevisionOfAnotherToolWithholdsTheTool(t *testing.T) {
 			"", true},
 		"a later revision with no tool": {head("/bin/conda install demo", "26.11.0") +
 			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda-env update", "26.11.0"), "", true},
-		"later revisions of the same tool": {condaCreated + head("/bin/conda install demo", "26.11.0") +
-			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/conda install zlib", "26.11.0") +
-			"+conda-forge/osx-arm64::zlib-1.3.1-0\n" + head("/opt/conda/bin/conda update --all", "25.1.1"),
-			linkedByConda, false},
+		"later revisions of the same tool": {condaCreated + head("/bin/micromamba install demo", "3.8.0") +
+			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/micromamba install zlib", "3.8.0") +
+			"+conda-forge/osx-arm64::zlib-1.3.1-0\n" + head("/opt/conda/bin/micromamba update --all", "3.8.0"),
+			linkedByMamba, false},
 		"a later line is a second line": {head("/bin/conda install demo", "26.11.0") +
 			"+conda-forge/osx-arm64::demo-1.0-0\n" + head("/bin/mamba install demo", "3.8.0") +
 			"+conda-forge/osx-arm64::demo-1.0-0\n", "", true},
@@ -621,9 +623,9 @@ func TestParseHistoryBoundsWhatItKeeps(t *testing.T) {
 				got.undecided, len(got.linkedBy))
 		}
 	}
-	within := condaCreated + "==> 2026-01-01 00:00:00 <==\n# cmd: conda install x\n# conda version: 26.11.0\n+x-1-0\n"
-	if got := parseHistory([]byte(within)); got.undecided || got.linkedBy["x-1-0"] != linkedByConda {
-		t.Errorf("within the bound: %+v, want x linked by conda", got)
+	within := condaCreated + "==> 2026-01-01 00:00:00 <==\n# cmd: micromamba install x\n# conda version: 3.8.0\n+x-1-0\n"
+	if got := parseHistory([]byte(within)); got.undecided || got.linkedBy["x-1-0"] != linkedByMamba {
+		t.Errorf("within the bound: %+v, want x linked by mamba", got)
 	}
 }
 
@@ -1022,16 +1024,17 @@ func TestALibmambaRevisionWithANonASCIICommandIsMamba(t *testing.T) {
 // which construct_states refuses, leaves the history undecided.
 func TestAWholeStateRevisionReplacesEarlierLinks(t *testing.T) {
 	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
+	mamba := "==> 2026-12-01 10:00:00 <==\n# cmd: micromamba install demo\n# conda version: 3.8.0\n"
 	for name, testCase := range map[string]struct {
 		history string
 		want    map[string]string
 	}{
 		"a later whole state without demo": {condaCreated + head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
 			"conda-forge/osx-arm64::zlib-1.3.1-0\n", map[string]string{"zlib-1.3.1-0": ""}},
-		"a later revision with no package line": {condaCreated + head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head,
-			map[string]string{"demo-1.0-0": linkedByConda, "base0-1.0-0": ""}},
-		"a link after the whole state": {condaCreated + head + "zlib-1.3.1-0\n" + head + "+conda-forge/osx-arm64::demo-1.0-0\n",
-			map[string]string{"zlib-1.3.1-0": "", "demo-1.0-0": linkedByConda}},
+		"a later revision with no package line": {condaCreated + mamba + "+conda-forge/osx-arm64::demo-1.0-0\n" + mamba,
+			map[string]string{"demo-1.0-0": linkedByMamba, "base0-1.0-0": ""}},
+		"a link after the whole state": {condaCreated + head + "zlib-1.3.1-0\n" + mamba + "+conda-forge/osx-arm64::demo-1.0-0\n",
+			map[string]string{"zlib-1.3.1-0": "", "demo-1.0-0": linkedByMamba}},
 		"a mixed revision is undecided": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
 			"zlib-1.3.1-0\n+conda-forge/osx-arm64::xz-5.6.3-0\n", map[string]string{}},
 	} {
@@ -1204,11 +1207,11 @@ func TestAMixedRevisionLeavesTheHistoryUndecided(t *testing.T) {
 // TestAHistoryLineWithTwoSeparatorsIsWithheld: conda splits a dist at its first `::` and this
 // table at its last, so a `+` line with more than one `::` withholds linked_by and is counted.
 func TestAHistoryLineWithTwoSeparatorsIsWithheld(t *testing.T) {
-	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
+	head := "==> 2026-12-01 10:00:00 <==\n# cmd: micromamba install demo\n# conda version: 3.8.0\n"
 	got := parseHistory([]byte(condaCreated + head + "+weird::name/noarch::openssl-3.0-0\n+conda-forge/noarch::zlib-1.3.1-0\n"))
 	if got.linkedBy["openssl-3.0-0"] != "" || !got.lineAmbiguous["openssl-3.0-0"] ||
-		got.linkedBy["zlib-1.3.1-0"] != linkedByConda || got.lineAmbiguous["zlib-1.3.1-0"] {
-		t.Errorf("got %+v, want openssl withheld and counted, zlib conda", got)
+		got.linkedBy["zlib-1.3.1-0"] != linkedByMamba || got.lineAmbiguous["zlib-1.3.1-0"] {
+		t.Errorf("got %+v, want openssl withheld and counted, zlib mamba", got)
 	}
 	// A later line with one `::` is the package's third line, so it is withheld as one that may
 	// restate it, not as ambiguous.
@@ -1320,9 +1323,14 @@ func TestTheFirstCondaRevisionEstablishesNoTool(t *testing.T) {
 		"after an empty revision": {revision("/opt/conda/bin/conda create -n env zlib", "26.11.0") +
 			"+conda-forge/osx-arm64::zlib-1.0-0\n" + revision("/opt/conda/bin/conda install --force-reinstall zlib", "26.11.0") +
 			revision("/opt/conda/bin/conda install demo", "26.11.0") + line, ""},
+		// conda's History class writes a difference against the prefix, never its own transaction,
+		// so no conda revision establishes a tool, see historyClassRevision.
 		"a later install": {revision("/opt/conda/bin/conda create -n env zlib", "26.11.0") +
 			"+conda-forge/osx-arm64::zlib-1.0-0\n" + revision("/opt/conda/bin/conda install demo", "26.11.0") + line,
-			linkedByConda},
+			""},
+		"a later micromamba install": {revision("/opt/conda/bin/conda create -n env zlib", "26.11.0") +
+			"+conda-forge/osx-arm64::zlib-1.0-0\n" + revision("micromamba install demo", "3.8.0") + line,
+			linkedByMamba},
 	} {
 		got := parseHistory([]byte(testCase.history))
 		if got.linkedBy["demo-1.0-0"] != testCase.want || got.relinkUnconfirmed["demo-1.0-0"] != (testCase.want == "") {
@@ -1443,14 +1451,14 @@ func TestOnlyADistWithOneLineInTheHistoryIsAttributed(t *testing.T) {
 		"# conda version: 26.11.0\n+conda-forge/linux-64::other-1.0-0\n" +
 		"==> 2026-01-02 00:00:00 <==\n# cmd: micromamba install demo\n# conda version: 3.8.0\n" +
 		"+conda-forge::demo-1.0-0\n-conda-forge::demo-1.0-0\n" +
-		"==> 2026-01-03 00:00:00 <==\n# cmd: /opt/conda/bin/conda install other2\n# conda version: 26.11.0\n" +
+		"==> 2026-01-03 00:00:00 <==\n# cmd: micromamba install other2\n# conda version: 3.8.0\n" +
 		"+conda-forge/linux-64::demo-1.0-0\n+conda-forge/linux-64::other2-1.0-0\n"
 	got := parseHistory([]byte(history))
 	if got.linkedBy["demo-1.0-0"] != "" || !got.relinkUnconfirmed["demo-1.0-0"] || got.lineAmbiguous["demo-1.0-0"] {
 		t.Errorf("demo after a + and - revision: %+v, want withheld and counted as unconfirmed", got)
 	}
-	if got.linkedBy["other2-1.0-0"] != linkedByConda || got.relinkUnconfirmed["other2-1.0-0"] {
-		t.Errorf("other2 with one line: %+v, want conda", got)
+	if got.linkedBy["other2-1.0-0"] != linkedByMamba || got.relinkUnconfirmed["other2-1.0-0"] {
+		t.Errorf("other2 with one line: %+v, want mamba", got)
 	}
 }
 

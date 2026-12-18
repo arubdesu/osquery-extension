@@ -136,7 +136,7 @@ func TestListsHomeEnvironments(t *testing.T) {
 	base := filepath.Join(home, "miniforge3")
 	writeRecord(t, base, "openssl", "3.4.0", "h39f12f2_0")
 	testutil.WriteFile(t, filepath.Join(base, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		createdFirst+"# cmd: /opt/miniforge3/bin/conda install openssl\n# conda version: 26.11.0\n"+
+		createdFirst+"# cmd: /opt/miniforge3/bin/micromamba install openssl\n# conda version: 3.8.0\n"+
 		"+conda-forge/osx-arm64::openssl-3.4.0-h39f12f2_0\n")
 	writeRecord(t, filepath.Join(base, envsDir, "ml"), "libblas", "3.9.0", "26_osxarm64_openblas")
 	writeRecord(t, filepath.Join(home, ".conda", "envs", "tools"), "ripgrep", "14.1.1", "h0716509_0")
@@ -148,7 +148,7 @@ func TestListsHomeEnvironments(t *testing.T) {
 		strings.Join([]string{base, recorded, outside, "relative/env", "# comment", ""}, "\n"))
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{"libblas@3.9.0 home_location  1", "nodejs@22.11.0 environments_list  1",
-		"openssl@3.4.0 home_location conda 1", "ripgrep@14.1.1 home_location  1"}
+		"openssl@3.4.0 home_location mamba 1", "ripgrep@14.1.1 home_location  1"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("packages = %q, want %q", got, want)
 	}
@@ -171,7 +171,7 @@ func TestListsHomeEnvironments(t *testing.T) {
 		want := map[string]string{"package_name": "openssl", "version": "3.4.0", "build": "h39f12f2_0",
 			"build_number": "0", "channel": "https://conda.anaconda.org/conda-forge",
 			"subdir": "osx-arm64", "url_kind": "remote", "url_host": "conda.anaconda.org", "md5": "",
-			"sha256": "", "linked_by": "conda", "has_link_scripts": "0", "environment_path": base, "source": "home_location",
+			"sha256": "", "linked_by": "mamba", "has_link_scripts": "0", "environment_path": base, "source": "home_location",
 			"source_file": "conda-meta/openssl-3.4.0-h39f12f2_0.json", "project_path": base,
 			"user": "alice", "uid": utils.PublishedUID(uid), "user_id": userID,
 			"scan_complete": "1", "warning": ""}

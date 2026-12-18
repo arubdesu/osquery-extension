@@ -118,7 +118,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"established, which may have relinked them without writing a line, such as a forced " +
 		"reinstall, or by a line that is not their only line in the history and so may " +
 		"restate them, or that is in conda's first revision, or its first after one with no " +
-		"package line, which lists every package the environment holds, " +
+		"package line, which lists every package the environment holds, or that conda's " +
+		"History class wrote, which conda and mamba 1 use and which records the difference " +
+		"between the history and the records the environment holds rather than its own " +
+		"transaction, so a package a tool that writes no history linked gets a line too, " +
 		"so which tool last linked them is not established and their linked_by is empty",
 	warnHistoryLineAmbiguous: "packages in this environment were last linked by a history " +
 		"line with more than one ::, which conda and this table split at different places, so " +
