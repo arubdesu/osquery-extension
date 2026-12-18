@@ -2737,3 +2737,29 @@ func TestANamedPixiEnvironmentIsRead(t *testing.T) {
 		t.Errorf("a linked environment: rows at it %q, want only the refused link", at)
 	}
 }
+
+// TestANamedPixiEnvironmentIsNotReadAsAProject: a project_path constraint naming a pixi
+// environment, a project's or pixi global's, reads it only as an environment, so a .pixi/envs or
+// .pixi/solve-group-envs inside it, which a scan with no constraint does not read, lists nothing.
+func TestANamedPixiEnvironmentIsNotReadAsAProject(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, env := range []string{filepath.Join(home, "app", ".pixi", "envs", "default"),
+		filepath.Join(home, "app", ".pixi", "solve-group-envs", "prod"),
+		filepath.Join(home, ".pixi", "envs", "tools")} {
+		writeRecord(t, env, "cuda-version", "12.4", "h3060b56_3")
+		for _, envs := range pixiEnvironmentDirs {
+			writeRecord(t, filepath.Join(env, envs, "inner"), "openssl", "3.4.0", "h39f12f2_0")
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", env))
+		var listed []string
+		for _, r := range rows {
+			if r["package_name"] != "" {
+				listed = append(listed, r["package_name"]+" "+r["project_path"]+" "+r["environment_path"])
+			}
+		}
+		if want := []string{"cuda-version " + env + " " + env}; !reflect.DeepEqual(listed, want) {
+			t.Errorf("%s: packages %q, want %q", env, listed, want)
+		}
+	}
+}

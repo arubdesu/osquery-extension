@@ -765,10 +765,29 @@ func (q *query) homeStopCode() projectscan.Code {
 // crates/pixi_core/src/workspace/mod.rs and SolveGroup::dir in solve_group.rs at pixi v0.87.0).
 var pixiEnvironmentDirs = []string{filepath.Join(".pixi", "envs"), filepath.Join(".pixi", "solve-group-envs")}
 
+// inPixiEnvironmentsDir reports whether rel, relative to a home, is a directory in one of
+// pixiEnvironmentDirs, a project's or pixi global's `~/.pixi/envs`.
+func inPixiEnvironmentsDir(rel string) bool {
+	dir := filepath.Dir(rel)
+	parent := filepath.Join(filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
+	for _, envs := range pixiEnvironmentDirs {
+		if parent == envs {
+			return true
+		}
+	}
+	return false
+}
+
 // projectRows lists the packages of the environments pixi keeps in a project's .pixi/envs and
 // .pixi/solve-group-envs, see pixiEnvironmentDirs. An environment pixi was configured to keep
-// outside the project, with its detached-environments setting, is not read.
+// outside the project, with its detached-environments setting, is not read. A path a project_path
+// constraint names that is itself in a pixi environments directory is no project: homeRows reads
+// it as an environment, see namedPixiDirs, so it lists nothing here, and a `.pixi/envs` inside it,
+// which a scan with no constraint does not read, is not read either.
 func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Project) []row {
+	if q.pathFilter != nil && inPixiEnvironmentsDir(project.Rel) {
+		return nil
+	}
 	home := scope.Home
 	read := q.identities(scope)
 	var rows []row
