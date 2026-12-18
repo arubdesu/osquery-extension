@@ -1019,3 +1019,37 @@ func TestTheAccountColumnIsIndexed(t *testing.T) {
 		t.Errorf("columns %v are missing", want)
 	}
 }
+
+// TestAnEndpointSanitizationEmptiesIsReported: a URL whose host cannot be recovered was emptied
+// during extraction, so the endpoint check at publication saw no URL and the row did not report
+// url_endpoint_dropped, alone or beside another drop, in JSON or TOML.
+func TestAnEndpointSanitizationEmptiesIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extract func([]byte) ([]Server, error)
+		doc     string
+	}{
+		{"json alone", extractEnvelopeSimple,
+			`{"mcpServers":{"srv":{"url":"https://bad host/mcp"}}}`},
+		{"json beside a dropped env key", extractEnvelopeSimple,
+			`{"mcpServers":{"srv":{"url":"https://bad host/mcp","env":{"bad-name":"x"}}}}`},
+		{"toml alone", extractCodexTOML, "[mcp_servers.srv]\nurl = \"https://bad host/mcp\"\n"},
+		{"toml beside a dropped env key", extractCodexTOML,
+			"[mcp_servers.srv]\nurl = \"https://bad host/mcp\"\nenv_vars = [\"bad-name\"]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers, err := tc.extract([]byte(tc.doc))
+			if err != nil || len(servers) != 1 {
+				t.Fatalf("servers %+v, err %v; want one server", servers, err)
+			}
+			row := serverToRow(servers[0])
+			if row["url_endpoint"] != "" {
+				t.Fatalf("url_endpoint = %q, want empty (fixture wrong)", row["url_endpoint"])
+			}
+			if !strings.Contains(row["warning"], "url_endpoint_dropped") &&
+				!strings.HasPrefix(row["warning"], warnSentences[warnURLEndpointDropped]) {
+				t.Errorf("warning = %q, want url_endpoint_dropped", row["warning"])
+			}
+		})
+	}
+}

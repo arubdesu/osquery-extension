@@ -113,6 +113,7 @@ func materializeTOML(in map[string]tomlServerEntry) []Server {
 			Args:          redactArgs(entry.Args),
 			identityArgs:  secretEach(entry.Args),
 			URL:           sanitizeRemoteURL(rawURL),
+			urlDropped:    rawURL != "" && sanitizeRemoteURL(rawURL) == "",
 			Transport: firstNonEmpty(normalizeTransport(entry.Type, entry.Transport),
 				transportFromRawURL(rawURL, entry.Args)),
 		}

@@ -400,7 +400,7 @@ A user whose scan fell short. Some of the user's configuration is not listed, an
 | `command_basename_dropped` | the command name in this entry did not match the format this column records and was dropped | none |
 | `server_name_unrepresentable` | this server's name could not be published safely and has been replaced with a placeholder naming the file it came from | none |
 | `source_context_path_dropped` | the project path in this entry's location could not be published and was dropped, leaving the section name | none |
-| `url_endpoint_dropped` | the endpoint in this entry did not match the format this column records and was dropped | none |
+| `url_endpoint_dropped` | the endpoint in this entry did not match the format this column records and was dropped, including a URL with no host this table can recover, such as one with a space in it | none |
 | `env_key_dropped` | environment variable names in this entry did not match the format this column records and were dropped | `count=` |
 | `env_header_literal_value` | this entry supplies an HTTP header value literally rather than naming an environment variable, so the configuration file itself holds the credential | `count=` |
 | `identity_dropped` | the package this entry launches could not be identified unambiguously, so the package columns are empty rather than guessed | none |

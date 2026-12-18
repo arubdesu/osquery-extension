@@ -252,7 +252,7 @@ func serverToRow(s Server) map[string]string {
 	}
 
 	endpoint := validatedEndpoint(redact.Secret(s.URL))
-	if endpoint == "" && s.URL != "" {
+	if endpoint == "" && (s.URL != "" || s.urlDropped) {
 		recordDrop(warnURLEndpointDropped)
 	}
 

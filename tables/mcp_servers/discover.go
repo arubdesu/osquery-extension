@@ -132,6 +132,11 @@ type Server struct {
 	// for a Server built without parsing, which the scan then reads from Args. Never published.
 	identityArgs []string
 
+	// urlDropped is set when the entry supplied a URL that sanitizeRemoteURL emptied, because no
+	// host could be recovered. URL is then empty, so the endpoint check at publication cannot
+	// see that one was supplied without it. Never published.
+	urlDropped bool
+
 	// PlaceholderSource and PlaceholderIndex name an unrepresentable server by position.
 	//
 	// Assigned during discovery rather than at row build, because the index requires seeing
@@ -1733,6 +1738,7 @@ func materialize(in map[string]rawServerEntry, ctx string) ([]Server, error) {
 			Args:         redactArgs(e.Args),
 			identityArgs: secretEach(e.Args),
 			URL:          sanitizeRemoteURL(rawURL),
+			urlDropped:   rawURL != "" && sanitizeRemoteURL(rawURL) == "",
 			// Inferred here, from the unsanitized URL, because sanitizeRemoteURL drops the
 			// path and the /sse convention lives in it. Doing this later in inferIdentity
 			// meant https://example.test/sse was always reported as http.
