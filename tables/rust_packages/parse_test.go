@@ -811,9 +811,11 @@ func TestAReplaceTargetPastTheRecordCap(t *testing.T) {
 }
 
 // TestUndecidedSourcesBesideAnother: two records of one name, version and kind, one with a source
-// neither the allowlist nor urlIdentity decides, such as a backslash or a `%2e` segment rust-url
-// rewrites, may be one package ID, which Cargo refuses, so neither row has a host and both are
-// counted. A record alone with such a source, or beside one of another kind, keeps the other's host.
+// outside the allowlist, such as a backslash, a `%2e` segment, an uppercase host with a trailing
+// `/` or an empty user, may be one package ID, which Cargo refuses or reads as one package with
+// the last record's checksum, whether or not urlIdentity decides the pair, so neither row has a
+// host or a checksum and both are counted. A record beside one of another kind keeps the other's
+// host, and two allowlisted sources with different keys keep both hosts and checksums.
 func TestUndecidedSourcesBesideAnother(t *testing.T) {
 	record := func(name, source, checksum string) string {
 		return "[[package]]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nsource = " + strconv.Quote(source) +
@@ -824,6 +826,9 @@ func TestUndecidedSourcesBesideAnother(t *testing.T) {
 		"a backslash":           `registry+https://example.com/a\b`,
 		"an encoded dot":        "registry+https://example.com/a/%2e/b",
 		"an encoded dot, upper": "registry+https://example.com/a/%2E/b",
+		"a backslash and a /":   `registry+https://example.com/a\b/`,
+		"an uppercase host":     "registry+https://EXAMPLE.com/a/b/",
+		"an empty user":         "registry+https://@example.com/a/b",
 	} {
 		result := parseText(cargoLock(record("foo", undecided, testChecksum),
 			record("foo", "registry+https://example.com/a/b", other)))
@@ -832,12 +837,20 @@ func TestUndecidedSourcesBesideAnother(t *testing.T) {
 			continue
 		}
 		for _, entry := range result.Entries {
-			if entry.Host != "" {
-				t.Errorf("%s: %+v, want no host on either row", name, entry)
+			if entry.Host != "" || entry.ChecksumRecorded || entry.Checksum != "" || !entry.ChecksumUnknown {
+				t.Errorf("%s: %+v, want no host and an unknown checksum on either row", name, entry)
 			}
 		}
 	}
-	result := parseText(cargoLock(record("foo", `registry+https://example.com/a\b`, testChecksum),
+	result := parseText(cargoLock(record("foo", "registry+https://example.com/a/c", testChecksum),
+		record("foo", "registry+https://example.com/a/b", other)))
+	if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 2 ||
+		slices.ContainsFunc(result.Entries, func(entry lockEntry) bool {
+			return entry.Host != "example.com" || !entry.ChecksumRecorded || entry.Checksum == ""
+		}) {
+		t.Errorf("two allowlisted sources: %+v, want both hosts and checksums and nothing counted", result)
+	}
+	result = parseText(cargoLock(record("foo", `registry+https://example.com/a\b`, testChecksum),
 		record("foo", "git+https://example.com/a/b", other)))
 	if result.Unchecked != 1 || len(result.Entries) != 2 ||
 		!slices.ContainsFunc(result.Entries, func(entry lockEntry) bool { return entry.Host == "example.com" }) {

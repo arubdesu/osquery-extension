@@ -260,8 +260,9 @@ func parseCargo(data []byte) parseResult {
 	records := make([]cargoRecord, 0, len(tables))
 	seen := make(map[string]struct{}, len(tables))
 	// sameKind counts, for each name, version and source kind, the records with a source, and
-	// undecided marks the ones that have a source neither in the allowlist nor decided by
-	// urlIdentity, which may be one URL with another record's.
+	// undecided marks the ones with a record whose source is outside the allowlist. urlIdentity
+	// decides only whether rust-url parses two sources to one URL, not whether SourceId::cmp, after
+	// CanonicalUrl::new, compares them equal, so such a record may be one package ID with another.
 	sameKind, undecided := map[string]int{}, map[string]bool{}
 	for _, table := range tables {
 		record, readable := readRecord(table)
@@ -289,7 +290,7 @@ func parseCargo(data []byte) parseResult {
 		if record.hasSource {
 			group := sourceGroup(record)
 			sameKind[group]++
-			undecided[group] = undecided[group] || (record.source.Key == "" && !decided)
+			undecided[group] = undecided[group] || record.source.Key == ""
 		}
 		// Cargo reads the version of every package it keeps, and asserts that a replaced package
 		// has no dependencies.
@@ -396,19 +397,25 @@ func parseCargo(data []byte) parseResult {
 		}
 		entry := lockEntry{Name: strings.Clone(record.name), Version: strings.Clone(record.version),
 			LockfileVersion: lockfileVersion, Kind: kindLocal, record: index}
-		sourceDropped := false
+		sourceDropped, sameUndecided := false, false
 		if record.hasSource {
 			entry.Kind, entry.Host = record.source.Kind, strings.Clone(record.source.Host)
 			sourceDropped = !record.source.Clean || uncleanIdentities[identity]
 			// A record beside one of its name, version and kind whose source is not decided may be
-			// the same package ID, which Cargo refuses, so its source is not checked either.
+			// the same package ID, which Cargo then refuses or reads as one package with the
+			// checksum of whichever record comes last, so neither its source nor its checksum is
+			// checked.
 			group := sourceGroup(record)
-			if record.source.Unchecked || (sameKind[group] > 1 && undecided[group]) {
+			sameUndecided = sameKind[group] > 1 && undecided[group]
+			if record.source.Unchecked || sameUndecided {
 				entry.Host = ""
 				result.Unchecked++
 			}
 		}
 		checksum := checksums[index]
+		if sameUndecided {
+			checksum = checksumFor{unknown: true}
+		}
 		entry.ChecksumRecorded, entry.ChecksumUnknown = checksum.recorded, checksum.unknown
 		checksumDropped := false
 		if checksum.recorded {
