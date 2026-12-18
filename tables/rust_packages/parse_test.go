@@ -332,8 +332,29 @@ func TestMetadataChecksums(t *testing.T) {
 	// A key with no source names a path package when the workspace has it, and nothing otherwise.
 	result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n" +
 		"[metadata]\n\"checksum app 0.1.0\" = \"" + testChecksum + "\"\n\n")
-	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || !idna.ChecksumUnknown || idna.LockfileVersion != "1" {
-		t.Errorf("a key with no source: %+v, want checksums unknown", result)
+	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || idna.ChecksumUnknown || idna.LockfileVersion != "1" {
+		t.Errorf("a key with no source: %+v, want app's checksum unknown and idna's known", result)
+	}
+	// A key lookup_id matches by rules that depend on the workspace leaves only the records it
+	// may name unknown, and another key still assigns its checksum, in either key order.
+	for _, ambiguous := range []string{"app 0.1.0", "app 0.1.0 (path+file:///srv/app)", "app 0.1.0 (git+https://github.com/o/r?branch=main&x=%zz)"} {
+		result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n" +
+			"[metadata]\n\"checksum " + ambiguous + "\" = \"" + other + "\"\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n\n")
+		idna, _ = entryNamed(result, "idna")
+		app, _ := entryNamed(result, "app")
+		if !result.ChecksumsIgnored || idna.ChecksumUnknown || !idna.ChecksumRecorded || idna.Checksum != testChecksum ||
+			!app.ChecksumUnknown || app.Checksum != "" {
+			t.Errorf("a key for %s: %+v, want idna's checksum and app's unknown", ambiguous, result)
+		}
+	}
+	// A key with no source that may name a registry record leaves it unknown even when another
+	// key names it.
+	result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\n\n" +
+		"[metadata]\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" + testChecksum + "\"\n\"checksum idna 1.0.3\" = \"" + other + "\"\n\n")
+	for _, entry := range result.Entries {
+		if entry.Name == "idna" && !entry.ChecksumUnknown {
+			t.Errorf("two keys that may name idna: %+v, want its checksum unknown", result)
+		}
 	}
 	// lookup_id finds nothing for a key whose name and version no record has, so Cargo skips it,
 	// whatever its source, and the other keys still assign their checksums.

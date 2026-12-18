@@ -649,8 +649,9 @@ type checksumFor struct {
 // `[metadata]` keeps each package's own `checksum`. One with checksums there that Cargo reads as
 // format 2 or later keeps none (`checksums.drain()`), and one it reads as format 1 keeps the
 // `[metadata]` value of the key that names each package, where `<none>` is no checksum. When
-// which of those applies, or which package a key names, depends on the workspace, or the file was
-// not read to its end, no checksum is reported and each is unknown. result.ChecksumsIgnored is
+// which of those applies depends on the workspace, or the file was not read to its end, no
+// checksum is reported and each is unknown. When which package a key names depends on the
+// workspace, each record it may name is unknown. result.ChecksumsIgnored is
 // set in every case where Cargo discards, or may discard, a checksum the file records.
 func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possible, truncated bool,
 	result *parseResult) []checksumFor {
@@ -714,7 +715,15 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 			continue
 		}
 		if !id.hasVersion || !id.hasSource || id.source.Path || id.source.Unchecked {
-			return unknown()
+			// lookup_id can name only a record with the key's name, and its version when the key
+			// has one, so only those records' checksums depend on the workspace. A file this
+			// function reaches is format 1 in every reading, so the key does not change the format.
+			for index, record := range records {
+				if record.name == id.name && (!id.hasVersion || record.version == id.version) {
+					checksums[index].unknown = true
+				}
+			}
+			continue
 		}
 		matches := byKey[id.name+"\x00"+id.version+"\x00"+id.source.Key]
 		switch len(matches) {
@@ -734,8 +743,12 @@ func assignChecksums(records []cargoRecord, keys []metadataKey, certain, possibl
 	result.ChecksumsIgnored = slices.ContainsFunc(checksums, func(checksum checksumFor) bool {
 		return checksum.unknown
 	})
+	// A record a key matched by rules that depend on the workspace stays unknown, whichever key
+	// Cargo reads last.
 	for index, found := range assigned {
-		checksums[index] = found
+		if !checksums[index].unknown {
+			checksums[index] = found
+		}
 	}
 	return checksums
 }
