@@ -320,6 +320,10 @@ func (e CodexEntry) Decode(target any) error {
 	return e.metadata.PrimitiveDecode(e.value, target)
 }
 
+// errProjectsNotTable is a ~/.codex/config.toml whose projects key holds something other than a
+// table.
+var errProjectsNotTable = errors.New("codex projects is not a table")
+
 // CodexEntries lists the projects recorded in ~/.codex/config.toml, sorted by path.
 func CodexEntries(data []byte) ([]CodexEntry, error) {
 	var doc struct {
@@ -328,6 +332,12 @@ func CodexEntries(data []byte) ([]CodexEntry, error) {
 	metadata, err := toml.Decode(string(data), &doc)
 	if err != nil {
 		return nil, err
+	}
+	// A projects key that is not a table, such as `projects = "x"` or [[projects]], decodes
+	// without error into a nil map, which read as a file recording no projects. Codex refuses
+	// such a file, so it is an unparseable list.
+	if metadata.IsDefined("projects") && doc.Projects == nil {
+		return nil, errProjectsNotTable
 	}
 	out := make([]CodexEntry, 0, len(doc.Projects))
 	for key, value := range doc.Projects {

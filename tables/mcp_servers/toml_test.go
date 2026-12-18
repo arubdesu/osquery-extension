@@ -782,3 +782,39 @@ func TestUndecodableCodexEntriesReportTheEnvelopeShape(t *testing.T) {
 		t.Errorf("err = %v, shape %q; want %q", err, parseWarning(err).Shape, shapeEnvelopeUndecodable)
 	}
 }
+
+// TestNonTableCodexValuesAreNotReadAsAbsent: the TOML decoder leaves a map nil, without an
+// error, when the value is not a table. Codex refuses such a file, so an mcp_servers that is not
+// a table is an envelope with nothing decodable in it rather than a file with no MCP section,
+// and an entry whose env or env_http_headers is not a table is skipped rather than listed as a
+// clean server with no variables. An empty table is still a table.
+func TestNonTableCodexValuesAreNotReadAsAbsent(t *testing.T) {
+	for _, doc := range []string{`mcp_servers = "bad"`, "[[mcp_servers]]\ncommand = \"npx\"\n"} {
+		if _, err := extractCodexTOML([]byte(doc)); !errors.Is(err, errNoDecodableEntries) {
+			t.Errorf("%q: err = %v, want %v", doc, err, errNoDecodableEntries)
+		}
+	}
+	for _, field := range []string{`env = "TOKEN=x"`, `env_http_headers = "Bearer x"`, `env = ["x"]`} {
+		doc := "[mcp_servers.a]\ncommand = \"npx\"\n" + field + "\n\n[mcp_servers.b]\ncommand = \"npx\"\n"
+		servers, err := extractCodexTOML([]byte(doc))
+		if err != nil {
+			t.Fatalf("%q: %v", field, err)
+		}
+		names, skipped := map[string]bool{}, 0
+		for _, server := range servers {
+			if server.rawName != "" {
+				names[server.rawName] = true
+			}
+			if server.Warning.Code == warnEntriesSkipped {
+				skipped += server.Warning.Count
+			}
+		}
+		if names["a"] || !names["b"] || skipped != 1 {
+			t.Errorf("%q: servers %v, entries skipped %d; want only b and 1 skipped", field, names, skipped)
+		}
+	}
+	servers, err := extractCodexTOML([]byte("[mcp_servers.a]\ncommand = \"npx\"\nenv = {}\n"))
+	if err != nil || len(servers) != 1 || servers[0].rawName != "a" {
+		t.Errorf("an empty env table: servers = %+v, err = %v; want a", servers, err)
+	}
+}

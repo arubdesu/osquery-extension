@@ -154,6 +154,23 @@ trust_level = 7
 	}
 }
 
+// TestCodexProjectsThatAreNotATableAreAnError: the TOML decoder leaves the projects map nil,
+// without an error, when the value is not a table, which read as a file recording no projects.
+// Codex refuses such a file, so it is an error. An empty table records no projects.
+func TestCodexProjectsThatAreNotATableAreAnError(t *testing.T) {
+	for _, doc := range []string{`projects = "bad"`, `projects = 5`,
+		"[[projects]]\ntrust_level = \"trusted\"\n"} {
+		if _, err := CodexEntries([]byte(doc)); err == nil {
+			t.Errorf("%q: no error, want one", doc)
+		}
+	}
+	for _, doc := range []string{`projects = {}`, "[projects]\n", `model = "x"`} {
+		if entries, err := CodexEntries([]byte(doc)); err != nil || len(entries) != 0 {
+			t.Errorf("%q: entries = %+v, err = %v; want none and no error", doc, entries, err)
+		}
+	}
+}
+
 // TestWorkspaceFoldersReadsEachForkAndCountsFailures builds a workspaceStorage directory for
 // two forks and checks the folders, the per-fork origin, and each counted failure.
 func TestWorkspaceFoldersReadsEachForkAndCountsFailures(t *testing.T) {

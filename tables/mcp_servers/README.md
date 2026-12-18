@@ -96,6 +96,8 @@ Four things are read from a Claude project entry — the key, the two server-nam
 
 Codex's `trust_level` is read from its project table for the same reason and under the same rule: it is a closed enum rather than free text, it decides whether that project's `.codex/config.toml` is consulted at all, and nothing else in the table is decoded.
 
+**A Codex value that must be a table and is not one is not read as absent.** Codex refuses a `config.toml` whose `projects`, `mcp_servers`, or a server's `env` or `env_http_headers` holds a string, a number, an array or an array of tables, but the TOML decoder this table uses returns no error for it and leaves the value empty. Each case is checked after decoding. A `projects` that is not a table is an unparseable list, a `project_list_unreadable [source=codex_toml]` row with no `reason=`, in this table and in `go_modules` and `terraform_providers`. An `mcp_servers` that is not a table is a `parse_failed` row with `shape=envelope_present_but_undecodable`. A server whose `env` or `env_http_headers` is not a table is counted in `entries_skipped`, as an entry with any other value of the wrong type is, and its siblings read `scan_complete = 0`. An empty table, such as `env = {}`, is still a table.
+
 **`~/.claude.json` and `~/.codex/config.toml` are read once per account, and each is parsed for its projects once.** The servers and the projects are decoded separately from the same bytes. The control flow is:
 
 1. Pass 1 reads every file at a fixed path in the home, these two included, and keeps the bytes of the two project lists. Each file's own servers and findings, such as `parse_failed` or `source_too_large`, are rows from this read. `~/.codex/config.toml` counts as read whether or not it declared a server, so the named-profile pass in pass 2, which lists `~/.codex`, does not read it a second time and cannot list servers from a later version of the file than the one its projects came from.
@@ -309,7 +311,7 @@ Every `warning` value is one sentence from `warnSentences` in `warnings.go`, fol
 | `offset=` | a byte offset from the JSON parser |
 | `reason=` | the failure type, from `pkg/fsscan`'s closed set, such as `denied` or `hard_link` |
 | `source=` | which client's list of projects, from `pkg/devclients`' closed set: `claude_json`, `codex_toml`, `vscode_workspace`, `cursor_workspace` or `windsurf_workspace` |
-| `shape=` | what defeated the parser: `unterminated_block_comment`, `top_level_is_not_an_object` for a document that is `null`, `envelope_present_but_undecodable` for a JSON envelope or a Codex `mcp_servers` table none of whose entries decode, `value_has_the_wrong_type` or `unrecognised` |
+| `shape=` | what defeated the parser: `unterminated_block_comment`, `top_level_is_not_an_object` for a document that is `null`, `envelope_present_but_undecodable` for a JSON envelope or a Codex `mcp_servers` table none of whose entries decode, or a Codex `mcp_servers` that is not a table, `value_has_the_wrong_type` or `unrecognised` |
 | `value=` | a JSON value kind: `string`, `number`, `bool`, `array`, `object` or `null` |
 | `key=` | a configuration key that passed `^[A-Za-z_][A-Za-z0-9_.-]*$`, is at most 64 characters and contains nothing the output redaction would replace, such as a known credential format |
 | `also=` | the codes of the further findings on a server row, after the first finding's details, separated by commas, sorted and each listed once, such as `[count=1; also=env_key_dropped,url_endpoint_dropped]`. Absent on a row with one finding |

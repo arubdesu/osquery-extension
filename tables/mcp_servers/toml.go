@@ -64,6 +64,13 @@ func extractCodexTOML(data []byte) ([]Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The decoder leaves a map nil, without an error, when the TOML value is not a table:
+	// `mcp_servers = "x"` or [[mcp_servers]] read as a file with no MCP section. Codex refuses
+	// such a file, so it is reported as an envelope with nothing decodable in it, as JSON's
+	// {"mcpServers": []} is.
+	if metadata.IsDefined("mcp_servers") && doc.MCPServers == nil {
+		return nil, errNoDecodableEntries
+	}
 	if len(doc.MCPServers) == 0 {
 		// Valid TOML with no MCP section. Not an error, and not a warning either: config.toml
 		// carries plenty of unrelated settings.
@@ -79,6 +86,14 @@ func extractCodexTOML(data []byte) ([]Server, error) {
 		}
 		var entry tomlServerEntry
 		if err := metadata.PrimitiveDecode(primitive, &entry); err != nil {
+			skipped++
+			continue
+		}
+		// The same nil-map case one level down: `env = "x"` or `env_http_headers = "x"` decoded
+		// as no variables and the entry read as a clean server. Codex rejects the value, so the
+		// entry is counted as undecodable, as one with any other wrong-typed field is.
+		if (metadata.IsDefined("mcp_servers", name, "env") && entry.Env == nil) ||
+			(metadata.IsDefined("mcp_servers", name, "env_http_headers") && entry.EnvHTTPHeaders == nil) {
 			skipped++
 			continue
 		}
