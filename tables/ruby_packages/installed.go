@@ -187,7 +187,8 @@ type gemItem struct {
 // specifications give, rel being relative to the reader's base. A gem specification RubyGems
 // would run, or raises an error reading, is counted, and one with a value this table does not
 // report is counted in entries_dropped. Each source's gems are complete when it has no finding
-// and the budget did not stop it.
+// and the budget did not stop the directory: a stop leaves the directory partly read, so none of
+// its gems is complete.
 func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 	extensionDirs, extensionsFinding, halted := builtExtensionDirs(reader, rel)
 	if halted {
@@ -195,7 +196,7 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 	}
 	for _, source := range []string{specDir, defaultSpecDir} {
 		if !reader.cont() {
-			return items, true
+			return incomplete(items), true
 		}
 		dir := filepath.Join(rel, filepath.FromSlash(source))
 		names, truncated, err := fsscan.ListDirNamesCapped(reader.base, dir, maxGemspecs)
@@ -277,10 +278,18 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 			items = append(items, gemItem{source: source, warning: finding})
 		}
 		if stopped {
-			return items, true
+			return incomplete(items), true
 		}
 	}
 	return items, false
+}
+
+// incomplete marks the items of a gem directory incomplete.
+func incomplete(items []gemItem) []gemItem {
+	for index := range items {
+		items[index].complete = false
+	}
+	return items
 }
 
 // builtExtensionDirs lists a gem directory's `extensions/<platform>/<API version>` directories,

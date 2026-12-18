@@ -449,6 +449,23 @@ func TestCaps(t *testing.T) {
 	}
 }
 
+// TestAChecksumPastTheCapIsUnknown: a gem whose checksum the checksum cap left unkept has
+// checksum_recorded unknown, not 0, which says the file records none.
+func TestAChecksumPastTheCapIsUnknown(t *testing.T) {
+	algorithms := make([]string, maxRecordsPerFile+1)
+	for index := range algorithms {
+		algorithms[index] = "a" + strconv.Itoa(index) + "=x"
+	}
+	data := gemSection("    g (1)", "    h (1)", "    i (1)") + "CHECKSUMS\n  g (1) " +
+		strings.Join(algorithms, ",") + "\n  h (1) " + rackSum + "\n"
+	result := parseLockfile([]byte(data))
+	want := []string{"g@1-ruby - remote rubygems.org 1 -", "h@1-ruby - remote rubygems.org - -",
+		"i@1-ruby - remote rubygems.org - -"}
+	if got := briefs(result); !result.RecordCapReached || !reflect.DeepEqual(got, want) {
+		t.Errorf("at the record cap %v, entries = %q", result.RecordCapReached, got)
+	}
+}
+
 // maxParseAllocation bounds what one parse of a file at the size cap allocates.
 const maxParseAllocation = 64 << 20
 

@@ -111,7 +111,7 @@ These are outside every home, at fixed paths, with a listing only where a compon
 
 A Linux distribution's packaged Ruby and gems are not read: the OS package tables list the packages, and the directories are each distribution's own layout. Windows has no system gem directory this table reads.
 
-A system directory is read with the owner of the directory listed in the table as the owner its files must have, or root, and its symbolic links, such as Ruby.framework's `Current`, are not followed and not reported. Its rows have `user`, `uid`, `user_id` and `project_path` empty. A query with a `user` or `project_path` constraint does not read the system directories.
+A system directory is read with the owner of the directory listed in the table as the owner its files must have, or root, and its symbolic links, such as Ruby.framework's `Current`, are not followed and not reported. Its rows have `user`, `uid`, `user_id` and `project_path` empty. A system gem directory whose path has a component other than letters, digits and `._@+-` has its gems listed with `gem_dir` empty and `scan_complete = 0`, and a `ruby_gem_dir_not_reported` row. A query with a `user` or `project_path` constraint does not read the system directories.
 
 ### How a gem specification is read
 
@@ -158,7 +158,7 @@ A section's remote is reported as a kind and a host only, and the host only for 
 | `bundler_version` | TEXT | the version the file's `BUNDLED WITH` records, empty when it has none |
 | `resolved_kind` | TEXT | `remote` for a GEM section whose remotes are http or https, `git` for a GIT section, `local` for a PATH section or a GEM section with `file` remotes, `plugin` for a PLUGIN SOURCE section, and empty for a GEM section with remotes of another scheme or of mixed kinds |
 | `resolved_host` | TEXT | the host, with a port when the URL names one, of a GEM section's one remote or a GIT section's remote, when it is in the URL allowlist |
-| `checksum_recorded` | INTEGER | `1` when the file's `CHECKSUMS` section records a checksum for the gem, `0` when it has a `CHECKSUMS` section that records none, as for a gem from git or a path, and NULL when the file has no `CHECKSUMS` section, which Bundler before 2.5 never writes |
+| `checksum_recorded` | INTEGER | `1` when the file's `CHECKSUMS` section records a checksum for the gem, `0` when it has a `CHECKSUMS` section that records none, as for a gem from git or a path, and NULL when the file has no `CHECKSUMS` section, which Bundler before 2.5 never writes, or when the checksum cap in "Size caps" was reached and none was kept for the gem, since the record may be one past the cap |
 | `checksum` | TEXT | the sha256 checksum as `sha256=<hex>`, empty when none is recorded or it is not reported |
 | `extension_built` | INTEGER | on an installed row, whether the gem's native extension was built (see "Native extensions"), and NULL on a lockfile row |
 | `project_path` | TEXT | the project directory, the gem directory for a gem directory in a home, and empty for a system gem directory |
@@ -176,7 +176,7 @@ The columns run in the order `js_packages` uses: the gem a hunt filters on, its 
 
 ### What `scan_complete` means
 
-On a gem row, `scan_complete = 1` means the table read the row's own lockfile, the one `source_file` names, to the end and left nothing in it out, Bundler run at the project root reads that lockfile, and the scan of the project was not stopped partway. It describes that file, not the project's other lockfile. On an installed row it means every gem specification in the row's `source_file` directory of that gem directory was listed and read, each had a stub line with values the table reports, and the scan was not stopped partway. Every diagnostic row reads `0`.
+On a gem row, `scan_complete = 1` means the table read the row's own lockfile, the one `source_file` names, to the end and left nothing in it out, Bundler run at the project root reads that lockfile, and the scan of the project was not stopped partway. It describes that file, not the project's other lockfile. On an installed row it means every gem specification in the row's `source_file` directory of that gem directory was listed and read, each had a stub line with values the table reports, and the scan was not stopped partway. A stop anywhere in a gem directory, including before its `specifications/default` is read, marks every row of that gem directory `0`. Every diagnostic row reads `0`.
 
 `scan_complete = 0` on a gem row means one of these:
 
@@ -248,6 +248,7 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `ruby_gem_dir_link_refused` | directories this scan reads to find gem directories, or in a gem directory, are symbolic links, which it does not follow, so gems installed through them are not listed | `count=` |
 | `ruby_system_rows_truncated` | the system gem directories have more gem rows than this table returns, so gems past the limit are not listed | `limit=` |
 | `ruby_system_scan_stopped` | the query budget ran out or the query was cancelled while the system gem directories were read, so the gems of the directories not read are not listed | none |
+| `ruby_gem_dir_not_reported` | a system gem directory's path has a component other than letters, digits and ._@+-, which this table does not report, so its gems are listed with gem_dir empty | none |
 
 The rows about a user, an unscanned user, a constraint and the descriptive rows are the scan's, with the same codes, sentences and details as in [js_packages](../js_packages/README.md#warning-codes), worded for gems.
 
@@ -255,7 +256,7 @@ The rows about a user, an unscanned user, a constraint and the descriptive rows 
 
 Every column has a value from a closed set, an integer, a value checked against the RubyGems name, version, platform, host or checksum grammar above, the account's name and identifiers as osquery's `users` table reports them, the project path, or a gem directory. Each grammar is checked when the file is parsed and again when the row is reported.
 
-- **The project path** and a gem directory in a home are the values with no grammar, because a user names their directories. A system gem directory is reported only when each component is letters, digits and `._@+-`. It is checked as in every table of this family (see [js_packages](../js_packages/README.md#what-reaches-a-column)).
+- **The project path** and a gem directory in a home are the values with no grammar, because a user names their directories. A system gem directory is reported only when each component is letters, digits and `._@+-`, and its rows are incomplete with a `ruby_gem_dir_not_reported` row when it is not. It is checked as in every table of this family (see [js_packages](../js_packages/README.md#what-reaches-a-column)).
 - **The grammars are not a guarantee against free text.** A gem name or a pre-release part can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
 - **The remote** is reported as a kind and a host only. Its user information, path, query and fragment never reach a column. A GEM section's remote often has a token as its user, such as `https://TOKEN@gems.example.com/`, which is counted in `values_dropped`, and the host is still reported.
 - **`.bundle/config`** can contain gem server credentials. Only `BUNDLE_PATH` is kept from it, and only to find a gem directory: it never reaches a column.
@@ -283,7 +284,7 @@ Each lockfile is read the way every file in this family of tables is: from the a
 | gem specifications in one `specifications` directory | 10,000 | later ones are not read, and an `entries_truncated` row reports it |
 | directories in one listing made to find gem directories | 256 | later ones are not read, and an `entries_truncated` row reports it |
 | platform directories in `extensions`, API version directories in one platform directory, and API version directories of one gem directory in all | 64 each | `extension_built` is NULL for every gem with extensions in that gem directory, and an `entries_truncated` row about `specifications` reports it |
-| gem rows from the system directories in one query | 100,000 | later ones are not listed, and a `ruby_system_rows_truncated` row reports it |
+| gem rows from the system directories in one query | 100,000 | later ones are not listed, a `ruby_system_rows_truncated` row reports it, and the kept rows of the gem directory it stopped in read `scan_complete = 0` |
 | gem rows in one query | 100,000 | the user being read stops, as in `js_packages`, reported as `row_limit_reached_during_home` and `row_limit_reached_before_home` |
 | bytes of gem rows in one query | 64 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 

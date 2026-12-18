@@ -1,6 +1,7 @@
 package ruby_packages
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -320,6 +322,52 @@ func TestAnExtensionsDirectoryNotListedInFullIsAFinding(t *testing.T) {
 			if r["scan_complete"] != "0" {
 				t.Errorf("%s: row %v is complete", name, r)
 			}
+		}
+	}
+}
+
+// TestAStopBetweenSpecificationDirectoriesLeavesTheGemsIncomplete: a stop before
+// specifications/default is read leaves the gems already read from specifications incomplete.
+func TestAStopBetweenSpecificationDirectoriesLeavesTheGemsIncomplete(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	installGem(t, gemDir, "rack", "3.0.8", "ruby", false, false)
+	// The extensions listing, the specifications source and the gem specification's read, and
+	// then specifications/default is refused.
+	items, stopped := readGemDir(homeReader(home, ownerID(), budgetOf(3)),
+		filepath.Join(".gem", "ruby", "3.4.0"))
+	if !stopped || len(items) != 1 || items[0].complete {
+		t.Errorf("stopped %v, items %+v, want rack listed incomplete", stopped, items)
+	}
+}
+
+// TestSystemDirectoriesCutShortAreIncomplete: the kept rows of the directory the system row cap
+// stops in are incomplete, and so are the rows of a directory whose path gem_dir does not report,
+// which a ruby_gem_dir_not_reported row reports.
+func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
+	t.Cleanup(func() { systemRoots, maxSystemRows = func() []systemRoot { return nil }, maxRows })
+	root := filepath.Join(t.TempDir(), "Gems")
+	installGem(t, filepath.Join(root, "2.6.0"), "a", "1.0", "ruby", false, false)
+	installGem(t, filepath.Join(root, "2.6.0"), "b", "1.0", "ruby", false, false)
+	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
+	maxSystemRows = 1
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute))
+	if len(rows) != 2 || rows[0].ScanComplete || rows[1].Warning.Code != warnSystemRowsTruncated {
+		t.Errorf("rows past the cap = %+v", rows)
+	}
+	maxSystemRows = maxRows
+	spaced := filepath.Join(t.TempDir(), "Ruby Gems")
+	installGem(t, filepath.Join(spaced, "2.6.0"), "a", "1.0", "ruby", false, false)
+	systemRoots = func() []systemRoot { return []systemRoot{{spaced, []step{list(anyName)}}} }
+	clienter := roster(map[string]string{"alice": t.TempDir()})
+	published := run(t, clienter, table.QueryContext{})
+	got := warnings(published)
+	if len(got) != 1 || !strings.HasPrefix(got[0], warnSentences[warnGemDirNotReported]) {
+		t.Errorf("warnings = %v", got)
+	}
+	for _, r := range published {
+		if r["scan_complete"] != "0" || r["gem_dir"] != "" {
+			t.Errorf("row %v", r)
 		}
 	}
 }

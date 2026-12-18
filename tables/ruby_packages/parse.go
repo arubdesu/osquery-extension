@@ -191,6 +191,9 @@ type lockParser struct {
 	hasChecksums bool
 	checksums    map[string]*checksumSet
 	checksumKeys int
+	// checksumsShort is set when the checksum cap left a checksum unkept, so a gem with none
+	// kept may have one recorded.
+	checksumsShort bool
 	// bundledText is the last BUNDLED WITH line Gem::Version.correct? accepts, stripped.
 	hasBundled  bool
 	bundledText string
@@ -595,6 +598,7 @@ func (parser *lockParser) register(store int, fullName []byte, checksums string)
 		}
 		if parser.checksumKeys >= maxRecordsPerFile {
 			parser.result.Truncated, parser.result.RecordCapReached = true, true
+			parser.checksumsShort = true
 			return
 		}
 		parser.checksumKeys++
@@ -694,6 +698,10 @@ func (parser *lockParser) finish() parseResult {
 			}
 			if unreported {
 				result.DroppedValues++
+			}
+			if len(digests) == 0 && parser.checksumsShort {
+				// The record may be one the cap left unkept.
+				entry.ChecksumRecorded = ""
 			}
 		}
 		result.Entries = append(result.Entries, entry)

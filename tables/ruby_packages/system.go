@@ -82,12 +82,14 @@ func defaultSystemRoots() []systemRoot {
 }
 
 // maxSystemRows bounds the gem rows the system directories give one query, as maxRows bounds the
-// homes'.
-const maxSystemRows = maxRows
+// homes'. It is a variable so tests can lower it.
+var maxSystemRows = maxRows
 
 // systemRows lists the gems of the system gem directories, within the time budget the query
 // started with. A stop for the budget or a cancellation is a ruby_system_scan_stopped row, and
-// the rows of the directory it stopped in are incomplete.
+// the rows of the directory it stopped in are incomplete, as are the kept rows of the directory
+// the row cap stopped in. A directory whose path gem_dir does not report has its rows incomplete
+// and a ruby_gem_dir_not_reported row.
 func systemRows(ctx context.Context, deadline time.Time) []row {
 	cont := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
 	var rows []row
@@ -110,16 +112,27 @@ func systemRows(ctx context.Context, deadline time.Time) []row {
 		}
 		for _, dir := range dirs {
 			items, halted := readGemDir(reader, dir)
-			for _, r := range gemRows(items, "", filepath.Join(base, dir)) {
+			abs := filepath.Join(base, dir)
+			unreported := publishedSystemDir(abs) == ""
+			start := len(rows)
+			for _, r := range gemRows(items, "", abs) {
 				r.Entry.SystemDir = true
+				r.ScanComplete = r.ScanComplete && !unreported
 				if r.Entry.Listed() {
 					if listed >= maxSystemRows {
+						for index := start; index < len(rows); index++ {
+							rows[index].ScanComplete = false
+						}
 						return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
-							Warning: projectscan.Warning{Code: warnSystemRowsTruncated, Limit: maxSystemRows}})
+							Warning: projectscan.Warning{Code: warnSystemRowsTruncated, Limit: int64(maxSystemRows)}})
 					}
 					listed++
 				}
 				rows = append(rows, r)
+			}
+			if unreported && len(rows) > start {
+				rows = append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
+					Warning: projectscan.Warning{Code: warnGemDirNotReported}})
 			}
 			stopped = stopped || halted
 			if stopped {

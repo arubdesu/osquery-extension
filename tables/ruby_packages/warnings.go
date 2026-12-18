@@ -28,6 +28,7 @@ const (
 	warnBundlePathOutside    warnCode = "ruby_bundle_path_outside_project"
 	warnSystemRowsTruncated  warnCode = "ruby_system_rows_truncated"
 	warnSystemScanStopped    warnCode = "ruby_system_scan_stopped"
+	warnGemDirNotReported    warnCode = "ruby_gem_dir_not_reported"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for gems, and this
@@ -95,4 +96,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"returns, so gems past the limit are not listed",
 	warnSystemScanStopped: "the query budget ran out or the query was cancelled while the system " +
 		"gem directories were read, so the gems of the directories not read are not listed",
+	warnGemDirNotReported: "a system gem directory's path has a component other than letters, " +
+		"digits and ._@+-, which this table does not report, so its gems are listed with gem_dir " +
+		"empty",
 })
