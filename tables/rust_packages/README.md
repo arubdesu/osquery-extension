@@ -6,7 +6,7 @@ Core osquery has no table for Rust packages. The name says rust rather than carg
 
 ## What a row establishes
 
-A row records what a lock file states, not what a build resolved. Treat it as a candidate to confirm, and confirm it with `cargo tree` in that project.
+A row records what a lock file states, not what a build resolved. Treat it as a candidate to confirm, and confirm it with `cargo tree --locked --workspace --all-features --target all` in that project. Without `--locked`, `cargo tree` resolves the workspace again and rewrites `Cargo.lock` when `Cargo.toml` has changed since the lock file was written, which replaces the file the row came from. With it, `cargo tree` fails instead, and the lock file the row came from is the one to inspect. Plain `cargo tree` shows only the host platform, the default features and the package in the current directory or the default workspace members, so it can leave out a package the lock file pins for another platform, an optional feature or another member, which the three other options include.
 
 - A `Cargo.lock` is written by `cargo build`, `cargo update`, `cargo generate-lockfile` and the other commands that resolve the workspace, and can lag `Cargo.toml`: a dependency added by hand appears only after the next of them. A project can also be built from a different lock file than the one at its root.
 - `version` is the version the lock file pins and Cargo will build again. It does not say the package is built on this host: a lock file pins every package any target, platform or feature of the workspace can use, so it can list a package only another platform or an optional feature builds.
