@@ -29,8 +29,12 @@ const bundleConfigFile = ".bundle/config"
 
 var (
 	// bundleConfigLine is one setting: a key with no space or colon-space, as the keys Bundler
-	// writes are, the colon, spaces or tabs, and the value.
-	bundleConfigLine = regexp.MustCompile(`^([A-Za-z0-9_.:/-]+):[ \t]+(.+)$`)
+	// writes are, the colon, spaces or tabs, and the value. After its first character a key can
+	// have the characters of a mirror URI's path or query that Emitter#needs_quoting? leaves
+	// plain, as Settings.key_for keeps them, such as `+` in
+	// `BUNDLE_MIRROR__HTTPS://GEMS__EXAMPLE__ORG/TEAM+PROD/`, which the reader reads as a plain
+	// key up to the colon and space.
+	bundleConfigLine = regexp.MustCompile(`^([A-Za-z0-9_.:/-][A-Za-z0-9_.:/+%~@=&?!$'()*;-]*):[ \t]+(.+)$`)
 	// quotedValue is a double-quoted string with only the escapes Emitter#quote_string writes for
 	// a printable string, or a single-quoted string with no quote inside it.
 	quotedValue = regexp.MustCompile(`^("(?:[^"\\\x00-\x1f\x7f]|\\["\\])*"|'[^'\x00-\x1f\x7f]*')$`)
@@ -62,9 +66,11 @@ var (
 	// two-digit hours, minutes and seconds separated by colons. It raises for anything else
 	// there, a missing colon after the hour included (time_init_parse at Ruby 3.2 to 3.4).
 	timeOfDay = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}`)
-	// zoneLike is a zone Time.new may read: a UTC offset, or a name of up to three letters, such
-	// as Z, a military letter or UTC.
-	zoneLike = regexp.MustCompile(`^([+-][0-9]|[A-Za-z]{1,3}$)`)
+	// zoneLike is a whole zone Time.new may read: a UTC offset, `+HH`, `+HHMM`, `+HH:MM`,
+	// `+HHMMSS` or `+HH:MM:SS` with either sign (utc_offset_arg at Ruby 3.4), or a name of up to
+	// three letters, such as Z, a military letter or UTC. A sign and one digit, as in
+	// `2026-12-18-2/gems`, is not a zone, and Time.new raises for it.
+	zoneLike = regexp.MustCompile(`^([+-][0-9]{2}(:?[0-9]{2}(:?[0-9]{2})?)?|[A-Za-z]{1,3})$`)
 )
 
 // dateCoerced reports whether Bundler's reader may convert a plain value to a Time

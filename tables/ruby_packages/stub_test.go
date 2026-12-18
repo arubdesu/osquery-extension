@@ -180,6 +180,11 @@ func TestParseBundleConfig(t *testing.T) {
 		"a block scalar path":               {"BUNDLE_BUILD__X: |\n  x\nBUNDLE_PATH: |-\n  gems\n", "", true},
 		"lines after a document end":        {"BUNDLE_PATH: a\n...\nBUNDLE_PATH: b\n", "a", false},
 		"invalid UTF-8":                     {"---\nBUNDLE_PATH: vendor/\xff\n", "", true},
+		"a date and a one-digit offset":     {"BUNDLE_PATH: 2026-12-18-2/gems\n", "2026-12-18-2/gems", false},
+		"a date and a compact offset":       {"BUNDLE_PATH: 2024-01-01+0500\n", "", true},
+		"a date and an offset with seconds": {"BUNDLE_PATH: 2024-01-01-05:00:30\n", "", true},
+		"a mirror key with a plus":          {"---\nBUNDLE_MIRROR__HTTPS://GEMS__EXAMPLE__ORG/TEAM+PROD/: \"https://mirror.example.org/\"\nBUNDLE_PATH: vendor/gems\n", "vendor/gems", false},
+		"a key starting with a plus":        {"+X: a\nBUNDLE_PATH: g\n", "", true},
 	} {
 		path, unread := parseBundleConfig([]byte(testCase.data))
 		if path != testCase.path || unread != testCase.unread {
