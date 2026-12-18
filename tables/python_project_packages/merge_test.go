@@ -462,6 +462,36 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("b"),
 				"[package.source]\ntype = \"directory\"\nurl = \"./demo\"")},
 			map[string]want{"demo@a": {"", "", "a"}, "demo@b": {"", "", "b"}}, 4},
+		// `is_same_source_as` is false for subdirectories or references that differ whatever the
+		// urls compare as, so a url written differently does not withhold the groups (CodeRabbit).
+		"git urls written differently, subdirectories differ": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				git("https://github.com/o/r.git", "subdirectory = \"alpha\"\nresolved_reference = \"abc\"")),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("b"),
+				git("https://github.com//o/r.git", "subdirectory = \"beta\"\nresolved_reference = \"abc\""))},
+			map[string]want{"demo@a": {"main", dependencyTypeProd, "a"},
+				"demo@b": {"test", dependencyTypeDev, "b"}}, 0},
+		"git urls written differently, references differ": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				git("https://github.com/o/r.git", `reference = "main"`)),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("b"),
+				git("https://github.com//o/r.git", `reference = "v1"`))},
+			map[string]want{"demo@a": {"main", dependencyTypeProd, "a"},
+				"demo@b": {"test", dependencyTypeDev, "b"}}, 0},
+		"directory urls written differently, subdirectories differ": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				"[package.source]\ntype = \"directory\"\nurl = \"demo\"\nsubdirectory = \"alpha\""),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("b"),
+				"[package.source]\ntype = \"directory\"\nurl = \"./demo\"\nsubdirectory = \"beta\"")},
+			map[string]want{"demo@a": {"main", dependencyTypeProd, "a"},
+				"demo@b": {"test", dependencyTypeDev, "b"}}, 0},
+		"directory urls written differently, one subdirectory missing": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				"[package.source]\ntype = \"directory\"\nurl = \"demo\""),
+			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("b"),
+				"[package.source]\ntype = \"directory\"\nurl = \"./demo\"\nsubdirectory = \"\"")},
+			map[string]want{"demo@a": {"main", dependencyTypeProd, "a"},
+				"demo@b": {"test", dependencyTypeDev, "b"}}, 0},
 	} {
 		result := parsePoetry([]byte(poetryLock("2.1", testCase.packages...)))
 		if result.Malformed || len(result.Entries) != len(testCase.want) ||

@@ -148,16 +148,20 @@ func poetrySamePackage(earlier, later *poetryPackageKey) int {
 	// `is_same_source_as` passes a url or subdirectory that is equal or false on both sides, and
 	// the hash, which XORs the hashes of the type, url and subdirectory, then tells two false
 	// values apart by Python's hash: None's is not 0, while "", 0, 0.0 and False hash to 0.
-	nones := 0
+	// A url this table does not decide leaves the answer undecided only when the rest of the
+	// source is equal, as a subdirectory or reference that differs makes `is_same_source_as` false
+	// whatever the urls compare as.
+	nones, urlUndecided := 0, false
 	for index, pair := range [][2]poetryField{{earlier.url, later.url},
 		{earlier.subdirectory, later.subdirectory}} {
 		same, known := pyEqual(pair[0], pair[1])
 		kind, _ := earlier.kind.(string)
 		if index == 0 && (kind == "file" || kind == "directory") {
 			// The url is resolved to an absolute path, which a symbolic link can make equal.
-			if !same {
+			if !known {
 				return poetryKeyUndecided
 			}
+			urlUndecided = urlUndecided || !same
 			continue
 		}
 		switch {
@@ -170,7 +174,7 @@ func poetrySamePackage(earlier, later *poetryPackageKey) int {
 			}
 		case index == 0 && kind == "git" && pythonTrue(pair[0]) && pythonTrue(pair[1]):
 			// `ParsedUrl.url` may write two URLs alike.
-			return poetryKeyUndecided
+			urlUndecided = true
 		default:
 			return poetryKeyUnequal
 		}
@@ -178,7 +182,10 @@ func poetrySamePackage(earlier, later *poetryPackageKey) int {
 	if nones%2 == 1 {
 		return poetryKeyUnequal
 	}
-	return poetrySameReference(earlier, later)
+	if reference := poetrySameReference(earlier, later); reference != poetryKeyEqual || !urlUndecided {
+		return reference
+	}
+	return poetryKeyUndecided
 }
 
 // poetrySameReference compares two sources' commits and references as `is_same_source_as` does:
