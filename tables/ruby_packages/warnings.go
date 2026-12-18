@@ -46,13 +46,15 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 }, map[warnCode]string{
 	warnLockfileMalformed: "Bundler 4.1.2 raises an error reading this lockfile, for a merge " +
 		"conflict marker, a byte sequence that is not UTF-8, a version, requirement, checksum, " +
-		"override, gem server URI, path or git sparse_checkout option it refuses, or two " +
-		"checksums of one gem that differ, so none of its gems are listed",
+		"override, gem server URI, path, git remote, path root_path option or git " +
+		"sparse_checkout option it refuses, or two checksums of one gem that differ, so none of " +
+		"its gems are listed",
 	warnLockfileUnsupported: "this lockfile's BUNDLED WITH section records a major release of " +
 		"Bundler after 4, which may write a format this table does not read, so none of its gems " +
 		"are listed",
 	warnLockfileLayoutUnread: "this lockfile has a line Bundler never writes, a gem before its " +
-		"section's specs line, a git or path section with other than one remote, the current " +
+		"section's specs line, a git or path section with other than one remote, a path section " +
+		"with a root_path option or a remote starting with ~ and an account name, the current " +
 		"platform, or more sections or remotes than this scan reads, whose effect this table does " +
 		"not establish, so none of its gems are listed",
 	warnLockfileLinesUnread: "this lockfile has lines at the top level that are not a section " +

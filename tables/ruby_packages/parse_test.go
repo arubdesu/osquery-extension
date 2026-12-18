@@ -200,6 +200,12 @@ func TestMalformedFiles(t *testing.T) {
 		"a sparse checkout then true":     {gitSparse("lib", "true"), 5},
 		"a sparse checkout then false":    {gitSparse("lib", "false"), 5},
 		"a path remote with a NUL":        {"PATH\n  remote: vendor\x00x\n  specs:\n    x (1.0)\n", 3},
+		"a git remote with a NUL":         {"GIT\n  remote: foo\x00bar\n  specs:\n    x (1.0)\n", 3},
+		"a git URL with a NUL":            {"GIT\n  remote: https://github.com/rack/rack\x00.git\n  specs:\n    x (1.0)\n", 3},
+		"a root_path of true":             {"PATH\n  remote: vendor/rack\n  root_path: true\n  specs:\n    x (1.0)\n", 4},
+		"a root_path with a NUL":          {"PATH\n  remote: /srv/rack\n  root_path: /srv\x00x\n  specs:\n    x (1.0)\n", 4},
+		"two root_path values":            {"PATH\n  remote: vendor/rack\n  root_path: /srv\n  root_path: /opt\n  specs:\n    x (1.0)\n", 5},
+		"a root_path then false":          {"PATH\n  remote: vendor/rack\n  root_path: /srv\n  root_path: false\n  specs:\n    x (1.0)\n", 5},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if !result.Malformed || len(result.Entries) != 0 || result.ErrorLine != testCase.line {
@@ -227,6 +233,10 @@ func TestLinesBundlerReadsPast(t *testing.T) {
 		"a sparse checkout directory":           strings.Replace(gitSparse("lib", "ext"), "x (1.0)", "rack (3.1.8)", 1),
 		"a sparse checkout of false":            strings.Replace(gitSparse("false"), "x (1.0)", "rack (3.1.8)", 1),
 		"a false sparse checkout replaced":      strings.Replace(gitSparse("false", "lib"), "x (1.0)", "rack (3.1.8)", 1),
+		"a root_path of false":                  "PATH\n  remote: vendor/rack\n  root_path: false\n  specs:\n    rack (3.1.8)\n",
+		"a root_path in a git section":          "GIT\n  remote: https://github.com/rack/rack.git\n  root_path: true\n  specs:\n    rack (3.1.8)\n",
+		"a path remote in the home":             "PATH\n  remote: ~/gems/rack\n  specs:\n    rack (3.1.8)\n",
+		"a path remote of the home":             "PATH\n  remote: ~\n  specs:\n    rack (3.1.8)\n",
 	} {
 		result := parseLockfile([]byte(data))
 		if result.Malformed || result.LayoutUnread || len(result.Entries) != 1 {
@@ -241,12 +251,15 @@ func TestLayoutsNotRead(t *testing.T) {
 		data string
 		line int
 	}{
-		"a spec before specs":       {"GEM\n  remote: https://rubygems.org/\n    rack (3.1.8)\n", 3},
-		"a git section with two":    {"GIT\n  remote: https://a.example/x.git\n  remote: https://b.example/y.git\n  specs:\n    x (1.0)\n", 4},
-		"a path section with none":  {"PATH\n  specs:\n    x (1.0)\n", 2},
-		"a path remote of true":     {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
-		"the current platform":      {gemSection("    rack (3.1.8-current)"), 4},
-		"a checksum of the current": {gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8-current) " + rackSum + "\n", 7},
+		"a spec before specs":        {"GEM\n  remote: https://rubygems.org/\n    rack (3.1.8)\n", 3},
+		"a git section with two":     {"GIT\n  remote: https://a.example/x.git\n  remote: https://b.example/y.git\n  specs:\n    x (1.0)\n", 4},
+		"a path section with none":   {"PATH\n  specs:\n    x (1.0)\n", 2},
+		"a path remote of true":      {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
+		"a root_path":                {"PATH\n  remote: vendor/rack\n  root_path: /srv\n  specs:\n    x (1.0)\n", 4},
+		"a false root_path replaced": {"PATH\n  remote: vendor/rack\n  root_path: false\n  root_path: /srv\n  specs:\n    x (1.0)\n", 5},
+		"an account's home":          {"PATH\n  remote: ~nobody/gems\n  specs:\n    x (1.0)\n", 3},
+		"the current platform":       {gemSection("    rack (3.1.8-current)"), 4},
+		"a checksum of the current":  {gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8-current) " + rackSum + "\n", 7},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if !result.LayoutUnread || len(result.Entries) != 0 || result.ErrorLine != testCase.line {

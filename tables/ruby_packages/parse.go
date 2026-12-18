@@ -187,6 +187,9 @@ type lockParser struct {
 	// sparse is the section's sparse_checkout option as parse_source collects it: how many values
 	// it has, whether it is a single false, and whether any is a value Source::Git refuses.
 	sparse sparseOption
+	// rootPath is the section's root_path option as parse_source collects it, which Source::Path
+	// passes to expand_path as the directory a relative remote resolves against.
+	rootPath rootPathOption
 	// specs are the kept specs, byKey indexes them by full name, and spec is the spec dependency
 	// lines belong to: -1 before any, -2 for one past the cap.
 	specs []lockSpec
@@ -343,6 +346,10 @@ func (parser *lockParser) readSource(line string) {
 			parser.sparse.add(value)
 			return
 		}
+		if key == "root_path" {
+			parser.rootPath.add(value)
+			return
+		}
 		if key != "remote" {
 			return
 		}
@@ -358,7 +365,7 @@ func (parser *lockParser) readSource(line string) {
 		}
 	case line == sectionGIT || line == sectionGEM || line == sectionPATH || line == sectionPlugin:
 		parser.current, parser.section, parser.remotes = -1, line, parser.remotes[:0]
-		parser.sparse = sparseOption{}
+		parser.sparse, parser.rootPath = sparseOption{}, rootPathOption{}
 	default:
 		parser.readSpec(line)
 	}
@@ -382,8 +389,14 @@ func optionLine(line string) bool {
 // it, is malformed. One with `//` and an empty host, such as `https:///x`, has host "" and is read,
 // and the URL allowlist withholds its host. GIT and PATH read one remote as a string, which
 // Bundler always writes, and any other number, or `true` or `false`, is not read. A PATH remote
-// with a NUL raises in Pathname.new, and a GIT section's sparse_checkout that is not one or more
-// nonempty strings raises in Source::Git#normalize_sparse_checkout. from_lock deletes the remote
+// with a NUL raises in Pathname.new, a GIT remote with one in File.exist? in
+// URICredentialsFilter.credential_filtered_uri, and a GIT section's sparse_checkout that is not one
+// or more nonempty strings raises in Source::Git#normalize_sparse_checkout. A PATH section's
+// root_path that File.expand_path refuses as its directory, `true`, more than one value or a
+// string with a NUL, raises, and one it accepts changes where a relative remote resolves, which
+// this table does not model, so the section is not read. Bundler never writes root_path. A PATH
+// remote starting with `~` and an account name, which expand_path resolves to that account's home
+// and raises for when there is none, is not read either. from_lock deletes the remote
 // from the section's options for GEM, GIT and PATH, so a second `  specs:` in one section, which
 // Bundler never writes, builds a source from the remotes given after the first, as Bundler does.
 func (parser *lockParser) buildSource() {
@@ -412,9 +425,20 @@ func (parser *lockParser) buildSource() {
 			parser.layoutUnread()
 			return
 		}
-		if parser.section == sectionPATH && strings.IndexByte(source.remotes[0].text, 0) >= 0 {
+		remote := source.remotes[0].text
+		if strings.IndexByte(remote, 0) >= 0 {
 			parser.malformed()
 			return
+		}
+		if parser.section == sectionPATH {
+			if parser.rootPath.refused() {
+				parser.malformed()
+				return
+			}
+			if parser.rootPath.set() || accountHome(remote) {
+				parser.layoutUnread()
+				return
+			}
 		}
 	}
 	parser.sources = append(parser.sources, source)
@@ -448,6 +472,46 @@ func (option *sparseOption) add(value string) {
 // nothing for none or a single false, and raises unless every value is a nonempty string.
 func (option sparseOption) refused() bool {
 	return option.count > 0 && !(option.count == 1 && option.singleFalse) && option.bad
+}
+
+// rootPathOption is a PATH section's root_path option as parse_source collects it, without its
+// value: a single false is replaced by the next value, as `if @opts[key]` is false for it, and a
+// later value makes the option an Array.
+type rootPathOption struct {
+	count        int
+	singleFalse  bool
+	refusedValue bool
+}
+
+// add collects one root_path value. `true` is converted to a boolean, which File.expand_path
+// refuses as a directory with a TypeError, as it refuses a string with a NUL with an
+// ArgumentError, which Source::Path#expand raises as a PathError.
+func (option *rootPathOption) add(value string) {
+	if option.count == 0 || (option.count == 1 && option.singleFalse) {
+		*option = rootPathOption{count: 1, singleFalse: value == "false",
+			refusedValue: value == "true" || strings.IndexByte(value, 0) >= 0}
+		return
+	}
+	option.count++
+	option.singleFalse = false
+}
+
+// set reports whether Source::Path uses the option, which `options["root_path"] || root` does
+// unless there is none or a single false.
+func (option rootPathOption) set() bool {
+	return option.count > 0 && !(option.count == 1 && option.singleFalse)
+}
+
+// refused reports whether File.expand_path raises for the option as its directory: an Array, true
+// or a string with a NUL. It converts the directory whenever it is given, whatever the remote is.
+func (option rootPathOption) refused() bool {
+	return option.set() && (option.count > 1 || option.refusedValue)
+}
+
+// accountHome reports whether a path starts with `~` followed by an account name, which
+// File.expand_path resolves to that account's home, rather than `~` alone or `~/`.
+func accountHome(path string) bool {
+	return len(path) > 1 && path[0] == '~' && path[1] != '/'
 }
 
 // cutScheme splits a URI's scheme, `[A-Za-z][A-Za-z0-9+.-]*`, from the rest after its colon.
