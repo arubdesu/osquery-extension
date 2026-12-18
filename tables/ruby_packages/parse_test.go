@@ -281,7 +281,8 @@ func TestLayoutsNotRead(t *testing.T) {
 		"a GEM uppercase scheme":            {"GEM\n  remote: HTTPS://gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM file remote with a host":     {"GEM\n  remote: file://host/gems/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GIT mailto remote":               {"GIT\n  remote: mailto:not-an-email\n  specs:\n\n" + gemSection("    rack (1.0)"), 3},
-		"a GIT scp-like with no user":       {"GIT\n  remote: source.example:repo.git\n  specs:\n    x (1.0)\n", 3},
+		"a GIT ftp host":                    {"GIT\n  remote: ftp:repo.git\n  specs:\n    x (1.0)\n", 3},
+		"a GIT Mailto host":                 {"GIT\n  remote: Mailto:repo.git\n  specs:\n    x (1.0)\n", 3},
 		"a GIT uppercase scheme":            {"GIT\n  remote: HTTPS://github.com/rack/rack.git\n  specs:\n    x (1.0)\n", 3},
 		"a git section with two":            {"GIT\n  remote: https://a.example/x.git\n  remote: https://b.example/y.git\n  specs:\n    x (1.0)\n", 4},
 		"a path section with none":          {"PATH\n  specs:\n    x (1.0)\n", 2},
@@ -419,8 +420,11 @@ func TestRemoteLocations(t *testing.T) {
 		"one server twice":             {gem("https://example.org/", "https://example.org/"), kindRemote, "example.org", 0, 0},
 		"one server with and without a slash": {gem("https://gems.example/team", "https://gems.example/team/"),
 			kindRemote, "gems.example", 0, 0},
-		"a server with no slash":   {gem("https://gems.example"), kindRemote, "gems.example", 0, 0},
-		"git protocol with a user": {git("git://git@example.com/repo.git"), kindGit, "", 0, 1},
+		"a server with no slash":           {gem("https://gems.example"), kindRemote, "gems.example", 0, 0},
+		"git protocol with a user":         {git("git://git@example.com/repo.git"), kindGit, "", 0, 1},
+		"scp-like with no user":            {git("github.com:rack/rack.git"), kindGit, "", 0, 1},
+		"scp-like with no user and no dot": {git("gitserver:/srv/rack.git"), kindGit, "", 0, 1},
+		"an ssh host":                      {git("ssh:rack.git"), kindGit, "", 0, 1},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if len(result.Entries) != 1 {

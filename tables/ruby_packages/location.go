@@ -110,17 +110,31 @@ func gemRemoteModeled(remote string) bool {
 // URICredentialsFilter.credential_filtered_uri either finds the file, or Gem::URI parses the remote
 // into a Generic, HTTP, HTTPS or File URI or raises the InvalidURIError it rescues, so it never
 // raises: a path with no colon, git's scp-like form with an `@` before the first colon, a single
-// letter and a colon, which is a Windows drive, or a lowercase http, https, ssh, git or file scheme
-// and `://`. Any other remote, with another scheme, such as `mailto:`, whose Gem::URI class raises
-// InvalidComponentError, which the filter does not rescue, is not decided.
+// letter and a colon, which is a Windows drive, git's scp-like `host:path` with no user, whose host
+// of ASCII letters, digits, `-` and `.` Gem::URI either reads as a scheme with no class of its own,
+// which makes a Generic URI, or refuses as a scheme with the InvalidURIError the filter rescues, or a
+// lowercase http, https, ssh, git or file scheme and `://`. A host that names a scheme Gem::URI has
+// a class for, in any case, is not read, as some of those classes raise other errors, such as
+// MailTo's InvalidComponentError for `mailto:`, which the filter does not rescue. Any other remote
+// is not decided.
 func gitRemoteModeled(remote string) bool {
 	colon := strings.IndexByte(remote, ':')
 	if colon < 0 || strings.Contains(remote[:colon], "@") || (colon == 1 && isLetter(remote[0])) {
 		return true
 	}
+	if host := remote[:colon]; host != "" && strings.Trim(host, modeledHostChars) == "" &&
+		!uriSchemes[strings.ToUpper(host)] {
+		return true
+	}
 	scheme, _, found := strings.Cut(remote, "://")
 	return found && gitSchemes[scheme]
 }
+
+// uriSchemes are the schemes Gem::URI 4.1.2 has a class for (Gem::URI.scheme_list), in uppercase,
+// as Gem::URI.for looks a scheme up whatever its case. Neither Bundler nor RubyGems registers
+// another.
+var uriSchemes = map[string]bool{"FILE": true, "FTP": true, "HTTP": true, "HTTPS": true,
+	"LDAP": true, "LDAPS": true, "MAILTO": true, "WS": true, "WSS": true}
 
 // asciiOnly reports whether a text has only ASCII bytes, which RFC3986_Parser#split raises
 // InvalidURIError for otherwise, before it reads any part of the URI.
@@ -134,7 +148,8 @@ func asciiOnly(text string) bool {
 }
 
 // modeledPathChars are the characters of a path in the forms gemRemoteModeled reads, and
-// modeledHostChars a host's there.
+// modeledHostChars a host's there and in git's scp-like form with no user that gitRemoteModeled
+// reads.
 const (
 	modeledPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~.-+/$"
 	modeledHostChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-."
