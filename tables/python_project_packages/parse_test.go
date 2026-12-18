@@ -1645,11 +1645,22 @@ func TestPipenvHashesNull(t *testing.T) {
 		`, "hashes": []`:     true,
 		``:                   true,
 	} {
+		// A valid sibling stays listed, so a dropped package is not a file read as malformed
+		// (CodeRabbit).
 		body := pipfileLock(`"pipfile-spec": 6, `,
-			`, "default": {"demo": {"version": "==1.0", "index": "pypi"`+hashes+`}}`)
+			`, "default": {"demo": {"version": "==1.0", "index": "pypi"`+hashes+`}, `+
+				`"sibling": {"version": "==2.0", "index": "pypi"}}`)
 		result := parsePipenv([]byte(body))
-		if _, listed := byName(result)["demo@1.0"]; listed != wantListed {
-			t.Errorf("%q: listed %v, want %v", hashes, listed, wantListed)
+		entries := byName(result)
+		_, listed := entries["demo@1.0"]
+		_, siblingListed := entries["sibling@2.0"]
+		wantDropped := 0
+		if !wantListed {
+			wantDropped = 1
+		}
+		if listed != wantListed || !siblingListed || result.Malformed || result.Dropped != wantDropped {
+			t.Errorf("%q: listed %v, sibling listed %v, %+v, want listed %v and %d dropped",
+				hashes, listed, siblingListed, result, wantListed, wantDropped)
 		}
 	}
 	body := pipfileLock(`"pipfile-spec": 6, `, `, "default": {"demo": {"version": "==1.0", `+

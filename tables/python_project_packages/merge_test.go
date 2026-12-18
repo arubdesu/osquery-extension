@@ -552,11 +552,15 @@ func TestPoetryEmptyHash(t *testing.T) {
 	result := parsePoetry([]byte(poetryLock("2.1",
 		poetryPackage("empty", "1.0", `groups = ["main"]`, `files = [{file = "empty-1.0.tar.gz", hash = ""}]`),
 		poetryPackage("none", "1.0", `groups = ["main"]`, `files = [{file = "none-1.0.tar.gz"}]`))))
+	// Both rows are required, so a missing row's zero values cannot pass, and neither has kinds
+	// (CodeRabbit).
 	entries := byName(result)
-	if !entries["empty@1.0"].HashesRecorded || entries["none@1.0"].HashesRecorded ||
-		result.DroppedValues != 3 {
-		t.Errorf("entries %+v, %d dropped values, want empty recorded and dropped, none neither",
-			result.Entries, result.DroppedValues)
+	empty, emptyListed := entries["empty@1.0"]
+	none, noneListed := entries["none@1.0"]
+	if !emptyListed || !noneListed || !empty.HashesRecorded || none.HashesRecorded ||
+		empty.ArtifactKinds != 0 || none.ArtifactKinds != 0 || result.DroppedValues != 3 {
+		t.Errorf("entries %+v, %d dropped values, want empty recorded and dropped, none neither, "+
+			"both listed without kinds", result.Entries, result.DroppedValues)
 	}
 }
 

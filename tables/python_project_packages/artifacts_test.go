@@ -215,9 +215,11 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		"short": `"sha256:` + strings.Repeat("a", 63) + `"`} {
 		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0", `groups = ["main"]`,
 			`files = [{file = "x-1.0.tar.gz", hash = `+hash+`}]`))))
-		if entry := byName(result)["x@1.0"]; entry.ArtifactKinds != 0 || result.DroppedValues != 2 {
-			t.Errorf("%s hash: kinds %q, %d dropped, want none and 2 dropped", name,
-				entry.ArtifactKinds, result.DroppedValues)
+		// The row is required, so a missing row's zero kinds cannot pass (CodeRabbit).
+		entry, listed := byName(result)["x@1.0"]
+		if !listed || entry.ArtifactKinds != 0 || result.DroppedValues != 2 {
+			t.Errorf("%s hash: kinds %q (listed %v), %d dropped, want listed, none and 2 dropped",
+				name, entry.ArtifactKinds, listed, result.DroppedValues)
 		}
 	}
 	// A list Poetry fails on drops its hashes and its kinds, each counted.
