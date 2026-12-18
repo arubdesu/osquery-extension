@@ -175,9 +175,9 @@ func TestAccountIDPrefersTheSIDOnlyWhenThereIsOne(t *testing.T) {
 // os.Root at, which means every read for that account resolved under the junction's target
 // rather than the profile the roster named. Creating a junction needs no privilege.
 //
-// Asserted on the mode rather than on a real reparse point because no test on this platform
-// can create one; the production check now reads the same two bits platform_windows.go has
-// always used.
+// Asserted on the mode so it runs on every platform. TestAJunctionedProfileIsOmitted in
+// users_windows_test.go checks a real junction on Windows. The production check reads the same
+// two bits platform_windows.go has always used.
 func TestRedirectsElsewhereCoversBothLinkModes(t *testing.T) {
 	cases := []struct {
 		name   string

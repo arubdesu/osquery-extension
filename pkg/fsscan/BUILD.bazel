@@ -85,6 +85,7 @@ go_test(
         "readlink_unix_test.go",
         "timeout_test.go",
         "users_test.go",
+        "users_windows_test.go",
         "userspacefs_test.go",
     ],
     embed = [":fsscan"],
