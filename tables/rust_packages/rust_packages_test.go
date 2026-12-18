@@ -578,3 +578,21 @@ func TestPublicationRules(t *testing.T) {
 		t.Errorf("project_path = %q, want the credential assignment redacted", got)
 	}
 }
+
+// TestTheREADMEHasEveryWarningSentence: the README's warning tables give each of this table's own
+// codes, the ones named for Rust and Cargo, with the exact sentence the warning column renders, as
+// queries match it with LIKE.
+func TestTheREADMEHasEveryWarningSentence(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for code, sentence := range warnSentences {
+		if !strings.HasPrefix(string(code), "rust_") && !strings.HasPrefix(string(code), "cargo_") {
+			continue
+		}
+		if !strings.Contains(string(readme), "| `"+string(code)+"` | "+sentence+" |") {
+			t.Errorf("%s: the README has no row with the sentence %q", code, sentence)
+		}
+	}
+}
