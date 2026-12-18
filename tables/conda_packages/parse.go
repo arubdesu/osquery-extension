@@ -65,9 +65,10 @@ const (
 	// and a longer value is withheld and counted rather than parsed, so a record of the 32 MiB
 	// read cap cannot make a URL parser or a lowercased copy cost its size.
 	maxLocationLen = 4 << 10
-	// maxChannelNameSlashes bounds the slashes in a plain channel name that is decided, far below
-	// the recursion depth at which conda's lookup of the name raises, see plainChannelName, and
-	// far above the few segments of a channel name conda writes, such as `pkgs/main`.
+	// maxChannelNameSlashes bounds the slashes in a channel that is decided, a plain name, a local
+	// path or a URL, far below the recursion depth at which conda's lookup of the name it forms
+	// raises, see plainChannelName and channelURLUndecided, and far above the few segments of a
+	// channel conda writes, such as `pkgs/main` or `https://conda.anaconda.org/conda-forge`.
 	maxChannelNameSlashes = 100
 )
 
@@ -645,12 +646,22 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 func channelURLUndecided(value string) bool {
 	start := pyHasSchemeRe.FindStringIndex(value)
 	if start == nil {
-		return !plainChannelName(value) && !localChannel(value)
+		return strings.Count(value, "/") > maxChannelNameSlashes ||
+			(!plainChannelName(value) && !localChannel(value))
 	}
-	// Channel.from_value backs out a file URL's backslashes only once has_scheme reads it as a
-	// URL, so `file:\\host\channel`, with no `://`, is a value with no scheme above.
+	// Channel.from_value backs out a file URL's backslashes when has_scheme reads it as a URL, so
+	// `file:\\host\channel`, with no `://`, is a value with no scheme above. It also backs them
+	// out for a package file with no scheme, such as `file:\\host\x.conda`, which is undecided
+	// above as neither a plain name nor a local channel, without modeling that back-out.
 	if strings.HasPrefix(value, "file:") {
 		value = pyWinPathBackout(value)
+	}
+	// A URL or local channel under a configured migrated_custom_channels entry is resolved by
+	// _get_channel_for_name too, one recursive call for each `/` of the name it forms from the
+	// URL's path (_read_channel_configuration in conda/models/channel.py at 26.11.0), so a URL
+	// with more slashes than a plain name may have is undecided as a deep plain name is.
+	if strings.Count(value, "/") > maxChannelNameSlashes {
+		return true
 	}
 	if stripped := pySplitAnacondaToken(value); pyHasSchemeRe.MatchString(stripped) {
 		value = stripped

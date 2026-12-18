@@ -1743,3 +1743,26 @@ func TestANonUTF8FileNamePartIsUndecided(t *testing.T) {
 		t.Errorf("a name that is a number: outcome %v, want ignored", got.outcome)
 	}
 }
+
+// TestADeepURLOrLocalChannelIsUndecided: a URL or local channel under a configured
+// migrated_custom_channels entry is resolved by _get_channel_for_name, one recursive call for each
+// `/` of the name formed from its path (_read_channel_configuration in conda/models/channel.py at
+// 26.11.0), so a local path, file URL, URL or file URL with backslashes with more than 100
+// slashes is undecided, as a deep plain name is, while a shallow one is decided as before.
+func TestADeepURLOrLocalChannelIsUndecided(t *testing.T) {
+	deep := strings.Repeat("/a", 150)
+	for _, channel := range []string{deep, "file:///a" + deep, "https://example.com" + deep,
+		"file://example.com" + strings.ReplaceAll(deep, "/", `\\`)} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"` + channel + `"`})))
+		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+			t.Errorf("channel %.30q: %+v, want listed undecided with no channel", channel, got)
+		}
+	}
+	for _, channel := range []string{"/opt/conda-bld", "file:///opt/conda-bld",
+		"https://example.com/conda-forge"} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"` + channel + `"`})))
+		if outcomeOf(got) != recordListed {
+			t.Errorf("channel %q: %+v, want listed decided", channel, got)
+		}
+	}
+}
