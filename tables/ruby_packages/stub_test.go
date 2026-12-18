@@ -214,6 +214,9 @@ func TestBundlePathIn(t *testing.T) {
 		"../shared":                           "",
 		"~/gems":                              "",
 		testutil.AbsPath("work", "elsewhere"): "",
+		// A project prefix in another letter case may name another directory, so it is outside
+		// on every system, Windows included, where filepath.Rel folds case.
+		testutil.AbsPath("work", "Web", "g"): "",
 	}
 	if runtime.GOOS == "windows" {
 		// Rooted at the current drive, which expand_path resolves against the root's drive, and
@@ -227,6 +230,8 @@ func TestBundlePathIn(t *testing.T) {
 		cases[`\gems`], cases["/gems"], cases[`\work\web\..\gems`] = "", "", ""
 		cases[volume+"gems"], cases[strings.ToLower(volume)+"vendor/gems"] = "gems", "vendor/gems"
 		cases[volume], cases[volume+"../gems"], cases[other+"gems"] = ".", "", ""
+		// The drive letter is never case sensitive, so it alone in another case is inside.
+		cases[strings.ToLower(volume)+`\work\web\g`] = "g"
 		// Two separators with a `..` in the server or share, which Go does not read as a
 		// volume, are a UNC root to expand_path, so they are not on the root's drive.
 		cases["//host/../work/web/gems"], cases[`\\..\work\web\gems`] = "", ""

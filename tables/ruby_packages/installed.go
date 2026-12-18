@@ -1168,8 +1168,17 @@ func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
 			path = filepath.Join(root, path)
 		}
 	}
-	rel, err := filepath.Rel(root, filepath.Clean(path))
+	path = filepath.Clean(path)
+	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	// Windows' filepath.Rel compares names in any letter case, and a directory there can be case
+	// sensitive, so a path whose project prefix differs from the root only in case may name
+	// another directory. It is outside, as it is on macOS and Linux, where Rel compares bytes,
+	// and the drive letter, which is never case sensitive, is not compared.
+	joined := filepath.Join(root, rel)
+	if joined[len(filepath.VolumeName(joined)):] != path[len(filepath.VolumeName(path)):] {
 		return "", false
 	}
 	return rel, true
