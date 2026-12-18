@@ -551,8 +551,8 @@ func validChannel(channel string) bool {
 var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 
 // channelURLUndecided reports whether a channel, or a url conda derives a channel from, is one
-// that conda's has_scheme reads as a URL, a file URL included, and that conda may fail to build a
-// channel from. Channel.from_value passes such a value, a file URL first through
+// that conda may fail to build a channel from. Channel.from_value passes a value conda's
+// has_scheme reads as a URL, a file URL first through
 // win_path_backout, to Channel.from_url, whose parse_conda_channel_url (conda/models/channel.py,
 // conda/common/url.py and conda/common/path/windows.py at 26.11.0) raises ValueError, or
 // UnicodeError, which Entity.__init__ does not catch, so conda list may fail for the whole
@@ -566,19 +566,41 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 //     and raises for a path with an escape and a non-ASCII character, or whose escapes do not
 //     decode to UTF-8, such as `%FF`, see percentDecodeRaises. Which part of the path is the name
 //     depends on the channels conda is configured with, so the whole path is checked.
+//   - urlsplit removes each tab, carriage return and line feed before it splits, so
+//     `/conda-forge/%F\nF` is read as `/conda-forge/%FF`, raises for `[` or `]` anywhere in the
+//     netloc, user information included, and _checknetloc raises for a non-ASCII netloc that NFKC
+//     normalization gives a `/`, `?`, `#`, `@` or `:`, such as a fullwidth colon.
 //
-// The host and port are the URL's netloc after its last `@`, up to the first `/`, `?` or `#`, and
-// the port follows the first `:`. Such a record is undecided rather than refused, as conda
-// resolves a channel against its configured channels before it is built.
+// The netloc is read after those three characters are removed, up to the first `/`, `?` or `#`,
+// and is undecided when it has a `[`, a `]` or a non-ASCII character. The host and port are the
+// netloc after its last `@`, and the port follows the first `:`.
+//
+// A value has_scheme does not read as a URL, such as one with an uppercase scheme, reaches
+// Channel.from_url too when is_path reads it as a path, through path_to_url, or when it has a
+// package extension, through a urlparse that puts `//` before it, and reaches urllib's urlsplit
+// otherwise, through split_platform. Such a value is undecided when it has a `%`, which
+// percent_decode may refuse, a `[` or `]`, which urlsplit refuses in a netloc, a non-ASCII
+// character, a tab, a carriage return or a line feed, or, when it contains `.conda` or `.tar.bz2`
+// in any case, a `:` other than the colon of a leading drive letter, as the port urlparse then
+// reads may be one ParseResult.port refuses, such as `example.com:65536/x.conda`.
+//
+// Such a record is undecided rather than refused, as conda resolves a channel against its
+// configured channels before it is built.
 func channelURLUndecided(value string) bool {
 	if strings.HasPrefix(value, "file:") {
 		value = pyWinPathBackout(value)
 	}
 	start := pyHasSchemeRe.FindStringIndex(value)
 	if start == nil {
-		return false
+		if strings.ContainsAny(value, "%[]\t\r\n") || !asciiOnly(value) {
+			return true
+		}
+		lower := strings.ToLower(value)
+		colon := strings.LastIndexByte(value, ':')
+		return (strings.Contains(lower, ".conda") || strings.Contains(lower, ".tar.bz2")) &&
+			colon >= 0 && !(colon == 1 && windowsDrive(value))
 	}
-	rest := value[start[1]:]
+	rest := strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(value[start[1]:])
 	netloc, path := rest, ""
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		netloc, path = rest[:end], rest[end:]
@@ -586,10 +608,10 @@ func channelURLUndecided(value string) bool {
 	if end := strings.IndexAny(path, "?#"); end >= 0 {
 		path = path[:end]
 	}
-	hostinfo := netloc[strings.LastIndexByte(netloc, '@')+1:]
-	if strings.ContainsAny(hostinfo, "[]") {
+	if strings.ContainsAny(netloc, "[]") || !asciiOnly(netloc) {
 		return true
 	}
+	hostinfo := netloc[strings.LastIndexByte(netloc, '@')+1:]
 	host, port, _ := strings.Cut(hostinfo, ":")
 	if port != "" {
 		if host == "" {
@@ -606,6 +628,16 @@ func channelURLUndecided(value string) bool {
 		}
 	}
 	return percentDecodeRaises(path)
+}
+
+// asciiOnly reports whether text has only ASCII bytes.
+func asciiOnly(text string) bool {
+	for index := 0; index < len(text); index++ {
+		if text[index] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // pyWinPathBackout is conda's win_path_backout (conda/common/path/windows.py at 26.11.0): each

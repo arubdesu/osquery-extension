@@ -1447,3 +1447,40 @@ func TestOnlyADistWithOneLineInTheHistoryIsAttributed(t *testing.T) {
 // about, so the revision after it is not conda's first, which establishes no tool.
 const condaCreated = "==> 2026-01-01 00:00:00 <==\n# cmd: /bin/conda create -n env base0\n" +
 	"# conda version: 26.11.0\n+conda-forge/noarch::base0-1.0-0\n"
+
+// TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided: urlsplit refuses a bracket anywhere in the
+// netloc and removes tabs and line ends before it splits, _checknetloc refuses a non-ASCII netloc
+// NFKC normalization gives a delimiter, and a value has_scheme does not read as a URL can still
+// reach Channel.from_url or urlsplit, so each such channel, schannel or url a missing channel is
+// derived from leaves the record undecided. A path, a backslash or a `:` with no package extension
+// stays only dropped, and an ASCII port stays reported.
+func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
+	for _, channel := range []string{`"https://user[1@example.com/conda-forge"`,
+		`"https://example.com/conda-forge/%F\nF"`, `"https://repo.example\uff1a443/conda-forge"`,
+		`"example.com:65536/foo.conda"`, `"repo/%FF.conda"`, `"HTTPS://[x]/conda-forge"`, `"./%FF"`,
+		`"//server/share/%FF"`, `"conda-forg\u00e9"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+			t.Errorf("channel %s: %+v, want listed undecided with no channel", channel, got)
+		}
+		got = parseRecord(opensslFile, []byte(record(map[string]string{"channel": "", "schannel": channel})))
+		if outcomeOf(got) != outcomeUndecided {
+			t.Errorf("schannel %s: %+v, want undecided", channel, got)
+		}
+	}
+	for _, channel := range []string{`"file:conda-forge"`, `"/a://b"`, `"C:\\Users\\alice\\conda-bld"`,
+		`"./x"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != recordListed || got.droppedValues == 0 {
+			t.Errorf("channel %s: %+v, want listed decided with the channel dropped", channel, got)
+		}
+	}
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"https://repo.example:443/conda-forge"`}))); outcomeOf(got) != recordListed || got.entry.Channel != "https://repo.example:443/conda-forge" {
+		t.Errorf("an ASCII port: %+v, want the channel reported", got)
+	}
+	derived := parseRecord(opensslFile, []byte(record(map[string]string{"channel": "",
+		"url": `"https://repo.example\uff1a443/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`})))
+	if outcomeOf(derived) != outcomeUndecided || !derived.channelMissing {
+		t.Errorf("url a missing channel is derived from: %+v, want undecided", derived)
+	}
+}
