@@ -29,8 +29,11 @@ import (
 //   - for BUNDLE_PATH, one line only, with a value that is either double-quoted with only `\\`
 //     and `\"` escaped, or plain where needs_quoting? leaves it plain and it does not start with a
 //     date, which Parser#coerce may turn into a Time
-//   - for any other setting, a plain value on one line, a double-quoted value with any escape the
-//     Emitter writes, or a `|` block value the Emitter writes, with lines indented two spaces
+//   - for any other setting, a plain value on one line that does not start with a date, a
+//     double-quoted value with any escape the Emitter writes, or a `|` block value the Emitter
+//     writes, with lines indented two spaces. A plain value starting with a date is refused for
+//     every setting, as Parser#coerce raises for some, such as `2024-99-99` in Time.utc, and
+//     the file is then not read at all (Settings#load_config)
 //   - a `...` line, which the Emitter writes after a block value that keeps its trailing line
 //     breaks, and which ends the file, as the reader drops it and every line after it
 //
@@ -60,7 +63,7 @@ var (
 	// plainScalar is a value the reader reads as one plain scalar on its line: no control
 	// character, no space at either end, none of `#[]{},`, and not starting with an indicator,
 	// one of `!*&:@%$|<>=-`, a quote or a backquote. It is skipped, for another setting than
-	// BUNDLE_PATH, whatever the reader converts it to.
+	// BUNDLE_PATH, unless it starts with a date, whatever else the reader converts it to.
 	plainScalar = regexp.MustCompile("^[^\\x00-\\x20\\x7f!*&:@%$\"'|`<>=#\\[\\]{},-]" +
 		"([^\\x00-\\x1f\\x7f#\\[\\]{},]*[^\\x00-\\x20\\x7f#\\[\\]{},])?$")
 	// emitterQuotes is what Emitter#needs_quoting? quotes beside what plainScalar refuses: a
@@ -129,7 +132,8 @@ func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
 			switch {
 			case blockHeader.MatchString(value):
 				block = true
-			case plainScalar.MatchString(value), escapedQuoted.MatchString(value):
+			case plainScalar.MatchString(value) && !datePrefix.MatchString(value),
+				escapedQuoted.MatchString(value):
 			default:
 				return "", true
 			}
