@@ -2209,6 +2209,42 @@ func TestPoetryGitSourceURL(t *testing.T) {
 	}
 }
 
+// TestPoetryURLAndOtherSourceLocations: a `url` or `legacy` source is remote with its host only at
+// an http or https URL in the allowlist, as Poetry downloads a `url` source with requests and
+// never clones it, and any other URL, git-like ones included, has neither kind nor host and is
+// counted as unchecked. A source of a type Poetry looks up by its reference has neither kind nor
+// host, and its location and kinds are each counted in values_dropped (Gemini, Grok).
+func TestPoetryURLAndOtherSourceLocations(t *testing.T) {
+	source := func(kind, location string) string {
+		return poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []", "[package.source]\ntype = \""+kind+
+			"\"\nurl = \""+location+"\"\nreference = \"corp\"")
+	}
+	for name, testCase := range map[string]struct {
+		lock               string
+		kind, host         string
+		unchecked, dropped int
+	}{
+		"url https":        {source("url", "https://files.example.com/demo-1.0.tar.gz"), kindRemote, "files.example.com", 0, 0},
+		"url git+https":    {source("url", "git+https://example.com/demo-1.0.tar.gz"), "", "", 1, 0},
+		"url ssh":          {source("url", "ssh://git@example.com/demo-1.0.tar.gz"), "", "", 1, 0},
+		"url scp-like":     {source("url", "git@example.com:demo-1.0.tar.gz"), "", "", 1, 0},
+		"legacy https":     {source("legacy", "https://pypi.corp.example.com/simple"), kindRemote, "pypi.corp.example.com", 0, 0},
+		"legacy git+https": {source("legacy", "git+https://pypi.corp.example.com/simple"), "", "", 1, 0},
+		"legacy ssh":       {source("legacy", "ssh://git@pypi.corp.example.com/simple"), "", "", 1, 0},
+		"pypi type":        {source("pypi", "https://pypi.org/simple"), "", "", 0, 2},
+		"svn type":         {source("svn", "https://svn.example.com/x"), "", "", 0, 2},
+		"vcs type ssh":     {source("vcs", "ssh://git@example.com/demo.git"), "", "", 0, 2},
+	} {
+		result := parsePoetry([]byte(poetryLock("2.1", testCase.lock)))
+		entry, listed := byName(result)["demo@1.0"]
+		if !listed || entry.Kind != testCase.kind || entry.Host != testCase.host ||
+			result.Unchecked != testCase.unchecked || result.DroppedValues != testCase.dropped {
+			t.Errorf("%s: %+v, want kind %q, host %q, %d unchecked and %d dropped", name, result,
+				testCase.kind, testCase.host, testCase.unchecked, testCase.dropped)
+		}
+	}
+}
+
 // TestPoetrySharedFileHashesWithheld: a lock-version 1.1 `file` source with no hash among its
 // shared files has none whatever its name, one whose shared file lacks `file` fails Poetry's
 // match, and one with a hash that is not a string may fail it, so it is unchecked.

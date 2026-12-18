@@ -240,10 +240,12 @@ func readPoetryPackage(table map[string]any, version string,
 	// `PackageSpecification` parses a git source's URL with `ParsedUrl.parse` and keeps the URL
 	// `ParsedUrl.url` writes, and Poetry fetches an index or an archive at its URL, so a URL
 	// outside the allowlist, whose host may differ or which Poetry may refuse, has its host
-	// withheld and is counted as unchecked. Poetry fetches a package whose source type is empty
-	// from its default source and does not read the URL.
-	if typed && source.url != "" && source.kind != "" && source.kind != "file" &&
-		source.kind != "directory" {
+	// withheld and is counted as unchecked, and poetryLocation already left out the kind of a
+	// `legacy` or `url` one. Poetry fetches a package whose source type is empty from its
+	// default source, and one of a type outside these from the source its reference names, and
+	// reads neither one's URL.
+	if typed && source.url != "" && (source.kind == "git" || source.kind == "legacy" ||
+		source.kind == "url") {
 		plain := false
 		if source.kind == "git" {
 			_, plain = poetryPlainGit(source.url)
@@ -668,13 +670,32 @@ func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
 		location.Kind = kindGit
 		return location, ok && credentialFree(source.reference),
 			poetryIdentityFields(source.kind, source.url, source.subdirectory, source.reference)
-	case "legacy":
+	case "legacy", "url":
+		// Poetry downloads a `url` source with requests (`Executor._download_link`), which
+		// fetches only http and https, and records a `legacy` source's index URL, so a URL
+		// outside the allowlist or of another scheme, such as `git+https:` or `ssh:`, has
+		// neither kind nor host, as the kind remoteLocation reads from it may be git. The
+		// caller counts it as unchecked, as it does a git URL outside the allowlist.
+		if scheme, _, plain := plainURL(source.url, false); !plain ||
+			(scheme != "http" && scheme != "https") {
+			return resolution{}, true, poetryLegacyIdentity(source.kind, identity)
+		}
 		location, ok := remoteLocation(source.url, nil)
-		return location, ok, ""
+		return location, ok, poetryLegacyIdentity(source.kind, identity)
 	case "file", "directory":
 		location, ok := localLocation(source.url)
 		return location, ok, identity
 	}
-	location, ok := remoteLocation(source.url, nil)
-	return location, ok, identity
+	// Poetry installs a source of any other type from the source its `reference` names
+	// (`Chooser._get_repository`), never from its url, so it has neither kind nor host.
+	return resolution{}, false, identity
+}
+
+// poetryLegacyIdentity returns the identity of a `legacy` or `url` source: none for `legacy`,
+// whose index URL is the row's index, and the source as written for `url`.
+func poetryLegacyIdentity(kind, identity string) string {
+	if kind == "legacy" {
+		return ""
+	}
+	return identity
 }

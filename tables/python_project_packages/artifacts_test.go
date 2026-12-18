@@ -202,7 +202,6 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		"directory files": {[]string{file("x-1.0.tar.gz"), source("directory", "../x")}, artifactCase{0, false}},
 		"git subdirectory": {[]string{"files = []", source("git", "https://github.com/o/r.git", `reference = "main"`,
 			`resolved_reference = "`+strings.Repeat("c", 40)+`"`, `subdirectory = "x-1.0-py3-none-any.whl"`)}, artifactCase{0, false}},
-		"other type": {[]string{"files = []", source("svn", "https://svn.example.com/x")}, artifactCase{0, true}},
 		// poetry-core's splitext takes a `.tar` before the last extension into it, so the index
 		// readers do not offer these names (Gemini).
 		"tar stem wheel": {[]string{file("x-1.0-py3-none-any.tar.whl", "x-1.0.tar.gz")}, artifactCase{0, true}},
