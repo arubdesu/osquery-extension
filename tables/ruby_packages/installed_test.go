@@ -576,3 +576,82 @@ func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
 		}
 	}
 }
+
+// TestRubyABISpecificationDirectoriesAreReported: a content-addressed gem's specification in
+// specifications/<Ruby ABI>, which RubyGems 4.1.2 reads for the Ruby of that ABI only, is not
+// read, and the directory's other gems are incomplete with a finding.
+func TestRubyABISpecificationDirectoriesAreReported(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	installGem(t, gemDir, "rack", "3.0.8", "ruby", false, false)
+	testutil.WriteFile(t, filepath.Join(gemDir, specDir, "3.4", "native-1-deadbeef.gemspec"),
+		generated("# stub: native 1 deadbeef lib\n# stub-target: platform=x86_64-linux\n"))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{specDir + ": " + warnSentences[warnGemABISpecsUnread] + " [count=1]"}
+	if got := warnings(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("warnings = %v, want %v", got, want)
+	}
+	if got := installedRows(rows); len(got) != 1 || !strings.HasPrefix(got[0], "rack@") {
+		t.Errorf("installed = %v", got)
+	}
+	for _, r := range rows {
+		if r["scan_complete"] != "0" {
+			t.Errorf("row %v is complete", r)
+		}
+	}
+}
+
+// TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed: specifications, and a platform
+// directory in extensions, are each probed for where they are stored before they are listed, so
+// one on a network filesystem is a finding, with no gems from it, or extension_built NULL.
+func TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	installGem(t, gemDir, "nokogiri", "1.16.0", "arm64-darwin", true, true)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	for name, testCase := range map[string]struct {
+		refused string
+		want    []string
+	}{
+		"specifications": {specDir, nil},
+		"a platform directory": {filepath.Join(extensionsDir, "arm64-darwin-24"),
+			[]string{"nokogiri@1.16.0 specifications " + gemDir + " "}},
+	} {
+		probe := saved.ProbeProject
+		seams.ProbeProject = func(home, rel string) error {
+			if rel == filepath.Join(".gem", "ruby", "3.4.0", testCase.refused) {
+				return fsscan.ErrNetworkFilesystem
+			}
+			return probe(home, rel)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := installedRows(rows); !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: installed = %v, want %v", name, got, testCase.want)
+		}
+		got := warnings(rows)
+		if len(got) != 1 || !strings.HasPrefix(got[0], specDir+": ") {
+			t.Errorf("%s: warnings = %v, want one about specifications", name, got)
+		}
+		for _, r := range rows {
+			if r["scan_complete"] != "0" {
+				t.Errorf("%s: row %v is complete", name, r)
+			}
+		}
+	}
+}
+
+// TestTheBudgetIsCheckedAfterAProbe: a directory whose storage probe ran past the budget is not
+// listed, and the stop is reported.
+func TestTheBudgetIsCheckedAfterAProbe(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(filepath.Join(home, "gems", "3.4.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reader := homeReader(home, ownerID(), budgetOf(1))
+	reader.storage = func(string) (bool, *projectscan.Warning) { return true, nil }
+	dirs, _, stopped := gemDirs(reader, "gems", []step{list(anyName)})
+	if !stopped || len(dirs) != 0 {
+		t.Errorf("dirs %v, stopped %v, want none and a stop", dirs, stopped)
+	}
+}

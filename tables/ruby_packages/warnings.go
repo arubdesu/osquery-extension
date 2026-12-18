@@ -30,6 +30,7 @@ const (
 	warnSystemRowsTruncated        warnCode = "ruby_system_rows_truncated"
 	warnSystemScanStopped          warnCode = "ruby_system_scan_stopped"
 	warnGemDirNotReported          warnCode = "ruby_gem_dir_not_reported"
+	warnGemABISpecsUnread          warnCode = "ruby_gem_abi_specs_unread"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for gems, and this
@@ -106,4 +107,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnGemDirNotReported: "a system gem directory's path has a component other than letters, " +
 		"digits and ._@+-, which this table does not report, so its gems are listed with gem_dir " +
 		"empty",
+	warnGemABISpecsUnread: "this gem directory's specifications has Ruby ABI directories, such as " +
+		"3.4, where RubyGems 4.1.2 installs content-addressed gems and reads only the one of the " +
+		"Ruby running, which this table cannot tell, so the gems in them are not listed",
 })

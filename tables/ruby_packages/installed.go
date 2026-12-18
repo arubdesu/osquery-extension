@@ -47,6 +47,12 @@ const (
 	buildComplete  = "gem.build_complete"
 )
 
+// abiDirRe is the name of a Ruby ABI directory in specifications, Gem::ContentAddress's
+// RUBY_ABI_PATTERN, where RubyGems 4.1.2 installs a content-addressed gem's specification
+// (Gem::SpecificationRecord.specification_dir_for) and reads only the one of the Ruby running
+// (SpecificationRecord.dirs_from), which this table cannot tell.
+var abiDirRe = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
+
 // The caps on what one gem directory, and one listing, are read for.
 const (
 	// maxGemspecs bounds the entries listed in one specifications directory. A Ruby with every
@@ -150,6 +156,23 @@ func homeReader(home, owner string, cont func() bool) gemReader {
 		}}
 }
 
+// probe checks where a directory is stored before it is listed, when the reader checks storage,
+// and then the budget again, as the probe is a read of its own. read is false for a directory not
+// to be listed, with finding set when it is not simply absent, and stopped reports that the budget
+// ran out.
+func (reader gemReader) probe(dir string) (read bool, finding *projectscan.Warning, stopped bool) {
+	if reader.storage == nil {
+		return true, nil, false
+	}
+	if read, finding = reader.storage(dir); !read {
+		return false, finding, false
+	}
+	if !reader.cont() {
+		return false, nil, true
+	}
+	return true, nil, false
+}
+
 // dirFinding is a finding about a directory listed to find gem directories, relative to the base.
 type dirFinding struct {
 	rel     string
@@ -169,14 +192,12 @@ func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, finding
 	if !reader.cont() {
 		return nil, nil, true
 	}
-	if reader.storage != nil {
-		read, finding := reader.storage(rel)
-		if finding != nil {
-			findings = append(findings, dirFinding{rel, *finding})
-		}
-		if !read {
-			return nil, findings, false
-		}
+	read, finding, halted := reader.probe(rel)
+	if finding != nil {
+		findings = append(findings, dirFinding{rel, *finding})
+	}
+	if halted || !read {
+		return nil, findings, halted
 	}
 	names, links, truncated, err := fsscan.ListSubdirNames(reader.base, rel, maxGemDirEntries)
 	if err != nil {
@@ -232,8 +253,20 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 			return incomplete(items), true
 		}
 		dir := filepath.Join(rel, filepath.FromSlash(source))
-		names, truncated, err := fsscan.ListDirNamesCapped(reader.base, dir, maxGemspecs)
 		var findings []projectscan.Warning
+		listed, finding, halted := reader.probe(dir)
+		if halted {
+			return incomplete(items), true
+		}
+		if finding != nil {
+			findings = append(findings, *finding)
+		}
+		var names []string
+		var truncated bool
+		var err error
+		if listed {
+			names, truncated, err = fsscan.ListDirNamesCapped(reader.base, dir, maxGemspecs)
+		}
 		if err != nil {
 			findings = append(findings, dirFailure(err))
 		}
@@ -242,11 +275,15 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 				Limit: maxGemspecs})
 		}
 		var entries []lockEntry
-		missing, malformed, dropped := 0, 0, 0
+		missing, malformed, dropped, abiScoped := 0, 0, 0, 0
 		// withheld is set when a gem's extension_built is not reported because the extensions
 		// directory was not listed in full.
 		withheld := false
 		for _, name := range names {
+			if source == specDir && abiDirRe.MatchString(name) {
+				abiScoped++
+				continue
+			}
 			// Gem::Util.glob_files_in_dir("*.gemspec"), which matches no name starting with a dot.
 			if !strings.HasSuffix(name, ".gemspec") || strings.HasPrefix(name, ".") {
 				continue
@@ -301,7 +338,7 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 			code  warnCode
 			count int
 		}{{warnGemspecStubMissing, missing}, {warnGemspecStubMalformed, malformed},
-			{warnEntriesDropped, dropped}} {
+			{warnEntriesDropped, dropped}, {warnGemABISpecsUnread, abiScoped}} {
 			if counted.count > 0 {
 				findings = append(findings, projectscan.Warning{Code: counted.code, Count: counted.count})
 			}
@@ -339,6 +376,19 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 	root := filepath.Join(rel, extensionsDir)
 	// list lists one level, and returns false with finding set when it is not listed in full.
 	list := func(dir string) ([]string, bool) {
+		read, refused, halted := reader.probe(dir)
+		if halted {
+			stopped = true
+			return nil, false
+		}
+		if refused != nil {
+			finding = refused
+			return nil, false
+		}
+		if !read {
+			// An absent directory holds no build marker.
+			return nil, true
+		}
 		names, links, truncated, err := fsscan.ListSubdirNames(reader.base, dir, maxExtensionDirs)
 		switch {
 		case err != nil:
@@ -357,6 +407,9 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 	// A gem directory no extension was ever built in has no extensions directory, which
 	// ListSubdirNames lists as empty.
 	platforms, ok := list(root)
+	if stopped {
+		return nil, nil, true
+	}
 	if !ok {
 		return nil, finding, false
 	}
@@ -365,6 +418,9 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 			return nil, nil, true
 		}
 		versions, ok := list(filepath.Join(root, platform))
+		if stopped {
+			return nil, nil, true
+		}
 		if !ok {
 			return nil, finding, false
 		}
