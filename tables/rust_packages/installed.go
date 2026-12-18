@@ -237,6 +237,12 @@ type installed struct {
 	// bins are every executable the key lists, deduplicated, those entry.Binaries drops included,
 	// when the list is within its cap.
 	bins []string
+	// uncleanSource is set when part of a key's source was withheld, and droppedBins when an
+	// executable was dropped or the list was past its cap. mergeInstalls carries uncleanSource
+	// to the key it keeps, and sets doubtful when it withholds the executables, so each listed
+	// package is counted once in values_dropped for its source and once for executables it
+	// reports without some.
+	uncleanSource, droppedBins, doubtful bool
 }
 
 // readInstallID reads a key as Cargo's PackageId deserializer does: a name up to the first space,
@@ -306,21 +312,24 @@ func parseInstallRecord(data []byte) ([]installed, parseResult) {
 		if id.source.Unchecked {
 			result.Unchecked++
 		}
-		if !id.source.Clean {
-			result.DroppedValues++
-		}
 		entry.Binaries, entry.BinariesKnown = installValues(bins, maxBinaries, validBinary)
 		all := dedupe(bins)
-		if !entry.BinariesKnown || len(entry.Binaries) < len(all) {
-			result.DroppedValues++
-		}
-		install := installed{entry: entry, key: key, id: id}
+		install := installed{entry: entry, key: key, id: id, uncleanSource: !id.source.Clean,
+			droppedBins: !entry.BinariesKnown || len(entry.Binaries) < len(all)}
 		if entry.BinariesKnown {
 			install.bins = all
 		}
 		installs = append(installs, install)
 	}
 	installs = mergeInstalls(installs, &result)
+	for _, install := range installs {
+		if install.uncleanSource {
+			result.DroppedValues++
+		}
+		if install.droppedBins && !install.doubtful {
+			result.DroppedValues++
+		}
+	}
 	if len(installs) > maxEntriesPerFile {
 		installs = installs[:maxEntriesPerFile]
 		result.Truncated = true
@@ -401,6 +410,7 @@ func mergeInstalls(installs []installed, result *parseResult) []installed {
 				continue
 			}
 			removed[index], doubtful[root] = true, true
+			installs[root].uncleanSource = installs[root].uncleanSource || installs[index].uncleanSource
 			// Which key's host Cargo fetched from is not established.
 			if installs[root].entry.Host != installs[index].entry.Host {
 				installs[root].entry.Host = ""
@@ -413,6 +423,7 @@ func mergeInstalls(installs []installed, result *parseResult) []installed {
 			continue
 		}
 		if doubtful[index] {
+			install.doubtful = true
 			install.entry.Binaries, install.entry.BinariesKnown = nil, false
 			result.Unchecked++
 		}

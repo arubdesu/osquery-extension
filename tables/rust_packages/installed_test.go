@@ -633,3 +633,16 @@ func TestInstallDetailsMissingADroppedExecutable(t *testing.T) {
 		}
 	}
 }
+
+// TestMergedInstallKeysCountDroppedValuesOnce: two keys Cargo reads as one package, both with a
+// user name in their source, are one row counted once for its source, and an executable dropped
+// from a list the row does not report is not counted, as the row's executables are withheld and
+// counted in values_unchecked instead.
+func TestMergedInstallKeysCountDroppedValuesOnce(t *testing.T) {
+	installs, result := parseInstallRecord([]byte("[v1]\n" +
+		"\"demo 1.0.0 (registry+https://alice@example.com/index)\" = [\"bad/bin\"]\n" +
+		"\"demo 1.0.0 (registry+https://alice@example.com/index/)\" = [\"good\"]\n"))
+	if len(installs) != 1 || installs[0].entry.BinariesKnown || result.Unchecked != 1 || result.DroppedValues != 1 {
+		t.Errorf("installs = %+v, result = %+v, want one row, one unchecked and one dropped", installs, result)
+	}
+}
