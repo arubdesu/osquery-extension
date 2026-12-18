@@ -31,20 +31,25 @@ var (
 	rustVersionRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){0,2}$`)
 	// comparatorRe is one comparator of a version requirement in the form the semver crate reads:
 	// an operator and a full or partial version, or a version ending in `.*` with no operator. A
-	// numeric pre-release identifier has no leading zero. A bare `*` is read only on its own.
+	// numeric pre-release identifier has no leading zero. A full version may end in build
+	// metadata, which the semver crate checks and drops (parse.rs comparator) and Cargo only warns
+	// about. A bare `*` is read only on its own.
 	comparatorRe = regexp.MustCompile(`^(?:(?:=|>=?|<=?|~|\^)? *` + number + `(?:\.` + number +
-		`(?:\.` + number + `(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?)?)?` +
+		`(?:\.` + number + `(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?` +
+		`(?:\+` + buildIdentifier + `(?:\.` + buildIdentifier + `)*)?)?)?` +
 		`|` + number + `\.\*|` + number + `\.` + number + `\.\*)$`)
 	// targetNameRe and libNameRe are the target names this table takes.
 	targetNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	libNameRe    = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 )
 
-// number is a version number, and prereleaseIdentifier a pre-release identifier: a number with no
-// leading zero, or digits, letters and `-` with at least one letter or `-`.
+// number is a version number, prereleaseIdentifier a pre-release identifier: a number with no
+// leading zero, or digits, letters and `-` with at least one letter or `-`, and buildIdentifier a
+// build metadata identifier: digits, letters and `-`, leading zeros allowed.
 const (
 	number               = `(0|[1-9][0-9]{0,8})`
 	prereleaseIdentifier = `(?:0|[1-9][0-9]{0,8}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
+	buildIdentifier      = `[0-9A-Za-z-]+`
 )
 
 // checkName returns the verdict for a package name or dependency key. A name with `:`, which the

@@ -90,6 +90,9 @@ func parseRequirement(text string) ([]comparator, bool) {
 		if rest, wildcard := strings.CutSuffix(part, ".*"); wildcard {
 			parsed.op, part = opWildcard, rest
 		}
+		// Build metadata, which may hold `-`, is dropped before the pre-release is read, as the
+		// semver crate drops it from a comparator.
+		part, _, _ = strings.Cut(part, "+")
 		core, pre, hasPre := strings.Cut(part, "-")
 		numbers := strings.Split(core, ".")
 		values := make([]uint64, len(numbers))

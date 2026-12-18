@@ -1533,6 +1533,8 @@ func TestRequirementMatching(t *testing.T) {
 		{"^1.2.3-alpha.1", "1.2.3-alpha.beta", true}, {"^1.2.3-alpha.1", "1.2.3-alpha", false},
 		{"^1.2.3-alpha.2", "1.2.3-alpha.10", true}, {"^1.2.3-alpha.10", "1.2.3-alpha.2", false},
 		{"^1.2.3-alpha", "1.2.3", true}, {"=1.2.3-rc.1", "1.2.3-rc.1", true}, {"=1.2.3-rc.1", "1.2.3", false},
+		{"=1.0.228+vendor.1", "1.0.228", true}, {"=1.0.228+vendor.1", "1.0.229", false},
+		{"^1.2.3-rc.1+b-1.002", "1.2.3-rc.1", true}, {">= 1.2.3+x, <2", "1.9.0", true},
 	} {
 		comparators, parsed := parseRequirement(test.requirement)
 		version, versionParsed := parseSemVersion(test.version)
@@ -1956,6 +1958,27 @@ func TestPublishBesideAnAbsentVersion(t *testing.T) {
 		if lock.related != testCase.want || (testCase.want && got["idna@1.0.3"] != "direct_root/prod") {
 			t.Errorf("%s: related = %v, rows = %v, findings = %v, want related %v", name,
 				lock.related, got, lock.manifestFindings, testCase.want)
+		}
+	}
+}
+
+// TestBuildMetadataOnARequirement: the semver crate checks build metadata after a full version and
+// drops it, and Cargo only warns about it, so a requirement with it selects the same packages as
+// one without. Build metadata after a partial version, or an empty identifier, is one the semver
+// crate refuses.
+func TestBuildMetadataOnARequirement(t *testing.T) {
+	for _, requirement := range []string{"1.2+b", "1.2.3+", "1.2.3+a..b", "1.2.3+a_b", "1.*+b"} {
+		if versionRequirement(requirement) {
+			t.Errorf("%q: read, want refused", requirement)
+		}
+	}
+	for _, requirement := range []string{"=1.0.228", "=1.0.228+vendor.1"} {
+		lockData := cargoLock(lockPackage("app", "0.1.0", "", "serde"), registryPackage("serde", "1.0.228"))
+		lock, got := related(t, lockData, memoryReader(map[string]string{
+			cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"" + requirement + "\"\n",
+		}, nil, 100))
+		if !lock.related || got["serde@1.0.228"] != "direct_root/prod" || len(lock.manifestFindings) != 0 {
+			t.Errorf("%q: rows = %v, findings = %v, want serde direct", requirement, got, lock.manifestFindings)
 		}
 	}
 }
