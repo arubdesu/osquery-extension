@@ -2,6 +2,7 @@ package ruby_packages
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -771,6 +772,85 @@ func TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed(t *testing.T) {
 				t.Errorf("%s: row %v is complete", name, r)
 			}
 		}
+	}
+}
+
+// TestGemspecsSharingARefusedExtensionDirectoryAreAllWithheld: two gem specifications with the
+// same full name share `<full name>` below an API version directory, so when it is stored where
+// the scan does not read, neither gem's extension_built is reported, and the refusal is one row.
+func TestGemspecsSharingARefusedExtensionDirectoryAreAllWithheld(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	for _, name := range []string{"nokogiri-1.16.0.gemspec", "nokogiri-1.16.0-copy.gemspec"} {
+		testutil.WriteFile(t, filepath.Join(gemDir, specDir, name), gemspec("nokogiri", "1.16.0", "ruby", true))
+	}
+	refused := filepath.Join(extensionsDir, "arm64-darwin-24", "3.4.0", "nokogiri-1.16.0")
+	testutil.WriteFile(t, filepath.Join(gemDir, refused, buildComplete), "")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.ProbeProject = func(home, rel string) error {
+		if rel == filepath.Join(".gem", "ruby", "3.4.0", refused) {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(home, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"nokogiri@1.16.0 specifications " + gemDir + " ", "nokogiri@1.16.0 specifications " + gemDir + " "}
+	if got := installedRows(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("installed = %v, want %v", got, want)
+	}
+	if got := warnings(rows); len(got) != 1 || !strings.HasPrefix(got[0], specDir+": ") ||
+		strings.Contains(got[0], "[count=") {
+		t.Errorf("warnings = %v, want one about specifications, reported once", got)
+	}
+}
+
+// TestExtensionDirectoryProbesAreNotKept: a home's reader keeps each directory's storage result
+// so a directory reached twice is probed once, but not `<full name>` below each API version
+// directory, which is one for each gem in each, so what the scan keeps does not grow with
+// gems times API versions. Reading the gem directory twice with the same reader shows what was
+// kept: the second read probes again each path that was not.
+func TestExtensionDirectoryProbesAreNotKept(t *testing.T) {
+	const gems, versions = 40, 4
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0")
+	for index := range gems {
+		installGem(t, filepath.Join(home, rel), "gem"+strconv.Itoa(index), "1.0.0", "ruby", true, false)
+	}
+	for index := range versions {
+		if err := os.MkdirAll(filepath.Join(home, rel, extensionsDir, "arm64-darwin-24",
+			"3."+strconv.Itoa(index)+".0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	probed := map[string]int{}
+	seams.ProbeProject = func(home, rel string) error {
+		probed[rel]++
+		return saved.ProbeProject(home, rel)
+	}
+	reader := homeReader(home, ownerID(), func() bool { return true })
+	reader.storage = storageCheck(home, fsscan.ClassNone)
+	if _, stopped := readGemDir(reader, rel); stopped {
+		t.Fatal("first read stopped")
+	}
+	first := maps.Clone(probed)
+	clear(probed)
+	if _, stopped := readGemDir(reader, rel); stopped {
+		t.Fatal("second read stopped")
+	}
+	var kept []string
+	for dir := range first {
+		if probed[dir] == 0 {
+			kept = append(kept, dir)
+		}
+	}
+	// extensions, its platform directory, each API version directory, specifications and
+	// specifications/default.
+	if limit := 2 + versions + 2; len(kept) > limit {
+		t.Errorf("kept %d storage results, want at most %d, not one for each gem in each API "+
+			"version directory", len(kept), limit)
 	}
 }
 

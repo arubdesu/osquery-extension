@@ -152,28 +152,26 @@ type gemReader struct {
 	reportLinks bool
 	// storage, when set, is checked before each directory is listed or read as a gem directory:
 	// read is false for one that is absent, or stored where this scan does not read, which
-	// finding then reports. It reports a directory's finding the first time only.
+	// finding then reports.
 	storage func(rel string) (read bool, finding *projectscan.Warning)
+	// checked keeps the storage result of each directory probe checks, so a directory reached
+	// twice is probed and reported once. A gem's own extension directory is not kept, as there is
+	// one for each gem in each API version directory.
+	checked map[string]bool
 }
 
-// storageCheck is a gemReader's storage for a home: gemDirStorage, with each directory's result
-// kept so a directory reached twice is probed and reported once.
+// storageCheck is a gemReader's storage for a home: gemDirStorage.
 func storageCheck(home string, homeStorage fsscan.ErrClass) func(string) (bool,
 	*projectscan.Warning) {
-	checked := map[string]bool{}
 	return func(rel string) (bool, *projectscan.Warning) {
-		if read, done := checked[rel]; done {
-			return read, nil
-		}
-		read, finding := gemDirStorage(home, rel, homeStorage)
-		checked[rel] = read
-		return read, finding
+		return gemDirStorage(home, rel, homeStorage)
 	}
 }
 
 // homeReader reads below a home with the scan's refusals.
 func homeReader(home, owner string, cont func() bool) gemReader {
 	return gemReader{base: home, owner: owner, cont: cont, reportLinks: true,
+		checked: map[string]bool{},
 		read: func(rel string) ([]byte, error) {
 			return fsscan.ReadProjectFile(home, filepath.Dir(rel), filepath.Base(rel),
 				seams.ReadOpts(maxGemspecSize, owner))
@@ -186,10 +184,30 @@ func homeReader(home, owner string, cont func() bool) gemReader {
 // stopped reports that the budget ran out, with finding kept, as the reader reports a directory's
 // finding the first time only.
 func (reader gemReader) probe(dir string) (read bool, finding *projectscan.Warning, stopped bool) {
+	return reader.probeKept(dir, true)
+}
+
+// probeUnkept is probe without the result kept, for a directory that is probed once for each
+// gem, so what the reader keeps does not grow with the gems. Its finding is reported each time.
+func (reader gemReader) probeUnkept(dir string) (read bool, finding *projectscan.Warning,
+	stopped bool) {
+	return reader.probeKept(dir, false)
+}
+
+// probeKept is probe, with the result kept in checked when keep is set.
+func (reader gemReader) probeKept(dir string, keep bool) (read bool, finding *projectscan.Warning,
+	stopped bool) {
 	if reader.storage == nil {
 		return true, nil, false
 	}
-	read, finding = reader.storage(dir)
+	if kept, done := reader.checked[dir]; keep && done {
+		read = kept
+	} else {
+		read, finding = reader.storage(dir)
+		if keep && reader.checked != nil {
+			reader.checked[dir] = read
+		}
+	}
 	if !reader.cont() {
 		return false, finding, true
 	}
@@ -286,6 +304,10 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		}
 		return nil, true
 	}
+	// built keeps each full name's extension_built, so gem specifications sharing a full name,
+	// which share its extension directories, read the same value, and a refusal there is
+	// reported once.
+	built := map[string]string{}
 	for _, source := range []string{specDir, defaultSpecDir} {
 		if !reader.cont() {
 			return incomplete(items), true
@@ -382,11 +404,16 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 			if source == specDir && stub.extensions {
 				if extensionsFinding != nil {
 					withheld = true
+				} else if value, done := built[fullName]; done {
+					entry.ExtensionBuilt = value
 				} else {
 					var finding *projectscan.Warning
 					entry.ExtensionBuilt, finding, stopped = extensionBuilt(reader, extensionDirs, fullName)
 					if finding != nil {
 						findings = append(findings, *finding)
+					}
+					if !stopped {
+						built[fullName] = entry.ExtensionBuilt
 					}
 				}
 			}
@@ -576,7 +603,8 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 // extensionBuilt looks for a gem's build marker in each extension directory, with the budget
 // checked before each look. The gem's own directory there, `<full name>`, is probed for where it
 // is stored before the marker in it is opened, as every other directory the scan reads in is, so
-// an open never waits on a mount there, and one refused is a look that could not be made. It is
+// an open never waits on a mount there, and one refused is a look that could not be made. That
+// probe is not kept, and the caller keeps each full name's result instead. It is
 // checksumYes when one is there and checksumNo when each is absent. It is empty, with finding set,
 // when none is there and one could not be looked for, as a directory stored where this scan does
 // not read, a symbolic link this scan does not follow, which RubyGems' File.exist? follows, or an
@@ -589,7 +617,7 @@ func extensionBuilt(reader gemReader, dirs []string, fullName string) (built str
 			return "", finding, true
 		}
 		gemExtensionDir := filepath.Join(dir, fullName)
-		read, refused, halted := reader.probe(gemExtensionDir)
+		read, refused, halted := reader.probeUnkept(gemExtensionDir)
 		if refused != nil && finding == nil {
 			finding = refused
 		}
