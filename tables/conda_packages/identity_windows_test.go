@@ -94,16 +94,6 @@ func TestOpenRootDirRefusesAReparsePoint(t *testing.T) {
 		t.Errorf("a directory: stat %v, %v, want a directory", info, err)
 	}
 	_ = dir.Close()
-	link := filepath.Join(parent, "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Skipf("no symbolic link: %v", err)
-	}
-	if dir, err := openRootDir(link); err == nil {
-		_ = dir.Close()
-		t.Errorf("a symbolic link to a directory was opened")
-	} else if fsscan.ClassifyError(err) != fsscan.ClassRefusedPath {
-		t.Errorf("a symbolic link: %v, want a refused path", err)
-	}
 	file := filepath.Join(parent, "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -112,6 +102,19 @@ func TestOpenRootDirRefusesAReparsePoint(t *testing.T) {
 		_ = dir.Close()
 		t.Errorf("a file was opened")
 	}
+	// A host that cannot create symbolic links skips only this case.
+	t.Run("symbolic link", func(t *testing.T) {
+		link := filepath.Join(parent, "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("no symbolic link: %v", err)
+		}
+		if dir, err := openRootDir(link); err == nil {
+			_ = dir.Close()
+			t.Errorf("a symbolic link to a directory was opened")
+		} else if fsscan.ClassifyError(err) != fsscan.ClassRefusedPath {
+			t.Errorf("a symbolic link: %v, want a refused path", err)
+		}
+	})
 }
 
 // TestOpenRootDirRefusesAJunctionInAParent: FILE_FLAG_OPEN_REPARSE_POINT stops only at the last
