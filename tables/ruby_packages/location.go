@@ -1,6 +1,7 @@
 package ruby_packages
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,7 +76,8 @@ func normalizeSuffix(remote string) string {
 // gemRemoteModeled reports whether a GEM remote, as normalize_uri parses it after
 // normalizeSuffix, is in the small set of forms this table reads without porting Gem::URI: a
 // lowercase `http://` or `https://`, optional user information of plainUserChars and `:` before
-// one `@`, a host of ASCII letters, digits, `-` and `.`, an optional port of one or more digits,
+// one `@`, a host of ASCII letters, digits, `-` and `.`, or a plain IPv6 address in brackets that
+// ipv6Literal accepts, an optional port of one or more digits,
 // and a path of modeledPathChars from a `/`, with each `%` before two hexadecimal digits, which
 // RFC3986_Parser reads as an escape in a path segment, or `file:///` and such a path. Gem::URI
 // parses each of them into an absolute URI, with a host for http and https, and raises for none of
@@ -104,8 +106,49 @@ func gemRemoteModeled(remote string) bool {
 		authority = after
 	}
 	host, port, hasPort := strings.Cut(authority, ":")
+	if strings.HasPrefix(authority, "[") {
+		end := strings.IndexByte(authority, ']')
+		if end < 0 || !ipv6Literal(authority[:end+1]) {
+			return false
+		}
+		after := authority[end+1:]
+		port, hasPort = strings.CutPrefix(after, ":")
+		return (after == "" || hasPort) &&
+			(!hasPort || (port != "" && strings.Trim(port, "0123456789") == ""))
+	}
 	return host != "" && strings.Trim(host, modeledHostChars) == "" &&
 		(!hasPort || (port != "" && strings.Trim(port, "0123456789") == ""))
+}
+
+// maxIPv6Literal is the length of the longest bracketed IPv6 address, as
+// `[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]`.
+const maxIPv6Literal = 47
+
+// ipv6LiteralRe is `[`, an IPv6address as Gem::URI::RFC3986_Parser::HOST at RubyGems 4.1.2
+// matches one, and `]`. HOST's `\h{1,4}?::` before four groups is a reluctant quantifier in Ruby,
+// which needs at least one digit, so `[::1:2:3:4:5:6]` is not matched, as Gem::URI does not.
+var ipv6LiteralRe = func() *regexp.Regexp {
+	h16 := `[0-9A-Fa-f]{1,4}`
+	octet := `(?:[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]|[0-9])`
+	ls32 := `(?:` + h16 + `:` + h16 + `|` + octet + `\.` + octet + `\.` + octet + `\.` + octet + `)`
+	forms := []string{
+		`(?:` + h16 + `:){6}` + ls32,
+		`::(?:` + h16 + `:){5}` + ls32,
+		h16 + `::(?:` + h16 + `:){4}` + ls32,
+		`(?:(?:` + h16 + `:)?` + h16 + `)?::(?:` + h16 + `:){3}` + ls32,
+		`(?:(?:` + h16 + `:){0,2}` + h16 + `)?::(?:` + h16 + `:){2}` + ls32,
+		`(?:(?:` + h16 + `:){0,3}` + h16 + `)?::` + h16 + `:` + ls32,
+		`(?:(?:` + h16 + `:){0,4}` + h16 + `)?::` + ls32,
+		`(?:(?:` + h16 + `:){0,5}` + h16 + `)?::` + h16,
+		`(?:(?:` + h16 + `:){0,6}` + h16 + `)?::`,
+	}
+	return regexp.MustCompile(`^\[(?:` + strings.Join(forms, "|") + `)\]$`)
+}()
+
+// ipv6Literal reports whether a bracketed host is a plain IPv6 address Gem::URI reads, with no
+// zone and not IPvFuture.
+func ipv6Literal(host string) bool {
+	return len(host) <= maxIPv6Literal && ipv6LiteralRe.MatchString(host)
 }
 
 // gitRemoteModeled reports whether a GIT remote is in the forms this table reads, where
