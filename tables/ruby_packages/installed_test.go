@@ -1143,3 +1143,31 @@ func TestAGemDirectoryNamedTwiceIsListedOnce(t *testing.T) {
 		t.Errorf("installed = %v, want rack once", got)
 	}
 }
+
+// TestABundlePathNamingAGemDirectoryAlreadyReadIsListed: a BUNDLE_PATH of
+// vendor/bundle/ruby/3.4.0, which the vendor/bundle listing reads as a gem directory, is still
+// listed for its own `<engine>/<ABI version>`, where Bundler installs into for it
+// (Settings::Path#path joins Bundler.ruby_scope).
+func TestABundlePathNamingAGemDirectoryAlreadyReadIsListed(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		gemfileLockFile:  minimalLock("a", "1.0"),
+		bundleConfigFile: "---\nBUNDLE_PATH: \"vendor/bundle/ruby/3.4.0\"\n",
+		"vendor/bundle/ruby/3.4.0/specifications/a-1.0.gemspec":            gemspec("a", "1.0", "ruby", false),
+		"vendor/bundle/ruby/3.4.0/ruby/3.4.0/specifications/b-1.0.gemspec": gemspec("b", "1.0", "ruby", false)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var got []string
+	for _, r := range rows {
+		if r["source"] == sourceInstalled && r["package_name"] != "" {
+			rel, _ := filepath.Rel(project, r["gem_dir"])
+			got = append(got, r["package_name"]+"@"+r["version"]+" "+filepath.ToSlash(rel))
+		}
+	}
+	sort.Strings(got)
+	want := []string{"a@1.0 vendor/bundle/ruby/3.4.0", "b@1.0 vendor/bundle/ruby/3.4.0/ruby/3.4.0"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("installed = %v, want %v", got, want)
+	}
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v, want none", got)
+	}
+}

@@ -863,19 +863,24 @@ func installedProjectRows(scope projectscan.ProjectScope) []row {
 	seen := map[string]bool{}
 	// opened are the gem directories read, by identity, so one named twice in different
 	// spellings, such as Vendor/Bundle and vendor/bundle on a volume that ignores case, is read
-	// once.
-	var opened []os.FileInfo
+	// once. listed are the bases listed, by identity, kept apart from the gem directories, so a
+	// base that is a gem directory another base's listing read, such as a BUNDLE_PATH of
+	// vendor/bundle/ruby/3.4.0, is still listed for the `<engine>/<ABI version>` Bundler installs
+	// into below it.
+	var opened, listed []os.FileInfo
+	listedRel := map[string]bool{}
 	for _, base := range bases {
 		baseRel := filepath.Join(project.Rel, base)
-		if seen[baseRel] {
+		if listedRel[baseRel] {
 			continue
 		}
+		listedRel[baseRel] = true
 		var dirs []string
 		var findings []dirFinding
 		var stopped bool
 		if baseRel != "." {
-			// A base that is a gem directory already read, named in another spelling, is
-			// skipped before it is listed, so its listings and their findings are not repeated.
+			// A base already listed, named in another spelling, is skipped before it is listed
+			// again, so its listings and their findings are not repeated.
 			if !scope.Continue() {
 				return rows
 			}
@@ -890,9 +895,11 @@ func installedProjectRows(scope projectscan.ProjectScope) []row {
 			if !read {
 				continue
 			}
-			if info, err := dirIdentity(scope.Home, baseRel); err == nil &&
-				slices.ContainsFunc(opened, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
-				continue
+			if info, err := dirIdentity(scope.Home, baseRel); err == nil {
+				if slices.ContainsFunc(listed, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+					continue
+				}
+				listed = append(listed, info)
 			}
 			dirs, findings, stopped = gemDirs(reader, baseRel, engineScope)
 		} else {
