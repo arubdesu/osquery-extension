@@ -386,8 +386,8 @@ type source struct {
 	// Key is the source as Cargo's SourceId compares it: the kind, a git source's reference, and
 	// the canonical URL (`CanonicalUrl::new`). It is set only for a source in the allowlist.
 	Key string
-	// Refused is true when Cargo refuses the source: no `+`, a kind it does not read, or no URL
-	// scheme where rust-url needs one.
+	// Refused is true when Cargo refuses the source: no `+`, a kind it does not read, no URL
+	// scheme where rust-url needs one, or an http or https URL with an empty host.
 	Refused bool
 	// Unchecked is true when the URL is outside the allowlist, so Cargo may refuse it or read it
 	// differently, and no host is reported.
@@ -396,6 +396,32 @@ type source struct {
 	// credential format anywhere in it, a password, a user name other than git, or a query a git
 	// reference does not explain.
 	Clean bool
+}
+
+// emptySpecialHost reports whether rust-url refuses a URL as an http or https URL with an empty
+// host (ParseError::EmptyHost): after it strips leading and trailing C0 controls and spaces and
+// removes tabs and newlines, and skips every `/` and `\` after the scheme, as the special
+// authority states do, the host, which ends at `:`, `/`, `?`, `#` or `\` and follows the last
+// `@` before them, is empty.
+func emptySpecialHost(location string) bool {
+	text := strings.Map(func(char rune) rune {
+		if char == '\t' || char == '\n' || char == '\r' {
+			return -1
+		}
+		return char
+	}, strings.TrimFunc(location, func(char rune) bool { return char <= ' ' }))
+	scheme, after, found := strings.Cut(text, ":")
+	if !found || (!strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https")) {
+		return false
+	}
+	after = strings.TrimLeft(after, `/\`)
+	if end := strings.IndexAny(after, `/?#\`); end >= 0 {
+		after = after[:end]
+	}
+	if at := strings.LastIndexByte(after, '@'); at >= 0 {
+		after = after[at+1:]
+	}
+	return after == "" || after[0] == ':'
 }
 
 // readSource reads a source string as Cargo does: the kind before the first `+`, and a URL after
@@ -418,6 +444,9 @@ func readSource(raw string) source {
 	if !schemeRe.MatchString(text) && strings.IndexFunc(text, func(char rune) bool {
 		return char <= ' '
 	}) < 0 {
+		return source{Refused: true}
+	}
+	if (kind == sourceRegistry || kind == sourceGit) && emptySpecialHost(rest) {
 		return source{Refused: true}
 	}
 	read := source{Kind: kindRemote, Clean: credentialFree(raw)}

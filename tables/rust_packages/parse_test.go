@@ -83,12 +83,13 @@ func TestSources(t *testing.T) {
 	}
 }
 
-// TestSourcesCargoRefuses: a source with no `+`, a kind Cargo does not read, or no URL scheme
-// where rust-url needs one makes the file malformed, as does such a source in a dependency edge,
+// TestSourcesCargoRefuses: a source with no `+`, a kind Cargo does not read, no URL scheme where
+// rust-url needs one, or an https URL with an empty host makes the file malformed, as does such a source in a dependency edge,
 // a `[replace]` target or a `[metadata]` key, and an edge whose third part is not in parentheses.
 func TestSourcesCargoRefuses(t *testing.T) {
 	for _, source := range []string{"https://github.com/o/r", "hg+https://example.com/r",
-		"registry+github.com/rust-lang/crates.io-index", "registry+", "sparse+index", ""} {
+		"registry+github.com/rust-lang/crates.io-index", "registry+", "sparse+index", "",
+		"registry+https://:::/bad", "git+https://@/o/r", "registry+https://\\:443/index"} {
 		result := parseText(cargoLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\nsource = " +
 			strconv.Quote(source) + "\n"))
 		if !result.Malformed {

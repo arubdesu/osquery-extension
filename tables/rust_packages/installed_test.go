@@ -477,7 +477,7 @@ func TestRound4InstallRecords(t *testing.T) {
 		t.Errorf("one URL in three keys: installs = %+v, result = %+v, want one row with no executables", installs, result)
 	}
 	const bat = "bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)"
-	const badRipgrep = "ripgrep 14.1.1 (registry+https://:::/bad)"
+	const badRipgrep = "ripgrep 14.1.1 (registry+https://EXAMPLE.com/a/)"
 	want := map[string][]string{
 		"an unchecked key of another listed package": {"bat", "ripgrep"},
 		"the same unchecked key in both files":       {"ripgrep"},
@@ -510,6 +510,23 @@ func TestRound4InstallRecords(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// TestAnInstallKeyWithAnEmptyHost: rust-url refuses an https URL with an empty host, so Cargo
+// refuses a .crates.toml with such a key and the file lists nothing, while a key rust-url reads
+// with a host, through extra slashes, is listed and counted as unchecked.
+func TestAnInstallKeyWithAnEmptyHost(t *testing.T) {
+	for _, source := range []string{"registry+https://:::/bad", "registry+https://", "git+https://user@/o/r",
+		"registry+HTTP://:80/index"} {
+		installs, result := parseInstallRecord([]byte("[v1]\n\"tool 1.0.0 (" + source + ")\" = [\"tool\"]\n"))
+		if len(installs) != 0 || !result.Malformed {
+			t.Errorf("%s: installs = %+v, result = %+v, want the file malformed", source, installs, result)
+		}
+	}
+	installs, result := parseInstallRecord([]byte("[v1]\n\"tool 1.0.0 (registry+https:///example.com/index)\" = [\"tool\"]\n"))
+	if len(installs) != 1 || result.Malformed || result.Unchecked != 1 {
+		t.Errorf("extra slashes: installs = %+v, result = %+v, want one row, unchecked", installs, result)
 	}
 }
 
