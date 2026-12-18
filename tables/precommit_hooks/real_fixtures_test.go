@@ -46,7 +46,8 @@ func TestRealConfigurations(t *testing.T) {
 		}
 		result := parseConfig(data)
 		if result.Malformed || result.Truncated || result.Dropped != 0 || result.DroppedValues != 0 ||
-			len(result.Entries) != fixture.entries {
+			result.Ambiguous != 0 || result.Undecided || result.UnreadableYAML != 0 ||
+			result.ByteOrderMarks != 0 || len(result.Entries) != fixture.entries {
 			t.Errorf("%s: listed %d, result %+v, want %d hooks and no finding", fixture.dir,
 				len(result.Entries), result, fixture.entries)
 			continue

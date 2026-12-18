@@ -958,23 +958,26 @@ func combine(first, second hookSlot) hookSlot {
 	return combined
 }
 
-// add lists a hook, or counts it when it is not listed, and counts the values left out of it.
-// Past maxEntriesPerFile hooks nothing more is listed or counted.
+// add lists a hook, or counts it when it is not listed, and counts the values left out of it. A
+// hook that is not listed is counted wherever it is, as it takes no row. Past maxEntriesPerFile
+// listed hooks, a hook that would be listed is neither listed nor counted, and the file is capped.
 func (reader *configReader) add(slot hookSlot) {
 	reader.result.seen++
 	reader.result.digest = slot.hash(reader.result.digest)
+	if !slot.listed {
+		if slot.ambiguous {
+			reader.result.Ambiguous++
+		} else {
+			reader.result.Dropped++
+		}
+		return
+	}
 	if reader.listedBefore+len(reader.result.Entries) >= maxEntriesPerFile {
 		reader.capped = true
 		return
 	}
 	if slot.ambiguous {
 		reader.result.Ambiguous++
-	}
-	if !slot.listed {
-		if !slot.ambiguous {
-			reader.result.Dropped++
-		}
-		return
 	}
 	if slot.locationLeft {
 		reader.result.DroppedValues++

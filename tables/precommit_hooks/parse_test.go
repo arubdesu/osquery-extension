@@ -457,6 +457,34 @@ func TestAliasesAreCheckedOnce(t *testing.T) {
 	}
 }
 
+// TestOnlyListedHooksReachTheCap: a hook that is not listed takes no row, so it is counted
+// wherever it is and does not truncate the file, and a listed hook past the cap does.
+func TestOnlyListedHooksReachTheCap(t *testing.T) {
+	var hooks strings.Builder
+	for index := range maxEntriesPerFile {
+		fmt.Fprintf(&hooks, "{id: h%d},", index)
+	}
+	valid := strings.TrimSuffix(hooks.String(), ",")
+	for name, testCase := range map[string]struct {
+		list      string
+		dropped   int
+		truncated bool
+	}{
+		"invalid after the cap":  {valid + ",{id: 'bad id'}", 1, false},
+		"invalid before the cap": {"{id: 'bad id'}," + valid, 1, false},
+		"listed after the cap":   {valid + ",{id: extra}", 0, true},
+	} {
+		data := "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [" + testCase.list + "]\n"
+		result := parseConfig([]byte(data))
+		if len(result.Entries) != maxEntriesPerFile || result.Dropped != testCase.dropped ||
+			result.Truncated != testCase.truncated || result.Malformed {
+			t.Errorf("%s: %d hooks, dropped %d, truncated %v, malformed %v; want %d, %d, %v",
+				name, len(result.Entries), result.Dropped, result.Truncated, result.Malformed,
+				maxEntriesPerFile, testCase.dropped, testCase.truncated)
+		}
+	}
+}
+
 // TestDisagreeingHooksListsPastTheCap: when the PyYAML versions take different hooks lists, each
 // longer than the hook limit, every hook of the longer one is counted, those past the limit
 // included, and the file is truncated. A disagreeing list after the limit is reached is counted
