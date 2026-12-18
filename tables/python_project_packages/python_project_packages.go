@@ -42,7 +42,8 @@ import (
 // PythonProjectPackagesColumns returns the table schema. The columns run in the order js_packages
 // uses: the package, how the lock file records the project's dependence on it, the kind of record
 // and the file it comes from, where it is fetched from, what the lock file records to verify it,
-// the project and user it was found for, and whether the project's listing is complete.
+// the project and user it was found for, and whether the project's listing is complete. The kinds
+// of files it records follow where it is fetched from.
 func PythonProjectPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The name as the lock file writes it, not normalized, and the version it pins.
@@ -67,6 +68,12 @@ func PythonProjectPackagesColumns() []table.ColumnDefinition {
 		// the package from when it records one.
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
+		// What the file records for the files an install uses, which says whether an install from
+		// it runs the package's build backend: wheel (wheels only, never built), sdist (a source
+		// archive and no wheel, built on every install), sdist,wheel (built where no recorded
+		// wheel matches the platform), source_tree (a git checkout or local directory, built on
+		// every install), or empty where the file does not say or the value was withheld.
+		table.TextColumn("artifact_kinds"),
 		// 1 when the file has a hash for any of the package's files. hash_count is the number in
 		// the form `<algorithm>:<hex digest>`, and hashes lists them separated by commas.
 		// recorded = 1 with a count of 0 is a list this table could not use.
@@ -114,8 +121,9 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 }
 
 // The closed sets checked before a row is reported: the file a warning or a row is about, and the
-// relationship, dependency_type and resolved_kind columns. Every value comes from a constant in
-// this package, and the check makes that a fact rather than a claim.
+// relationship, dependency_type and resolved_kind columns, and artifact_kinds in artifacts.go.
+// Every value comes from a constant in this package, and the check makes that a fact rather than
+// a claim.
 var (
 	allowedSourceFiles   = setOf(projectFiles...)
 	allowedRelationships = setOf(relationshipDirectRoot, relationshipDirectWorkspace,
@@ -171,6 +179,8 @@ func publish(r row) map[string]string {
 	if validHost(entry.Host) {
 		published["resolved_host"] = entry.Host
 	}
+	published["artifact_kinds"] = projectscan.ClosedValue(entry.ArtifactKinds.String(),
+		allowedArtifactKinds)
 	hashes := make([]string, 0, len(entry.Hashes))
 	for _, hash := range entry.Hashes {
 		if validHash(hash) {

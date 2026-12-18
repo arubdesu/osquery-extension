@@ -98,6 +98,14 @@ func parsePoetry(data []byte) parseResult {
 	gathered := newCollector(version)
 	var budget recordBudget
 	cache := poetrySharedFiles{files: sharedFiles, byName: map[string]*poetryNameFiles{}}
+	if sharedFiles != nil {
+		cache.names = map[string]int{}
+		for _, table := range tables {
+			if name, isText := table["name"].(string); isText {
+				cache.names[name]++
+			}
+		}
+	}
 	unchecked := 0
 	forms := map[string]uint8{}
 	emptiness := int64(poetryEmptinessBudget)
@@ -259,6 +267,8 @@ func readPoetryPackage(table map[string]any, version string,
 		}
 		found.unchecked = found.unchecked || sharedUnchecked
 	}
+	found.artifactKinds, found.artifactsWithheld = poetryArtifacts(table, source, typed, cache,
+		found.name)
 	var groups []string
 	categoryKnown := true
 	if version == poetryGroupsVersion {
@@ -445,6 +455,8 @@ func poetryOwnHashes(value any) checkedList {
 type poetrySharedFiles struct {
 	files  map[string]any
 	byName map[string]*poetryNameFiles
+	// names counts the package records of each name, when the file has [metadata.files].
+	names map[string]int
 }
 
 // poetryNameFiles is one name's shared file list: whether Poetry reads it, its files, the files

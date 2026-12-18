@@ -166,9 +166,9 @@ func TestListsPackagesFromARecordedProject(t *testing.T) {
 		"package_name": "requests", "version": "2.32.3", "relationship": relationshipDirectRoot,
 		"dependency_type": dependencyTypeProd, "dependency_groups": "", "source": sourceLockfile,
 		"source_file": uvLockFile, "lockfile_version": "1", "resolved_kind": kindRemote,
-		"resolved_host": "pypi.org", "hashes_recorded": "1", "hash_count": "2",
-		"hashes": sdistHash + "," + wheelHash, "project_path": project, "user": "alice",
-		"uid": wantUID, "user_id": ownerID(), "scan_complete": "1", "warning": "",
+		"resolved_host": "pypi.org", "artifact_kinds": artifactKindsBoth, "hashes_recorded": "1",
+		"hash_count": "2", "hashes": sdistHash + "," + wheelHash, "project_path": project,
+		"user": "alice", "uid": wantUID, "user_id": ownerID(), "scan_complete": "1", "warning": "",
 	} {
 		if got := byName["requests"][column]; got != want {
 			t.Errorf("%s = %q, want %q", column, got, want)

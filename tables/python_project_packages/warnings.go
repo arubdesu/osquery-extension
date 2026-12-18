@@ -64,13 +64,15 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +
 		"package grammar, longer than this table reports, or containing a known credential " +
 		"format, or are not structured as the format writes an entry, and are not listed",
-	warnValuesDropped: "values in this lock file, a package's location, file hashes or group " +
-		"names, or a uv.lock package's relationship, dependency type or groups from a manifest " +
+	warnValuesDropped: "values in this lock file, a package's location, file hashes, artifact " +
+		"kinds or group names, or a uv.lock package's relationship, dependency type or groups from a manifest " +
 		"requirement that may name another package of that name, or none, or a poetry.lock " +
 		"package's dependency type or groups, are outside their grammar or of a type the tool " +
 		"keeps without reading, longer than this table reports, or contain a known credential format, a query, " +
 		"a password or a user name other than git, or are a host the tool may not fetch the " +
-		"package from, so they are not reported, and the packages are listed without them, and a " +
+		"package from, or a file name, path or url whose artifact kind this table does not " +
+		"decide, or artifact kinds two records of one package give differently, so they are not " +
+		"reported, and the packages are listed without them, and a " +
 		"location's kind and host are still reported when they pass their checks",
 	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement with " +
 		"a URL, a manifest or metadata requirement whose url or host this table does not decide, " +

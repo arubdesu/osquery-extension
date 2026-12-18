@@ -59,6 +59,10 @@ type uvPackage struct {
 	// unchecked counts the package's wheel file names and metadata requirements this table cannot
 	// tell uv reads.
 	unchecked int
+	// artifactKinds is what the package's sdist, wheels and source give for the artifact_kinds
+	// column, and artifactsDecided is false when this table does not decide it (uvArtifacts).
+	artifactKinds    artifactKinds
+	artifactsDecided bool
 }
 
 // uvSection is one list of dependencies a package or the manifest declares, with the dependency
@@ -975,6 +979,8 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 			return read, false
 		}
 	}
+	_, hasSdist := table["sdist"]
+	read.artifactKinds, read.artifactsDecided = uvArtifacts(read, hasSdist, len(wheels) > 0)
 	dependencies, ok := readUVDependencies(table["dependencies"], false, budget, &read.unchecked)
 	if !ok {
 		return read, false
@@ -1152,6 +1158,16 @@ var uvTimestampRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-
 // `xz`, `lz`, `lzma` or `zst` after a stem whose own extension is `tar` in any case, each as
 // Rust's `Path::extension` reads the last component's name.
 func uvGitArchivePath(location string) (bool, bool) {
+	path, present := uvGitPath(location)
+	if !present {
+		return true, false
+	}
+	return uvDistExtension(path, backslashSeparates)
+}
+
+// uvGitPath returns the value of a git source's last `path` query pair, the archive in the
+// repository uv installs, and reports whether there is one.
+func uvGitPath(location string) (string, bool) {
 	rest, _, _ := strings.Cut(location, "#")
 	_, query, _ := strings.Cut(rest, "?")
 	path, present := "", false
@@ -1161,10 +1177,7 @@ func uvGitArchivePath(location string) (bool, bool) {
 			path, present = formValue(value), true
 		}
 	}
-	if !present {
-		return true, false
-	}
-	return uvDistExtension(path, backslashSeparates)
+	return path, present
 }
 
 // uvDistExtension reports whether a path's last component, as Rust's `Path::file_name` reads it,
@@ -1587,10 +1600,22 @@ var uvSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 // https URL in the allowlist (plainURL), and if so whether the path's last part has an extension
 // `DistExtension::from_path` reads.
 func uvDirectURL(location string) (decided, archive bool) {
+	path, decided := uvDirectURLPath(location)
+	if !decided {
+		return false, false
+	}
+	// Outside Windows a path is never unsure.
+	archive, _ = uvDistExtension(path, false)
+	return true, archive
+}
+
+// uvDirectURLPath returns the path of a url, before its query and fragment, when this table
+// decides how uv reads it: an http or https URL in the allowlist (plainURL).
+func uvDirectURLPath(location string) (string, bool) {
 	location = uvURLInput(location)
 	scheme, _, ok := plainURL(location, true)
 	if !ok || (scheme != "http" && scheme != "https") {
-		return false, false
+		return "", false
 	}
 	path, _, _ := strings.Cut(location[len(scheme)+len("://"):], "?")
 	path, _, _ = strings.Cut(path, "#")
@@ -1598,11 +1623,9 @@ func uvDirectURL(location string) (decided, archive bool) {
 	// `/`, is not decided there, and is not decided here either.
 	slash := strings.IndexByte(path, '/')
 	if slash < 0 {
-		return false, false
+		return "", false
 	}
-	// Outside Windows a path is never unsure.
-	archive, _ = uvDistExtension(path[slash:], false)
-	return true, archive
+	return path[slash:], true
 }
 
 // uvGroupRequiresPython reports whether a `group-requires-python` table has group names for keys
@@ -2411,7 +2434,8 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 		if own[index] || read.version == "" {
 			continue
 		}
-		found := candidate{name: read.name, version: read.version, hashes: checkHashes(read.hashes)}
+		found := candidate{name: read.name, version: read.version, hashes: checkHashes(read.hashes),
+			artifactKinds: read.artifactKinds, artifactsWithheld: !read.artifactsDecided}
 		found.location, found.locationOK, found.identity = uvLocation(read)
 		if read.sourceKind == "registry" {
 			found.index = read.sourceValue

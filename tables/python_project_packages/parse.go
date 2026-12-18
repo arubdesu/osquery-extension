@@ -46,7 +46,10 @@ type lockEntry struct {
 	// not it is in a form this table reports. Hashes are the ones in the form `<algorithm>:<hex
 	// digest>`, in the order the file writes them, without repeats.
 	HashesRecorded bool
-	Hashes         []string
+	// ArtifactKinds is what the file records for the files an install of the package uses, none
+	// where the file does not say or the value was withheld.
+	ArtifactKinds artifactKinds
+	Hashes        []string
 }
 
 // Listed reports whether the entry names a package, which a diagnostic row's does not.
@@ -59,8 +62,8 @@ type parseResult struct {
 	// than this table reports or containing a known credential format, or an entry that is not
 	// structured as the format writes one.
 	Dropped int
-	// DroppedValues counts, once for each listed entry, a location, a hash list and a group list
-	// that had a value fail its check, where the package is still listed.
+	// DroppedValues counts, once for each listed entry, a location, a hash list, a group list and
+	// artifact kinds that had a value fail its check, where the package is still listed.
 	DroppedValues int
 	// Truncated is true when the file has more packages than maxEntriesPerFile or more records or
 	// declared names than maxRecordsPerFile, and RecordCapReached is true for the second.
@@ -580,6 +583,10 @@ type candidate struct {
 	// unchecked is true when the tool may refuse the file over one of the package's values that
 	// this table does not check.
 	unchecked bool
+	// artifactKinds is what the package's record gives for the artifact_kinds column, and
+	// artifactsWithheld is true when the file records one this table does not decide.
+	artifactKinds     artifactKinds
+	artifactsWithheld bool
 }
 
 // checkedList is a list of hashes or group names after their checks: the values that pass, each
@@ -682,6 +689,7 @@ const (
 	droppedHashes
 	droppedGroups
 	droppedDeclaration
+	droppedArtifacts
 	droppedClasses
 )
 
@@ -699,6 +707,9 @@ type collector struct {
 // entryDeclaration is whether a record of an entry withheld its relationship or dependency type.
 type entryDeclaration struct {
 	relationshipWithheld, typeWithheld bool
+	// artifactsWithheld is whether a record withheld the entry's artifact kinds, or two records
+	// gave different ones.
+	artifactsWithheld bool
 }
 
 // newCollector returns a collector for a file of the given format version, which is copied, as a
@@ -732,10 +743,11 @@ func (gathered *collector) countDropped(index int, dropped [droppedClasses]bool)
 // artifact, as Pipfile.lock writes a package in both `default` and `develop`, are one entry, which
 // takes the most direct relationship, the broadest dependency type, or none when a record withheld
 // it and no record gives direct_root or prod, every group up to the cap, the first record's hash
-// order, and hashes_recorded when any record has a hash. A dropped value is
-// counted once for a listed entry: its location, its hash list and its group list, each once,
-// whichever record it came from. Once the file is truncated a record of a listed entry is still
-// merged into it, and a record of another entry is not listed.
+// order, hashes_recorded when any record has a hash, and the artifact kinds when every record
+// gives the same ones. A dropped value is counted once for a listed entry: its location, its hash
+// list, its group list and its artifact kinds, each once, whichever record it came from. Once the
+// file is truncated a record of a listed entry is still merged into it, and a record of another
+// entry is not listed.
 func (gathered *collector) add(found candidate) {
 	if !validName(found.name) || !validVersion(found.version) {
 		gathered.drop()
@@ -768,7 +780,8 @@ func (gathered *collector) add(found candidate) {
 		gathered.result.Entries = append(gathered.result.Entries, lockEntry{
 			Name: strings.Clone(found.name), Version: strings.Clone(found.version),
 			LockfileVersion: gathered.lockfileVersion, Kind: location.Kind,
-			Host: strings.Clone(location.Host), Hashes: found.hashes.values})
+			Host: strings.Clone(location.Host), ArtifactKinds: found.artifactKinds,
+			Hashes: found.hashes.values})
 		gathered.counted = append(gathered.counted, [droppedClasses]bool{})
 		gathered.declared = append(gathered.declared, entryDeclaration{})
 	}
@@ -790,12 +803,21 @@ func (gathered *collector) add(found candidate) {
 	if declared.typeWithheld && merged.DependencyType != dependencyTypeProd {
 		merged.DependencyType = ""
 	}
+	// A record that withheld its artifact kinds, or gives other ones than an earlier record of the
+	// entry, leaves the entry's withheld. A withheld kind from a files list that also had a hash
+	// dropped is counted once, with the list.
+	conflict := seen && !declared.artifactsWithheld && found.artifactKinds != merged.ArtifactKinds
+	artifactsDropped := conflict || (found.artifactsWithheld && !found.hashes.dropped)
+	declared.artifactsWithheld = declared.artifactsWithheld || found.artifactsWithheld || conflict
+	if declared.artifactsWithheld {
+		merged.ArtifactKinds = 0
+	}
 	groups := unionGroups(checkedList{values: merged.Groups}, found.groups)
 	merged.Groups = groups.values
 	merged.HashesRecorded = merged.HashesRecorded || found.hashes.recorded
 	gathered.countDropped(index, [droppedClasses]bool{droppedLocation: !found.locationOK,
 		droppedHashes: found.hashes.dropped, droppedGroups: groups.dropped,
-		droppedDeclaration: found.declarationWithheld})
+		droppedDeclaration: found.declarationWithheld, droppedArtifacts: artifactsDropped})
 }
 
 // The order in which a merged entry's relationship and dependency type are chosen: a package any

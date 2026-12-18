@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,10 @@ type realFixture struct {
 	absent []string
 	// unchecked is the count of a values_unchecked finding, the file's only finding when set.
 	unchecked int
+	// artifacts counts the listed entries by artifact_kinds value, "" included, derived from the
+	// file's sdist, wheels, files and sources, and artifactSpots has the value of named entries.
+	artifacts     map[string]int
+	artifactSpots map[string]string
 }
 
 // realSpot is one listed row checked against the file. The name, version and kind find the row,
@@ -47,13 +52,21 @@ var realLockfiles = []realFixture{
 				"all,testing", 2},
 			{"pydantic-extra-types", "2.10.0", kindGit, "github.com", "*", "*", "*", 0},
 		},
-		absent: []string{"pydantic"}},
+		absent: []string{"pydantic"},
+		// mkdocs-exclude records only an sdist, and the git package is built from its checkout.
+		artifacts: map[string]int{artifactKindsBoth: 107, artifactKindsSdist: 1,
+			artifactKindsSourceTree: 1},
+		artifactSpots: map[string]string{"mkdocs-exclude@1.0.2": artifactKindsSdist,
+			"pydantic-extra-types@2.10.0": artifactKindsSourceTree,
+			"annotated-types@0.7.0":       artifactKindsBoth}},
 	// 69 packages: the editable root and 68 dependencies, every one in a dependency group.
 	{dir: "uv-1-revision-2/itsdangerous", source: uvLockFile, entries: 68,
-		absent: []string{"itsdangerous"}},
-	// 68 packages: the editable root and 67 dependencies.
+		absent: []string{"itsdangerous"}, artifacts: map[string]int{artifactKindsBoth: 68}},
+	// 68 packages: the editable root and 67 dependencies. tox-uv records only a wheel.
 	{dir: "uv-1-revision-3/markupsafe", source: uvLockFile, entries: 67,
-		absent: []string{"markupsafe"}},
+		absent:        []string{"markupsafe"},
+		artifacts:     map[string]int{artifactKindsBoth: 66, artifactKindsWheel: 1},
+		artifactSpots: map[string]string{"tox-uv@1.36.1": artifactKindsWheel}},
 	// 74 packages: the editable root and 73 dependencies. Two versions of sphinx are both in the
 	// docs group, each named by its version because the name alone does not pick one, and pytest
 	// is in three groups.
@@ -67,26 +80,38 @@ var realLockfiles = []realFixture{
 				"tests,tests-random,typing", 2},
 			{"colorama", "0.4.6", kindRemote, "pypi.org", relationshipIndirect, "", "", 2},
 		},
-		absent: []string{"click"}},
-	// 84 packages from PyPI, each with a `category`, and their hashes under [metadata.files].
+		absent:        []string{"click"},
+		artifacts:     map[string]int{artifactKindsBoth: 72, artifactKindsWheel: 1},
+		artifactSpots: map[string]string{"tox-uv@1.34.0": artifactKindsWheel}},
+	// 84 packages from PyPI, each with a `category`, and their hashes under [metadata.files]. No
+	// name has two records, so each takes its name's files, and three names list only an sdist.
 	{dir: "poetry-1.1/poetry", source: poetryLockFile, entries: 84,
 		spots: []realSpot{
 			{"cachecontrol", "0.12.11", kindRemote, "", "", dependencyTypeProd, "main", 2},
 			{"pytest", "7.1.3", kindRemote, "", "", dependencyTypeDev, "dev", 2},
-		}},
+		},
+		artifacts: map[string]int{artifactKindsBoth: 81, artifactKindsSdist: 3},
+		artifactSpots: map[string]string{"httpretty@1.1.4": artifactKindsSdist,
+			"dulwich@0.20.46": artifactKindsSdist, "flatdict@4.0.1": artifactKindsSdist}},
 	// 82 packages from PyPI, each with a `category` and its own `files`, as Poetry 1.4 writes.
 	{dir: "poetry-2.0/poetry-category", source: poetryLockFile, entries: 82,
 		spots: []realSpot{
 			{"cachecontrol", "0.12.11", kindRemote, "", "", dependencyTypeProd, "main", 2},
 			{"pytest", "7.2.1", kindRemote, "", "", dependencyTypeDev, "dev", 2},
-		}},
+		},
+		artifacts:     map[string]int{artifactKindsBoth: 81, artifactKindsSdist: 1},
+		artifactSpots: map[string]string{"httpretty@1.1.4": artifactKindsSdist}},
 	// 71 packages with no `category`, as Poetry 1.5 to 1.8 write, one of them from git with no
 	// files.
 	{dir: "poetry-2.0/poetry", source: poetryLockFile, entries: 71,
 		spots: []realSpot{
 			{"cachecontrol", "0.14.0", kindRemote, "", "", "", "", 2},
 			{"poetry-core", "2.0.0.dev0", kindGit, "github.com", "", "", "", 0},
-		}},
+		},
+		artifacts: map[string]int{artifactKindsBoth: 69, artifactKindsSdist: 1,
+			artifactKindsSourceTree: 1},
+		artifactSpots: map[string]string{"poetry-core@2.0.0.dev0": artifactKindsSourceTree,
+			"httpretty@1.1.4": artifactKindsSdist}},
 	// 77 packages, each with its `groups`. mypy has a wheel for every platform.
 	// 19 packages have a marker string, which this table does not check against Poetry's grammar.
 	{dir: "poetry-2.1/poetry", source: poetryLockFile, entries: 77, unchecked: 0,
@@ -94,7 +119,9 @@ var realLockfiles = []realFixture{
 			{"cachecontrol", "0.14.4", kindRemote, "", "", dependencyTypeProd, "main", 2},
 			{"mypy", "2.4.1", kindRemote, "", "", dependencyTypeDev, "typing", 52},
 			{"pytest", "9.2.0", kindRemote, "", "", dependencyTypeDev, "github-actions,test", 2},
-		}},
+		},
+		artifacts:     map[string]int{artifactKindsBoth: 77},
+		artifactSpots: map[string]string{"mypy@2.4.1": artifactKindsBoth}},
 	// 8 default and 83 develop packages. Five are in both with the same version and hashes and
 	// merge, so 86 are listed. A package with an `index` names pypi, whose URL gives the host,
 	// and one without has no host.
@@ -103,13 +130,16 @@ var realLockfiles = []realFixture{
 			{"virtualenv", "21.15.1", kindRemote, "pypi.org", "", dependencyTypeProd, "default,develop", 2},
 			{"requests", "2.34.2", kindRemote, "pypi.org", "", dependencyTypeDev, "develop", 2},
 			{"certifi", "2026.10.23", kindRemote, "pypi.org", "", dependencyTypeDev, "develop", 2},
-		}},
+		},
+		// A Pipfile.lock's hashes do not say which file each is for.
+		artifacts: map[string]int{"": 86}},
 	// 5 default and 5 develop packages, each from the pypi index.
 	{dir: "pipfile-spec-6/pipenv-examples", source: pipenvLockFile, entries: 10,
 		spots: []realSpot{
 			{"requests", "2.33.0", kindRemote, "pypi.org", "", dependencyTypeProd, "default", 2},
 			{"pytest", "9.0.3", kindRemote, "pypi.org", "", dependencyTypeDev, "develop", 2},
-		}},
+		},
+		artifacts: map[string]int{"": 10}},
 }
 
 // TestRealRefusedLockfiles: a real file whose format this table does not read is refused with
@@ -152,6 +182,25 @@ func TestRealLockfiles(t *testing.T) {
 			}
 			for _, spot := range fixture.spots {
 				checkRealSpot(t, parsed.Value.Entries, spot)
+			}
+			artifacts, spotted := map[string]int{}, 0
+			for _, entry := range parsed.Value.Entries {
+				artifacts[entry.ArtifactKinds.String()]++
+				want, isSpot := fixture.artifactSpots[entry.Name+"@"+entry.Version]
+				if !isSpot {
+					continue
+				}
+				spotted++
+				if entry.ArtifactKinds.String() != want {
+					t.Errorf("%s@%s artifact kinds = %q, want %q", entry.Name, entry.Version,
+						entry.ArtifactKinds, want)
+				}
+			}
+			if spotted != len(fixture.artifactSpots) {
+				t.Errorf("%d of %d artifact spots listed", spotted, len(fixture.artifactSpots))
+			}
+			if !maps.Equal(artifacts, fixture.artifacts) {
+				t.Errorf("artifact kinds = %v, want %v", artifacts, fixture.artifacts)
 			}
 			for _, entry := range parsed.Value.Entries {
 				for _, name := range fixture.absent {

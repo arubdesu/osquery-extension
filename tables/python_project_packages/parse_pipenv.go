@@ -1714,12 +1714,15 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		// package from is not known.
 		found.location, found.locationOK = resolution{}, false
 	case vcs != "":
+		// pip installs a VCS requirement by building the checkout.
+		found.artifactKinds = artifactSourceTree
 		found.location, found.locationOK = pipenvVCSLocation(entry, vcs, repository, false)
 		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
 		found.identity = vcs + "+" + strconv.Quote(repository) + "\x00" + referenceIdentity + "\x00" +
 			subdirectoryIdentity
 	case (filePresent || pathPresent) && pipenvVCSPrefixed(local) != "":
 		// A `file` or `path` with a `{vcs}+` prefix is read as a repository location is.
+		found.artifactKinds = artifactSourceTree
 		found.location, found.locationOK = pipenvVCSLocation(entry, pipenvVCSPrefixed(local), local,
 			true)
 		found.identity = local
