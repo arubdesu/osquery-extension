@@ -28,7 +28,8 @@ import (
 // (scalarDisagreements). When yaml.v3 refuses the file, a quoted scalar is taken to start at a
 // quote after white space, a line break, `[`, `{` or `,`, or after a `:` that follows a quoted
 // scalar directly or after spaces, and the file is then checked for text
-// yaml.v3 refuses and one of PyYAML's loaders reads (refusalDisagreement).
+// yaml.v3 refuses and one of PyYAML's loaders reads (refusalDisagreement). Those two scans run
+// only on a file that uses the constructs fallback.go models (refusedText).
 //
 // The scan is one pass over the text. A comment is a `#` at the start of a line or after white
 // space, to the end of its line. Text in a block scalar or a plain scalar over more than one line
@@ -482,8 +483,6 @@ func regionAt(regions []region, offset int) (region, bool) {
 	return region{}, false
 }
 
-// refusedEscapes returns data with each `\/`, and each `\uXXXX` or `\UXXXXXXXX` escape of a
-// code point from U+D800 to U+DFFF, whose backslash ends an odd run of backslashes rewritten as
 // refusedEscapes returns data with each `\/`, and each `\uXXXX` or `\UXXXXXXXX` escape of a
 // code point from U+D800 to U+DFFF, whose backslash ends an odd run of backslashes rewritten as
 // an escape all three read, the same length, and the offset of each, or data and nil when there

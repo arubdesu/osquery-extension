@@ -907,7 +907,9 @@ func TestUnreadableYAML(t *testing.T) {
 		// Round 19: a `!` inside a quoted key hid the tags after it, and libyaml refused one
 		// flow sequence the pure-Python loader read.
 		"tag after a quoted verbatim tag text": {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, ' !<x':1,'name':! }\n", want{1, 4}},
-		"tag in a flow sequence after a quote": {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, name: n, x: [' !<x',!!str,ok]}\n", want{1, 4}},
+		// Round 23: a tag outside the set the fallback scan models counts every `!` that could
+		// start one, the one in the quoted scalar included (fallback.go).
+		"tag in a flow sequence after a quote": {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, name: n, x: [' !<x',!!str,ok]}\n", want{2, 4}},
 		"tag after a quoted tag text":          {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, ' !x':! &v , name: *v}\n", want{1, 4}},
 		// The pure-Python loader refuses a tab between tokens, which libyaml and yaml.v3 read.
 		"tab after a colon":             {"repos:\n- repo:\tlocal\n  hooks:\n  - id: h\n    name: n\n    entry: e\n    language: python\n", want{1, 2}},
@@ -950,6 +952,10 @@ func TestUnreadableYAML(t *testing.T) {
 		"escape in a comment and a flow question mark": {"# see \\/ docs\n" + flowHook("args: [https://example.com/?a=b]"), want{1, 5}},
 		"spaced quoted key before a bracket":           {strings.Replace(local, "language: python", "language: system\n    first: {\"d\" :[1]}\n    second: \"b\\/c\"", 1), want{1, 9}},
 		"slash and a flow question mark":               {flowHook(`args: [a?b, "\/"]`), want{2, 4}},
+		// Round 23: a tab is outside the set the fallback scan models, so a file yaml.v3 refuses
+		// with one counts every tab and every `:` before a bracket, quoted scalars included.
+		"tab in an unclosed JSON value": {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\":\"a\tb\"}]}\n", want{3, 1}},
+		"tab in a spaced unclosed JSON": {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\" :\"a\tb\"}]}\n", want{3, 1}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -994,8 +1000,6 @@ func TestUnreadableYAML(t *testing.T) {
 		"tag comma and apostrophe escape": {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", malformed},
 		"bang in a comment, bad flow":     {"# note !, todo\nrepos: [\n", malformed},
 		"duplicate anchor and a tab":      {"a: &x 1\nb: &x\t2\n" + local, malformed},
-		"tab in an unclosed JSON value":   {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\":\"a\tb\"}]}\n", malformed},
-		"tab in a spaced unclosed JSON":   {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\" :\"a\tb\"}]}\n", malformed},
 		// libyaml refuses the `:` before a bracket and the pure-Python loader the `?`, and libyaml
 		// refuses a surrogate escape, so no loader reads either file.
 		"flow question mark and a bracket": {"z: [b?c]\nw: {k:[1]}\n" + local, malformed},
@@ -1012,6 +1016,42 @@ func TestUnreadableYAML(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: result %+v, want listed %v and nothing counted", name, result,
 				testCase.want == listed)
+		}
+	}
+}
+
+// TestTheFallbackScanWithholdsWhatItDoesNotModel: when yaml.v3 refuses a file that has a
+// construct outside the set the fallback scan models (fallback.go), the file lists nothing and
+// counts every place the scan would look at, rather than being refused on a reading the scan
+// cannot make exactly. pre-commit 4.7.0 with libyaml or with the pure-Python loader loads each of
+// these, or neither loader does and the file is withheld anyway, which is not wrong.
+func TestTheFallbackScanWithholdsWhatItDoesNotModel(t *testing.T) {
+	local := "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: n\n    entry: x\n    language: system\n"
+	type want struct{ count, line int }
+	for name, testCase := range map[string]struct {
+		data string
+		want want
+	}{
+		// Gemini Medium 2: an alias key before `:[`, which all three loaders read as a key.
+		"alias key before a bracket": {"repos: [{repo: local, hooks: [{id: a, name: n, entry: x, language: system, &k y: 1, *k:[1], args: [a?b]}]}]\n", want{2, 1}},
+		// Gemini Medium 3 and Sol Low 4: a quote after a space inside a plain scalar.
+		"apostrophe in a block plain scalar": {strings.Replace(local, "name: n", "name: say 'hi", 1) + "    args: [a?b]\n", want{1, 8}},
+		"apostrophe in a flow plain scalar":  {local + "x: [a 'b, a?]\n", want{1, 8}},
+		// Gemini Medium 3 and CodeRabbit: a block scalar's text read as a quoted scalar or a flow
+		// collection.
+		"surrogate text in a block scalar": {strings.Replace(local, "name: n", "name: |\n      \"\\uD800\"", 1) + "    args: [a?b]\n", want{2, 6}},
+		"flow text in a block scalar":      {strings.Replace(local, "name: n", "name: |\n      [b?c]", 1) + "    args: [\"\\uD800\"]\n", want{2, 6}},
+		// CodeRabbit: a comment straight after a flow delimiter, which all three loaders read.
+		"comment after a comma": {local + "x: [a,# say \"hi\n  b?c]\ny: \"\\/\"\n", want{2, 9}},
+		// A plain scalar continued on another line, whose quote the scan would read as an
+		// opening one.
+		"continued plain scalar": {strings.Replace(local, "name: n", "name: a\n      'b", 1) + "    args: [a?b]\n", want{1, 9}},
+	} {
+		result := parseConfig([]byte(testCase.data))
+		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
+			result.UnreadableYAMLLine != testCase.want.line {
+			t.Errorf("%s: result %+v, want %d places from line %d and nothing listed", name, result,
+				testCase.want.count, testCase.want.line)
 		}
 	}
 }

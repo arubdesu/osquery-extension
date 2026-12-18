@@ -176,10 +176,7 @@ func parseConfig(data []byte) configResult {
 	}
 	document, err := loadDocument(data)
 	if err != nil {
-		if count, line := unreadableText(data, nil, true); count > 0 {
-			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
-		}
-		if count, line := refusalDisagreement(data); count > 0 {
+		if count, line := refusedText(data); count > 0 {
 			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 		}
 		return refused(err)

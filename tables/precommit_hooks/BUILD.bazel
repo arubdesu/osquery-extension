@@ -9,6 +9,7 @@ go_library(
         "construction.go",
         "disagree.go",
         "discover.go",
+        "fallback.go",
         "parse.go",
         "precommit_hooks.go",
         "values.go",
