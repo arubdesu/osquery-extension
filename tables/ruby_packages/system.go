@@ -96,6 +96,10 @@ func systemRows(ctx context.Context, deadline time.Time) []row {
 	var rows []row
 	listed := 0
 	for _, root := range systemRoots() {
+		if !cont() {
+			return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
+				Warning: projectscan.Warning{Code: warnSystemScanStopped}})
+		}
 		owner, ok, err := dirOwner(root.base)
 		if err != nil {
 			rows = append(rows, row{Entry: lockEntry{GemDir: root.base, Installed: true, SystemDir: true},

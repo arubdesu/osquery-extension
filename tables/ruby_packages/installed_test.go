@@ -213,6 +213,9 @@ func TestALinkedGemDirectoryIsRefused(t *testing.T) {
 // TestSystemGemDirectories: a system gem directory's gems are rows with no user or project_path
 // and the directory as gem_dir, and a query naming a user or project path does not read them.
 func TestSystemGemDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
+	}
 	root := filepath.Join(t.TempDir(), "Gems")
 	gemDir := filepath.Join(root, "2.6.0")
 	installGem(t, gemDir, "nokogiri", "1.13.8", "ruby", true, true)
@@ -263,13 +266,11 @@ func TestTheBudgetStopsTheBuildMarkerSearch(t *testing.T) {
 	// Two listings of extensions, the specifications source and the gem specification's read,
 	// and then the build marker's look is refused.
 	items, stopped := readGemDir(homeReader(home, ownerID(), budgetOf(4)), rel)
-	if !stopped {
-		t.Fatalf("not stopped: %+v", items)
+	if !stopped || len(items) != 1 || items[0].entry.Name != "sqlite3" {
+		t.Fatalf("stopped %v, items %+v, want sqlite3 kept and a stop", stopped, items)
 	}
-	for _, item := range items {
-		if item.complete || item.entry.ExtensionBuilt != "" {
-			t.Errorf("item %+v after the budget ran out", item)
-		}
+	if items[0].complete || items[0].entry.ExtensionBuilt != "" {
+		t.Errorf("item %+v after the budget ran out", items[0])
 	}
 }
 
@@ -347,6 +348,9 @@ func TestAStopBetweenSpecificationDirectoriesLeavesTheGemsIncomplete(t *testing.
 // stops in are incomplete, and so are the rows of a directory whose path gem_dir does not report,
 // which a ruby_gem_dir_not_reported row reports.
 func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
+	}
 	t.Cleanup(func() { systemRoots, maxSystemRows = func() []systemRoot { return nil }, maxRows })
 	root := filepath.Join(t.TempDir(), "Gems")
 	installGem(t, filepath.Join(root, "2.6.0"), "a", "1.0", "ruby", false, false)
@@ -626,6 +630,8 @@ func TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed(t *testing.T) {
 		"specifications": {specDir, nil},
 		"a platform directory": {filepath.Join(extensionsDir, "arm64-darwin-24"),
 			[]string{"nokogiri@1.16.0 specifications " + gemDir + " "}},
+		"an API version directory": {filepath.Join(extensionsDir, "arm64-darwin-24", "3.4.0"),
+			[]string{"nokogiri@1.16.0 specifications " + gemDir + " "}},
 	} {
 		probe := saved.ProbeProject
 		seams.ProbeProject = func(home, rel string) error {
@@ -647,6 +653,50 @@ func TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed(t *testing.T) {
 				t.Errorf("%s: row %v is complete", name, r)
 			}
 		}
+	}
+}
+
+// TestARefusedSpecificationsDirectoryIsNotEntered: specifications/default is inside
+// specifications, so it is not probed when specifications is stored where the scan does not read.
+func TestARefusedSpecificationsDirectoryIsNotEntered(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+	installGem(t, gemDir, "rack", "3.0.8", "ruby", false, false)
+	testutil.WriteFile(t, filepath.Join(gemDir, defaultSpecDir, "json-2.1.0.gemspec"),
+		gemspec("json", "2.1.0", "ruby", false))
+	reader := homeReader(home, ownerID(), func() bool { return true })
+	rel := filepath.Join(".gem", "ruby", "3.4.0")
+	var probed []string
+	reader.storage = func(dir string) (bool, *projectscan.Warning) {
+		probed = append(probed, dir)
+		if dir == filepath.Join(rel, specDir) {
+			return false, &projectscan.Warning{Code: projectscan.WarnSourceUnreadable}
+		}
+		return true, nil
+	}
+	items, stopped := readGemDir(reader, rel)
+	for _, dir := range probed {
+		if dir == filepath.Join(rel, filepath.FromSlash(defaultSpecDir)) {
+			t.Errorf("specifications/default was probed: %v", probed)
+		}
+	}
+	if stopped || len(items) != 1 || items[0].entry.Listed() || items[0].source != specDir {
+		t.Errorf("stopped %v, items %+v, want one finding about specifications", stopped, items)
+	}
+}
+
+// TestTheSystemScanChecksTheBudgetBeforeEachRoot: a stop before the system directories are
+// looked at is reported, with none of them inspected.
+func TestTheSystemScanChecksTheBudgetBeforeEachRoot(t *testing.T) {
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	systemRoots = func() []systemRoot {
+		return []systemRoot{{filepath.Join(t.TempDir(), "absent"), []step{list(anyName)}}}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rows := systemRows(ctx, time.Now().Add(time.Minute))
+	if len(rows) != 1 || rows[0].Warning.Code != warnSystemScanStopped {
+		t.Errorf("rows = %+v, want one ruby_system_scan_stopped", rows)
 	}
 }
 

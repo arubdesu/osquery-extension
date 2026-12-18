@@ -259,6 +259,12 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		}
 		if finding != nil {
 			findings = append(findings, *finding)
+			if source == specDir {
+				// specifications/default is inside the refused directory, so it is not probed,
+				// which would open a path there, and the finding about specifications covers it.
+				items = append(items, gemItem{source: source, warning: *finding})
+				return items, false
+			}
 		}
 		var names []string
 		var truncated bool
@@ -427,7 +433,18 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 			if len(dirs) == maxExtensionDirs {
 				return nil, &projectscan.Warning{Code: warnEntriesTruncated, Limit: maxExtensionDirs}, false
 			}
-			dirs = append(dirs, filepath.Join(root, platform, version))
+			// Each API version directory is probed too, as build markers are opened inside it.
+			dir := filepath.Join(root, platform, version)
+			read, refused, halted := reader.probe(dir)
+			if halted {
+				return nil, nil, true
+			}
+			if refused != nil {
+				return nil, refused, false
+			}
+			if read {
+				dirs = append(dirs, dir)
+			}
 		}
 	}
 	return dirs, nil, false
