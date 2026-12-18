@@ -144,7 +144,7 @@ func tablePlugins(goos, socketPath string, sofaOpts []sofa.Option) []*table.Plug
 				table.WithExample("SELECT bundle_id, display_name, state FROM local_network_permissions;"),
 				darwinOnly),
 			newTable("macos_profiles", macosprofiles.MacOSProfilesColumns(), macosprofiles.MacOSProfilesGenerate,
-				table.WithDescription("High level information on installed configuration profiles."),
+				table.WithDescription("Device-level configuration profiles that profiles -C reports, with a checksum of each profile's payloads."),
 				table.WithExample("SELECT identifier, display_name, install_date FROM macos_profiles;"),
 				darwinOnly),
 			newTable("mdm", mdm.MDMInfoColumns(), mdm.MDMInfoGenerate,
@@ -183,7 +183,7 @@ func tablePlugins(goos, socketPath string, sofaOpts []sofa.Option) []*table.Plug
 				func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 					return sofa.SofaSecurityReleaseInfoGenerate(ctx, queryContext, socketPath, sofaOpts...)
 				},
-				table.WithDescription("SOFA's security releases for macOS versions at or above the os_version constraint, which defaults to the running macOS version."),
+				table.WithDescription("Every security release in the SOFA feed, from every macOS major version, whose product version is at or above the os_version constraint, which defaults to the running macOS version."),
 				table.WithExample("SELECT update_name, product_version, unique_cves_count FROM sofa_security_release_info;"),
 				darwinOnly),
 			newTable("sofa_unpatched_cves", sofa.SofaUnpatchedCVEsColumns(),
@@ -201,7 +201,7 @@ func tablePlugins(goos, socketPath string, sofaOpts []sofa.Option) []*table.Plug
 				func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 					return wifi_network.WifiNetworkGenerate(ctx, queryContext, socketPath)
 				},
-				table.WithDescription("The current Wi-Fi network name from networksetup and security type from wdutil, with the interface, signal, noise, channel, transmit rate and mode from osquery's wifi_status table."),
+				table.WithDescription("The current Wi-Fi network name from networksetup and security type from wdutil, with the interface, signal, noise, channel, channel width, channel band, transmit rate and mode from osquery's wifi_status table."),
 				table.WithExample("SELECT ssid, interface, rssi FROM wifi_network;"),
 				darwinOnly),
 			newTable(alt_system_info.TableName, alt_system_info.AltSystemInfoColumns(),
