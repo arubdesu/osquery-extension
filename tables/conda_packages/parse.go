@@ -18,9 +18,9 @@ import (
 // Its schema is conda's PrefixRecord, which extends PackageRecord (conda/models/records.py at
 // conda 26.11.0, commit 9b0a02e). PackageRecord's name, version, build, build_number, channel,
 // subdir, url, md5 and sha256 are the fields this table reads. PrefixRecord adds files,
-// paths_data, link and auth, which are never read: files and paths_data list every file the
-// package installed and are most of the record's size, and auth is where conda would keep a
-// channel credential. Rattler, which pixi uses, writes the same fields (PrefixRecord in
+// paths_data, link and auth. files is read only for the link scripts it names, see linkScripts,
+// and the others are never read: files and paths_data list every file the package installed and
+// are most of the record's size, and auth is where conda would keep a channel credential. Rattler, which pixi uses, writes the same fields (PrefixRecord in
 // crates/rattler_conda_types/src/prefix_record.rs at py-rattler-v0.30.2).
 //
 // conda reads an environment's records in PrefixData.load and _load_single_record
@@ -276,7 +276,8 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		return parsedRecord{outcome: recordDropped}
 	}
 	result := parsedRecord{entry: condaEntry{Name: name, Version: version, Build: build,
-		RecordFile: fileName}, undecided: verdict == fieldUndecided || channelUndecided}
+		RecordFile: fileName, LinkScripts: linkScripts(name, wanted["files"])},
+		undecided: verdict == fieldUndecided || channelUndecided}
 	drop := func() { result.droppedValues++ }
 	// An int is its digits, with `-0` as `0`. A negative one, one longer than the column holds, and
 	// a bool, which conda reads as an int, are not reported.
@@ -1671,4 +1672,70 @@ func channelObjectVerdict(raw []byte) fieldVerdict {
 		return fieldRefused
 	}
 	return fieldUndecided
+}
+
+// linkScriptActions are the scripts conda and libmamba run from a package's bin or Scripts
+// directory, named `.<name>-<action>.sh` on macOS and Linux and `.<name>-<action>.bat` on Windows
+// (run_script in conda/core/link.py at 26.11.0 and libmamba/src/core/link.cpp at mamba 2.10.0):
+// pre-link, run from the package cache before the package's files are linked, post-link, run in
+// the environment after they are, and pre-unlink, run before they are removed. post-unlink is not
+// one: libmamba skips it, and conda looks for it after the package's files, the script included,
+// are removed.
+var linkScriptActions = []string{"pre-link", "post-link", "pre-unlink"}
+
+// linkScripts is the has_link_scripts value of a record whose name is name and whose files member
+// is raw: "1" when an item of the files array names one of linkScriptActions' scripts for the
+// package, `bin/.<name>-<action>.sh` or `Scripts/.<name>-<action>.bat`, compared without case and
+// with a backslash read as `/`, as on a case-insensitive volume or Windows the same file is found,
+// "0" when the array is read and names none, and "" when there is no files member or it is not an
+// array, such as an object, whose keys conda's ListField would take as the list. parseRecord has
+// refused an array with an item that is not a string. No script is opened, so 1 says the package
+// installed such a script, not that it ran, and 0 says the record lists none.
+func linkScripts(name string, raw []byte) string {
+	if len(raw) == 0 || raw[0] != '[' {
+		return ""
+	}
+	var targets [][]byte
+	longest := 0
+	for _, action := range linkScriptActions {
+		for _, target := range []string{"bin/." + name + "-" + action + ".sh",
+			"scripts/." + name + "-" + action + ".bat"} {
+			targets = append(targets, []byte(target))
+			longest = max(longest, len(target))
+		}
+	}
+	matches := func(item []byte) bool {
+		for _, target := range targets {
+			if bytes.EqualFold(item, target) {
+				return true
+			}
+		}
+		return false
+	}
+	// An item with no escape is compared as it is written, with no copy, as most of a large
+	// package's thousands of items are. One with an escape, such as the `\\` of a Windows path, is
+	// decoded only when it is short enough to decode to a target: no longer than the longest
+	// target with a six-byte escape for every byte.
+	maxRaw := 2 + 6*longest
+	found := false
+	for index := jsonSpace(raw, 1); index < len(raw) && raw[index] != ']' && !found; {
+		end := jsonSkip(raw, index)
+		content := raw[index+1 : end-1]
+		switch {
+		case bytes.IndexByte(content, '\\') < 0:
+			found = matches(content)
+		case end-index <= maxRaw:
+			if item, isString := jsonString(raw[index:end]); isString {
+				found = matches([]byte(strings.ReplaceAll(item, "\\", "/")))
+			}
+		}
+		index = jsonSpace(raw, end)
+		if index < len(raw) && raw[index] == ',' {
+			index = jsonSpace(raw, index+1)
+		}
+	}
+	if found {
+		return "1"
+	}
+	return "0"
 }

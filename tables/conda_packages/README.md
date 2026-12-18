@@ -97,6 +97,24 @@ A system location's rows have no user, and `project_path` is the environment. Ea
 
 The history adds this and the user's requested specs to what the records state. The records alone say nothing about the tool, so `linked_by` is the only column the history decides. The history is never reported, as its command lines can contain channel URLs with credentials.
 
+## `has_link_scripts`
+
+`has_link_scripts` says whether the package's record lists a script conda or mamba runs from the package when it links or unlinks it. conda and libmamba look for `.<name>-<action>.sh` in the package's `bin` directory on macOS and Linux, and `.<name>-<action>.bat` in its `Scripts` directory on Windows, where `<name>` is the package's name, and run it, with `bash` (`sh` on BSD) or the `%COMSPEC%` shell, when it is there (`run_script` in `conda/core/link.py` at conda 26.11.0 and `libmamba/src/core/link.cpp` at mamba 2.10.0):
+
+- `pre-link` runs before the package's files are linked, from the package's extracted directory in the package cache. conda warns that pre-link scripts are potentially dangerous, and libmamba warns that they are high-risk, but both run them.
+- `post-link` runs in the environment after the package's files are linked, at install.
+- `pre-unlink` runs in the environment before the package's files are removed, at removal or when another build replaces the package.
+
+conda, mamba and micromamba run all three by default. libmamba skips them when `skip_run_link_scripts` is set in its configuration. pixi, through rattler, runs `post-link` and `pre-unlink` only when its `run-post-link-scripts` setting is `insecure`, and the default is not to run them (`run-post-link-scripts` in pixi's configuration reference at v0.87.0, and `LinkScriptType` in rattler's `crates/rattler/src/install/link_script.rs`, read on its main branch). `post-unlink` is not counted: libmamba never runs it, and conda looks for it only after the package's files, the script included, are removed.
+
+The value comes only from the record's `files` list, which the table already reads in the record file it opens. No script is opened or read, and the file on disk is not checked:
+
+- 1 when an item of `files` is `bin/.<name>-pre-link.sh`, `bin/.<name>-post-link.sh`, `bin/.<name>-pre-unlink.sh`, or the same three actions as `Scripts/.<name>-<action>.bat`, for the package's own name. Items are compared without case, as a case-insensitive volume or Windows finds the same file, and a backslash is read as `/`. Both forms count on any platform, as the record does not say which one the tool ran.
+- 0 when `files` is an array that was read in full and names none of them. A script that a package's other files create, such as one a post-link script writes, is not in the list.
+- Empty when the record has no `files` member, or its `files` is an object, which conda's `ListField` reads as a list of its keys and this table does not read. A record that is not listed has no row.
+
+So 1 says the package installed such a script, which the tool that linked it ran at install unless its configuration skipped it, as for pixi by default. It does not say the script ran or succeeded. A noarch Python package's entry points, which conda and libmamba write from its `link.json`, and the `.pyc` files they compile are created by the tool, not by code the package runs, so they are not counted.
+
 ## With core osquery's `python_packages`
 
 `python_packages` (at osquery commit 6120b19) reads `site-packages` under `/opt/conda`, `/opt/miniconda3` and `/opt/anaconda3`, and on macOS and Linux under `miniforge3`, `miniconda3`, `anaconda3` and `mambaforge` in each home, with the environments in their `envs` directories. A Python package in such an environment is a row in both tables, and the table does not suppress either. A conda package name is often the PyPI name, but not always, such as `pytorch` for `torch`. On macOS and Linux `python_packages` reads another account's home only when the query constrains its `uid` (`usersFromContext` in `python_packages.cpp`), so the join passes each row's `uid`. To compare them on macOS and Linux:
@@ -127,6 +145,7 @@ The environment's path is compared literally, and only the part below it with `L
 | `url_host` | TEXT | The host of a remote download URL, with its port. The URL itself is never reported. A host with an `xn--` label, or an IPv4 address in any form but four decimal numbers from 0 to 255 without leading zeros, such as `127.1` or `0x7f.0.0.1`, which a URL reader takes for an address the text does not spell, is not reported and is counted in `values_dropped`, and `url_kind` is then empty too. So is a port that is not a number from 1 to 65535 written without a leading zero, such as `:08443` or `:0`, as a URL reader reads the port as a number, so the text as written is not the host it connects to. A `channel` URL with such a port is not reported either |
 | `md5`, `sha256` | TEXT | The digests the record states, lowercase hexadecimal |
 | `linked_by` | TEXT | `conda` or `mamba`, see above |
+| `has_link_scripts` | INTEGER | 1 when the record's `files` list names the package's own pre-link, post-link or pre-unlink script, 0 when it names none, empty when the record has no `files` array, see above |
 | `environment_path` | TEXT | The environment's directory |
 | `source` | TEXT | `home_location`, `environments_list`, `project` or `system_location` |
 | `source_file` | TEXT | `conda-meta/<name>-<version>-<build>.json`, relative to `environment_path` |
@@ -208,6 +227,14 @@ Packages that are not Python, in every environment:
 SELECT user, environment_path, package_name, version, channel
 FROM conda_packages
 WHERE scan_complete = 1 AND package_name IN ('openssl', 'libcurl', 'cuda-version', 'nodejs');
+```
+
+Packages whose record lists a pre-link, post-link or pre-unlink script, which conda and mamba run when they link or unlink the package:
+
+```sql
+SELECT user, environment_path, package_name, version, channel, linked_by
+FROM conda_packages
+WHERE has_link_scripts = 1;
 ```
 
 Packages downloaded from a host other than the two public ones, which leaves out a private channel on anaconda.org, as its packages download from `conda.anaconda.org` too:

@@ -68,6 +68,12 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		// establishes which tool last linked this exact package, and empty when it does not,
 		// which includes every package in a pixi environment. See the table README for the rule.
 		table.TextColumn("linked_by"),
+		// 1 when the record's files list names a pre-link, post-link or pre-unlink script for the
+		// package, `bin/.<name>-<action>.sh` or `Scripts/.<name>-<action>.bat`, which conda and
+		// mamba run when they link or unlink it, 0 when the list was read and names none, and
+		// empty when the record has no list or one this table does not read. The scripts are not
+		// opened. See the table README.
+		table.IntegerColumn("has_link_scripts"),
 		// The environment's directory, its prefix.
 		table.TextColumn("environment_path"),
 		// How the environment was found: environments_list for a prefix
@@ -179,6 +185,8 @@ type condaEntry struct {
 	URLKind, URLHost string
 	MD5, SHA256      string
 	LinkedBy         string
+	// LinkScripts is "1" or "0", or "" when the record's file list was not read, see linkScripts.
+	LinkScripts string
 	// Environment is the environment's prefix, and Source how it was found.
 	Environment, Source string
 	// RecordFile is the record's name in conda-meta.
@@ -203,6 +211,8 @@ var (
 		sourceProject: {}, sourceSystemLocation: {}}
 	allowedKinds    = map[string]struct{}{kindRemote: {}, kindLocal: {}}
 	allowedLinkedBy = map[string]struct{}{linkedByConda: {}, linkedByMamba: {}}
+	// allowedLinkScripts is has_link_scripts' values, see linkScripts.
+	allowedLinkScripts = map[string]struct{}{"0": {}, "1": {}}
 )
 
 // publish converts a row to the strings osquery receives, applying each column's rule.
@@ -250,6 +260,7 @@ func publish(r row) map[string]string {
 		published["sha256"] = entry.SHA256
 	}
 	published["linked_by"] = projectscan.ClosedValue(entry.LinkedBy, allowedLinkedBy)
+	published["has_link_scripts"] = projectscan.ClosedValue(entry.LinkScripts, allowedLinkScripts)
 	published["environment_path"] = projectscan.PublishedPath(entry.Environment, r.Home)
 	published["source"] = projectscan.ClosedValue(entry.Source, allowedSources)
 	return published

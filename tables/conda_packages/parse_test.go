@@ -44,15 +44,15 @@ func record(members map[string]string) string {
 
 const opensslFile = "openssl-3.4.0-h39f12f2_0.json"
 
-// TestParseRecordListsAPackage: a record conda writes is listed with every column it reports, and
-// its auth, files and paths_data are not read.
+// TestParseRecordListsAPackage: a record conda writes is listed with every column it reports, its
+// files list is read only for link scripts, and its auth and paths_data are not read.
 func TestParseRecordListsAPackage(t *testing.T) {
 	got := parseRecord(opensslFile, []byte(record(nil)))
 	want := parsedRecord{entry: condaEntry{Name: "openssl", Version: "3.4.0", Build: "h39f12f2_0",
 		BuildNumber: "0", Channel: "https://conda.anaconda.org/conda-forge",
 		Subdir: "osx-arm64", URLKind: kindRemote, URLHost: "conda.anaconda.org",
 		MD5: "00112233445566778899aabbccddeeff", SHA256: strings.Repeat("00112233445566778899aabbccddeeff", 2),
-		RecordFile: opensslFile}}
+		RecordFile: opensslFile, LinkScripts: "0"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -1482,5 +1482,42 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 		"url": `"https://repo.example\uff1a443/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`})))
 	if outcomeOf(derived) != outcomeUndecided || !derived.channelMissing {
 		t.Errorf("url a missing channel is derived from: %+v, want undecided", derived)
+	}
+}
+
+// TestHasLinkScripts: a files list naming the package's own pre-link, post-link or pre-unlink
+// script, in the macOS and Linux or the Windows form, any case, or with backslashes or escapes,
+// gives 1, one naming none, another package's script or a post-unlink script gives 0, and no list,
+// or a files object, gives no value.
+func TestHasLinkScripts(t *testing.T) {
+	for files, want := range map[string]string{
+		`["bin/openssl", "bin/.openssl-post-link.sh"]`:                    "1",
+		`["bin/.openssl-pre-link.sh"]`:                                    "1",
+		`["bin/.openssl-pre-unlink.sh"]`:                                  "1",
+		`["Scripts/.openssl-post-link.bat"]`:                              "1",
+		`["Scripts\\.openssl-pre-unlink.bat"]`:                            "1",
+		`["bin/.OpenSSL-Post-Link.SH"]`:                                   "1",
+		`["bin/.openssl-post-link\u002esh"]`:                              "1",
+		`["bin/openssl"]`:                                                 "0",
+		`[]`:                                                              "0",
+		`["bin/.libssl-post-link.sh"]`:                                    "0",
+		`["bin/.openssl-post-unlink.sh"]`:                                 "0",
+		`["lib/bin/.openssl-post-link.sh"]`:                               "0",
+		`["bin/.openssl-post-link.bat", "Scripts/.openssl-post-link.sh"]`: "0",
+		`{"bin/.openssl-post-link.sh": 1}`:                                "",
+		``:                                                                "",
+	} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"files": files})))
+		if got.outcome != recordListed || got.entry.LinkScripts != want {
+			t.Errorf("files %s: outcome %d, has_link_scripts %q, want listed with %q", files, got.outcome,
+				got.entry.LinkScripts, want)
+		}
+	}
+	// publish reports only 0 or 1.
+	for value, want := range map[string]string{"1": "1", "0": "0", "": "", "2": "", "true": ""} {
+		entry := condaEntry{Name: "openssl", Version: "3.4.0", Build: "0", LinkScripts: value}
+		if got := publish(row{Entry: entry})["has_link_scripts"]; got != want {
+			t.Errorf("published %q as %q, want %q", value, got, want)
+		}
 	}
 }
