@@ -2407,10 +2407,27 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 	declare(manifest, relationshipDirectRoot, true)
 	own := make([]bool, len(packages))
 	known := len(members) > 0 || len(declared) > 0 || len(uncertain) > 0
+	// uv's `Lock::root` takes the first of several packages that may be the root, in its sorted
+	// order, and the project the file is for decides which one an install uses, so with more
+	// than one, each one's declarations are kept as contested, and what they would raise is
+	// withheld and counted.
+	roots := 0
+	for _, read := range packages {
+		if root, _ := uvOwnership(read, members); root {
+			roots++
+		}
+	}
 	for index, read := range packages {
 		var root bool
 		root, own[index] = uvOwnership(read, members)
 		switch {
+		case root && roots > 1:
+			contested := slices.Clone(read.sections)
+			for each := range contested {
+				contested[each].contested = true
+			}
+			declare(contested, relationshipDirectRoot, false)
+			known = true
 		case root:
 			declare(read.sections, relationshipDirectRoot, false)
 			known = true

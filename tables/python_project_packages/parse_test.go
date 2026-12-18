@@ -851,6 +851,34 @@ func TestUVDegenerateDirectURLs(t *testing.T) {
 	}
 }
 
+// TestUVCompetingImplicitRoots: with two packages at `virtual = "."`, uv's `Lock::root` takes the
+// first in its sorted order and the project the file is for decides which an install uses, so
+// neither one's dependencies are reported as direct_root, and each withheld relationship is
+// counted. One root keeps its direct dependencies (CodeRabbit).
+func TestUVCompetingImplicitRoots(t *testing.T) {
+	root := func(name, dependency string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+			"dependencies = [{ name = \"" + dependency + "\" }]\n\n"
+	}
+	both := parseUV([]byte(uvLock(root("app", "alpha"), root("tools", "bravo"),
+		uvRegistry("alpha", "1.0"), uvRegistry("bravo", "1.0"))))
+	for _, key := range []string{"alpha@1.0", "bravo@1.0"} {
+		if entry, listed := byName(both)[key]; !listed || entry.Relationship != "" {
+			t.Errorf("two roots, %s: relationship %q (listed %v), want listed with none: %+v", key,
+				entry.Relationship, listed, both)
+		}
+	}
+	if both.Malformed || both.DroppedValues != 2 {
+		t.Errorf("two roots: %d dropped values (malformed %v), want 2", both.DroppedValues, both.Malformed)
+	}
+	one := parseUV([]byte(uvLock(root("app", "alpha"), uvRegistry("alpha", "1.0"))))
+	if entry, listed := byName(one)["alpha@1.0"]; !listed || entry.Relationship != relationshipDirectRoot ||
+		one.DroppedValues != 0 {
+		t.Errorf("one root: relationship %q (listed %v), %d dropped, want direct_root and none",
+			entry.Relationship, listed, one.DroppedValues)
+	}
+}
+
 // TestUVGitDependencyNeedsGitCandidate: a dependency on a git URL this table does not serialize is
 // unsure only when a git package of its name and version exists, as no spelling of a git URL
 // names a registry package.
