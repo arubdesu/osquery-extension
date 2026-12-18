@@ -545,12 +545,12 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 // absent. It is empty, with finding set, when none is there and one could not be looked for, as a
 // symbolic link this scan does not follow, which RubyGems' File.exist? follows, or an entry that
 // could not be opened, and empty with stopped set when the budget ran out before every one was
-// looked in.
+// looked in, with finding kept when an earlier look could not be made.
 func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string,
 	finding *projectscan.Warning, stopped bool) {
 	for _, dir := range dirs {
 		if !reader.cont() {
-			return "", nil, true
+			return "", finding, true
 		}
 		there, err := entryAt(reader.base, filepath.Join(dir, fullName, buildComplete))
 		if there {

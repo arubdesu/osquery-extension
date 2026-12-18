@@ -675,6 +675,33 @@ func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
 	}
 }
 
+// TestABuildMarkerFailureIsKeptWhenTheBudgetRunsOut: a build marker that could not be looked for
+// in the first extension directory is still reported when the budget runs out before the next.
+func TestABuildMarkerFailureIsKeptWhenTheBudgetRunsOut(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	first := filepath.Join("ext", "arm64-darwin-24", "3.3.0")
+	second := filepath.Join("ext", "arm64-darwin-24", "3.4.0")
+	for _, dir := range []string{first, second} {
+		if err := os.MkdirAll(filepath.Join(home, dir, "sqlite3-2.0.0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(t.TempDir(), "marker")
+	testutil.WriteFile(t, target, "")
+	if err := os.Symlink(target, filepath.Join(home, first, "sqlite3-2.0.0", buildComplete)); err != nil {
+		t.Fatal(err)
+	}
+	built, finding, stopped := extensionBuilt(homeReader(home, ownerID(), budgetOf(1)),
+		[]string{first, second}, "sqlite3-2.0.0")
+	if built != "" || !stopped || finding == nil || finding.Code != projectscan.WarnSourceLinkRefused {
+		t.Errorf("built %q, finding %+v, stopped %v, want the refused marker kept with the stop",
+			built, finding, stopped)
+	}
+}
+
 // TestRubyABISpecificationDirectoriesAreReported: a content-addressed gem's specification in
 // specifications/<Ruby ABI>, which RubyGems 4.1.2 reads for the Ruby of that ABI only, is not
 // read, and the directory's other gems are incomplete with a finding.
