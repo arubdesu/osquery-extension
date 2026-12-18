@@ -404,13 +404,7 @@ type source struct {
 // authority states do, the host, which ends at `:`, `/`, `?`, `#` or `\` and follows the last
 // `@` before them, is empty.
 func emptySpecialHost(location string) bool {
-	text := strings.Map(func(char rune) rune {
-		if char == '\t' || char == '\n' || char == '\r' {
-			return -1
-		}
-		return char
-	}, strings.TrimFunc(location, func(char rune) bool { return char <= ' ' }))
-	scheme, after, found := strings.Cut(text, ":")
+	scheme, after, found := strings.Cut(urlText(location), ":")
 	if !found || (!strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https")) {
 		return false
 	}
@@ -422,6 +416,17 @@ func emptySpecialHost(location string) bool {
 		after = after[at+1:]
 	}
 	return after == "" || after[0] == ':'
+}
+
+// urlText is a URL as rust-url reads it: with leading and trailing C0 controls and spaces
+// stripped, and tabs and newlines removed.
+func urlText(location string) string {
+	return strings.Map(func(char rune) rune {
+		if char == '\t' || char == '\n' || char == '\r' {
+			return -1
+		}
+		return char
+	}, strings.TrimFunc(location, func(char rune) bool { return char <= ' ' }))
 }
 
 // readSource reads a source string as Cargo does: the kind before the first `+`, and a URL after
@@ -439,11 +444,9 @@ func readSource(raw string) source {
 	default:
 		return source{Refused: true}
 	}
-	// rust-url strips leading and trailing C0 controls and spaces and removes tabs and newlines,
-	// so only a text with none of those and no scheme is certainly refused.
-	if !schemeRe.MatchString(text) && strings.IndexFunc(text, func(char rune) bool {
-		return char <= ' '
-	}) < 0 {
+	// rust-url parses a text with no scheme, once it strips leading and trailing C0 controls and
+	// spaces and removes tabs and newlines, as a relative URL, which it refuses with no base.
+	if !schemeRe.MatchString(urlText(text)) {
 		return source{Refused: true}
 	}
 	// Cargo parses the URL after the kind with Url::parse for every kind but sparse

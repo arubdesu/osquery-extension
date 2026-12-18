@@ -125,6 +125,21 @@ func TestAPathSourceWithAnEmptyHostIsRefused(t *testing.T) {
 	}
 }
 
+// TestASourceWithNoSchemeAfterItsSpacesIsRefused: rust-url removes only leading and trailing
+// spaces and C0 controls, tabs and newlines before it reads the scheme, so a URL with a space
+// inside and no scheme is a relative URL Cargo refuses, while a scheme after a removable space is
+// read.
+func TestASourceWithNoSchemeAfterItsSpacesIsRefused(t *testing.T) {
+	for source, malformed := range map[string]bool{"registry+relative index": true, "git+a b/c": true,
+		"registry+ https://example.com/index": false, "registry+\thttps://example.com/index": false} {
+		result := parseText(cargoLock("[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\nsource = " +
+			strconv.Quote(source) + "\n"))
+		if result.Malformed != malformed {
+			t.Errorf("%q: %+v, want malformed %v", source, result, malformed)
+		}
+	}
+}
+
 // TestSourceChecks: a password, a user other than git, a credential or an unexplained query is a
 // dropped value with the host still reported, and a URL outside the allowlist is listed with no
 // host and counted as unchecked.
