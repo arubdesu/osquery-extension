@@ -611,13 +611,19 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 // A value has_scheme does not read as a URL, such as one with an uppercase scheme, reaches
 // Channel.from_url too when is_path reads it as a path, through path_to_url, or when it has a
 // package extension, through a urlparse that puts `//` before it, and reaches urllib's urlsplit
-// otherwise, through split_platform. Such a value is undecided when it has a `%`, which
-// percent_decode may refuse, a `[` or `]`, which urlsplit refuses in a netloc, a non-ASCII
-// character, a tab, a carriage return or a line feed, or, when it contains `.conda` or `.tar.bz2`
-// in any case, a `:` other than the colon of a leading drive letter followed by `/` or `\`, the
-// only drive form is_path reads as a path (PATH_MATCH_REGEX in conda/common/path/__init__.py at
-// 26.11.0), as the port urlparse then reads may be one ParseResult.port refuses, such as
-// `example.com:65536/x.conda`, `C:65536/x.conda` or `a:b.conda`.
+// otherwise, through split_platform (Channel.from_value in conda/models/channel.py and
+// PATH_MATCH_REGEX in conda/common/path/__init__.py at 26.11.0). path_to_url turns `\` into `/`
+// and puts `file://` before the path, and split_anaconda_token then removes the first
+// `/t/<token>`, which can leave a port with no host, so `/t/tok:99999/a` is read as
+// `file://:99999/a`, which ParseResult.port or _read_channel_configuration refuses. Rather than
+// model each of those readings, such a value is decided only in two forms, an allowlist: a plain
+// name, see plainChannelName, which is neither a path is_path reads nor a package file and so is
+// read by from_channel_name, and a local path localChannel accepts, whose bytes leave no port,
+// escape or separator for conda to read. Any other value with no scheme is undecided, such as
+// `./x`, `..local`, `~/x`, `//server/share`, a backslash path, `file:x`, a package file name, a
+// `%`, a `[` or `]`, a non-ASCII character, a tab, a carriage return or a line feed, or a `:`
+// other than the colon of a leading drive letter, such as `example.com:65536/x.conda`,
+// `C:65536/x.conda`, `a:b.conda` or `/t/tok:99999/a`.
 //
 // Such a record is undecided rather than refused, as conda resolves a channel against its
 // configured channels before it is built.
@@ -627,15 +633,7 @@ func channelURLUndecided(value string) bool {
 	}
 	start := pyHasSchemeRe.FindStringIndex(value)
 	if start == nil {
-		if strings.ContainsAny(value, "%[]\t\r\n") || !asciiOnly(value) {
-			return true
-		}
-		lower := strings.ToLower(value)
-		colon := strings.LastIndexByte(value, ':')
-		drive := colon == 1 && windowsDrive(value) && len(value) > 2 &&
-			(value[2] == '/' || value[2] == '\\')
-		return (strings.Contains(lower, ".conda") || strings.Contains(lower, ".tar.bz2")) &&
-			colon >= 0 && !drive
+		return !plainChannelName(value) && !localChannel(value)
 	}
 	if stripped := pySplitAnacondaToken(value); pyHasSchemeRe.MatchString(stripped) {
 		value = stripped
@@ -680,6 +678,29 @@ func channelURLUndecided(value string) bool {
 		}
 	}
 	return percentDecodeRaises(path)
+}
+
+// plainChannelName reports whether a channel with no scheme is a plain name: ASCII letters,
+// digits, `_`, `-` and `/`, not starting with `/`, such as `conda-forge`, `pkgs/main` or
+// `conda-forge/`. is_path reads none of them as a path, as none starts with `.`, `~`, `/` or a
+// drive letter and a colon, none has a package extension, and none has a `:`, so urlparse reads
+// no scheme, netloc or port in it, and Channel.from_value reads it with from_channel_name, which
+// joins it to the channel alias (Channel.from_value and _get_channel_for_name in
+// conda/models/channel.py at 26.11.0). validChannel then decides whether it is reported.
+func plainChannelName(value string) bool {
+	if value == "" || value[0] == '/' {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		char := value[index]
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_', char == '-', char == '/':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // hasKnownSubdirSegment reports whether a segment after the first of rest, a URL after its scheme,

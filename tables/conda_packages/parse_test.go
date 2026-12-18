@@ -234,22 +234,12 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a host named t with a trailing slash": {map[string]string{"channel": `"https://t/"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a channel name that starts with file:": {map[string]string{"channel": `"file:conda-forge"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a channel name with a digit and a colon": {map[string]string{"channel": `"1:/evil"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a URL of the scheme c": {map[string]string{"channel": `"c://evil.example.com/chan"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a path with a URL in it": {map[string]string{"channel": `"/a://b"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a local absolute path": {map[string]string{"channel": `"/Users/alice/conda-bld"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 0},
-		"a local Windows drive path with backslashes": {map[string]string{"channel": `"C:\\Users\\alice\\conda-bld"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a local Windows drive path": {map[string]string{"channel": `"C:/Users/alice/conda-bld"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 0},
-		"a drive-relative path": {map[string]string{"channel": `"C:conda-bld"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a drive-relative file URL channel": {map[string]string{"channel": `"file:///C:conda-bld"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a local file URL channel with a drive": {map[string]string{"channel": `"file:///C:/conda-bld"`},
@@ -264,15 +254,11 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a file URL channel with backslashes": {map[string]string{"channel": `"file:///\\\\fileserver.corp\\share\\chan"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a UNC path with backslashes": {map[string]string{"channel": `"\\\\fileserver.corp\\share"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a repodata file in a URL": {map[string]string{"channel": `"https://example.com/mychan/repodata.json"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a repodata extension in the host": {map[string]string{"channel": `"https://foo.json/linux-64"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a msgpack repodata extension in the host": {map[string]string{"channel": `"https://foo.MSGPACK.ZST/"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a repodata file in a name": {map[string]string{"channel": `"mychan/linux-64/repodata.json"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a dot in a URL path segment": {map[string]string{"channel": `"https://example.com/v1.2/chan"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
@@ -314,8 +300,6 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a local channel with a query": {map[string]string{"channel": `"file:///?ref=x"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a local channel path with a fragment": {map[string]string{"channel": `"/home/alice/bld#x"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a channel name ending in a subdir": {map[string]string{"channel": `"conda-forge/linux-64"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a channel name with noarch inside": {map[string]string{"channel": `"corp/noarch/main"`},
@@ -326,35 +310,13 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.Channel == "corp/linuxtools" }, 0},
 		"a channel URL with a port": {map[string]string{"channel": `"https://conda.corp.example.com:8443/corp/main"`},
 			func(entry condaEntry) bool { return entry.Channel == "https://conda.corp.example.com:8443/corp/main" }, 0},
-		"a path is_path reads after ..": {map[string]string{"channel": `"..local"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a path is_path reads after .. with a segment": {map[string]string{"channel": `"..local/sub"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a path is_path reads after ./": {map[string]string{"channel": `"./local"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a path is_path reads after ~": {map[string]string{"channel": `"~local"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a UNC path starting with //": {map[string]string{"channel": `"//server/share"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a name starting with one dot": {map[string]string{"channel": `".local"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a name with .. inside": {map[string]string{"channel": `"corp..mirror"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a package file conda reads as a URL": {map[string]string{"channel": `"corp/openssl-3.4.0-0.conda"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a package file in uppercase": {map[string]string{"channel": `"corp/OPENSSL-3.4.0-0.TAR.BZ2"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a package file URL with a trailing slash": {map[string]string{"channel": `"https://example.com/pkg-1.0-0.conda/"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a package file URL with a subdir after it": {map[string]string{"channel": `"https://example.com/pkg-1.0-0.conda/linux-64"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a package file segment inside a name": {map[string]string{"channel": `"corp/pkg-1.0-0.Tar.Bz2/main"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a package extension in the host with a subdir": {map[string]string{"channel": `"https://foo.conda/linux-64"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a package extension in the host with a trailing slash": {map[string]string{"channel": `"https://foo.TAR.BZ2/"`},
-			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
-		"a package extension inside a segment": {map[string]string{"channel": `"corp/x.condarc/main"`},
 			func(entry condaEntry) bool { return entry.Channel == "" }, 1},
 		"a 4-slash file URL, a UNC share to conda": {map[string]string{"url": `"file:////fileserver.corp/share/x.conda"`},
 			func(entry condaEntry) bool { return entry.URLKind == "" && entry.URLHost == "" }, 1},
@@ -1497,8 +1459,10 @@ const condaCreated = "==> 2026-01-01 00:00:00 <==\n# cmd: /bin/conda create -n e
 // netloc and removes tabs and line ends before it splits, _checknetloc refuses a non-ASCII netloc
 // NFKC normalization gives a delimiter, and a value has_scheme does not read as a URL can still
 // reach Channel.from_url or urlsplit, so each such channel, schannel or url a missing channel is
-// derived from leaves the record undecided. A path, a backslash or a `:` with no package extension
-// stays only dropped, and an ASCII port stays reported.
+// derived from leaves the record undecided. A value with no scheme is decided only as a plain name
+// or a local path localChannel accepts, so any other, such as `/t/tok:99999/a`, which path_to_url
+// and split_anaconda_token read with a port and no host, is undecided too. A plain name and a local
+// path stay decided, and an ASCII port stays reported.
 func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 	for _, channel := range []string{`"https://user[1@example.com/conda-forge"`,
 		`"https://example.com/conda-forge/%F\nF"`, `"https://repo.example\uff1a443/conda-forge"`,
@@ -1523,7 +1487,15 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 		`"https://example.com/conda-forge/linux-64/foo.conda?x=%FF.conda#"`,
 		`"https://example.com/conda-forge/Linux-64;p?q#f"`,
 		// is_path reads a drive letter only with a separator after its colon.
-		`"C:65536/foo.conda"`, `"a:b.conda"`} {
+		`"C:65536/foo.conda"`, `"a:b.conda"`,
+		// path_to_url and split_anaconda_token can leave a port with no host.
+		`"/t/tok:99999/a?b"`, `"/t/tok:80/a?b"`, `"///t/tok:99999/a"`, `"/t\\tok:80\\a"`, `"../t/tok:99999/a"`,
+		// Any other value with no scheme that is neither a plain name nor a local path.
+		`"//server/share"`, `"\\\\fileserver.corp\\share"`, `"file:conda-forge"`, `"1:/evil"`,
+		`"C:conda-bld"`, `"C:\\Users\\alice\\conda-bld"`, `"/home/alice/bld#x"`, `".local"`,
+		`"corp..mirror"`, `"corp/x.condarc/main"`, `"corp/openssl-3.4.0-0.conda"`,
+		`"corp/OPENSSL-3.4.0-0.TAR.BZ2"`, `"corp/pkg-1.0-0.Tar.Bz2/main"`, `"..local/sub"`, `"..local"`,
+		`"./local"`, `"~local"`, `"/a://b"`, `"mychan/linux-64/repodata.json"`, `"./x"`} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
 		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
 			t.Errorf("channel %s: %+v, want listed undecided with no channel", channel, got)
@@ -1533,8 +1505,7 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 			t.Errorf("schannel %s: %+v, want undecided", channel, got)
 		}
 	}
-	for _, channel := range []string{`"file:conda-forge"`, `"/a://b"`, `"C:\\Users\\alice\\conda-bld"`,
-		`"./x"`, `"https://example.com/x?q=%FF/"`, `"https://example.com%FF/linux-64"`,
+	for _, channel := range []string{`"https://example.com/x?q=%FF/"`, `"https://example.com%FF/linux-64"`,
 		`"https://example.com%FF.conda/linux-64x"`} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
 		if outcomeOf(got) != recordListed || got.droppedValues == 0 {
@@ -1543,6 +1514,22 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 	}
 	if got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"https://repo.example:443/conda-forge"`}))); outcomeOf(got) != recordListed || got.entry.Channel != "https://repo.example:443/conda-forge" {
 		t.Errorf("an ASCII port: %+v, want the channel reported", got)
+	}
+	for _, channel := range []string{`"conda-forge/"`, `"corp//main"`, `"/home/alice/conda-bld"`,
+		`"C:/Users/alice/conda-bld"`, `"file:///t/tok/a"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != recordListed {
+			t.Errorf("channel %s: %+v, want listed decided", channel, got)
+		}
+	}
+	for _, members := range []map[string]string{
+		{"channel": "null", "url": `"/t/tok:99999/a"`},
+		{"subdir": "null", "url": `"/t/tok:80/a"`},
+	} {
+		got := parseRecord(opensslFile, []byte(record(members)))
+		if outcomeOf(got) != outcomeUndecided {
+			t.Errorf("url %s a missing value is derived from: %+v, want undecided", members["url"], got)
+		}
 	}
 	derived := parseRecord(opensslFile, []byte(record(map[string]string{"channel": "",
 		"url": `"https://repo.example\uff1a443/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`})))
