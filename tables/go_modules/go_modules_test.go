@@ -20,6 +20,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -1606,4 +1607,13 @@ func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
 	if len(want) != 0 {
 		t.Errorf("columns %v are missing", want)
 	}
+}
+
+// TestREADMECatalogMatchesSentences: the README promises that each warning publishes its
+// warnSentences sentence, which queries match with LIKE, so each catalog row's Sentence cell is
+// that sentence byte for byte and every code has a row. source_unusable needs none: it is the
+// shared scan's fallback for a parser that refuses a file without a finding, and parseFile
+// always gives one.
+func TestREADMECatalogMatchesSentences(t *testing.T) {
+	testutil.CheckSentenceCatalog(t, "README.md", warnSentences, projectscan.WarnSourceUnusable)
 }

@@ -34,6 +34,7 @@ go_test(
         "refusal_windows_test.go",
         "scan_test.go",
     ],
+    data = ["README.md"],
     embed = [":go_modules"],
     deps = [
         "//pkg/devclients",

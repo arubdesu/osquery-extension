@@ -10,6 +10,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
 // Every declared code has a sentence and a completeness classification.
@@ -414,4 +415,11 @@ func TestServerToRowListsEveryDroppedColumn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestREADMECatalogMatchesSentences: the README promises that each warning publishes its
+// warnSentences sentence, which queries match with LIKE, so each catalog row's Sentence cell is
+// that sentence byte for byte and every code has a row.
+func TestREADMECatalogMatchesSentences(t *testing.T) {
+	testutil.CheckSentenceCatalog(t, "README.md", warnSentences)
 }

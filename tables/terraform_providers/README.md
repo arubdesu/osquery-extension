@@ -107,7 +107,7 @@ A lock file Terraform writes passes these checks with two exceptions: a value pa
 
 ### Warning codes
 
-Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use; the column reports the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words, or on the `.terraform.lock.hcl:` prefix. Every warning row reads `scan_complete = 0`.
+Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use; the column reports the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words, or on the `.terraform.lock.hcl:` prefix. Each `Sentence` cell in the tables below is that sentence byte for byte, and a test, `TestREADMECatalogMatchesSentences`, fails when a cell differs from `warnSentences` or a code has no row. `source_unusable` has no row because this table's parser always says why it refused a file. Every warning row reads `scan_complete = 0`.
 
 **About the project's lock file.** `project_path` names the project, and the sentence starts with `.terraform.lock.hcl:` and a space. That project's provider rows read `scan_complete = 0`.
 

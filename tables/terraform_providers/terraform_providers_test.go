@@ -521,3 +521,12 @@ func TestPublicationRules(t *testing.T) {
 		t.Errorf("a project outside the home was reported as %q", got)
 	}
 }
+
+// TestREADMECatalogMatchesSentences: the README promises that each warning publishes its
+// warnSentences sentence, which queries match with LIKE, so each catalog row's Sentence cell is
+// that sentence byte for byte and every code has a row. source_unusable needs none: it is the
+// shared scan's fallback for a parser that refuses a file without a finding, and parseFile
+// always gives one.
+func TestREADMECatalogMatchesSentences(t *testing.T) {
+	testutil.CheckSentenceCatalog(t, "README.md", warnSentences, projectscan.WarnSourceUnusable)
+}

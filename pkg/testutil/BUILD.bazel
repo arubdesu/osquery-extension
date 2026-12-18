@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "account_unix.go",
         "account_windows.go",
+        "catalog.go",
         "files.go",
         "identities.go",
         "junction_windows.go",
