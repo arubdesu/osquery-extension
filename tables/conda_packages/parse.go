@@ -358,12 +358,14 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	}
 	if raw := wanted["url"]; !jsonNull(raw) {
 		kind, host, ok := "", "", false
-		// A url longer than any conda writes is not decoded or parsed, see maxLocationLen.
+		// conda derives an absent channel from the url, and an absent subdir as Channel(url).subdir
+		// (ChannelField and SubdirField in conda/models/records.py at 26.11.0), so for either the
+		// url is checked as a channel, see channelURLUndecided. A url longer than any conda writes
+		// is not decoded or parsed, see maxLocationLen.
 		if len(raw) <= maxLocationLen {
 			if location, isString := jsonString(raw); isString {
 				kind, host, ok = locationParts(location)
-				// conda derives an absent channel from the url, see channelURLUndecided.
-				if result.channelMissing && channelURLUndecided(location) {
+				if (result.channelMissing || result.subdirMissing) && channelURLUndecided(location) {
 					result.undecided = true
 				}
 			}

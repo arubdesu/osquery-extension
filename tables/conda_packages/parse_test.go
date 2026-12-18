@@ -843,6 +843,19 @@ func TestLocationPartsCopiesTheHost(t *testing.T) {
 	}
 }
 
+// TestAURLASubdirIsDerivedFromIsChecked: conda derives an absent subdir as Channel(url).subdir,
+// so a url conda may fail to build a channel from leaves a record with no subdir undecided, and
+// one with a subdir and a channel only dropped.
+func TestAURLASubdirIsDerivedFromIsChecked(t *testing.T) {
+	url := `"https://repo.example:65536/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"subdir": "", "url": url}))); outcomeOf(got) != outcomeUndecided || !got.subdirMissing {
+		t.Errorf("no subdir: %+v, want undecided", got)
+	}
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"url": url}))); outcomeOf(got) != recordListed {
+		t.Errorf("a subdir and a channel: %+v, want listed decided", got)
+	}
+}
+
 // TestALongChannelOrURLIsWithheld: a channel or url longer than maxLocationLen is not decoded or
 // parsed, and is withheld and counted, even in a form that is otherwise reported.
 func TestALongChannelOrURLIsWithheld(t *testing.T) {
