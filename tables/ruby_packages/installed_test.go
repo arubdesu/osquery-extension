@@ -620,9 +620,12 @@ func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege the test may not have")
 	}
+	linkedMarker := specDir + ": " + warnSentences[projectscan.WarnSourceLinkRefused]
+	linkedDir := specDir + ": " + warnSentences[warnGemDirLinkRefused] + " [count=1]"
 	for name, testCase := range map[string]struct {
-		layout func(t *testing.T, gemExtensions string)
-		built  string
+		layout  func(t *testing.T, gemExtensions string)
+		built   string
+		warning string
 	}{
 		"a linked marker": {func(t *testing.T, gemExtensions string) {
 			target := filepath.Join(t.TempDir(), "marker")
@@ -630,7 +633,7 @@ func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
 			if err := os.Symlink(target, filepath.Join(gemExtensions, buildComplete)); err != nil {
 				t.Fatal(err)
 			}
-		}, ""},
+		}, "", linkedMarker},
 		"a linked gem directory": {func(t *testing.T, gemExtensions string) {
 			target := t.TempDir()
 			testutil.WriteFile(t, filepath.Join(target, buildComplete), "")
@@ -640,12 +643,12 @@ func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
 			if err := os.Symlink(target, gemExtensions); err != nil {
 				t.Fatal(err)
 			}
-		}, ""},
+		}, "", linkedDir},
 		"a marker that is a directory": {func(t *testing.T, gemExtensions string) {
 			if err := os.Mkdir(filepath.Join(gemExtensions, buildComplete), 0o755); err != nil {
 				t.Fatal(err)
 			}
-		}, "1"},
+		}, "1", ""},
 	} {
 		home := filepath.Join(t.TempDir(), "alice")
 		gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
@@ -661,8 +664,8 @@ func TestABuildMarkerThatCannotBeLookedForIsNotReported(t *testing.T) {
 			t.Errorf("%s: installed = %v, want %v", name, got, want)
 		}
 		var wantWarnings []string
-		if testCase.built == "" {
-			wantWarnings = []string{specDir + ": " + warnSentences[projectscan.WarnSourceLinkRefused]}
+		if testCase.warning != "" {
+			wantWarnings = []string{testCase.warning}
 		}
 		if got := warnings(rows); !reflect.DeepEqual(got, wantWarnings) {
 			t.Errorf("%s: warnings = %v, want %v", name, got, wantWarnings)
@@ -726,9 +729,10 @@ func TestRubyABISpecificationDirectoriesAreReported(t *testing.T) {
 	}
 }
 
-// TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed: specifications, and a platform
-// directory in extensions, are each probed for where they are stored before they are listed, so
-// one on a network filesystem is a finding, with no gems from it, or extension_built NULL.
+// TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed: specifications, a platform directory
+// in extensions, and a gem's own directory below an API version directory, are each probed for
+// where they are stored before they are listed or a build marker is opened in them, so one on a
+// network filesystem is a finding, with no gems from it, or extension_built NULL.
 func TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
@@ -744,6 +748,8 @@ func TestADirectoryInAGemDirectoryStoredElsewhereIsNotListed(t *testing.T) {
 			[]string{"nokogiri@1.16.0 specifications " + gemDir + " "}},
 		"an API version directory": {filepath.Join(extensionsDir, "arm64-darwin-24", "3.4.0"),
 			[]string{"nokogiri@1.16.0 specifications " + gemDir + " "}},
+		"a gem's extension directory": {filepath.Join(extensionsDir, "arm64-darwin-24", "3.4.0",
+			"nokogiri-1.16.0-arm64-darwin"), []string{"nokogiri@1.16.0 specifications " + gemDir + " "}},
 	} {
 		probe := saved.ProbeProject
 		seams.ProbeProject = func(home, rel string) error {

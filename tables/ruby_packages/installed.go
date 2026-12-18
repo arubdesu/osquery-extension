@@ -571,18 +571,32 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 }
 
 // extensionBuilt looks for a gem's build marker in each extension directory, with the budget
-// checked before each look. It is checksumYes when one is there and checksumNo when each is
-// absent. It is empty, with finding set, when none is there and one could not be looked for, as a
-// symbolic link this scan does not follow, which RubyGems' File.exist? follows, or an entry that
-// could not be opened, and empty with stopped set when the budget ran out before every one was
-// looked in, with finding kept when an earlier look could not be made.
+// checked before each look. The gem's own directory there, `<full name>`, is probed for where it
+// is stored before the marker in it is opened, as every other directory the scan reads in is, so
+// an open never waits on a mount there, and one refused is a look that could not be made. It is
+// checksumYes when one is there and checksumNo when each is absent. It is empty, with finding set,
+// when none is there and one could not be looked for, as a directory stored where this scan does
+// not read, a symbolic link this scan does not follow, which RubyGems' File.exist? follows, or an
+// entry that could not be opened, and empty with stopped set when the budget ran out before every
+// one was looked in, with finding kept when an earlier look could not be made.
 func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string,
 	finding *projectscan.Warning, stopped bool) {
 	for _, dir := range dirs {
 		if !reader.cont() {
 			return "", finding, true
 		}
-		there, err := entryAt(reader.base, filepath.Join(dir, fullName, buildComplete))
+		gemExtensionDir := filepath.Join(dir, fullName)
+		read, refused, halted := reader.probe(gemExtensionDir)
+		if refused != nil && finding == nil {
+			finding = refused
+		}
+		if halted {
+			return "", finding, true
+		}
+		if !read {
+			continue
+		}
+		there, err := entryAt(reader.base, filepath.Join(gemExtensionDir, buildComplete))
 		if there {
 			return checksumYes, nil, false
 		}
