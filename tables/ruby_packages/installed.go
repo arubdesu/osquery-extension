@@ -739,7 +739,7 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 		}
 	}
 	if config.BundlePath != "" {
-		if rel, inside := bundlePathIn(project.Abs, config.BundlePath); inside {
+		if rel, inside := bundlePathIn(project.Abs, expandHome(config.BundlePath, scope.Home)); inside {
 			if !slices.Contains(bases, rel) {
 				bases = append(bases, rel)
 			}
@@ -810,11 +810,24 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 	return rows
 }
 
+// expandHome expands a BUNDLE_PATH of `~` alone or starting with `~/`, or `~\` on Windows, against
+// the account's home, as Pathname#expand_path expands it against the home of the account running
+// Bundler, here the one whose project it is. `~` and an account name are left as they are.
+func expandHome(bundlePath, home string) string {
+	if bundlePath == "~" {
+		return home
+	}
+	if len(bundlePath) > 1 && bundlePath[0] == '~' && os.IsPathSeparator(bundlePath[1]) {
+		return filepath.Join(home, filepath.FromSlash(bundlePath[2:]))
+	}
+	return bundlePath
+}
+
 // bundlePathIn resolves a BUNDLE_PATH as Bundler does, `Pathname#expand_path` against the project
-// root, and returns it relative to the root when it is inside it. A path starting with `~`, which
-// expand_path takes to a home, is outside, and so on Windows is one rooted at the current drive,
-// `\gems`, or relative to a drive's own directory, `C:gems`, which expand_path does not resolve
-// against the project root.
+// root, and returns it relative to the root when it is inside it. A path still starting with `~`
+// after expandHome, which expand_path takes to another account's home, is outside, and so on
+// Windows is one rooted at the current drive, `\gems`, or relative to a drive's own directory,
+// `C:gems`, which expand_path does not resolve against the project root.
 func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
 	if strings.HasPrefix(bundlePath, "~") {
 		return "", false

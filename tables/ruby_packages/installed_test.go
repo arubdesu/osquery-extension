@@ -885,3 +885,31 @@ func TestBuiltExtensionDirsChecksTheBudgetBeforeEachProbe(t *testing.T) {
 		t.Errorf("stopped %v, probed %v, want a stop before %s", stopped, probed, version)
 	}
 }
+
+// TestABundlePathInTheHomeStartingWithATilde: a BUNDLE_PATH starting with `~/` is expanded
+// against the account's home, so for a project at the home it is inside the project and read,
+// and for a project below the home one outside it is outside.
+func TestABundlePathInTheHomeStartingWithATilde(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for name, content := range map[string]string{gemfileFile: "", gemfileLockFile: minimalLock("rack", "3.0.0"),
+		bundleConfigFile: "---\nBUNDLE_PATH: ~/custom\n"} {
+		testutil.WriteFile(t, filepath.Join(home, name), content)
+	}
+	gemDir := filepath.Join(home, "custom", "ruby", "3.3.0")
+	installGem(t, gemDir, "rack", "3.0.0", "ruby", false, false)
+	claudeList(t, home, home)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got, want := installedRows(rows), []string{"rack@3.0.0 specifications " + gemDir + " "}; !reflect.DeepEqual(got, want) {
+		t.Errorf("installed = %v, want %v", got, want)
+	}
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v", got)
+	}
+	project := filepath.Join(home, "web")
+	testutil.WriteFile(t, filepath.Join(project, bundleConfigFile), "---\nBUNDLE_PATH: ~/custom\n")
+	claudeList(t, home, project)
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || !strings.HasPrefix(got[0], bundleConfigFile+": "+warnSentences[warnBundlePathOutside]) {
+		t.Errorf("warnings = %v, want the BUNDLE_PATH outside web", got)
+	}
+}
