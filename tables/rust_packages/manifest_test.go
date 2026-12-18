@@ -485,6 +485,38 @@ func TestExactDeclarationsStayOutOfTheEdgeScans(t *testing.T) {
 	}
 }
 
+// TestALiteralAfterAWildcardMustExist: the glob crate yields only paths that exist, so for
+// `groups/*/widget` a group with no widget directory is no member, while a widget directory with
+// no manifest, and a name that differs only in case, which a case-insensitive filesystem opens,
+// leave the workspace unresolved.
+func TestALiteralAfterAWildcardMustExist(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "1.0.0", "", "widget"), lockPackage("widget", "1.0.0", "", "serde"),
+		registryPackage("serde", "1.0.200"))
+	files := func(extra map[string]string) map[string]string {
+		project := map[string]string{
+			cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[workspace]\nmembers = [\"groups/*/widget\"]\n" +
+				"[dependencies]\nwidget = { path = \"groups/a/widget\" }\n",
+			"groups/a/widget/Cargo.toml": "[package]\nname = \"widget\"\nversion = \"1.0.0\"\n[dependencies]\nserde = \"1\"\n",
+			"groups/b/README.md":         "",
+		}
+		maps.Copy(project, extra)
+		return project
+	}
+	lock, got := related(t, lockData, memoryReader(files(nil), nil, 100))
+	if !lock.related || got["serde@1.0.200"] != "direct_workspace/prod" || len(lock.manifestFindings) != 0 {
+		t.Errorf("a group with no widget: related = %v, rows = %v, findings = %v, want related", lock.related, got,
+			lock.manifestFindings)
+	}
+	for name, extra := range map[string]map[string]string{
+		"a widget with no manifest": {"groups/b/widget/src/lib.rs": ""},
+		"a widget in another case":  {"groups/b/Widget/Cargo.toml": "[package]\nname = \"widget\"\nversion = \"1.0.0\"\n"},
+	} {
+		if lock, got := related(t, lockData, memoryReader(files(extra), nil, 100)); lock.related {
+			t.Errorf("%s: rows = %v, want unresolved", name, got)
+		}
+	}
+}
+
 // TestRelationshipEdgeCases: a member's edge to a workspace member counts with the name it
 // shares, so a renamed registry package of that name declared in another kind of table has no
 // type, a replaced dependency is not resolved, and relating thousands of renamed declarations

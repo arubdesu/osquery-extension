@@ -996,6 +996,14 @@ func (finder *memberFinder) expand(pattern string) ([]string, manifestVerdict, b
 	dirs := []string{"."}
 	wildcard := false
 	for component := range strings.SplitSeq(pattern, "/") {
+		if !strings.ContainsAny(component, "*?") && wildcard {
+			kept, verdict, stopped := finder.existing(dirs, component)
+			if stopped || verdict != manifestRead {
+				return nil, verdict, stopped
+			}
+			dirs = kept
+			continue
+		}
 		if !strings.ContainsAny(component, "*?") {
 			// Each join copies the path, so its bytes count toward the bound as glob steps do.
 			for index, dir := range dirs {
@@ -1010,16 +1018,9 @@ func (finder *memberFinder) expand(pattern string) ([]string, manifestVerdict, b
 		wildcard = true
 		var next []string
 		for _, dir := range dirs {
-			finder.listings++
-			if finder.listings > maxMemberListings {
-				return nil, manifestUnresolved, false
-			}
-			if !finder.reader.more() {
-				return nil, manifestRead, true
-			}
-			names, links, truncated, err := finder.reader.list(filepath.FromSlash(dir))
-			if err != nil || links > 0 || truncated {
-				return nil, manifestUnresolved, false
+			names, verdict, stopped := finder.listDir(dir)
+			if stopped || verdict != manifestRead {
+				return nil, verdict, stopped
 			}
 			for _, name := range names {
 				finder.globWork += (len(component) + 1) * (len(name) + 1)
@@ -1042,6 +1043,60 @@ func (finder *memberFinder) expand(pattern string) ([]string, manifestVerdict, b
 		return nil, manifestUnresolved, false
 	}
 	return dirs, manifestRead, false
+}
+
+// listDir lists the directories in dir, one of at most maxMemberListings for the workspace, after
+// the budget allows it. A link beside them, a listing past its cap or one that fails is
+// unresolved.
+func (finder *memberFinder) listDir(dir string) ([]string, manifestVerdict, bool) {
+	finder.listings++
+	if finder.listings > maxMemberListings {
+		return nil, manifestUnresolved, false
+	}
+	if !finder.reader.more() {
+		return nil, manifestRead, true
+	}
+	names, links, truncated, err := finder.reader.list(filepath.FromSlash(dir))
+	if err != nil || links > 0 || truncated {
+		return nil, manifestUnresolved, false
+	}
+	return names, manifestRead, false
+}
+
+// existing joins a literal component after a wildcard to each of dirs that has a directory of
+// that name, as the glob crate yields only paths that exist and Cargo keeps only directories
+// (members_paths), and drops the others. A listed name that differs from the component only in
+// case, which a case-insensitive filesystem opens as the component, or a component that is not
+// ASCII, which such a filesystem may also normalize, is unresolved when no name is the component
+// as written.
+func (finder *memberFinder) existing(dirs []string, component string) ([]string, manifestVerdict, bool) {
+	var kept []string
+	for _, dir := range dirs {
+		names, verdict, stopped := finder.listDir(dir)
+		if stopped || verdict != manifestRead {
+			return nil, verdict, stopped
+		}
+		found, folded := false, false
+		for _, name := range names {
+			finder.globWork += len(name) + 1
+			if finder.globWork > maxGlobWork {
+				return nil, manifestUnresolved, false
+			}
+			found = found || name == component
+			folded = folded || strings.EqualFold(name, component)
+		}
+		switch {
+		case found:
+			finder.globWork += len(dir) + len(component) + 1
+			if finder.globWork > maxGlobWork {
+				return nil, manifestUnresolved, false
+			}
+			kept = append(kept, joinSlash(dir, component))
+		case folded || !isASCII(component):
+			return nil, manifestUnresolved, false
+		}
+	}
+	return kept, manifestRead, false
 }
 
 // joinSlash joins a slash-separated directory and a name.
