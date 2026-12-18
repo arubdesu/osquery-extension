@@ -1169,7 +1169,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// another platform, which does not establish who linked this one.
 	// relinkUnconfirmed counts those whose last `+` line is followed by a revision of another
 	// tool, or of none established, which may have relinked them without a line.
-	versionUnknown, subdirContradicted, relinkUnconfirmed := 0, 0, 0
+	// lineAmbiguous counts those whose last `+` line has more than one `::`, which conda splits
+	// at the first and this table at the last.
+	versionUnknown, subdirContradicted, relinkUnconfirmed, lineAmbiguous := 0, 0, 0, 0
 	linkedBy := func(entry condaEntry) string {
 		switch {
 		case !pixi && !markerUndecided && historyRead:
@@ -1179,6 +1181,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			}
 			if history.relinkUnconfirmed[dist] {
 				relinkUnconfirmed++
+			}
+			if history.lineAmbiguous[dist] {
+				lineAmbiguous++
 			}
 			tool := history.linkedBy[dist]
 			// A record that states no subdir, absent, null or dropped, is contradicted by any line
@@ -1366,6 +1371,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnHistoryVersionUnknown, versionUnknown, historyFile},
 		{warnHistorySubdirContradicted, subdirContradicted, historyFile},
 		{warnHistoryRelinkUnconfirmed, relinkUnconfirmed, historyFile},
+		{warnHistoryLineAmbiguous, lineAmbiguous, historyFile},
 		{warnHistoryChanged, historyChanged, condaMetaDir},
 		{warnHistoryOlderThanRecord, historyOlder, condaMetaDir}} {
 		if counted.count > 0 {

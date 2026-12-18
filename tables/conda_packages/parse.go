@@ -767,8 +767,13 @@ type historyResult struct {
 	localChannel map[string]bool
 	// relinkUnconfirmed holds each dist whose last mention is a `+` line of a revision that
 	// established a tool, followed by a revision another tool wrote, or one whose tool is not
-	// established. Its linkedBy is "".
+	// established, or a `+` line that may restate the environment after a revision with no
+	// package line, see parseHistory. Its linkedBy is "".
 	relinkUnconfirmed map[string]bool
+	// lineAmbiguous holds each dist whose last mention is a `+` line with more than one `::`,
+	// which conda's dist_str_to_quad splits at the first and this table at the last. Its linkedBy
+	// is "".
+	lineAmbiguous map[string]bool
 }
 
 // pySpace is the whitespace Python's str.strip, str.split and a `\s` in a str pattern take, the
@@ -848,6 +853,11 @@ func parseHistory(data []byte) historyResult {
 		subdirStated bool
 		// local is a line whose channel is a local path, see localChannel.
 		local bool
+		// ambiguous is a line with more than one `::`.
+		ambiguous bool
+		// restated is a line about a dist that the state before its revision already held, which
+		// a revision restating the environment writes again, see replay.
+		restated bool
 	}
 	type revision struct {
 		cmd, version string
@@ -859,6 +869,9 @@ func parseHistory(data []byte) historyResult {
 		// a dist of the environment's whole state, see wholeState.
 		diff, state bool
 	}
+	// lastState is the last revision so far with a whole-state line, whose lines replaced the
+	// dists before it, or -1.
+	lastState := -1
 	var revisions []revision
 	mentions := make(map[string]mention)
 	// overflow is a history with more revisions or distinct dists than maxHistoryEntries, which
@@ -891,8 +904,10 @@ func parseHistory(data []byte) historyResult {
 				revisions[current].diff = true
 			} else {
 				revisions[current].state = true
+				lastState = current
 			}
 			subdir, subdirStated, local := "", false, false
+			ambiguous := strings.Count(dist, "::") > 1
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
 				subdir, subdirStated = historySubdir(dist[:cut])
 				// A local path ending in `/` or in a part that is, or looks like, a subdir, see
@@ -903,23 +918,33 @@ func parseHistory(data []byte) historyResult {
 					localChannel(dist[:cut])
 				dist = dist[cut+2:]
 			}
-			if _, seen := mentions[dist]; !seen && len(mentions) == maxHistoryEntries {
+			previous, seen := mentions[dist]
+			if !seen && len(mentions) == maxHistoryEntries {
 				overflow = true
 				return
 			}
+			restated := seen && previous.linked && previous.revision < current &&
+				previous.revision >= lastState
 			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
-				subdir: subdir, subdirStated: subdirStated, local: local}
+				subdir: subdir, subdirStated: subdirStated, local: local, ambiguous: ambiguous,
+				restated: restated}
 		}
 	})
 	// A command this table does not split leaves the whole history undecided, but only in a
 	// revision whose tool the command decides: libmamba's version marker decides a revision's
 	// tool whatever its command is, as libmamba writes the command and the version on lines of
 	// their own (History::add_entry in libmamba/src/core/history.cpp at mamba 2.10.0).
-	unsplit := false
+	// History.construct_states raises CondaHistoryError for a line that is neither a `+` nor a
+	// `-` line in a revision that has one (is_diff in conda/history.py at 26.11.0), and
+	// History.update then returns without writing a revision, so conda stops recording what it
+	// links in that environment, and no later revision, nor its absence, establishes anything. A
+	// revision mixing both forms leaves the whole history undecided.
+	unsplit, mixed := false, false
 	for _, entry := range revisions {
 		unsplit = unsplit || (entry.unsplit && entry.version != libmambaCondaVersion)
+		mixed = mixed || (entry.diff && entry.state)
 	}
-	if unsplit || overflow {
+	if unsplit || overflow || mixed {
 		return historyResult{undecided: true, linkedBy: map[string]string{},
 			versionUnknown: map[string]bool{}}
 	}
@@ -966,9 +991,24 @@ func parseHistory(data []byte) historyResult {
 			wholeState = index
 		}
 	}
+	// A revision with no package line is read by construct_states as an empty state, so the next
+	// revision conda's History.update writes is a `+` line for every dist the environment then
+	// holds (write_changes diffs against that empty state), and its `+` line for a dist the state
+	// before the empty revision already held restates it rather than records a link. Such a line
+	// does not establish who last linked the dist, and is withheld and counted as an unconfirmed
+	// relink. A `+` line for a dist that state did not hold is a new link and keeps its tool.
+	// libmamba writes the transaction's own links (History::add_entry in
+	// libmamba/src/core/history.cpp at mamba 2.10.0), so its revisions are not restatements.
+	replay := make([]bool, len(revisions))
+	for index := 1; index < len(revisions); index++ {
+		before := revisions[index-1]
+		replay[index] = !before.diff && !before.state &&
+			revisions[index].version != libmambaCondaVersion
+	}
 	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
 		versionUnknown: make(map[string]bool), subdir: make(map[string]string),
-		localChannel: make(map[string]bool), relinkUnconfirmed: make(map[string]bool)}
+		localChannel: make(map[string]bool), relinkUnconfirmed: make(map[string]bool),
+		lineAmbiguous: make(map[string]bool)}
 	for dist, last := range mentions {
 		if !last.linked || last.revision < wholeState {
 			continue
@@ -979,7 +1019,15 @@ func parseHistory(data []byte) historyResult {
 			if unknown[last.revision] {
 				result.versionUnknown[dist] = true
 			}
-			if tool != "" && later[last.revision] != laterNone && later[last.revision] != tool {
+			switch {
+			case tool == "":
+			case last.ambiguous:
+				// conda's dist_str_to_quad splits a dist at its first `::` (conda/models/dist.py
+				// at 26.11.0), and this table at its last, so the line may name another package.
+				result.lineAmbiguous[dist] = true
+				tool = ""
+			case replay[last.revision] && last.restated,
+				later[last.revision] != laterNone && later[last.revision] != tool:
 				result.relinkUnconfirmed[dist] = true
 				tool = ""
 			}
@@ -1047,9 +1095,10 @@ var condaVersionRe = regexp.MustCompile(`^[0-9]{1,9}(\.[0-9]{1,9})*((rc|a|b)[0-9
 
 // condaLocalVersionRe is a conda version with a PEP 440 local label, which a conda built from a
 // worktree with changes has: hatch-vcs's `dirty-tag` local scheme (pyproject.toml in conda at
-// 26.11.0) makes it `26.11.0+dirty`. write_head keeps the first three dot-separated parts, so the
-// label is kept only after three numbers, with an optional `rc<N>`, `a<N>` or `b<N>`, and only up
-// to its first dot, as in `24.1.2+gf` for `24.1.2+gf.123`. A development build's `.dev<N>` is
+// 26.11.0) makes it `26.11.0+dirty`. write_head keeps the first three dot-separated parts of the
+// whole version, so a label is written only after three numbers, with an optional `rc<N>`, `a<N>`
+// or `b<N>`, and the third part ends at the label's first dot, so `24.1.2+gf.123` is written as
+// `24.1.2+gf`. A development build's `.dev<N>` is
 // the fourth part, so its label is never written.
 var condaLocalVersionRe = regexp.MustCompile(`^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}((rc|a|b)[0-9]{1,9})?\+[0-9A-Za-z]{1,64}$`)
 

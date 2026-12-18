@@ -1881,3 +1881,22 @@ func TestAUTF16RecordLeavesItsEnvironmentIncomplete(t *testing.T) {
 		t.Errorf("packages %q, warnings %q, want %q and demo counted as undecided", got, warned, want)
 	}
 }
+
+// TestAHistoryLineWithTwoSeparatorsIsCounted: a `+` line with more than one `::` leaves the
+// package's linked_by empty and is counted at the history.
+func TestAHistoryLineWithTwoSeparatorsIsCounted(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "openssl", "3.4.0", "0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: conda install openssl\n# conda version: 26.11.0\n+weird::name::openssl-3.4.0-0\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), warnings(rows)
+	if len(got) != 1 || got[0] != "openssl@3.4.0 home_location  0" || len(warned) != 1 ||
+		!strings.HasPrefix(warned[0], historyFile+": ") || !strings.Contains(warned[0], "more than one ::") ||
+		!strings.HasSuffix(warned[0], "[count=1]") {
+		t.Errorf("packages %q, warnings %q, want openssl with no linked_by, incomplete and counted",
+			got, warned)
+	}
+}

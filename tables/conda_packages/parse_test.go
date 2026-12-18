@@ -1004,8 +1004,8 @@ func TestALibmambaRevisionWithANonASCIICommandIsMamba(t *testing.T) {
 // TestAWholeStateRevisionReplacesEarlierLinks: a revision of whole-state lines replaces the dists
 // before it, as History.construct_states does, so a package an earlier `+` line linked and the
 // whole state leaves out is not attributed, while a revision with no package line, a transaction
-// that changed no dist, keeps the earlier tool, and a revision mixing `+` lines with a dist line
-// is a diff.
+// that changed no dist, keeps the earlier tool, and a revision mixing `+` lines with a dist line,
+// which construct_states refuses, leaves the history undecided.
 func TestAWholeStateRevisionReplacesEarlierLinks(t *testing.T) {
 	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
 	for name, testCase := range map[string]struct {
@@ -1018,9 +1018,8 @@ func TestAWholeStateRevisionReplacesEarlierLinks(t *testing.T) {
 			map[string]string{"demo-1.0-0": linkedByConda}},
 		"a link after the whole state": {head + "zlib-1.3.1-0\n" + head + "+conda-forge/osx-arm64::demo-1.0-0\n",
 			map[string]string{"zlib-1.3.1-0": "", "demo-1.0-0": linkedByConda}},
-		"a mixed revision is a diff": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
-			"zlib-1.3.1-0\n+conda-forge/osx-arm64::xz-5.6.3-0\n",
-			map[string]string{"demo-1.0-0": linkedByConda, "zlib-1.3.1-0": "", "xz-5.6.3-0": linkedByConda}},
+		"a mixed revision is undecided": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
+			"zlib-1.3.1-0\n+conda-forge/osx-arm64::xz-5.6.3-0\n", map[string]string{}},
 	} {
 		got := parseHistory([]byte(testCase.history))
 		if !reflect.DeepEqual(got.linkedBy, testCase.want) {
@@ -1173,5 +1172,77 @@ func TestARecordJSONLoadsDecodesOtherwiseIsUndecided(t *testing.T) {
 		if got := parseRecord(opensslFile, []byte(data)); got.outcome != recordUnparsed {
 			t.Errorf("%s: outcome %d, want unparsed", name, got.outcome)
 		}
+	}
+}
+
+// TestAMixedRevisionLeavesTheHistoryUndecided: construct_states raises for a line without a `+`
+// or `-` in a revision that has one, and History.update then writes nothing more, so any revision
+// mixing both forms, in either order, leaves the whole history undecided.
+func TestAMixedRevisionLeavesTheHistoryUndecided(t *testing.T) {
+	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
+	for name, history := range map[string]string{
+		"a link then a state line": head + "+conda-forge/osx-arm64::demo-1.0-0\nother-1.0-0\n",
+		"a state line then a link": head + "other-1.0-0\n+conda-forge/osx-arm64::demo-1.0-0\n",
+		"an earlier mixed revision": head + "-x-1-0\nother-1.0-0\n" + head +
+			"+conda-forge/osx-arm64::demo-1.0-0\n",
+	} {
+		if got := parseHistory([]byte(history)); !got.undecided || len(got.linkedBy) != 0 {
+			t.Errorf("%s: %+v, want undecided", name, got)
+		}
+	}
+}
+
+// TestAHistoryLineWithTwoSeparatorsIsWithheld: conda splits a dist at its first `::` and this
+// table at its last, so a `+` line with more than one `::` withholds linked_by and is counted.
+func TestAHistoryLineWithTwoSeparatorsIsWithheld(t *testing.T) {
+	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
+	got := parseHistory([]byte(head + "+weird::name/noarch::openssl-3.0-0\n+conda-forge/noarch::zlib-1.3.1-0\n"))
+	if got.linkedBy["openssl-3.0-0"] != "" || !got.lineAmbiguous["openssl-3.0-0"] ||
+		got.linkedBy["zlib-1.3.1-0"] != linkedByConda || got.lineAmbiguous["zlib-1.3.1-0"] {
+		t.Errorf("got %+v, want openssl withheld and counted, zlib conda", got)
+	}
+	// A later line with one `::` attributes the package again.
+	again := parseHistory([]byte(head + "+a::b::openssl-3.0-0\n" + head + "-a::b::openssl-3.0-0\n" +
+		head + "+conda-forge::openssl-3.0-0\n"))
+	if again.linkedBy["openssl-3.0-0"] != linkedByConda || again.lineAmbiguous["openssl-3.0-0"] {
+		t.Errorf("a later plain line: %+v, want conda", again)
+	}
+}
+
+// TestALinkAfterAnEmptyRevisionMayBeARestatement: construct_states reads a revision with no
+// package line as an empty state, so conda's next revision writes a `+` line for every dist the
+// environment holds, and one for a dist the state before already held does not establish who
+// linked it. A dist that state did not hold is a new link, and a libmamba revision writes only
+// its own links.
+func TestALinkAfterAnEmptyRevisionMayBeARestatement(t *testing.T) {
+	conda := func(cmd string) string {
+		return "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda " + cmd + "\n# conda version: 26.11.0\n"
+	}
+	mamba := "==> 2026-12-01 10:00:00 <==\n# cmd: micromamba install demo\n# conda version: 3.8.0\n"
+	history := mamba + "+conda-forge/osx-arm64::demo-1.0-0\n" + conda("install --force-reinstall x") +
+		conda("install new") + "+conda-forge/osx-arm64::demo-1.0-0\n+conda-forge/osx-arm64::new-1.0-0\n"
+	got := parseHistory([]byte(history))
+	if got.linkedBy["demo-1.0-0"] != "" || !got.relinkUnconfirmed["demo-1.0-0"] ||
+		got.linkedBy["new-1.0-0"] != linkedByConda || got.relinkUnconfirmed["new-1.0-0"] {
+		t.Errorf("conda after an empty revision: %+v, want demo withheld and counted, new conda", got)
+	}
+	// A dist unlinked before the empty revision is not restated.
+	unlinked := parseHistory([]byte(conda("install demo") + "+conda-forge/osx-arm64::demo-1.0-0\n" +
+		conda("remove demo") + "-conda-forge/osx-arm64::demo-1.0-0\n" + conda("install --force-reinstall x") +
+		conda("install demo") + "+conda-forge/osx-arm64::demo-1.0-0\n"))
+	if unlinked.linkedBy["demo-1.0-0"] != linkedByConda || unlinked.relinkUnconfirmed["demo-1.0-0"] {
+		t.Errorf("a dist unlinked before the empty revision: %+v, want conda", unlinked)
+	}
+	// libmamba's revision after an empty one writes only its own links.
+	libmamba := parseHistory([]byte(mamba + "+conda-forge/osx-arm64::demo-1.0-0\n" + mamba + mamba +
+		"+conda-forge/osx-arm64::demo-1.0-0\n"))
+	if libmamba.linkedBy["demo-1.0-0"] != linkedByMamba || libmamba.relinkUnconfirmed["demo-1.0-0"] {
+		t.Errorf("libmamba after an empty revision: %+v, want mamba", libmamba)
+	}
+	// A `+` line with no empty revision before it is a link.
+	plain := parseHistory([]byte(conda("install demo") + "+conda-forge/osx-arm64::demo-1.0-0\n" +
+		conda("install demo") + "-conda-forge/osx-arm64::demo-1.0-0\n+conda-forge/osx-arm64::demo-1.0-0\n"))
+	if plain.linkedBy["demo-1.0-0"] != linkedByConda {
+		t.Errorf("a relink with no empty revision: %+v, want conda", plain)
 	}
 }
