@@ -829,6 +829,26 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 		var findings []dirFinding
 		var stopped bool
 		if baseRel != "." {
+			// A base that is a gem directory already read, named in another spelling, is
+			// skipped before it is listed, so its listings and their findings are not repeated.
+			if !scope.Continue() {
+				return rows
+			}
+			read, finding, halted := reader.probe(baseRel)
+			if finding != nil {
+				rows = append(rows, row{Entry: lockEntry{GemDir: filepath.Join(scope.Home, baseRel),
+					Installed: true}, Warning: *finding})
+			}
+			if halted {
+				return rows
+			}
+			if !read {
+				continue
+			}
+			if info, err := dirIdentity(scope.Home, baseRel); err == nil &&
+				slices.ContainsFunc(opened, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+				continue
+			}
 			dirs, findings, stopped = gemDirs(reader, baseRel, engineScope)
 		} else {
 			// The home itself, recorded as a project with a BUNDLE_PATH of its root, which

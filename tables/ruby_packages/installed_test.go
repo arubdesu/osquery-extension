@@ -1033,3 +1033,26 @@ func TestARegularFileNamedLikeARubyABIDirectoryIsNotOne(t *testing.T) {
 		t.Errorf("warnings = %v, want %v", got, want)
 	}
 }
+
+// TestAGemDirectoryNamedTwiceIsListedOnce: a BUNDLE_PATH that names vendor/bundle in another
+// case, on a volume that ignores case, is skipped before it is listed, so a finding from listing
+// it is reported once.
+func TestAGemDirectoryNamedTwiceIsListedOnce(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		bundleConfigFile: "---\nBUNDLE_PATH: Vendor/Bundle\n"})
+	base := filepath.Join(project, "vendor", "bundle")
+	installGem(t, filepath.Join(base, "ruby", "3.4.0"), "rack", "3.0.0", "ruby", false, false)
+	if _, err := os.Stat(filepath.Join(project, "Vendor", "Bundle")); err != nil {
+		t.Skip("this volume tells names apart by case")
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(base, "jruby")); err != nil {
+		t.Skip("symbolic links are not available: ", err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 {
+		t.Errorf("warnings = %v, want the link once", got)
+	}
+	if got := installedRows(rows); len(got) != 1 {
+		t.Errorf("installed = %v, want rack once", got)
+	}
+}
