@@ -1294,6 +1294,31 @@ func TestAHomeEnvironmentIsOpenedWithoutFollowingALink(t *testing.T) {
 	}
 }
 
+// TestARootEnvironmentReplacedByAFileIsReplaced: an environment read at its root, as a home is,
+// that is a regular file when it is opened again is replaced, as one below its root is, not a
+// not_regular read failure that keeps the identity of the directory moved away.
+func TestARootEnvironmentReplacedByAFileIsReplaced(t *testing.T) {
+	parent := t.TempDir()
+	for index, rel := range []string{".", "e"} {
+		root := filepath.Join(parent, "root"+strconv.Itoa(index))
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		first, err := directoryIdentity(root, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path, path+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, path, "x")
+		if replaced, failure := reopened(root, rel, first); !replaced || failure != nil {
+			t.Errorf("rel %q: replaced %v, failure %+v, want replaced", rel, replaced, failure)
+		}
+	}
+}
+
 // TestAnOpenedEnvironmentHasAKey: an environment directory opened beneath its root has a key, on
 // Windows its volume serial number and file index, so identities finds it in one lookup. The same
 // directory has the same key, another directory another, and the same directory recorded once

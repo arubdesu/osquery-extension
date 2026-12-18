@@ -1145,7 +1145,10 @@ func reopened(root, rel string, first directory) (replaced bool, failure *projec
 	switch {
 	case err == nil:
 		return !first.same(again), nil
-	case absent(err), fsscan.ClassifyError(err) == fsscan.ClassRefusedPath:
+	case absent(err), fsscan.ClassifyError(err) == fsscan.ClassRefusedPath,
+		errors.Is(err, fsscan.ErrNotRegular):
+		// openRootDir gives ErrNotRegular for a root that is no longer a directory, which
+		// OpenBeneath opens and directoryIdentity returns, so both are a replacement.
 		return true, nil
 	}
 	warning := readFailure(err, 0)
