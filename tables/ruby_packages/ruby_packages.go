@@ -12,9 +12,9 @@
 //
 // The lockfile is read as Bundler::LockfileParser reads it at Bundler 4.1.2, and a file Bundler
 // raises an error for lists nothing. An installed gem is read from the stub comment lines of its
-// gem specification, as Gem::StubSpecification reads them at RubyGems 4.1.2, and the Ruby code
-// below them is never read or run. A Gemfile, gems.rb and a project's own .gemspec are Ruby code
-// and are never read.
+// gem specification, as Gem::StubSpecification reads them at RubyGems 4.1.2. The file is loaded
+// into memory up to its size cap, and the Ruby code below the stub lines is never parsed or run.
+// A Gemfile, gems.rb and a project's own .gemspec are Ruby code and are never read.
 //
 // Credential handling. Every column has a value from a closed set, an integer, a value checked
 // against the RubyGems name, version, platform, host or checksum grammar, the account's name and

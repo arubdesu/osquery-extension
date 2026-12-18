@@ -133,7 +133,7 @@ A system directory is read with the owner of the directory listed in the table a
 
 ### How a gem specification is read
 
-A gem specification RubyGems installs is Ruby code with comment lines at the top that RubyGems reads instead of running the file, `Gem::StubSpecification#data` in rubygems/rubygems at tag v4.1.2. The table reads only those lines, exactly as that method does, and never reads or runs the Ruby below them:
+A gem specification RubyGems installs is Ruby code with comment lines at the top that RubyGems reads instead of running the file, `Gem::StubSpecification#data` in rubygems/rubygems at tag v4.1.2. The table loads the whole file into memory, up to the 1 MiB cap in "Size caps", and parses only those lines, exactly as that method reads them. The Ruby below them is never parsed or run:
 
 - The file is read as UTF-8. The first line is skipped, whatever it is.
 - The second line has to start with `# stub: `. It is `name version platform require_paths`, split on ASCII whitespace into at most four fields as Ruby's `String#split(" ", 4)` splits it.
