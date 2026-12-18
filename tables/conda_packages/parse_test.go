@@ -1050,21 +1050,23 @@ func TestAWholeStateRevisionReplacesEarlierLinks(t *testing.T) {
 	head := "==> 2026-12-01 10:00:00 <==\n# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
 	mamba := "==> 2026-12-01 10:00:00 <==\n# cmd: micromamba install demo\n# conda version: 3.8.0\n"
 	for name, testCase := range map[string]struct {
-		history string
-		want    map[string]string
+		history   string
+		want      map[string]string
+		undecided bool
 	}{
 		"a later whole state without demo": {condaCreated + head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
-			"conda-forge/osx-arm64::zlib-1.3.1-0\n", map[string]string{"zlib-1.3.1-0": ""}},
+			"conda-forge/osx-arm64::zlib-1.3.1-0\n", map[string]string{"zlib-1.3.1-0": ""}, false},
 		"a later revision with no package line": {condaCreated + mamba + "+conda-forge/osx-arm64::demo-1.0-0\n" + mamba,
-			map[string]string{"demo-1.0-0": linkedByMamba, "base0-1.0-0": ""}},
+			map[string]string{"demo-1.0-0": linkedByMamba, "base0-1.0-0": ""}, false},
 		"a link after the whole state": {condaCreated + head + "zlib-1.3.1-0\n" + mamba + "+conda-forge/osx-arm64::demo-1.0-0\n",
-			map[string]string{"zlib-1.3.1-0": "", "demo-1.0-0": linkedByMamba}},
+			map[string]string{"zlib-1.3.1-0": "", "demo-1.0-0": linkedByMamba}, false},
 		"a mixed revision is undecided": {head + "+conda-forge/osx-arm64::demo-1.0-0\n" + head +
-			"zlib-1.3.1-0\n+conda-forge/osx-arm64::xz-5.6.3-0\n", map[string]string{}},
+			"zlib-1.3.1-0\n+conda-forge/osx-arm64::xz-5.6.3-0\n", map[string]string{}, true},
 	} {
 		got := parseHistory([]byte(testCase.history))
-		if !reflect.DeepEqual(got.linkedBy, testCase.want) {
-			t.Errorf("%s: linked by %v, want %v", name, got.linkedBy, testCase.want)
+		if !reflect.DeepEqual(got.linkedBy, testCase.want) || got.undecided != testCase.undecided {
+			t.Errorf("%s: linked by %v, undecided %v, want %v, undecided %v", name, got.linkedBy, got.undecided,
+				testCase.want, testCase.undecided)
 		}
 	}
 }
