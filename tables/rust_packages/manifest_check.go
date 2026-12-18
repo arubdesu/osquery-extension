@@ -587,8 +587,10 @@ func (parser *cfgParser) expression(depth int) bool {
 				return parser.accept(')')
 			}
 		}
-	case "true", "false", "r":
-		// Boolean literals and raw identifiers are newer forms this table does not take.
+	case "true", "false":
+		// Boolean literals are a newer form this table does not take. A raw identifier such as
+		// `r#custom` reads as `r` and leaves `#custom`, which the caller's end check refuses, while
+		// a plain `r` is an ordinary identifier, as cargo-platform's Tokenizer reads it.
 		return false
 	}
 	if !parser.accept('=') {

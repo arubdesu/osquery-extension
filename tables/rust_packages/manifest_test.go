@@ -1496,7 +1496,8 @@ func TestADeclarationWithNoLockEdge(t *testing.T) {
 // list, a feature that lists itself, and a member inheriting `readme = false`. Features that reach
 // each other through others are complete, as Cargo's require_feature stops at one it has enabled.
 // `all()` and `any()` with no expression are complete, since cargo-platform's Parser::expr reads
-// them.
+// them, and so is a plain `r`, which its Tokenizer reads as an ordinary identifier, while
+// `r#custom` stays unresolved.
 func TestRound6ManifestNarrowing(t *testing.T) {
 	lockData := cargoLock(lockPackage("app", "0.1.0", "", "idna"), registryPackage("idna", "1.0.3"))
 	const pkg = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
@@ -1507,6 +1508,7 @@ func TestRound6ManifestNarrowing(t *testing.T) {
 		"build as a list alone": pkg + "build = [\"a.rs\"]\n" + dep,
 		"cfg(all(,))":           pkg + "[target.'cfg(all(,))'.dependencies]\nidna = \"1\"\n",
 		"cfg(any(unix,,))":      pkg + "[target.'cfg(any(unix,,))'.dependencies]\nidna = \"1\"\n",
+		"cfg(r#custom)":         pkg + "[target.'cfg(r#custom)'.dependencies]\nidna = \"1\"\n",
 		"a feature on itself":   pkg + "[features]\ndefault = [\"default\"]\n" + dep,
 		"inheriting readme = false": pkg + "readme.workspace = true\n" + dep +
 			"[workspace]\n[workspace.package]\nreadme = false\n",
@@ -1526,6 +1528,8 @@ func TestRound6ManifestNarrowing(t *testing.T) {
 		"cfg(any())":               pkg + "[target.'cfg(any())'.dependencies]\nidna = \"1\"\n",
 		"cfg(not(any()))":          pkg + "[target.'cfg(not(any()))'.dependencies]\nidna = \"1\"\n",
 		"cfg(any(unix, windows))":  pkg + "[target.'cfg(any(unix, windows))'.dependencies]\nidna = \"1\"\n",
+		"cfg(r)":                   pkg + "[target.'cfg(r)'.dependencies]\nidna = \"1\"\n",
+		"cfg(any(r, r = \"x\"))":   pkg + "[target.'cfg(any(r, r = \"x\"))'.dependencies]\nidna = \"1\"\n",
 		"features in a chain":      pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = []\n" + dep,
 		"a two-feature cycle":      pkg + "[features]\na = [\"b\"]\nb = [\"a\"]\n" + dep,
 		"a cycle past a feature":   pkg + "[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = [\"c\"]\nc = [\"a\"]\n" + dep,
