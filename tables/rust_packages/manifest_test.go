@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -458,10 +457,10 @@ func TestDeclarationsSelectOnePackageEach(t *testing.T) {
 }
 
 // TestExactDeclarationsStayOutOfTheEdgeScans: thousands of exact declarations of one package under
-// different names take time proportional to them, as the scans for each edge visit only the
+// different names take work proportional to them, as the scans for each edge visit only the
 // declarations that are not exact.
 func TestExactDeclarationsStayOutOfTheEdgeScans(t *testing.T) {
-	elapsed := func(count int) time.Duration {
+	work := func(count int) int {
 		deps := make([]manifestDep, 0, count)
 		records := make([]cargoRecord, 0, count)
 		edges := make([]int, 0, count)
@@ -473,16 +472,20 @@ func TestExactDeclarationsStayOutOfTheEdgeScans(t *testing.T) {
 			records = append(records, lock.records[0])
 			edges = append(edges, number)
 		}
-		start := time.Now()
+		total := 0
+		saved := matchWorkSeen
+		matchWorkSeen = func(work int) { total += work }
+		defer func() { matchWorkSeen = saved }()
 		if !declarationsMatch(deps, edges, records) {
 			t.Fatalf("%d exact declarations do not match", count)
 		}
-		return time.Since(start)
+		return total
 	}
-	elapsed(200)
-	small, large := elapsed(2000), elapsed(20000)
-	if large > 30*small+100*time.Millisecond {
-		t.Errorf("matching 20,000 exact declarations took %v, 2,000 took %v, want time proportional to them", large, small)
+	// Each edge has one exact declaration of its own, which the assignment visits once.
+	for _, count := range []int{2000, 20000} {
+		if got := work(count); got < count || got > 2*count {
+			t.Errorf("matching %d exact declarations took %d steps, want %d to %d", count, got, count, 2*count)
+		}
 	}
 }
 
@@ -554,7 +557,7 @@ func TestALiteralAfterAWildcardMustExist(t *testing.T) {
 // TestRelationshipEdgeCases: a member's edge to a workspace member counts with the name it
 // shares, so a renamed registry package of that name declared in another kind of table has no
 // type, a replaced dependency is not resolved, and relating thousands of renamed declarations
-// takes time proportional to them.
+// takes work proportional to them.
 func TestRelationshipEdgeCases(t *testing.T) {
 	memberAndRegistry := cargoLock(
 		lockPackage("app", "0.1.0", "", "util 0.1.0", "util 0.2.0 ("+cratesIO+")"),
@@ -609,7 +612,7 @@ func TestRelationshipEdgeCases(t *testing.T) {
 		t.Errorf("a root package with package.workspace: findings = %v, want unresolved", lock.manifestFindings)
 	}
 
-	elapsed := func(count int) time.Duration {
+	work := func(count int) int {
 		var manifest, edges, records strings.Builder
 		manifest.WriteString("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n")
 		for number := range count {
@@ -620,17 +623,20 @@ func TestRelationshipEdgeCases(t *testing.T) {
 		}
 		data := cargoLock("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n"+
 			edges.String()+"]\n\n", records.String())
-		start := time.Now()
+		total := 0
+		saved := matchWorkSeen
+		matchWorkSeen = func(work int) { total += work }
+		defer func() { matchWorkSeen = saved }()
 		lock, got := related(t, data, memoryReader(map[string]string{cargoManifestFile: manifest.String()}, nil, 100))
 		if !lock.related || len(got) != count || got["dep@1.0.0"] != "direct_root/prod" {
 			t.Fatalf("%d renamed declarations: related = %v, findings = %v", count, lock.related, lock.manifestFindings)
 		}
-		return time.Since(start)
+		return total
 	}
-	elapsed(500)
-	small, large := elapsed(1000), elapsed(8000)
-	if large > 20*small+50*time.Millisecond {
-		t.Errorf("relating 8,000 declarations took %v, 1,000 took %v, want time proportional to them", large, small)
+	for _, count := range []int{1000, 8000} {
+		if got := work(count); got < count || got > 2*count {
+			t.Errorf("relating %d declarations took %d steps, want %d to %d", count, got, count, 2*count)
+		}
 	}
 }
 

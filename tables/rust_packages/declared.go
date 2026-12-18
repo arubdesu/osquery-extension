@@ -10,6 +10,10 @@ import (
 // leaves the relationships unresolved.
 const maxMatchWork = 1 << 22
 
+// matchWorkSeen, when set, is given the work each declarationsMatch did, so a test can bound it
+// rather than the time it took.
+var matchWorkSeen func(work int)
+
 // cratesIOKey is crates.io's source key, the source Cargo writes in a lock file for a dependency
 // with no `path`, `git` or `registry` key.
 var cratesIOKey, _ = sourceKey(sourceRegistry, "https://github.com/rust-lang/crates.io-index")
@@ -53,6 +57,10 @@ func exactKey(name, source string, major, minor, patch uint64, pre []string) str
 // different names (aliasOf), which Cargo refuses ("depends on crate ... multiple times with
 // different names", Resolve::extern_crate_name_and_dep_name).
 func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) bool {
+	work := 0
+	if matchWorkSeen != nil {
+		defer func() { matchWorkSeen(work) }()
+	}
 	declarations := map[string][]declaration{}
 	// exactDeclarations is the declarations of each exact key, by their index in declarations,
 	// and nonExact the others of each name, so a scan over one name's declarations for an edge
@@ -114,7 +122,6 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 		exactEdges[item.exact] = true
 		edgesByName[record.name] = append(edgesByName[record.name], item)
 	}
-	work := 0
 	matches := func(item declaration, target edge) bool {
 		work++
 		return item.source == target.source && (item.version == "" || item.version == target.raw) &&
