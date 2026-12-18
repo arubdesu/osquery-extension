@@ -604,14 +604,15 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	data, err := fsscan.ReadBoundedUnder(home, manifestRel, probeReadOpts(MaxFileSize, owner))
 	if err != nil {
 		// The manifest is optional: a plugin laid out conventionally needs none, and most
-		// have one with no MCP key. A genuinely missing one is silent; anything else,
-		// a refused path included, is a manifest that exists and whose declarations are
-		// therefore unlisted.
+		// have one with no MCP key. A genuinely missing one is silent, and so is one under a
+		// .claude-plugin that is a file rather than a directory, which the client cannot load
+		// either. Anything else, a refused path included, is a manifest that exists and whose
+		// declarations are therefore unlisted.
 		//
 		// Its declarations are unknown, so it stands as one unread declaration after the root
 		// source: any of them may redefine a server the root .mcp.json declares, and the merge
 		// marks those servers.
-		if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+		if establishesAbsence(err) {
 			return nil, nil
 		}
 		return []manifestSource{{Unread: true}}, []warning{{

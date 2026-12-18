@@ -1854,6 +1854,36 @@ func TestAnUnreadableManifestShadowsTheRootServers(t *testing.T) {
 	}
 }
 
+// TestAFileNamedClaudePluginIsNoManifest: a regular file at .claude-plugin leaves no
+// .claude-plugin/plugin.json for the client to load, so the plugin has no manifest. The root
+// .mcp.json server's row is complete with no warning, and no plugin_manifest_unreadable row is
+// reported.
+func TestAFileNamedClaudePluginIsNoManifest(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{"mcpServers":{"srv":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin"), `{"name":"p"}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	var srv *Server
+	rows := discoverForTest("alice", home)
+	for i, row := range rows {
+		if row.ServerName == "srv" {
+			srv = &rows[i]
+		}
+		if row.Warning.Code == warnPluginManifestUnreadable {
+			t.Errorf("unexpected plugin_manifest_unreadable row: %+v", row)
+		}
+	}
+	if srv == nil {
+		t.Fatal("no srv row")
+	}
+	if !srv.ScanComplete || srv.Warning.Code != "" {
+		t.Errorf("srv scan_complete = %v, warning = %+v; want 1 and none", srv.ScanComplete, srv.Warning)
+	}
+}
+
 // TestAnOverCapRepeatOfAnEmptySourceDoesNotShadow: a declaration past the per-version cap that
 // repeats a file this version read and found to declare nothing cannot redefine an earlier
 // server, so the earlier server's row does not name plugin_declaration_shadowed. The truncation
