@@ -379,10 +379,21 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 			fetched.rev = ""
 			fetched.dropped++
 		}
-		if !scope.Continue() {
-			return nil, true
+		// The location is the one cloned only when the files show pre-commit's shallow clone and
+		// .git/config was not written after its fetch (configBeforeFetch).
+		origin, clean := location{}, false
+		if checkedOut != "" && checkedOut == commit {
+			unchanged, halted := configBeforeFetch(home, cloneRel, scope.Continue)
+			if halted {
+				return nil, true
+			}
+			if !scope.Continue() {
+				return nil, true
+			}
+			if unchanged {
+				origin, clean = readOrigin(home, owner, cloneRel)
+			}
 		}
-		origin, clean := readOrigin(home, owner, cloneRel)
 		entry.RepoKind, entry.RepoHost, entry.Rev, entry.Commit = origin.Kind, origin.Host,
 			fetched.rev, commit
 		if fetched.dropped > 0 {
@@ -673,6 +684,28 @@ func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
 	return fetchTime.Before(logTime), false
 }
 
+// configBeforeFetch reports whether .git/config was last modified no later than FETCH_HEAD.
+// `git remote add` writes it before pre-commit's fetch, and neither the fetch nor the checkout
+// writes it again, while `git remote set-url` or `git config` run later rewrites it with a new
+// modification time and leaves no other record, so the location it gives would not be the one
+// the commit checked out was fetched from. Equal times, which writes less than a tick apart can
+// give, pass. A time that cannot be read fails. proceed is called before each time is read, and
+// stopped is set when it returned false.
+func configBeforeFetch(home, cloneRel string, proceed func() bool) (unchanged, stopped bool) {
+	if !proceed() {
+		return false, true
+	}
+	configTime, ok := modTime(home, filepath.Join(cloneRel, gitConfigFile))
+	if !ok {
+		return false, false
+	}
+	if !proceed() {
+		return false, true
+	}
+	fetchTime, ok := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
+	return ok && !configTime.After(fetchTime), false
+}
+
 // modTime returns the modification time of a file, relative to the home, opened without
 // following a link and not read.
 func modTime(home, rel string) (time.Time, bool) {
@@ -728,7 +761,8 @@ func hasLocalRemote(home, owner, cloneRel string) bool {
 // git uses, or a value git would have quoted or escaped. git writes a value in quotes when it starts or ends
 // with a space or has `;` or `#`, and escapes `"`, `\`, a tab and a line feed (write_pair in
 // config.c), so a value with any of those, or with a quote, is withheld rather than unquoted. A
-// file that cannot be read withholds the location too.
+// file that cannot be read withholds the location too. cloneRows reads it only when the clone's files show pre-commit's
+// shallow clone and .git/config was not written after its fetch (configBeforeFetch).
 func readOrigin(home, owner, cloneRel string) (location, bool) {
 	data, err := fsscan.ReadProjectFile(home, cloneRel, gitConfigFile,
 		seams.ReadOpts(maxGitConfigSize, owner))
