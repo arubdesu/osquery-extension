@@ -1640,6 +1640,80 @@ func TestAContentsThatCannotBeOpenedLeavesTheInfoPlistUndecided(t *testing.T) {
 	}
 }
 
+// TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead: in a home, a bundle's Contents/Home, and
+// the Contents of a directory that may be its own home, can be mount points below the runtime
+// directory that was probed, so each is probed before it is read. One on a network filesystem the
+// home is not on is counted in java_folder_stored_elsewhere and nothing in it is read, while one
+// on the home's own storage, and a system folder's, is read wherever it is stored.
+func TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead(t *testing.T) {
+	elsewhere := projectscan.Warning{Code: warnFolderElsewhere, Class: fsscan.ClassNetworkFilesystem,
+		Count: 1}
+	gradle, mise := homeLocations("darwin")[1], homeLocations("darwin")[4]
+	for name, testCase := range map[string]struct {
+		loc location
+		// mounted is the path probed as a network mount, relative to the entry.
+		mounted string
+		// selfHome makes the entry its own home, as mise writes it, with an Info.plist in Contents.
+		selfHome      bool
+		home          bool
+		storage       fsscan.ErrClass
+		wantRuntime   bool
+		wantElsewhere bool
+	}{
+		"an IntelliJ bundle home": {loc: intellij, mounted: bundleHome, home: true,
+			wantElsewhere: true},
+		"a Gradle directory's own Contents/Home": {loc: gradle, mounted: bundleHome, home: true,
+			wantElsewhere: true},
+		"a Contents mount under a Contents/Home": {loc: intellij, mounted: "Contents", home: true,
+			wantElsewhere: true},
+		"the Contents of a directory that is its own home": {loc: mise, mounted: "Contents",
+			selfHome: true, home: true, wantRuntime: true, wantElsewhere: true},
+		"a bundle home on the home's own storage": {loc: intellij, mounted: bundleHome, home: true,
+			storage: fsscan.ClassNetworkFilesystem, wantRuntime: true},
+		"a bundle home in a system folder": {loc: intellij, mounted: bundleHome, wantRuntime: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := filepath.Join(t.TempDir(), "alice")
+			top := filepath.Join(base, testCase.loc.folder, "jdk-21")
+			if testCase.selfHome {
+				testutil.WriteFile(t, filepath.Join(top, releaseFile), zuluRelease)
+				testutil.WriteFile(t, filepath.Join(top, "Contents", plistFile),
+					`<plist version="1.0"><dict><key>CFBundleVersion</key><string>13</string></dict></plist>`)
+				if err := os.Symlink(top, filepath.Join(top, bundleHome)); err != nil {
+					t.Skipf("symlinks unavailable here: %v", err)
+				}
+			} else {
+				testutil.WriteFile(t, filepath.Join(top, bundleHome, releaseFile), zuluRelease)
+			}
+			mountRel, err := filepath.Rel(base, filepath.Join(top, testCase.mounted))
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := seams
+			t.Cleanup(func() { seams = saved })
+			// A probe of the mount point, or of a path in it, reports the mount's filesystem.
+			seams.ProbeProject = func(probeBase, rel string) error {
+				if rel == mountRel || strings.HasPrefix(rel, mountRel+string(filepath.Separator)) {
+					return fsscan.ErrNetworkFilesystem
+				}
+				return saved.ProbeProject(probeBase, rel)
+			}
+			rd := reader{base: base, home: testCase.home, storage: testCase.storage,
+				proceed: func() bool { return true }}
+			rows, _ := rd.read(testCase.loc)
+			want := btoi(testCase.wantRuntime) + btoi(testCase.wantElsewhere)
+			if len(rows) != want ||
+				(testCase.wantRuntime && (!rows[0].Entry.Found ||
+					rows[0].ScanComplete == testCase.wantElsewhere)) ||
+				(testCase.wantElsewhere && rows[want-1].Warning != elsewhere) ||
+				(testCase.selfHome && testCase.wantElsewhere && rows[0].Entry.BundleVersion != "") {
+				t.Errorf("rows %+v, want runtime %v, complete when nothing is elsewhere, and the "+
+					"finding %+v %v", rows, testCase.wantRuntime, elsewhere, testCase.wantElsewhere)
+			}
+		})
+	}
+}
+
 // TestARefusedOwnHomeBesideARuntimeInASubdirectoryIsCounted: in a nested location, an entry whose
 // own Contents/Home is a link elsewhere, beside a subdirectory with a runtime, has the link
 // counted and the runtime incomplete, as it is when the entry has no other runtime.

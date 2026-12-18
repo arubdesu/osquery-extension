@@ -210,9 +210,14 @@ func (rd reader) read(loc location) (rows []row, stopped bool) {
 		dropped += subDropped
 		keep(entryFindings)
 		for _, r := range found {
-			if r.Entry.Found {
+			switch {
+			case r.Entry.Found:
 				listed = append(listed, r)
-			} else {
+			// A home, or its Contents, stored elsewhere or that could not be opened is counted with
+			// the runtime directories.
+			case r.Warning.Code == warnFolderElsewhere || r.Warning.Code == warnFolderUnreadable:
+				keep([]projectscan.Warning{r.Warning})
+			default:
 				about = append(about, r)
 			}
 		}
@@ -1099,7 +1104,8 @@ func forwardsInto(entryPath, target string, dirs []string) bool {
 // a release file, or a directory on the way to it, that is a link the read refused. stopped
 // reports that the budget ran out: before the release file was read, which gives no row, or
 // before the Contents/Home link was looked up or the Info.plist read, which leaves the listed row
-// incomplete.
+// incomplete. In a home, a bundle home stored elsewhere, or that could not be opened, is done with
+// one row, the probe's finding, which read counts with the runtime directories.
 func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, stopped bool) {
 	javaHome := filepath.Join(rd.base, homeRel)
 	folderPath := filepath.Join(rd.base, loc.folder)
@@ -1109,6 +1115,18 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, 
 	}
 	if !rd.proceed() {
 		return nil, false, false, true
+	}
+	// A bundle home is below the runtime directory that was probed, and can be a mount point too,
+	// so in a home it is probed before its release file is read. One stored elsewhere, or that
+	// could not be opened, is there and not read: it is the folder's finding, and no other home of
+	// the entry is tried. A probe of the home reaches a mount at its Contents too.
+	bundled := filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents"
+	if rd.home && bundled {
+		if finding, absent := rd.probe(homeRel, false); absent {
+			return nil, false, false, false
+		} else if finding != nil {
+			return []row{about("", *finding)}, false, true, false
+		}
 	}
 	data, err := fsscan.ReadProjectFile(rd.base, homeRel, releaseFile,
 		seams.ReadOpts(maxReleaseSize, rd.owner))
@@ -1147,14 +1165,28 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, 
 	// there leaves the bundle columns empty, which is what the bundle states.
 	// A Contents/Home link that could not be looked up, such as one in a Contents that cannot be
 	// opened, leaves the Info.plist undecided, and is reported as an Info.plist not read.
+	// In a home, the Contents of a directory that may be its own home is probed before its
+	// Contents/Home link is looked up, as the home was, and one stored elsewhere is the folder's
+	// finding. One that could not be opened is left for the lookup, which reports it.
 	plistDir := ""
-	if filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents" {
+	if bundled {
 		plistDir = filepath.Dir(homeRel)
 	} else if stopped = !rd.proceed(); !stopped {
-		if itself, err := rd.homeIsItself(homeRel); err != nil {
-			findings = append(findings, about(plistFile, fileFailure(err, maxPlistSize)))
-		} else if itself {
-			plistDir = filepath.Join(homeRel, "Contents")
+		contents := filepath.Join(homeRel, "Contents")
+		var finding *projectscan.Warning
+		absent := false
+		if rd.home {
+			finding, absent = rd.probe(contents, false)
+		}
+		switch {
+		case finding != nil && finding.Code == warnFolderElsewhere:
+			findings = append(findings, about("", *finding))
+		case !absent:
+			if itself, err := rd.homeIsItself(homeRel); err != nil {
+				findings = append(findings, about(plistFile, fileFailure(err, maxPlistSize)))
+			} else if itself {
+				plistDir = contents
+			}
 		}
 	}
 	if plistDir != "" {
