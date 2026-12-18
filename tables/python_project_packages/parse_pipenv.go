@@ -69,6 +69,8 @@ type pipenvEntry struct {
 	// fileOptions is set when an entry of the category may add an option line to the
 	// requirements file pip reads the entry from (pipenvLineSplits).
 	fileOptions bool
+	// hashSign is set when a string of the entry's own line has a `#` (pipenvLineSplits).
+	hashSign bool
 	// valid is set when plette's `Package.validate` accepts the entry (pletteFieldsOK).
 	valid bool
 }
@@ -235,7 +237,12 @@ func parsePipenv(data []byte) parseResult {
 		noBinary[category] = pipenvNoBinary(entries, budget.recordsSpent)
 		prefetchNames[category] = pipenvPrefetchNames(entries, budget.recordsSpent)
 		// A record past the budget may split its line too.
-		splits := budget.recordsSpent || slices.ContainsFunc(entries, pipenvLineSplits)
+		// Once one line splits, every package of the category is withheld, so the rest are not
+		// read for their own `#`.
+		splits := budget.recordsSpent
+		for index := 0; index < len(entries) && !splits; index++ {
+			splits, entries[index].hashSign = pipenvLineSplits(entries[index])
+		}
 		for index := range entries {
 			entries[index].fileOptions = splits
 			if !pipenvHasAnyKey(entries[index].fields, "git", "svn", "hg", "bzr", "file", "path") {
@@ -874,24 +881,32 @@ var pipenvLineKeys = []string{"extras", "version", "markers", "os_markers", "has
 // `${` before it parses options (`preprocess` in pip/_internal/req/req_file.py), so a line may add
 // an option line such as `-i`, or join, hide or add a requirement line. Rather than follow each of
 // those, an entry is read as splitting when its name is blank, or its name, its text or a string
-// of pipenvLineKeys has a `#`, a `\`, a control character, a character outside ASCII or `${`,
-// starts with `-`, as a line that starts with `-` is an option line, or has a `;` outside
-// `markers` and `os_markers`, after which pip reads a marker.
-func pipenvLineSplits(entry pipenvEntry) bool {
+// of pipenvLineKeys has a `\`, a control character, a character outside ASCII or `${`, starts
+// with `-`, as a line that starts with `-` is an option line, has a `;` outside `markers` and
+// `os_markers`, after which pip reads a marker, or has a `#` at its start or after a space. pip
+// removes a comment only from a `#` at the start of a line or after white space (`COMMENT_RE` in
+// pip/_internal/req/req_file.py), so a `#` inside a string, such as a URL's `#sha256=` fragment,
+// stays part of its own line. The string's start may follow a space pipenv joins before it. It
+// also reports, in the same pass, whether any of those strings has a `#` anywhere, which pip may
+// read as the start of a URL's fragment or as the end of a reference, so it changes how pip reads
+// the entry's own line. Once a string splits the rest are not read, as the whole category is
+// then withheld.
+func pipenvLineSplits(entry pipenvEntry) (splits, hashed bool) {
 	if strings.TrimSpace(entry.name) == "" {
-		return true
+		return true, false
 	}
 	unsafe := func(semicolon bool) func(string) bool {
 		return func(text string) bool {
+			hashed = hashed || strings.Contains(text, "#")
 			return strings.HasPrefix(strings.TrimSpace(text), "-") || strings.Contains(text, "${") ||
+				strings.HasPrefix(text, "#") || strings.Contains(text, " #") ||
 				strings.ContainsFunc(text, func(char rune) bool {
-					return char < ' ' || char >= 0x7f || char == '#' || char == '\\' ||
-						(semicolon && char == ';')
+					return char < ' ' || char >= 0x7f || char == '\\' || (semicolon && char == ';')
 				})
 		}
 	}
 	if unsafe(true)(entry.name) || unsafe(true)(entry.text) {
-		return true
+		return true, hashed
 	}
 	for _, key := range pipenvLineKeys {
 		raw, present := entry.fields[key]
@@ -899,10 +914,10 @@ func pipenvLineSplits(entry pipenvEntry) bool {
 			continue
 		}
 		if found, ok := pipenvAnyString(raw, unsafe(key != "markers" && key != "os_markers")); !ok || found {
-			return true
+			return true, hashed
 		}
 	}
-	return false
+	return false, hashed
 }
 
 // pipenvInstallableExtensions is pipenv's INSTALLABLE_EXTENSIONS (pipenv/utils/constants.py).
@@ -1812,7 +1827,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	// When a line of the category may split, join or hide another line of the requirements file
 	// (pipenvLineSplits), pip may take any package of the category from elsewhere, whatever its
 	// source.
-	if entry.fileOptions {
+	// A `#` inside a string of the entry's own line, which pipenvLineSplits does not read as
+	// a comment, may still end its URL's path or its reference, so its own source is withheld.
+	if entry.fileOptions || entry.hashSign {
 		found.location, found.locationOK = resolution{}, false
 	}
 	gathered.add(found)

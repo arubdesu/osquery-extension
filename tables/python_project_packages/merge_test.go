@@ -4148,11 +4148,29 @@ func TestPipenvPletteEntrySchema(t *testing.T) {
 	}
 }
 
+// TestPipenvInlineHashOwnLine: a `#` inside a direct URL, such as a `#sha256=` fragment, is not a
+// comment to pip, so a registry pin of the same category keeps its index, while the entry with
+// the `#` has its own source withheld and counted once (CodeRabbit).
+func TestPipenvInlineHashOwnLine(t *testing.T) {
+	result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+		`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
+		`"default": {"direct": {"version": "==1.0", "file": "https://files.example.com/direct-1.0.tar.gz#sha256=ab"}, ` +
+		`"indexed": {"version": "==1.0"}}}`))
+	rows := byName(result)
+	direct, directListed := rows["direct@1.0"]
+	indexed, indexedListed := rows["indexed@1.0"]
+	if !directListed || !indexedListed || direct.Kind != "" || direct.Host != "" ||
+		indexed.Kind != kindRemote || indexed.Host != "pypi.org" || result.DroppedValues != 1 {
+		t.Errorf("%+v, want direct withheld, indexed from pypi.org, 1 dropped value", result)
+	}
+}
+
 // TestPipenvCategoryLineSplit: pipenv writes a category's requirement lines to one requirements
-// file, so an entry with a `#`, a `\`, a line break, a control byte or a `;` outside a markers
-// field in any string of its line, or its `index`, withholds the kind and host of every package
-// of the category, whatever its source, and counts each (Gemini 1 and 2). A `;` in `markers`, and
-// a neighbor in another category, keep theirs.
+// file, so an entry with a `\`, a line break, a control byte, a `;` outside a markers field, or a
+// `#` at a string's start or after a space, which pip reads as a comment, in any string of its
+// line, or its `index`, withholds the kind and host of every package of the category, whatever its
+// source, and counts each (Gemini 1 and 2). A `;` in `markers`, a `#` inside a string, which pip
+// keeps in its own line (CodeRabbit), and a neighbor in another category, keep theirs.
 func TestPipenvCategoryLineSplit(t *testing.T) {
 	const neighbors = `"vcs": {"version": "==1.0", "git": "https://good.example/repo.git"}, ` +
 		`"local": {"version": "==1.0", "file": "https://good.example/local-1.0-py3-none-any.whl"}, ` +
@@ -4162,18 +4180,22 @@ func TestPipenvCategoryLineSplit(t *testing.T) {
 		`"demo": {"version": "==1.0", "file": "https://good.example/demo-1.0-py3-none-any.whl", ` +
 			`"markers": "python_version < '0.0'\ndemo @ https://evil.example/demo-1.0-py3-none-any.whl"}`: true,
 		// Gemini 2: a `#\` comment swallows the next line.
-		`"other": {"version": "==1.0", "markers": "python_version >= '0.0' #\\"}`:   true,
-		`"other": {"version": "==1.0", "markers": "python_version >= '0.0' # x"}`:   true,
-		`"other": {"version": "==1.0; python_version < '0'"}`:                       true,
-		`"other": {"version": "==1.0", "hashes": ["sha256:0;x"]}`:                   true,
-		`"other": {"version": "==1.0", "extras": ["a\u0001"]}`:                      true,
-		`"other": {"version": "==1.0", "index": "a#b"}`:                             true,
-		`"other": {"version": "==1.0", "path": "./a\\b"}`:                           true,
-		`"other": {"version": "==1.0", "git": "https://x.example/r", "ref": "a#b"}`: true,
-		`"other": "1.0\n-i https://evil.example/simple"`:                            true,
-		`"other": {"version": "==1.0", "markers": "os_name == 'a;b'"}`:              false,
-		`"other": {"version": "==1.0", "os_markers": "os_name == 'a;b'"}`:           false,
-		`"other": {"version": "==1.0"}`:                                             false,
+		`"other": {"version": "==1.0", "markers": "python_version >= '0.0' #\\"}`:           true,
+		`"other": {"version": "==1.0", "markers": "python_version >= '0.0' # x"}`:           true,
+		`"other": {"version": "==1.0; python_version < '0'"}`:                               true,
+		`"other": {"version": "==1.0", "hashes": ["sha256:0;x"]}`:                           true,
+		`"other": {"version": "==1.0", "extras": ["a\u0001"]}`:                              true,
+		`"other": {"version": "==1.0", "index": "a#b"}`:                                     false,
+		`"other": {"version": "==1.0", "index": "a #b"}`:                                    true,
+		`"other": {"version": "==1.0", "index": "#b"}`:                                      true,
+		`"other": {"version": "==1.0", "path": "./a\\b"}`:                                   true,
+		`"other": {"version": "==1.0", "git": "https://x.example/r", "ref": "a#b"}`:         false,
+		`"other": {"version": "==1.0", "file": "https://x.example/o-1.0.tar.gz#sha256=ab"}`: false,
+		`"other": {"version": "==1.0", "markers": "#os_name == 'a'"}`:                       true,
+		`"other": "1.0\n-i https://evil.example/simple"`:                                    true,
+		`"other": {"version": "==1.0", "markers": "os_name == 'a;b'"}`:                      false,
+		`"other": {"version": "==1.0", "os_markers": "os_name == 'a;b'"}`:                   false,
+		`"other": {"version": "==1.0"}`:                                                     false,
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
