@@ -1929,6 +1929,13 @@ func TestATimeReadRefusesAHardLink(t *testing.T) {
 func TestCheckedModTimeRefusesWhatTheFirstReadRefuses(t *testing.T) {
 	root := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(root, "history"), "==> 2026-12-01 16:40:02 <==\n")
+	// A privileged owner passes the owner check for any account, so the fixture is given to the
+	// account running the test, as Windows makes the Administrators group the owner of a file an
+	// elevated administrator creates, and the refusal is asserted only when it is not privileged,
+	// which it stays when the test runs as LocalSystem or root.
+	if err := testutil.OwnAsTestAccount(root); err != nil {
+		t.Logf("the fixture keeps the owner Windows gave it: %v", err)
+	}
 	info, err := os.Stat(filepath.Join(root, "history"))
 	if err != nil {
 		t.Fatal(err)
@@ -1937,7 +1944,9 @@ func TestCheckedModTimeRefusesWhatTheFirstReadRefuses(t *testing.T) {
 	if _, err := checkedModTime(root, "history", "", content); err != nil {
 		t.Fatalf("a single link: %v, want a time", err)
 	}
-	if _, err := checkedModTime(root, "history", "4242424", content); !errors.Is(err, fsscan.ErrOwnerMismatch) {
+	if testutil.PrivilegedOwner(filepath.Join(root, "history")) {
+		t.Log("a privileged account owns the fixture, which passes the owner check, so the refusal is not asserted")
+	} else if _, err := checkedModTime(root, "history", "4242424", content); !errors.Is(err, fsscan.ErrOwnerMismatch) {
 		t.Errorf("another owner: %v, want %v", err, fsscan.ErrOwnerMismatch)
 	}
 	if _, err := checkedModTime(root, "history", "", contentOf([]byte("x"), info)); !errors.Is(err, errContentChanged) || timeRefusal(err) {
