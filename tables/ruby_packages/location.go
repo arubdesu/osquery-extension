@@ -20,10 +20,12 @@ func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked b
 	if len(remotes) == 0 {
 		return "", "", false, false
 	}
-	// Bundler adds each remote once (Source::Rubygems#add_remote), so a repeated one is one
-	// server.
+	// Bundler adds each remote once, after normalize_uri appends a slash to one that does not
+	// end with one (Source::Rubygems#add_remote and URINormalizer.normalize_suffix), so a remote
+	// repeated with or without the slash is one server.
 	var distinct []remoteValue
 	for _, remote := range remotes {
+		remote.text = normalizeSuffix(remote.text)
 		if !slices.Contains(distinct, remote) {
 			distinct = append(distinct, remote)
 		}
@@ -59,6 +61,42 @@ func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked b
 	}
 	return kind, host, dropped, unchecked
 }
+
+// normalizeSuffix is URINormalizer.normalize_suffix with its default trailing slash: a remote
+// that does not end with a slash has one appended.
+func normalizeSuffix(remote string) string {
+	if strings.HasSuffix(remote, "/") {
+		return remote
+	}
+	return remote + "/"
+}
+
+// uriRefused reports a GEM remote Gem::URI's RFC 3986 parser raises InvalidURIError for, by
+// characters alone: one that is not ASCII, or before the first `?` or `#` a character no part of
+// a URI before its query has, or after the first `#` one a fragment does not have, or a `%` not
+// before two hexadecimal digits in either (RFC3986_Parser#split at v4.1.2). A query takes any
+// character but `#`. It is checked on the remote normalize_uri parses, normalizeSuffix's.
+func uriRefused(remote string) bool {
+	for index := range len(remote) {
+		if remote[index] >= 0x80 {
+			return true
+		}
+	}
+	head, fragment, hasFragment := remote, "", false
+	if end := strings.IndexAny(remote, "?#"); end >= 0 {
+		head = remote[:end]
+		_, fragment, hasFragment = strings.Cut(remote[end:], "#")
+	}
+	return strings.Trim(head, uriHeadChars) != "" || !plainEscapes(head) ||
+		(hasFragment && (strings.Trim(fragment, uriFragmentChars) != "" || !plainEscapes(fragment)))
+}
+
+// uriHeadChars are the characters a URI's scheme, authority and path can have in Gem::URI's
+// RFC3986_URI, `[` and `]` of an IP literal among them, and uriFragmentChars a fragment's.
+const (
+	uriHeadChars     = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/%[]"
+	uriFragmentChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/?%"
+)
 
 // gitLocation reads a GIT section's remote: an http, https, ssh or git URL, or the scp-like
 // `user@host:path` git reads as ssh, in the allowlist, has its host, and a local repository, a
@@ -111,7 +149,7 @@ var (
 
 // plainURL reads a URL in the allowlist and returns its scheme and its host with the port, when it
 // has one. It is a lowercase scheme from schemes and `://`, optional user information before an
-// `@`, a user and, except for ssh, a password, of plainUserChars and not empty, a host of
+// `@`, except for git, a user and, except for ssh, a password, of plainUserChars and not empty, a host of
 // lowercase ASCII letters, digits, `-` and `.` whose last label starts with a letter and that
 // validHost accepts, so no `%`, IDNA label or IP address, a port with no leading zero that is not
 // the scheme's default, and a path of plainPathChars from a `/`, with no `//` and no dot segment,
@@ -142,7 +180,9 @@ func plainURL(location string, extras bool, schemes map[string]bool) (scheme, ho
 	}
 	if userinfo, after, hasUser := strings.Cut(authority, "@"); hasUser {
 		user, password, hasPassword := strings.Cut(userinfo, ":")
-		if user == "" || strings.Trim(user, plainUserChars) != "" || (hasPassword &&
+		// git's native transport passes the whole authority to the resolver, user information
+		// included (get_host_and_port in connect.c), so it is not the host's name.
+		if scheme == "git" || user == "" || strings.Trim(user, plainUserChars) != "" || (hasPassword &&
 			(password == "" || scheme == "ssh" || strings.Trim(password, plainUserChars) != "")) {
 			return "", "", false
 		}

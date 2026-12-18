@@ -191,6 +191,10 @@ func TestMalformedFiles(t *testing.T) {
 		"a GEM remote with no scheme":     {"GEM\n  remote: rubygems.org\n  specs:\n    rack (3.1.8)\n", 3},
 		"a GEM remote of true":            {"GEM\n  remote: true\n  specs:\n    rack (3.1.8)\n", 3},
 		"an https remote with no host":    {"GEM\n  remote: https:rubygems.org/\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM remote with a space":       {"GEM\n  remote: https://gems.example/te am\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM remote not ASCII":          {"GEM\n  remote: https://gems.example/\u00e9/\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM remote with a bad escape":  {"GEM\n  remote: https://gems.example/%zz/\n  specs:\n    rack (3.1.8)\n", 3},
+		"a GEM fragment with a space":     {"GEM\n  remote: https://gems.example/#a b\n  specs:\n    rack (3.1.8)\n", 3},
 		"an override Bundler refuses":     {spec + "OVERRIDES\n  rack, version: \">= 3\"\n", 7},
 		"an override requirement":         {spec + "OVERRIDES\n  \"rack\", version: \"bad\"\n", 7},
 		"an override indented three":      {spec + "OVERRIDES\n   \"rack\", version: \">= 3\"\n", 7},
@@ -385,6 +389,11 @@ func TestRemoteLocations(t *testing.T) {
 		"a Windows path":               {git(`C:\src\rack`), kindGit, "", 0, 1},
 		"a Windows path with slashes":  {git("c:/src/rack"), kindGit, "", 0, 1},
 		"one server twice":             {gem("https://example.org/", "https://example.org/"), kindRemote, "example.org", 0, 0},
+		"one server with and without a slash": {gem("https://gems.example/team", "https://gems.example/team/"),
+			kindRemote, "gems.example", 0, 0},
+		"a server with no slash":   {gem("https://gems.example"), kindRemote, "gems.example", 0, 0},
+		"git protocol with a user": {git("git://git@example.com/repo.git"), kindGit, "", 0, 1},
+		"a query with a space":     {gem("https://gems.example/?a b"), kindRemote, "", 1, 1},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if len(result.Entries) != 1 {

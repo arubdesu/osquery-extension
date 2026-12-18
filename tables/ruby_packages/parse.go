@@ -386,7 +386,7 @@ func optionLine(line string) bool {
 // buildSource is TYPES[@type].from_lock(@opts) at a `  specs:` line. A GEM remote goes through
 // Source::Rubygems#normalize_uri, which raises for a URI that is not absolute, or an http or https
 // one whose host is nil, so a remote with no scheme, or an http or https scheme with no `//` after
-// it, is malformed. One with `//` and an empty host, such as `https:///x`, has host "" and is read,
+// it, is malformed, and Gem::URI raises for one uriRefused reports, such as one with a space. One with `//` and an empty host, such as `https:///x`, has host "" and is read,
 // and the URL allowlist withholds its host. GIT and PATH read one remote as a string, which
 // Bundler always writes, and any other number, or `true` or `false`, is not read. A PATH remote
 // with a NUL raises in Pathname.new, a GIT remote with one in File.exist? in
@@ -411,7 +411,8 @@ func (parser *lockParser) buildSource() {
 		for _, remote := range source.remotes {
 			scheme, rest, hasScheme := cutScheme(remote.text)
 			lower := strings.ToLower(scheme)
-			if !hasScheme || ((lower == "http" || lower == "https") && !strings.HasPrefix(rest, "//")) {
+			if !hasScheme || ((lower == "http" || lower == "https") && !strings.HasPrefix(rest, "//")) ||
+				uriRefused(normalizeSuffix(remote.text)) {
 				parser.malformed()
 				return
 			}
