@@ -4403,3 +4403,20 @@ func TestPipenvRefusedPipfileRowPairing(t *testing.T) {
 		}
 	}
 }
+
+// TestUVURLSubdirectoryIdentitySeparate: a url source whose URL ends in a NUL and a name and one
+// with that name as its subdirectory are two packages in uv, which keeps the URL and the
+// subdirectory apart, so they are two entries (CodeRabbit).
+func TestUVURLSubdirectoryIdentitySeparate(t *testing.T) {
+	hash := "sha256:" + strings.Repeat("a", 64)
+	archive := func(source string) string {
+		return "[[package]]\nname = \"foo\"\nversion = \"1.0\"\nsource = { url = " + source +
+			" }\nsdist = { hash = \"" + hash + "\" }\n\n"
+	}
+	result := parseUV([]byte(uvLock(
+		archive(`"https://FILES.example.com/repo.tar.gz?x=1", subdirectory = "pkg"`),
+		archive(`"https://FILES.example.com/repo.tar.gz?x=1\u0000pkg"`))))
+	if result.Malformed || len(result.Entries) != 2 {
+		t.Errorf("%+v, want two entries", result)
+	}
+}

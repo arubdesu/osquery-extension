@@ -2551,9 +2551,11 @@ func uvLocation(read uvPackage) (resolution, bool, string) {
 		location.Kind = kindGit
 	case read.sourceKind == "url":
 		// uv fetches the archive at the URL as rust-url reads it. The subdirectory, after a NUL
-		// when present, tells apart packages built from one archive.
+		// when present, tells apart packages built from one archive, and the URL's length comes
+		// first, as a URL may itself end in a NUL and a subdirectory's name.
 		location, ok = remoteLocation(uvURLInput(read.sourceValue), nil)
-		identity += read.sourceSubdirectory
+		identity = strconv.Itoa(len(read.sourceValue)) + ":" + read.sourceValue +
+			read.sourceSubdirectory
 		// uv reads a `url` source as an archive at the URL, never as a repository
 		// (`Source::Direct` in crates/uv-lock/src/lock/mod.rs), so a `git+`, `git:`, `ssh:` or
 		// scp-like form, which remoteLocation reads as git, has no kind and no host, as another
