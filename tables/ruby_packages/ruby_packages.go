@@ -119,16 +119,39 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	userFilter, pathFilter := projectscan.Filters(queryContext)
 	deadline := time.Now().Add(fsscan.WalkTimeout())
 	found := scanner.DiscoverAll(ctx, clienter, userFilter, pathFilter)
-	// The system gem directories belong to no account and no project, so a query that names
-	// either does not read them.
-	if userFilter == nil && pathFilter == nil {
-		found = append(found, systemRows(ctx, deadline)...)
-	}
 	rows := make([]map[string]string, 0, len(found))
+	var used projectscan.Limits
 	for _, r := range found {
-		rows = append(rows, publish(r))
+		published := publish(r)
+		rows = append(rows, published)
+		if r.Entry.Listed() {
+			used.Rows++
+			used.Bytes += publishedBytes(published)
+		}
+	}
+	// The system gem directories belong to no account and no project, so a query that names
+	// either does not read them. They get what the accounts' rows leave of the query's caps.
+	if userFilter == nil && pathFilter == nil {
+		room := projectscan.Limits{Rows: collectCaps.Rows - used.Rows, Bytes: collectCaps.Bytes - used.Bytes}
+		for _, r := range systemRows(ctx, deadline, room) {
+			rows = append(rows, publish(r))
+		}
 	}
 	return rows, nil
+}
+
+// publishedBytes is what a published row takes in the output, measured as projectscan.RowBytes
+// measures it: two braces, a comma between columns, and each column's name and value at its
+// JSONWidth, with their quotes and a colon.
+func publishedBytes(published map[string]string) int {
+	total := 2
+	if len(published) > 1 {
+		total += len(published) - 1
+	}
+	for column, value := range published {
+		total += projectscan.JSONWidth(column) + projectscan.JSONWidth(value) + 5
+	}
+	return total
 }
 
 // The closed sets checked before a row is reported. Every value comes from a constant in this

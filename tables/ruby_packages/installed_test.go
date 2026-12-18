@@ -401,7 +401,7 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 	installGem(t, filepath.Join(root, "2.6.0"), "b", "1.0", "ruby", false, false)
 	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
 	maxSystemRows = 1
-	rows := systemRows(context.Background(), time.Now().Add(time.Minute))
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
 	if len(rows) != 2 || rows[0].ScanComplete || rows[1].Warning.Code != warnSystemRowsTruncated {
 		t.Errorf("rows past the cap = %+v", rows)
 	}
@@ -409,7 +409,7 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 	installGem(t, filepath.Join(cut, "2.6.0"), "a", "1.0", "ruby", false, false)
 	installGem(t, filepath.Join(cut, "2.6.0"), "b", "1.0", "ruby", false, false)
 	systemRoots = func() []systemRoot { return []systemRoot{{cut, []step{list(anyName)}}} }
-	rows = systemRows(context.Background(), time.Now().Add(time.Minute))
+	rows = systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
 	if len(rows) != 3 || rows[0].ScanComplete || rows[1].Warning.Code != warnGemDirNotReported ||
 		rows[2].Warning.Code != warnSystemRowsTruncated {
 		t.Errorf("rows past the cap in an unreported directory = %+v", rows)
@@ -427,6 +427,47 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 	for _, r := range published {
 		if r["scan_complete"] != "0" || r["gem_dir"] != "" {
 			t.Errorf("row %v", r)
+		}
+	}
+}
+
+// TestSystemRowsCountAgainstTheQueryCaps: the system gem directories get what the accounts' rows
+// leave of the query's row and byte caps, so with the account's one gem at either cap the system
+// gem is not listed, and a ruby_system_rows_truncated row reports the cap.
+func TestSystemRowsCountAgainstTheQueryCaps(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
+	}
+	saved := collectCaps
+	t.Cleanup(func() { systemRoots, collectCaps = func() []systemRoot { return nil }, saved })
+	root := filepath.Join(systemTempDir(t), "Gems")
+	installGem(t, filepath.Join(root, "2.6.0"), "json", "2.7.0", "ruby", false, false)
+	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
+	home, _ := projectWith(t, map[string]string{gemfileFile: "", gemfileLockFile: minimalLock("rack", "3.0.0")})
+	accountBytes := 0
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		if r["package_name"] == "rack" {
+			accountBytes = 2 + len(r) - 1
+			for column, value := range r {
+				accountBytes += projectscan.JSONWidth(column) + projectscan.JSONWidth(value) + 5
+			}
+		}
+	}
+	for name, testCase := range map[string]struct {
+		caps  projectscan.Limits
+		limit int
+	}{
+		"rows":  {projectscan.Limits{Rows: 1, Bytes: saved.Bytes}, 1},
+		"bytes": {projectscan.Limits{Rows: saved.Rows, Bytes: accountBytes + 10}, accountBytes + 10},
+	} {
+		collectCaps = testCase.caps
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := packages(rows); !reflect.DeepEqual(got, []string{"rack@3.0.0-ruby Gemfile.lock"}) {
+			t.Errorf("%s: packages = %v, want the account's rack only", name, got)
+		}
+		want := warnSentences[warnSystemRowsTruncated] + " [limit=" + strconv.Itoa(testCase.limit) + "]"
+		if got := warnings(rows); !slices.Contains(got, want) {
+			t.Errorf("%s: warnings = %v, want %q", name, got, want)
 		}
 	}
 }
@@ -738,7 +779,7 @@ func TestTheSystemScanChecksTheBudgetBeforeEachRoot(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	rows := systemRows(ctx, time.Now().Add(time.Minute))
+	rows := systemRows(ctx, time.Now().Add(time.Minute), collectCaps)
 	if len(rows) != 1 || rows[0].Warning.Code != warnSystemScanStopped {
 		t.Errorf("rows = %+v, want one ruby_system_scan_stopped", rows)
 	}

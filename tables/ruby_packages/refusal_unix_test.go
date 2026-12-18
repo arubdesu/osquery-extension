@@ -212,7 +212,7 @@ func TestAnUninspectableSystemDirectoryIsReported(t *testing.T) {
 	systemRoots = func() []systemRoot {
 		return []systemRoot{{root, []step{list(anyName)}}, {filepath.Join(systemTempDir(t), "absent"), []step{list(anyName)}}}
 	}
-	rows := systemRows(context.Background(), time.Now().Add(time.Minute))
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
 	if len(rows) != 1 || rows[0].Entry.GemDir != root || rows[0].Warning.Code == "" {
 		t.Errorf("rows = %+v, want one finding about %s", rows, root)
 	}
@@ -232,7 +232,7 @@ func TestASystemDirectoryBelowALinkIsRefused(t *testing.T) {
 	}
 	root := filepath.Join(alias, "lib", "ruby", "gems")
 	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
-	rows := systemRows(context.Background(), time.Now().Add(time.Minute))
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
 	if len(rows) != 1 || rows[0].Entry.Listed() || rows[0].Entry.GemDir != root ||
 		rows[0].Warning.Code != warnGemDirLinkRefused {
 		t.Errorf("rows = %+v, want one ruby_gem_dir_link_refused row about %s", rows, root)

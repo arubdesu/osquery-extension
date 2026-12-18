@@ -102,8 +102,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnBundlePathOutside: "the BUNDLE_PATH this project's .bundle/config sets is outside the " +
 		"project, which this table does not read for it, so gems installed there are not listed " +
 		"unless another gem directory this table reads is the same",
-	warnSystemRowsTruncated: "the system gem directories have more gem rows than this table " +
-		"returns, so gems past the limit are not listed",
+	warnSystemRowsTruncated: "the system gem directories have more gem rows, or bytes of them, " +
+		"than this table returns, alone or after the rows of the accounts read before them, so " +
+		"gems past the limit are not listed",
 	warnSystemScanStopped: "the query budget ran out or the query was cancelled while the system " +
 		"gem directories were read, so the gems of the directories not read are not listed",
 	warnGemDirNotReported: "a system gem directory's path has a component other than letters, " +

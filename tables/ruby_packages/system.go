@@ -88,15 +88,16 @@ func defaultSystemRoots() []systemRoot {
 var maxSystemRows = maxRows
 
 // systemRows lists the gems of the system gem directories, within the time budget the query
-// started with. A stop for the budget or a cancellation is a ruby_system_scan_stopped row, and
-// the rows of the directory it stopped in are incomplete, as are the kept rows of the directory
-// the row cap stopped in. A directory whose path gem_dir does not report has its rows incomplete
+// started with and room, what the accounts' rows left of the query's row and byte caps. A stop
+// for the budget or a cancellation is a ruby_system_scan_stopped row, and the rows of the
+// directory it stopped in are incomplete, as are the kept rows of the directory maxSystemRows or
+// room stopped in, which a ruby_system_rows_truncated row with the cap reached reports. A directory whose path gem_dir does not report has its rows incomplete
 // and a ruby_gem_dir_not_reported row. A system directory that could not be inspected, for
 // another reason than its absence, is a row about it.
-func systemRows(ctx context.Context, deadline time.Time) []row {
+func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits) []row {
 	cont := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
 	var rows []row
-	listed := 0
+	listed, size := 0, 0
 	for _, root := range systemRoots() {
 		if !cont() {
 			return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
@@ -131,7 +132,17 @@ func systemRows(ctx context.Context, deadline time.Time) []row {
 				r.Entry.SystemDir = true
 				r.ScanComplete = r.ScanComplete && !unreported
 				if r.Entry.Listed() {
-					if listed >= maxSystemRows {
+					bytes := publishedBytes(publish(r))
+					var limit int
+					switch {
+					case listed >= maxSystemRows:
+						limit = maxSystemRows
+					case listed >= room.Rows:
+						limit = collectCaps.Rows
+					case size+bytes > room.Bytes:
+						limit = collectCaps.Bytes
+					}
+					if limit > 0 {
 						for index := start; index < len(rows); index++ {
 							rows[index].ScanComplete = false
 						}
@@ -140,9 +151,9 @@ func systemRows(ctx context.Context, deadline time.Time) []row {
 								Warning: projectscan.Warning{Code: warnGemDirNotReported}})
 						}
 						return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
-							Warning: projectscan.Warning{Code: warnSystemRowsTruncated, Limit: int64(maxSystemRows)}})
+							Warning: projectscan.Warning{Code: warnSystemRowsTruncated, Limit: int64(limit)}})
 					}
-					listed++
+					listed, size = listed+1, size+bytes
 				}
 				rows = append(rows, r)
 			}
