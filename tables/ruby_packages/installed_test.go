@@ -1177,3 +1177,25 @@ func TestABundlePathNamingAGemDirectoryAlreadyReadIsListed(t *testing.T) {
 		t.Errorf("warnings = %v, want none", got)
 	}
 }
+
+// TestARubyABINameGoneBetweenListingsIsNotCounted: a name the first listing of specifications
+// saw, gone before the second, is not counted when the second listing has a symbolic link, as
+// readlinkat finds no entry to read.
+func TestARubyABINameGoneBetweenListingsIsNotCounted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0", specDir)
+	if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, rel, "other")); err != nil {
+		t.Fatal(err)
+	}
+	count, stopped := abiDirCount(homeReader(home, ownerID(), func() bool { return true }), rel,
+		[]string{"3.4"})
+	if count != 0 || stopped {
+		t.Errorf("count %d, stopped %v, want the name that is gone not counted", count, stopped)
+	}
+}

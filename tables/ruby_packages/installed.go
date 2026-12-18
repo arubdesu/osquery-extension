@@ -2,6 +2,7 @@ package ruby_packages
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -433,8 +434,8 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 // checked first, and every directory in that listing named like a Ruby ABI directory is counted,
 // whether or not the first listing had it, so one renamed between the listings is still counted.
 // When that listing has a link, each name of the first listing that is not a directory in the
-// second is read as a link, with the budget checked first, and counted unless it is not one, so a
-// link elsewhere in specifications does not make a regular file count. Where a link cannot be read
+// second is read as a link, with the budget checked first, and counted unless it is not one or is
+// gone, so a link elsewhere in specifications does not make a regular file or a removed name count. Where a link cannot be read
 // this way, Windows included, the name is counted, and when the budget runs out every name left
 // that is not a directory in the second listing is counted. When the listing fails or is past its
 // cap, every name is counted. stopped reports that the budget ran out.
@@ -467,8 +468,10 @@ func abiDirCount(reader gemReader, dir string, names []string) (count int, stopp
 			}
 			return count, true
 		}
-		// readlinkat fails with EINVAL for an entry that is not a link.
-		if _, err := fsscan.ReadLinkBeneath(reader.base, dir, name); !errors.Is(err, syscall.EINVAL) {
+		// readlinkat fails with EINVAL for an entry that is not a link, and with ENOENT for a
+		// name gone since the first listing, which holds no gem specification.
+		if _, err := fsscan.ReadLinkBeneath(reader.base, dir, name); !errors.Is(err, syscall.EINVAL) &&
+			!errors.Is(err, fs.ErrNotExist) {
 			count++
 		}
 	}
