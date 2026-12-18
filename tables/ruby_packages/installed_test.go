@@ -655,3 +655,23 @@ func TestTheBudgetIsCheckedAfterAProbe(t *testing.T) {
 		t.Errorf("dirs %v, stopped %v, want none and a stop", dirs, stopped)
 	}
 }
+
+// TestABundlePathOfTheHomeRecordedAsAProject: a home recorded as a project, with a .bundle/config
+// that sets BUNDLE_PATH to its root, has the `<engine>/<ABI version>` gem directories in it read.
+func TestABundlePathOfTheHomeRecordedAsAProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for name, content := range map[string]string{gemfileFile: "", gemfileLockFile: minimalLock("rack", "3.1.8"),
+		bundleConfigFile: "---\nBUNDLE_PATH: \".\"\n"} {
+		testutil.WriteFile(t, filepath.Join(home, name), content)
+	}
+	gemDir := filepath.Join(home, "ruby", "3.4.0")
+	installGem(t, gemDir, "rack", "3.1.8", "ruby", false, false)
+	claudeList(t, home, home)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got, want := installedRows(rows), []string{"rack@3.1.8 specifications " + gemDir + " "}; !reflect.DeepEqual(got, want) {
+		t.Errorf("installed = %v, want %v", got, want)
+	}
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v", got)
+	}
+}

@@ -40,9 +40,35 @@ var (
 	plainValue = regexp.MustCompile("^[^\\x00-\\x20\\x7f!*&:@%$\"'|`<>=#\\[\\]{},-]" +
 		"([^\\x00-\\x1f\\x7f#\\[\\]{},]*[^\\x00-\\x20\\x7f#\\[\\]{},])?$")
 	// plainSpecial is a plain value Bundler's reader converts to something other than the
-	// string: true, false, null, an integer or a date.
-	plainSpecial = regexp.MustCompile(`^(true|false|~|null|-?[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}.*)$`)
+	// string: true, false, null or an integer. A date is dateCoerced's.
+	plainSpecial = regexp.MustCompile(`^(true|false|~|null|-?[0-9]+)$`)
+	// datePrefix is the reader's test for a value it passes to Time.new,
+	// `\A\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2})?` with the optional part never deciding it.
+	datePrefix = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}`)
+	// zoneLike is a zone Time.new may read: a UTC offset, or a name of up to three letters, such
+	// as Z, a military letter or UTC.
+	zoneLike = regexp.MustCompile(`^([+-][0-9]|[A-Za-z]{1,3}$)`)
 )
+
+// dateCoerced reports whether Bundler's reader may convert a plain value to a Time
+// (Gem::YAMLSerializer::Parser#coerce at v4.1.2): one datePrefix matches that Time.new parses, or
+// a date alone, which it converts when Time.new raises. For another value Time.new raises and the
+// reader keeps the string. Time.new reads the date, then a time after a space or T, then a zone
+// up to the next space, and raises for anything after the zone or for a zone it does not read, as
+// at Ruby 3.2 to 3.4 (time_init_parse), so a date followed by another character, then a zone
+// zoneLike does not match or a space and more, stays a string, such as `2026-12-18-gems`. Any
+// other value datePrefix matches is taken as converted.
+func dateCoerced(value string) bool {
+	if !datePrefix.MatchString(value) {
+		return false
+	}
+	rest := value[len("2026-12-18"):]
+	if rest == "" || rest[0] == ' ' || rest[0] == 'T' {
+		return true
+	}
+	zone, after, _ := strings.Cut(rest, " ")
+	return strings.Trim(after, " ") == "" && zoneLike.MatchString(zone)
+}
 
 // parseBundleConfig reads BUNDLE_PATH from a .bundle/config. unread reports a file not in the
 // form this table reads, or a BUNDLE_PATH it does not read as a string.
@@ -78,8 +104,14 @@ func parseBundleConfig(data []byte) (bundlePath string, unread bool) {
 		if match[1] != "BUNDLE_PATH" {
 			continue
 		}
-		if plain && plainSpecial.MatchString(value) {
+		if plain && (plainSpecial.MatchString(value) || dateCoerced(value)) {
 			return "", true
+		}
+		if !plain && value == "false" {
+			// Settings#converted_value converts the string false to false for every key, and a
+			// path of false installs as no path is set (Settings::Path#base_path).
+			bundlePath = ""
+			continue
 		}
 		if value == "" {
 			// An empty path joins the ruby scope to the filesystem root (Settings::Path#path).

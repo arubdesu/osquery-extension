@@ -80,10 +80,9 @@ type step struct {
 // The listing levels' name rules.
 var (
 	anyName = func(string) bool { return true }
-	// engineName is a Ruby engine a gem directory is kept under.
-	engineName = func(name string) bool {
-		return name == "ruby" || name == "jruby" || name == "truffleruby"
-	}
+	// engineNames are the Ruby engines a gem directory is kept under, and engineName accepts one.
+	engineNames = []string{"jruby", "ruby", "truffleruby"}
+	engineName  = func(name string) bool { return slices.Contains(engineNames, name) }
 	// abiVersionRe is a Ruby ABI or full version as a directory name, `3.4.0` or `3.4.5`.
 	abiVersionRe   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+_-]*$`)
 	abiVersionName = abiVersionRe.MatchString
@@ -677,7 +676,22 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 		if seen[baseRel] {
 			continue
 		}
-		dirs, findings, stopped := gemDirs(reader, baseRel, engineScope)
+		var dirs []string
+		var findings []dirFinding
+		var stopped bool
+		if baseRel != "." {
+			dirs, findings, stopped = gemDirs(reader, baseRel, engineScope)
+		} else {
+			// The home itself, recorded as a project with a BUNDLE_PATH of its root, which
+			// OpenBeneath does not list, so the engine directories are looked for by name.
+			for _, engine := range engineNames {
+				found, more, halted := gemDirs(reader, engine, engineScope[1:])
+				dirs, findings = append(dirs, found...), append(findings, more...)
+				if stopped = halted; stopped {
+					break
+				}
+			}
+		}
 		for _, finding := range findings {
 			abs := filepath.Join(scope.Home, finding.rel)
 			rows = append(rows, row{Entry: lockEntry{GemDir: abs, Installed: true},

@@ -159,6 +159,13 @@ func TestParseBundleConfig(t *testing.T) {
 		"a plain colon":         {"BUNDLE_PATH: a:b\n", "a:b", false},
 		"a comment after":       {"BUNDLE_PATH: g # local\n", "", true},
 		"a date":                {"BUNDLE_PATH: 2024-01-01\n", "", true},
+		"a date and time":       {"BUNDLE_PATH: 2024-01-01 10:00:00\n", "", true},
+		"a date and a zone":     {"BUNDLE_PATH: 2024-01-01-05:00\n", "", true},
+		"a date and Z":          {"BUNDLE_PATH: 2024-01-01Z\n", "", true},
+		"a date-prefixed name":  {"BUNDLE_PATH: 2026-12-18-gems\n", "2026-12-18-gems", false},
+		"a date-prefixed path":  {"BUNDLE_PATH: 2026-12-18_gems/x\n", "2026-12-18_gems/x", false},
+		"a quoted false":        {"BUNDLE_PATH: \"false\"\n", "", false},
+		"false then a path":     {"BUNDLE_PATH: 'false'\nBUNDLE_PATH: g\n", "g", false},
 		"an anchor":             {"BUNDLE_PATH: &a g\n", "", true},
 	} {
 		path, unread := parseBundleConfig([]byte(testCase.data))
