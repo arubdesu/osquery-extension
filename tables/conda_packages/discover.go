@@ -311,11 +311,13 @@ func (q *query) wantsChildOf(dir string) bool {
 // and 128-bit file ID, is found in keys in one lookup, and one without, see identityKey, is compared
 // with os.SameFile against each directory recorded. The directories without a key, in others, are
 // at most the homes read as environments, so a directory with a key is compared against few.
-// shared, when not nil, also records each directory recorded here.
+// shared, when not nil, also records each directory recorded here, and inserted holds those this
+// set was the first to record in shared, so forgetting one leaves another account's read in shared.
 type identities struct {
-	keys   map[[3]uint64]os.FileInfo
-	others []os.FileInfo
-	shared *identities
+	keys     map[[3]uint64]os.FileInfo
+	others   []os.FileInfo
+	shared   *identities
+	inserted *identities
 }
 
 // directory is what identities compares of one directory: its information and, when identityKey
@@ -336,33 +338,39 @@ func (ids *identities) first(dir directory) bool {
 	if !ids.record(dir) {
 		return false
 	}
-	if ids.shared != nil {
-		ids.shared.record(dir)
+	if ids.shared != nil && ids.shared.record(dir) {
+		if ids.inserted == nil {
+			ids.inserted = &identities{}
+		}
+		ids.inserted.record(dir)
 	}
 	return true
 }
 
-// forget removes dir, recorded by first, from ids and from shared, so a directory found at
-// another path later is read.
+// forget removes dir, recorded by first, from ids, and from shared when first recorded it there,
+// so a directory found at another path later is read. A directory another account's read
+// recorded in shared first stays there, as that read is not undone.
 func (ids *identities) forget(dir directory) {
 	ids.remove(dir)
-	if ids.shared != nil {
+	if ids.shared != nil && ids.inserted != nil && ids.inserted.remove(dir) {
 		ids.shared.remove(dir)
 	}
 }
 
-// remove is forget without shared.
-func (ids *identities) remove(dir directory) {
+// remove is forget without shared, and reports whether dir was recorded.
+func (ids *identities) remove(dir directory) bool {
 	if dir.keyed {
+		_, seen := ids.keys[dir.key]
 		delete(ids.keys, dir.key)
-		return
+		return seen
 	}
 	for index, seen := range ids.others {
 		if os.SameFile(seen, dir.info) {
 			ids.others = append(ids.others[:index], ids.others[index+1:]...)
-			return
+			return true
 		}
 	}
+	return false
 }
 
 // same reports whether two directories are one, by key when both have one.

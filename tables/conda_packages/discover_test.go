@@ -2641,3 +2641,34 @@ func TestALinkScriptMatchOnlyByUnicodeFoldingIsCounted(t *testing.T) {
 		t.Errorf("rows %q, warnings %q, want demo incomplete with no value and the record counted", listed, got)
 	}
 }
+
+// TestForgettingASharedIdentityKeepsAnotherAccountsRead: a directory one account's read recorded
+// in the query-wide set first stays there when a second account's read of it is forgotten, so the
+// system scan still skips it, and is removed when the read that recorded it is forgotten.
+func TestForgettingASharedIdentityKeepsAnotherAccountsRead(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "env"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := directoryIdentity(root, "env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared identities
+	first, second := identities{shared: &shared}, identities{shared: &shared}
+	if !first.first(dir) || !second.first(dir) {
+		t.Fatal("each account's first read of the directory is not its first")
+	}
+	second.forget(dir)
+	if shared.count() != 1 {
+		t.Error("the second account's forget removed the first account's read from the shared set")
+	}
+	if !second.first(dir) {
+		t.Error("the second account's forgotten read is still recorded for it")
+	}
+	second.forget(dir)
+	first.forget(dir)
+	if shared.count() != 0 {
+		t.Error("the first account's forget left its read in the shared set")
+	}
+}
