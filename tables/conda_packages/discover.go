@@ -553,8 +553,9 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		// With a constraint, a row at the home is one it does not keep, so each named
 		// environment the cap left out is answered with the cap at its own path, as at the
 		// system locations, not with the warning that it has no rows.
-		for _, abs := range found.dropped {
-			rows = append(rows, row{ProjectPath: abs, Warning: capped})
+		for _, dropped := range found.dropped {
+			rows = append(rows, row{ProjectPath: dropped.abs, Warning: projectscan.Warning{
+				Code: warnEnvironmentsTruncated, Limit: dropped.limit}})
 		}
 	}
 	return finish()
@@ -667,12 +668,18 @@ type environmentSet struct {
 	environments []environment
 	truncated    bool
 	// limit is the cap that left candidates out, for the truncation finding:
-	// maxEnvironmentCandidates when a candidate was not added, and otherwise
-	// maxEnvironmentsPerHome.
+	// maxEnvironmentsPerHome when reading stopped there, as the candidates past it are left out
+	// whatever the candidate cap left out besides, and otherwise maxEnvironmentCandidates.
 	limit int64
-	// dropped are the absolute paths of the candidates wanted accepted and a cap left out, each
-	// once, kept only when wanted is not nil, as each is then a path the query names.
-	dropped []string
+	// dropped are the candidates wanted accepted and a cap left out, each once, with the cap that
+	// left each out, kept only when wanted is not nil, as each is then a path the query names.
+	dropped []droppedEnvironment
+}
+
+// droppedEnvironment is a candidate a cap left out, by its absolute path, and that cap.
+type droppedEnvironment struct {
+	abs   string
+	limit int64
 }
 
 // newEnvironmentSet returns an empty set below root. wanted, when not nil, picks the environments
@@ -695,10 +702,13 @@ func (set *environmentSet) add(rel, source string) {
 		return
 	}
 	if len(set.environments) >= maxEnvironmentCandidates {
-		set.truncated, set.limit = true, maxEnvironmentCandidates
+		set.truncated = true
+		if set.limit == 0 {
+			set.limit = maxEnvironmentCandidates
+		}
 		if set.wanted != nil {
 			set.seen[rel] = struct{}{}
-			set.dropped = append(set.dropped, abs)
+			set.dropped = append(set.dropped, droppedEnvironment{abs, maxEnvironmentCandidates})
 		}
 		return
 	}
@@ -713,13 +723,10 @@ func (set *environmentSet) leaveOut(rest []environment) {
 	if len(rest) == 0 {
 		return
 	}
-	set.truncated = true
-	if set.limit == 0 {
-		set.limit = maxEnvironmentsPerHome
-	}
+	set.truncated, set.limit = true, maxEnvironmentsPerHome
 	if set.wanted != nil {
 		for _, env := range rest {
-			set.dropped = append(set.dropped, env.abs)
+			set.dropped = append(set.dropped, droppedEnvironment{env.abs, maxEnvironmentsPerHome})
 		}
 	}
 }
@@ -1573,9 +1580,11 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 				note(envs, "", capped)
 			}
 			// Each named path a cap left out is answered with the cap.
-			for _, path := range found.dropped {
-				if _, named := q.pathFilter[path]; named {
-					reasons[path] = append(reasons[path], row{Home: root, Warning: capped})
+			for _, dropped := range found.dropped {
+				if _, named := q.pathFilter[dropped.abs]; named {
+					reasons[dropped.abs] = append(reasons[dropped.abs], row{Home: root,
+						Warning: projectscan.Warning{Code: warnEnvironmentsTruncated,
+							Limit: dropped.limit}})
 				}
 			}
 		}

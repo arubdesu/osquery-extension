@@ -1900,3 +1900,32 @@ func TestAHistoryLineWithTwoSeparatorsIsCounted(t *testing.T) {
 			got, warned)
 	}
 }
+
+// TestBothEnvironmentCapsNameTheEnvironmentCap: when the candidate cap left candidates out and
+// reading then stopped at the environment cap, the set's finding names the environment cap, and
+// each named candidate left out carries the cap that left it out.
+func TestBothEnvironmentCapsNameTheEnvironmentCap(t *testing.T) {
+	root := t.TempDir()
+	set := newEnvironmentSet(root, func(string) bool { return true })
+	for index := range maxEnvironmentCandidates + 1 {
+		set.add(fmt.Sprintf("e%04d", index), sourceEnvironmentsList)
+	}
+	if !set.truncated || set.limit != maxEnvironmentCandidates || len(set.dropped) != 1 ||
+		set.dropped[0].limit != maxEnvironmentCandidates {
+		t.Fatalf("past the candidate cap: %v, %d, %+v, want truncated at %d", set.truncated,
+			set.limit, set.dropped, maxEnvironmentCandidates)
+	}
+	set.leaveOut(set.environments[maxEnvironmentsPerHome:])
+	if set.limit != maxEnvironmentsPerHome {
+		t.Errorf("limit %d, want %d once reading stopped at the environment cap", set.limit,
+			maxEnvironmentsPerHome)
+	}
+	if got := set.dropped[1]; got.abs != filepath.Join(root, fmt.Sprintf("e%04d", maxEnvironmentsPerHome)) ||
+		got.limit != maxEnvironmentsPerHome {
+		t.Errorf("first left out by the environment cap: %+v, want e%04d at %d", got,
+			maxEnvironmentsPerHome, maxEnvironmentsPerHome)
+	}
+	if set.dropped[0].limit != maxEnvironmentCandidates {
+		t.Errorf("left out by the candidate cap: %+v, want %d", set.dropped[0], maxEnvironmentCandidates)
+	}
+}
