@@ -251,8 +251,9 @@ func storedElsewhere(scope projectscan.HomeScope, rel string) (class fsscan.ErrC
 // HEAD's log, the shallow fetch's other files (shallowFetchRecorded), setup.py, HEAD and
 // .git/config are read, and a clone it stops there has no rows. It is called
 // again before each environment directory's storage check, its install state, its .install_state_v1 after no
-// .install_state_v2 was found, and the listing of an environment with no install state whose
-// language takes any version (anyVersion),
+// .install_state_v2 was found, the listing of an environment with no install state whose
+// language takes any version (anyVersion), and the listing of an installed julia environment
+// (juliaNested),
 // and stopped is set when it returned false, with the environments read so far, incomplete. room
 // is the most listed rows it returns: once it has that many it reads no more environments, and
 // its rows are incomplete.
@@ -433,6 +434,13 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		}
 		if !isInstalled {
 			continue
+		}
+		if language == "julia" && !unread {
+			if !scope.Continue() {
+				stopped = true
+				break
+			}
+			unread = juliaNested(home, envRel)
 		}
 		withEnvironment := entry
 		withEnvironment.Language = language
@@ -808,6 +816,38 @@ func isPathEnvironment(name string) bool {
 func hasSubdirectory(home, dirRel string) bool {
 	names, links, truncated, err := fsscan.ListSubdirNames(home, dirRel, maxCloneEntries)
 	return err != nil || len(names) > 0 || links > 0 || truncated
+}
+
+// juliaNested reports whether an installed julia environment directory may hold another
+// environment further down, or could not be listed. pre-commit 4.7.0's julia install ignores
+// language_version except to name the directory (install_environment in
+// pre_commit/languages/julia.py), so `language_version: system` and `system/custom` both install,
+// into juliaenv-system and juliaenv-system/custom, and the second's install state is further down
+// than this scan looks. The install writes Project.toml, Manifest.toml and the package depot,
+// depot, which get_env_patch sets as JULIA_DEPOT_PATH, so a directory other than depot, a link,
+// a listing past maxCloneEntries entries, or an install state in depot, which `system/depot`
+// would write, may be another environment.
+func juliaNested(home, envRel string) bool {
+	names, links, truncated, err := fsscan.ListSubdirNames(home, envRel, maxCloneEntries)
+	if err != nil || links > 0 || truncated {
+		return true
+	}
+	for _, name := range names {
+		if name != "depot" {
+			return true
+		}
+		for _, marker := range []string{installStateV2File, installStateV1File} {
+			file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, name, marker))
+			if err == nil {
+				_ = file.Close()
+				return true
+			}
+			if fsscan.ClassifyError(err) != fsscan.ClassAbsent {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // installed reports whether an environment directory has the install state pre-commit writes

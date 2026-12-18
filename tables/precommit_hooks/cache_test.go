@@ -568,6 +568,34 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	}
 }
 
+// TestAnInstalledJuliaEnvironmentCanHoldAnother: pre-commit installs julia's `language_version:
+// system` and `system/custom` into juliaenv-system and juliaenv-system/custom, so an installed
+// julia environment with a directory other than its package depot, or an install state in the
+// depot, makes the clone incomplete, and one with the depot alone does not.
+func TestAnInstalledJuliaEnvironmentCanHoldAnother(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	nested := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "juliaenv-system",
+		filepath.Join("juliaenv-system", "custom"))
+	depotOnly := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n",
+		"juliaenv-system")
+	testutil.WriteFile(t, filepath.Join(depotOnly, "juliaenv-system", "depot", "compiled", "x"), "")
+	depotVersion := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n",
+		"juliaenv-system", filepath.Join("juliaenv-system", "depot"))
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["language"]+" "+
+			r["language_version"]+" "+r["scan_complete"]+" "+r["warning"])
+	}
+	incomplete := []string{"julia system 0 ", "  0 " + warnSentences[warnCloneIncomplete]}
+	for clone, want := range map[string][]string{
+		nested: incomplete, depotOnly: {"julia system 1 "}, depotVersion: incomplete,
+	} {
+		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
 // TestOnlyInventoryLinksAreReported: a symbolic link in a clone makes it incomplete only when it
 // is named as a hook environment, and one in the cache directory is reported only when it is
 // named as a clone, so a link a hook repository tracks leaves its rows complete.
