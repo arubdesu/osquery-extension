@@ -857,17 +857,25 @@ func TestAURLASubdirIsDerivedFromIsChecked(t *testing.T) {
 }
 
 // TestALongChannelOrURLIsWithheld: a channel or url longer than maxLocationLen is not decoded or
-// parsed, and is withheld and counted, even in a form that is otherwise reported.
+// parsed, and is withheld and counted, even in a form that is otherwise reported. Such a channel,
+// or such a url in a record with no channel or no subdir, is not checked as conda would build a
+// channel from it, so the record is undecided.
 func TestALongChannelOrURLIsWithheld(t *testing.T) {
 	long := strings.Repeat("a", maxLocationLen)
-	url := parseRecord(opensslFile, []byte(record(map[string]string{
-		"url": `"https://conda.anaconda.org/conda-forge/osx-arm64/` + long + `.conda"`})))
-	if url.outcome != recordListed || url.entry.URLKind != "" || url.entry.URLHost != "" || url.droppedValues != 1 {
-		t.Errorf("long url: %+v, want listed with no url_kind or url_host and one value dropped", url)
+	longURL := `"https://conda.anaconda.org/conda-forge/osx-arm64/` + long + `.conda"`
+	url := parseRecord(opensslFile, []byte(record(map[string]string{"url": longURL})))
+	if outcomeOf(url) != recordListed || url.entry.URLKind != "" || url.entry.URLHost != "" || url.droppedValues != 1 {
+		t.Errorf("long url: %+v, want listed decided with no url_kind or url_host and one value dropped", url)
 	}
 	channel := parseRecord(opensslFile, []byte(record(map[string]string{"channel": `"/` + long + `"`})))
-	if channel.outcome != recordListed || channel.entry.Channel != "" || channel.droppedValues != 1 {
-		t.Errorf("long local channel: %+v, want listed with no channel and one value dropped", channel)
+	if outcomeOf(channel) != outcomeUndecided || channel.entry.Channel != "" || channel.droppedValues != 1 {
+		t.Errorf("long local channel: %+v, want listed undecided with no channel and one value dropped", channel)
+	}
+	for _, missing := range []string{"channel", "subdir"} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{missing: "", "url": longURL})))
+		if outcomeOf(got) != outcomeUndecided || got.droppedValues != 1 {
+			t.Errorf("long url with no %s: %+v, want listed undecided with one value dropped", missing, got)
+		}
 	}
 }
 

@@ -302,8 +302,10 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	} else if !channelStated || jsonNull(channelRaw) {
 		result.channelMissing = !jsonNull(wanted["url"])
 	} else if len(channelRaw) > maxLocationLen {
-		// A channel longer than any conda writes is not decoded, see maxLocationLen.
+		// A channel longer than any conda writes is not decoded, see maxLocationLen, so whether
+		// conda builds a channel from it is not checked, and the record is undecided.
 		drop()
+		result.undecided = true
 	} else {
 		// parseRecord returned already for a channel that is not a string.
 		channel, _ := jsonString(channelRaw)
@@ -361,14 +363,18 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		// conda derives an absent channel from the url, and an absent subdir as Channel(url).subdir
 		// (ChannelField and SubdirField in conda/models/records.py at 26.11.0), so for either the
 		// url is checked as a channel, see channelURLUndecided. A url longer than any conda writes
-		// is not decoded or parsed, see maxLocationLen.
+		// is not decoded or parsed, see maxLocationLen, and so not checked, which leaves such a
+		// record undecided.
+		derived := result.channelMissing || result.subdirMissing
 		if len(raw) <= maxLocationLen {
 			if location, isString := jsonString(raw); isString {
 				kind, host, ok = locationParts(location)
-				if (result.channelMissing || result.subdirMissing) && channelURLUndecided(location) {
+				if derived && channelURLUndecided(location) {
 					result.undecided = true
 				}
 			}
+		} else if derived {
+			result.undecided = true
 		}
 		result.entry.URLKind, result.entry.URLHost = kind, host
 		if !ok {
