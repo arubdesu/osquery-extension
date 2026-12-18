@@ -358,6 +358,11 @@ func TestUndeclaredFormats(t *testing.T) {
 		"a short edge from a registry package to a registry package": {plain + sixWithEdge("idna") + "\n", "2"},
 		"a short edge from a path package":                           {plain + six + app("idna") + "\n", ""},
 		"a versioned edge from a registry package":                   {plain + sixWithEdge("idna 1.0.3") + "\n", "2"},
+		// SourceId compares the kind first, so the git package, whose uppercase host leaves its
+		// source with no key, is never the registry one, and the edge names two packages.
+		"a versioned edge to a registry and a git package of one version": {plain +
+			strings.Replace(plain, "source = \""+cratesIO+"\"", "source = \"git+https://EXAMPLE.com/o/r#"+
+				strings.Repeat("a", 40)+"\"", 1) + sixWithEdge("idna 1.0.3") + "\n", "1"},
 		"a versioned edge to a path package": {plain + strings.Replace(six, "\n\n",
 			"\ndependencies = [\"app 0.1.0\"]\n\n", 1) + app() + "\n", "1"},
 		"a short edge to a path package only": {plain + strings.Replace(six, "\n\n",

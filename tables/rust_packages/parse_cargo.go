@@ -150,29 +150,42 @@ type versionCounts struct {
 	absentChecksum bool
 }
 
-// keyCounts counts records by their sources' distinct keys, and the ones with no key.
+// keyCounts counts records by their sources' distinct keys, and the ones with no key, each by
+// source kind, the text before the first `+`. SourceId compares the kind before the URL
+// (`SourceId::cmp`), so a record with no key may be the same package only as another of its kind.
 type keyCounts struct {
-	keys    map[string]bool
-	unkeyed int
+	keys map[string]bool
+	// keyedKinds counts the distinct keys of each kind, and unkeyed the records with no key.
+	keyedKinds, unkeyed map[string]int
+	unkeyedTotal        int
 }
 
-func (counts *keyCounts) add(key string) {
+func (counts *keyCounts) add(kind, key string) {
 	if key == "" {
-		counts.unkeyed++
+		if counts.unkeyed == nil {
+			counts.unkeyed = map[string]int{}
+		}
+		counts.unkeyed[kind]++
+		counts.unkeyedTotal++
 		return
 	}
 	if counts.keys == nil {
-		counts.keys = map[string]bool{}
+		counts.keys, counts.keyedKinds = map[string]bool{}, map[string]int{}
 	}
-	counts.keys[key] = true
+	if !counts.keys[key] {
+		counts.keys[key] = true
+		counts.keyedKinds[kind]++
+	}
 }
 
 // distinct returns the fewest and most distinct packages the records are, since a record with no
-// key may be the same package as another or one of its own.
+// key may be the same package as another of its kind or one of its own.
 func (counts keyCounts) distinct() (fewest, most int) {
-	fewest, most = len(counts.keys), len(counts.keys)+counts.unkeyed
-	if fewest == 0 && counts.unkeyed > 0 {
-		fewest = 1
+	fewest, most = len(counts.keys), len(counts.keys)+counts.unkeyedTotal
+	for kind := range counts.unkeyed {
+		if counts.keyedKinds[kind] == 0 {
+			fewest++
+		}
 	}
 	return fewest, most
 }
@@ -197,9 +210,9 @@ func newCargoGraph(records []cargoRecord) cargoGraph {
 			versions.absent++
 			versions.absentChecksum = versions.absentChecksum || record.hasChecksum
 		case record.source.Path:
-			versions.path.add(record.source.Key)
+			versions.path.add(sourceGroup(record).source, record.source.Key)
 		default:
-			versions.remote.add(record.source.Key)
+			versions.remote.add(sourceGroup(record).source, record.source.Key)
 		}
 	}
 	return graph
@@ -224,7 +237,7 @@ func (graph cargoGraph) marksFormat2(id packageID, fromKept bool) (certain, poss
 		return false, false
 	}
 	fewest, most := counts.remote.distinct()
-	paths := len(counts.path.keys) + counts.path.unkeyed
+	paths := len(counts.path.keys) + counts.path.unkeyedTotal
 	return fromKept && fewest == 1 && most == 1 && paths == 0 && counts.absent == 0,
 		fewest <= 1 && most >= 1 && paths == 0
 }
