@@ -522,6 +522,27 @@ func TestExactDeclarationsOfOneVersionAllocateWithinTheWorkCap(t *testing.T) {
 	}
 }
 
+// TestRefusedPackageFieldTablesAreMalformed: Cargo refuses a table for a [package] key that does
+// not take one, such as `build = {}`, and a table for an inheritable key whose `workspace` is not
+// true (TomlInheritedField, WorkspaceValue), while `{ workspace = true }` with another key, which
+// Cargo reads, is outside the subset.
+func TestRefusedPackageFieldTablesAreMalformed(t *testing.T) {
+	const pkg = "[package]\nname = \"app\"\n"
+	for text, want := range map[string]manifestVerdict{
+		pkg + "build = {}\n":                                manifestMalformed,
+		pkg + "resolver = { workspace = true }\n":           manifestMalformed,
+		pkg + "version = { workspace = \"yes\" }\n":         manifestMalformed,
+		pkg + "edition = { workspace = \"yes\" }\n":         manifestMalformed,
+		pkg + "license = { other = 1 }\n":                   manifestMalformed,
+		pkg + "license = { workspace = true, other = 1 }\n": manifestUnresolved,
+		pkg + "links = {}\n":                                manifestUnresolved,
+	} {
+		if _, verdict := parseManifest([]byte(text)); verdict != want {
+			t.Errorf("%q: verdict %d, want %d", text, verdict, want)
+		}
+	}
+}
+
 // TestALiteralAfterAWildcardMustExist: the glob crate yields only paths that exist, so for
 // `groups/*/widget` a group with no widget directory is no member, while a widget directory with
 // no manifest, and a name that differs only in case, which a case-insensitive filesystem opens,
@@ -969,7 +990,7 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 		pkg + "[target.'bad target'.dependencies]\nlibc = \"0.2\"\n":                                                          manifestUnresolved,
 		pkg + "[patch.corp]\nidna = { path = \"idna\" }\n":                                                                    manifestUnresolved,
 		pkg + "[patch.crates-io]\n1idna = { path = \"idna\" }\n":                                                              manifestUnresolved,
-		pkg + "license = { workspace = false }\n":                                                                             manifestUnresolved,
+		pkg + "license = { workspace = false }\n":                                                                             manifestMalformed,
 		pkg + "[project]\ndescription = \"legacy\"\n":                                                                         manifestUnresolved,
 		pkg + "edition = \"2024\"\n[project]\ndescription = \"legacy\"\n":                                                     manifestUnresolved,
 		"[project]\nname = \"app\"\n":                                                                                         manifestRead,

@@ -335,7 +335,13 @@ func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 			manifest.workspaceKey = true
 			verdict = worse(verdict, stringV(field))
 		case isTable && inheritableFields[key]:
-			if len(inherit) != 1 || inherit["workspace"] != true {
+			// TomlInheritedField's deserializer requires `workspace`, and WorkspaceValue takes
+			// only true, so any other table is refused. Other keys beside it are ignored by Cargo
+			// and outside the subset.
+			if inherit["workspace"] != true {
+				return manifestMalformed
+			}
+			if len(inherit) != 1 {
 				verdict = worse(verdict, manifestUnresolved)
 				continue
 			}
@@ -350,7 +356,7 @@ func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 				return manifestMalformed
 			}
 			manifest.version = version
-		case packageFields[key] == nil, isTable:
+		case packageFields[key] == nil:
 			verdict = worse(verdict, manifestUnresolved)
 		default:
 			verdict = worse(verdict, packageFields[key](field))
