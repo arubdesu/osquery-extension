@@ -239,6 +239,7 @@ func TestLayoutsNotRead(t *testing.T) {
 		"a path remote of true":     {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
 		"the current platform":      {gemSection("    rack (3.1.8-current)"), 4},
 		"a checksum of the current": {gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8-current) " + rackSum + "\n", 7},
+		"a second specs line":       {gemSection("    rack (3.1.8)", "  specs:", "    rake (13.2.1)"), 5},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if !result.LayoutUnread || len(result.Entries) != 0 || result.ErrorLine != testCase.line {
@@ -333,28 +334,35 @@ func TestRemoteLocations(t *testing.T) {
 		kind, host         string
 		dropped, unchecked int
 	}{
-		"rubygems.org":               {gem("https://rubygems.org/"), kindRemote, "rubygems.org", 0, 0},
-		"a token as the user":        {gem("https://TOKEN123@gems.example.com/"), kindRemote, "gems.example.com", 1, 0},
-		"a user and password":        {gem("https://user:pass@gems.example.com/"), kindRemote, "gems.example.com", 1, 0},
-		"a port":                     {gem("https://gems.example.com:8443/"), kindRemote, "gems.example.com:8443", 0, 0},
-		"the default port":           {gem("https://gems.example.com:443/"), kindRemote, "", 0, 1},
-		"an uppercase host":          {gem("https://Gems.Example.com/"), kindRemote, "", 0, 1},
-		"an IP address":              {gem("http://10.0.0.1/"), kindRemote, "", 0, 1},
-		"a query":                    {gem("https://gems.example.com/?token=x"), kindRemote, "", 1, 1},
-		"a file server":              {gem("file:///srv/gems/"), kindLocal, "", 0, 0},
-		"another scheme":             {gem("s3://bucket/gems/"), "", "", 0, 1},
-		"two servers":                {gem("https://rubygems.org/", "https://gems.example.com/"), kindRemote, "", 0, 0},
-		"no server":                  {"GEM\n  specs:\n    rack (3.1.8)\n", "", "", 0, 0},
-		"a git https URL":            {git("https://github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
-		"a git URL with a token":     {git("https://x-access-token:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/o/r.git"), kindGit, "github.com", 1, 0},
-		"git scp-like":               {git("git@github.com:rack/rack.git"), kindGit, "github.com", 0, 0},
-		"scp-like with another user": {git("deploy@github.com:rack/rack.git"), kindGit, "github.com", 1, 0},
-		"git ssh URL":                {git("ssh://git@github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
-		"git protocol":               {git("git://github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
-		"a local repository":         {git("/Users/alice/src/rack"), kindGit, "", 0, 0},
-		"a relative repository":      {git("../rack"), kindGit, "", 0, 0},
-		"a file URL repository":      {git("file:///Users/alice/src/rack"), kindGit, "", 0, 0},
-		"a Windows path":             {git(`C:\src\rack`), kindGit, "", 0, 1},
+		"rubygems.org":                 {gem("https://rubygems.org/"), kindRemote, "rubygems.org", 0, 0},
+		"a token as the user":          {gem("https://TOKEN123@gems.example.com/"), kindRemote, "gems.example.com", 1, 0},
+		"a user and password":          {gem("https://user:pass@gems.example.com/"), kindRemote, "gems.example.com", 1, 0},
+		"a port":                       {gem("https://gems.example.com:8443/"), kindRemote, "gems.example.com:8443", 0, 0},
+		"the default port":             {gem("https://gems.example.com:443/"), kindRemote, "", 0, 1},
+		"an uppercase host":            {gem("https://Gems.Example.com/"), kindRemote, "", 0, 1},
+		"an IP address":                {gem("http://10.0.0.1/"), kindRemote, "", 0, 1},
+		"a query":                      {gem("https://gems.example.com/?token=x"), kindRemote, "", 1, 1},
+		"a file server":                {gem("file:///srv/gems/"), kindLocal, "", 0, 0},
+		"another scheme":               {gem("s3://bucket/gems/"), "", "", 0, 1},
+		"two servers":                  {gem("https://rubygems.org/", "https://gems.example.com/"), kindRemote, "", 0, 0},
+		"no server":                    {"GEM\n  specs:\n    rack (3.1.8)\n", "", "", 0, 0},
+		"a git https URL":              {git("https://github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
+		"a git URL with a token":       {git("https://x-access-token:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/o/r.git"), kindGit, "github.com", 1, 0},
+		"git scp-like":                 {git("git@github.com:rack/rack.git"), kindGit, "github.com", 0, 0},
+		"scp-like with another user":   {git("deploy@github.com:rack/rack.git"), kindGit, "github.com", 1, 0},
+		"git ssh URL":                  {git("ssh://git@github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
+		"git protocol":                 {git("git://github.com/rack/rack.git"), kindGit, "github.com", 0, 0},
+		"a local repository":           {git("/Users/alice/src/rack"), kindGit, "", 0, 0},
+		"a relative repository":        {git("../rack"), kindGit, "", 0, 0},
+		"a file URL repository":        {git("file:///Users/alice/src/rack"), kindGit, "", 0, 0},
+		"a file URL with a password":   {git("file://alice:secret@evil.example/repo.git"), kindGit, "", 1, 1},
+		"a file URL with a host":       {git("file://evil.example/repo.git"), kindGit, "", 0, 1},
+		"a file URL with dot segments": {git("file:///repo/../outside"), kindGit, "", 0, 1},
+		"the ssh default port":         {git("ssh://git@github.com:22/rack/rack.git"), kindGit, "", 0, 1},
+		"the git default port":         {git("git://github.com:9418/rack/rack.git"), kindGit, "", 0, 1},
+		"scp-like absolute path":       {git("git@git.example.org:/srv/rack.git"), kindGit, "git.example.org", 0, 0},
+		"scp-like double slash":        {git("git@git.example.org://srv/rack.git"), kindGit, "", 0, 1},
+		"a Windows path":               {git(`C:\src\rack`), kindGit, "", 0, 1},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if len(result.Entries) != 1 {
@@ -416,6 +424,24 @@ func TestPlatformString(t *testing.T) {
 	for _, text := range []string{"ruby", ""} {
 		if got, ruby := appendPlatform(nil, text, true); string(got) != "ruby" || !ruby {
 			t.Errorf("%q: %q %v", text, got, ruby)
+		}
+	}
+}
+
+// TestPlatformsWithADot: a platform Gem::Platform#to_s writes with a dot in its cpu, as macOS's own
+// Ruby's universal builds are, or with no cpu and a version, is listed.
+func TestPlatformsWithADot(t *testing.T) {
+	result := parseLockfile([]byte(gemSection("    libv8 (3.16.14.19-universal.x86_64-darwin-16)",
+		"    jruby-openssl (0.9.21-java1.8)")))
+	clean(t, result)
+	want := []string{"jruby-openssl@0.9.21-java1.8 - remote rubygems.org - -",
+		"libv8@3.16.14.19-universal.x86_64-darwin-16 - remote rubygems.org - -"}
+	if got := briefs(result); !reflect.DeepEqual(got, want) {
+		t.Errorf("entries = %q", got)
+	}
+	for _, platform := range []string{".x86_64-darwin", "universal.-darwin", "universal..x-darwin"} {
+		if validPlatform(platform) {
+			t.Errorf("%q is valid", platform)
 		}
 	}
 }

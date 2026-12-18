@@ -420,8 +420,10 @@ var (
 	// Gem::Version#to_s writes as `.pre.`.
 	reportedVersionRe = regexp.MustCompile(`^[0-9]+(\.[0-9A-Za-z]+)*$`)
 	// A platform as Gem::Platform#to_s writes one: lowercase letters, digits and `_` in parts
-	// joined by `-`, the last of which may have dots, as `x86_64-openbsd-6.2` does.
-	platformRe = regexp.MustCompile(`^[a-z0-9_]+(-[a-z0-9_.]+)*$`)
+	// joined by `-`, which may have dots, as `x86_64-openbsd-6.2` and macOS's own Ruby's
+	// `universal.arm64e-darwin-23` do, and as a platform with no cpu such as `java1.8` does. The
+	// first part has a dot only between other characters.
+	platformRe = regexp.MustCompile(`^[a-z0-9_]+(\.[a-z0-9_]+)*(-[a-z0-9_.]+)*$`)
 	// A DNS name in lowercase or an IPv4 address, with an optional port.
 	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// A checksum as Bundler writes one.

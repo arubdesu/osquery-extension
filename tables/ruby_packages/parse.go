@@ -353,11 +353,14 @@ func optionLine(line string) bool {
 
 // buildSource is TYPES[@type].from_lock(@opts) at a `  specs:` line. A GEM remote goes through
 // Source::Rubygems#normalize_uri, which raises for a URI that is not absolute, or an http or https
-// one with no host, so a remote with no scheme, or an http or https scheme with no `//` after it,
-// is malformed. GIT and PATH read one remote as a string, which Bundler always writes, and any
-// other number, or `true` or `false`, is not read.
+// one whose host is nil, so a remote with no scheme, or an http or https scheme with no `//` after
+// it, is malformed. One with `//` and an empty host, such as `https:///x`, has host "" and is read,
+// and the URL allowlist withholds its host. GIT and PATH read one remote as a string, which
+// Bundler always writes, and any other number, or `true` or `false`, is not read. from_lock
+// deletes the remote from the section's options, so a second `  specs:` in one section, which
+// Bundler never writes, builds a source with none, and is not read.
 func (parser *lockParser) buildSource() {
-	if len(parser.sources) >= maxSources {
+	if len(parser.sources) >= maxSources || parser.current >= 0 {
 		parser.layoutUnread()
 		return
 	}

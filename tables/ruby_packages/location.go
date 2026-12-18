@@ -52,11 +52,12 @@ func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked b
 
 // gitLocation reads a GIT section's remote: an http, https, ssh or git URL, or the scp-like
 // `user@host:path` git reads as ssh, in the allowlist, has its host, and a local repository, a
-// file URL or a path with no colon, has none. A user other than git, a password, a query or a
+// path with no colon or a `file:///` URL in the allowlist, has none. A file URL with an authority
+// or outside the allowlist is unchecked, with its user information checked as for any URL. A user other than git, a password, a query or a
 // known credential format is counted as dropped.
 func gitLocation(remote string) (host string, dropped, unchecked bool) {
 	dropped = !credentialFree(remote) || strings.Contains(remote, "?")
-	if strings.HasPrefix(remote, "file://") || !strings.Contains(remote, ":") {
+	if !strings.Contains(remote, ":") {
 		return "", dropped, false
 	}
 	if strings.Contains(remote, "://") {
@@ -149,7 +150,8 @@ func plainHost(authority, scheme string) bool {
 	if hasPort {
 		number, err := strconv.Atoi(port)
 		if err != nil || port == "" || port[0] == '0' || strings.Trim(port, "0123456789") != "" ||
-			(scheme == "http" && number == 80) || (scheme == "https" && number == 443) {
+			(scheme == "http" && number == 80) || (scheme == "https" && number == 443) ||
+			(scheme == "ssh" && number == 22) || (scheme == "git" && number == 9418) {
 			return false
 		}
 	}
@@ -160,8 +162,8 @@ func plainHost(authority, scheme string) bool {
 }
 
 // scpLocation reads git's scp-like form, `[user@]host:path`, in the allowlist: a user of
-// plainUserChars, a host plainHost accepts with no port, and a path of plainPathChars with no `//`
-// and no dot segment.
+// plainUserChars, a host plainHost accepts with no port, and a path of plainPathChars, relative
+// to the remote user's home or absolute, with no `//` and no dot segment.
 func scpLocation(remote string) (user, host string, ok bool) {
 	address, path, _ := strings.Cut(remote, ":")
 	if at := strings.LastIndexByte(address, '@'); at >= 0 {
@@ -170,7 +172,11 @@ func scpLocation(remote string) (user, host string, ok bool) {
 			return ":", "", false
 		}
 	}
-	if path == "" || strings.Trim(path, plainPathChars) != "" || !plainPath("/"+path) ||
+	rooted := path
+	if !strings.HasPrefix(path, "/") {
+		rooted = "/" + path
+	}
+	if path == "" || strings.Trim(path, plainPathChars) != "" || !plainPath(rooted) ||
 		!plainHost(address, "ssh") || strings.Contains(address, ":") {
 		return user, "", false
 	}
