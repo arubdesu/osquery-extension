@@ -857,3 +857,37 @@ func TestUndecidedSourcesBesideAnother(t *testing.T) {
 		t.Errorf("another kind: %+v, want the git row's host and one value counted", result)
 	}
 }
+
+// TestPatchAsAnArray: the toml crate hands an array to TomlLockfilePatch's derived visit_seq, so
+// `patch = [[]]` is a patch whose `unused` is the first element, and later elements are not read.
+// An empty array, a first element that is not an array of records, and `[[patch]]` sections are
+// refused.
+func TestPatchAsAnArray(t *testing.T) {
+	const header = "version = 4\n"
+	const packages = "\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"dep\"]\n\n" +
+		"[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n"
+	for name, patch := range map[string]string{
+		"an empty unused list":  "patch = [[]]\n",
+		"an unused patch":       "patch = [[{ name = \"p\", version = \"1.0.0\", source = \"" + cratesIO + "\" }]]\n",
+		"elements not read":     "patch = [[], 1, \"x\"]\n",
+		"the table form, empty": "patch = { unused = [] }\n",
+	} {
+		result := parseText(header + patch + packages)
+		if result.Malformed || len(result.Entries) != 2 || result.Unchecked != 0 {
+			t.Errorf("%s: %+v, want both packages listed", name, result)
+		}
+	}
+	for name, patch := range map[string]string{
+		"an empty array":             "patch = []\n",
+		"a first element of numbers": "patch = [[1]]\n",
+		"a first table":              "patch = [{ unused = [] }]\n",
+		"a version Cargo refuses":    "patch = [[{ name = \"p\", version = \"1\", source = \"" + cratesIO + "\" }]]\n",
+	} {
+		if result := parseText(header + patch + packages); !result.Malformed {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	if result := parseText(header + packages + "\n[[patch]]\nunused = []\n"); !result.Malformed {
+		t.Errorf("[[patch]] sections: %+v, want malformed", result)
+	}
+}

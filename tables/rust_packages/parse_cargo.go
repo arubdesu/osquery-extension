@@ -543,7 +543,9 @@ func readMetadataKeys(value any) ([]metadataKey, bool) {
 
 // readPatches checks the `[patch]` table's unused patches, which are not listed, as Cargo reads
 // them: `unused` must be an array of package records, and Cargo reads the version of each one with
-// a source. It reports false when Cargo refuses the table, and counts each source outside the
+// a source. `patch` may also be an array, which the toml crate hands to TomlLockfilePatch's
+// derived visit_seq: its first element is `unused`, an empty array is refused, and later elements
+// are not read. It reports false when Cargo refuses the table, and counts each source outside the
 // allowlist in an unused patch, its dependency edges and its replacement, and each unused patch
 // with no source and a version the semver crate refuses, in result.Unchecked.
 func readPatches(document map[string]any, result *parseResult) bool {
@@ -551,12 +553,21 @@ func readPatches(document map[string]any, result *parseResult) bool {
 	if !present {
 		return true
 	}
-	table, isTable := value.(map[string]any)
-	if !isTable {
+	var unused any
+	switch typed := value.(type) {
+	case map[string]any:
+		if unused, present = typed["unused"]; !present {
+			return false
+		}
+	case []any:
+		if len(typed) == 0 {
+			return false
+		}
+		unused = typed[0]
+	case []map[string]any:
+		// `[[patch]]` sections: the first element is a table, not an array.
 		return false
-	}
-	unused, present := table["unused"]
-	if !present {
+	default:
 		return false
 	}
 	patches, isList := tableList(unused)
