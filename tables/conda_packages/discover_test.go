@@ -2509,6 +2509,45 @@ func TestACondaMetaReplacedWhileReadIsAFinding(t *testing.T) {
 	}
 }
 
+// TestACondaMetaReplacedAfterTheLastRecheckWithholdsLinkedBy: a conda-meta replaced after every
+// record was checked again, by one with the same record names and another history, is found by
+// the final identity check, and each linked_by the first history gave is withheld and counted in
+// conda_history_changed, as for a replaced environment directory, beside conda_records_changed.
+func TestACondaMetaReplacedAfterTheLastRecheckWithholdsLinkedBy(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	meta := filepath.Join(env, condaMetaDir)
+	mamba := "==> 2026-12-01 16:40:02 <==\n" + createdFirst +
+		"# cmd: micromamba install demo\n# conda version: 3.8.0\n+conda-forge/osx-arm64::demo-1.0-0\n"
+	writeRecord(t, env, "demo", "1.0", "0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), mamba)
+	// The record is closed after its first read, after its time is taken for linked_by, and after
+	// the recheck before the second listing, the last read before the final identity check.
+	closes, replaced := 0, false
+	onReadClosed(t, func(name string) {
+		if name != "demo-1.0-0.json" {
+			return
+		}
+		if closes++; closes == 3 {
+			replaced = true
+			if err := os.Rename(meta, filepath.Join(env, "conda-meta.old")); err != nil {
+				t.Error(err)
+			}
+			writeRecord(t, env, "demo", "1.0", "0")
+			testutil.WriteFile(t, filepath.Join(env, historyFile), "")
+		}
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+	if !replaced || !reflect.DeepEqual(got, []string{"demo@1.0 home_location  0"}) ||
+		!strings.Contains(warned, condaMetaDir+": "+warnSentences[warnRecordsChanged]) ||
+		!strings.Contains(warned, condaMetaDir+": "+warnSentences[warnHistoryChanged]) {
+		t.Errorf("replaced %v, packages %q, warnings %q, want demo incomplete with no linked_by",
+			replaced, got, warned)
+	}
+}
+
 // TestRecordsRewrittenUnderTheirNamesWhileReadAreAFinding: two records written again under their
 // own names after the first was read, with the same length and time and another channel, keep
 // the listing's names and the directory, and are found by their bytes, so neither row is

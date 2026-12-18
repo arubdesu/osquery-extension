@@ -1714,7 +1714,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// longer a directory at the second listing, which lists no names, is counted as one change,
 	// as the first listing's names may be none. So is a conda-meta that is not the directory
 	// whose identity was taken before the first listing, or that could not be opened again, as
-	// the records read may come from two directories, each with the same names. A stop before
+	// the records read may come from two directories, each with the same names, and each
+	// linked_by is then withheld, as the history it came from may be the other one's. A stop before
 	// the second listing leaves them incomplete with the stop as the reason.
 	//
 	// Before that, each listed record is opened again and compared with the bytes parsed, see
@@ -1750,6 +1751,22 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			findings = append(findings, diag(condaMetaDir, failure))
 		}
 	}
+	// withholdLinkedBy empties each linked_by still held and counts them in conda_history_changed,
+	// for a read whose environment directory or conda-meta is not confirmed to be the one the
+	// history came from.
+	withholdLinkedBy := func() {
+		withheld := 0
+		for index := range listed {
+			if listed[index].LinkedBy != "" {
+				listed[index].LinkedBy = ""
+				withheld++
+			}
+		}
+		if withheld > 0 {
+			findings = append(findings, diag(condaMetaDir,
+				projectscan.Warning{Code: warnHistoryChanged, Count: withheld}))
+		}
+	}
 	if len(findings) == 0 && !stopped && !capped {
 		if !cont() {
 			stopped = true
@@ -1767,9 +1784,11 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			stopped = true
 		} else if replaced, failure := reopened(root, metaRel, metaIdentity); failure != nil {
 			findings = append(findings, diag(condaMetaDir, *failure))
+			withholdLinkedBy()
 		} else if replaced {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: warnRecordsChanged, Count: 1}))
+			withholdLinkedBy()
 		}
 	}
 	// The environment's identity was recorded before its conda-meta was read by path, so a
@@ -1794,17 +1813,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				read.forget(identity)
 				findings = append(findings, diag("", projectscan.Warning{Code: warnEnvironmentReplaced}))
 			}
-			withheld := 0
-			for index := range listed {
-				if listed[index].LinkedBy != "" {
-					listed[index].LinkedBy = ""
-					withheld++
-				}
-			}
-			if withheld > 0 {
-				findings = append(findings, diag(condaMetaDir,
-					projectscan.Warning{Code: warnHistoryChanged, Count: withheld}))
-			}
+			withholdLinkedBy()
 		}
 	}
 	complete := len(findings) == 0 && !stopped && !capped
