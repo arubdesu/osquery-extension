@@ -2313,6 +2313,47 @@ func TestACondaMetaReplacedWhileReadIsAFinding(t *testing.T) {
 	}
 }
 
+// TestRecordsRewrittenUnderTheirNamesWhileReadAreAFinding: two records written again under their
+// own names after the first was read, with the same length and time and another channel, keep
+// the listing's names and the directory, and are found by their bytes, so neither row is
+// complete and the change is counted, rather than the first record's old state and the second's
+// new one reported as complete.
+func TestRecordsRewrittenUnderTheirNamesWhileReadAreAFinding(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	meta := filepath.Join(env, condaMetaDir)
+	writeChannelRecord(t, meta, "a", "mirrora")
+	writeChannelRecord(t, meta, "b", "mirrora")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	rewritten := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if !rewritten && filepath.Base(file.Name()) == "b-1-0.json" {
+			rewritten = true
+			writeChannelRecord(t, meta, "a", "mirrorb")
+			writeChannelRecord(t, meta, "b", "mirrorb")
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var listed, changed []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			listed = append(listed, r["package_name"]+" "+r["scan_complete"])
+		}
+		if strings.HasPrefix(r["warning"], condaMetaDir+": "+warnSentences[warnRecordsChanged]) {
+			changed = append(changed, r["project_path"]+" "+r["warning"])
+		}
+	}
+	sort.Strings(listed)
+	if !rewritten || !reflect.DeepEqual(listed, []string{"a 0", "b 0"}) || len(changed) != 1 ||
+		!strings.HasPrefix(changed[0], env+" ") {
+		t.Errorf("rewritten %v, listed %q, changed %q, want both incomplete and the change at %s",
+			rewritten, listed, changed, env)
+	}
+}
+
 // TestAnEmptyCondaMetaRemovedWhileReadIsAFinding: an environment with no records whose conda-meta
 // is gone when it is listed again lists no names either time, and is reported as changed rather
 // than as an environment with no packages.

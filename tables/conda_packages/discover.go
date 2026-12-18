@@ -1366,8 +1366,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		projectPath = env.project
 	}
 	var listed []condaEntry
-	// contents holds what was parsed for each listed record with a linked_by, by record file, so
-	// its time is taken from a file holding those bytes, see checkedModTime.
+	// contents holds what was parsed for each listed record, by record file, so its time is taken
+	// from a file holding those bytes, see checkedModTime, and the records are checked again for
+	// those bytes before the rows are complete.
 	contents := make(map[string]recordContent)
 	// undecided counts the listed records conda may refuse, a finding like any other count, so
 	// no row of the environment is complete, as conda may not list any of them.
@@ -1422,9 +1423,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		}
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
 		parsed.entry.LinkedBy = linkedBy(parsed.entry)
-		if parsed.entry.LinkedBy != "" {
-			contents[name] = contentOf(data, recordInfo)
-		}
+		contents[name] = contentOf(data, recordInfo)
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
 	}
@@ -1543,19 +1542,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				projectscan.Warning{Code: counted.code, Count: counted.count}))
 		}
 	}
-	kinds := make([]projectscan.Warning, 0, len(failures))
-	for failure := range failures {
-		kinds = append(kinds, failure)
-	}
-	// Sorted by code and then reason, so the row order is the same on every run.
-	sort.Slice(kinds, func(i, j int) bool {
-		if kinds[i].Code != kinds[j].Code {
-			return kinds[i].Code < kinds[j].Code
-		}
-		return kinds[i].Class < kinds[j].Class
-	})
-	for _, failure := range kinds {
-		failure.Count = failures[failure]
+	for _, failure := range countedFailures(failures) {
 		findings = append(findings, diag(condaMetaDir, failure))
 	}
 	// The record names are listed again once nothing else leaves the environment incomplete, and
@@ -1567,6 +1554,40 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// whose identity was taken before the first listing, or that could not be opened again, as
 	// the records read may come from two directories, each with the same names. A stop before
 	// the second listing leaves them incomplete with the stop as the reason.
+	//
+	// Before that, each listed record is opened again and compared with the bytes parsed, see
+	// checkedModTime, as the second listing finds only names added or removed, and a record
+	// written again under its name meanwhile, such as by a relink of the same dist, would leave
+	// the rows read before it describing another state of the environment than those read after
+	// it. A record that no longer holds the bytes parsed, or is gone, is counted in
+	// conda_records_changed, and one refused as the first read would refuse it is counted as that
+	// read failure. A stop before or between those reads leaves the rows incomplete, with the stop
+	// as the reason.
+	if len(findings) == 0 && !stopped && !capped {
+		rewritten := 0
+		refused := make(map[projectscan.Warning]int)
+		for _, entry := range listed {
+			if !cont() {
+				stopped = true
+				break
+			}
+			_, err := checkedModTime(root, filepath.Join(metaRel, entry.RecordFile), owner,
+				contents[entry.RecordFile])
+			switch {
+			case timeRefusal(err):
+				refused[readFailure(err, maxRecordSize)]++
+			case err != nil:
+				rewritten++
+			}
+		}
+		if rewritten > 0 {
+			findings = append(findings, diag(condaMetaDir,
+				projectscan.Warning{Code: warnRecordsChanged, Count: rewritten}))
+		}
+		for _, failure := range countedFailures(refused) {
+			findings = append(findings, diag(condaMetaDir, failure))
+		}
+	}
 	if len(findings) == 0 && !stopped && !capped {
 		if !cont() {
 			stopped = true
@@ -1605,6 +1626,23 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			ScanComplete: complete})
 	}
 	return append(rows, findings...), stopped
+}
+
+// countedFailures returns each read failure in failures with its count, sorted by code and then
+// reason, so the row order is the same on every run.
+func countedFailures(failures map[projectscan.Warning]int) []projectscan.Warning {
+	kinds := make([]projectscan.Warning, 0, len(failures))
+	for failure, count := range failures {
+		failure.Count = count
+		kinds = append(kinds, failure)
+	}
+	sort.Slice(kinds, func(i, j int) bool {
+		if kinds[i].Code != kinds[j].Code {
+			return kinds[i].Code < kinds[j].Code
+		}
+		return kinds[i].Class < kinds[j].Class
+	})
+	return kinds
 }
 
 // recordNames returns the names in a conda-meta listing that conda reads as package records:
