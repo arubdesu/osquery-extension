@@ -422,6 +422,28 @@ func TestASystemDirectoryCutShortKeepsItsDiagnostics(t *testing.T) {
 	}
 }
 
+// TestTheSystemRowCapNamesTheDirectoryItStoppedIn: a later system gem directory whose gems,
+// default gems included, the row cap leaves out has no gem row, so the ruby_system_rows_truncated
+// row names it.
+func TestTheSystemRowCapNamesTheDirectoryItStoppedIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows, which has none at a fixed path")
+	}
+	t.Cleanup(func() { systemRoots, maxSystemRows = func() []systemRoot { return nil }, maxRows })
+	root := filepath.Join(systemTempDir(t), "Gems")
+	installGem(t, filepath.Join(root, "2.6.0"), "a", "1.0", "ruby", false, false)
+	testutil.WriteFile(t, filepath.Join(root, "3.4.0", defaultSpecDir, "json-2.1.0.gemspec"),
+		gemspec("json", "2.1.0", "ruby", false))
+	systemRoots = func() []systemRoot { return []systemRoot{{root, []step{list(anyName)}}} }
+	maxSystemRows = 1
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
+	if len(rows) != 2 || rows[0].Entry.Name != "a" || !rows[0].ScanComplete ||
+		rows[1].Warning.Code != warnSystemRowsTruncated ||
+		rows[1].Entry.GemDir != filepath.Join(root, "3.4.0") {
+		t.Errorf("rows = %+v, want a complete and a truncation row naming 3.4.0", rows)
+	}
+}
+
 // TestSystemDirectoriesCutShortAreIncomplete: the kept rows of the directory the system row cap
 // stops in are incomplete, and so are the rows of a directory whose path gem_dir does not report,
 // which a ruby_gem_dir_not_reported row reports.
@@ -830,11 +852,89 @@ func TestABuildMarkerFailureIsKeptWhenTheBudgetRunsOut(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(home, first, "sqlite3-2.0.0", buildComplete)); err != nil {
 		t.Fatal(err)
 	}
-	built, finding, stopped := extensionBuilt(homeReader(home, ownerID(), budgetOf(1)),
+	// One check before the look and one after the open of `<full name>`.
+	built, finding, stopped := extensionBuilt(homeReader(home, ownerID(), budgetOf(2)),
 		[]string{first, second}, "sqlite3-2.0.0")
 	if built != "" || stopped || finding == nil || finding.Code != projectscan.WarnSourceLinkRefused {
 		t.Errorf("built %q, finding %+v, stopped %v, want the refused marker, with no stop",
 			built, finding, stopped)
+	}
+}
+
+// TestADisagreementIsKeptWhenTheBudgetRunsOut: extension directories that already disagree on a
+// gem's build marker leave a values_dropped finding when the budget runs out before the next one.
+func TestADisagreementIsKeptWhenTheBudgetRunsOut(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	var dirs []string
+	for _, version := range []string{"3.2.0", "3.3.0", "3.4.0"} {
+		dir := filepath.Join("ext", "arm64-darwin-24", version)
+		if err := os.MkdirAll(filepath.Join(home, dir, "sqlite3-2.0.0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	testutil.WriteFile(t, filepath.Join(home, dirs[0], "sqlite3-2.0.0", buildComplete), "")
+	// Two checks for each directory, one before the look and one after the probe, so the budget
+	// runs out before the third.
+	reader := homeReader(home, ownerID(), budgetOf(4))
+	reader.storage = func(string) (bool, *projectscan.Warning) { return true, nil }
+	built, finding, stopped := extensionBuilt(reader, dirs, "sqlite3-2.0.0")
+	if built != "" || !stopped || finding == nil || finding.Code != warnValuesDropped {
+		t.Errorf("built %q, finding %+v, stopped %v, want values_dropped kept with the stop",
+			built, finding, stopped)
+	}
+}
+
+// TestAnAbsentFullNameDirectoryInASystemGemDirectoryIsSkipped: a system gem directory's reader
+// checks no storage, so an extension directory with no `<full name>` directory for the gem, or a
+// regular file with that name, is not taken for one without the build marker, and a symbolic link
+// with that name is refused as a directory is.
+func TestAnAbsentFullNameDirectoryInASystemGemDirectoryIsSkipped(t *testing.T) {
+	other := filepath.Join(extensionsDir, "x86_64-darwin-24", "3.4.0")
+	for name, testCase := range map[string]struct {
+		entry   string
+		built   string
+		warning warnCode
+	}{
+		"absent":       {built: checksumYes},
+		"regular file": {entry: "file", built: checksumYes},
+		"link":         {entry: "link", built: "", warning: warnGemDirLinkRefused},
+	} {
+		if testCase.entry == "link" && runtime.GOOS == "windows" {
+			continue
+		}
+		base := systemTempDir(t)
+		rel := filepath.Join("Gems", "3.4.0")
+		installGem(t, filepath.Join(base, rel), "nokogiri", "1.16.0", "ruby", true, true)
+		testutil.WriteFile(t, filepath.Join(base, rel, other, "other-1.0", buildComplete), "")
+		switch testCase.entry {
+		case "file":
+			testutil.WriteFile(t, filepath.Join(base, rel, other, "nokogiri-1.16.0"), "")
+		case "link":
+			if err := os.Symlink(filepath.Join(base, rel, other, "other-1.0"),
+				filepath.Join(base, rel, other, "nokogiri-1.16.0")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		items, stopped := readGemDir(homeReader(base, ownerID(), func() bool { return true }), rel)
+		var codes []warnCode
+		for _, item := range items {
+			if item.entry.Name == "nokogiri" {
+				if item.entry.ExtensionBuilt != testCase.built || item.complete != (testCase.warning == "") {
+					t.Errorf("%s: extension_built %q, complete %v, want %q", name,
+						item.entry.ExtensionBuilt, item.complete, testCase.built)
+				}
+			} else {
+				codes = append(codes, item.warning.Code)
+			}
+		}
+		var want []warnCode
+		if testCase.warning != "" {
+			want = []warnCode{testCase.warning}
+		}
+		if stopped || !reflect.DeepEqual(codes, want) {
+			t.Errorf("%s: stopped %v, findings %v, want %v", name, stopped, codes, want)
+		}
 	}
 }
 

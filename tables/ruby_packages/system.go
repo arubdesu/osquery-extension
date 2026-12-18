@@ -91,8 +91,9 @@ var maxSystemRows = maxRows
 // started with and room, what the accounts' rows left of the query's row and byte caps. A stop
 // for the budget or a cancellation is a ruby_system_scan_stopped row, and the rows of the
 // directory it stopped in are incomplete, as are the kept rows of the directory maxSystemRows or
-// room stopped in, which a ruby_system_rows_truncated row with the cap reached reports. A directory whose path gem_dir does not report has its rows incomplete
-// and a ruby_gem_dir_not_reported row. A system directory that could not be inspected, for
+// room stopped in, which a ruby_system_rows_truncated row with the cap reached and that directory
+// as gem_dir reports. A directory whose path gem_dir does not report has its rows incomplete and a
+// ruby_gem_dir_not_reported row. A system directory that could not be inspected, for
 // another reason than its absence, is a row about it.
 func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits) []row {
 	cont := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
@@ -159,8 +160,11 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 							rows = append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
 								Warning: projectscan.Warning{Code: warnGemDirNotReported}})
 						}
-						return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
-							Warning: projectscan.Warning{Code: warnSystemRowsTruncated, Limit: int64(limit)}})
+						// The truncation row names the directory the cap stopped in, as its gems
+						// past the cap, a later default gem included, have no row of their own.
+						return append(rows, row{Entry: lockEntry{GemDir: abs, Installed: true,
+							SystemDir: true}, Warning: projectscan.Warning{Code: warnSystemRowsTruncated,
+							Limit: int64(limit)}})
 					}
 					listed, size = listed+1, size+bytes
 				}

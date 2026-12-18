@@ -647,21 +647,28 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 // do not. It is empty, with finding set, when one could not be looked for, as a directory stored
 // where this scan does not read, a symbolic link this scan does not follow, which RubyGems'
 // File.exist? follows, or an entry that could not be opened, whether or not another has the
-// marker, and empty with stopped set when the budget ran out before every one was looked in.
+// marker, and empty with stopped set when the budget ran out before every one was looked in, with
+// the values_dropped finding kept when the directories looked in already disagree.
 func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string,
 	finding *projectscan.Warning, stopped bool) {
 	marked, unmarked := false, false
+	disagreement := func() *projectscan.Warning {
+		if marked && unmarked {
+			return &projectscan.Warning{Code: warnValuesDropped, Count: 1}
+		}
+		return nil
+	}
 	for _, dir := range dirs {
 		if !reader.cont() {
-			return "", nil, true
+			return "", disagreement(), true
 		}
 		gemExtensionDir := filepath.Join(dir, fullName)
-		read, refused, halted := reader.probeUnkept(gemExtensionDir)
+		read, refused, halted := fullNameDir(reader, gemExtensionDir)
 		if refused != nil {
 			return "", refused, halted
 		}
 		if halted {
-			return "", nil, true
+			return "", disagreement(), true
 		}
 		if !read {
 			// The gem was not built for this platform and API version.
@@ -680,11 +687,37 @@ func extensionBuilt(reader gemReader, dirs []string, fullName string) (built str
 	}
 	switch {
 	case marked && unmarked:
-		return "", &projectscan.Warning{Code: warnValuesDropped, Count: 1}, false
+		return "", disagreement(), false
 	case marked:
 		return checksumYes, nil, false
 	}
 	return checksumNo, nil, false
+}
+
+// fullNameDir is the probe of a gem's `<full name>` directory below an extension directory, with
+// read false when it is absent or not a directory, as the gem was not built there. A reader that
+// checks storage probes it, and a system reader, which checks none, opens it with the scan's
+// refusal of symbolic links, so an absent one is not taken for one without the marker, and one
+// that is a symbolic link is a finding, as a refused directory is. The budget is checked after
+// the open, as after a probe.
+func fullNameDir(reader gemReader, rel string) (read bool, finding *projectscan.Warning,
+	stopped bool) {
+	if reader.storage != nil {
+		return reader.probeUnkept(rel)
+	}
+	info, err := dirIdentity(reader.base, rel)
+	switch {
+	case err == nil:
+		read = info.IsDir()
+	case fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
+	default:
+		failure := dirFailure(err)
+		finding = &failure
+	}
+	if !reader.cont() {
+		return false, finding, true
+	}
+	return read, finding, false
 }
 
 // entryAt reports whether rel below base is there, opened with the scan's refusal of symbolic
