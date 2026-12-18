@@ -406,16 +406,24 @@ func TestAnInstallRecordThatChangesIsNotPaired(t *testing.T) {
 				return true
 			}}
 		rows := installedRows(scope)
-		var detailed, complete, warned bool
+		var detailed, complete bool
+		ripgreps, warnings := 0, 0
 		for _, r := range rows {
 			if r.Entry.Name == "ripgrep" {
+				ripgreps++
 				detailed, complete = r.Entry.Details, r.ScanComplete
 			}
-			warned = warned || r.Warning.Code == warnInstallRecordChanged
+			if r.Warning.Code == warnInstallRecordChanged {
+				warnings++
+			}
 		}
-		if detailed == changed || complete == changed || warned != changed || calls != 4 {
-			t.Errorf("changed %v: details %v, complete %v, warned %v, %d checks, want details and completeness %v",
-				changed, detailed, complete, warned, calls, !changed)
+		wantWarnings := 0
+		if changed {
+			wantWarnings = 1
+		}
+		if ripgreps != 1 || detailed == changed || complete == changed || warnings != wantWarnings || calls != 4 {
+			t.Errorf("changed %v: %d ripgrep rows, details %v, complete %v, %d change warnings, %d checks, want one ripgrep row with details and completeness %v and %d warnings",
+				changed, ripgreps, detailed, complete, warnings, calls, !changed, wantWarnings)
 		}
 	}
 }
