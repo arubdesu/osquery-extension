@@ -199,11 +199,11 @@ The columns run in the order `js_packages` uses: the package a hunt filters on, 
 
 A file Cargo refuses is `rust_lockfile_malformed`, one that declares a format version this table does not read is `rust_lockfile_version_unsupported`, a file past one of the decode limits below is `rust_lockfile_too_many_values`, and a file with a number past the range of BurntSushi/toml, an integer past int64's or a float past float64's, is `rust_lockfile_number_unreadable`: none lists a package, so the project has only that warning row. The same is true for a lock file that could not be read, is over the size cap, is a symbolic link this scan did not follow, has its content stored with a cloud storage provider, or was refused by a safety check (a hard link, another account's ownership, or on Linux a FUSE filesystem). A project with no lock file has no package rows, and only a warning row about a root `Cargo.toml` the scan could not read.
 
-So a project's inventory is complete when every one of its package rows reads `scan_complete = 1` and it has no warning row about its lock file. This query lists the projects with such a warning row:
+So a project's inventory is complete when every one of its package rows reads `scan_complete = 1` and it has no warning row about its lock file. This query lists the projects with such a warning row. A warning row about a home's install record names the home's `.cargo` as its `project_path` too, so the query selects the rows whose warning starts with `Cargo.lock: `:
 
 ```sql
 SELECT DISTINCT user, project_path, warning FROM rust_packages
-WHERE project_path != '' AND warning != '' AND package_name = '';
+WHERE project_path != '' AND warning LIKE 'Cargo.lock: %' AND package_name = '';
 ```
 
 `scan_complete` does not describe the user's other projects. A problem finding a user's projects is reported as a warning row for that user, with `project_path` empty. A user's inventory is complete when that user has no warning rows other than the descriptive ones, whose sentences start with "recorded project":
@@ -285,7 +285,7 @@ Every column has a value from a closed set, an integer, a value checked against 
 
 - **The project path** is the one value with no grammar, because a user names their directories. It is redacted for issuer token formats and for assignments whose option name announces a credential, and it is emptied unless it is absolute, clean and inside the home it was found in. A recorded project whose absolute path is longer than 1,024 bytes is counted in `project_path_malformed` and not read. A directory that a user names after an opaque secret still reaches the column. The redaction and the emptying mean `project_path` is not a unique key. The one exception is the three warning rows about a path a `project_path` constraint names, which contain that path as the query wrote it: it is the query writer's own text, not a byte any scanned account chose.
 - **The grammars are not a guarantee against free text.** A package name or a version's build metadata, an executable name or a feature can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
-- **The source** is reported as a kind and a host only. A lock file can contain a URL with a token in its query, a password in its user information, or a token in its path. None of them is reported, the host still is when it is valid, and each is counted in `values_dropped`.
+- **The source** is reported as a kind and a host only. A lock file can contain a URL with a token in its query, a password in its user information, or a token in its path. None of them is reported, as only the kind and the host are, and the host still is when it is valid. Each one the credential checks in "How a value is checked" recognize is counted in `values_dropped`, and a token in the path that they do not recognize is withheld without a count.
 - **The warning column** contains a fixed sentence the table defines for each kind of problem, integers, values from closed sets, and the file-name prefix, which is `Cargo.lock`, `Cargo.toml`, `.crates.toml` or `.crates2.json`. No parser or filesystem error text reaches it, because that text can quote the file or the path.
 
 ## Containment and reads
@@ -363,7 +363,7 @@ Every project that pins a version of a crate an advisory names, with the file's 
 ```sql
 SELECT user, project_path, package_name, version, resolved_kind, resolved_host, scan_complete
 FROM rust_packages
-WHERE replace(package_name, '_', '-') = 'openssl-src' AND version = '300.1.0+3.1.0';
+WHERE source = 'lockfile' AND replace(package_name, '_', '-') = 'openssl-src' AND version = '300.1.0+3.1.0';
 ```
 
 The range of versions of one crate that lock files pin:
