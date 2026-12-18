@@ -226,24 +226,35 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 			return parsedRecord{outcome: recordUnparsed}
 		}
 	}
+	// conda compares the whole tuple, so every part is checked before a part that is not UTF-8
+	// makes the record undecided, and a mismatch any encoding gives ignores the record.
 	var stated [3]string
+	undecodedPart := false
+	for _, part := range parts {
+		undecodedPart = undecodedPart || !utf8.ValidString(part)
+	}
 	for index, key := range []string{"name", "version", "build"} {
 		// A value that is not a string, null included, never equals the file name's part. A part
 		// that is not UTF-8 is decoded by os.scandir with the file system encoding, with surrogate
-		// escapes under UTF-8, so a value stating the same escapes can equal it, and the record is
-		// undecided rather than compared. Otherwise a value with a lone surrogate escape, which
-		// json.loads keeps as that code point and encoding/json reads as U+FFFD, never equals a
-		// UTF-8 part, as a UTF-8 file name never decodes to a surrogate.
+		// escapes under UTF-8 and as other characters under an encoding such as Latin-1, so any
+		// string can equal it, and it is not compared. With such a part, the encoding is unknown,
+		// so only an ASCII part, which every file system encoding decodes as itself, is compared,
+		// and a mismatch there ignores the record. Otherwise a value with a lone surrogate escape,
+		// which json.loads keeps as that code point and encoding/json reads as U+FFFD, never equals
+		// a UTF-8 part, as a UTF-8 file name never decodes to a surrogate.
 		value, isString := jsonString(wanted[key])
 		switch {
 		case !isString:
 			return parsedRecord{outcome: recordIgnored}
-		case !utf8.ValidString(parts[index]):
-			return parsedRecord{outcome: recordUndecoded}
+		case undecodedPart && !asciiOnly(parts[index]):
+			continue
 		case value != parts[index] || jsonLoneSurrogate(wanted[key]):
 			return parsedRecord{outcome: recordIgnored}
 		}
 		stated[index] = value
+	}
+	if undecodedPart {
+		return parsedRecord{outcome: recordUndecoded}
 	}
 	// PackageRecord's build_number is an IntegerField, required and not nullable, so conda cannot
 	// build a record without one, with a null one, or with one json.loads does not read as an int or

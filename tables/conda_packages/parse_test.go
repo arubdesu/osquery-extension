@@ -1744,6 +1744,35 @@ func TestANonUTF8FileNamePartIsUndecided(t *testing.T) {
 	}
 }
 
+// TestANonUTF8FileNamePartDoesNotHideAMismatch: conda compares the whole (name, version, build)
+// tuple with the file name's (PrefixData._load_single_record in conda/core/prefix_data.py at
+// 26.11.0), so a record whose name part is not UTF-8 and whose version or build is not a string,
+// or differs from an ASCII part, never matches under any file system encoding and is ignored, not
+// undecided. A non-ASCII UTF-8 part beside it, which another file system encoding decodes as other
+// characters, is not compared, and the record stays undecided.
+func TestANonUTF8FileNamePartDoesNotHideAMismatch(t *testing.T) {
+	for _, test := range []struct {
+		file, key, value string
+		want             recordOutcome
+	}{
+		{"foo\x80-1.0-0.json", "version", `1`, recordIgnored},
+		{"foo\x80-1.0-0.json", "version", `"2.0"`, recordIgnored},
+		{"foo\x80-1.0-0.json", "build", `null`, recordIgnored},
+		{"foo\x80-1.0-0.json", "build", `"1"`, recordIgnored},
+		{"foo-1.0-0\x80.json", "name", `"bar"`, recordIgnored},
+		{"foo\x80-1.0-0.json", "version", `"1.0\ud800"`, recordIgnored},
+		{"foo\x80-1.0\xc3\xa9-0.json", "version", `"1.0e"`, recordUndecoded},
+	} {
+		members := map[string]string{"name": `"foo\udc80"`, "version": `"1.0"`, "build": `"0"`,
+			"build_number": `0`}
+		members[test.key] = test.value
+		if got := parseRecord(test.file, []byte(record(members))); got.outcome != test.want {
+			t.Errorf("%q with %s %s: outcome %v, want %v", test.file, test.key, test.value,
+				got.outcome, test.want)
+		}
+	}
+}
+
 // TestADeepURLOrLocalChannelIsUndecided: a URL or local channel under a configured
 // migrated_custom_channels entry is resolved by _get_channel_for_name, one recursive call for each
 // `/` of the name formed from its path (_read_channel_configuration in conda/models/channel.py at
