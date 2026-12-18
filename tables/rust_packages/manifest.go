@@ -102,10 +102,10 @@ type manifestDep struct {
 type cargoManifest struct {
 	// hasPackage is set for a manifest with [package] (or its old name, [project]), whose name
 	// and version are read. versionInherited is set for `version.workspace = true`, and an absent
-	// version is defaultMemberValue.
-	hasPackage       bool
-	name, version    string
-	versionInherited bool
+	// version is defaultMemberValue, with versionAbsent set.
+	hasPackage                      bool
+	name, version                   string
+	versionInherited, versionAbsent bool
 	// edition and rustVersion are the package's own, empty when absent, and inherits the keys it
 	// takes from [workspace.package], which findMembers checks the workspace defines.
 	edition, rustVersion string
@@ -315,7 +315,9 @@ func inheritedSourcesAgree(deps []manifestDep, workspaceDeps map[string]manifest
 // readPackageTable reads [package]: a name in the package name grammar, a version that is a
 // semantic version, `{ workspace = true }` or absent, `package.workspace`, any `metadata`, and the
 // keys packageFields names, each its value or `{ workspace = true }` for one inheritableFields
-// names. Cargo refuses `publish` other than false without a version.
+// names. Cargo refuses `publish` other than false or an empty list without a version, after
+// inheritance, which packageResolved checks (`version.is_none() && publish != Some(vec![])` in
+// Cargo 0.101.0 `src/workspace/parser/mod.rs`).
 func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 	table, verdict := structTable(value)
 	if table == nil {
@@ -365,7 +367,9 @@ func readPackageTable(value any, manifest *cargoManifest) manifestVerdict {
 	manifest.edition, _ = table["edition"].(string)
 	manifest.rustVersion, _ = table["rust-version"].(string)
 	if _, hasVersion := table["version"]; !hasVersion {
-		if publish, present := table["publish"]; present && publish != false {
+		manifest.versionAbsent = true
+		publish, present := table["publish"]
+		if present && !slices.Contains(manifest.inherits, "publish") && !notPublished(publish) {
 			verdict = worse(verdict, manifestUnresolved)
 		}
 	}
@@ -753,9 +757,17 @@ func prefixSet(entries []string) map[string]bool {
 // (InheritableFields::readme), and a readme is inherited only as a string.
 var inheritedForms = map[string]valueCheck{"readme": stringV}
 
+// notPublished reports whether a `publish` value is one Cargo takes beside an absent version:
+// false or an empty list.
+func notPublished(value any) bool {
+	list, isList := value.([]any)
+	return value == false || isList && len(list) == 0
+}
+
 // packageResolved reports whether each key a package inherits is one workspace's [workspace.package]
 // defines, which Cargo requires, in the form inheritedForms takes, and its edition and
-// rust-version, its own or inherited, are ones editionAllows takes.
+// rust-version, its own or inherited, are ones editionAllows takes. An inherited `publish` beside
+// an absent version must be one notPublished takes.
 func packageResolved(manifest, workspace cargoManifest) bool {
 	edition, rustVersion := manifest.edition, manifest.rustVersion
 	for _, key := range manifest.inherits {
@@ -764,6 +776,10 @@ func packageResolved(manifest, workspace cargoManifest) bool {
 			return false
 		}
 		switch key {
+		case "publish":
+			if manifest.versionAbsent && !notPublished(value) {
+				return false
+			}
 		case "edition":
 			edition, _ = value.(string)
 		case "rust-version":

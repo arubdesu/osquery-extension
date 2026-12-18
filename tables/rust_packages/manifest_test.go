@@ -1864,3 +1864,33 @@ func TestManifestDatetimesInPlaceOfAStruct(t *testing.T) {
 		t.Errorf("a date as a profile: rows = %v, findings = %v, want unresolved", got, lock.manifestFindings)
 	}
 }
+
+// TestPublishBesideAnAbsentVersion: Cargo takes a package with no version when its `publish`,
+// after inheritance, is false or an empty list (`version.is_none() && publish != Some(vec![])` in
+// Cargo 0.101.0 `src/workspace/parser/mod.rs`), and the package's version is 0.0.0.
+func TestPublishBesideAnAbsentVersion(t *testing.T) {
+	lockData := cargoLock(lockPackage("app", "0.0.0", "", "idna"), registryPackage("idna", "1.0.3"))
+	for name, testCase := range map[string]struct {
+		pkg, workspacePackage string
+		want                  bool
+	}{
+		"publish = false":                   {"publish = false\n", "", true},
+		"publish = []":                      {"publish = []\n", "", true},
+		"no publish":                        {"", "", true},
+		"publish = true":                    {"publish = true\n", "", false},
+		"publish = [\"crates-io\"]":         {"publish = [\"crates-io\"]\n", "", false},
+		"publish inherited as false":        {"publish.workspace = true\n", "publish = false\n", true},
+		"publish inherited as []":           {"publish.workspace = true\n", "publish = []\n", true},
+		"publish inherited as true":         {"publish.workspace = true\n", "publish = true\n", false},
+		"publish inherited as a registry":   {"publish.workspace = true\n", "publish = [\"crates-io\"]\n", false},
+		"publish inherited and not defined": {"publish.workspace = true\n", "edition = \"2021\"\n", false},
+	} {
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+			"name = \"app\"\n" + testCase.pkg + "[dependencies]\nidna = \"1\"\n[workspace]\n[workspace.package]\n" +
+			testCase.workspacePackage}, nil, 100))
+		if lock.related != testCase.want || (testCase.want && got["idna@1.0.3"] != "direct_root/prod") {
+			t.Errorf("%s: related = %v, rows = %v, findings = %v, want related %v", name,
+				lock.related, got, lock.manifestFindings, testCase.want)
+		}
+	}
+}
