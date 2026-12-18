@@ -157,7 +157,7 @@ func TestManifestBuildVerdict(t *testing.T) {
 		"[package]\nname = \"demo\"\nversion = \"1.0.1\"\nbuild = false\n":                     {buildUnknown, false},
 		"[package\n": {buildUnknown, false},
 	} {
-		verdict, check := manifestBuildVerdict([]byte(text), "demo", "1.0.0")
+		verdict, check, _ := manifestBuildVerdict([]byte(text), "demo", "1.0.0")
 		if verdict != want.verdict || check != want.check {
 			t.Errorf("%q: verdict %d, check %v, want %d, %v", text, verdict, check, want.verdict, want.check)
 		}
@@ -513,5 +513,82 @@ func TestEveryCopyWithoutAVerdictIsCounted(t *testing.T) {
 	}
 	if count := unreadCount(warnings); count != "[count=5]" {
 		t.Errorf("warnings = %q, want %s counting 5", warnings, warnBuildManifestsUnread)
+	}
+}
+
+// TestManifestBuildVerdictTypesAndLinks: a `[package]` or `[lib]` value of a type Cargo's
+// deserializer refuses, a key Cargo refuses without `cargo-features`, `default-run`, a
+// `rust-version` the edition refuses and `links` with no build script are withheld, while the
+// same manifests with values Cargo takes keep their verdicts. `links` with no `package.build`
+// leaves the build script to build.rs.
+func TestManifestBuildVerdictTypesAndLinks(t *testing.T) {
+	const off = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n"
+	const pkg = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n"
+	for text, want := range map[string]struct {
+		verdict      buildVerdict
+		check, links bool
+	}{
+		off + "links = \"foo\"\n":                                     {buildWithheld, false, true},
+		off + "links = \"foo\"\n[lib]\nproc-macro = true\n":           {buildWithheld, false, true},
+		pkg + "links = \"foo\"\n":                                     {buildUnknown, true, true},
+		pkg + "links = \"foo\"\n[lib]\nproc-macro = true\n":           {buildUnknown, true, true},
+		pkg + "links = \"foo\"\nbuild = \"build.rs\"\n":               {buildRuns, false, true},
+		pkg + "links = \"foo\"\nbuild = true\n":                       {buildRuns, false, true},
+		off + "links = 1\n":                                           {buildWithheld, false, false},
+		off + "[lib]\ntest = \"no\"\n":                                {buildWithheld, false, false},
+		off + "[lib]\ntest = false\nharness = false\ndoc = true\n":    {buildNone, false, false},
+		off + "[lib]\nfilename = 1\n":                                 {buildWithheld, false, false},
+		off + "[lib]\nrequired-features = \"a\"\n":                    {buildWithheld, false, false},
+		off + "[lib]\nedition = \"2021\"\n":                           {buildNone, false, false},
+		off + "[lib]\nedition = \"2030\"\n":                           {buildWithheld, false, false},
+		off + "autolib = \"no\"\n":                                    {buildWithheld, false, false},
+		off + "exclude = \"x\"\n":                                     {buildWithheld, false, false},
+		off + "publish = [\"a\", 1]\n":                                {buildWithheld, false, false},
+		off + "publish = false\nreadme = false\nkeywords = [\"a\"]\n": {buildNone, false, false},
+		off + "edition = 2021\n":                                      {buildWithheld, false, false},
+		off + "edition = \"2030\"\n":                                  {buildWithheld, false, false},
+		off + "edition = \"2021\"\nrust-version = \"1.56\"\n":         {buildNone, false, false},
+		off + "edition = \"2021\"\nrust-version = \"1.40\"\n":         {buildWithheld, false, false},
+		off + "rust-version = 1.7\n":                                  {buildWithheld, false, false},
+		off + "resolver = \"2\"\n":                                    {buildNone, false, false},
+		off + "resolver = \"4\"\n":                                    {buildWithheld, false, false},
+		off + "description.workspace = true\n":                        {buildWithheld, false, false},
+		off + "default-run = \"tool\"\n":                              {buildWithheld, false, false},
+		off + "im-a-teapot = true\n":                                  {buildWithheld, false, false},
+		off + "default-target = \"x86_64-unknown-linux-gnu\"\n":       {buildWithheld, false, false},
+		off + "forced-target = \"x86_64-unknown-linux-gnu\"\n":        {buildWithheld, false, false},
+		off + "[package.metadata]\nx = [1, \"a\"]\n":                  {buildNone, false, false},
+	} {
+		verdict, check, links := manifestBuildVerdict([]byte(text), "demo", "1.0.0")
+		if verdict != want.verdict || check != want.check || links != want.links {
+			t.Errorf("%q: verdict %d, check %v, links %v, want %+v", text, verdict, check, links, want)
+		}
+	}
+}
+
+// TestRefusedExtractedManifestsAreWithheld: an extracted manifest Cargo refuses, as a `links`
+// with `build = false`, a `links` with neither `package.build` nor build.rs, or a `[lib]` value of
+// the wrong type, has runs_at_build NULL, reads incomplete and is counted, and a `links` with a
+// build.rs gives 1.
+func TestRefusedExtractedManifestsAreWithheld(t *testing.T) {
+	names := []string{"badtype", "linked", "linkedbuildrs", "linkednobuild"}
+	manifest := func(name, extra string) map[string]string {
+		return map[string]string{cargoManifestFile: "[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\n" + extra}
+	}
+	got, warnings := runsAtBuildRows(t, names, func(home string) {
+		extracted(t, home, 0, "linked", "1.0.0", cargoOKContent, manifest("linked", "links = \"foo\"\nbuild = false\n"))
+		extracted(t, home, 0, "badtype", "1.0.0", cargoOKContent,
+			manifest("badtype", "build = false\n[lib]\ntest = \"no\"\n"))
+		extracted(t, home, 0, "linkednobuild", "1.0.0", cargoOKContent, manifest("linkednobuild", "links = \"foo\"\n"))
+		files := manifest("linkedbuildrs", "links = \"foo\"\n")
+		files[buildScriptFile] = "fn main() {}\n"
+		extracted(t, home, 0, "linkedbuildrs", "1.0.0", cargoOKContent, files)
+	})
+	want := map[string]string{"badtype": "/0", "linked": "/0", "linkedbuildrs": "1/1", "linkednobuild": "/0"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("runs_at_build/scan_complete = %v, want %v", got, want)
+	}
+	if count := unreadCount(warnings); count != "[count=3]" {
+		t.Errorf("warnings = %q, want %s counting 3", warnings, warnBuildManifestsUnread)
 	}
 }

@@ -187,7 +187,7 @@ func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version st
 	if err != nil {
 		return buildUnknown, true, false
 	}
-	verdict, needsBuildScript := manifestBuildVerdict(data, name, version)
+	verdict, needsBuildScript, links := manifestBuildVerdict(data, name, version)
 	if !needsBuildScript {
 		return verdict, true, false
 	}
@@ -203,23 +203,50 @@ func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version st
 	case fsscan.ClassNone, fsscan.ClassTooLarge:
 		return buildRuns, true, false
 	case fsscan.ClassAbsent, fsscan.ClassNotRegular:
+		// With `links` and no build script Cargo refuses the manifest.
+		if links {
+			return buildWithheld, true, false
+		}
 		return buildNone, true, false
 	}
 	return buildUnknown, true, false
 }
 
 // packageKeys are the keys of TomlPackage in Cargo 0.101.0 (crates/cargo-util-schemas/src/
-// manifest/mod.rs) other than `metabuild`, a build target this table does not read, and
-// `cargo-features`, which Cargo refuses there. libKeys are TomlTarget's, without the old
-// spellings `crate_type` and `proc_macro`.
+// manifest/mod.rs) other than `metabuild`, a build target this table does not read,
+// `cargo-features`, which Cargo refuses there, `im-a-teapot`, `default-target` and
+// `forced-target`, which Manifest::feature_gate refuses without a `cargo-features` entry, and
+// `default-run`, which Cargo refuses when no binary target has its name. libKeys are
+// TomlTarget's, without the old spellings `crate_type` and `proc_macro`.
 var (
 	packageKeys = keySet("edition", "rust-version", "name", "version", "authors", "build",
-		"default-target", "forced-target", "links", "exclude", "include", "publish", "workspace",
-		"im-a-teapot", "autolib", "autobins", "autoexamples", "autotests", "autobenches",
-		"default-run", "description", "homepage", "documentation", "readme", "keywords",
-		"categories", "license", "license-file", "repository", "resolver", "metadata")
+		"links", "exclude", "include", "publish", "workspace", "autolib", "autobins",
+		"autoexamples", "autotests", "autobenches", "description", "homepage", "documentation",
+		"readme", "keywords", "categories", "license", "license-file", "repository", "resolver",
+		"metadata")
 	libKeys = keySet("name", "crate-type", "path", "filename", "test", "doctest", "bench", "doc",
 		"doc-scrape-examples", "proc-macro", "harness", "required-features", "edition")
+	// packageForms are the values this table takes for packageKeys other than name and version,
+	// which must be the directory's, build, which buildScriptVerdict reads, and metadata, which
+	// may be any value: the types TomlPackage deserializes, with no `{ workspace = true }`, which
+	// a package outside a workspace cannot inherit, and for `edition`, `rust-version` and
+	// `resolver` the values Cargo takes (stable editions, RustVersion, ResolveBehavior::
+	// from_manifest). libForms are the same for libKeys other than name, crate-type, path and
+	// proc-macro, which procMacroVerdict reads.
+	packageForms = map[string]func(any) bool{
+		"edition": isEdition, "rust-version": isRustVersion, "authors": isStrings,
+		"links": isText, "exclude": isStrings, "include": isStrings, "publish": isStringsOrBool,
+		"workspace": isText, "autolib": isBool, "autobins": isBool, "autoexamples": isBool,
+		"autotests": isBool, "autobenches": isBool, "description": isText, "homepage": isText,
+		"documentation": isText, "readme": isTextOrBool, "keywords": isStrings,
+		"categories": isStrings, "license": isText, "license-file": isText, "repository": isText,
+		"resolver": func(value any) bool { return value == "1" || value == "2" || value == "3" },
+	}
+	libForms = map[string]func(any) bool{
+		"filename": isText, "test": isBool, "doctest": isBool, "bench": isBool, "doc": isBool,
+		"doc-scrape-examples": isBool, "harness": isBool, "required-features": isStrings,
+		"edition": isEdition,
+	}
 	// libCrateTypes are the crate types CrateType::from reads as themselves that a library which
 	// is not a proc-macro takes. `procmacro`, which it reads as proc-macro, `bin`, and any other
 	// value are withheld.
@@ -235,6 +262,31 @@ func keySet(keys ...string) map[string]bool {
 		set[key] = true
 	}
 	return set
+}
+
+func isText(value any) bool       { return isString(value) }
+func isBool(value any) bool       { _, ok := value.(bool); return ok }
+func isStrings(value any) bool    { _, ok := stringList(value); return ok }
+func isTextOrBool(value any) bool { return isString(value) || isBool(value) }
+func isStringsOrBool(value any) bool {
+	return isStrings(value) || isBool(value)
+}
+func isEdition(value any) bool {
+	return value == "2015" || value == "2018" || value == "2021" || value == "2024"
+}
+func isRustVersion(value any) bool {
+	text, ok := value.(string)
+	return ok && rustVersionRe.MatchString(text)
+}
+
+// formsHold reports whether every key of table that forms names has a value it takes.
+func formsHold(table map[string]any, forms map[string]func(any) bool) bool {
+	for key, value := range table {
+		if form, checked := forms[key]; checked && !form(value) {
+			return false
+		}
+	}
+	return true
 }
 
 // onlyKeys reports whether every key of table is in allowed.
@@ -253,37 +305,49 @@ func onlyKeys(table map[string]any, allowed map[string]bool) bool {
 // `[package]` is present, as Cargo reads `[project]` in its place. Otherwise the manifest must
 // name the package and version its directory does, or establishes nothing. Past that, a verdict
 // is given only when the build settings are in the forms buildScriptVerdict and procMacroVerdict
-// decide, with no `[package]` or `[lib]` key outside packageKeys and libKeys, and is
-// buildWithheld otherwise, whatever else the manifest says. needsBuildScript is set when the
-// manifest has no `package.build` and is not a proc-macro, so whether build.rs is a file decides.
-func manifestBuildVerdict(data []byte, name, version string) (verdict buildVerdict, needsBuildScript bool) {
+// decide, with no `[package]` or `[lib]` key outside packageKeys and libKeys or with a value
+// outside packageForms and libForms, and a `rust-version` editionAllows takes, and is
+// buildWithheld otherwise, whatever else the manifest says. Cargo refuses `package.links`
+// without a build script, so with `links` a manifest is buildWithheld when `package.build` is
+// false or a proc-macro library is all that gives buildRuns, and leaves the build script to
+// build.rs, which must then be a file, when `package.build` is absent. needsBuildScript is set
+// when the manifest has no `package.build` and is not a proc-macro, or has `links`, so whether
+// build.rs is a file decides, and links reports `links`.
+func manifestBuildVerdict(data []byte, name, version string) (verdict buildVerdict, needsBuildScript, links bool) {
 	document, _, ok := decodeTOML(data)
 	if !ok {
-		return buildUnknown, false
+		return buildUnknown, false, false
 	}
 	_, features := document["cargo-features"]
 	_, project := document["project"]
 	if features || project {
-		return buildWithheld, false
+		return buildWithheld, false, false
 	}
 	pkg, isTable := document["package"].(map[string]any)
 	if !isTable || pkg["name"] != name || pkg["version"] != version {
-		return buildUnknown, false
+		return buildUnknown, false, false
 	}
-	if !onlyKeys(pkg, packageKeys) {
-		return buildWithheld, false
+	edition, _ := pkg["edition"].(string)
+	rustVersion, _ := pkg["rust-version"].(string)
+	if !onlyKeys(pkg, packageKeys) || !formsHold(pkg, packageForms) || !editionAllows(edition, rustVersion) {
+		return buildWithheld, false, false
 	}
+	_, links = pkg["links"]
 	build, buildSet := buildScriptVerdict(pkg)
 	library := procMacroVerdict(document)
 	switch {
 	case build == buildWithheld || library == buildWithheld:
-		return buildWithheld, false
+		return buildWithheld, false, links
+	case links && buildSet && build != buildRuns:
+		return buildWithheld, false, links
+	case links && !buildSet:
+		return buildUnknown, true, links
 	case build == buildRuns || library == buildRuns:
-		return buildRuns, false
+		return buildRuns, false, links
 	case !buildSet:
-		return buildUnknown, true
+		return buildUnknown, true, links
 	}
-	return buildNone, false
+	return buildNone, false, links
 }
 
 // buildScriptVerdict reads `package.build` as normalize_build and validate_build_name do: false
@@ -335,7 +399,7 @@ func procMacroVerdict(document map[string]any) buildVerdict {
 		return buildNone
 	}
 	lib, isTable := value.(map[string]any)
-	if !isTable || !onlyKeys(lib, libKeys) {
+	if !isTable || !onlyKeys(lib, libKeys) || !formsHold(lib, libForms) {
 		return buildWithheld
 	}
 	if libName, set := lib["name"]; set {
