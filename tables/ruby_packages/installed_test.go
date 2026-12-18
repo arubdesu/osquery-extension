@@ -557,7 +557,7 @@ func TestReadingStopsPastTheOutputCaps(t *testing.T) {
 	projectScope.Project.Abs, projectScope.Project.Rel = filepath.Join(home, "app"), "app"
 	for name, rows := range map[string][]row{
 		"home":    installedHomeRows(homeScope),
-		"project": installedProjectRows(projectScope, make([]parseResult, len(scanFiles))),
+		"project": installedProjectRows(projectScope),
 	} {
 		listed := 0
 		for _, r := range rows {
@@ -788,7 +788,7 @@ func TestAStopBeforeTheSelectionIsDecidedLeavesItOut(t *testing.T) {
 		scope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
 			Continue: budgetOf(calls)}
 		scope.Project.Abs, scope.Project.Rel = project, filepath.Base(project)
-		files := make([]parseResult, len(scanFiles))
+		files := make([]parseResult, len(projectFiles))
 		files[0].Present = true
 		if rows := selectionRows(scope, files); len(rows) != 0 {
 			t.Errorf("a stop after %d opens: rows %+v, want none", calls, rows)
@@ -797,32 +797,38 @@ func TestAStopBeforeTheSelectionIsDecidedLeavesItOut(t *testing.T) {
 }
 
 // TestABundleConfigInARefusedDirectoryIsNotUsed: a .bundle directory stored on another
-// filesystem than the home is refused, and the BUNDLE_PATH of the .bundle/config in it is not
-// used, so no gem is read through it.
+// filesystem than the home is refused before its .bundle/config is read, so the file is not
+// read, which a config outside the forms this table reads would otherwise show as a finding, and
+// no gem is read through its BUNDLE_PATH. The lockfile's rows are unchanged.
 func TestABundleConfigInARefusedDirectoryIsNotUsed(t *testing.T) {
-	home, project := projectWith(t, map[string]string{gemfileFile: "",
-		bundleConfigFile: "---\nBUNDLE_PATH: \"custom\"\n"})
-	installGem(t, filepath.Join(project, "custom", "ruby", "3.4.0"), "rack", "3.0.0", "ruby", false, false)
 	saved := seams
 	t.Cleanup(func() { seams = saved })
-	seams.ProbeProject = func(base, rel string) error {
-		if rel == filepath.Join("web", ".bundle") {
-			return fsscan.ErrNetworkFilesystem
+	for _, config := range []string{"---\nBUNDLE_PATH: \"custom\"\n", "---\nBUNDLE_PATH: 'private'\n"} {
+		home, project := projectWith(t, map[string]string{gemfileFile: "",
+			gemfileLockFile: minimalLock("rack", "3.0.0"), bundleConfigFile: config})
+		installGem(t, filepath.Join(project, "custom", "ruby", "3.4.0"), "json", "2.7.0", "ruby", false, false)
+		installGem(t, filepath.Join(project, "private", "ruby", "3.4.0"), "json", "2.7.0", "ruby", false, false)
+		seams.ProbeProject = func(base, rel string) error {
+			if rel == filepath.Join("web", ".bundle") {
+				return fsscan.ErrNetworkFilesystem
+			}
+			return saved.ProbeProject(base, rel)
 		}
-		return saved.ProbeProject(base, rel)
-	}
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := installedRows(rows); len(got) != 0 {
-		t.Errorf("installed = %v, want none through a refused .bundle", got)
-	}
-	var about []string
-	for _, r := range rows {
-		if r["warning"] != "" {
-			about = append(about, r["gem_dir"])
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := packages(rows); !reflect.DeepEqual(got, []string{"rack@3.0.0-ruby Gemfile.lock"}) {
+			t.Errorf("%q: packages = %v, want the lockfile's rack only", config, got)
 		}
-	}
-	if want := []string{filepath.Join(project, ".bundle")}; !reflect.DeepEqual(about, want) {
-		t.Errorf("findings about %v, want %v", about, want)
+		var about []string
+		for _, r := range rows {
+			if r["warning"] != "" {
+				about = append(about, r["gem_dir"])
+			} else if r["scan_complete"] != "1" {
+				t.Errorf("%q: row %v is incomplete", config, r)
+			}
+		}
+		if want := []string{filepath.Join(project, ".bundle")}; !reflect.DeepEqual(about, want) {
+			t.Errorf("%q: findings about %v, want %v", config, about, want)
+		}
 	}
 }
 
@@ -947,7 +953,7 @@ func TestAGemDirectoryNamedTwiceIsReadOnce(t *testing.T) {
 }
 
 // TestAStopBeforeTheBundleProbeProbesNothing: the budget is checked before .bundle is probed for
-// where it is stored, so a project stopped after its .bundle/config was parsed probes nothing.
+// where it is stored, so a project stopped before ProjectRows' first read probes nothing.
 func TestAStopBeforeTheBundleProbeProbesNothing(t *testing.T) {
 	home, project := projectWith(t, map[string]string{bundleConfigFile: "---\nBUNDLE_PATH: custom\n"})
 	saved := seams
@@ -960,9 +966,7 @@ func TestAStopBeforeTheBundleProbeProbesNothing(t *testing.T) {
 	scope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
 		Continue: budgetOf(0)}
 	scope.Project.Abs, scope.Project.Rel = project, filepath.Base(project)
-	values := make([]parseResult, len(scanFiles))
-	values[slices.Index(scanFiles, bundleConfigFile)] = parseResult{Present: true, BundlePath: "custom"}
-	if rows := installedProjectRows(scope, values); len(rows) != 0 || len(probed) != 0 {
+	if rows := installedProjectRows(scope); len(rows) != 0 || len(probed) != 0 {
 		t.Errorf("rows %+v, probed %v, want neither after a stop", rows, probed)
 	}
 }

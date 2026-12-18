@@ -774,38 +774,50 @@ var projectBases = []string{filepath.FromSlash("vendor/bundle"), ".bundle"}
 // installedProjectRows lists the installed gems of the gem directories in a recorded project:
 // in each of projectBases and the BUNDLE_PATH its .bundle/config names, the directory itself when
 // it is a gem directory and each `<engine>/<ABI version>` in it. A BUNDLE_PATH outside the project
-// is not read, and a ruby_bundle_path_outside_project row about .bundle/config reports it.
-func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) []row {
+// is not read, and a ruby_bundle_path_outside_project row about .bundle/config reports it, as a
+// ruby_bundle_config_unread row reports a .bundle/config not in the forms this table reads, and a
+// finding about the file one that is there and not read.
+func installedProjectRows(scope projectscan.ProjectScope) []row {
 	project := scope.Project
 	reader := homeReader(scope.Home, scope.Owner, scope.Continue)
 	reader.storage = storageCheck(scope.Home, scope.Storage)
 	var rows []row
 	bases := append([]string(nil), projectBases...)
-	config := values[slices.Index(scanFiles, bundleConfigFile)]
-	if config.BundlePath != "" {
-		// .bundle/config is used only when its directory is stored where the project is: the
-		// file is read before the directory's storage is known, and a BUNDLE_PATH from a
-		// directory this scan refuses is not used. The refusal is reported here, once, as for
-		// any directory this scan does not read.
-		// The budget is checked before the probe, as before every other read.
+	// .bundle/config is read only once its directory is known to be stored where the project
+	// is, so a read never waits on a refused mount, and the budget is checked before the probe
+	// and before the read, as before every other read. A refusal is reported here, once, as for
+	// any directory this scan does not read, and the base loop below finds it already probed.
+	if !scope.Continue() {
+		return rows
+	}
+	configDir := filepath.Join(project.Rel, filepath.Dir(filepath.FromSlash(bundleConfigFile)))
+	read, finding, halted := reader.probe(configDir)
+	if finding != nil {
+		rows = append(rows, row{Entry: lockEntry{GemDir: filepath.Join(scope.Home, configDir),
+			Installed: true}, Warning: *finding})
+	}
+	if halted {
+		return rows
+	}
+	var bundlePath string
+	if read {
 		if !scope.Continue() {
 			return rows
 		}
-		configDir := filepath.Join(project.Rel, filepath.Dir(filepath.FromSlash(bundleConfigFile)))
-		read, finding, halted := reader.probe(configDir)
-		if finding != nil {
-			rows = append(rows, row{Entry: lockEntry{GemDir: filepath.Join(scope.Home, configDir),
-				Installed: true}, Warning: *finding})
+		data, present, failure := readBundleConfig(scope)
+		if failure != nil {
+			rows = append(rows, row{SourceFile: bundleConfigFile, Warning: *failure})
 		}
-		if halted {
-			return rows
-		}
-		if !read {
-			config.BundlePath = ""
+		if present {
+			var unread bool
+			if bundlePath, unread = parseBundleConfig(data); unread {
+				rows = append(rows, row{SourceFile: bundleConfigFile,
+					Warning: projectscan.Warning{Code: warnBundleConfigUnread}})
+			}
 		}
 	}
-	if config.BundlePath != "" {
-		if rel, inside := bundlePathIn(project.Abs, expandHome(config.BundlePath, scope.Home)); inside {
+	if bundlePath != "" {
+		if rel, inside := bundlePathIn(project.Abs, expandHome(bundlePath, scope.Home)); inside {
 			if !slices.Contains(bases, rel) {
 				bases = append(bases, rel)
 			}
@@ -904,6 +916,39 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 		}
 	}
 	return rows
+}
+
+// readBundleConfig reads a project's .bundle/config as the scan reads a file Files names: every
+// component opened with symbolic links refused, a link in the last one followed one hop when
+// fsscan.ReadLinkTarget accepts its target, and at most maxLockfileSize bytes. present is false
+// for a file that is absent or not read, and failure is set when it is there and not read.
+func readBundleConfig(scope projectscan.ProjectScope) (data []byte, present bool,
+	failure *projectscan.Warning) {
+	opts := seams.ReadOpts(maxLockfileSize, scope.Owner)
+	data, err := fsscan.ReadProjectFile(scope.Home, scope.Project.Rel, bundleConfigFile, opts)
+	// A component on the way that is a regular file, such as a file named .bundle, means the path
+	// cannot exist, so the file is absent.
+	if fsscan.IsNotDirectory(err) {
+		return nil, false, nil
+	}
+	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		linkDir := filepath.Join(scope.Project.Rel, filepath.Dir(filepath.FromSlash(bundleConfigFile)))
+		data, err = fsscan.ReadLinkTarget(scope.Home, scope.Storage, linkDir,
+			filepath.Base(bundleConfigFile), opts, seams.LinkChecks(), err)
+	}
+	if err == nil {
+		return data, true, nil
+	}
+	switch fsscan.ClassifyError(err) {
+	case fsscan.ClassCloudPlaceholder:
+		return nil, false, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}
+	case fsscan.ClassRefusedPath:
+		return nil, false, &projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}
+	}
+	if warning, report := projectscan.ReadFailure(err, maxLockfileSize); report {
+		return nil, false, &warning
+	}
+	return nil, false, nil
 }
 
 // expandHome expands a BUNDLE_PATH of `~` alone or starting with `~/`, or `~\` on Windows, against

@@ -77,10 +77,6 @@ type parseResult struct {
 	// Present is true for a file that was read and parsed, and Noted is set by the scan for a
 	// file or a looked-for name it has a finding about or found there.
 	Present, Noted bool
-	// BundlePath is the BUNDLE_PATH a .bundle/config sets, as written, and ConfigUnread is set
-	// for a .bundle/config not in the form this table reads.
-	BundlePath   string
-	ConfigUnread bool
 }
 
 // maxEntriesPerFile bounds the distinct specs, and so the rows, one lockfile contributes. A large

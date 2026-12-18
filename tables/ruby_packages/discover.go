@@ -29,13 +29,10 @@ const (
 	gemfileFile     = "Gemfile"
 )
 
-// projectFiles are the lockfiles read in a project, in order, and scanFiles every file read at
-// the root, the lockfiles and then .bundle/config, for the BUNDLE_PATH installed gems are read
-// from.
-var (
-	projectFiles = []string{gemfileLockFile, gemsLockedFile}
-	scanFiles    = append(append([]string(nil), projectFiles...), bundleConfigFile)
-)
+// projectFiles are the lockfiles read in a project, in order. .bundle/config, for the BUNDLE_PATH
+// installed gems are read from, is read by installedProjectRows, after its directory's storage is
+// checked.
+var projectFiles = []string{gemfileLockFile, gemsLockedFile}
 
 // maxLockfileSize bounds the read of one lockfile. rubygems/rubygems.org's Gemfile.lock, among the
 // larger public ones, is 62 KB, so 8 MiB is far past any Bundler writes. The size cap bounds the
@@ -62,7 +59,7 @@ type row = projectscan.Row[lockEntry, struct{}]
 
 // scanner is the scan of the lockfiles at each recorded project's root.
 var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
-	Files:          scanFiles,
+	Files:          projectFiles,
 	MaxFileSize:    maxLockfileSize,
 	MaxRows:        maxRows,
 	MaxOutputBytes: maxOutputBytes,
@@ -81,22 +78,13 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	// lockfile Bundler run at the root reads, which depends on gems.rb and Gemfile.
 	HomeRows: installedHomeRows,
 	ProjectRows: func(scope projectscan.ProjectScope, values []parseResult) []row {
-		return append(selectionRows(scope, values), installedProjectRows(scope, values)...)
+		return append(selectionRows(scope, values), installedProjectRows(scope)...)
 	},
 }
 
 // parseFile parses one lockfile read in full. Each reason the file's listing is short is one
 // finding, which becomes one diagnostic row.
 func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
-	if file == bundleConfigFile {
-		bundlePath, unread := parseBundleConfig(data)
-		parsed := projectscan.Parsed[parseResult]{Value: parseResult{Present: true,
-			BundlePath: bundlePath, ConfigUnread: unread}}
-		if unread {
-			parsed.Findings = []projectscan.Warning{{Code: warnBundleConfigUnread}}
-		}
-		return parsed
-	}
 	result := parseLockfile(data)
 	switch {
 	case result.Unsupported:
