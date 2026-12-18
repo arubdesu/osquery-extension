@@ -1963,6 +1963,53 @@ func TestACancellationBeforeAKnownEmptySourceDoesNotShadow(t *testing.T) {
 	}
 }
 
+// TestACancellationBeforeAKnownEmptyRootDeclarationDoesNotShadow: the root .mcp.json is read
+// under its own link policy, and a manifest that declares ./.mcp.json again gets a read of its
+// own. A query cancelled before that declaration leaves no source that can redefine an earlier
+// server when the root read already found the file absent or declaring nothing, so the inline
+// server's row is incomplete without plugin_declaration_shadowed.
+func TestACancellationBeforeAKnownEmptyRootDeclarationDoesNotShadow(t *testing.T) {
+	// An empty root leaves the root .mcp.json absent.
+	for _, tc := range []struct{ name, root string }{
+		{"absent", ""},
+		{"declares nothing", `{"mcpServers":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			if tc.root != "" {
+				testutil.WriteFile(t, filepath.Join(home, version, ".mcp.json"), tc.root)
+			}
+			testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"s":{"command":"npx"}},"./.mcp.json"]}`)
+			refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+				Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+			// Three checks pass: the plugin, its root .mcp.json and the inline declaration, so the
+			// cancellation lands before the declared ./.mcp.json.
+			ctx := &cancelAfterChecks{Context: context.Background(), checks: 3}
+			rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+				time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+			if !stopped {
+				t.Error("stopped = false, want true")
+			}
+			var server *Server
+			for i := range rows {
+				if rows[i].rawName == "s" {
+					server = &rows[i]
+				}
+			}
+			if server == nil {
+				t.Fatal("no s row (fixture wrong)")
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and no %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
+			}
+		})
+	}
+}
+
 // TestEachPluginEvidenceReadChecksTheBudget: the enablement settings, the installation records
 // and the orphan marker are each a read, and a query cancelled after one of them starts none of
 // the others. With each budget check made the point of cancellation in turn, some point stops
