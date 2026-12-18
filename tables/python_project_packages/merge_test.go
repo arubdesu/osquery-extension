@@ -4026,6 +4026,40 @@ func TestPipenvUnknownSettingWithholdsDeclaration(t *testing.T) {
 	}
 }
 
+// TestPipenvUnknownSettingWithholdsDeclarationOneSource: with one source, a package naming an
+// index the lookup does not reach in default and the source in develop is two rows with the
+// setting off and one with it on, so when the Pipfile is missing or unusable both rows' dependency
+// type and groups are withheld and counted with the withheld kind, and an unusable Pipfile is
+// reported (Sol).
+func TestPipenvUnknownSettingWithholdsDeclarationOneSource(t *testing.T) {
+	lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+		`"sources": [{"name": "a", "url": "file:///srv/a"}]}, ` +
+		`"default": {"demo": {"version": "==1.0", "index": "missing"}}, ` +
+		`"develop": {"demo": {"version": "==1.0", "index": "a"}}}`))
+	for setting, want := range map[pipfileSetting][]string{
+		pipfileOff:      {"prod default  false", "dev develop local false", "values_dropped=1"},
+		pipfileOn:       {"prod default,develop local true"},
+		pipfileUnknown:  {"   false", "  local false", "values_dropped=5"},
+		pipfileUnusable: {"   false", "  local false", "source_unusable=0", "values_dropped=5"},
+	} {
+		files := make([]parseResult, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = lock
+		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: setting}
+		var got []string
+		for _, built := range buildRows(devclients.Project{}, files) {
+			if built.Warning.Code != "" {
+				got = append(got, fmt.Sprintf("%s=%d", built.Warning.Code, built.Warning.Count))
+				continue
+			}
+			got = append(got, fmt.Sprintf("%s %s %s %v", built.Entry.DependencyType,
+				strings.Join(built.Entry.Groups, ","), built.Entry.Kind, !built.Incomplete))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("setting %d: rows %q, want %q", setting, got, want)
+		}
+	}
+}
+
 // TestMergeAfterEntryCap: once a file is truncated at the entry cap, a later record of a listed
 // entry is still merged into it, so the entry keeps every group and the broadest dependency type,
 // and a record of a new entry is not listed.

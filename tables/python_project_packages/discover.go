@@ -147,9 +147,10 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // projectFiles. A package two of a project's lock files pin is a row for each, because source_file
 // says where each came from. A Pipfile.lock with several sources is listed with every index host
 // withheld unless the Pipfile beside it was read and leaves `install_search_all_sources` off, with
-// a kind only for a package both settings install when the setting is not known, and the
-// dependency type and groups withheld and counted where the two settings give them differently, one with one
-// source lists each index package from it only when the Pipfile was read and sets it, and the
+// a kind only for a package both settings install when the setting is not known, one with one
+// source lists each index package from it only when the Pipfile was read and sets it, with either
+// the dependency type and groups are withheld and counted where the two settings give them
+// differently and the setting is not known, and the
 // selected listing's truncation, dropped entries and dropped values are diagnostic rows that mark
 // its rows incomplete, as a finding would. A
 // Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host or another value. A
@@ -176,14 +177,17 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 		switch {
 		case setting == pipfileOn && file.SearchAll != nil:
 			selected = *file.SearchAll
-		case setting != pipfileOff && setting != pipfileOn && file.SearchUnknown != nil:
-			selected = *file.SearchUnknown
-			if file.SearchAll != nil {
-				var withheld int
-				selected.Entries, withheld = pipenvWithholdUnsettled(selected.Entries,
-					file.Entries, file.SearchAll.Entries)
-				selected.DroppedValues += withheld
+		case setting != pipfileOff && setting != pipfileOn && file.SearchAll != nil:
+			// With one source the listing with the setting off is reported in its place, and
+			// a package naming an index the lookup does not reach still makes the two settings
+			// give other dependency types or groups, so both are compared either way.
+			if file.SearchUnknown != nil {
+				selected = *file.SearchUnknown
 			}
+			var withheld int
+			selected.Entries, withheld = pipenvWithholdUnsettled(selected.Entries,
+				file.Entries, file.SearchAll.Entries)
+			selected.DroppedValues += withheld
 		}
 		// The Pipfile would give the listing with the setting off or on, so it is reported when
 		// either of those differs from the listing reported in its place.
