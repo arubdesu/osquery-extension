@@ -17,6 +17,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -2761,5 +2762,59 @@ func TestANamedPixiEnvironmentIsNotReadAsAProject(t *testing.T) {
 		if want := []string{"cuda-version " + env + " " + env}; !reflect.DeepEqual(listed, want) {
 			t.Errorf("%s: packages %q, want %q", env, listed, want)
 		}
+	}
+}
+
+// TestAProjectReportsTheEnvironmentCapOnceAndStopsAtTheOutputCap: a project whose .pixi/envs and
+// .pixi/solve-group-envs both hold candidates the shared environment cap leaves out gets one
+// conda_environments_truncated finding, not one per directory, and once the output caps are
+// reached in .pixi/envs, .pixi/solve-group-envs is not listed, so a link there adds no finding.
+func TestAProjectReportsTheEnvironmentCapOnceAndStopsAtTheOutputCap(t *testing.T) {
+	scope := func(home string) projectscan.HomeScope {
+		return projectscan.HomeScope{Home: home, Storage: fsscan.ClassNone,
+			Wanted: func(string) bool { return true }, Continue: func() bool { return true }}
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "app")
+	writeRecord(t, filepath.Join(project, ".pixi", "envs", "a"), "zlib", "1.3.1", "0")
+	writeRecord(t, filepath.Join(project, ".pixi", "solve-group-envs", "g"), "zlib", "1.3.1", "0")
+	q := newQuery(nil)
+	q.identities(scope(home))
+	q.environments = maxEnvironmentsPerHome
+	var capped []projectscan.Warning
+	for _, r := range q.projectRows(scope(home), devclients.Project{Abs: project, Rel: "app"}) {
+		if r.Warning.Code == warnEnvironmentsTruncated {
+			capped = append(capped, r.Warning)
+		}
+	}
+	if len(capped) != 1 || capped[0].Limit != maxEnvironmentsPerHome {
+		t.Errorf("cap findings %+v, want one with the limit %d", capped, maxEnvironmentsPerHome)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	home = filepath.Join(t.TempDir(), "bob")
+	project = filepath.Join(home, "app")
+	env := filepath.Join(project, ".pixi", "envs", "a")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	writeRecord(t, env, "openssl", "3.4.0", "0")
+	groups := filepath.Join(project, ".pixi", "solve-group-envs")
+	if err := os.MkdirAll(groups, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(env, filepath.Join(groups, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	q = newQuery(nil)
+	q.out = budget{rows: 1, bytes: maxOutputBytes}
+	var findings []projectscan.Code
+	for _, r := range q.projectRows(scope(home), devclients.Project{Abs: project, Rel: "app"}) {
+		if r.Warning.Code != "" {
+			findings = append(findings, r.Warning.Code)
+		}
+	}
+	if !q.out.full() || len(findings) != 0 {
+		t.Errorf("output full %v, findings %v, want the caps reached and no finding after them",
+			q.out.full(), findings)
 	}
 }

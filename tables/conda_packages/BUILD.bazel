@@ -52,6 +52,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":conda_packages"],
     deps = [
+        "//pkg/devclients",
         "//pkg/fsscan",
         "//pkg/projectscan",
         "//pkg/testutil",

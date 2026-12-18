@@ -804,7 +804,15 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 		}
 		return rows
 	}
+	// The environment cap is shared across the project's directories and the account, so once it
+	// left a candidate out it is reported once for the project, whose root both findings would
+	// carry. Once the output caps are reached, the next directory is not probed or listed, as the
+	// reads stop there.
+	capped := false
 	for _, envs := range pixiEnvironmentDirs {
+		if q.out.full() {
+			break
+		}
 		if !scope.Continue() {
 			return stop()
 		}
@@ -822,7 +830,8 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 			rows = append(rows, environment...)
 			return stopped
 		})
-		if found.truncated {
+		if found.truncated && !capped {
+			capped = true
 			note(dir, "", projectscan.Warning{Code: warnEnvironmentsTruncated, Limit: found.limit})
 		}
 		if stopped {
