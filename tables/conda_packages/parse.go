@@ -584,7 +584,12 @@ var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 // netloc after its last `@`, and the port follows the first `:`. split_conda_url_easy_parts takes
 // the package file name from the whole URL, its query and fragment included, when the URL ends in
 // a package or repodata extension, see pyHasPackageExtension, and percent_decode decodes it, so
-// the path is checked up to a `?` or `#` only when the URL has no such extension.
+// the path is checked up to a `?` or `#` only when the URL has no such extension. The extension
+// is looked for after the tabs, carriage returns and line feeds and the trailing slashes are
+// removed, as conda finds it after split_anaconda_token strips trailing slashes and
+// split_platform's urlparse removes those characters, and the file name is then checked as the
+// whole URL after its scheme, netloc included, a superset of the name conda's rsplit takes, as
+// for `https://example.com%FF.conda`, whose name conda takes from the second slash of `://`.
 //
 // A value has_scheme does not read as a URL, such as one with an uppercase scheme, reaches
 // Channel.from_url too when is_path reads it as a path, through path_to_url, or when it has a
@@ -620,11 +625,15 @@ func channelURLUndecided(value string) bool {
 	}
 	start = pyHasSchemeRe.FindStringIndex(value)
 	rest := strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(value[start[1]:])
+	packaged := pyHasPackageExtension(strings.TrimRight(rest, "/"))
+	if packaged && percentDecodeRaises(rest) {
+		return true
+	}
 	netloc, path := rest, ""
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		netloc, path = rest[:end], rest[end:]
 	}
-	if end := strings.IndexAny(path, "?#"); end >= 0 && !pyHasPackageExtension(value) {
+	if end := strings.IndexAny(path, "?#"); end >= 0 && !packaged {
 		path = path[:end]
 	}
 	if strings.ContainsAny(netloc, "[]") || !asciiOnly(netloc) {
@@ -670,7 +679,7 @@ var pyAnacondaTokenRe = regexp.MustCompile(`/t/([a-zA-Z0-9-]*)`)
 func pySplitAnacondaToken(url string) string {
 	match := pyAnacondaTokenRe.FindStringIndex(url)
 	if match == nil {
-		return url
+		return strings.TrimRight(url, "/")
 	}
 	return strings.TrimRight(url[:match[0]]+url[match[1]:], "/")
 }

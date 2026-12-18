@@ -1468,6 +1468,10 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 		`"https://example.com/t/tok:abc/conda-forge"`, `"https:///t/tok:80/conda-forge"`,
 		// A package or repodata extension makes the query and fragment part of the file name.
 		`"https://example.com/conda-forge?x=%FF.conda"`, `"https://example.com/conda-forge#%FF.json"`,
+		// conda looks for the extension after it strips trailing slashes and line ends, and takes
+		// the file name from the second slash of `://` when the URL has no other.
+		`"https://example.com/conda-forge?x=%FF.conda/"`, `"https://example.com/a/b?q=%FF.json/"`,
+		`"https://example.com/linux-64?x=%FF.conda\n"`, `"https://example.com%FF.conda"`,
 		// is_path reads a drive letter only with a separator after its colon.
 		`"C:65536/foo.conda"`, `"a:b.conda"`} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
@@ -1480,7 +1484,7 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 		}
 	}
 	for _, channel := range []string{`"file:conda-forge"`, `"/a://b"`, `"C:\\Users\\alice\\conda-bld"`,
-		`"./x"`} {
+		`"./x"`, `"https://example.com/x?q=%FF/"`} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
 		if outcomeOf(got) != recordListed || got.droppedValues == 0 {
 			t.Errorf("channel %s: %+v, want listed decided with the channel dropped", channel, got)
@@ -1493,6 +1497,11 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 		"url": `"https://repo.example\uff1a443/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda"`})))
 	if outcomeOf(derived) != outcomeUndecided || !derived.channelMissing {
 		t.Errorf("url a missing channel is derived from: %+v, want undecided", derived)
+	}
+	derived = parseRecord(opensslFile, []byte(record(map[string]string{"channel": "",
+		"url": `"https://example.com/conda-forge?x=%FF.conda/"`})))
+	if outcomeOf(derived) != outcomeUndecided || !derived.channelMissing {
+		t.Errorf("url with a trailing slash a missing channel is derived from: %+v, want undecided", derived)
 	}
 }
 
