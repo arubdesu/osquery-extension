@@ -135,17 +135,21 @@ func TestChecksumsFollowTheSpecTheyName(t *testing.T) {
 func TestChecksumForms(t *testing.T) {
 	upper := "sha256=" + strings.ToUpper(rackSum[len("sha256="):])
 	base64Form := "sha256=o7DEQpj8HBSa+0/E5km5PJQnrkHkZJs0yKWVmR+3uFU="
+	// rackBase64 is rackSum's digest in base64.
+	rackBase64 := "sha256=o7DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
 	for name, testCase := range map[string]struct {
 		checksums     string
 		recorded, sum string
 		droppedValues int
 	}{
-		"lowercase hexadecimal":  {rackSum, checksumYes, rackSum, 0},
-		"uppercase hexadecimal":  {upper, checksumYes, "", 1},
-		"base64":                 {base64Form, checksumYes, "", 1},
-		"sha512 beside sha256":   {rackSum + ",sha512=abc", checksumYes, rackSum, 1},
-		"another algorithm only": {"md5=abc", checksumYes, "", 1},
-		"none":                   {"", checksumNo, "", 0},
+		"lowercase hexadecimal":   {rackSum, checksumYes, rackSum, 0},
+		"uppercase hexadecimal":   {upper, checksumYes, "", 1},
+		"base64":                  {base64Form, checksumYes, "", 1},
+		"sha512 beside sha256":    {rackSum + ",sha512=abc", checksumYes, rackSum, 1},
+		"another algorithm only":  {"md5=abc", checksumYes, "", 1},
+		"base64 then hexadecimal": {rackBase64 + "," + rackSum, checksumYes, rackSum, 1},
+		"hexadecimal then base64": {rackSum + "," + rackBase64, checksumYes, rackSum, 1},
+		"none":                    {"", checksumNo, "", 0},
 	} {
 		line := "  rack (3.1.8)"
 		if testCase.checksums != "" {
@@ -806,5 +810,46 @@ func TestAChecksumPastTheCapIsStillCompared(t *testing.T) {
 	data.WriteString("  rack (1) d=1," + rakeSum + "\n")
 	if result := parseLockfile([]byte(data.String())); !result.Malformed {
 		t.Errorf("malformed %v, truncated %v, want malformed", result.Malformed, result.Truncated)
+	}
+}
+
+// TestASharedContentAddressIsReadOnce: platform variants of one gem that share a content address
+// share its checksums, as the address's full name has no platform, and a line of many algorithms
+// for it is not read again for each variant, so the parse stays linear.
+func TestASharedContentAddressIsReadOnce(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector slows the parse, so the run without it checks this")
+	}
+	const variants, algorithms = maxEntriesPerFile, maxRecordsPerFile - 1
+	var out strings.Builder
+	out.WriteString("GEM\n  remote: https://rubygems.org/\n  specs:\n")
+	for index := range variants {
+		out.WriteString("    g (1-x" + strconv.Itoa(index) + "-linux)\n")
+	}
+	out.WriteString("\nCONTENT ADDRESSES\n  g (1-x0-linux) deadbeef " + rackSum)
+	for index := range algorithms {
+		out.WriteString(",a" + strconv.Itoa(index) + "=x")
+	}
+	out.WriteString("\n")
+	for index := 1; index < variants; index++ {
+		out.WriteString("  g (1-x" + strconv.Itoa(index) + "-linux) deadbeef\n")
+	}
+	out.WriteString("\nCHECKSUMS\n\n")
+	// The fastest of three parses, so a pause of the machine does not decide it. Reading the
+	// shared line again for each variant took about 360 ms where this took 20 ms.
+	var result parseResult
+	elapsed := time.Hour
+	for range 3 {
+		start := time.Now()
+		result = parseLockfile([]byte(out.String()))
+		elapsed = min(elapsed, time.Since(start))
+	}
+	if len(result.Entries) != variants || result.Entries[0].Checksum != rackSum ||
+		result.DroppedValues != variants {
+		t.Fatalf("%d entries, first %+v, %d dropped", len(result.Entries), result.Entries[0],
+			result.DroppedValues)
+	}
+	if elapsed > 150*time.Millisecond {
+		t.Errorf("parsed %d bytes in %v", out.Len(), elapsed)
 	}
 }

@@ -343,6 +343,9 @@ type checksumDigest struct {
 	// written as 64 lowercase hexadecimal digits, the one form this table reports.
 	written    string
 	reportable bool
+	// withheld is set for a sha256 digest another entry of the same store also spells, in a form
+	// other than this one's reportable or not, so a spelling is not reported.
+	withheld bool
 }
 
 // base64DigestRe is to_hexdigest's base64 check, `\A[-0-9a-z_+/]{43}={0,2}\z` with /i.

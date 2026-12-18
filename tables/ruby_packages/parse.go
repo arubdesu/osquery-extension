@@ -714,6 +714,9 @@ func (parser *lockParser) readContentAddress(line string) {
 	parser.register(parser.specs[index].source, addressed, read.checksums)
 }
 
+// sha256Key is the algorithm key register gives a sha256 checksum.
+const sha256Key = "asha256"
+
 // checksumSet is the checksums one store keeps for one full name, and byAlgorithm the index of
 // each by algorithm.
 type checksumSet struct {
@@ -747,10 +750,19 @@ func (parser *lockParser) register(store int, fullName []byte, checksums string)
 		parser.algorithmKey = algorithmKey
 		if set != nil {
 			if index, known := set.byAlgorithm[string(algorithmKey)]; known {
-				kept := set.digests[index]
+				kept := &set.digests[index]
 				if kept.digest != read.digest || kept.digestNil != read.digestNil {
 					parser.malformed()
 					return
+				}
+				// Bundler merges equal digests, so the checksum is reported when any spelling
+				// of it is in the form this table reports, and counted when any is not,
+				// whichever comes first.
+				if read.reportable != kept.reportable {
+					kept.withheld = true
+					if read.reportable {
+						kept.written, kept.reportable = strings.Clone(read.written), true
+					}
 				}
 				continue
 			}
@@ -886,6 +898,7 @@ func (parser *lockParser) finish() parseResult {
 					entry.ChecksumRecorded = checksumYes
 					if kept.algorithm == "sha256" && !kept.algorithmNil && kept.reportable {
 						entry.Checksum = "sha256=" + kept.written
+						unreported = unreported || kept.withheld
 					} else {
 						unreported = true
 					}
@@ -931,25 +944,25 @@ func addressChecksum(own *checksumSet, sets []*checksumSet, short bool) (checksu
 	if own != nil {
 		sets = append(sets, own)
 	}
+	// Variants of one gem on different platforms can share an address, whose full name has no
+	// platform, and so one set, so each set's sha256 is looked up by its algorithm rather than
+	// found by reading every digest, which would read a shared set once for each variant.
 	for _, set := range sets {
 		if set == nil {
 			return "", false, false
 		}
-		found := false
-		for _, kept := range set.digests {
-			if kept.algorithm != "sha256" || kept.algorithmNil {
-				unreported = true
-				continue
-			}
-			written := "sha256=" + kept.written
-			if !kept.reportable || (checksum != "" && checksum != written) {
-				return "", false, false
-			}
-			checksum, found = written, true
-		}
+		index, found := set.byAlgorithm[sha256Key]
 		if !found {
 			return "", false, false
 		}
+		kept := set.digests[index]
+		written := "sha256=" + kept.written
+		if !kept.reportable || (checksum != "" && checksum != written) {
+			return "", false, false
+		}
+		checksum = written
+		// Any other digest in the set is of another algorithm, which is not reported.
+		unreported = unreported || len(set.digests) > 1 || kept.withheld
 	}
 	return checksum, unreported, true
 }
