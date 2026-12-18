@@ -72,7 +72,8 @@ const (
 	maxRecordsPerEnvironment = 10000
 	// maxEnvironmentDirs bounds the entries read in one envs directory.
 	maxEnvironmentDirs = 1000
-	// maxEnvironmentsPerHome bounds the environments read in one home, across every location: the
+	// maxEnvironmentsPerHome bounds the environments read for one account, across its recorded
+	// projects and every location in its home, and those read at one system location: the
 	// candidates found to be environments, with a conda-meta. A candidate that is absent or has no
 	// conda-meta, such as a prefix environments.txt still records after the environment was
 	// removed, is not counted against it, and maxEnvironmentCandidates bounds the candidates
@@ -218,8 +219,11 @@ type query struct {
 	// account is the home and owner the identities in read belong to, and read the environments
 	// read for that account so far. The scan lists one account's projects and then its home, so
 	// an environment pixi keeps in a project and environments.txt records is read once.
-	account string
-	read    identities
+	// environments counts the candidates read for that account that were environments, across
+	// its projects and its home, which maxEnvironmentsPerHome bounds, see readCandidates.
+	account      string
+	read         identities
+	environments int
 	// accountsRead is every environment read for any account, which the system scan does not read
 	// again, so an environment at a system location that is also in a home, such as one whose home
 	// is /opt, is listed once, for the account. accountPaths is the project_path of each row the
@@ -273,7 +277,7 @@ func publishableNamedPath(path string) bool {
 // when the scan moved on to another account.
 func (q *query) identities(scope projectscan.HomeScope) *identities {
 	if key := scope.Home + "\x00" + scope.Owner; key != q.account {
-		q.account, q.read = key, identities{shared: &q.accountsRead}
+		q.account, q.read, q.environments = key, identities{shared: &q.accountsRead}, 0
 	}
 	return &q.read
 }
@@ -431,7 +435,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	home := scope.Home
 	read := q.identities(scope)
 	// The scan moves on to another account after its home, so the next account starts afresh.
-	defer func() { q.account, q.read = "", identities{} }()
+	defer func() { q.account, q.read, q.environments = "", identities{}, 0 }()
 	var rows []row
 	stopped := false
 	cont := func() bool {
@@ -575,7 +579,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		}
 	}
 	listRead = !stopped
-	readCandidates(found, read, q.out.full, func(env environment) bool {
+	readCandidates(found, read, &q.environments, q.out.full, func(env environment) bool {
 		env.account = scope.Owner
 		environment, envStopped := environmentRows(home, scope.Owner, scope.Storage, env, cont,
 			read, &q.out)
@@ -718,7 +722,7 @@ func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Proj
 		return stop()
 	}
 	stopped := false
-	readCandidates(found, read, q.out.full, func(env environment) bool {
+	readCandidates(found, read, &q.environments, q.out.full, func(env environment) bool {
 		env.project, env.account = project.Abs, scope.Owner
 		var environment []row
 		environment, stopped = environmentRows(home, scope.Owner, scope.Storage, env,
@@ -810,14 +814,16 @@ func (set *environmentSet) leaveOut(rest []environment) {
 }
 
 // readCandidates calls read for each candidate in found, in order, until read reports a stop or
-// full reports that the output caps are reached, or maxEnvironmentsPerHome of the candidates were
-// environments, recorded in ids as read finds each, and leaves the rest out, see leaveOut. A
-// candidate that ids already held, or that is absent or has no conda-meta, is not counted.
-func readCandidates(found *environmentSet, ids *identities, full func() bool,
+// full reports that the output caps are reached, or identified, the count of candidates that were
+// environments, recorded in ids as read finds each, reaches maxEnvironmentsPerHome, and leaves the
+// rest out, see leaveOut. A candidate that ids already held, or that is absent or has no
+// conda-meta, is not counted. An account's projects and home share one count, the query's, so the
+// cap bounds the environments read for the account across all of them, and each system location
+// has its own.
+func readCandidates(found *environmentSet, ids *identities, identified *int, full func() bool,
 	read func(env environment) (stopped bool)) {
-	identified := 0
 	for index, env := range found.environments {
-		if identified == maxEnvironmentsPerHome {
+		if *identified >= maxEnvironmentsPerHome {
 			found.leaveOut(found.environments[index:])
 			return
 		}
@@ -829,7 +835,7 @@ func readCandidates(found *environmentSet, ids *identities, full func() bool,
 			return
 		}
 		if ids.count() > before {
-			identified++
+			*identified++
 		}
 	}
 }
@@ -1728,7 +1734,8 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 				}
 			}
 		}
-		readCandidates(found, ids, out.full, func(env environment) bool {
+		identified := 0
+		readCandidates(found, ids, &identified, out.full, func(env environment) bool {
 			environment, envStopped := environmentRows(root, owner, fsscan.ClassNone, env, cont,
 				ids, &out)
 			if len(environment) == 0 && !envStopped {

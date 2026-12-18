@@ -2331,3 +2331,35 @@ func TestAnEmptyCondaMetaRemovedWhileReadIsAFinding(t *testing.T) {
 		t.Errorf("removed %v, rows %v, want one conda_records_changed row at %s", removed, rows, base)
 	}
 }
+
+// TestTheEnvironmentCapCoversAnAccountsProjectsAndHome: the environments read in an account's
+// recorded projects and in its home share one count, so a project with fewer environments than
+// the cap and a home with fewer still reach it together, and the home's are left out with the cap
+// reported at the home.
+func TestTheEnvironmentCapCoversAnAccountsProjectsAndHome(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "app")
+	writeClaudeProjects(t, home, project)
+	inProject := maxEnvironmentsPerHome - 1
+	for index := range inProject {
+		if err := os.MkdirAll(filepath.Join(project, ".pixi", "envs", "e"+strconv.Itoa(index), condaMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRecord(t, filepath.Join(home, ".conda", "envs", "first"), "zlib", "1.3.1", "0")
+	writeRecord(t, filepath.Join(home, ".conda", "envs", "second"), "openssl", "3.4.0", "0")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var capped []string
+	for _, r := range rows {
+		if strings.Contains(r["warning"], warnSentences[warnEnvironmentsTruncated]) {
+			capped = append(capped, r["project_path"]+" "+r["warning"])
+		}
+	}
+	if got := packages(rows); !reflect.DeepEqual(got, []string{"zlib@1.3.1 home_location  1"}) ||
+		len(capped) != 1 || !strings.HasPrefix(capped[0], home+" ") ||
+		!strings.Contains(capped[0], strconv.Itoa(maxEnvironmentsPerHome)) {
+		t.Errorf("packages %q, cap findings %q, want zlib only and the cap of %d at the home", got, capped,
+			maxEnvironmentsPerHome)
+	}
+}
