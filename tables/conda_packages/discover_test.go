@@ -1343,18 +1343,23 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 	}
 	writeRecord(t, secondAbs, "other", "1.0", "0")
 	history := filepath.Join(firstAbs, historyFile)
+	// A micromamba revision, which establishes mamba for each package, so the rows carry
+	// linked_by bytes until the history's second read withholds them.
 	writeHistory := func() {
 		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
-			createdFirst+"# cmd: /bin/conda install pkg1 pkg2 pkg3\n# conda version: 26.11.0\n"+
+			createdFirst+"# cmd: micromamba install pkg1 pkg2 pkg3\n# conda version: 3.8.0\n"+
 			"+conda-forge/osx-arm64::pkg1-1.0-0\n+conda-forge/osx-arm64::pkg2-1.0-0\n"+
 			"+conda-forge/osx-arm64::pkg3-1.0-0\n")
 	}
 	saved := seams
 	t.Cleanup(func() { seams = saved })
-	otherRead := false
+	otherRead, remove := false, false
 	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
 		switch filepath.Base(file.Name()) {
 		case "pkg3-1.0-0.json":
+			if !remove {
+				break
+			}
 			if err := os.Remove(history); err != nil && !os.IsNotExist(err) {
 				t.Error(err)
 			}
@@ -1366,6 +1371,18 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 	named := map[string]struct{}{firstAbs: {}, secondAbs: {}}
 	deadline := time.Now().Add(time.Minute)
 	writeHistory()
+	unchanged, _ := newQuery(named).systemRows(context.Background(), deadline,
+		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
+	var attributed []string
+	for _, r := range unchanged {
+		if r.Entry.Listed() && r.Entry.Environment == firstAbs {
+			attributed = append(attributed, r.Entry.Name+" "+r.Entry.LinkedBy)
+		}
+	}
+	if want := []string{"pkg1 mamba", "pkg2 mamba", "pkg3 mamba"}; !reflect.DeepEqual(attributed, want) {
+		t.Fatalf("with the history unchanged, rows %q, want %q", attributed, want)
+	}
+	remove = true
 	all, _ := newQuery(named).systemRows(context.Background(), deadline,
 		projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
 	size := 0
