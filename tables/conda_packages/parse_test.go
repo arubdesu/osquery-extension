@@ -1308,6 +1308,40 @@ func TestTwoLinesAboutADistInOneRevisionAreWithheld(t *testing.T) {
 	}
 }
 
+// TestAChannelURLCondaMayNotReadIsUndecided: conda builds a channel from any URL its has_scheme
+// reads, a file URL included, so a bad port or bracket in a file URL, a port with an empty host,
+// which _read_channel_configuration refuses, and a path whose escapes percent_decode cannot decode
+// leave the record undecided, in a channel, a schannel or the url a missing channel is derived
+// from. Escapes that decode are only dropped.
+func TestAChannelURLCondaMayNotReadIsUndecided(t *testing.T) {
+	for _, channel := range []string{`"file://host:65536/conda-forge"`, `"file://[bad/conda-forge"`,
+		`"file://:80/conda-forge"`, `"https://:80/conda-forge"`, `"https://:0/conda-forge"`,
+		`"file:////host:99999/conda-forge"`, `"file:\\\\host:99999\\conda-forge"`,
+		`"https://example.com/%FF/linux-64"`, `"https://example.com/%ed%a0%80/x"`,
+		`"https://example.com/caf\u00e9%41/x"`, `"https://example.com/x/%c3"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != outcomeUndecided || got.entry.Channel != "" {
+			t.Errorf("channel %s: %+v, want listed undecided with no channel", channel, got)
+		}
+		got = parseRecord(opensslFile, []byte(record(map[string]string{"channel": "", "schannel": channel})))
+		if outcomeOf(got) != outcomeUndecided {
+			t.Errorf("schannel %s: %+v, want undecided", channel, got)
+		}
+	}
+	for _, channel := range []string{`"https://example.com/%41/x"`, `"https://example.com/%zz/x"`,
+		`"https://example.com/x?q=%FF"`, `"https://example.com/caf\u00e9/x"`, `"file://host/conda-forge"`} {
+		got := parseRecord(opensslFile, []byte(record(map[string]string{"channel": channel})))
+		if outcomeOf(got) != recordListed || got.droppedValues == 0 {
+			t.Errorf("channel %s: %+v, want listed decided with the channel dropped", channel, got)
+		}
+	}
+	derived := parseRecord(opensslFile, []byte(record(map[string]string{"channel": "",
+		"url": `"https://repo.example/conda-forge/osx-arm64/openssl%FF-3.4.0-h39f12f2_0.conda"`})))
+	if outcomeOf(derived) != outcomeUndecided || !derived.channelMissing {
+		t.Errorf("url a missing channel is derived from: %+v, want undecided", derived)
+	}
+}
+
 // TestAChannelPortCondaCannotReadIsUndecided: conda reads a channel URL's port with CPython's
 // ParseResult.port, which raises for a port that is not digits or is over 65535, so such a
 // channel, schannel, or url a missing channel is derived from leaves the record undecided, while

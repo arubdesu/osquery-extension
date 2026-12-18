@@ -326,8 +326,8 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		case channel == unknownChannel || channel == "None:///<unknown>" || channel == "None":
 			// Channel.from_value reads each of these as the unknown channel
 			// (conda/models/channel.py at 26.11.0).
-		case portUndecided(channel):
-			// Not reported, and the record is undecided, see portUndecided.
+		case channelURLUndecided(channel):
+			// Not reported, and the record is undecided, see channelURLUndecided.
 			result.undecided = true
 		case reported != "" && validChannel(reported):
 			result.entry.Channel = reported
@@ -358,8 +358,8 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		if len(raw) <= maxLocationLen {
 			if location, isString := jsonString(raw); isString {
 				kind, host, ok = locationParts(location)
-				// conda derives an absent channel from the url, see portUndecided.
-				if result.channelMissing && portUndecided(location) {
+				// conda derives an absent channel from the url, see channelURLUndecided.
+				if result.channelMissing && channelURLUndecided(location) {
 					result.undecided = true
 				}
 			}
@@ -550,45 +550,105 @@ func validChannel(channel string) bool {
 // pyHasSchemeRe is conda's has_scheme (conda/common/url.py at 26.11.0), matched at the start.
 var pyHasSchemeRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,11}://`)
 
-// portUndecided reports whether a channel, or a url conda derives a channel from, is a URL whose
-// port CPython's urllib cannot read. Channel.from_value passes a value has_scheme matches to
-// Channel.from_url, whose split_conda_url_easy_parts reads the port of urlparse's result
-// (conda/models/channel.py and conda/common/url.py at 26.11.0), and ParseResult.port raises
-// ValueError for a port that is not ASCII digits or is over 65535 (Lib/urllib/parse.py at
-// CPython v3.13.5), which Entity.__init__ does not catch, so conda list may fail for the whole
-// environment. The host and port are the URL's netloc after its last `@`, up to the first `/`, `?`
-// or `#`, and the port follows the first `:`. A netloc with `[` or `]`, which urlsplit checks as an
-// IPv6 literal and may refuse, is undecided too. A file URL, whose netloc conda reads as a UNC
-// host, is decided by localChannel. Such a record is undecided rather than refused, as conda
+// channelURLUndecided reports whether a channel, or a url conda derives a channel from, is one
+// that conda's has_scheme reads as a URL, a file URL included, and that conda may fail to build a
+// channel from. Channel.from_value passes such a value, a file URL first through
+// win_path_backout, to Channel.from_url, whose parse_conda_channel_url (conda/models/channel.py,
+// conda/common/url.py and conda/common/path/windows.py at 26.11.0) raises ValueError, or
+// UnicodeError, which Entity.__init__ does not catch, so conda list may fail for the whole
+// environment:
+//   - split_conda_url_easy_parts reads the port of urlparse's result, and ParseResult.port raises
+//     for a port that is not ASCII digits or is over 65535 (Lib/urllib/parse.py at CPython
+//     v3.13.5), and urlsplit for a netloc with `[` or `]` it does not read as an IPv6 literal.
+//   - _read_channel_configuration raises for a port with an empty host, such as
+//     `https://:80/conda-forge`, unless the URL matches a configured channel.
+//   - percent_decode decodes the channel's name and the package file name, parts of the path,
+//     and raises for a path with an escape and a non-ASCII character, or whose escapes do not
+//     decode to UTF-8, such as `%FF`, see percentDecodeRaises. Which part of the path is the name
+//     depends on the channels conda is configured with, so the whole path is checked.
+//
+// The host and port are the URL's netloc after its last `@`, up to the first `/`, `?` or `#`, and
+// the port follows the first `:`. Such a record is undecided rather than refused, as conda
 // resolves a channel against its configured channels before it is built.
-func portUndecided(value string) bool {
+func channelURLUndecided(value string) bool {
+	if strings.HasPrefix(value, "file:") {
+		value = pyWinPathBackout(value)
+	}
 	start := pyHasSchemeRe.FindStringIndex(value)
-	if start == nil || strings.HasPrefix(value, "file:") {
+	if start == nil {
 		return false
 	}
-	netloc := value[start[1]:]
-	if end := strings.IndexAny(netloc, "/?#"); end >= 0 {
-		netloc = netloc[:end]
+	rest := value[start[1]:]
+	netloc, path := rest, ""
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		netloc, path = rest[:end], rest[end:]
+	}
+	if end := strings.IndexAny(path, "?#"); end >= 0 {
+		path = path[:end]
 	}
 	hostinfo := netloc[strings.LastIndexByte(netloc, '@')+1:]
 	if strings.ContainsAny(hostinfo, "[]") {
 		return true
 	}
-	_, port, _ := strings.Cut(hostinfo, ":")
-	if port == "" {
-		return false
-	}
-	for index := 0; index < len(port); index++ {
-		if port[index] < '0' || port[index] > '9' {
+	host, port, _ := strings.Cut(hostinfo, ":")
+	if port != "" {
+		if host == "" {
+			return true
+		}
+		for index := 0; index < len(port); index++ {
+			if port[index] < '0' || port[index] > '9' {
+				return true
+			}
+		}
+		digits := strings.TrimLeft(port, "0")
+		if number, _ := strconv.Atoi("0" + digits); len(digits) > 5 || number > 65535 {
 			return true
 		}
 	}
-	digits := strings.TrimLeft(port, "0")
-	if len(digits) > 5 {
-		return true
+	return percentDecodeRaises(path)
+}
+
+// pyWinPathBackout is conda's win_path_backout (conda/common/path/windows.py at 26.11.0): each
+// backslash not followed by a space becomes `/`, and `:////` then becomes `://`.
+func pyWinPathBackout(value string) string {
+	var out strings.Builder
+	for index := 0; index < len(value); index++ {
+		if value[index] == '\\' && (index+1 == len(value) || value[index+1] != ' ') {
+			out.WriteByte('/')
+			continue
+		}
+		out.WriteByte(value[index])
 	}
-	number, _ := strconv.Atoi("0" + digits)
-	return number > 65535
+	return strings.ReplaceAll(out.String(), ":////", "://")
+}
+
+// pyPercentEscapeRe is an escape conda's percent_decode decodes (conda/common/url.py at 26.11.0).
+var pyPercentEscapeRe = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// percentDecodeRaises reports whether conda's percent_decode raises for text: one with an escape
+// pyPercentEscapeRe matches, read left to right as its re.finditer finds them, and a non-ASCII
+// character, which it encodes as ASCII, or whose decoded bytes are not UTF-8, which
+// codecs.utf_8_decode refuses, an encoded surrogate included. Text with no escape is returned as
+// it is.
+func percentDecodeRaises(text string) bool {
+	if !pyPercentEscapeRe.MatchString(text) {
+		return false
+	}
+	decoded := make([]byte, 0, len(text))
+	for index := 0; index < len(text); index++ {
+		char := text[index]
+		switch {
+		case char >= utf8.RuneSelf:
+			return true
+		case char == '%' && pyPercentEscapeRe.MatchString(text[index:min(index+3, len(text))]):
+			value, _ := strconv.ParseUint(text[index+1:index+3], 16, 8)
+			decoded = append(decoded, byte(value))
+			index += 2
+		default:
+			decoded = append(decoded, char)
+		}
+	}
+	return !utf8.Valid(decoded)
 }
 
 // localChannel reports whether a channel is a local one, which conda writes for a package from a
