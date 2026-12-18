@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/osquery/osquery-go/plugin/table"
@@ -89,34 +90,70 @@ func TestCratesIOSourceDirectories(t *testing.T) {
 }
 
 // TestManifestBuildVerdict: a build script and a proc-macro library are read as Cargo reads them
-// from a normalized manifest, and anything Cargo refuses or reads otherwise is unknown.
+// from a normalized manifest, a manifest for another package establishes nothing, and any build
+// setting outside the forms the table decides is withheld, even beside one that gives 1.
 func TestManifestBuildVerdict(t *testing.T) {
 	const pkg = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n"
+	const off = pkg + "build = false\n"
 	for text, want := range map[string]struct {
 		verdict buildVerdict
 		check   bool
 	}{
-		pkg:                                    {buildUnknown, true},
-		pkg + "build = false\n":                {buildNone, false},
-		pkg + "build = \"build.rs\"\n":         {buildRuns, false},
-		pkg + "build = true\n":                 {buildRuns, false},
-		pkg + "build = [\"a.rs\", \"b.rs\"]\n": {buildRuns, false},
-		pkg + "build = []\n":                   {buildUnknown, false},
-		pkg + "build = \"\"\n":                 {buildUnknown, false},
-		pkg + "build = 1\n":                    {buildUnknown, false},
-		pkg + "build = false\n[lib]\nproc-macro = true\n":                          {buildRuns, false},
-		pkg + "[lib]\nproc-macro = true\n":                                         {buildRuns, false},
-		pkg + "build = false\n[lib]\nproc-macro = false\n":                         {buildNone, false},
-		pkg + "build = false\n[lib]\ncrate-type = [\"proc-macro\"]\n":              {buildRuns, false},
-		pkg + "build = false\n[lib]\ncrate-type = [\"rlib\"]\n":                    {buildNone, false},
-		pkg + "build = false\n[lib]\ncrate-type = [\"proc-macro\", \"rlib\"]\n":    {buildUnknown, false},
-		pkg + "build = false\n[lib]\nproc-macro = true\ncrate-type = [\"rlib\"]\n": {buildUnknown, false},
-		pkg + "build = false\n[lib]\nproc_macro = true\n":                          {buildUnknown, false},
-		pkg + "build = false\n[lib]\nproc-macro = \"yes\"\n":                       {buildUnknown, false},
-		pkg + "build = \"build.rs\"\n[lib]\nproc_macro = true\n":                   {buildRuns, false},
-		pkg + "[lib]\npath = \"src/lib.rs\"\n":                                     {buildUnknown, true},
-		"[package]\nname = \"other\"\nversion = \"1.0.0\"\nbuild = false\n":        {buildUnknown, false},
-		"[package]\nname = \"demo\"\nversion = \"1.0.1\"\nbuild = false\n":         {buildUnknown, false},
+		pkg:                                        {buildUnknown, true},
+		off:                                        {buildNone, false},
+		pkg + "build = \"build.rs\"\n":             {buildRuns, false},
+		pkg + "build = \"src/build.rs\"\n":         {buildRuns, false},
+		pkg + "build = \".hidden\"\n":              {buildRuns, false},
+		pkg + "build = true\n":                     {buildRuns, false},
+		pkg + "build = [\"a.rs\", \"b.rs\"]\n":     {buildWithheld, false},
+		pkg + "build = [\"build.rs\"]\n":           {buildWithheld, false},
+		pkg + "build = []\n":                       {buildWithheld, false},
+		pkg + "build = \"\"\n":                     {buildWithheld, false},
+		pkg + "build = \"/\"\n":                    {buildWithheld, false},
+		pkg + "build = \"/build.rs\"\n":            {buildWithheld, false},
+		pkg + "build = \".\"\n":                    {buildWithheld, false},
+		pkg + "build = \"..\"\n":                   {buildWithheld, false},
+		pkg + "build = \"a/..\"\n":                 {buildWithheld, false},
+		pkg + "build = \"a//build.rs\"\n":          {buildWithheld, false},
+		pkg + "build = \"a\\\\build.rs\"\n":        {buildWithheld, false},
+		pkg + "build = 1\n":                        {buildWithheld, false},
+		pkg + "metabuild = [\"helper\"]\n":         {buildWithheld, false},
+		off + "metabuild = \"helper\"\n":           {buildWithheld, false},
+		off + "build-script = \"x.rs\"\n":          {buildWithheld, false},
+		off + "cargo-features = [\"x\"]\n":         {buildWithheld, false},
+		"cargo-features = [\"metabuild\"]\n" + off: {buildWithheld, false},
+		off + "[project]\nname = \"demo\"\n":       {buildWithheld, false},
+		off + "edition = \"2021\"\nautolib = false\n[package.metadata]\nx = 1\n":               {buildNone, false},
+		off + "[lib]\nproc-macro = true\n":                                                     {buildRuns, false},
+		pkg + "[lib]\nproc-macro = true\n":                                                     {buildRuns, false},
+		off + "[lib]\nproc-macro = false\n":                                                    {buildNone, false},
+		off + "[lib]\ncrate-type = [\"proc-macro\"]\n":                                         {buildRuns, false},
+		off + "[lib]\ncrate-type = [\"proc-macro\"]\nproc-macro = false\n":                     {buildWithheld, false},
+		off + "[lib]\ncrate-type = [\"proc-macro\"]\nproc-macro = true\n":                      {buildWithheld, false},
+		off + "[lib]\ncrate-type = [\"procmacro\"]\n":                                          {buildWithheld, false},
+		off + "[lib]\ncrate-type = [\"rlib\"]\n":                                               {buildNone, false},
+		off + "[lib]\ncrate-type = [\"lib\", \"staticlib\", \"cdylib\"]\nproc-macro = false\n": {buildNone, false},
+		off + "[lib]\ncrate-type = [\"dylib\", \"cdylib\"]\n":                                  {buildWithheld, false},
+		off + "[lib]\ncrate-type = [\"rlib\", \"rlib\"]\n":                                     {buildWithheld, false},
+		off + "[lib]\ncrate-type = [\"bin\"]\n":                                                {buildWithheld, false},
+		off + "[lib]\ncrate-type = [\"Lib\"]\n":                                                {buildWithheld, false},
+		off + "[lib]\ncrate-type = []\n":                                                       {buildWithheld, false},
+		off + "[lib]\ncrate-type = \"rlib\"\n":                                                 {buildWithheld, false},
+		off + "[lib]\ncrate-type = [\"proc-macro\", \"rlib\"]\n":                               {buildWithheld, false},
+		off + "[lib]\nproc-macro = true\ncrate-type = [\"rlib\"]\n":                            {buildWithheld, false},
+		off + "[lib]\nproc_macro = true\n":                                                     {buildWithheld, false},
+		off + "[lib]\ncrate_type = [\"rlib\"]\n":                                               {buildWithheld, false},
+		off + "[lib]\nplugin = true\n":                                                         {buildWithheld, false},
+		off + "[lib]\nproc-macro = \"yes\"\n":                                                  {buildWithheld, false},
+		off + "[lib]\nproc-macro = true\npath = 1\n":                                           {buildWithheld, false},
+		off + "[lib]\nname = \"a-b\"\n":                                                        {buildWithheld, false},
+		off + "[lib]\nname = \"\"\n":                                                           {buildWithheld, false},
+		off + "[lib]\nname = \"demo\"\npath = \"src/lib.rs\"\ntest = false\n":                  {buildNone, false},
+		"lib = [1]\n" + off:                                                                    {buildWithheld, false},
+		pkg + "build = \"build.rs\"\n[lib]\nproc_macro = true\n":                               {buildWithheld, false},
+		pkg + "[lib]\npath = \"src/lib.rs\"\n":                                                 {buildUnknown, true},
+		"[package]\nname = \"other\"\nversion = \"1.0.0\"\nbuild = false\n":                    {buildUnknown, false},
+		"[package]\nname = \"demo\"\nversion = \"1.0.1\"\nbuild = false\n":                     {buildUnknown, false},
 		"[package\n": {buildUnknown, false},
 	} {
 		verdict, check := manifestBuildVerdict([]byte(text), "demo", "1.0.0")
@@ -205,6 +242,50 @@ func TestRunsAtBuildLeavesCompleteRowsComplete(t *testing.T) {
 	}
 }
 
+// TestWithheldVerdictsAreIncompleteAndCounted: a package whose sparse and git copies disagree, and
+// one whose manifest has a build setting outside the forms the table decides, have runs_at_build
+// NULL, read incomplete, and are counted, while copies that agree and a package with one copy keep
+// their verdicts and stay complete.
+func TestWithheldVerdictsAreIncompleteAndCounted(t *testing.T) {
+	names := []string{"agree", "differ", "metabuild", "procmacro", "single"}
+	records := []string{lockPackage("app", "0.1.0", "", names...)}
+	declared := ""
+	for _, name := range names {
+		records = append(records, registryPackage(name, "1.0.0"))
+		declared += name + " = \"1\"\n"
+	}
+	home, _ := projectWith(t, map[string]string{cargoLockFile: cargoLock(records...),
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n" + declared})
+	manifest := func(name, extra string) map[string]string {
+		return map[string]string{cargoManifestFile: "[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\n" + extra}
+	}
+	extracted(t, home, 0, "agree", "1.0.0", cargoOKContent, manifest("agree", "build = false\n"))
+	extracted(t, home, 1, "agree", "1.0.0", cargoOKContent, manifest("agree", "build = false\n"))
+	extracted(t, home, 0, "differ", "1.0.0", cargoOKContent, manifest("differ", "build = false\n"))
+	extracted(t, home, 1, "differ", "1.0.0", cargoOKContent, manifest("differ", "build = \"build.rs\"\n"))
+	extracted(t, home, 0, "metabuild", "1.0.0", cargoOKContent, manifest("metabuild", "metabuild = [\"helper\"]\n"))
+	extracted(t, home, 0, "procmacro", "1.0.0", cargoOKContent,
+		manifest("procmacro", "build = false\n[lib]\ncrate-type = [\"procmacro\"]\n"))
+	extracted(t, home, 1, "single", "1.0.0", cargoOKContent, manifest("single", "build = true\n"))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r["package_name"]] = r["runs_at_build"] + "/" + r["scan_complete"]
+		if r["package_name"] == "" {
+			got[""] = r["warning"]
+		}
+	}
+	want := map[string]string{"agree": "0/1", "differ": "/0", "metabuild": "/0", "procmacro": "/0", "single": "1/1"}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s: runs_at_build/scan_complete = %q, want %q", name, got[name], value)
+		}
+	}
+	if !strings.HasPrefix(got[""], "Cargo.toml: the extracted Cargo.toml") || !strings.HasSuffix(got[""], " [count=3]") {
+		t.Errorf("warning = %q, want %s counting 3 with no limit", got[""], warnBuildManifestsUnread)
+	}
+}
+
 // TestALinkedBuildScriptIsNotFollowed: Cargo takes a link to a file as build.rs, and the read
 // refuses links, so the package's runs_at_build is NULL rather than 0.
 func TestALinkedBuildScriptIsNotFollowed(t *testing.T) {
@@ -258,7 +339,7 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		if entry.BuildKnown && !entry.RunsAtBuild {
 			known++
 		}
-		if entry.buildCapped {
+		if entry.buildWithheld {
 			capped++
 		}
 	}
@@ -268,10 +349,11 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		t.Errorf("known = %d, capped = %d, findings = %v, want %d, 2 and one count with the cap", known,
 			capped, lock.manifestFindings, maxPackageManifests)
 	}
+	// The probe, then the sparse copy's `.cargo-ok` and Cargo.toml and the git copy's `.cargo-ok`.
 	lock = parseCargo([]byte(cargoLock(records[:3]...)))
-	readBuildManifests(testScope(home, 3), &lock)
-	if !lock.Entries[0].BuildKnown || lock.Entries[1].BuildKnown || !lock.Entries[1].buildCapped ||
-		!lock.Entries[2].buildCapped || len(lock.manifestFindings) != 1 ||
+	readBuildManifests(testScope(home, 4), &lock)
+	if !lock.Entries[0].BuildKnown || lock.Entries[1].BuildKnown || !lock.Entries[1].buildWithheld ||
+		!lock.Entries[2].buildWithheld || len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 2}) {
 		t.Errorf("a short budget: %+v, findings = %v, want the first read and two counted", lock.Entries,
 			lock.manifestFindings)
@@ -280,6 +362,22 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 	readBuildManifests(testScope(home, 0), &lock)
 	if lock.Entries[0].BuildKnown || len(lock.manifestFindings) != 1 || lock.manifestFindings[0].Count != 2 {
 		t.Errorf("no budget: %+v, findings = %v, want both counted", lock.Entries, lock.manifestFindings)
+	}
+	// A budget that runs out on the last package the cap allows reads one package fewer than the
+	// cap, so the count has no limit. With only git copies each package takes three reads: the
+	// sparse and git `.cargo-ok` and the git Cargo.toml.
+	gitHome := t.TempDir()
+	for index := range maxPackageManifests {
+		name := fmt.Sprintf("p%03d", index)
+		extracted(t, gitHome, 1, name, "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: "[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nbuild = false\n"})
+	}
+	lock = parseCargo([]byte(cargoLock(records[:maxPackageManifests]...)))
+	readBuildManifests(testScope(gitHome, 1+3*(maxPackageManifests-1)), &lock)
+	if len(lock.manifestFindings) != 1 ||
+		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 1}) {
+		t.Errorf("a budget out on the last package: findings = %v, want one counted with no limit",
+			lock.manifestFindings)
 	}
 }
 

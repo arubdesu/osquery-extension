@@ -32,8 +32,8 @@ const (
 	warnDependencyTypeUnresolved warnCode = "rust_dependency_type_unresolved"
 	// warnMemberStoredElsewhere is a workspace member directory stored where the scan does not read.
 	warnMemberStoredElsewhere warnCode = "rust_member_stored_elsewhere"
-	// warnBuildManifestsUnread is packages whose extracted manifest the package manifest cap left
-	// unread.
+	// warnBuildManifestsUnread is packages whose extracted manifest the package manifest cap or the
+	// budget left unread, or whose build settings it leaves undecided.
 	warnBuildManifestsUnread warnCode = "rust_build_manifests_unread"
 	warnEntriesTruncated     warnCode = "entries_truncated"
 	warnEntriesDropped       warnCode = "entries_dropped"
@@ -97,8 +97,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"this project's Cargo.lock, and its packages with no source are listed as local packages",
 	warnBuildManifestsUnread: "the extracted Cargo.toml of crates.io packages this project's " +
 		"Cargo.lock pins in the home's .cargo was not read for some packages, past the number this " +
-		"scan reads for one project or after the time budget ran out, so runs_at_build is NULL on " +
-		"their rows, and those rows are incomplete",
+		"scan reads for one project or after the time budget ran out, or was read and has a build " +
+		"setting in a form this table does not decide, or differs between the sparse and git " +
+		"registry copies, so runs_at_build is NULL on their rows, and those rows are incomplete",
 	warnCargoHomeElsewhere: "this .cargo folder is stored with a cloud storage provider, or on " +
 		"a network or userspace filesystem unlike this account's home, and was not read, so the " +
 		"packages installed with cargo install are not listed",

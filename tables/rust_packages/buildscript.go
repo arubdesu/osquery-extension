@@ -2,7 +2,9 @@ package rust_packages
 
 import (
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -52,28 +54,32 @@ func sourceDirs(sourceText string) []string {
 }
 
 // buildVerdict is what a package manifest says of code that runs at build: buildUnknown when it
-// does not establish it.
+// does not establish it, and buildWithheld when it is read and its build settings are outside the
+// forms this table decides, or two extracted copies disagree, which leaves the row incomplete and
+// counted.
 type buildVerdict int
 
 const (
 	buildUnknown buildVerdict = iota
 	buildNone
 	buildRuns
+	buildWithheld
 )
 
 // readBuildManifests sets RunsAtBuild on each lock file entry of a crates.io package whose
 // extracted source is in the home's .cargo: it reads `.cargo-ok`, then Cargo.toml, then checks
 // for build.rs when the manifest leaves the build script to it, each read through
 // fsscan.ReadProjectFile, which refuses a link at any component, after scope.Continue. At most
-// maxPackageManifests packages are read, in the entries' order. Each entry past the cap, or left
-// unread once the budget stops the reads, is marked buildCapped and counted in one finding. A
+// maxPackageManifests packages are read, in the entries' order. Each entry past the cap, left
+// unread once the budget stops the reads, or whose verdict is buildWithheld, is marked
+// buildWithheld and counted in one finding, which has the cap only when an entry was past it. A
 // .cargo the storage checks refuse is not read.
 func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
-	probed, readable, halted := false, false, false
-	read, capped := 0, 0
-	unread := func(entry *lockEntry) {
-		entry.buildCapped = true
-		capped++
+	probed, readable, halted, pastCap := false, false, false, false
+	read, withheld := 0, 0
+	withhold := func(entry *lockEntry) {
+		entry.buildWithheld = true
+		withheld++
 	}
 	for index := range lock.Entries {
 		entry := &lock.Entries[index]
@@ -85,14 +91,15 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 			continue
 		}
 		if halted || read >= maxPackageManifests {
-			unread(entry)
+			pastCap = pastCap || !halted
+			withhold(entry)
 			continue
 		}
 		if !probed {
 			probed = true
 			if !scope.Continue() {
 				halted = true
-				unread(entry)
+				withhold(entry)
 				continue
 			}
 			readable = cargoHomeReadable(scope)
@@ -102,16 +109,16 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 		}
 		read++
 		verdict, stopped := packageBuildVerdict(scope, dirs, entry.Name, entry.Version)
-		if stopped {
-			halted = true
-			unread(entry)
+		if stopped || verdict == buildWithheld {
+			halted = halted || stopped
+			withhold(entry)
 			continue
 		}
 		entry.BuildKnown, entry.RunsAtBuild = verdict != buildUnknown, verdict == buildRuns
 	}
-	if capped > 0 {
-		warning := projectscan.Warning{Code: warnBuildManifestsUnread, Count: capped}
-		if read >= maxPackageManifests {
+	if withheld > 0 {
+		warning := projectscan.Warning{Code: warnBuildManifestsUnread, Count: withheld}
+		if pastCap {
 			warning.Limit = int64(maxPackageManifests)
 		}
 		lock.manifestFindings = append(lock.manifestFindings, warning)
@@ -133,60 +140,122 @@ func cargoHomeReadable(scope projectscan.ProjectScope) bool {
 	return false
 }
 
-// packageBuildVerdict reads one package's extracted source from the first of dirs that has a
-// `.cargo-ok`, and reports what its manifest says, and whether the budget stopped the reads.
-// A `.cargo-ok` with other content is one Cargo extracts again, so its directory establishes
-// nothing.
+// packageBuildVerdict reads one package's extracted source in each of dirs that has a
+// `.cargo-ok`, and reports what their manifests say, and whether the budget stopped the reads.
+// Which copy Cargo builds depends on the protocol it uses for crates.io, which this table does
+// not read, so copies that give different verdicts are buildWithheld, and a copy that
+// establishes nothing makes the package buildUnknown.
 func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, version string) (buildVerdict, bool) {
-	opts := seams.ReadOpts(maxLockfileSize, scope.Owner)
+	found, result := false, buildUnknown
 	for _, dir := range dirs {
-		base := filepath.Join(cargoHomeDir, filepath.FromSlash(registrySrcDir), dir, name+"-"+version)
-		if !scope.Continue() {
-			return buildUnknown, true
-		}
-		ok, err := fsscan.ReadProjectFile(scope.Home, base, cargoOKFile,
-			seams.ReadOpts(int64(len(cargoOKContent)), scope.Owner))
+		verdict, present, stopped := extractedBuildVerdict(scope, dir, name, version)
 		switch {
-		case fsscan.ClassifyError(err) == fsscan.ClassAbsent:
+		case stopped:
+			return buildUnknown, true
+		case !present:
 			continue
-		case err != nil || string(ok) != cargoOKContent:
+		case verdict == buildUnknown:
 			return buildUnknown, false
+		case found && verdict != result:
+			return buildWithheld, false
 		}
-		if !scope.Continue() {
-			return buildUnknown, true
-		}
-		data, err := fsscan.ReadProjectFile(scope.Home, base, cargoManifestFile, opts)
-		if err != nil {
-			return buildUnknown, false
-		}
-		verdict, needsBuildScript := manifestBuildVerdict(data, name, version)
-		if !needsBuildScript {
-			return verdict, false
-		}
-		if !scope.Continue() {
-			return buildUnknown, true
-		}
-		// Cargo takes build.rs beside the manifest as the build script when it is a file
-		// (normalize_build, `is_file`, which follows a link). Reading none of it, the size cap
-		// refuses any file with content, so a regular file is one either way.
-		_, err = fsscan.ReadProjectFile(scope.Home, base, buildScriptFile,
-			seams.ReadOpts(0, scope.Owner))
-		switch fsscan.ClassifyError(err) {
-		case fsscan.ClassNone, fsscan.ClassTooLarge:
-			return buildRuns, false
-		case fsscan.ClassAbsent, fsscan.ClassNotRegular:
-			return buildNone, false
-		}
-		return buildUnknown, false
+		found, result = true, verdict
 	}
-	return buildUnknown, false
+	return result, false
+}
+
+// extractedBuildVerdict reads one package's extracted source in dir, reporting false in present
+// when it has no `.cargo-ok`. A `.cargo-ok` with other content is one Cargo extracts again, so
+// its directory establishes nothing.
+func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version string) (verdict buildVerdict, present, stopped bool) {
+	base := filepath.Join(cargoHomeDir, filepath.FromSlash(registrySrcDir), dir, name+"-"+version)
+	if !scope.Continue() {
+		return buildUnknown, false, true
+	}
+	ok, err := fsscan.ReadProjectFile(scope.Home, base, cargoOKFile,
+		seams.ReadOpts(int64(len(cargoOKContent)), scope.Owner))
+	switch {
+	case fsscan.ClassifyError(err) == fsscan.ClassAbsent:
+		return buildUnknown, false, false
+	case err != nil || string(ok) != cargoOKContent:
+		return buildUnknown, true, false
+	}
+	if !scope.Continue() {
+		return buildUnknown, true, true
+	}
+	data, err := fsscan.ReadProjectFile(scope.Home, base, cargoManifestFile,
+		seams.ReadOpts(maxLockfileSize, scope.Owner))
+	if err != nil {
+		return buildUnknown, true, false
+	}
+	verdict, needsBuildScript := manifestBuildVerdict(data, name, version)
+	if !needsBuildScript {
+		return verdict, true, false
+	}
+	if !scope.Continue() {
+		return buildUnknown, true, true
+	}
+	// Cargo takes build.rs beside the manifest as the build script when it is a file
+	// (normalize_build, `is_file`, which follows a link). Reading none of it, the size cap
+	// refuses any file with content, so a regular file is one either way.
+	_, err = fsscan.ReadProjectFile(scope.Home, base, buildScriptFile,
+		seams.ReadOpts(0, scope.Owner))
+	switch fsscan.ClassifyError(err) {
+	case fsscan.ClassNone, fsscan.ClassTooLarge:
+		return buildRuns, true, false
+	case fsscan.ClassAbsent, fsscan.ClassNotRegular:
+		return buildNone, true, false
+	}
+	return buildUnknown, true, false
+}
+
+// packageKeys are the keys of TomlPackage in Cargo 0.101.0 (crates/cargo-util-schemas/src/
+// manifest/mod.rs) other than `metabuild`, a build target this table does not read, and
+// `cargo-features`, which Cargo refuses there. libKeys are TomlTarget's, without the old
+// spellings `crate_type` and `proc_macro`.
+var (
+	packageKeys = keySet("edition", "rust-version", "name", "version", "authors", "build",
+		"default-target", "forced-target", "links", "exclude", "include", "publish", "workspace",
+		"im-a-teapot", "autolib", "autobins", "autoexamples", "autotests", "autobenches",
+		"default-run", "description", "homepage", "documentation", "readme", "keywords",
+		"categories", "license", "license-file", "repository", "resolver", "metadata")
+	libKeys = keySet("name", "crate-type", "path", "filename", "test", "doctest", "bench", "doc",
+		"doc-scrape-examples", "proc-macro", "harness", "required-features", "edition")
+	// libCrateTypes are the crate types CrateType::from reads as themselves that a library which
+	// is not a proc-macro takes. `procmacro`, which it reads as proc-macro, `bin`, and any other
+	// value are withheld.
+	libCrateTypes = keySet("lib", "rlib", "dylib", "cdylib", "staticlib")
+	// buildPathSegment is one component of a build script path this table decides: no `.` or
+	// `..`, which Path::file_stem reads otherwise, and no separator or drive of another platform.
+	buildPathSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+)
+
+func keySet(keys ...string) map[string]bool {
+	set := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		set[key] = true
+	}
+	return set
+}
+
+// onlyKeys reports whether every key of table is in allowed.
+func onlyKeys(table map[string]any, allowed map[string]bool) bool {
+	for key := range table {
+		if !allowed[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // manifestBuildVerdict reads a package's normalized Cargo.toml for a build script and a
 // proc-macro library, the two kinds of code Cargo runs while it builds a package that depends on
-// this one. The manifest must name the package and version its directory does. needsBuildScript
-// is set when the manifest has no `package.build` and is not a proc-macro, so whether build.rs
-// is a file decides.
+// this one. The manifest must name the package and version its directory does, or establishes
+// nothing. Past that, a verdict is given only when the build settings are in the forms
+// buildScriptVerdict and procMacroVerdict decide, with no top-level `cargo-features` or
+// `project`, and no `[package]` or `[lib]` key outside packageKeys and libKeys, and is
+// buildWithheld otherwise, whatever else the manifest says. needsBuildScript is set when the
+// manifest has no `package.build` and is not a proc-macro, so whether build.rs is a file decides.
 func manifestBuildVerdict(data []byte, name, version string) (verdict buildVerdict, needsBuildScript bool) {
 	document, _, ok := decodeTOML(data)
 	if !ok {
@@ -196,22 +265,29 @@ func manifestBuildVerdict(data []byte, name, version string) (verdict buildVerdi
 	if !isTable || pkg["name"] != name || pkg["version"] != version {
 		return buildUnknown, false
 	}
+	_, features := document["cargo-features"]
+	_, project := document["project"]
+	if features || project || !onlyKeys(pkg, packageKeys) {
+		return buildWithheld, false
+	}
 	build, buildSet := buildScriptVerdict(pkg)
 	library := procMacroVerdict(document)
 	switch {
+	case build == buildWithheld || library == buildWithheld:
+		return buildWithheld, false
 	case build == buildRuns || library == buildRuns:
 		return buildRuns, false
-	case !buildSet && library == buildNone:
+	case !buildSet:
 		return buildUnknown, true
-	case build == buildNone && library == buildNone:
-		return buildNone, false
 	}
-	return buildUnknown, false
+	return buildNone, false
 }
 
-// buildScriptVerdict reads `package.build` as normalize_build does: false is no build script,
-// true is build.rs, and a non-empty path, or a non-empty list of them, is one. It reports false
-// in set when the key is absent. Any other value is unknown.
+// buildScriptVerdict reads `package.build` as normalize_build and validate_build_name do: false
+// is no build script, and true, or one relative path of segments buildPathSegment matches, none
+// `.` or `..`, which always has a file stem, is one. It reports false in set when the key is
+// absent. Any other value, a list included, which Cargo reads only with the
+// `multiple-build-scripts` feature and checks for duplicate stems, is buildWithheld.
 func buildScriptVerdict(pkg map[string]any) (verdict buildVerdict, set bool) {
 	value, present := pkg["build"]
 	if !present {
@@ -224,41 +300,55 @@ func buildScriptVerdict(pkg map[string]any) (verdict buildVerdict, set bool) {
 		}
 		return buildNone, true
 	case string:
-		if typed != "" {
-			return buildRuns, true
-		}
-	case []any:
-		scripts, isList := stringList(typed)
-		if isList && len(scripts) > 0 && !slices.Contains(scripts, "") {
+		if validBuildPath(typed) {
 			return buildRuns, true
 		}
 	}
-	return buildUnknown, true
+	return buildWithheld, true
 }
 
-// procMacroVerdict reads `[lib]` as TomlTarget::proc_macro and to_lib_target do: no library, or
-// one with neither `proc-macro` nor `crate-type`, is not a proc-macro, `proc-macro = true` or a
-// `crate-type` of only `proc-macro` is one. The old spellings `proc_macro` and `crate_type`, a
-// `crate-type` that mixes `proc-macro` with others, which Cargo refuses, and `proc-macro = true`
-// beside a `crate-type` without it are unknown.
+// validBuildPath reports whether path is a relative path of segments buildPathSegment matches,
+// none of them `.` or `..`.
+func validBuildPath(path string) bool {
+	segments := strings.Split(path, "/")
+	for _, segment := range segments {
+		if segment == "." || segment == ".." || !buildPathSegment.MatchString(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// procMacroVerdict reads `[lib]` as TomlTarget::proc_macro, to_lib_target and configure do: no
+// library, or a table with neither `proc-macro` nor `crate-type`, is not a proc-macro, and
+// `proc-macro = true`, or a `crate-type` of only `proc-macro` with no `proc-macro` key, is one.
+// `proc-macro = false` or no `proc-macro`, beside a `crate-type` of distinct libCrateTypes without
+// both `dylib` and `cdylib`, which Cargo refuses together, is not one. The library must be a table
+// of libKeys whose `name`, if any, libNameRe matches, as Cargo refuses an empty name or one with
+// `-`, and whose `path`, if any, is a string. Any other form is buildWithheld.
 func procMacroVerdict(document map[string]any) buildVerdict {
 	value, present := document["lib"]
 	if !present {
 		return buildNone
 	}
 	lib, isTable := value.(map[string]any)
-	if !isTable {
-		return buildUnknown
+	if !isTable || !onlyKeys(lib, libKeys) {
+		return buildWithheld
 	}
-	if _, old := lib["proc_macro"]; old {
-		return buildUnknown
+	if libName, set := lib["name"]; set {
+		if text, isString := libName.(string); !isString || !libNameRe.MatchString(text) {
+			return buildWithheld
+		}
 	}
-	if _, old := lib["crate_type"]; old {
-		return buildUnknown
+	if path, set := lib["path"]; set {
+		if _, isString := path.(string); !isString {
+			return buildWithheld
+		}
 	}
 	procMacro, isBool := lib["proc-macro"].(bool)
-	if _, set := lib["proc-macro"]; set && !isBool {
-		return buildUnknown
+	_, procMacroSet := lib["proc-macro"]
+	if procMacroSet && !isBool {
+		return buildWithheld
 	}
 	kinds, hasKinds := lib["crate-type"]
 	if !hasKinds {
@@ -269,18 +359,22 @@ func procMacroVerdict(document map[string]any) buildVerdict {
 	}
 	types, isList := stringList(kinds)
 	switch {
-	case !isList:
-		return buildUnknown
+	case !isList || len(types) == 0:
+		return buildWithheld
 	case len(types) == 1 && types[0] == "proc-macro":
-		return buildRuns
-	}
-	for _, kind := range types {
-		if kind == "proc-macro" {
-			return buildUnknown
+		if procMacroSet {
+			return buildWithheld
 		}
+		return buildRuns
+	case procMacro || (slices.Contains(types, "dylib") && slices.Contains(types, "cdylib")):
+		return buildWithheld
 	}
-	if procMacro {
-		return buildUnknown
+	seen := map[string]bool{}
+	for _, kind := range types {
+		if !libCrateTypes[kind] || seen[kind] {
+			return buildWithheld
+		}
+		seen[kind] = true
 	}
 	return buildNone
 }
