@@ -71,6 +71,9 @@ type lockEntry struct {
 	buildWithheld bool
 	// typeUnknown is set when the manifests leave the dependency type undecided.
 	typeUnknown bool
+	// sourceOrder orders entries that tie on every reported sort key: the canonical source Cargo
+	// compares, or the source as written when it has none. It is never reported.
+	sourceOrder string
 }
 
 // Listed reports whether the entry names a package, which a diagnostic row's does not.
@@ -711,8 +714,8 @@ func (result parseResult) recordsMissing() bool {
 	return result.RecordCapReached || result.recordsUnread
 }
 
-// finish returns the result with its entries sorted by name, version, kind and host, so the order
-// depends on the file's content and not on the order of its records.
+// finish returns the result with its entries sorted by name, version, kind, host and source, so the
+// order depends on the file's content and not on the order of its records.
 func finish(result parseResult) parseResult {
 	entries := result.Entries
 	sort.SliceStable(entries, func(first, second int) bool {
@@ -726,7 +729,10 @@ func finish(result parseResult) parseResult {
 		if left.Kind != right.Kind {
 			return left.Kind < right.Kind
 		}
-		return left.Host < right.Host
+		if left.Host != right.Host {
+			return left.Host < right.Host
+		}
+		return left.sourceOrder < right.sourceOrder
 	})
 	return result
 }

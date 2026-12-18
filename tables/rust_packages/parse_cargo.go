@@ -415,6 +415,10 @@ func parseCargo(data []byte) parseResult {
 		sourceDropped, sameUndecided := false, false
 		if record.hasSource {
 			entry.Kind, entry.Host = record.source.Kind, strings.Clone(record.source.Host)
+			entry.sourceOrder = strings.Clone(record.sourceText)
+			if record.source.Key != "" {
+				entry.sourceOrder = strings.Clone(record.source.Key)
+			}
 			sourceDropped = !record.source.Clean || uncleanIdentities[identity]
 			// A record beside one of its name, version and kind whose source is not decided may be
 			// the same package ID, which Cargo then refuses or reads as one package with the

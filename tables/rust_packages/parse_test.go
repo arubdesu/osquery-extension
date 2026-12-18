@@ -784,6 +784,30 @@ func TestRecordsOfOneIdentityAreTreatedAlike(t *testing.T) {
 	}
 }
 
+// TestRowOrderDoesNotDependOnRecordOrder: two registries on one host can list one name and
+// version with different checksums, and their rows are ordered by source, whatever the order of
+// the records.
+func TestRowOrderDoesNotDependOnRecordOrder(t *testing.T) {
+	record := func(source, checksum string) string {
+		return "[[package]]\nname = \"foo\"\nversion = \"1.0.0\"\nsource = \"" + source +
+			"\"\nchecksum = \"" + checksum + "\"\n\n"
+	}
+	first := record("registry+https://example.com/a", strings.Repeat("0", 63)+"1")
+	second := record("registry+https://example.com/b", strings.Repeat("0", 63)+"2")
+	checksums := func(result parseResult) []string {
+		var got []string
+		for _, entry := range result.Entries {
+			got = append(got, entry.Checksum)
+		}
+		return got
+	}
+	forward := checksums(parseText("version = 4\n" + first + second))
+	reversed := checksums(parseText("version = 4\n" + second + first))
+	if len(forward) != 2 || !slices.Equal(forward, reversed) {
+		t.Errorf("checksums by record order: %v and %v, want two in one order", forward, reversed)
+	}
+}
+
 // TestAGitSuffixBesideAnEscape: Cargo removes `.git` by pushing the last segment back, which
 // encodes its `%` as `%25`, so a chopped segment with `%` is not compared here.
 func TestAGitSuffixBesideAnEscape(t *testing.T) {
