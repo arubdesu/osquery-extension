@@ -2226,6 +2226,59 @@ func TestAnEnvironmentMovedWhileReadIsReadWhereItMoved(t *testing.T) {
 	}
 }
 
+// TestAReplacedEnvironmentHasNoTool: an environment whose directory is replaced after its
+// records and history were read and checked again, with its conda-meta moved into the new
+// directory, is listed incomplete with conda_environment_replaced, and the linked_by its history
+// gave is withheld and counted in conda_history_changed, as that history may be another
+// directory's.
+func TestAReplacedEnvironmentHasNoTool(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	history := filepath.Join(env, historyFile)
+	testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n"+
+		"+https://conda.anaconda.org/conda-forge/osx-arm64::zlib-1.3.1-0\n")
+	older := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json"), older, older); err != nil {
+		t.Fatal(err)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	recordOpens := 0
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if filepath.Base(file.Name()) == "zlib-1.3.1-0.json" {
+			if recordOpens++; recordOpens == 3 {
+				// The record's last check is done, so the conda-meta listed again is the one
+				// read, in a new directory put in the environment's place.
+				fresh := env + ".new"
+				if err := os.MkdirAll(fresh, 0o755); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(filepath.Join(env, condaMetaDir), filepath.Join(fresh, condaMetaDir)); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(env, env+".old"); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(fresh, env); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+	if recordOpens != 3 || !reflect.DeepEqual(got, []string{"zlib@1.3.1 home_location  0"}) ||
+		!strings.Contains(warned, "moved, removed or replaced") ||
+		!strings.Contains(warned, warnSentences[warnHistoryChanged]) {
+		t.Errorf("record opened %d times, packages %q, warnings %q, want zlib incomplete without "+
+			"linked_by, the environment replaced and its history changed", recordOpens, got, warned)
+	}
+}
+
 // TestAStopAfterAProbeIsAStop: the budget is checked again after a directory passed its storage
 // probe and before it is listed, and a stop there lists nothing and is reported as a stop, not as
 // an empty directory.

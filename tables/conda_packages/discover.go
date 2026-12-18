@@ -1613,14 +1613,26 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// recorded for what was read from the other one, and be skipped where it was found next. The
 	// directory is opened again once the reads are done, and when it is not the one first opened,
 	// the rows are incomplete, with a finding, and the first identity is forgotten, so the
-	// directory is read at the path it moved to. A stop leaves the identity recorded and the rows
-	// incomplete, with the stop as the reason.
+	// directory is read at the path it moved to. Each linked_by still held is then withheld and
+	// counted in conda_history_changed, as the history it came from may be another directory's.
+	// A stop leaves the identity recorded and the rows incomplete, with the stop as the reason.
 	if !stopped {
 		if !cont() {
 			stopped = true
 		} else if again, err := directoryIdentity(root, env.rel); err != nil || !identity.same(again) {
 			read.forget(identity)
 			findings = append(findings, diag("", projectscan.Warning{Code: warnEnvironmentReplaced}))
+			withheld := 0
+			for index := range listed {
+				if listed[index].LinkedBy != "" {
+					listed[index].LinkedBy = ""
+					withheld++
+				}
+			}
+			if withheld > 0 {
+				findings = append(findings, diag(condaMetaDir,
+					projectscan.Warning{Code: warnHistoryChanged, Count: withheld}))
+			}
 		}
 	}
 	complete := len(findings) == 0 && !stopped && !capped
