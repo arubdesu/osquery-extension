@@ -913,3 +913,19 @@ func TestABundlePathInTheHomeStartingWithATilde(t *testing.T) {
 		t.Errorf("warnings = %v, want the BUNDLE_PATH outside web", got)
 	}
 }
+
+// TestTheWindowsMiseInstallsAreRead: on Windows, the Rubies mise installs in Local AppData, its
+// default data directory there, are read.
+func TestTheWindowsMiseInstallsAreRead(t *testing.T) {
+	saved := hostOS
+	t.Cleanup(func() { hostOS = saved })
+	hostOS = "windows"
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, "AppData", "Local", "mise", "installs", "ruby", "3.4.4", "lib", "ruby",
+		"gems", "3.4.0")
+	installGem(t, gemDir, "rack", "3.0.0", "ruby", false, false)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got, want := installedRows(rows), []string{"rack@3.0.0 specifications " + gemDir + " "}; !reflect.DeepEqual(got, want) {
+		t.Errorf("installed = %v, want %v", got, want)
+	}
+}

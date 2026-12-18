@@ -89,7 +89,7 @@ Gem directories are found at fixed paths, with a one-level listing where a compo
 | chruby's `GEM_HOME` | `.gem/<engine>/<Ruby version>` | `chruby.sh`, chruby 0.3.9 |
 | rbenv | `.rbenv/versions/<version>/lib/ruby/gems/<ABI version>` | `libexec/rbenv` and `rbenv-prefix`, rbenv 1.3.2 |
 | asdf | `.asdf/installs/ruby/<version>/lib/ruby/gems/<ABI version>` | `internal/config` and `internal/installs`, asdf 0.20.2 |
-| mise | `.local/share/mise/installs/ruby/<version>/lib/ruby/gems/<ABI version>` | `crates/mise-util/src/env.rs`, mise 2026.12.9 |
+| mise | `.local/share/mise/installs/ruby/<version>/lib/ruby/gems/<ABI version>`, and on Windows also `AppData/Local/mise/installs/ruby/<version>/lib/ruby/gems/<ABI version>`, the default data directory there (`%LOCALAPPDATA%\mise`), read at its place in the profile | `crates/mise-util/src/env.rs`, mise 2026.12.9 |
 | ruby-install, which chruby also reads | `.rubies/<ruby>-<version>/lib/ruby/gems/<ABI version>` | `ruby-install.sh`, ruby-install 0.10.2 |
 | rvm | `.rvm/rubies/<ruby>/lib/ruby/gems/<ABI version>` and `.rvm/gems/<ruby>[@<gemset>]` | `scripts/initialize`, rvm 1.29.12 |
 

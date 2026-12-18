@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -26,7 +27,8 @@ import (
 //     `<prefix>/lib/ruby/gems/shared` for JRuby and `<prefix>/lib/gems` for TruffleRuby: rbenv's
 //     `~/.rbenv/versions/<version>` (libexec/rbenv and rbenv-prefix at v1.3.2), asdf's
 //     `~/.asdf/installs/ruby/<version>` (internal/config and internal/installs at v0.20.2),
-//     mise's `~/.local/share/mise/installs/ruby/<version>` (crates/mise-util/src/env.rs at
+//     mise's `~/.local/share/mise/installs/ruby/<version>`, or on Windows
+//     `~/AppData/Local/mise/installs/ruby/<version>` (crates/mise-util/src/env.rs at
 //     v2026.12.9), ruby-install's `~/.rubies/<ruby>-<version>` (ruby-install.sh at v0.10.2),
 //     which chruby reads too, and rvm's `~/.rvm/rubies/<ruby>` and gem homes
 //     `~/.rvm/gems/<ruby>[@<gemset>]` (scripts/initialize at 1.29.12)
@@ -104,6 +106,10 @@ var (
 	managedPrefix = step{branches: [][]step{rubyPrefix, truffleRubyPrefix}}
 )
 
+// hostOS is the platform whose home layout homeRoots follows, a variable so tests can follow
+// another's.
+var hostOS = runtime.GOOS
+
 // homeRoots are the paths to gem directories in each home.
 func homeRoots() [][]step {
 	under := func(steps ...[]step) []step {
@@ -113,7 +119,7 @@ func homeRoots() [][]step {
 		}
 		return out
 	}
-	return [][]step{
+	roots := [][]step{
 		under([]step{fixed(".gem")}, engineScope),
 		under([]step{fixed(".local/share/gem")}, engineScope),
 		{fixed(".rbenv/versions"), list(anyName), managedPrefix},
@@ -123,6 +129,12 @@ func homeRoots() [][]step {
 		{fixed(".rvm/rubies"), list(anyName), managedPrefix},
 		{fixed(".rvm/gems"), list(anyName)},
 	}
+	if hostOS == "windows" {
+		// mise's data directory on Windows is in Local AppData (XDG_DATA_HOME in
+		// crates/mise-util/src/env.rs at v2026.12.9), read at its place in the profile.
+		roots = append(roots, []step{fixed("AppData/Local/mise/installs/ruby"), list(anyName), managedPrefix})
+	}
+	return roots
 }
 
 // gemReader reads below one base directory, a home or a system directory, as one owner.
