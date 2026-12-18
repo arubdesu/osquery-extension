@@ -140,12 +140,18 @@ func parsePipenv(data []byte) parseResult {
 		// A category is a record of its own, so many empty categories reach the record cap. One
 		// past the cap is read past, and a later value of a kept category still replaces it.
 		if _, seen := categories[key]; !seen && !budget.record() {
-			// plette still validates it, so its entries are checked without being kept.
+			// plette still validates it, so its entries are checked without being kept. Only a
+			// refused one is noted, so valid categories past the cap keep no memory, and a later
+			// valid value clears an earlier refusal.
 			valid, ok := pletteCategory(decoder, data)
 			if !ok {
 				return malformed
 			}
-			refused[key] = !valid
+			if valid {
+				delete(refused, key)
+			} else {
+				refused[key] = true
+			}
 			continue
 		}
 		entries, valid, ok := readPipenvCategory(decoder, data, name, &budget)

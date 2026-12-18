@@ -172,6 +172,38 @@ func TestPipenvPastCapAllocation(t *testing.T) {
 	}
 }
 
+// TestPipenvPastCapCategoryAllocation: a valid category past the record cap is checked and not
+// noted, so 200,000 distinct valid categories past the cap allocate at most one byte for each
+// byte past it beyond what one repeated category name of the same length allocates. Noting each
+// as not refused kept a map entry for each, about six bytes for each byte past the cap.
+func TestPipenvPastCapCategoryAllocation(t *testing.T) {
+	lock := func(distinct bool) []byte {
+		var built strings.Builder
+		built.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}`)
+		for index := range maxRecordsPerFile + 200000 {
+			name := index
+			if !distinct && index >= maxRecordsPerFile {
+				name = maxRecordsPerFile
+			}
+			built.WriteString(`, "c` + strconv.Itoa(1_000_000+name) + `": {}`)
+		}
+		built.WriteString("}")
+		return []byte(built.String())
+	}
+	distinct, repeated := lock(true), lock(false)
+	control, controlAllocated := allocatedBy(parsePipenv, repeated)
+	result, allocated := allocatedBy(parsePipenv, distinct)
+	past := 200000 * len(`, "c1000000": {}`)
+	t.Logf("%.1f MiB allocated, %.1f MiB with one repeated name", float64(allocated)/(1<<20),
+		float64(controlAllocated)/(1<<20))
+	if result.Malformed || control.Malformed || !result.RecordCapReached {
+		t.Errorf("result %+v, control malformed %v, want read with the record cap reached", result, control.Malformed)
+	}
+	if limit := controlAllocated + uint64(past); !raceEnabled && allocated > limit {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, limit)
+	}
+}
+
 // TestPipenvVCSExtrasAllocation: a long `extras` list of a repository pin, or of a `file` with a
 // `{vcs}+` prefix, in a file with two sources, is checked as PEP 508 names a token at a time for
 // each listing, so the parse allocates at most eight times the file's size and the package keeps
