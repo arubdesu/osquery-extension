@@ -47,26 +47,18 @@ func exactKey(name, source string, major, minor, patch uint64, pre []string) str
 // version. A declaration with no requirement, a git dependency with no `version`, or a path
 // dependency outside the members with none, matches any version. An exact requirement of a full
 // version is looked up, and any other is compared with each package of its name, at most
-// maxMatchWork comparisons in all. It also reports false when two declarations that select one
-// package give it different names (aliasOf), which Cargo refuses ("depends on crate ... multiple
-// times with different names", Resolve::extern_crate_name_and_dep_name).
+// maxMatchWork comparisons in all. Each declaration selects one package, so the edges of one name
+// must each be selected by a declaration of their own (assignEdges), while several declarations
+// may select one edge. It also reports false when two declarations that select one package give it
+// different names (aliasOf), which Cargo refuses ("depends on crate ... multiple times with
+// different names", Resolve::extern_crate_name_and_dep_name).
 func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) bool {
-	type declaration struct {
-		source      string
-		anyVersion  bool
-		comparators []comparator
-		exact       string
-		version     string
-		alias       string
-	}
-	type edge struct {
-		source  string
-		version semVersion
-		raw     string
-		exact   string
-	}
 	declarations := map[string][]declaration{}
-	exactDeclarations := map[string]bool{}
+	// exactDeclarations is the declarations of each exact key, by their index in declarations,
+	// and nonExact the others of each name, so a scan over one name's declarations for an edge
+	// never visits an exact declaration.
+	exactDeclarations := map[string][]int{}
+	nonExact := map[string][]int{}
 	// exactAliases is the name the exact declarations of each exact key give the package, and
 	// mixedAliases the package names declared by more than one name.
 	exactAliases := map[string]string{}
@@ -86,7 +78,6 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 			if only := item.comparators; len(only) == 1 && only[0].op == opExact && only[0].hasPatch &&
 				item.version == "" {
 				item.exact = exactKey(dep.pkg, source, only[0].major, only[0].minor, only[0].patch, only[0].pre)
-				exactDeclarations[item.exact] = true
 				if alias, seen := exactAliases[item.exact]; seen && alias != item.alias {
 					return false
 				}
@@ -97,6 +88,11 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 			mixedAliases[dep.pkg] = true
 		}
 		aliases[dep.pkg] = item.alias
+		if item.exact != "" {
+			exactDeclarations[item.exact] = append(exactDeclarations[item.exact], len(declarations[dep.pkg]))
+		} else {
+			nonExact[dep.pkg] = append(nonExact[dep.pkg], len(declarations[dep.pkg]))
+		}
 		declarations[dep.pkg] = append(declarations[dep.pkg], item)
 	}
 	edgesByName := map[string][]edge{}
@@ -145,15 +141,12 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 	}
 	for name, targets := range edgesByName {
 		for _, target := range targets {
-			if exactDeclarations[target.exact] {
+			if len(exactDeclarations[target.exact]) > 0 {
 				continue
 			}
 			found := false
-			for _, item := range declarations[name] {
-				if item.exact != "" {
-					continue
-				}
-				if found = matches(item, target); found || work > maxMatchWork {
+			for _, at := range nonExact[name] {
+				if found = matches(declarations[name][at], target); found || work > maxMatchWork {
 					break
 				}
 			}
@@ -161,14 +154,23 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 				return false
 			}
 		}
+		if len(targets) > 1 && !assignEdges(targets, declarations[name], exactDeclarations, nonExact[name],
+			matches, &work) {
+			return false
+		}
 	}
 	// For a package declared by more than one name, the declarations that select each of its
 	// edges must give it one name.
 	for name := range mixedAliases {
 		for _, target := range edgesByName[name] {
 			alias, selected := exactAliases[target.exact]
-			for _, item := range declarations[name] {
-				if item.exact != "" || !matches(item, target) {
+			for _, at := range nonExact[name] {
+				item := declarations[name][at]
+				selects := matches(item, target)
+				if work > maxMatchWork {
+					return false
+				}
+				if !selects {
 					continue
 				}
 				if selected && item.alias != alias {
@@ -176,9 +178,70 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 				}
 				alias, selected = item.alias, true
 			}
-			if work > maxMatchWork {
+		}
+	}
+	return true
+}
+
+// declaration is one dependency declaration as declarationsMatch compares it, and edge one edge of
+// the member's lock record.
+type declaration struct {
+	source      string
+	anyVersion  bool
+	comparators []comparator
+	exact       string
+	version     string
+	alias       string
+}
+
+type edge struct {
+	source  string
+	version semVersion
+	raw     string
+	exact   string
+}
+
+// assignEdges reports whether each of one name's edges can be given a declaration of its own
+// that selects it, by augmenting paths (Kuhn's algorithm). A declaration selects one package, so
+// two edges of one name need two declarations, as `rand = ">=0.7, <0.9"` alone cannot have
+// selected both rand 0.7.3 and rand 0.8.5. Each candidate visited counts toward work, and passing
+// maxMatchWork reports false.
+func assignEdges(targets []edge, items []declaration, exactDeclarations map[string][]int, nonExact []int,
+	matches func(declaration, edge) bool, work *int) bool {
+	candidates := make([][]int, len(targets))
+	for at, target := range targets {
+		candidates[at] = append(candidates[at], exactDeclarations[target.exact]...)
+		*work += len(exactDeclarations[target.exact])
+		for _, index := range nonExact {
+			if matches(items[index], target) {
+				candidates[at] = append(candidates[at], index)
+			}
+			if *work > maxMatchWork {
 				return false
 			}
+		}
+	}
+	owner := map[int]int{}
+	var augment func(at int, visited map[int]bool) bool
+	augment = func(at int, visited map[int]bool) bool {
+		for _, index := range candidates[at] {
+			if *work++; *work > maxMatchWork {
+				return false
+			}
+			if visited[index] {
+				continue
+			}
+			visited[index] = true
+			if holder, taken := owner[index]; !taken || augment(holder, visited) {
+				owner[index] = at
+				return true
+			}
+		}
+		return false
+	}
+	for at := range targets {
+		if !augment(at, map[int]bool{}) || *work > maxMatchWork {
+			return false
 		}
 	}
 	return true
@@ -186,11 +249,16 @@ func declarationsMatch(deps []manifestDep, edges []int, records []cargoRecord) b
 
 // aliasOf is the name a declaration gives its package where Resolve::extern_crate_name_and_dep_name
 // compares them: a declaration with a `package` key gives the key it is written under, with `-`
-// replaced by `_`, and one without gives the package's library name, which is in the package's
-// own manifest, so every declaration without a `package` key has the one alias "".
+// replaced by `_`, and one without gives the crate name of the package's library. That name is in
+// the package's own manifest, which the scan reads for a path dependency (libName), so such a
+// declaration gives it, and every other declaration without a `package` key has the one alias "",
+// which differs from every explicit name.
 func aliasOf(dep manifestDep) string {
-	if !dep.renamed {
-		return ""
+	switch {
+	case dep.renamed:
+		return "=" + strings.ReplaceAll(dep.key, "-", "_")
+	case dep.libName != "":
+		return "=" + strings.ReplaceAll(dep.libName, "-", "_")
 	}
-	return "=" + strings.ReplaceAll(dep.key, "-", "_")
+	return ""
 }

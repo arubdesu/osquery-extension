@@ -421,6 +421,70 @@ func TestInheritedSourcesAreComparedAfterInheritance(t *testing.T) {
 	}
 }
 
+// TestDeclarationsSelectOnePackageEach: one declaration selects one package, so a requirement two
+// locked versions both match cannot have selected both, and the lock file lags the manifest, while
+// two declarations may share one package. An explicit alias equal to the library's name is the
+// name the plain declaration gives it, and one that differs is refused.
+func TestDeclarationsSelectOnePackageEach(t *testing.T) {
+	twoVersions := cargoLock(lockPackage("app", "1.0.0", "", "rand 0.7.3", "rand 0.8.5"),
+		registryPackage("rand", "0.7.3"), registryPackage("rand", "0.8.5"))
+	manifest := func(deps string) workspaceReader {
+		return memoryReader(map[string]string{cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n" + deps}, nil, 100)
+	}
+	if lock, got := related(t, twoVersions, manifest("[dependencies]\nrand = \">=0.7, <0.9\"\n")); lock.related {
+		t.Errorf("one declaration, two versions: rows = %v, want unresolved", got)
+	}
+	if lock, got := related(t, twoVersions, manifest("[dependencies]\nrand = \"0.8\"\n[dev-dependencies]\n"+
+		"rand07 = { package = \"rand\", version = \"0.7\" }\n")); !lock.related {
+		t.Errorf("two declarations, two versions: rows = %v, findings = %v, want related", got, lock.manifestFindings)
+	}
+	oneVersion := cargoLock(lockPackage("app", "1.0.0", "", "rand"), registryPackage("rand", "0.8.5"))
+	if lock, got := related(t, oneVersion, manifest("[dependencies]\nrand = \"0.8\"\n[dev-dependencies]\nrand = \">=0.7\"\n")); !lock.related {
+		t.Errorf("two declarations, one version: rows = %v, findings = %v, want related", got, lock.manifestFindings)
+	}
+
+	local := cargoLock(lockPackage("app", "1.0.0", "", "dep"), lockPackage("dep", "1.0.0", ""))
+	for lib, want := range map[string]bool{"": true, "[lib]\nname = \"dep\"\n": true, "[lib]\nname = \"other\"\n": false} {
+		lock, got := related(t, local, memoryReader(map[string]string{
+			cargoManifestFile: "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\ndep = { path = \"dep\" }\n" +
+				"[dev-dependencies]\ndep = { package = \"dep\", path = \"dep\" }\n",
+			"dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n" + lib}, nil, 100))
+		if lock.related != want {
+			t.Errorf("an explicit alias beside a library %q: related = %v, rows = %v, findings = %v, want %v", lib,
+				lock.related, got, lock.manifestFindings, want)
+		}
+	}
+}
+
+// TestExactDeclarationsStayOutOfTheEdgeScans: thousands of exact declarations of one package under
+// different names take time proportional to them, as the scans for each edge visit only the
+// declarations that are not exact.
+func TestExactDeclarationsStayOutOfTheEdgeScans(t *testing.T) {
+	elapsed := func(count int) time.Duration {
+		deps := make([]manifestDep, 0, count)
+		records := make([]cargoRecord, 0, count)
+		edges := make([]int, 0, count)
+		for number := range count {
+			version := "1.0." + strconv.Itoa(number)
+			deps = append(deps, manifestDep{key: "alias" + strconv.Itoa(number), pkg: "dep", kind: dependencyTypeProd,
+				source: "registry", req: "=" + version, hasReq: true, renamed: true})
+			lock := parseCargo([]byte(cargoLock(registryPackage("dep", version))))
+			records = append(records, lock.records[0])
+			edges = append(edges, number)
+		}
+		start := time.Now()
+		if !declarationsMatch(deps, edges, records) {
+			t.Fatalf("%d exact declarations do not match", count)
+		}
+		return time.Since(start)
+	}
+	elapsed(200)
+	small, large := elapsed(2000), elapsed(20000)
+	if large > 30*small+100*time.Millisecond {
+		t.Errorf("matching 20,000 exact declarations took %v, 2,000 took %v, want time proportional to them", large, small)
+	}
+}
+
 // TestRelationshipEdgeCases: a member's edge to a workspace member counts with the name it
 // shares, so a renamed registry package of that name declared in another kind of table has no
 // type, a replaced dependency is not resolved, and relating thousands of renamed declarations

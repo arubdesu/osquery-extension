@@ -93,9 +93,9 @@ type manifestDep struct {
 	// renamed is set for a dependency with a `package` key, its own or, for an inherited one,
 	// [workspace.dependencies]'s.
 	renamed bool
-	// targetVersion is the version of the package a path dependency names, from the manifest in
-	// its directory, set by findMembers.
-	targetVersion string
+	// targetVersion is the version of the package a path dependency names, and libName its
+	// library's name (libNameOf), from the manifest in its directory, set by findMembers.
+	targetVersion, libName string
 }
 
 // cargoManifest is what this table reads of a Cargo.toml.
@@ -120,6 +120,8 @@ type cargoManifest struct {
 	workspacePackage map[string]any
 	workspaceDeps    map[string]manifestDep
 	deps             []manifestDep
+	// libName is `lib.name`, empty when absent.
+	libName string
 }
 
 // topLevelTables are the manifest tables this table takes, and virtualRefused the ones Cargo
@@ -208,6 +210,9 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 			}
 			verdict = worse(verdict, readDependencyTables(tables, &manifest.deps))
 		}
+	}
+	if lib, isTable := document["lib"].(map[string]any); isTable {
+		manifest.libName, _ = lib["name"].(string)
 	}
 	verdict = worse(verdict, checkSections(document, manifest, hasProject))
 	return manifest, verdict
@@ -655,7 +660,7 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 				slices.ContainsFunc(found.deps, func(child manifestDep) bool { return child.inherited }) {
 				return workspaceResult{verdict: manifestUnresolved}
 			}
-			dep.targetVersion = found.version
+			dep.targetVersion, dep.libName = found.version, libNameOf(found)
 			root.deps[index] = dep
 		}
 		if !packageResolved(root, cargoManifest{}) {
@@ -854,7 +859,7 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 			finder.verdict = manifestUnresolved
 			return false
 		}
-		dep.targetVersion = found.version
+		dep.targetVersion, dep.libName = found.version, libNameOf(found)
 		if found.versionInherited {
 			dep.targetVersion = finder.root.workspaceVersion
 		}
@@ -866,6 +871,15 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 	}
 	finder.members = append(finder.members, member{dir: dir, manifest: manifest})
 	return true
+}
+
+// libNameOf is the name of a package's library as Cargo names its target: `lib.name`, or the
+// package name with `-` replaced by `_`.
+func libNameOf(manifest cargoManifest) string {
+	if manifest.libName != "" {
+		return manifest.libName
+	}
+	return strings.ReplaceAll(manifest.name, "-", "_")
 }
 
 // resolvePath returns a path dependency's directory relative to the project root, as a clean
