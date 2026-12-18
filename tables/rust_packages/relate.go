@@ -306,11 +306,18 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 // versions in one semver compatibility class: the major version, or the minor below 1.0.0, or the
 // patch below 0.1.0. Cargo's resolver activates one version per name, source and class
 // (ActivationsKey in src/resolver/types.rs), so it never writes such a lock file, and a manifest
-// that requires both cannot be resolved. A source with no comparison key is compared by its kind,
-// the text before the `+`, which can only report more lock files. A record with no source is a
-// package on this disk, whose source is its own directory, and is not compared.
+// that requires both cannot be resolved. A source with no comparison key may be any source of
+// its kind, the text before the `+`, so it is compared with every record of that kind, keyed or
+// not, which can only report more lock files. A record with no source is a package on this disk,
+// whose source is its own directory, and is not compared.
 func compatibleVersions(records []cargoRecord) bool {
+	type kindClass struct {
+		version string
+		differs bool
+		unkeyed bool
+	}
 	seen := make(map[string]string, len(records))
+	byKind := make(map[string]*kindClass, len(records))
 	for _, record := range records {
 		if !record.hasSource {
 			continue
@@ -319,11 +326,6 @@ func compatibleVersions(records []cargoRecord) bool {
 		if !parsed {
 			continue
 		}
-		source := record.source.Key
-		if source == "" {
-			kind, _, _ := strings.Cut(record.sourceText, "+")
-			source = "\x01" + kind
-		}
 		class := "major " + strconv.FormatUint(version.major, 10)
 		switch {
 		case version.major == 0 && version.minor != 0:
@@ -331,7 +333,22 @@ func compatibleVersions(records []cargoRecord) bool {
 		case version.major == 0:
 			class = "patch " + strconv.FormatUint(version.patch, 10)
 		}
-		key := record.name + "\x00" + source + "\x00" + class
+		kind, _, _ := strings.Cut(record.sourceText, "+")
+		kindKey := record.name + "\x00" + kind + "\x00" + class
+		group := byKind[kindKey]
+		if group == nil {
+			group = &kindClass{version: record.version}
+			byKind[kindKey] = group
+		}
+		group.differs = group.differs || group.version != record.version
+		group.unkeyed = group.unkeyed || record.source.Key == ""
+		if group.differs && group.unkeyed {
+			return true
+		}
+		if record.source.Key == "" {
+			continue
+		}
+		key := record.name + "\x00" + record.source.Key + "\x00" + class
 		if other, found := seen[key]; found && other != record.version {
 			return true
 		}

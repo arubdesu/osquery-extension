@@ -692,12 +692,17 @@ func TestCompatibleVersionsOfOnePackageAreUnresolved(t *testing.T) {
 		versions []string
 		want     bool
 	}{
-		"one major":             {[]string{"1.0.0", "1.0.1"}, false},
-		"one minor below 1":     {[]string{"0.2.0", "0.2.1"}, false},
-		"build metadata":        {[]string{"1.0.0+a", "1.0.0+b"}, false},
-		"two majors":            {[]string{"1.0.0", "2.0.0"}, true},
-		"two minors below 1":    {[]string{"0.1.0", "0.2.0"}, true},
-		"two patches below 0.1": {[]string{"0.0.1", "0.0.2"}, true},
+		"one major":         {[]string{"1.0.0", "1.0.1"}, false},
+		"one minor below 1": {[]string{"0.2.0", "0.2.1"}, false},
+		"build metadata":    {[]string{"1.0.0+a", "1.0.0+b"}, false},
+		// A pre-release has its version's class too, and the resolver drops a candidate whose
+		// ActivationsKey is taken by another version (RemainingCandidates::next in
+		// src/resolver/mod.rs), whatever the requirement matches.
+		"two pre-releases":              {[]string{"1.0.0-alpha.1", "1.0.0-alpha.2"}, false},
+		"a pre-release and its release": {[]string{"1.0.0-alpha.1", "1.0.0"}, false},
+		"two majors":                    {[]string{"1.0.0", "2.0.0"}, true},
+		"two minors below 1":            {[]string{"0.1.0", "0.2.0"}, true},
+		"two patches below 0.1":         {[]string{"0.0.1", "0.0.2"}, true},
 	} {
 		var manifest strings.Builder
 		manifest.WriteString("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n")
@@ -714,6 +719,23 @@ func TestCompatibleVersionsOfOnePackageAreUnresolved(t *testing.T) {
 			t.Errorf("%s: related = %v, rows = %v, findings = %v, want related %v", name, lock.related, got,
 				lock.manifestFindings, test.want)
 		}
+	}
+}
+
+// TestAnUnkeyedSourceIsComparedWithAKeyedSourceOfItsKind: a source outside the URL allowlist may
+// be the same SourceId as a keyed source of its kind (rust-url lowercases the scheme and the
+// host), so two compatible versions from the two leave the lock file unresolved.
+func TestAnUnkeyedSourceIsComparedWithAKeyedSourceOfItsKind(t *testing.T) {
+	data := cargoLock(lockPackage("app", "0.1.0", "", "dep 1.0.0"), registryPackage("dep", "1.0.0"),
+		lockPackage("dep", "1.0.1", "registry+HTTPS://GITHUB.COM/rust-lang/crates.io-index"))
+	lock, got := related(t, data, memoryReader(map[string]string{cargoManifestFile: "[package]\n" +
+		"name = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ndep = \"1.0\"\n"}, nil, 100))
+	unresolvedFound := false
+	for _, finding := range lock.manifestFindings {
+		unresolvedFound = unresolvedFound || finding.Code == warnManifestUnresolved
+	}
+	if lock.related || !unresolvedFound {
+		t.Errorf("related = %v, rows = %v, findings = %v, want unresolved", lock.related, got, lock.manifestFindings)
 	}
 }
 
