@@ -72,11 +72,13 @@ const (
 // extracted source is in the home's .cargo: it reads `.cargo-ok`, then Cargo.toml, then checks
 // for build.rs when the manifest leaves the build script to it, each read through
 // fsscan.ReadProjectFile, which refuses a link at any component, after scope.Continue, which
-// is also checked before each open of `.cargo-ok` for its identity. At most
+// is also checked before each probe of an extraction directory and each open of `.cargo-ok` for
+// its identity. At most
 // maxPackageManifests packages are read, in the entries' order. Each entry past the cap, left
 // unread once the budget stops the reads, or whose verdict is buildWithheld, is marked
 // buildWithheld and counted in one finding, which has the cap only when an entry was past it. A
-// .cargo the storage checks refuse is not read.
+// .cargo the storage checks refuse is not read, and an extraction directory they refuse is
+// buildWithheld.
 func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 	probed, readable, halted, pastCap := false, false, false, false
 	read, withheld := 0, 0
@@ -167,7 +169,8 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 }
 
 // extractedBuildVerdict reads one package's extracted source in dir, reporting false in present
-// when it has no `.cargo-ok`. A `.cargo-ok` with other content, which Cargo extracts again, or a
+// when it has no directory or no `.cargo-ok`. A directory on a network or userspace filesystem
+// the home is not on is not read and establishes nothing. A `.cargo-ok` with other content, which Cargo extracts again, or a
 // file that cannot be read, establishes nothing. So does an extraction whose `.cargo-ok` is not
 // the same file after the last read as before its bytes were read, by its identity, size and
 // modification time: Cargo removes a package's directory before it extracts it again and writes a new
@@ -177,6 +180,20 @@ func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version st
 	base := filepath.Join(cargoHomeDir, filepath.FromSlash(registrySrcDir), dir, name+"-"+version)
 	if !scope.Continue() {
 		return buildUnknown, false, true
+	}
+	// The directory is probed before any file in it is opened, as a mount inside .cargo is not
+	// one the probe of .cargo sees: on a network or userspace filesystem the home is not on, the
+	// copy is not read and establishes nothing.
+	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, base)); storage {
+	case fsscan.ClassAbsent:
+		return buildUnknown, false, false
+	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem, fsscan.ClassCloudPlaceholder:
+		if storage != scope.Storage || storage == fsscan.ClassCloudPlaceholder {
+			return buildUnknown, true, false
+		}
+	}
+	if !scope.Continue() {
+		return buildUnknown, true, true
 	}
 	// The identity is taken before the bytes are read, so a `.cargo-ok` replaced after the read
 	// differs from it at the last check rather than becoming the one compared.

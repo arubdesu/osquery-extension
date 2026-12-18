@@ -14,6 +14,7 @@ import (
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
@@ -351,10 +352,10 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		t.Errorf("known = %d, capped = %d, findings = %v, want %d, 2 and one count with the cap", known,
 			capped, lock.manifestFindings, maxPackageManifests)
 	}
-	// The probe, then the sparse copy's `.cargo-ok` identity, its bytes, Cargo.toml and the
-	// identity again, and the git copy's `.cargo-ok` identity.
+	// The probe, then the sparse copy's directory probe, its `.cargo-ok` identity, its bytes,
+	// Cargo.toml and the identity again, and the git copy's directory probe.
 	lock = parseCargo([]byte(cargoLock(records[:3]...)))
-	readBuildManifests(testScope(home, 6), &lock)
+	readBuildManifests(testScope(home, 7), &lock)
 	if !lock.Entries[0].BuildKnown || lock.Entries[1].BuildKnown || !lock.Entries[1].buildWithheld ||
 		!lock.Entries[2].buildWithheld || len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 2}) {
@@ -367,9 +368,9 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		t.Errorf("no budget: %+v, findings = %v, want both counted", lock.Entries, lock.manifestFindings)
 	}
 	// A budget that runs out on the last package the cap allows reads one package fewer than the
-	// cap, so the count has no limit. With only git copies each package takes five budget checks:
-	// the sparse `.cargo-ok` identity, and the git `.cargo-ok` identity, its bytes, Cargo.toml and
-	// the identity again.
+	// cap, so the count has no limit. With only git copies each package takes six budget checks:
+	// the sparse directory probe, and the git directory probe, its `.cargo-ok` identity, its bytes,
+	// Cargo.toml and the identity again.
 	gitHome := t.TempDir()
 	for index := range maxPackageManifests {
 		name := fmt.Sprintf("p%03d", index)
@@ -377,7 +378,7 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 			cargoManifestFile: generated("[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nbuild = false\n")})
 	}
 	lock = parseCargo([]byte(cargoLock(records[:maxPackageManifests]...)))
-	readBuildManifests(testScope(gitHome, 1+5*(maxPackageManifests-1)), &lock)
+	readBuildManifests(testScope(gitHome, 1+6*(maxPackageManifests-1)), &lock)
 	if len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 1}) {
 		t.Errorf("a budget out on the last package: findings = %v, want one counted with no limit",
@@ -664,9 +665,45 @@ func TestTheBudgetIsCheckedBeforeTheLastMarkerOpen(t *testing.T) {
 	extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
 		cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
 	lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
-	// The probe, the `.cargo-ok` identity, its bytes and Cargo.toml.
-	readBuildManifests(testScope(home, 4), &lock)
+	// The probe, the directory probe, the `.cargo-ok` identity, its bytes and Cargo.toml.
+	readBuildManifests(testScope(home, 5), &lock)
 	if entry := lock.Entries[0]; entry.BuildKnown || !entry.buildWithheld || len(lock.manifestFindings) != 1 {
 		t.Errorf("entry = %+v, findings = %v, want unread and counted", entry, lock.manifestFindings)
+	}
+}
+
+// TestAnExtractionOnOtherStorageIsNotRead: a package directory under a .cargo the probe passes,
+// on a network filesystem the home is not on, as a mount inside .cargo is, is probed before its
+// `.cargo-ok` is opened, and is not read, so the package is withheld and counted, while a
+// directory on the home's own kind of storage is read.
+func TestAnExtractionOnOtherStorageIsNotRead(t *testing.T) {
+	home := t.TempDir()
+	extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+		cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	opened := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		opened = true
+		return false, nil
+	}
+	seams.ProbeProject = func(base, rel string) error {
+		if strings.Contains(filepath.ToSlash(rel), registrySrcDir) {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return nil
+	}
+	for _, storage := range []fsscan.ErrClass{fsscan.ClassNone, fsscan.ClassNetworkFilesystem} {
+		opened = false
+		scope := testScope(home, 100)
+		scope.Storage = storage
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+		readBuildManifests(scope, &lock)
+		entry, read := lock.Entries[0], storage == fsscan.ClassNetworkFilesystem
+		if opened != read || entry.BuildKnown != read || entry.buildWithheld == read ||
+			len(lock.manifestFindings) != map[bool]int{true: 0, false: 1}[read] {
+			t.Errorf("home storage %q: opened %v, entry = %+v, findings = %v, want read %v", storage, opened,
+				entry, lock.manifestFindings, read)
+		}
 	}
 }
