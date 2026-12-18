@@ -512,6 +512,11 @@ func TestPartLess(t *testing.T) {
 		{"", "a", true},
 		{"a", "a", false},
 		{"1", "1", false},
+		// A part with a hyphen is a word, so the digits in it compare as text, not by value,
+		// and a hyphen sorts before a digit in ASCII.
+		{"rc-2", "rc-10", false},
+		{"rc-10", "rc-2", true},
+		{"rc-1", "rc1", true},
 	} {
 		if got := partLess(test.a, test.b); got != test.want {
 			t.Errorf("partLess(%q, %q) = %v, want %v", test.a, test.b, got, test.want)
@@ -543,6 +548,13 @@ func TestExtraLess(t *testing.T) {
 		{"build.1", "", false},
 		{"alpha", "alpha", false},
 		{"", "", false},
+		// The fewer-parts rule applies only once one string has no dot left: while both have one,
+		// the first differing part decides, so the longer string can come first.
+		{"x.1.1", "y.1", true},
+		{"a.b.c", "a.b", false},
+		// A trailing dot leaves an empty last part, which is the shortest number.
+		{"rc.", "rc.1", true},
+		{"rc-2", "rc-10", false},
 	} {
 		if got := extraLess(test.a, test.b); got != test.want {
 			t.Errorf("extraLess(%q, %q) = %v, want %v", test.a, test.b, got, test.want)
@@ -579,12 +591,41 @@ func TestCompareBoundaries(t *testing.T) {
 		{"no metadata first", version(1, 0, 0, "rc", ""), version(1, 0, 0, "rc", "local"), -1},
 		{"equal", version(1, 2, 3, "rc.1", "local"), version(1, 2, 3, "rc.1", "local"), 0},
 		{"operator ignored", constraintClause{priority: 1, major: 1}, constraintClause{priority: 5, major: 1}, 0},
+		// VersionExtra.LessThan puts the pre-release with fewer parts first, so beta comes before
+		// alpha.1 here, where the Semantic Versioning precedence rules put alpha.1 first.
+		{"pre-release with fewer parts first", version(1, 0, 0, "beta", ""), version(1, 0, 0, "alpha.1", ""), -1},
+		{"metadata ignored when the patch differs", version(1, 0, 0, "", "z"), version(1, 0, 1, "", "a"), -1},
+		{"metadata with fewer parts first", version(1, 0, 0, "", "zz"), version(1, 0, 0, "", "a.1"), -1},
+		{"pre-release digits in a word compare as text", version(1, 0, 0, "rc-2", ""), version(1, 0, 0, "rc-10", ""), 1},
 	} {
 		if got := compareBoundaries(test.a, test.b); got != test.want {
 			t.Errorf("%s: compareBoundaries(a, b) = %d, want %d", test.name, got, test.want)
 		}
 		if got := compareBoundaries(test.b, test.a); got != -test.want {
 			t.Errorf("%s: compareBoundaries(b, a) = %d, want %d", test.name, got, -test.want)
+		}
+	}
+}
+
+// TestConstraintOrderAtOneBoundary covers the operator tie-break and the pre-release quirk through
+// validConstraints, as VersionConstraintsString in Terraform's
+// internal/getproviders/providerreqs/version.go (commit 0fe906fa8cf2) writes them: clauses with
+// the same boundary sort by versionSelectionsBoundaryPriority, and "~> 1.0" has the boundary
+// 1.0.0 because unconstrained parts count as zero.
+func TestConstraintOrderAtOneBoundary(t *testing.T) {
+	for constraints, want := range map[string]bool{
+		"> 1.0.0, >= 1.0.0, 1.0.0, ~> 1.0.0, ~> 1.0, <= 1.0.0, < 1.0.0, != 1.0.0": true,
+		"!= 1.0.0, < 1.0.0":               false,
+		"~> 1.0, ~> 1.0.0":                false,
+		"1.0.0, >= 1.0.0":                 false,
+		">= 1.0.0-beta, >= 1.0.0-alpha.1": true,
+		">= 1.0.0-alpha.1, >= 1.0.0-beta": false,
+		">= 1.0.0-rc-10, >= 1.0.0-rc-2":   true,
+		">= 1.0.0+zz, >= 1.0.0+a.1":       true,
+		"< 2.0.0+a, >= 1.0.0":             false,
+	} {
+		if got := validConstraints(constraints); got != want {
+			t.Errorf("validConstraints(%q) = %v, want %v", constraints, got, want)
 		}
 	}
 }
