@@ -636,6 +636,23 @@ func TestTOMLRefusals(t *testing.T) {
 		len(result.Entries) != 1 {
 		t.Errorf("a byte order mark: %+v, want it read past", result)
 	}
+	// Cargo skips one mark and refuses a second as a bare key, which the decoder would skip.
+	if result := parseText("\xEF\xBB\xBF\xEF\xBB\xBFversion = 4\n[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n"); !result.Malformed ||
+		len(result.Entries) != 0 {
+		t.Errorf("two byte order marks: %+v, want malformed", result)
+	}
+	// A bare CR ends a comment for Cargo and for the decoder, and both refuse it, so what follows
+	// it, which the pre-scans read as comment, is never decoded or listed.
+	for name, text := range map[string]string{
+		"deep":    "# c\rx = " + strings.Repeat("[", maxTOMLDepth+1) + strings.Repeat("]", maxTOMLDepth+1) + "\n",
+		"defined": "[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n# c\rname = \"other\"\n",
+		"header":  "# c\r[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n",
+	} {
+		if result := parseText("version = 4\n" + text); !result.Malformed || result.TooManyValues ||
+			len(result.Entries) != 0 {
+			t.Errorf("a bare CR in a comment, %s: %+v, want malformed", name, result)
+		}
+	}
 }
 
 // TestGitReferences: a git source's reference is the last branch, ref, rev or tag pair in the

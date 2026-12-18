@@ -374,6 +374,12 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 		return nil, parseResult{Malformed: true}, false
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
+	// The toml crate skips one mark (`Lexer::new` in toml_parser) and reads a second one as a bare
+	// key, which it refuses, as a key is only letters, digits, `-` and `_`. The decoder would skip
+	// the second mark too, so a file that starts with two is malformed before it is decoded.
+	if bytes.HasPrefix(scanned, utf8BOM) {
+		return nil, parseResult{Malformed: true, ErrorLine: 1}, false
+	}
 	// A file past a limit may still be one the tool reads, so it is never called malformed.
 	if limit := tomlLimits(scanned); limit != 0 {
 		return nil, parseResult{TooManyValues: true, ValueLimit: limit}, false
