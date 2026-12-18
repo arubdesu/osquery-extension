@@ -1822,48 +1822,48 @@ var linkScriptActions = []string{"pre-link", "post-link", "pre-unlink"}
 // 26.11.0 and libmamba/src/core/link.cpp at mamba 2.10.0), so whether another spelling is the same
 // file is the volume's decision. Unicode case folding also matches U+212A KELVIN SIGN with `k` and
 // U+017F LATIN SMALL LETTER LONG S with `s`, which every target contains, and whether a
-// case-insensitive volume folds them is not something this table models. So an item that matches a
-// target only under Unicode case folding leaves the value "" and undecided true, for the caller to
-// count, unless another item matches with ASCII case alone, which gives "1".
+// case-insensitive volume folds them is not something this table models. conda also keeps a
+// package's path as the package spells it (LinkPathAction in conda/core/path_actions.py), so an
+// item such as `bin/./.<name>-post-link.sh`, with an empty, `.` or `..` segment, can be the script
+// at another spelling, and resolving such a path is not something this table models either. So an
+// item that matches a target only under Unicode case folding, or that has a segment that is a
+// target's file name and an empty, `.` or `..` segment, leaves the value "" and undecided true, for
+// the caller to count, unless another item matches with ASCII case alone, which gives "1". Every
+// item with an escape is decoded, so the cost is in proportion to the files list's length.
 func linkScripts(name string, raw []byte) (value string, undecided bool) {
 	if len(raw) == 0 || raw[0] != '[' {
 		return "", false
 	}
-	var targets [][]byte
-	longest := 0
+	var targets, scripts [][]byte
 	for _, action := range linkScriptActions {
 		for _, target := range []string{"bin/." + name + "-" + action + ".sh",
 			"scripts/." + name + "-" + action + ".bat"} {
 			targets = append(targets, []byte(target))
-			longest = max(longest, len(target))
+			scripts = append(scripts, []byte(target[strings.IndexByte(target, '/')+1:]))
 		}
 	}
-	folded := false
+	other := false
 	matches := func(item []byte) bool {
 		for _, target := range targets {
 			if asciiEqualFold(item, target) {
 				return true
 			}
-			folded = folded || bytes.EqualFold(item, target)
+			other = other || bytes.EqualFold(item, target)
 		}
+		other = other || (hasDotSegment(item) && namesScript(item, scripts))
 		return false
 	}
 	// An item with no escape is compared as it is written, with no copy, as most of a large
 	// package's thousands of items are. One with an escape, such as the `\\` of a Windows path, is
-	// decoded only when it is short enough to decode to a target: no longer than the longest
-	// target with a six-byte escape for every byte.
-	maxRaw := 2 + 6*longest
+	// decoded, with a backslash read as `/`.
 	found := false
 	for index := jsonSpace(raw, 1); index < len(raw) && raw[index] != ']' && !found; {
 		end := jsonSkip(raw, index)
 		content := raw[index+1 : end-1]
-		switch {
-		case bytes.IndexByte(content, '\\') < 0:
+		if bytes.IndexByte(content, '\\') < 0 {
 			found = matches(content)
-		case end-index <= maxRaw:
-			if item, isString := jsonString(raw[index:end]); isString {
-				found = matches([]byte(strings.ReplaceAll(item, "\\", "/")))
-			}
+		} else if item, isString := jsonString(raw[index:end]); isString {
+			found = matches([]byte(strings.ReplaceAll(item, "\\", "/")))
 		}
 		index = jsonSpace(raw, end)
 		if index < len(raw) && raw[index] == ',' {
@@ -1873,10 +1873,34 @@ func linkScripts(name string, raw []byte) (value string, undecided bool) {
 	switch {
 	case found:
 		return "1", false
-	case folded:
+	case other:
 		return "", true
 	}
 	return "0", false
+}
+
+// namesScript reports whether a segment of a `/`-separated path is one of scripts, compared with
+// Unicode case folding.
+func namesScript(path []byte, scripts [][]byte) bool {
+	for segment := range bytes.SplitSeq(path, []byte("/")) {
+		for _, script := range scripts {
+			if bytes.EqualFold(segment, script) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasDotSegment reports whether a `/`-separated path has an empty, `.` or `..` segment, such as
+// `bin/./x`, `bin//x`, `a/../bin/x` or `/bin/x`.
+func hasDotSegment(path []byte) bool {
+	for segment := range bytes.SplitSeq(path, []byte("/")) {
+		if len(segment) == 0 || string(segment) == "." || string(segment) == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // asciiEqualFold reports whether two byte strings are equal once ASCII letters are lowercased,

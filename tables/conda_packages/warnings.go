@@ -94,8 +94,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"so it is not reported, and the packages are listed without it",
 	warnLinkScriptsUndecided: "package records in this environment list a file whose name " +
 		"matches a link script's only under Unicode case folding, which a case-insensitive " +
-		"volume may or may not treat as the script, so has_link_scripts is not reported, and " +
-		"the packages are listed without it",
+		"volume may or may not treat as the script, or a path to a link script with an empty, " +
+		"`.` or `..` segment, which this table does not resolve, so has_link_scripts is not " +
+		"reported, and the packages are listed without it",
 	warnPixiMarkerUndecided: "this environment has a pixi marker that is not an environment file " +
 		"this table establishes pixi reads, so which tool linked its packages is not " +
 		"established and linked_by is empty",

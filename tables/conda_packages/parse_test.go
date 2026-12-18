@@ -1535,7 +1535,8 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 // TestHasLinkScripts: a files list naming the package's own pre-link, post-link or pre-unlink
 // script, in the macOS and Linux or the Windows form, any case, or with backslashes or escapes,
 // gives 1, one naming none, another package's script or a post-unlink script gives 0, and no list,
-// or a files object, gives no value.
+// or a files object, gives no value. A match only under Unicode case folding, or a script named in
+// a path with an empty, `.` or `..` segment, is withheld and counted.
 func TestHasLinkScripts(t *testing.T) {
 	for files, want := range map[string]string{
 		`["bin/openssl", "bin/.openssl-post-link.sh"]`:                    "1",
@@ -1568,12 +1569,30 @@ func TestHasLinkScripts(t *testing.T) {
 		`["\u017fcripts/.openssl-post-link.bat"]`:                         "",
 		"[\"bin/.openssl-pre-unlin\u212a.sh\"]":                           "",
 		`["bin/.openssl-post-lin\u212a.sh", "bin/.OPENSSL-post-link.sh"]`: "1",
+		// conda keeps the package's spelling, so these may be the script at another spelling.
+		`["bin/./.openssl-post-link.sh"]`:                              "",
+		`["bin//.openssl-post-link.sh"]`:                               "",
+		`["lib/../bin/.openssl-post-link.sh"]`:                         "",
+		`["./bin/.openssl-post-link.sh"]`:                              "",
+		`["bin/.openssl-post-link.sh/."]`:                              "",
+		`["Scripts\\.\\.openssl-post-link.bat"]`:                       "",
+		`["bin\u002f.\u002f.openssl-pre-link.sh"]`:                     "",
+		`["bin/./.openssl-post-link.sh", "bin/.openssl-post-link.sh"]`: "1",
+		`["bin/./openssl", "lib/bin/.openssl-post-link.sh"]`:           "0",
 	} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"files": files})))
 		if got.outcome != recordListed || got.entry.LinkScripts != want || got.linkScriptsUndecided != (want == "") {
 			t.Errorf("files %s: outcome %d, has_link_scripts %q, undecided %v, want listed with %q, undecided %v",
 				files, got.outcome, got.entry.LinkScripts, got.linkScriptsUndecided, want, want == "")
 		}
+	}
+	// An item with an escape is decoded whatever its length, so a long spelling of the script
+	// is withheld too.
+	long := `["Scripts` + strings.Repeat(`\\.`, 100) + `\\.openssl-post-link.bat"]`
+	if got := parseRecord(opensslFile, []byte(record(map[string]string{"files": long}))); got.outcome != recordListed ||
+		got.entry.LinkScripts != "" || !got.linkScriptsUndecided {
+		t.Errorf("long escaped files item: outcome %d, has_link_scripts %q, undecided %v, want listed, undecided",
+			got.outcome, got.entry.LinkScripts, got.linkScriptsUndecided)
 	}
 	// publish reports only 0 or 1.
 	for value, want := range map[string]string{"1": "1", "0": "0", "": "", "2": "", "true": ""} {
