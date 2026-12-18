@@ -1,7 +1,7 @@
 package python_project_packages
 
 import (
-	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -79,155 +79,176 @@ func uvArchiveKind(path string, backslashSeparates bool) (wheel, sdist, decided 
 	return wheel, !wheel, true
 }
 
+// uvPlainFileNameRe is a file name this table reads the same way on every system: ASCII letters,
+// digits, `.`, `_`, `+` and `-`, starting with a letter, digit or `_`, so with no separator, drive
+// prefix, `.` or `..` component, or byte a percent-decoding or the system's path rules may change.
+var uvPlainFileNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
+
+// uvRegistrySdistName returns the file name uv 0.13.14 reads from a registry package's `sdist`
+// entry (`Package::to_source_dist`, `SourceDist::filename` and `RemoteSource for UrlString` in
+// crates/uv-distribution-types/src/lib.rs), and reports whether this table decides it. A `url`
+// with no `?`, `#` or `%` names the part after its last `/`. An index on the disk also takes a
+// `path` when there is no `url`, and names its part after the last `/`. A URL index with no `url`
+// fails (`MissingUrl`), as does a disk index with neither (`MissingPath`), and so does a name
+// uvPlainFileNameRe does not match, which this table does not decide.
+func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
+	location, isURL := sdist["url"].(string)
+	if isURL {
+		if strings.ContainsAny(location, "?#%") || !strings.Contains(location, "/") {
+			return "", false
+		}
+	} else if location, isURL = sdist["path"].(string); urlIndex || !isURL {
+		return "", false
+	}
+	name := location[strings.LastIndexByte(location, '/')+1:]
+	return name, uvPlainFileNameRe.MatchString(name)
+}
+
+// uvRegistryArtifacts returns a uv.lock registry package's artifact_kinds and reports whether it
+// is decided, as uv 0.13.14 installs it (`Package::to_dist`, `Wheel::to_registry_wheel` and
+// `Package::to_source_dist` in crates/uv-lock/src/lock/mod.rs). uv takes the best matching wheel,
+// after reading every wheel's location, which from a URL index is its `url` and from an index on
+// the disk its `url` or `path`, and fails on a wheel without one. Otherwise it builds the `sdist`
+// entry, whose file name must have a source archive's extension. A wheel without the location its
+// index needs, and an `sdist` entry whose file name this table does not decide as a source
+// archive's, leave the kinds not decided. uv refuses the file over a wheel whose name is not a
+// wheel's, so each listed wheel is one.
+func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string]any) (
+	artifactKinds, bool) {
+	urlIndex := uvRegistryURL(index)
+	for _, wheel := range wheels {
+		_, hasURL := wheel["url"].(string)
+		_, hasPath := wheel["path"].(string)
+		if !hasURL && (urlIndex || !hasPath) {
+			return 0, false
+		}
+	}
+	if sdist != nil {
+		name, decided := uvRegistrySdistName(sdist, urlIndex)
+		if !decided {
+			return 0, false
+		}
+		// A plain name has no separator or prefix, so the system's path rules do not matter.
+		if _, isSdist, _ := uvArchiveKind(name, false); !isSdist {
+			return 0, false
+		}
+	}
+	return artifactKindsOf(sdist != nil, len(wheels) > 0), true
+}
+
 // uvArtifacts returns a uv.lock package's artifact_kinds and reports whether it is decided, as uv
-// 0.13.14 installs the package (`Package::to_dist` and `to_source_dist` in crates/uv-lock/src/lock/
-// mod.rs). uv takes the best matching wheel from `wheels` for any source, and otherwise builds: a
-// registry package from its `sdist` entry, which it needs, a url, path or git package with a
-// `path` from the archive the source names, when its extension is a source archive's, whatever
-// `sdist` says, and a git package without a `path`, a directory or an editable from the source
-// tree. A virtual package is not installed, so it has none.
-func uvArtifacts(read uvPackage, hasSdist, hasWheels bool) (artifactKinds, bool) {
-	var sdist, decided bool
+// 0.13.14 installs the package (`Package::to_dist` and `to_source_dist` in crates/uv-lock/src/
+// lock/mod.rs). A registry package is read by uvRegistryArtifacts. A git package without a `path`
+// query pair, a directory and an editable are built from the source tree when they have no
+// wheels, as uv fails on one with a wheel that matches (`InvalidWheelSource`). A virtual package is
+// not installed, so it has none. A url or path package, a git package with a `path`, and a source
+// tree with wheels are not decided.
+func uvArtifacts(read uvPackage, sdist map[string]any, wheels []map[string]any) (artifactKinds,
+	bool) {
 	switch read.sourceKind {
 	case "registry":
-		sdist, decided = hasSdist, true
-	case "url":
-		var path string
-		if path, decided = uvDirectURLPath(read.sourceValue); decided {
-			// Outside Windows a path is never unsure.
-			_, sdist, decided = uvArchiveKind(path, false)
-		}
-	case "path":
-		_, sdist, decided = uvArchiveKind(read.sourceValue, backslashSeparates)
+		return uvRegistryArtifacts(read.sourceValue, sdist, wheels)
 	case "git":
-		path, present := uvGitPath(read.sourceValue)
-		if !present {
-			return artifactSourceTree, true
+		if _, archive := uvGitPath(read.sourceValue); archive {
+			return 0, false
 		}
-		_, sdist, decided = uvArchiveKind(path, backslashSeparates)
+		fallthrough
 	case "directory", "editable":
+		if len(wheels) > 0 {
+			return 0, false
+		}
 		return artifactSourceTree, true
 	case "virtual":
 		return 0, true
 	}
-	if !decided {
-		return 0, false
-	}
-	return artifactKindsOf(sdist, hasWheels), true
+	return 0, false
 }
 
-// poetrySkippedExtensions are the extensions Poetry's chooser passes over for a package from an
-// index (`Chooser.choose_for` in src/poetry/installation/chooser.py at 2.5.3).
-var poetrySkippedExtensions = map[string]struct{}{".egg": {}, ".exe": {}, ".msi": {}, ".rpm": {},
-	".srpm": {}}
+// poetryWheelFileRe and poetrySdistFileRe are the file names Poetry 2.5.3's index readers take a
+// package's name and version from (`wheel_file_re` and `sdist_file_re` in src/poetry/utils/
+// patterns.py, used by `LinkSource._link_package_name_and_version` in src/poetry/repositories/
+// link_sources/base.py), with the name and version as the first two submatches. Go's leftmost-
+// first submatches are the ones Python's backtracking matcher chooses.
+var (
+	poetryWheelFileRe = regexp.MustCompile(`^(.+?)-(\d[^-]*)(?:-\d[^-]*)?-[^-]+-[^-]+-[^-]+\.whl$`)
+	poetrySdistFileRe = regexp.MustCompile(
+		`^(.+?)-(\d[^-]*?)(?:\.sdist)?\.(zip|tar\.gz|tar\.bz2)$`)
+)
 
-// poetryExtension returns a file name's extension as poetry-core's `splitext` reads it with
-// `is_filename` (src/poetry/core/packages/utils/utils.py at 2.5.0): from the last dot, with a
-// `.tar` before it in any case included, and none for a name with no dot or only a leading one.
-func poetryExtension(name string) string {
-	dot := strings.LastIndexByte(name, '.')
-	if dot <= 0 {
-		return ""
+// poetryIndexFile reports whether Poetry 2.5.3 installs a file of an index package's `files` list
+// as a wheel or builds it as a source archive, when this table decides it. The name is printable
+// ASCII with no `/` or `\`, which poetry-core's `Link.filename` refuses, and has the name and
+// version of the package, as the index readers file a link under the name and version its file
+// name gives (`links_for_version`). A wheel matches poetryWheelFileRe, which `Wheel` in
+// src/poetry/utils/wheel.py also reads. A source archive matches poetrySdistFileRe with the
+// extension `.tar.gz`, `.tar.bz2` or `.zip`, which the index readers offer
+// (`LinkSource.SUPPORTED_FORMATS`) and `ArtifactCache._get_cached_archives` (src/poetry/utils/
+// cache.py) finds again after the download, so `Executor._download_link` builds it. The index
+// readers also offer `.tar`, `.tar.xz` and `.tar.Z`, which the cache does not find, and Poetry
+// fails on them.
+func poetryIndexFile(file, name, version string) (wheel, sdist bool) {
+	for index := 0; index < len(file); index++ {
+		if file[index] <= ' ' || file[index] > '~' || file[index] == '/' || file[index] == '\\' {
+			return false, false
+		}
 	}
-	base, extension := name[:dot], name[dot:]
-	if strings.HasSuffix(strings.ToLower(base), ".tar") {
-		extension = base[len(base)-len(".tar"):] + extension
+	same := func(parts []string) bool {
+		return parts != nil && pep503Name(parts[1]) == pep503Name(name) && parts[2] == version
 	}
-	return extension
+	if same(poetryWheelFileRe.FindStringSubmatch(file)) {
+		return true, false
+	}
+	return false, same(poetrySdistFileRe.FindStringSubmatch(file))
 }
 
-// poetryWheelSuffix reports whether a file name's suffix is `.whl` as Python's `PurePath.suffix`
-// reads it, which Poetry's `Chef` and `Executor._download_link` use to decide whether to build
-// an archive: the name ends `.whl` after at least one other character.
-func poetryWheelSuffix(name string) bool {
-	return strings.HasSuffix(name, ".whl") && len(name) > len(".whl")
-}
-
-// poetryFilesArtifacts returns the artifact_kinds of a poetry.lock files list and reports whether
-// it is decided. Poetry installs only a file whose name is in the list when the list is not empty
-// (`Chooser._choose_hash_verified_link` and `Executor._validate_archive_hash`), and builds a file
-// whose suffix is not `.whl`. For an index package the chooser reads the name's extension, and
-// passes over the ones in poetrySkippedExtensions, so a name whose extension and suffix disagree
-// on whether it is a wheel is not decided. An element without a string `file`, or a value that is
-// not a list of tables, is not decided either, as Poetry fails on it. An empty list records
-// nothing, as Poetry then installs whichever file the index offers.
-func poetryFilesArtifacts(value any, index bool) (artifactKinds, bool) {
+// poetryFilesArtifacts returns the artifact_kinds of an index package's poetry.lock files list
+// and reports whether it is decided. Poetry's chooser installs only a file whose name is in the
+// list when the list is not empty (`Chooser._choose_hash_verified_link`), and builds one whose
+// suffix is not `.whl`. Each name is read by poetryIndexFile, and one it does not decide, an
+// element without a string `file`, or a value that is not a list of tables, leaves the kinds not
+// decided. An empty list records nothing, as Poetry then installs whichever file the index offers.
+func poetryFilesArtifacts(value any, name, version string) (artifactKinds, bool) {
 	files, ok := tableList(value)
 	if !ok {
 		return 0, false
 	}
 	var sdist, wheel bool
 	for _, file := range files {
-		name, isText := file["file"].(string)
+		text, isText := file["file"].(string)
 		if !isText {
 			return 0, false
 		}
-		suffixWheel := poetryWheelSuffix(name)
-		if index {
-			extension := poetryExtension(name)
-			if (extension == ".whl") != suffixWheel {
-				return 0, false
-			}
-			if _, skipped := poetrySkippedExtensions[extension]; skipped {
-				continue
-			}
+		isWheel, isSdist := poetryIndexFile(text, name, version)
+		if !isWheel && !isSdist {
+			return 0, false
 		}
-		if suffixWheel {
-			wheel = true
-		} else {
-			sdist = true
-		}
+		wheel, sdist = wheel || isWheel, sdist || isSdist
 	}
 	return artifactKindsOf(sdist, wheel), true
 }
 
-// poetryFileArtifact returns the artifact_kinds of a poetry.lock `file` source, an archive on
-// the disk that Poetry's `Chef.prepare` builds unless its suffix is `.whl`, and reports whether
-// it is decided. Poetry appends a `subdirectory` to the path, and resolves `..` with the symbolic
-// links on the disk, so a path with either, or with no last component, is not decided.
-func poetryFileArtifact(path, subdirectory string) (artifactKinds, bool) {
-	if subdirectory != "" || path == "" {
-		return 0, false
-	}
-	for part := range strings.FieldsFuncSeq(path, func(char rune) bool {
-		return char == '/' || char == filepath.Separator
-	}) {
-		if part == ".." {
-			return 0, false
-		}
-	}
-	name := filepath.Base(filepath.Clean(path))
-	if name == "." || name == string(filepath.Separator) {
-		return 0, false
-	}
-	wheel := poetryWheelSuffix(name)
-	return artifactKindsOf(!wheel, wheel), true
-}
-
 // poetryArtifacts returns a poetry.lock package's artifact_kinds and reports whether a value the
 // file records was withheld, as Poetry 2.5.3 installs the package (`Executor._install`): a git or
-// directory source from its source tree, a file source from its path (poetryFileArtifact), and a
-// url or index package from its files list (poetryFilesArtifacts). A package with no files list
-// of its own takes its name's [metadata.files] list in lock-version 1.0 and 1.1, which is read
-// only when one record has that name, as the list holds the files of every version of the name.
-// A url package with no files list, and a source whose type is not a string, whose location is
-// already withheld, give none.
+// directory source from its source tree, and a package from an index, with no source type or the
+// type `legacy`, from its files list (poetryFilesArtifacts). A package with no files list of its
+// own takes its name's [metadata.files] list in lock-version 1.0 and 1.1, which is read only when
+// one record has that name, as the list holds the files of every version of the name. A file or
+// url source, and any other type, is withheld. A source whose type is not a string, whose
+// location is already withheld, gives none.
 func poetryArtifacts(table map[string]any, source poetryPackageSource, typed bool,
-	cache *poetrySharedFiles, name string) (artifactKinds, bool) {
-	if !typed {
+	cache *poetrySharedFiles, name, version string) (artifactKinds, bool) {
+	switch {
+	case !typed:
 		return 0, false
-	}
-	switch source.kind {
-	case "git", "directory":
+	case source.kind == "git" || source.kind == "directory":
 		return artifactSourceTree, false
-	case "file":
-		kinds, decided := poetryFileArtifact(source.url, source.subdirectory)
-		return kinds, !decided
+	case source.kind != "" && source.kind != "legacy":
+		return 0, true
 	}
 	files, present := table["files"]
 	if !present {
 		shared := cache.byName[name]
-		if source.kind == "url" || shared == nil || !shared.ok || cache.names[name] != 1 {
+		if shared == nil || !shared.ok || cache.names[name] != 1 {
 			return 0, false
 		}
 		if !shared.listed {
@@ -235,6 +256,6 @@ func poetryArtifacts(table map[string]any, source poetryPackageSource, typed boo
 		}
 		files = shared.all
 	}
-	kinds, decided := poetryFilesArtifacts(files, source.kind != "url")
+	kinds, decided := poetryFilesArtifacts(files, name, version)
 	return kinds, !decided
 }

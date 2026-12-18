@@ -979,8 +979,9 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 			return read, false
 		}
 	}
-	_, hasSdist := table["sdist"]
-	read.artifactKinds, read.artifactsDecided = uvArtifacts(read, hasSdist, len(wheels) > 0)
+	// A present sdist entry is a table, as checked above.
+	sdist, _ := table["sdist"].(map[string]any)
+	read.artifactKinds, read.artifactsDecided = uvArtifacts(read, sdist, wheels)
 	dependencies, ok := readUVDependencies(table["dependencies"], false, budget, &read.unchecked)
 	if !ok {
 		return read, false
@@ -1600,22 +1601,10 @@ var uvSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 // https URL in the allowlist (plainURL), and if so whether the path's last part has an extension
 // `DistExtension::from_path` reads.
 func uvDirectURL(location string) (decided, archive bool) {
-	path, decided := uvDirectURLPath(location)
-	if !decided {
-		return false, false
-	}
-	// Outside Windows a path is never unsure.
-	archive, _ = uvDistExtension(path, false)
-	return true, archive
-}
-
-// uvDirectURLPath returns the path of a url, before its query and fragment, when this table
-// decides how uv reads it: an http or https URL in the allowlist (plainURL).
-func uvDirectURLPath(location string) (string, bool) {
 	location = uvURLInput(location)
 	scheme, _, ok := plainURL(location, true)
 	if !ok || (scheme != "http" && scheme != "https") {
-		return "", false
+		return false, false
 	}
 	path, _, _ := strings.Cut(location[len(scheme)+len("://"):], "?")
 	path, _, _ = strings.Cut(path, "#")
@@ -1623,9 +1612,11 @@ func uvDirectURLPath(location string) (string, bool) {
 	// `/`, is not decided there, and is not decided here either.
 	slash := strings.IndexByte(path, '/')
 	if slash < 0 {
-		return "", false
+		return false, false
 	}
-	return path[slash:], true
+	// Outside Windows a path is never unsure.
+	archive, _ = uvDistExtension(path[slash:], false)
+	return true, archive
 }
 
 // uvGroupRequiresPython reports whether a `group-requires-python` table has group names for keys

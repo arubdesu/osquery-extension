@@ -268,7 +268,7 @@ func readPoetryPackage(table map[string]any, version string,
 		found.unchecked = found.unchecked || sharedUnchecked
 	}
 	found.artifactKinds, found.artifactsWithheld = poetryArtifacts(table, source, typed, cache,
-		found.name)
+		found.name, found.version)
 	var groups []string
 	categoryKnown := true
 	if version == poetryGroupsVersion {

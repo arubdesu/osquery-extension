@@ -239,9 +239,10 @@ func TestUVLocations(t *testing.T) {
 			t.Errorf("%s = %v, want %v", key, got, want)
 		}
 	}
-	// The unknown query, the two userinfos and the uppercase host.
-	if result.DroppedValues != 4 {
-		t.Errorf("dropped values = %d, want 4", result.DroppedValues)
+	// The unknown query, the two userinfos and the uppercase host, and the artifact kinds of the
+	// git archive, the url and the path, which this table does not decide.
+	if result.DroppedValues != 7 {
+		t.Errorf("dropped values = %d, want 7", result.DroppedValues)
 	}
 }
 
@@ -878,7 +879,13 @@ func poetryPackage(name, version string, extra ...string) string {
 }
 
 // poetryFiles is a package's files list with one hash.
-const poetryFiles = `files = [{file = "x-1.0.tar.gz", hash = "` + sdistHash + `"}]`
+const poetryFiles = `files = [{file = "demo-1.0.tar.gz", hash = "` + sdistHash + `"}]`
+
+// poetryFilesOf is a files list with one source archive named for the given package and version,
+// whose artifact kinds this table reads as sdist.
+func poetryFilesOf(name, version string) string {
+	return `files = [{file = "` + name + "-" + version + `.tar.gz", hash = "` + sdistHash + `"}]`
+}
 
 // poetryLock is a poetry.lock of the given lock-version and packages.
 func poetryLock(version string, packages ...string) string {
@@ -974,16 +981,16 @@ func TestPoetryVersions(t *testing.T) {
 func TestPoetryColumns(t *testing.T) {
 	commit := strings.Repeat("b", 40)
 	result := parsePoetry([]byte(poetryLock("2.1",
-		poetryPackage("requests", "2.32.3", `groups = ["main", "test"]`, poetryFiles),
-		poetryPackage("pytest", "8.3.3", `groups = ["test"]`, poetryFiles),
-		poetryPackage("pysocks", "1.7.1", `groups = ["main"]`, poetryFiles),
+		poetryPackage("requests", "2.32.3", `groups = ["main", "test"]`, poetryFilesOf("requests", "2.32.3")),
+		poetryPackage("pytest", "8.3.3", `groups = ["test"]`, poetryFilesOf("pytest", "8.3.3")),
+		poetryPackage("pysocks", "1.7.1", `groups = ["main"]`, poetryFilesOf("pysocks", "1.7.1")),
 		poetryPackage("internal", "1.0", `groups = ["main"]`, `files = []`,
 			"[package.source]\ntype = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"\nreference = \"corp\""),
 		poetryPackage("viagit", "1.0", `groups = ["main"]`, `files = []`,
 			"[package.source]\ntype = \"git\"\nurl = \"git@github.com:o/r.git\"\nreference = \"main\"\nresolved_reference = \""+commit+"\""),
 		poetryPackage("lib", "0.1.0", `groups = ["main"]`, `files = []`, "develop = true",
 			"[package.source]\ntype = \"directory\"\nurl = \"../lib\""),
-		poetryPackage("secret", "1.0", `groups = ["main"]`, `files = [{file = "a", hash = "md5:short"}]`,
+		poetryPackage("secret", "1.0", `groups = ["main"]`, `files = [{file = "secret-1.0.tar.gz", hash = "md5:short"}]`,
 			"[package.source]\ntype = \"legacy\"\nurl = \"https://user:pass@pypi.corp.example.com/simple\""),
 	)))
 	entries := byName(result)
@@ -1022,13 +1029,13 @@ func TestPoetryColumns(t *testing.T) {
 		poetryPackage("requests", "2.32.3", `category = "main"`)) +
 		"\n[metadata.files]\nwheel = [\n {file = \"wheel-1.0-py3-none-any.whl\", hash = \"" + sdistHash + "\"},\n" +
 		" {file = \"wheel-1.0.tar.gz\", hash = \"" + wheelHash + "\"},\n]\n" +
-		"requests = [\n {file = \"requests.whl\", hash = \"" + sdistHash + "\"},\n {file = \"requests.tar.gz\", hash = \"" + wheelHash + "\"},\n]\n"
+		"requests = [\n {file = \"requests-2.32.3-py3-none-any.whl\", hash = \"" + sdistHash + "\"},\n {file = \"requests-2.32.3.tar.gz\", hash = \"" + wheelHash + "\"},\n]\n"
 	sharedResult := parsePoetry([]byte(shared))
 	entries = byName(sharedResult)
 	// Poetry matches the shared files by the name of the path it resolves on the disk, so the
-	// hashes are withheld and counted.
+	// hashes are withheld and counted, and so are a file source's artifact kinds.
 	if got := entries["wheel@1.0"]; len(got.Hashes) != 0 || !got.HashesRecorded ||
-		got.DependencyType != dependencyTypeDev || got.Kind != kindLocal || sharedResult.DroppedValues != 1 {
+		got.DependencyType != dependencyTypeDev || got.Kind != kindLocal || sharedResult.DroppedValues != 2 {
 		t.Errorf("file source = %+v, %d dropped, want its hashes withheld", got, sharedResult.DroppedValues)
 	}
 	if got := entries["requests@2.32.3"]; len(got.Hashes) != 2 || got.DependencyType != dependencyTypeProd {
@@ -2191,7 +2198,9 @@ func TestPoetrySharedFileHashesWithheld(t *testing.T) {
 			got = "malformed"
 		case result.Unchecked > 0:
 			got = "unchecked"
-		case result.DroppedValues > 0:
+		// The file source's artifact kinds are always withheld and counted, so a second dropped
+		// value is its hashes.
+		case result.DroppedValues > 1:
 			got = "dropped"
 		}
 		if got != want {
@@ -2290,8 +2299,9 @@ func TestPoetrySharedFileHashRecorded(t *testing.T) {
 		result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " +
 			files + "\n"))
 		entry, listed := byName(result)["wheel@1.0"]
-		if !listed || entry.HashesRecorded != want || result.DroppedValues != 1 {
-			t.Errorf("%s: %+v, want recorded %v and one dropped value", files, result, want)
+		// The file source's artifact kinds are withheld and counted too.
+		if !listed || entry.HashesRecorded != want || result.DroppedValues != 2 {
+			t.Errorf("%s: %+v, want recorded %v and two dropped values", files, result, want)
 		}
 	}
 }
@@ -2489,7 +2499,7 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 		"subdirectory list in 2.0": {poetryLock("2.0", poetryPackage("foo", "1.0",
 			`category = "main"`, `files = []`, urlSource+"subdirectory = []")),
 			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote,
-				host: "example.com", unchecked: 1}},
+				host: "example.com", dropped: 1, unchecked: 1}},
 		"url with no type": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
 			`files = []`, "[package.source]\nurl = \"https://example.com/foo-1.0.tar.gz\"")),
 			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote}},
@@ -2517,14 +2527,14 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 			`files = []`)), want{kind: kindRemote, dropped: 2}},
 		"files number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
 			`files = 123`)), want{groups: []string{"main"}, depType: dependencyTypeProd,
-			kind: kindRemote, dropped: 1}},
+			kind: kindRemote, dropped: 2}},
 		"files hash number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
 			`files = [{file = "foo-1.0-py3-none-any.whl", hash = "`+hash+`"}, `+
 				`{file = "foo-1.0.tar.gz", hash = 123}]`)), want{groups: []string{"main"},
 			depType: dependencyTypeProd, kind: kindRemote, hashes: []string{hash}, dropped: 1}},
 		"shared files number": {poetryLock("1.1", poetryPackage("foo", "1.0",
 			`category = "main"`)) + "[metadata.files]\nfoo = 123\n", want{groups: []string{"main"},
-			depType: dependencyTypeProd, kind: kindRemote, dropped: 1}},
+			depType: dependencyTypeProd, kind: kindRemote, dropped: 2}},
 		"shared hash number": {poetryLock("1.1", poetryPackage("foo", "1.0",
 			`category = "main"`)) + "[metadata.files]\nfoo = [{file = \"foo-1.0.tar.gz\", hash = 123}]\n",
 			want{groups: []string{"main"}, depType: dependencyTypeProd, kind: kindRemote, dropped: 1}},
@@ -2543,7 +2553,7 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 		"subdirectory number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
 			`files = []`, "[package.source]\ntype = \"url\"\nurl = \"https://example.com/foo-1.0.tar.gz\"\n"+
 				"subdirectory = 123")), want{groups: []string{"main"}, depType: dependencyTypeProd,
-			kind: kindRemote, host: "example.com"}},
+			kind: kindRemote, host: "example.com", dropped: 1}},
 		"git url number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,
 			`files = []`, "[package.source]\ntype = \"git\"\nurl = 1")), want{malformed: true}},
 		"directory url number": {poetryLock("2.1", poetryPackage("foo", "1.0", `groups = ["main"]`,

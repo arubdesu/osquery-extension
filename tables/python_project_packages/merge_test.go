@@ -433,7 +433,8 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\""),
 			poetryPackage("demo", "1.0", `groups = ["test"]`, `files = []`,
 				"[package.source]\ntype = \"url\"\nurl = \"https://example.com/demo-1.0.tar.gz\"\nsubdirectory = \"\"")},
-			map[string]want{"demo": {"main,test", dependencyTypeProd, ""}}, 0},
+			// A url source's artifact kinds are withheld, counted once for the entry.
+			map[string]want{"demo": {"main,test", dependencyTypeProd, ""}}, 1},
 		"git urls written differently": {[]string{
 			poetryPackage("demo", "1.0", `groups = ["main"]`, `files = []`,
 				git("https://github.com/o/r.git", `resolved_reference = "abc"`)),
@@ -549,8 +550,8 @@ func TestPoetrySharedFilesAreReadOnce(t *testing.T) {
 // no hash is neither.
 func TestPoetryEmptyHash(t *testing.T) {
 	result := parsePoetry([]byte(poetryLock("2.1",
-		poetryPackage("empty", "1.0", `groups = ["main"]`, `files = [{file = "a", hash = ""}]`),
-		poetryPackage("none", "1.0", `groups = ["main"]`, `files = [{file = "a"}]`))))
+		poetryPackage("empty", "1.0", `groups = ["main"]`, `files = [{file = "empty-1.0.tar.gz", hash = ""}]`),
+		poetryPackage("none", "1.0", `groups = ["main"]`, `files = [{file = "none-1.0.tar.gz"}]`))))
 	entries := byName(result)
 	if !entries["empty@1.0"].HashesRecorded || entries["none@1.0"].HashesRecorded ||
 		result.DroppedValues != 1 {
@@ -1262,18 +1263,36 @@ func TestPoetryLocalSourceURL(t *testing.T) {
 }
 
 // TestUVWheelName: a wheel with none of url, path and filename is malformed, as uv names every
-// wheel by one of them, and a wheel with any one is read.
+// wheel by one of them, and a wheel with any one is read. From a URL index uv installs only a
+// wheel with a url, and fails on one with a path or filename alone (`MissingUrl`), so that
+// package's kinds are withheld and counted (CodeRabbit).
 func TestUVWheelName(t *testing.T) {
-	for wheel, wantMalformed := range map[string]bool{
-		`{ hash = "` + wheelHash + `" }`: true,
-		`{ url = "https://files.pythonhosted.org/demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`: false,
-		`{ path = "demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`:                               false,
-		`{ filename = "demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`:                           false,
+	for wheel, want := range map[string]struct {
+		malformed bool
+		kinds     artifactKinds
+	}{
+		`{ hash = "` + wheelHash + `" }`: {malformed: true},
+		`{ url = "https://files.pythonhosted.org/demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`: {kinds: artifactWheel},
+		`{ path = "demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`:                               {},
+		`{ filename = "demo-1.0-py3-none-any.whl", hash = "` + wheelHash + `" }`:                           {},
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\n" +
 			"source = { registry = \"https://pypi.org/simple\" }\nwheels = [" + wheel + "]\n\n")))
-		if result.Malformed != wantMalformed {
-			t.Errorf("%s: %+v, want malformed %v", wheel, result, wantMalformed)
+		if result.Malformed != want.malformed {
+			t.Errorf("%s: %+v, want malformed %v", wheel, result, want.malformed)
+			continue
+		}
+		if want.malformed {
+			continue
+		}
+		wantDropped := 0
+		if want.kinds == 0 {
+			wantDropped = 1
+		}
+		entry, listed := byName(result)["demo@1.0"]
+		if !listed || entry.ArtifactKinds != want.kinds || result.DroppedValues != wantDropped {
+			t.Errorf("%s: %+v, want demo@1.0 listed with kinds %q and %d dropped", wheel, result,
+				want.kinds, wantDropped)
 		}
 	}
 }
@@ -2229,7 +2248,8 @@ func TestUVRegistryScheme(t *testing.T) {
 		`{ url = "https:files.example.com/idna-3.10.tar.gz" }`: {kindRemote, ""},
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\nsource = " +
-			source + "\nsdist = { hash = \"" + sdistHash + "\" }\n\n")))
+			source + "\nsdist = { url = \"https://files.pythonhosted.org/idna-3.10.tar.gz\", hash = \"" +
+			sdistHash + "\" }\n\n")))
 		entry := byName(result)["idna@3.10"]
 		if got := [2]string{entry.Kind, entry.Host}; got != want ||
 			(want[1] != "" && result.DroppedValues != 0) || (want[0] == kindRemote && (want[1] == "") != (result.Unchecked == 1)) {
@@ -3044,8 +3064,9 @@ func TestPipenvPipArgsFromAnEarlierLine(t *testing.T) {
 		"extras key before": {`"foo[extra]": {"version": "==1.0", ` + args + `}, "foo": {"version": "==1.0", ` +
 			`"extras": ["extra"]}`, "", 1},
 		"split version before": {`"fo": {"version": "o==1.0", ` + args + `}, ` + foo, "", 1},
+		// bar's own pip_args withhold its artifact kinds too.
 		"repository entry before": {`"bar": {"version": "==2.0", "git": "https://x.example/r", ` + args + `}, ` + foo,
-			"", 1},
+			"", 2},
 		"file entry before": {`"alias": {"file": "foo==1.0", ` + args + `}, ` + foo, "", 1},
 		"alias after":       {foo + `, "alias": {"path": "foo==1.0", ` + args + `}`, "pypi.org", 0},
 		"ignored pip_args": {`"alias": {"path": "foo==1.0", "pip_args": [1]}, ` + foo,

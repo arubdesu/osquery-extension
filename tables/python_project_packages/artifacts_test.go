@@ -5,63 +5,90 @@ import (
 	"testing"
 )
 
-// TestUVArtifactKinds: a registry package's kinds are its sdist entry and wheels, a url, path or
-// git archive source's are the extension of the archive it names and its wheels, a git source with
-// no path, a directory and an editable are source trees, and a url outside the allowlist is
-// withheld and counted.
-func TestUVArtifactKinds(t *testing.T) {
-	commit := strings.Repeat("a", 40)
-	pkg := func(name, source string, extra ...string) string {
-		return "[[package]]\nname = \"" + name + "\"\nversion = \"1.0\"\nsource = " + source + "\n" +
-			strings.Join(extra, "\n") + "\n\n"
+// artifactCase is one package's expected artifact kinds, and whether they are withheld and
+// counted as the package's only dropped value.
+type artifactCase struct {
+	want     artifactKinds
+	withheld bool
+}
+
+// checkArtifactCase parses one lock file and checks its one package's kinds and dropped values.
+func checkArtifactCase(t *testing.T, name string, result parseResult, key string, testCase artifactCase) {
+	t.Helper()
+	wantDropped := 0
+	if testCase.withheld {
+		wantDropped = 1
 	}
-	registry := `{ registry = "https://pypi.org/simple" }`
-	sdist := `sdist = { url = "https://files.pythonhosted.org/x-1.0.tar.gz", hash = "` + sdistHash + `" }`
-	wheels := `wheels = [{ url = "https://files.pythonhosted.org/x-1.0-py3-none-any.whl", hash = "` +
-		wheelHash + `" }]`
-	result := parseUV([]byte(uvLock(
-		pkg("both", registry, sdist, wheels),
-		pkg("sdistonly", registry, sdist),
-		pkg("wheelonly", registry, wheels),
-		pkg("neither", registry),
-		pkg("urlsdist", `{ url = "https://files.example.com/urlsdist-1.0.tar.gz" }`,
-			`sdist = { hash = "`+sdistHash+`" }`),
-		pkg("urlwheel", `{ url = "https://files.example.com/urlwheel-1.0-py3-none-any.whl" }`,
-			`wheels = [{ url = "https://files.example.com/urlwheel-1.0-py3-none-any.whl", hash = "`+
-				wheelHash+`" }]`),
-		pkg("urlunsure", `{ url = "ftp://files.example.com/urlunsure-1.0.tar.gz" }`),
-		pkg("pathsdist", `{ path = "../dist/pathsdist-1.0.tar.gz" }`),
-		pkg("pathwheel", `{ path = "../dist/pathwheel-1.0-py3-none-any.whl" }`,
-			`wheels = [{ path = "pathwheel-1.0-py3-none-any.whl", hash = "`+wheelHash+`" }]`),
-		pkg("gittree", `{ git = "https://github.com/o/r.git?rev=main#`+commit+`" }`),
-		pkg("gitarchive", `{ git = "https://github.com/o/r.git?path=dist%2Fa-1.0.tar.gz#`+commit+`" }`),
-		pkg("directory", `{ directory = "../other" }`),
-		pkg("editable", `{ editable = "../other-editable" }`))))
-	entries := byName(result)
-	for key, want := range map[string]artifactKinds{
-		"both@1.0": artifactBoth, "sdistonly@1.0": artifactSdist, "wheelonly@1.0": artifactWheel,
-		"neither@1.0": 0, "urlsdist@1.0": artifactSdist, "urlwheel@1.0": artifactWheel,
-		"urlunsure@1.0": 0, "pathsdist@1.0": artifactSdist, "pathwheel@1.0": artifactWheel,
-		"gittree@1.0": artifactSourceTree, "gitarchive@1.0": artifactSdist,
-		"directory@1.0": artifactSourceTree, "editable@1.0": artifactSourceTree,
-	} {
-		entry, listed := entries[key]
-		if !listed || entry.ArtifactKinds != want {
-			t.Errorf("%s artifact kinds = %q (listed %v), want %q", key, entry.ArtifactKinds, listed,
-				want)
-		}
-	}
-	// The ftp url's kinds are withheld and counted, and its host, outside the allowlist, makes
-	// the file unchecked.
-	if result.DroppedValues != 1 {
-		t.Errorf("dropped values = %d, want 1", result.DroppedValues)
+	entry, listed := byName(result)[key]
+	if !listed || entry.ArtifactKinds != testCase.want || result.DroppedValues != wantDropped {
+		t.Errorf("%s: kinds %q (listed %v), %d dropped, want %q and %d dropped: %+v", name,
+			entry.ArtifactKinds, listed, result.DroppedValues, testCase.want, wantDropped, result)
 	}
 }
 
-// TestPoetryArtifactKinds: an index package's kinds are its files' names, skipping the extensions
-// Poetry's chooser passes over, a url package's are its files', a file source's is its path's, a git
-// or directory source is a source tree, an empty list records none, and a list Poetry fails on or
-// a file path this table does not decide is withheld and counted.
+// TestUVArtifactKinds: a registry package's kinds are its sdist entry and wheels when uv reads a
+// file name of the right kind from each, a git source with no path, a directory and an editable
+// without wheels are source trees, and every other source, a url, a path, a git archive, a
+// source tree with wheels and a registry entry uv cannot build or install from, is withheld and
+// counted (Grok, Gemini, CodeRabbit).
+func TestUVArtifactKinds(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	registry := `{ registry = "https://pypi.org/simple" }`
+	sdist := func(fields string) string { return `sdist = { ` + fields + `hash = "` + sdistHash + `" }` }
+	wheel := func(fields string) string { return `wheels = [{ ` + fields + `hash = "` + wheelHash + `" }]` }
+	pypiSdist := sdist(`url = "https://files.pythonhosted.org/x-1.0.tar.gz", `)
+	pypiWheel := wheel(`url = "https://files.pythonhosted.org/x-1.0-py3-none-any.whl", `)
+	for name, testCase := range map[string]struct {
+		source string
+		extra  []string
+		artifactCase
+	}{
+		"registry both":        {registry, []string{pypiSdist, pypiWheel}, artifactCase{artifactBoth, false}},
+		"registry sdist":       {registry, []string{pypiSdist}, artifactCase{artifactSdist, false}},
+		"registry wheel":       {registry, []string{pypiWheel}, artifactCase{artifactWheel, false}},
+		"registry neither":     {registry, nil, artifactCase{0, false}},
+		"registry tar.bz2":     {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar.bz2", `)}, artifactCase{artifactSdist, false}},
+		"registry sdist hash":  {registry, []string{sdist("")}, artifactCase{0, true}},
+		"registry sdist path":  {registry, []string{sdist(`path = "x-1.0.tar.gz", `)}, artifactCase{0, true}},
+		"registry sdist wheel": {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"registry sdist text":  {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.txt", `)}, artifactCase{0, true}},
+		"registry sdist slash": {registry, []string{sdist(`url = "https://files.pythonhosted.org/packages/", `)}, artifactCase{0, true}},
+		"registry sdist escape": {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar%2Egz", `)},
+			artifactCase{0, true}},
+		"registry wheel path":     {registry, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"local index sdist path":  {`{ registry = "../index" }`, []string{sdist(`path = "x-1.0.tar.gz", `)}, artifactCase{artifactSdist, false}},
+		"local index sdist hash":  {`{ registry = "../index" }`, []string{sdist("")}, artifactCase{0, true}},
+		"local index wheel path":  {`{ registry = "../index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{artifactWheel, false}},
+		"local index wheel named": {`{ registry = "../index" }`, []string{wheel(`filename = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"url sdist":               {`{ url = "https://files.example.com/x-1.0.tar.gz" }`, []string{sdist("")}, artifactCase{0, true}},
+		"url tar.bz2 and wheel": {`{ url = "https://files.example.com/x-1.0.tar.bz2" }`,
+			[]string{wheel(`url = "https://files.example.com/x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"url wheel": {`{ url = "https://files.example.com/x-1.0-py3-none-any.whl" }`,
+			[]string{wheel(`url = "https://files.example.com/x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"url zip host": {`{ url = "https://example.zip/" }`, nil, artifactCase{0, true}},
+		"path sdist":   {`{ path = "../dist/x-1.0.tar.gz" }`, nil, artifactCase{0, true}},
+		"path tar.bz2": {`{ path = "../dist/x-1.0.tar.bz2" }`, nil, artifactCase{0, true}},
+		"path wheel": {`{ path = "../dist/x-1.0-py3-none-any.whl" }`,
+			[]string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"git archive": {`{ git = "https://github.com/o/r.git?path=dist%2Fx-1.0.tar.gz#` + commit + `" }`, nil, artifactCase{0, true}},
+		"git wheel":   {`{ git = "https://github.com/o/r.git?path=dist%2Fx-1.0-py3-none-any.whl#` + commit + `" }`, nil, artifactCase{0, true}},
+		"git tree":    {`{ git = "https://github.com/o/r.git?rev=main#` + commit + `" }`, nil, artifactCase{artifactSourceTree, false}},
+		"directory":   {`{ directory = "../other" }`, nil, artifactCase{artifactSourceTree, false}},
+		"editable":    {`{ editable = "../other" }`, nil, artifactCase{artifactSourceTree, false}},
+		"virtual":     {`{ virtual = "../other" }`, nil, artifactCase{0, false}},
+		"directory with a wheel": {`{ directory = "../other" }`, []string{`wheels = [{ filename = "x-1.0-py3-none-any.whl" }]`},
+			artifactCase{0, true}},
+	} {
+		result := parseUV([]byte(uvLock("[[package]]\nname = \"x\"\nversion = \"1.0\"\nsource = " +
+			testCase.source + "\n" + strings.Join(testCase.extra, "\n") + "\n\n")))
+		checkArtifactCase(t, name, result, "x@1.0", testCase.artifactCase)
+	}
+}
+
+// TestPoetryArtifactKinds: an index package's kinds are its files' names when each is a wheel or
+// a .tar.gz, .tar.bz2 or .zip source archive of the package's name and version, a git or
+// directory source is a source tree, and an empty list records none. Any other name, a url or
+// file source, and a list Poetry fails on, is withheld and counted (Grok, Gemini, CodeRabbit).
 func TestPoetryArtifactKinds(t *testing.T) {
 	file := func(names ...string) string {
 		var items []string
@@ -71,56 +98,61 @@ func TestPoetryArtifactKinds(t *testing.T) {
 		}
 		return "files = [" + strings.Join(items, ", ") + "]"
 	}
-	groups := `groups = ["main"]`
 	source := func(kind, url string, extra ...string) string {
 		return "[package.source]\ntype = \"" + kind + "\"\nurl = \"" + url + "\"\n" +
 			strings.Join(extra, "\n")
 	}
-	result := parsePoetry([]byte(poetryLock("2.1",
-		poetryPackage("both", "1.0", groups, file("both-1.0.tar.gz", "both-1.0-py3-none-any.whl")),
-		poetryPackage("sdistonly", "1.0", groups, file("sdistonly-1.0.zip")),
-		poetryPackage("wheelonly", "1.0", groups, file("wheelonly-1.0-py3-none-any.whl")),
-		poetryPackage("egg", "1.0", groups, file("egg-1.0.egg", "egg-1.0.tar.gz")),
-		poetryPackage("other", "1.0", groups, file("other-1.0.tar.xz")),
-		poetryPackage("empty", "1.0", groups, "files = []"),
-		poetryPackage("tarwhl", "1.0", groups, file("tarwhl-1.0.tar.whl")),
-		poetryPackage("unnamed", "1.0", groups, `files = [{hash = "`+sdistHash+`"}]`),
-		poetryPackage("notalist", "1.0", groups, `files = "x"`),
-		poetryPackage("viaurl", "1.0", groups, file("viaurl-1.0-py3-none-any.whl"),
-			source("url", "https://files.example.com/viaurl-1.0-py3-none-any.whl")),
-		poetryPackage("urlegg", "1.0", groups, file("urlegg-1.0.egg"),
-			source("url", "https://files.example.com/urlegg-1.0.egg")),
-		poetryPackage("filewheel", "1.0", groups, "files = []",
-			source("file", "dist/filewheel-1.0-py3-none-any.whl")),
-		poetryPackage("filesdist", "1.0", groups, "files = []", source("file", "dist/filesdist-1.0.tar.gz")),
-		poetryPackage("fileup", "1.0", groups, "files = []", source("file", "dist/x.whl/../fileup.tar.gz")),
-		poetryPackage("filesub", "1.0", groups, "files = []",
-			source("file", "dist/filesub-1.0.tar.gz", `subdirectory = "pkg"`)),
-		poetryPackage("viagit", "1.0", groups, "files = []",
-			source("git", "https://github.com/o/r.git", `reference = "main"`,
-				`resolved_reference = "`+strings.Repeat("c", 40)+`"`)),
-		poetryPackage("viadir", "1.0", groups, "files = []", source("directory", "../viadir")))))
-	if result.Malformed || result.Unsupported {
-		t.Fatalf("result: %+v", result)
-	}
-	entries := byName(result)
-	for key, want := range map[string]artifactKinds{
-		"both@1.0": artifactBoth, "sdistonly@1.0": artifactSdist, "wheelonly@1.0": artifactWheel,
-		"egg@1.0": artifactSdist, "other@1.0": artifactSdist, "empty@1.0": 0, "tarwhl@1.0": 0,
-		"unnamed@1.0": 0, "notalist@1.0": 0, "viaurl@1.0": artifactWheel, "urlegg@1.0": artifactSdist,
-		"filewheel@1.0": artifactWheel, "filesdist@1.0": artifactSdist, "fileup@1.0": 0,
-		"filesub@1.0": 0, "viagit@1.0": artifactSourceTree, "viadir@1.0": artifactSourceTree,
+	for name, testCase := range map[string]struct {
+		extra []string
+		artifactCase
+	}{
+		"both":          {[]string{file("x-1.0.tar.gz", "x-1.0-py3-none-any.whl")}, artifactCase{artifactBoth, false}},
+		"zip":           {[]string{file("x-1.0.zip")}, artifactCase{artifactSdist, false}},
+		"tar.bz2":       {[]string{file("X-1.0.tar.bz2")}, artifactCase{artifactSdist, false}},
+		"wheel":         {[]string{file("x-1.0-cp312-cp312-manylinux_2_17_x86_64.whl")}, artifactCase{artifactWheel, false}},
+		"legacy index":  {[]string{file("x-1.0.tar.gz"), source("legacy", "https://pypi.corp.example.com/simple")}, artifactCase{artifactSdist, false}},
+		"empty":         {[]string{"files = []"}, artifactCase{0, false}},
+		"egg":           {[]string{file("x-1.0.egg", "x-1.0.tar.gz")}, artifactCase{0, true}},
+		"tar.xz":        {[]string{file("x-1.0.tar.xz")}, artifactCase{0, true}},
+		"tar":           {[]string{file("x-1.0.tar")}, artifactCase{0, true}},
+		"tar.Z":         {[]string{file("x-1.0.tar.Z")}, artifactCase{0, true}},
+		"readme":        {[]string{file("README.md")}, artifactCase{0, true}},
+		"no extension":  {[]string{file("x-1.0")}, artifactCase{0, true}},
+		"bare wheel":    {[]string{file(".whl")}, artifactCase{0, true}},
+		"separator":     {[]string{file("a/.whl")}, artifactCase{0, true}},
+		"uppercase":     {[]string{file("x-1.0-py3-none-any.WHL")}, artifactCase{0, true}},
+		"tar.whl":       {[]string{file("x-1.0.tar.whl")}, artifactCase{0, true}},
+		"other name":    {[]string{file("y-1.0.tar.gz")}, artifactCase{0, true}},
+		"other version": {[]string{file("x-2.0-py3-none-any.whl")}, artifactCase{0, true}},
+		"unnamed":       {[]string{`files = [{hash = "` + sdistHash + `"}]`}, artifactCase{0, true}},
+		"url tar.gz": {[]string{file("x-1.0.tar.gz", "x-1.0-py3-none-any.whl"),
+			source("url", "https://files.example.com/x-1.0.tar.gz")}, artifactCase{0, true}},
+		"url wheel":    {[]string{file("x-1.0-py3-none-any.whl"), source("url", "https://files.example.com/x-1.0-py3-none-any.whl")}, artifactCase{0, true}},
+		"url egg":      {[]string{file("x-1.0.egg"), source("url", "https://files.example.com/x-1.0.egg")}, artifactCase{0, true}},
+		"url no files": {[]string{source("url", "https://files.example.com/x-1.0.tar.gz")}, artifactCase{0, true}},
+		"file wheel":   {[]string{"files = []", source("file", "dist/x-1.0-py3-none-any.whl")}, artifactCase{0, true}},
+		"file sdist":   {[]string{"files = []", source("file", "dist/x-1.0.tar.gz")}, artifactCase{0, true}},
+		"git": {[]string{"files = []", source("git", "https://github.com/o/r.git", `reference = "main"`,
+			`resolved_reference = "`+strings.Repeat("c", 40)+`"`)}, artifactCase{artifactSourceTree, false}},
+		"directory": {[]string{"files = []", source("directory", "../x")}, artifactCase{artifactSourceTree, false}},
 	} {
-		entry, listed := entries[key]
-		if !listed || entry.ArtifactKinds != want {
-			t.Errorf("%s artifact kinds = %q (listed %v), want %q", key, entry.ArtifactKinds, listed,
-				want)
-		}
+		result := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0",
+			append([]string{`groups = ["main"]`}, testCase.extra...)...))))
+		checkArtifactCase(t, name, result, "x@1.0", testCase.artifactCase)
 	}
-	// tarwhl, unnamed, fileup and filesub withhold their kinds, and notalist its hashes, with
-	// its kinds counted once with them.
-	if result.DroppedValues != 5 {
-		t.Errorf("dropped values = %d, want 5", result.DroppedValues)
+	// A list Poetry fails on drops its hashes and its kinds, each counted.
+	notList := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0", `groups = ["main"]`,
+		`files = "x"`))))
+	if notList.DroppedValues != 2 {
+		t.Errorf("files not a list: %d dropped values, want 2", notList.DroppedValues)
+	}
+	// A lock-version 1.1 file source with `..` drops its hashes, as Poetry resolves the path on
+	// the disk, and its kinds, each counted (Gemini).
+	parent := parsePoetry([]byte(poetryLock("1.1", poetryPackage("x", "1.0", `category = "main"`,
+		source("file", "dist/../x-1.0.tar.gz"))) + "\n[metadata.files]\n" +
+		`x = [{file = "x-1.0.tar.gz", hash = "` + sdistHash + `"}]` + "\n"))
+	if parent.DroppedValues != 2 {
+		t.Errorf("file source with ..: %d dropped values, want 2: %+v", parent.DroppedValues, parent)
 	}
 }
 
@@ -156,23 +188,35 @@ func TestPoetrySharedFileArtifacts(t *testing.T) {
 
 // TestPipenvArtifactKinds: a Pipfile.lock records hashes without saying which file each is for,
 // so an index or file package has no kinds, and a version control package, which pip builds from
-// its checkout, is a source tree.
+// its checkout, is a source tree only when pip clones its URL as written and its line is pip's
+// own. One whose URL pipenv passes without the `git+` prefix, one whose line another line may
+// change, and a `file` with a `git+` prefix this table does not read have none, with the location
+// counted, and one that may take `pip_args` has its kinds withheld and counted (Gemini).
 func TestPipenvArtifactKinds(t *testing.T) {
 	commit := strings.Repeat("c", 40)
-	result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `,
-		`, "default": {"requests": {"version": "==2.32.3", "index": "pypi", "hashes": ["`+sdistHash+`", "`+wheelHash+`"]},`+
-			` "viagit": {"git": "https://github.com/o/r.git", "ref": "`+commit+`", "version": "==1.0"},`+
-			` "prefixed": {"file": "git+https://github.com/o/p.git", "version": "==1.0"},`+
-			` "wheel": {"file": "https://files.example.com/wheel-1.0.whl", "version": "==1.0"}}`)))
-	entries := byName(result)
-	for key, want := range map[string]artifactKinds{
-		"requests@2.32.3": 0, "viagit@1.0": artifactSourceTree, "prefixed@1.0": artifactSourceTree,
-		"wheel@1.0": 0,
+	for name, testCase := range map[string]struct {
+		entries string
+		want    artifactKinds
+		dropped int
+	}{
+		"index": {`"x": {"version": "==1.0", "index": "pypi"}`, 0, 0},
+		"git":   {`"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0"}`, artifactSourceTree, 0},
+		"prefixed file": {`"x": {"file": "git+https://github.com/o/p.git", "version": "==1.0"}`,
+			artifactSourceTree, 0},
+		"wheel file": {`"x": {"file": "https://files.example.com/x-1.0.whl", "version": "==1.0"}`, 0, 0},
+		"git+ in the path": {`"x": {"git": "https://files.example.com/git+pkg/x-1.0-py3-none-any.whl", "version": "==1.0"}`,
+			0, 1},
+		"prefixed file not read": {`"x": {"file": "git+foo:bar.whl", "version": "==1.0"}`, 0, 1},
+		"line changed by another": {`"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0"}, ` +
+			`"y": {"version": "==2.0", "markers": "python_version >= '3.9' # x"}`, 0, 2},
+		"pip_args": {`"x": {"git": "https://github.com/o/r.git", "ref": "` + commit + `", "version": "==1.0", ` +
+			`"pip_args": ["--only-binary=:all:"]}`, 0, 1},
 	} {
-		entry, listed := entries[key]
-		if !listed || entry.ArtifactKinds != want {
-			t.Errorf("%s artifact kinds = %q (listed %v), want %q", key, entry.ArtifactKinds, listed,
-				want)
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, `, "default": {`+testCase.entries+`}`)))
+		entry, listed := byName(result)["x@1.0"]
+		if !listed || entry.ArtifactKinds != testCase.want || result.DroppedValues != testCase.dropped {
+			t.Errorf("%s: kinds %q (listed %v), %d dropped, want %q and %d: %+v", name,
+				entry.ArtifactKinds, listed, result.DroppedValues, testCase.want, testCase.dropped, result)
 		}
 	}
 }
@@ -184,6 +228,8 @@ func TestArtifactKindsMerge(t *testing.T) {
 		return candidate{name: "demo", version: "1.0", location: resolution{Kind: kindRemote},
 			locationOK: true, artifactKinds: kinds, artifactsWithheld: withheld}
 	}
+	hashDropped := record(0, true)
+	hashDropped.hashes.dropped = true
 	for name, testCase := range map[string]struct {
 		records []candidate
 		want    artifactKinds
@@ -193,6 +239,10 @@ func TestArtifactKindsMerge(t *testing.T) {
 		"different":      {[]candidate{record(artifactSdist, false), record(artifactWheel, false)}, 0, 1},
 		"withheld first": {[]candidate{record(0, true), record(artifactWheel, false)}, 0, 1},
 		"withheld later": {[]candidate{record(artifactWheel, false), record(0, true), record(artifactWheel, false)}, 0, 1},
+		// A withheld kind from a list that also dropped a hash counts both, in either order
+		// (CodeRabbit, Gemini).
+		"decided then withheld with a hash": {[]candidate{record(artifactWheel, false), hashDropped}, 0, 2},
+		"withheld with a hash then decided": {[]candidate{hashDropped, record(artifactWheel, false)}, 0, 2},
 	} {
 		gathered := newCollector("1")
 		for _, found := range testCase.records {

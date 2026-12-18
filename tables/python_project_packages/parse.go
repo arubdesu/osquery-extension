@@ -707,10 +707,17 @@ type collector struct {
 // entryDeclaration is whether a record of an entry withheld its relationship or dependency type.
 type entryDeclaration struct {
 	relationshipWithheld, typeWithheld bool
-	// artifactsWithheld is whether a record withheld the entry's artifact kinds, or two records
-	// gave different ones.
-	artifactsWithheld bool
+	// artifacts is the kinds the first record that gave them gave, with artifactsGiven set once
+	// one has, and artifactsWithheld set when a record withheld them or two records gave
+	// different ones. The flags share the byte, so the struct stays three bytes for each entry.
+	artifacts artifactKinds
 }
+
+// The flags of entryDeclaration.artifacts, above the bits of any kinds.
+const (
+	artifactsGiven artifactKinds = 1 << (6 + iota)
+	artifactsWithheld
+)
 
 // newCollector returns a collector for a file of the given format version, which is copied, as a
 // value the decoder returns can be part of the whole file, which a row would otherwise keep in
@@ -803,13 +810,22 @@ func (gathered *collector) add(found candidate) {
 	if declared.typeWithheld && merged.DependencyType != dependencyTypeProd {
 		merged.DependencyType = ""
 	}
-	// A record that withheld its artifact kinds, or gives other ones than an earlier record of the
-	// entry, leaves the entry's withheld. A withheld kind from a files list that also had a hash
-	// dropped is counted once, with the list.
-	conflict := seen && !declared.artifactsWithheld && found.artifactKinds != merged.ArtifactKinds
-	artifactsDropped := conflict || (found.artifactsWithheld && !found.hashes.dropped)
-	declared.artifactsWithheld = declared.artifactsWithheld || found.artifactsWithheld || conflict
-	if declared.artifactsWithheld {
+	// A record that withheld its artifact kinds, or gives other ones than another record of the
+	// entry gives, leaves the entry's withheld, counted once, in whichever order the records come.
+	conflict := false
+	if !found.artifactsWithheld {
+		given := declared.artifacts &^ artifactsWithheld
+		conflict = given&artifactsGiven != 0 && given != found.artifactKinds|artifactsGiven
+		if given&artifactsGiven == 0 {
+			declared.artifacts |= found.artifactKinds | artifactsGiven
+		}
+	}
+	artifactsDropped := conflict || found.artifactsWithheld
+	if artifactsDropped {
+		declared.artifacts |= artifactsWithheld
+	}
+	merged.ArtifactKinds = declared.artifacts &^ (artifactsGiven | artifactsWithheld)
+	if declared.artifacts&artifactsWithheld != 0 {
 		merged.ArtifactKinds = 0
 	}
 	groups := unionGroups(checkedList{values: merged.Groups}, found.groups)

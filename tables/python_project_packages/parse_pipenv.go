@@ -1714,15 +1714,12 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		// package from is not known.
 		found.location, found.locationOK = resolution{}, false
 	case vcs != "":
-		// pip installs a VCS requirement by building the checkout.
-		found.artifactKinds = artifactSourceTree
 		found.location, found.locationOK = pipenvVCSLocation(entry, vcs, repository, false)
 		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
 		found.identity = vcs + "+" + strconv.Quote(repository) + "\x00" + referenceIdentity + "\x00" +
 			subdirectoryIdentity
 	case (filePresent || pathPresent) && pipenvVCSPrefixed(local) != "":
 		// A `file` or `path` with a `{vcs}+` prefix is read as a repository location is.
-		found.artifactKinds = artifactSourceTree
 		found.location, found.locationOK = pipenvVCSLocation(entry, pipenvVCSPrefixed(local), local,
 			true)
 		found.identity = local
@@ -1817,6 +1814,19 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	// source.
 	if entry.fileOptions {
 		found.location, found.locationOK = resolution{}, false
+	}
+	// pip builds a version control checkout. pipenvVCSLocation gives a kind only for a URL pip
+	// clones as written, with the `{vcs}+` prefix pipenv adds or keeps, so any other version
+	// control entry, and one whose line another line of the category may change, has none, as
+	// its location is already withheld and counted. One that may take `pip_args`, which may tell
+	// pip not to build, has its kinds withheld and counted.
+	if (vcs != "" || ((filePresent || pathPresent) && pipenvVCSPrefixed(local) != "")) &&
+		found.location.Kind != "" {
+		if entry.pipArgs {
+			found.artifactsWithheld = true
+		} else {
+			found.artifactKinds = artifactSourceTree
+		}
 	}
 	gathered.add(found)
 }
