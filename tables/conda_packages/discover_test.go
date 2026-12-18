@@ -1804,14 +1804,18 @@ func TestATimeReadRefusesAHardLink(t *testing.T) {
 func TestCheckedModTimeRefusesWhatTheFirstReadRefuses(t *testing.T) {
 	root := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(root, "history"), "==> 2026-12-01 16:40:02 <==\n")
-	content := contentOf([]byte("==> 2026-12-01 16:40:02 <==\n"))
+	info, err := os.Stat(filepath.Join(root, "history"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := contentOf([]byte("==> 2026-12-01 16:40:02 <==\n"), info)
 	if _, err := checkedModTime(root, "history", "", content); err != nil {
 		t.Fatalf("a single link: %v, want a time", err)
 	}
 	if _, err := checkedModTime(root, "history", "4242424", content); !errors.Is(err, fsscan.ErrOwnerMismatch) {
 		t.Errorf("another owner: %v, want %v", err, fsscan.ErrOwnerMismatch)
 	}
-	if _, err := checkedModTime(root, "history", "", contentOf([]byte("x"))); !errors.Is(err, errContentChanged) || timeRefusal(err) {
+	if _, err := checkedModTime(root, "history", "", contentOf([]byte("x"), info)); !errors.Is(err, errContentChanged) || timeRefusal(err) {
 		t.Errorf("other bytes: %v, want %v, not a refusal", err, errContentChanged)
 	}
 	if err := os.Link(filepath.Join(root, "history"), filepath.Join(root, "other")); err != nil {
@@ -1927,5 +1931,58 @@ func TestBothEnvironmentCapsNameTheEnvironmentCap(t *testing.T) {
 	}
 	if set.dropped[0].limit != maxEnvironmentCandidates {
 		t.Errorf("left out by the candidate cap: %+v, want %d", set.dropped[0], maxEnvironmentCandidates)
+	}
+}
+
+// TestARecordReplacedByAnIdenticalCopyHasNoTool: a record replaced after it was read by a copy
+// with the same bytes and an older time, as a rollback could restore, is not the file the bytes
+// were read from, so its time does not confirm linked_by, which is withheld and counted. A copy's
+// time is compared with the one the first read's descriptor stated.
+func TestARecordReplacedByAnIdenticalCopyHasNoTool(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	env := filepath.Join(home, ".conda", "envs", "e")
+	record := filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json")
+	writeRecord(t, env, "zlib", "1.3.1", "0")
+	history := filepath.Join(env, historyFile)
+	testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
+		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n+zlib-1.3.1-0\n")
+	// The record read first is newer than the history, so its revision may not be written yet.
+	historyTime := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(history, historyTime, historyTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(record, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	historyReads := 0
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if filepath.Base(file.Name()) == filepath.Base(historyFile) {
+			if historyReads++; historyReads == 2 {
+				restored := record + ".restored"
+				testutil.WriteFile(t, restored, string(data))
+				older := time.Now().Add(-2 * time.Hour)
+				if err := os.Chtimes(restored, older, older); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(restored, record); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+	if historyReads != 3 || len(got) != 1 || got[0] != "zlib@1.3.1 home_location  0" ||
+		!strings.Contains(warned, "modified later") {
+		t.Errorf("history read %d times, packages %q, warnings %q, want zlib without linked_by and counted",
+			historyReads, got, warned)
 	}
 }

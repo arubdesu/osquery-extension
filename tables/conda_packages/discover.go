@@ -929,15 +929,39 @@ func readOf(data []byte, err error) metaRead {
 	return metaRead{failed: readFailure(err, 0)}
 }
 
-// recordContent is the length and SHA-256 digest of a file's bytes as they were parsed.
+// recordContent is the length and SHA-256 digest of a file's bytes as they were parsed, and the
+// information of the descriptor they were read from, stated before the read, or nil.
 type recordContent struct {
 	size int64
 	sum  [sha256.Size]byte
+	info os.FileInfo
 }
 
-// contentOf is the recordContent of data.
-func contentOf(data []byte) recordContent {
-	return recordContent{size: int64(len(data)), sum: sha256.Sum256(data)}
+// contentOf is the recordContent of data, read from a descriptor whose information was info.
+func contentOf(data []byte, info os.FileInfo) recordContent {
+	return recordContent{size: int64(len(data)), sum: sha256.Sum256(data), info: info}
+}
+
+// readStated reads the file name in metaRel, below root, with fsscan.ReadProjectFile and opts, and
+// also returns the information of the descriptor the bytes were read from, stated on that open
+// file before a byte was read, through the CloudPlaceholder check fsscan makes on it, which then
+// makes the check opts chose. The information is nil when the read failed before that check or
+// the file could not be stated.
+func readStated(root, metaRel, name string, opts fsscan.ReadOpts) ([]byte, os.FileInfo, error) {
+	var info os.FileInfo
+	placeholder := opts.CloudPlaceholder
+	if placeholder == nil {
+		placeholder = fsscan.IsCloudPlaceholder
+	}
+	opts.CloudPlaceholder = func(file *os.File) (bool, error) {
+		info = nil
+		if stated, err := file.Stat(); err == nil {
+			info = stated
+		}
+		return placeholder(file)
+	}
+	data, err := fsscan.ReadProjectFile(root, metaRel, name, opts)
+	return data, info, err
 }
 
 // errContentChanged is a file that no longer holds the bytes parsed, which is not a refusal.
@@ -955,7 +979,11 @@ var errContentChanged = errors.New("conda_packages: the file no longer holds the
 // returned, so the caller counts it as a read failure, as it would for the first read. The open
 // file is then read again and compared with content, and its time is taken from that open file,
 // before and after the read, so the time is that of a file holding the bytes parsed. A file that
-// differs in length, bytes or time gives errContentChanged.
+// differs in length, bytes or time gives errContentChanged. So does one that is not the file the
+// bytes were first read from, by os.SameFile, or whose time differs from that file's as stated on
+// the first read's descriptor, or a first read that stated none, so a byte-identical copy with
+// another time, such as an older record a rollback restored, never lends its time to the bytes
+// read from the file it replaced.
 func checkedModTime(root, rel, owner string, content recordContent) (time.Time, error) {
 	if seams.UnderCloudStorage(rel) {
 		return time.Time{}, fsscan.ErrCloudPlaceholder
@@ -982,7 +1010,8 @@ func checkedModTime(root, rel, owner string, content recordContent) (time.Time, 
 	if err := descriptorRefusal(file, before, owner); err != nil {
 		return time.Time{}, err
 	}
-	if before.Size() != content.size {
+	if before.Size() != content.size || content.info == nil || !os.SameFile(content.info, before) ||
+		!before.ModTime().Equal(content.info.ModTime()) {
 		return time.Time{}, errContentChanged
 	}
 	digest := sha256.New()
@@ -1120,7 +1149,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	}
 	var history historyResult
 	historyRead := false
-	data, readErr := fsscan.ReadProjectFile(root, metaRel, filepath.Base(historyFile),
+	data, historyInfo, readErr := readStated(root, metaRel, filepath.Base(historyFile),
 		seams.ReadOpts(maxHistorySize, owner))
 	historyFirst := readOf(data, readErr)
 	switch {
@@ -1232,7 +1261,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			capped = true
 			break
 		}
-		data, readErr := fsscan.ReadProjectFile(root, metaRel, name,
+		data, recordInfo, readErr := readStated(root, metaRel, name,
 			seams.ReadOpts(maxRecordSize, owner))
 		if readErr != nil {
 			// A record removed since the listing was unlinked meanwhile, and this query does not
@@ -1267,7 +1296,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
 		parsed.entry.LinkedBy = linkedBy(parsed.entry)
 		if parsed.entry.LinkedBy != "" {
-			contents[name] = contentOf(data)
+			contents[name] = contentOf(data, recordInfo)
 		}
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
@@ -1306,7 +1335,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		if cont() {
 			var err error
 			historyTime, err = checkedModTime(root, filepath.Join(metaRel, filepath.Base(historyFile)),
-				owner, contentOf(historyFirst.data))
+				owner, contentOf(historyFirst.data, historyInfo))
 			historyStated = err == nil
 			if timeRefusal(err) {
 				failures[readFailure(err, maxHistorySize)]++
