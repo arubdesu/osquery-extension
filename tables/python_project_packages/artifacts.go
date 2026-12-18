@@ -110,14 +110,17 @@ func uvFileURL(location string) bool {
 // uvRegistryForm reads a registry source for its artifact kinds, as uv 0.13.14 reads it
 // (`RegistrySourceWire`, with `split_scheme` and `Scheme::parse` in crates/uv-pep508/src/
 // verbatim_url.rs), and reports whether this table decides it. A value that starts with `http://`
-// or `https://` in lowercase is a URL index. A value with no scheme `split_scheme` finds, and no
+// or `https://` in lowercase is a URL index, decided only when uvFileURL accepts it, as uv stores
+// the value unparsed and parses it with `UrlString::to_url` when it reads a wheel or the sdist
+// (`Wheel::to_registry_wheel`, `Package::to_source_dist`), failing on a value such as `https://[`
+// or `https://pypi.org/a:b@c` (`InvalidUrl`). A value with no scheme `split_scheme` finds, and no
 // control character or space at either end, which uv trims before it looks, is an index on the
 // disk. Every other value is not decided: another scheme `Scheme::parse` knows, such as `file` or
 // `git+https`, which uv reads as a URL index this table does not model, and a scheme it does not
 // know, such as `HTTPS` or a Windows drive letter, which uv reads as a path.
 func uvRegistryForm(value string) (urlIndex, decided bool) {
 	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
-		return true, true
+		return true, uvFileURL(value)
 	}
 	if value == "" || value[0] <= ' ' || value[len(value)-1] <= ' ' {
 		return false, false
@@ -175,9 +178,14 @@ func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
 // extracts (uvExtractedSdist). A wheel without the location its index needs or with a `url`
 // uvFileURL does not accept, and an `sdist` entry whose file name this table does not decide as a source archive uv extracts, leave
 // the kinds not decided, as does a registry source uvRegistryForm does not decide. uv refuses
-// the file over a wheel whose name is not a wheel's, so each listed wheel is one.
+// the file over a wheel whose name is not a wheel's, so each listed wheel is one. A package with
+// neither has no kinds, whatever its registry source, as uv fails on it before it reads the source
+// (`NeitherSourceDistNorWheel`).
 func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string]any) (
 	artifactKinds, bool) {
+	if sdist == nil && len(wheels) == 0 {
+		return 0, true
+	}
 	urlIndex, decided := uvRegistryForm(index)
 	if !decided {
 		return 0, false

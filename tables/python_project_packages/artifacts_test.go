@@ -93,6 +93,14 @@ func TestUVArtifactKinds(t *testing.T) {
 			[]string{pypiWheel}, artifactCase{0, true}},
 		"registry leading space": {`{ registry = " ../index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
 		"registry http":          {`{ registry = "http://pypi.corp.example.com/simple" }`, []string{pypiWheel}, artifactCase{artifactWheel, false}},
+		// uv parses a URL index when it reads a wheel or the sdist and fails on one it cannot
+		// parse, so a URL index is decided only in the form a file URL is (Sol, Gemini).
+		"registry ambiguous credential": {`{ registry = "https://pypi.org/a:b@c" }`, []string{pypiWheel},
+			artifactCase{0, true}},
+		"registry port": {`{ registry = "https://pypi.corp.example.com:8443/simple" }`, []string{pypiSdist},
+			artifactCase{artifactSdist, false}},
+		// uv fails on a package with neither before it reads the registry source.
+		"registry HTTPS neither": {`{ registry = "HTTPS://pypi.org/simple" }`, nil, artifactCase{0, false}},
 		// A file URL is read only in its simple form: lowercase `http` or `https`, a valid host,
 		// no user information, and no `:` or `@` after the host, which covers uv's ambiguous
 		// credential check (Gemini, Sol).
@@ -126,6 +134,14 @@ func TestUVArtifactKinds(t *testing.T) {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"x\"\nversion = \"1.0\"\nsource = " +
 			testCase.source + "\n" + strings.Join(testCase.extra, "\n") + "\n\n")))
 		checkArtifactCase(t, name, result, "x@1.0", testCase.artifactCase)
+	}
+	// A URL index uv cannot parse withholds the location and the kinds, each counted (Sol).
+	unparsed := parseUV([]byte(uvLock("[[package]]\nname = \"x\"\nversion = \"1.0\"\n" +
+		"source = { registry = \"https://[\" }\n" + pypiSdist + "\n\n")))
+	if entry, listed := byName(unparsed)["x@1.0"]; !listed || entry.ArtifactKinds != 0 ||
+		unparsed.DroppedValues != 2 {
+		t.Errorf("registry https://[: kinds %q (listed %v), %d dropped, want listed, none and 2 dropped",
+			entry.ArtifactKinds, listed, unparsed.DroppedValues)
 	}
 }
 
