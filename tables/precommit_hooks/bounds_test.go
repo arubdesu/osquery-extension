@@ -367,18 +367,19 @@ func TestOversizedHookValuesAreNotHashed(t *testing.T) {
 // TestTextCheckIsLinear: the round 19 input, a comment of 65,500 `! ` pairs, took about 8 s when
 // each `!` searched the rest of the file for a line break. The text check is one pass, so the file
 // lists nothing and has no warning in milliseconds, as do files yaml.v3 refuses with as many tags
-// and quotes and one it loads with as many tagged items.
+// and quotes and one it loads with as many tagged items. Each file is also checked for whether it
+// is malformed, so a valid one cannot pass by being refused early.
 func TestTextCheckIsLinear(t *testing.T) {
 	gemini := "# " + strings.Repeat("! ", 65500) + "x\nrepos: []\n"
 	for name, testCase := range map[string]struct {
-		data              string
-		unreadable, loads bool
+		data                         string
+		unreadable, loads, malformed bool
 	}{
-		"comment of bangs":   {gemini, false, true},
-		"refused, bangs":     {"x: [" + strings.Repeat("! '", 43000) + "\n", true, false},
-		"refused, quotes":    {"x: [" + strings.Repeat("'! \"", 32000) + "\n", false, false},
-		"loaded, tags":       {"x: [" + strings.Repeat("!a b, ", 21000) + "c]\nrepos: []\n", true, true},
-		"loaded, plain bang": {"x: [" + strings.Repeat("a ! b, ", 18000) + "c]\nrepos: []\n", false, true},
+		"comment of bangs":   {gemini, false, true, false},
+		"refused, bangs":     {"x: [" + strings.Repeat("! '", 43000) + "\n", true, false, false},
+		"refused, quotes":    {"x: [" + strings.Repeat("'! \"", 32000) + "\n", false, false, true},
+		"loaded, tags":       {"x: [" + strings.Repeat("!a b, ", 21000) + "c]\nrepos: []\n", true, true, false},
+		"loaded, plain bang": {"x: [" + strings.Repeat("a ! b, ", 18000) + "c]\nrepos: []\n", false, true, false},
 	} {
 		if len(testCase.data) > maxConfigFileSize {
 			t.Fatalf("%s: %d bytes, over the %d-byte cap", name, len(testCase.data), maxConfigFileSize)
@@ -390,8 +391,10 @@ func TestTextCheckIsLinear(t *testing.T) {
 		start := time.Now()
 		result := parseConfig([]byte(testCase.data))
 		elapsed := time.Since(start)
-		if len(result.Entries) != 0 || (result.UnreadableYAML > 0) != testCase.unreadable {
-			t.Errorf("%s: result %+v, want unreadable %v", name, result, testCase.unreadable)
+		if len(result.Entries) != 0 || (result.UnreadableYAML > 0) != testCase.unreadable ||
+			result.Malformed != testCase.malformed {
+			t.Errorf("%s: result %+v, want unreadable %v and malformed %v", name, result,
+				testCase.unreadable, testCase.malformed)
 		}
 		if !raceEnabled && elapsed > 2*time.Second {
 			t.Errorf("%s: parse took %v", name, elapsed)

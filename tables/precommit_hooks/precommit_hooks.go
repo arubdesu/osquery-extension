@@ -47,8 +47,9 @@ func PrecommitHooksColumns() []table.ColumnDefinition {
 		// local or meta for hooks that need no repository, and the host it fetches from.
 		table.TextColumn("repo_kind"),
 		table.TextColumn("repo_host"),
-		// The revision the configuration pins, or that pre-commit fetched into the cache, as
-		// written, and on a cache row the commit it checked out.
+		// The revision the configuration pins, as written, or that pre-commit fetched into the
+		// cache, as git names it, so `refs/heads/main` in a configuration is `main` on its cache
+		// row, and on a cache row the commit it checked out.
 		table.TextColumn("rev"),
 		table.TextColumn("commit_id"),
 		// The language and language_version a configuration writes for the hook, empty when it
