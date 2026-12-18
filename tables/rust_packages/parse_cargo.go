@@ -424,6 +424,13 @@ func parseCargo(data []byte) parseResult {
 				entry.Host = ""
 				result.Unchecked++
 			}
+			// sourceKey reads `http://github.com:443` and `https://github.com` as one source, so
+			// a record that was not read may merge with this one and clear its host, as the merge
+			// above does when the hosts differ.
+			if unread && !strings.HasPrefix(record.sourceText, sourceSparse+"+") &&
+				(entry.Host == "github.com" || entry.Host == "github.com:443") {
+				entry.Host = ""
+			}
 		}
 		checksum := checksums[index]
 		if sameUndecided {

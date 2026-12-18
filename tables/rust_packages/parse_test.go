@@ -779,6 +779,36 @@ func TestRound4LockFileValues(t *testing.T) {
 	}
 }
 
+// TestAGitHubHostPastTheRecordCap: `git+http://github.com:443/o/r` and `git+https://github.com/o/r`
+// are one source with different hosts, so in a file past the record cap a github.com host, which
+// a record that was not read may change, is withheld, and another host is kept. Below the cap
+// both are kept.
+func TestAGitHubHostPastTheRecordCap(t *testing.T) {
+	head := "version = 4\n" + lockPackage("gh", "1.0.0", "git+https://github.com/o/r#abc") +
+		lockPackage("ghport", "1.0.0", "git+http://github.com:443/o/r#abc") +
+		lockPackage("other", "1.0.0", "registry+https://example.com/index") +
+		lockPackage("sparse", "1.0.0", "sparse+https://github.com/index/")
+	hosts := func(result parseResult) string {
+		var got []string
+		for _, entry := range result.Entries {
+			got = append(got, entry.Name+"="+entry.Host)
+		}
+		return strings.Join(got, " ")
+	}
+	if got := hosts(parseText(head)); got != "gh=github.com ghport=github.com:443 other=example.com sparse=github.com" {
+		t.Errorf("below the cap: %s, want every host", got)
+	}
+	var built strings.Builder
+	built.WriteString(head)
+	for index := range maxRecordsPerFile {
+		built.WriteString("[[package]]\nname = \"p" + strconv.Itoa(index) + "\"\nversion = \"x\"\n")
+	}
+	result := parseText(built.String())
+	if got := hosts(result); !result.RecordCapReached || got != "gh= ghport= other=example.com sparse=github.com" {
+		t.Errorf("past the cap: %s, want the github.com git hosts withheld", got)
+	}
+}
+
 // TestACommentIsNotPartOfAKey: a comment before a key inside a multi-line inline table is charged
 // once as file bytes, not again in the key path each nested key copies.
 func TestACommentIsNotPartOfAKey(t *testing.T) {

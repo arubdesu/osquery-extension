@@ -124,8 +124,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"outside the URL allowlist, without the checksum of a package several records name or with " +
 		"no source, without the executables or build details of a package whose record is not " +
 		"established, and, when a package record is written as an array, without that package, " +
-		"the format version, checksums and relationships",
+		"the format version, checksums, github.com hosts and relationships",
 	warnEntriesTruncated: "this Cargo.lock or install record lists more packages than this " +
 		"scan reads, so packages past the limit are not listed, and a Cargo.lock's format " +
-		"version and checksums are reported only where the packages read establish them",
+		"version, checksums and github.com hosts are reported only where the packages read " +
+		"establish them",
 })
