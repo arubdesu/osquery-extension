@@ -568,10 +568,11 @@ func TestCacheEntriesThisScanCannotDecide(t *testing.T) {
 	}
 }
 
-// TestAnInstalledJuliaEnvironmentCanHoldAnother: pre-commit installs julia's `language_version:
-// system` and `system/custom` into juliaenv-system and juliaenv-system/custom, so an installed
-// julia environment with a directory other than its package depot, or an install state in the
-// depot, makes the clone incomplete, and one with the depot alone does not.
+// TestAnInstalledJuliaEnvironmentCanHoldAnother: pre-commit's julia install takes any path as a
+// language_version, so an installed julia environment can hold another anywhere below it, its
+// depot included, among directories Julia writes there itself. Every installed julia
+// environment is listed and makes its clone incomplete, and juliaenv- with an install state is
+// julia with its empty version counted.
 func TestAnInstalledJuliaEnvironmentCanHoldAnother(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	nested := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "juliaenv-system",
@@ -581,6 +582,11 @@ func TestAnInstalledJuliaEnvironmentCanHoldAnother(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(depotOnly, "juliaenv-system", "depot", "compiled", "x"), "")
 	depotVersion := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n",
 		"juliaenv-system", filepath.Join("juliaenv-system", "depot"))
+	// Round 23: Sol Medium 1, an environment below a directory in the depot.
+	belowDepot := writeClone(t, home, "repodddddddd", shallowFetchHead, commitA+"\n",
+		"juliaenv-system", filepath.Join("juliaenv-system", "depot", "custom"))
+	// Round 23: Sol Low 2, `language_version: ''`.
+	emptyVersion := writeClone(t, home, "repoeeeeeeee", shallowFetchHead, commitA+"\n", "juliaenv-")
 	byPath := map[string][]string{}
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
 		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["language"]+" "+
@@ -588,11 +594,36 @@ func TestAnInstalledJuliaEnvironmentCanHoldAnother(t *testing.T) {
 	}
 	incomplete := []string{"julia system 0 ", "  0 " + warnSentences[warnCloneIncomplete]}
 	for clone, want := range map[string][]string{
-		nested: incomplete, depotOnly: {"julia system 1 "}, depotVersion: incomplete,
+		nested: incomplete, depotOnly: incomplete, depotVersion: incomplete, belowDepot: incomplete,
+		emptyVersion: {"julia  0 ", "  0 " + warnSentences[warnValuesDropped] + " [count=1]",
+			"  0 " + warnSentences[warnCloneIncomplete]},
 	} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
 		}
+	}
+}
+
+// TestAJuliaEnvironmentNeedsNoFurtherRead: once its install state is found, a julia environment
+// is listed with no further read, so the budget a python environment needs lists it too (Sol Low
+// 3).
+func TestAJuliaEnvironmentNeedsNoFurtherRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n", "juliaenv-system")
+	calls := 0
+	counted := func() bool { calls++; return true }
+	pythonRel := filepath.Join(cacheRel, "repoaaaaaaaa")
+	if _, stopped := cloneRows(projectscan.HomeScope{Home: home, Continue: counted}, "", pythonRel,
+		maxRows+1); stopped {
+		t.Fatal("the python clone stopped with no budget")
+	}
+	allowed := calls
+	budget := func() bool { allowed--; return allowed >= 0 }
+	rows, _ := cloneRows(projectscan.HomeScope{Home: home, Continue: budget}, "",
+		filepath.Join(cacheRel, "repobbbbbbbb"), maxRows+1)
+	if len(rows) == 0 || rows[0].Entry.Language != "julia" {
+		t.Errorf("rows = %+v, want the julia environment listed with %d reads allowed", rows, calls)
 	}
 }
 
