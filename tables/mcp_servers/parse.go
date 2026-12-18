@@ -234,6 +234,11 @@ func extractFlat(raw []byte) (map[string]rawServerEntry, int, error) {
 			continue
 		}
 		if looksLikeServerEntry(entry) {
+			// An empty name is counted, not listed, for the reason decodeInto gives.
+			if name == "" {
+				skipped++
+				continue
+			}
 			out[name] = entry
 			continue
 		}

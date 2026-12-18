@@ -72,6 +72,11 @@ func extractCodexTOML(data []byte) ([]Server, error) {
 	entries := make(map[string]tomlServerEntry, len(doc.MCPServers))
 	skipped := 0
 	for name, primitive := range doc.MCPServers {
+		// An empty name is counted, not listed, for the reason decodeInto gives.
+		if name == "" {
+			skipped++
+			continue
+		}
 		var entry tomlServerEntry
 		if err := metadata.PrimitiveDecode(primitive, &entry); err != nil {
 			skipped++

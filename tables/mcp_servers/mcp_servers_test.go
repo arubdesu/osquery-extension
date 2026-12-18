@@ -1053,3 +1053,39 @@ func TestAnEndpointSanitizationEmptiesIsReported(t *testing.T) {
 		})
 	}
 }
+
+// TestAnEmptyServerNameIsSkippedInEveryShape: the flat JSON shape, which a plugin's root
+// .mcp.json may use, and Codex's TOML published an entry keyed by an empty name as a row with no
+// server name, which every pass reads as a diagnostic. Each now counts it as a skipped entry.
+func TestAnEmptyServerNameIsSkippedInEveryShape(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extract func([]byte) ([]Server, error)
+		doc     string
+	}{
+		{"flat json", extractEnvelopeSimple, `{"":{"command":"hello"},"ok":{"command":"ok"}}`},
+		{"toml", extractCodexTOML,
+			"[mcp_servers.\"\"]\ncommand = \"hello\"\n[mcp_servers.ok]\ncommand = \"ok\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers, err := tc.extract([]byte(tc.doc))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			skipped, listed := 0, 0
+			for _, server := range servers {
+				switch {
+				case server.rawName == "ok":
+					listed++
+				case server.Warning.Code == warnEntriesSkipped:
+					skipped += server.Warning.Count
+				default:
+					t.Errorf("row %+v, want only ok and entries_skipped", server)
+				}
+			}
+			if listed != 1 || skipped != 1 {
+				t.Errorf("ok listed %d times, entries_skipped counts %d; want 1 and 1", listed, skipped)
+			}
+		})
+	}
+}
