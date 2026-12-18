@@ -35,6 +35,7 @@ const (
 	warnEnvironmentsOutsideHome   warnCode = "conda_environments_outside_home"
 	warnEnvironmentsMalformed     warnCode = "conda_environments_malformed"
 	warnEnvironmentElsewhere      warnCode = "conda_environment_stored_elsewhere"
+	warnEnvironmentReplaced       warnCode = "conda_environment_replaced"
 	warnSystemRowLimit            warnCode = "system_row_limit_reached"
 	warnSystemOutputSize          warnCode = "system_output_size_reached"
 	warnSystemBudgetExhausted     warnCode = "system_budget_exhausted"
@@ -141,6 +142,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnEnvironmentElsewhere: "this conda environment is stored with a cloud storage provider, " +
 		"or on a network or userspace filesystem unlike this account's home, and was not read, " +
 		"so its packages are not listed",
+	warnEnvironmentReplaced: "this conda environment's directory was moved, removed or replaced " +
+		"while it was read, so the packages listed may not be all it has or may be another " +
+		"environment's, and an environment moved to another path this scan reads is read there",
 	warnSystemRowLimit: "the query reached the number of package rows this table returns at " +
 		"the system locations, so some of their packages are not listed",
 	warnSystemOutputSize: "the query reached the number of bytes this table returns at the " +

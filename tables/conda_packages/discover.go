@@ -330,6 +330,37 @@ func (ids *identities) first(dir directory) bool {
 	return true
 }
 
+// forget removes dir, recorded by first, from ids and from shared, so a directory found at
+// another path later is read.
+func (ids *identities) forget(dir directory) {
+	ids.remove(dir)
+	if ids.shared != nil {
+		ids.shared.remove(dir)
+	}
+}
+
+// remove is forget without shared.
+func (ids *identities) remove(dir directory) {
+	if dir.keyed {
+		delete(ids.keys, dir.key)
+		return
+	}
+	for index, seen := range ids.others {
+		if os.SameFile(seen, dir.info) {
+			ids.others = append(ids.others[:index], ids.others[index+1:]...)
+			return
+		}
+	}
+}
+
+// same reports whether two directories are one, by key when both have one.
+func (dir directory) same(other directory) bool {
+	if dir.keyed && other.keyed {
+		return dir.key == other.key
+	}
+	return os.SameFile(dir.info, other.info)
+}
+
 // record is first without shared.
 func (ids *identities) record(dir directory) bool {
 	if dir.keyed {
@@ -1444,6 +1475,21 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		} else if changed := namesChanged(records, recordNames(again)); changed > 0 || againTruncated {
 			findings = append(findings, diag(condaMetaDir,
 				projectscan.Warning{Code: warnRecordsChanged, Count: max(changed, 1)}))
+		}
+	}
+	// The environment's identity was recorded before its conda-meta was read by path, so a
+	// directory moved away meanwhile, with another put in its place, would have its identity
+	// recorded for what was read from the other one, and be skipped where it was found next. The
+	// directory is opened again once the reads are done, and when it is not the one first opened,
+	// the rows are incomplete, with a finding, and the first identity is forgotten, so the
+	// directory is read at the path it moved to. A stop leaves the identity recorded and the rows
+	// incomplete, with the stop as the reason.
+	if !stopped {
+		if !cont() {
+			stopped = true
+		} else if again, err := directoryIdentity(root, env.rel); err != nil || !identity.same(again) {
+			read.forget(identity)
+			findings = append(findings, diag("", projectscan.Warning{Code: warnEnvironmentReplaced}))
 		}
 	}
 	complete := len(findings) == 0 && !stopped && !capped

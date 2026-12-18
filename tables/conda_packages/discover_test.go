@@ -1986,3 +1986,43 @@ func TestARecordReplacedByAnIdenticalCopyHasNoTool(t *testing.T) {
 			historyReads, got, warned)
 	}
 }
+
+// TestAnEnvironmentMovedWhileReadIsReadWhereItMoved: an environment moved from one path
+// environments.txt records to another while it was read, with another environment put in its
+// place, leaves the first path's rows incomplete with a finding, and its identity is forgotten, so
+// it is read again at the path it moved to rather than skipped as read.
+func TestAnEnvironmentMovedWhileReadIsReadWhereItMoved(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	first, second := filepath.Join(home, "work", "a"), filepath.Join(home, "work", "b")
+	writeRecord(t, first, "zlib", "1.3.1", "0")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), first+"\n"+second+"\n")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	moved := false
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if !moved && filepath.Base(file.Name()) == "zlib-1.3.1-0.json" {
+			moved = true
+			if err := os.Rename(first, second); err != nil {
+				t.Error(err)
+			}
+			writeRecord(t, first, "openssl", "3.4.0", "0")
+		}
+		return false, nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var atSecond, replaced []string
+	for _, r := range rows {
+		if r["package_name"] != "" && r["project_path"] == second {
+			atSecond = append(atSecond, r["package_name"]+" "+r["scan_complete"])
+		}
+		if strings.Contains(r["warning"], "moved, removed or replaced") {
+			replaced = append(replaced, r["project_path"])
+		}
+	}
+	if !moved || !reflect.DeepEqual(atSecond, []string{"zlib 1"}) ||
+		!reflect.DeepEqual(replaced, []string{first}) {
+		t.Errorf("moved %v, rows at %s %q, replaced at %q, want zlib complete there and the finding at %s",
+			moved, second, atSecond, replaced, first)
+	}
+}
