@@ -1106,6 +1106,21 @@ func TestARegularFileNamedLikeARubyABIDirectoryIsNotOne(t *testing.T) {
 	}
 }
 
+// TestARubyABIDirectoryRenamedBetweenListingsIsCounted: a Ruby ABI directory the first listing
+// of specifications saw as 3.4, renamed to 3.5 before the second, is still counted.
+func TestARubyABIDirectoryRenamedBetweenListingsIsCounted(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0", specDir)
+	if err := os.MkdirAll(filepath.Join(home, rel, "3.5"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	count, stopped := abiDirCount(homeReader(home, ownerID(), func() bool { return true }), rel,
+		[]string{"3.4"})
+	if count != 1 || stopped {
+		t.Errorf("count %d, stopped %v, want the renamed directory counted", count, stopped)
+	}
+}
+
 // TestAGemDirectoryNamedTwiceIsListedOnce: a BUNDLE_PATH that names vendor/bundle in another
 // case, on a volume that ignores case, is skipped before it is listed, so a finding from listing
 // it is reported once.

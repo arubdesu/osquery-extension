@@ -424,11 +424,14 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 	return items, false
 }
 
-// abiDirCount counts the names in specifications, dir, that name a Ruby ABI directory: a
-// directory, or a symbolic link, which is not followed and may stand for one. A regular file with
-// such a name holds no gem specification, as Dir.glob finds none below it. specifications is
-// listed again for its directories, with the budget checked first, and when that listing fails,
-// is past its cap or has a link, every name is counted. stopped reports that the budget ran out.
+// abiDirCount counts the Ruby ABI directories in specifications, dir, once its first listing
+// found names, names, that may be one: a directory, or a symbolic link, which is not followed
+// and may stand for one. A regular file with such a name holds no gem specification, as Dir.glob
+// finds none below it. specifications is listed again for its directories, with the budget
+// checked first, and every directory in that listing named like a Ruby ABI directory is counted,
+// whether or not the first listing had it, so one renamed between the listings is still counted.
+// When that listing fails, is past its cap or has a link, every name is counted. stopped reports
+// that the budget ran out.
 func abiDirCount(reader gemReader, dir string, names []string) (count int, stopped bool) {
 	if !reader.cont() {
 		return len(names), true
@@ -437,8 +440,8 @@ func abiDirCount(reader gemReader, dir string, names []string) (count int, stopp
 	if err != nil || truncated || links > 0 {
 		return len(names), false
 	}
-	for _, name := range names {
-		if _, found := slices.BinarySearch(dirs, name); found {
+	for _, name := range dirs {
+		if abiDirRe.MatchString(name) {
 			count++
 		}
 	}
