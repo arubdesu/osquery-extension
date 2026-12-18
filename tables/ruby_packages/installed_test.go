@@ -945,3 +945,24 @@ func TestAGemDirectoryNamedTwiceIsReadOnce(t *testing.T) {
 		t.Errorf("installed = %v, want rack once", got)
 	}
 }
+
+// TestAStopBeforeTheBundleProbeProbesNothing: the budget is checked before .bundle is probed for
+// where it is stored, so a project stopped after its .bundle/config was parsed probes nothing.
+func TestAStopBeforeTheBundleProbeProbesNothing(t *testing.T) {
+	home, project := projectWith(t, map[string]string{bundleConfigFile: "---\nBUNDLE_PATH: custom\n"})
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	var probed []string
+	seams.ProbeProject = func(base, rel string) error {
+		probed = append(probed, rel)
+		return fsscan.ErrNetworkFilesystem
+	}
+	scope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Continue: budgetOf(0)}
+	scope.Project.Abs, scope.Project.Rel = project, filepath.Base(project)
+	values := make([]parseResult, len(scanFiles))
+	values[slices.Index(scanFiles, bundleConfigFile)] = parseResult{Present: true, BundlePath: "custom"}
+	if rows := installedProjectRows(scope, values); len(rows) != 0 || len(probed) != 0 {
+		t.Errorf("rows %+v, probed %v, want neither after a stop", rows, probed)
+	}
+}

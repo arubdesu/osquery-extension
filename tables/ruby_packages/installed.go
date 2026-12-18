@@ -749,6 +749,10 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 		// file is read before the directory's storage is known, and a BUNDLE_PATH from a
 		// directory this scan refuses is not used. The refusal is reported here, once, as for
 		// any directory this scan does not read.
+		// The budget is checked before the probe, as before every other read.
+		if !scope.Continue() {
+			return rows
+		}
 		configDir := filepath.Join(project.Rel, filepath.Dir(filepath.FromSlash(bundleConfigFile)))
 		read, finding, halted := reader.probe(configDir)
 		if finding != nil {
