@@ -840,9 +840,6 @@ func TestAChecksumPastTheCapIsStillCompared(t *testing.T) {
 // share its checksums, as the address's full name has no platform, and a line of many algorithms
 // for it is not read again for each variant, so the parse stays linear.
 func TestASharedContentAddressIsReadOnce(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector slows the parse, so the run without it checks this")
-	}
 	const variants, algorithms = maxEntriesPerFile, maxRecordsPerFile - 1
 	var out strings.Builder
 	out.WriteString("GEM\n  remote: https://rubygems.org/\n  specs:\n")
@@ -858,21 +855,15 @@ func TestASharedContentAddressIsReadOnce(t *testing.T) {
 		out.WriteString("  g (1-x" + strconv.Itoa(index) + "-linux) deadbeef\n")
 	}
 	out.WriteString("\nCHECKSUMS\n\n")
-	// The fastest of three parses, so a pause of the machine does not decide it. Reading the
-	// shared line again for each variant took about 360 ms where this took 20 ms.
-	var result parseResult
-	elapsed := time.Hour
-	for range 3 {
-		start := time.Now()
-		result = parseLockfile([]byte(out.String()))
-		elapsed = min(elapsed, time.Since(start))
-	}
+	// The digests read are counted rather than the parse timed, so a slow runner does not decide
+	// it. Reading the shared line again for each variant reads variants times algorithms digests.
+	result := parseLockfile([]byte(out.String()))
 	if len(result.Entries) != variants || result.Entries[0].Checksum != rackSum ||
 		result.DroppedValues != variants {
 		t.Fatalf("%d entries, first %+v, %d dropped", len(result.Entries), result.Entries[0],
 			result.DroppedValues)
 	}
-	if elapsed > 150*time.Millisecond {
-		t.Errorf("parsed %d bytes in %v", out.Len(), elapsed)
+	if result.digestReads > variants {
+		t.Errorf("read %d digests for %d variants", result.digestReads, variants)
 	}
 }

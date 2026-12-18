@@ -77,6 +77,9 @@ type parseResult struct {
 	// Present is true for a file that was read and parsed, and Noted is set by the scan for a
 	// file or a looked-for name it has a finding about or found there.
 	Present, Noted bool
+	// digestReads counts the checksum digests the entries' checksum lookups read, which the tests
+	// bound so that a set several variants share is not read again for each of them.
+	digestReads int
 }
 
 // maxEntriesPerFile bounds the distinct specs, and so the rows, one lockfile contributes. A large
@@ -887,7 +890,7 @@ func (parser *lockParser) finish() parseResult {
 				// checksum, or one the checksum cap may have left unkept, is not the checksum of
 				// the variant Bundler installs for that address.
 				checksum, unreported, plain := addressChecksum(own, addressSets,
-					spec.replaced || spec.addressesShort || parser.checksumsShort)
+					spec.replaced || spec.addressesShort || parser.checksumsShort, &result.digestReads)
 				if plain {
 					entry.ChecksumRecorded, entry.Checksum = checksumYes, checksum
 				} else {
@@ -902,6 +905,7 @@ func (parser *lockParser) finish() parseResult {
 				if own != nil {
 					digests = own.digests
 				}
+				result.digestReads += len(digests)
 				for _, kept := range digests {
 					entry.ChecksumRecorded = checksumYes
 					if kept.algorithm == "sha256" && !kept.algorithmNil && kept.reportable {
@@ -943,8 +947,8 @@ func (parser *lockParser) finish() parseResult {
 // is reported only in the plain case: nothing was cut short, every address has checksums, and
 // each address, and own when there is one, has the same sha256 in the form this table reports.
 // Any other case is not plain. unreported is set when a checksum of another algorithm is not
-// reported beside the one that is.
-func addressChecksum(own *checksumSet, sets []*checksumSet, short bool) (checksum string,
+// reported beside the one that is. reads counts the digests read.
+func addressChecksum(own *checksumSet, sets []*checksumSet, short bool, reads *int) (checksum string,
 	unreported, plain bool) {
 	if short || len(sets) == 0 {
 		return "", false, false
@@ -964,6 +968,7 @@ func addressChecksum(own *checksumSet, sets []*checksumSet, short bool) (checksu
 			return "", false, false
 		}
 		kept := set.digests[index]
+		*reads++
 		written := "sha256=" + kept.written
 		if !kept.reportable || (checksum != "" && checksum != written) {
 			return "", false, false
