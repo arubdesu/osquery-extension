@@ -950,6 +950,35 @@ func TestAStopBeforeTheSelectionIsDecidedLeavesItOut(t *testing.T) {
 	}
 }
 
+// TestAGemsRBCreatedWithTheGemfileDuringTheSelectionDecidesIt: gems.rb and a Gemfile created
+// together after gems.rb was looked for, as a checkout does, select gems.locked, which Bundler
+// reads beside both, and not Gemfile.lock, which it never read while the two were looked for.
+func TestAGemsRBCreatedWithTheGemfileDuringTheSelectionDecidesIt(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileLockFile: minimalLock("a", "1.0"),
+		gemsLockedFile: minimalLock("b", "1.0")})
+	calls := 0
+	scope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Continue: func() bool {
+			calls++
+			if calls == 2 {
+				for _, name := range []string{gemsRBFile, gemfileFile} {
+					if err := os.WriteFile(filepath.Join(project, name), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			return true
+		}}
+	scope.Project.Abs, scope.Project.Rel = project, filepath.Base(project)
+	files := make([]parseResult, len(projectFiles))
+	files[0].Present, files[1].Present = true, true
+	rows := selectionRows(scope, files)
+	if len(rows) != 1 || rows[0].SourceFile != gemfileLockFile ||
+		rows[0].Warning.Code != warnLockfileNotSelected {
+		t.Errorf("rows %+v, want one ruby_lockfile_not_selected row for %s", rows, gemfileLockFile)
+	}
+}
+
 // TestABundleConfigInARefusedDirectoryIsNotUsed: a .bundle directory stored on another
 // filesystem than the home is refused before its .bundle/config is read, so the file is not
 // read, which a config outside the forms this table reads would otherwise show as a finding, and

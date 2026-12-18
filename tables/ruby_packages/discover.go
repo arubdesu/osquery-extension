@@ -181,7 +181,8 @@ func lookFor(scope projectscan.ProjectScope, name string) (found presence, stopp
 // gems.rb or with no Gemfile and gems.locked with no gems.rb, with a ruby_lockfile_not_selected
 // row, and each one whose selection depends on a gems.rb or Gemfile that is a symbolic link or
 // could not be opened with a ruby_lockfile_selection_undecided row. Either row marks the
-// lockfile's gem rows incomplete, as they may not be what Bundler uses. A stop for the time budget
+// lockfile's gem rows incomplete, as they may not be what Bundler uses. Gemfile.lock is taken as
+// read only when gems.rb is absent both before and after the Gemfile is found. A stop for the time budget
 // or a cancellation before either is opened leaves both rows out, as the scan marks every row of
 // the project incomplete for it.
 func selectionRows(scope projectscan.ProjectScope, files []parseResult) []row {
@@ -195,6 +196,14 @@ func selectionRows(scope projectscan.ProjectScope, files []parseResult) []row {
 	gemfile := absent
 	if gemsRB != present {
 		if gemfile, stopped = lookFor(scope, gemfileFile); stopped {
+			return nil
+		}
+	}
+	if gemsRB == absent && gemfile == present {
+		// gems.rb is looked for again, so a gems.rb created with the Gemfile between the two
+		// opens, as a checkout does, is not read as absent beside a Gemfile it was never absent
+		// beside. The second result decides, with the Gemfile present beside it.
+		if gemsRB, stopped = lookFor(scope, gemsRBFile); stopped {
 			return nil
 		}
 	}
