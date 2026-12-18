@@ -2943,3 +2943,78 @@ func TestAnUnreadableEnvironmentsListIsReportedAtNamedPaths(t *testing.T) {
 		}
 	}
 }
+
+// TestANamedCondaDirectoryGetsOneListFinding: a project_path constraint naming ~/.conda, where
+// the finding that environments.txt was not read, or that some of its lines are undecided, is
+// noted for the list, gets that finding once, not once for the list and again as a named path
+// the list could record.
+func TestANamedCondaDirectoryGetsOneListFinding(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	listed := filepath.Join(home, ".conda")
+	listFile := filepath.Join(listed, "environments.txt")
+	at := func() []string {
+		var got []string
+		for _, r := range run(t, roster(map[string]string{"alice": home}),
+			constrained("project_path", listed)) {
+			if r["project_path"] == listed {
+				got = append(got, r["warning"])
+			}
+		}
+		return got
+	}
+	// conda strips the U+00A0 and micromamba keeps it, so both lines are undecided, and the first
+	// is ~/.conda in conda's reading.
+	testutil.WriteFile(t, listFile, listed+"\u00a0\n"+filepath.Join(home, "other")+"\u00a0\n")
+	if got := at(); len(got) != 1 || !strings.Contains(got[0], "[count=2]") {
+		t.Errorf("undecided lines: rows at %s = %q, want one finding with both lines counted", listed, got)
+	}
+	if runtime.GOOS == "windows" {
+		return // creating a symbolic link needs a privilege on Windows
+	}
+	if err := os.Remove(listFile); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, "real.txt"), "")
+	if err := os.Symlink(filepath.Join(home, "real.txt"), listFile); err != nil {
+		t.Fatal(err)
+	}
+	if got := at(); len(got) != 1 || !strings.Contains(got[0], "environments.txt") {
+		t.Errorf("a refused list: rows at %s = %q, want one finding", listed, got)
+	}
+}
+
+// TestAStopAfterProbingTheListDirectoryIsTheStop: a stop right after ~/.conda is probed, with the
+// account's environment cap already reached by its projects, ends the home's read there, so a named
+// base location queued before it is answered with the stop, not with the cap, which the scan did
+// not apply to it.
+func TestAStopAfterProbingTheListDirectoryIsTheStop(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	base := filepath.Join(home, "miniconda3")
+	writeRecord(t, base, "demo", "1.0", "0")
+	if err := os.MkdirAll(filepath.Join(home, ".conda"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	probe := seams.ProbeProject
+	probeWith(t, func(root, rel string) error {
+		if rel == ".conda" {
+			stopped = true
+		}
+		return probe(root, rel)
+	})
+	q := newQuery(map[string]struct{}{base: {}})
+	scope := projectscan.HomeScope{Home: home, Owner: strconv.Itoa(os.Getuid()), Storage: fsscan.ClassNone,
+		Wanted: func(dir string) bool { return dir == base }, Continue: func() bool { return !stopped }}
+	q.identities(scope)
+	q.environments = maxEnvironmentsPerHome
+	var got []string
+	for _, r := range q.homeRows(scope) {
+		got = append(got, r.ProjectPath+" "+string(r.Warning.Code))
+	}
+	want := []string{base + " " + string(projectscan.WarnBudgetExhaustedInHome)}
+	if !stopped || !reflect.DeepEqual(got, want) {
+		t.Errorf("stopped %v, rows %q, want %q", stopped, got, want)
+	}
+}

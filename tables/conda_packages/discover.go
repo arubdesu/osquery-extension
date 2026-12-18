@@ -570,12 +570,13 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	// listUnread notes a finding that left environments.txt unread at ~/.conda, and, as a
 	// project_path constraint does not keep a row there, at each path the constraint names in the
 	// home that no location found and that was not found absent or read in full with no row, as
-	// the list could record it as an environment, so it is not answered as having no rows.
+	// the list could record it as an environment, so it is not answered as having no rows. A
+	// named ~/.conda has the finding at the list already.
 	listUnread := func(w projectscan.Warning) {
 		note(listed, environmentsListFile, w)
 		for _, path := range sortedPaths(q.pathFilter) {
 			rel, err := fsscan.ContainProjectPath(home, path, false)
-			if err != nil || filepath.Join(home, rel) != path {
+			if err != nil || rel == listed || filepath.Join(home, rel) != path {
 				continue
 			}
 			_, listedAt := found.seen[rel]
@@ -589,7 +590,12 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	if finding != nil {
 		listUnread(*finding)
 	}
-	if readable && cont() {
+	// A stop here ends the read, as before each other read, so the environments found are not
+	// left out by the environment cap, which was not applied to them.
+	if readable && !cont() {
+		return finish()
+	}
+	if readable {
 		data, err := fsscan.ReadProjectFile(home, listed, filepath.Base(environmentsListFile),
 			seams.ReadOpts(projectscan.MaxListSize, scope.Owner))
 		switch {
@@ -696,7 +702,8 @@ func (q *query) namedPixiDirs(home string) []string {
 // prefixes, see parseEnvironmentsList, which are not read: one finding at the list with their
 // count, and, as a project_path constraint does not keep a row at the list, the same finding at
 // each prefix the constraint names that either tool reads from such a line, so a named
-// environment is not answered as having no rows.
+// environment is not answered as having no rows. A named ~/.conda has the finding at the list
+// already.
 func (q *query) undecidedLines(home string, undecided [][]string,
 	note func(dir, sourceFile string, w projectscan.Warning)) {
 	listed := filepath.Dir(environmentsListFile)
@@ -705,7 +712,7 @@ func (q *query) undecidedLines(home string, undecided [][]string,
 	if q.pathFilter == nil {
 		return
 	}
-	noted := make(map[string]struct{})
+	noted := map[string]struct{}{filepath.Join(home, listed): {}}
 	for _, spellings := range undecided {
 		for _, prefix := range spellings {
 			rel, err := fsscan.ContainProjectPath(home, prefix, false)
