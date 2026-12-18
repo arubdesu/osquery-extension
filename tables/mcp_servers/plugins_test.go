@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -1691,6 +1692,52 @@ func TestADeclarationRefusedBeforeReadingShadowsEarlierServers(t *testing.T) {
 			if got := slices.Contains(codes, warnPluginShadowedDecl); got != tc.shadowed {
 				t.Errorf("srv warning = %+v: %s present = %v, want %v", srv.Warning,
 					warnPluginShadowedDecl, got, tc.shadowed)
+			}
+		})
+	}
+}
+
+// TestACancellationBetweenSourcesShadowsEarlierServers: a query cancelled before a plugin's
+// later declaration is read leaves that declaration unread, so it may redefine a server an
+// earlier source listed, and that server's row names plugin_declaration_shadowed as well as
+// scan_complete = 0. The same holds when the next declaration is a bundle.
+func TestACancellationBetweenSourcesShadowsEarlierServers(t *testing.T) {
+	for _, tc := range []struct{ name, declaration string }{
+		{"a later file", `"./new.json"`},
+		{"a bundle", `"./server.mcpb"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(home, version, ".mcp.json"),
+				`{"mcpServers":{"s":{"command":"old"}}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, "new.json"),
+				`{"mcpServers":{"s":{"command":"new"}}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":`+tc.declaration+`}`)
+			refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+				Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+			// Two checks pass: the plugin and its root .mcp.json, so the cancellation lands before
+			// the manifest's declaration.
+			ctx := &cancelAfterChecks{Context: context.Background(), checks: 2}
+			rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+				time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+			if !stopped {
+				t.Error("stopped = false, want true")
+			}
+			var server *Server
+			for i := range rows {
+				if rows[i].rawName == "s" {
+					server = &rows[i]
+				}
+			}
+			if server == nil || server.Command != "old" {
+				t.Fatalf("s = %+v, want the root definition (fixture wrong)", server)
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
 			}
 		})
 	}

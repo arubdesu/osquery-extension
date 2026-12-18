@@ -852,6 +852,10 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// two, because a mid-manifest interruption cannot be provoked from a test:
 				// the budget is read from the clock, so there is no seam to stop at a chosen
 				// declaration.
+				//
+				// This source and any after it are not read, so either may redefine a server an
+				// earlier source listed.
+				shadowEarlier()
 				interrupted = true
 				break
 			}
