@@ -16,9 +16,10 @@ import (
 
 // The parser reads .pre-commit-config.yaml as pre-commit 4.7.0 does: one YAML document loaded
 // with PyYAML's safe loader (pre_commit/yaml.py), then checked against CONFIG_SCHEMA in
-// pre_commit/clientlib.py. A file pre-commit refuses to load lists nothing. The checks below are
-// the parts of that schema this table reads and the keys it requires. The README lists what is
-// not checked.
+// pre_commit/clientlib.py. A file pre-commit's loader refuses lists nothing. The checks below are
+// the parts of that schema this table reads and the keys it requires, so a file the rest of the
+// schema refuses, such as one whose minimum_pre_commit_version is above the installed
+// pre-commit, is still listed. The README lists what is not checked.
 
 // maxEntriesPerFile bounds the hook rows one configuration file can produce. pre-commit's own
 // configuration lists about 20 hooks, and a large monorepo's a few hundred.

@@ -44,7 +44,9 @@ func PrecommitHooksColumns() []table.ColumnDefinition {
 		// The hook's id, empty on a cache row: the cache records repositories, not hooks.
 		table.TextColumn("hook_id"),
 		// How pre-commit fetches the hook repository, remote (http or https), git (ssh), file, or
-		// local or meta for hooks that need no repository, and the host it fetches from.
+		// local or meta for hooks that need no repository, and the host the configured location
+		// names, before git applies any url.<base>.insteadOf rewrite, which can fetch from
+		// another host.
 		table.TextColumn("repo_kind"),
 		table.TextColumn("repo_host"),
 		// The revision the configuration pins, as written, or that pre-commit fetched into the
