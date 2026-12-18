@@ -23,7 +23,7 @@ const (
 	warnPixiMarkerUndecided       warnCode = "pixi_marker_undecided"
 	warnHistoryUndecided          warnCode = "conda_history_undecided"
 	warnHistoryVersionUnknown     warnCode = "conda_history_version_unknown"
-	warnHistorySubdirContradicted warnCode = "conda_history_subdir_contradicted"
+	warnHistoryLineUnmatched      warnCode = "conda_history_line_unmatched"
 	warnHistoryChanged            warnCode = "conda_history_changed"
 	warnHistoryRelinkUnconfirmed  warnCode = "conda_history_relink_unconfirmed"
 	warnHistoryLineAmbiguous      warnCode = "conda_history_line_ambiguous"
@@ -101,20 +101,22 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnHistoryVersionUnknown: "packages in this environment were last linked by a history " +
 		"revision whose conda version is not one conda writes, so which tool linked them is not " +
 		"established and their linked_by is empty",
-	warnHistorySubdirContradicted: "packages in this environment were last linked by a history " +
-		"line naming another subdir than their record states, or one when their record states " +
-		"none, which may be a package built for another platform, so which tool linked them is " +
-		"not established and their linked_by is empty",
+	warnHistoryLineUnmatched: "packages in this environment were last linked by a history " +
+		"line that does not name their record's channel and subdir in a spelling this table " +
+		"matches, or their record's channel or subdir is not reported, so the line may be about " +
+		"a package from another channel or built for another platform, which tool linked them " +
+		"is not established, and their linked_by is empty",
 	warnHistoryRelinkUnconfirmed: "packages in this environment were last linked by a history " +
 		"revision followed by a revision another tool wrote, or one whose tool is not " +
 		"established, which may have relinked them without writing a line, such as a forced " +
-		"reinstall, or by a line that may restate the environment after a revision with no " +
-		"package line, so which tool last linked them is not established and their linked_by is " +
-		"empty",
+		"reinstall, or by a line conda wrote that follows an earlier line linking them and so " +
+		"restates them, so which tool last linked them is not established and their linked_by " +
+		"is empty",
 	warnHistoryLineAmbiguous: "packages in this environment were last linked by a history " +
 		"line with more than one ::, which conda and this table split at different places, so " +
-		"the line may name another package, which tool linked them is not established, and " +
-		"their linked_by is empty",
+		"the line may name another package, or by a revision with more than one line about " +
+		"them, which conda applies in an order this table cannot know, so which tool linked " +
+		"them is not established, and their linked_by is empty",
 	warnHistoryOlderThanRecord: "package records in this environment were modified later than " +
 		"its conda-meta/history or at the same time, no longer hold the bytes they were read " +
 		"with, or their time or the history's could not be read, so the " +

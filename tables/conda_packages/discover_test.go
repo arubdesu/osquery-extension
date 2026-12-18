@@ -348,7 +348,7 @@ func TestTheOutputCapChargesThePublishedRow(t *testing.T) {
 		writeRecord(t, env, "p"+strconv.Itoa(index), "1.0", "0")
 	}
 	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /opt/bin/conda install p0\n# conda version: 26.11.0\n+p0-1.0-0\n")
+		"# cmd: /opt/bin/conda install p0\n# conda version: 26.11.0\n+conda-forge/osx-arm64::p0-1.0-0\n")
 	target := environment{rel: rel, abs: env, source: sourceEnvironmentsList}
 	all, _ := environmentRows(home, "", fsscan.ClassNone, target, func() bool { return true },
 		&identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
@@ -996,30 +996,50 @@ func TestACheckedNamedSystemPathIsNotAnsweredByALaterCap(t *testing.T) {
 	}
 }
 
-// TestAHistoryLineOfAnotherSubdirIsCounted: a history line naming another subdir than the record
-// states, such as linux-64 for an osx-arm64 record, does not establish linked_by, and the package
-// is counted. A line naming the record's subdir, or no subdir, establishes it.
-func TestAHistoryLineOfAnotherSubdirIsCounted(t *testing.T) {
+// unmatchedLine is the start of conda_history_line_unmatched's sentence after the verb.
+const unmatchedLine = "does not name their record's channel and subdir"
+
+// TestAHistoryLineNotNamingTheRecordIsCounted: linked_by is reported only for a history line that
+// spells the record's channel and subdir, `<channel>/<subdir>`, or conda's canonical name with its
+// default configuration. A line naming another subdir, another channel, no subdir or no channel
+// may be about another build of the same name, version and build, and is counted.
+func TestAHistoryLineNotNamingTheRecordIsCounted(t *testing.T) {
 	noSystem(t)
 	home := filepath.Join(t.TempDir(), "alice")
-	for _, test := range []struct{ line, want string }{
-		{"+conda-forge/linux-64::demo-1.0-0", "demo@1.0 home_location  0"},
-		{"+https://conda.anaconda.org/conda-forge/win-64::demo-1.0-0", "demo@1.0 home_location  0"},
-		{"+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location conda 1"},
-		{"+conda-forge::demo-1.0-0", "demo@1.0 home_location conda 1"},
-		{"+pkgs/main::demo-1.0-0", "demo@1.0 home_location conda 1"},
-		{"+conda-forge/linux-riscv32::demo-1.0-0", "demo@1.0 home_location  0"},
-		{"+conda-forge/label/dev::demo-1.0-0", "demo@1.0 home_location  0"},
-		{"+https://conda.anaconda.org/conda-forge/::demo-1.0-0", "demo@1.0 home_location  0"},
-		{"+pkgs/r::demo-1.0-0", "demo@1.0 home_location conda 1"},
-		{"+defaults/osx-arm64::demo-1.0-0", "demo@1.0 home_location conda 1"},
-		{"+demo-1.0-0", "demo@1.0 home_location conda 1"},
+	for _, test := range []struct{ channel, line, want string }{
+		{"", "+conda-forge/linux-64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+https://conda.anaconda.org/conda-forge/win-64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location conda 1"},
+		{"", "+https://conda.anaconda.org/conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location conda 1"},
+		{"", "+conda-forge::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+pkgs/main::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+pkgs/main/osx-arm64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+bioconda/osx-arm64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+conda-forge/linux-riscv32::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+conda-forge/label/dev::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+https://conda.anaconda.org/conda-forge/::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+https://conda.anaconda.org/conda-forge/osx-arm64/::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+defaults/osx-arm64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"", "+demo-1.0-0", "demo@1.0 home_location  0"},
+		{"https://repo.anaconda.com/pkgs/main", "+defaults/osx-arm64::demo-1.0-0", "demo@1.0 home_location conda 1"},
+		{"https://repo.anaconda.com/pkgs/main", "+pkgs/main/osx-arm64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"https://repo.example.com/conda-forge", "+https://repo.example.com/conda-forge/osx-arm64::demo-1.0-0",
+			"demo@1.0 home_location conda 1"},
+		{"https://repo.example.com/conda-forge", "+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location  0"},
+		{"https://conda.anaconda.org/conda-forge/label/dev", "+conda-forge/label/dev/osx-arm64::demo-1.0-0",
+			"demo@1.0 home_location conda 1"},
 	} {
 		env := filepath.Join(home, ".conda", "envs", "e")
 		if err := os.RemoveAll(env); err != nil {
 			t.Fatal(err)
 		}
 		writeRecord(t, env, "demo", "1.0", "0")
+		if test.channel != "" {
+			path := filepath.Join(env, condaMetaDir, "demo-1.0-0.json")
+			testutil.WriteFile(t, path, `{"name": "demo", "version": "1.0", "build": "0", "build_number": 0,
+			  "channel": "`+test.channel+`", "subdir": "osx-arm64", "files": []}`)
+			backdate(t, path)
+		}
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
 			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"+test.line+"\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -1029,21 +1049,63 @@ func TestAHistoryLineOfAnotherSubdirIsCounted(t *testing.T) {
 			wantWarnings = 1
 		}
 		if len(got) != 1 || got[0] != test.want || len(warned) != wantWarnings ||
-			(counted && (!strings.HasPrefix(warned[0], historyFile+": ") || !strings.Contains(warned[0], "another subdir"))) {
-			t.Errorf("%s: packages %q, warnings %q, want %q", test.line, got, warned, test.want)
+			(counted && (!strings.HasPrefix(warned[0], historyFile+": ") || !strings.Contains(warned[0], unmatchedLine))) {
+			t.Errorf("channel %q, %s: packages %q, warnings %q, want %q", test.channel, test.line, got, warned, test.want)
 		}
 	}
 }
 
-// TestAHistorySubdirForARecordWithNoneIsCounted: a history line that states a subdir for a record
-// that states none does not establish linked_by, and the package is counted.
-func TestAHistorySubdirForARecordWithNoneIsCounted(t *testing.T) {
+// TestALibmambaLineNamesTheRecordsChannelExactly: mamba 2 writes the channel name it writes in the
+// record, with no subdir, in its history line, which establishes mamba for that record only. A
+// line conda's History class wrote always states the subdir, so the same text in its revision
+// does not establish conda.
+func TestALibmambaLineNamesTheRecordsChannelExactly(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	mamba := "# cmd: micromamba install demo\n# conda version: 3.8.0\n"
+	conda := "# cmd: /bin/conda install demo\n# conda version: 26.11.0\n"
+	for _, test := range []struct{ head, line, want string }{
+		{mamba, "+conda-forge::demo-1.0-0", "demo@1.0 home_location mamba 1"},
+		{mamba, "+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location mamba 1"},
+		{mamba, "+bioconda::demo-1.0-0", "demo@1.0 home_location  0"},
+		{mamba, "+https://conda.anaconda.org/conda-forge::demo-1.0-0", "demo@1.0 home_location  0"},
+		{conda, "+conda-forge::demo-1.0-0", "demo@1.0 home_location  0"},
+		{conda, "+conda-forge/osx-arm64::demo-1.0-0", "demo@1.0 home_location conda 1"},
+	} {
+		env := filepath.Join(home, ".conda", "envs", "e")
+		if err := os.RemoveAll(env); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(env, condaMetaDir, "demo-1.0-0.json")
+		testutil.WriteFile(t, path, `{"name": "demo", "version": "1.0", "build": "0", "build_number": 0,
+		  "channel": "conda-forge", "subdir": "osx-arm64", "files": []}`)
+		backdate(t, path)
+		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+test.head+
+			test.line+"\n")
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
+		counted := strings.HasSuffix(test.want, " 0")
+		if len(got) != 1 || got[0] != test.want || counted != strings.Contains(warned, unmatchedLine) {
+			t.Errorf("%q in %q: packages %q, warnings %q, want %q", test.line, test.head, got, warned, test.want)
+		}
+	}
+}
+
+// TestARecordWithNoReportedSubdirHasNoTool: a record whose subdir is absent, null, empty or a
+// value this table does not report gets no linked_by from any history line, a local channel's
+// line that states no subdir included, and is counted, as the line may be about a build for
+// another platform.
+func TestARecordWithNoReportedSubdirHasNoTool(t *testing.T) {
 	noSystem(t)
 	for _, testCase := range []struct{ subdir, channel string }{
 		{``, "conda-forge/linux-64"},
 		{``, "https://conda.anaconda.org/conda-forge/"},
 		{`, "subdir": null`, "https://conda.anaconda.org/conda-forge/"},
 		{`, "subdir": "OSX ARM"`, "https://conda.anaconda.org/conda-forge/"},
+		{`, "subdir": ""`, "file:///home/alice/conda-bld"},
+		{``, "/home/alice/conda-bld"},
+		{`, "subdir": "INVALID_SUBDIR"`, "file:///home/alice/conda-bld/other"},
+		{``, "conda-forge"},
 	} {
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
@@ -1055,7 +1117,7 @@ func TestAHistorySubdirForARecordWithNoneIsCounted(t *testing.T) {
 			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+testCase.channel+"::demo-1.0-0\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
-		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, "another subdir") {
+		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, unmatchedLine) {
 			t.Errorf("record subdir %q, line %q: packages %q, warnings %q, want linked_by withheld and counted",
 				testCase.subdir, testCase.channel, got, warned)
 		}
@@ -1239,7 +1301,8 @@ func TestAWithheldLinkedByIsNotChargedToTheOutputCap(t *testing.T) {
 	writeHistory := func() {
 		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
 			"# cmd: /bin/conda install pkg1 pkg2 pkg3\n# conda version: 26.11.0\n"+
-			"+pkg1-1.0-0\n+pkg2-1.0-0\n+pkg3-1.0-0\n")
+			"+conda-forge/osx-arm64::pkg1-1.0-0\n+conda-forge/osx-arm64::pkg2-1.0-0\n"+
+			"+conda-forge/osx-arm64::pkg3-1.0-0\n")
 	}
 	saved := seams
 	t.Cleanup(func() { seams = saved })
@@ -1522,51 +1585,24 @@ func TestAnUndecidedRecordLeavesItsEnvironmentIncomplete(t *testing.T) {
 	}
 }
 
-// TestALocalChannelLineForARecordWithNoSubdirStatesNone: conda writes no subdir for a record with
-// none, and a local channel's canonical name is its path, so the path's last part is no subdir
-// and the line establishes the tool. A record's empty subdir is dropped and counted, and an absent
-// one is counted, so the rows stay incomplete.
-func TestALocalChannelLineForARecordWithNoSubdirStatesNone(t *testing.T) {
+// TestALocalChannelLineIsCounted: a local channel's path is not reported, so no history line
+// matches it, and the package is counted.
+func TestALocalChannelLineIsCounted(t *testing.T) {
 	noSystem(t)
-	for _, testCase := range []struct{ subdir, channel string }{
-		{`, "subdir": ""`, "file:///home/alice/conda-bld"},
-		{``, "/home/alice/conda-bld"},
-	} {
-		home := filepath.Join(t.TempDir(), "alice")
-		env := filepath.Join(home, ".conda", "envs", "e")
-		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
-			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, "channel": "conda-forge"`+
-				testCase.subdir+`}`)
-		backdate(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"))
-		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+testCase.channel+"::demo-1.0-0\n")
-		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
-		if len(got) != 1 || got[0] != "demo@1.0 home_location conda 0" || strings.Contains(warned, "another subdir") {
-			t.Errorf("record subdir %q, line %q: packages %q, warnings %q, want linked_by conda",
-				testCase.subdir, testCase.channel, got, warned)
-		}
-	}
-}
-
-// TestALocalChannelLineEndingInASubdirOrASlashStatesOne: a local path that ends in `/` or in a
-// part that looks like a subdir may state the subdir conda derives for a record with none, such
-// as from its url, so the line does not establish the tool for such a record and is counted.
-func TestALocalChannelLineEndingInASubdirOrASlashStatesOne(t *testing.T) {
-	noSystem(t)
-	for _, channel := range []string{"file:///home/alice/conda-bld/linux-64", "file:///home/alice/conda-bld/",
-		"/home/alice/conda-bld/noarch", "C:/conda-bld/win-64"} {
+	for _, channel := range []string{"file:///home/alice/conda-bld/osx-arm64", "file:///home/alice/conda-bld/linux-64",
+		"file:///home/alice/conda-bld/", "/home/alice/conda-bld/noarch", "C:/conda-bld/win-64"} {
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
 		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
 			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0,
-			  "channel": "file:///home/alice/conda-bld",
+			  "channel": "file:///home/alice/conda-bld", "subdir": "osx-arm64",
 			  "url": "file:///home/alice/conda-bld/osx-arm64/demo-1.0-0.conda"}`)
+		backdate(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"))
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
 			"# cmd: /bin/conda install demo\n# conda version: 26.11.0\n+"+channel+"::demo-1.0-0\n")
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
-		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, "another subdir") {
+		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, unmatchedLine) {
 			t.Errorf("line %q: packages %q, warnings %q, want linked_by withheld and counted", channel, got, warned)
 		}
 	}
@@ -1685,7 +1721,8 @@ func TestARecordNewerThanTheHistoryHasNoTool(t *testing.T) {
 		writeRecord(t, env, "zlib", "1.3.1", "0")
 		history := filepath.Join(env, historyFile)
 		testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
-			"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n+zlib-1.3.1-0\n")
+			"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n"+
+			"+https://conda.anaconda.org/conda-forge/osx-arm64::zlib-1.3.1-0\n")
 		if err := os.Chtimes(filepath.Join(env, condaMetaDir, "zlib-1.3.1-0.json"), testCase.recordTime,
 			testCase.recordTime); err != nil {
 			t.Fatal(err)
@@ -1717,7 +1754,8 @@ func TestARecordReplacedAfterItWasReadHasNoTool(t *testing.T) {
 	writeRecord(t, env, "zlib", "1.3.1", "0")
 	history := filepath.Join(env, historyFile)
 	testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n+zlib-1.3.1-0\n")
+		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n"+
+		"+https://conda.anaconda.org/conda-forge/osx-arm64::zlib-1.3.1-0\n")
 	saved := seams
 	t.Cleanup(func() { seams = saved })
 	historyReads := 0
@@ -1946,7 +1984,8 @@ func TestARecordReplacedByAnIdenticalCopyHasNoTool(t *testing.T) {
 	writeRecord(t, env, "zlib", "1.3.1", "0")
 	history := filepath.Join(env, historyFile)
 	testutil.WriteFile(t, history, "==> 2026-12-01 16:40:02 <==\n"+
-		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n+zlib-1.3.1-0\n")
+		"# cmd: /opt/bin/micromamba install zlib\n# conda version: 3.8.0\n"+
+		"+https://conda.anaconda.org/conda-forge/osx-arm64::zlib-1.3.1-0\n")
 	// The record read first is newer than the history, so its revision may not be written yet.
 	historyTime := time.Now().Add(-time.Hour)
 	if err := os.Chtimes(history, historyTime, historyTime); err != nil {

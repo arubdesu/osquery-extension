@@ -63,14 +63,15 @@ func copyFixtureHome(t *testing.T) string {
 // TestRealFixtureEnvironments: the fixture home's conda, libmamba and pixi environments are listed
 // with the tool each history establishes, none for pixi's, a conda package followed by a libmamba
 // revision has its tool withheld, the corp-tool channel's token is never
-// reported and drops the channel, and its url's host is still reported. The channel conda writes,
-// its base URL and the record's subdir, is reported without the subdir.
+// reported and drops the channel, which withholds its tool, and its url's host is still reported.
+// The channel conda writes, its base URL and the record's subdir, is reported without the subdir,
+// and the channel name mamba 2 writes in the record and the history line establishes mamba.
 func TestRealFixtureEnvironments(t *testing.T) {
 	noSystem(t)
 	home := copyFixtureHome(t)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{
-		"corp-tool@1.0.2 home_location mamba 0",
+		"corp-tool@1.0.2 home_location  0",
 		"cuda-version@12.6 project  1",
 		"libblas@3.9.0 home_location mamba 1",
 		"openssl@3.4.0 home_location  0",
@@ -80,14 +81,17 @@ func TestRealFixtureEnvironments(t *testing.T) {
 		t.Errorf("packages = %q, want %q", got, want)
 	}
 	// openssl and python were linked by conda, and micromamba's later revision may have relinked
-	// them without a line, so their linked_by is withheld and counted.
-	if got := warnings(rows); len(got) != 3 ||
+	// them without a line, so their linked_by is withheld and counted. corp-tool's channel is not
+	// reported, as it has a token, so its line names no reported channel and is counted.
+	if got := warnings(rows); len(got) != 4 ||
 		!strings.HasPrefix(got[0], ".conda/environments.txt: ") ||
-		!strings.HasPrefix(got[1], "conda-meta/history: packages in this environment were last linked by a history revision followed by") ||
-		!strings.HasSuffix(got[1], "[count=2]") ||
-		!strings.HasPrefix(got[2], "conda-meta: values in this environment's package records") ||
-		!strings.HasSuffix(got[2], "[count=1]") {
-		t.Errorf("warnings = %q, want the outside prefix, the relinks and corp-tool's channel", got)
+		!strings.HasPrefix(got[1], "conda-meta/history: packages in this environment were last linked by a history line that does not name") ||
+		!strings.HasSuffix(got[1], "[count=1]") ||
+		!strings.HasPrefix(got[2], "conda-meta/history: packages in this environment were last linked by a history revision followed by") ||
+		!strings.HasSuffix(got[2], "[count=2]") ||
+		!strings.HasPrefix(got[3], "conda-meta: values in this environment's package records") ||
+		!strings.HasSuffix(got[3], "[count=1]") {
+		t.Errorf("warnings = %q, want the outside prefix, corp-tool's line, the relinks and corp-tool's channel", got)
 	}
 	// The fixture's one credential is corp-tool's anaconda.org token, checked as that exact
 	// value, so a temporary directory whose name holds a word such as TOKEN is not taken for it.
@@ -112,9 +116,9 @@ func TestRealFixtureEnvironments(t *testing.T) {
 				t.Errorf("%s row = %v, want conda's channel without its subdir", r["package_name"], r)
 			}
 		case "libblas":
-			if r["channel"] != "https://conda.anaconda.org/conda-forge/" || r["build_number"] != "26" ||
+			if r["channel"] != "conda-forge" || r["build_number"] != "26" || r["linked_by"] != linkedByMamba ||
 				r["environment_path"] != filepath.Join(home, "miniforge3", "envs", "ml") {
-				t.Errorf("libblas row = %v, want rattler's channel form and build number 26", r)
+				t.Errorf("libblas row = %v, want libmamba 2's channel name, build number 26 and mamba", r)
 			}
 		case "cuda-version":
 			if r["subdir"] != "noarch" || r["project_path"] != filepath.Join(home, "work", "app") {

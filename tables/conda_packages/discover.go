@@ -1243,14 +1243,15 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// not counted.
 	// versionUnknown counts the listed packages whose linked_by the history would decide and
 	// leaves empty, as their revision states a conda version conda does not write.
-	// subdirContradicted counts those whose last history line states another subdir than the
-	// record, or states one for a record that states none, a line about a package built for
-	// another platform, which does not establish who linked this one.
+	// lineUnmatched counts those whose last `+` line does not spell the record's channel and
+	// subdir, see historyNamesRecord, which may be about a build from another channel or for
+	// another platform, or one whose record has no reported channel or subdir.
 	// relinkUnconfirmed counts those whose last `+` line is followed by a revision of another
-	// tool, or of none established, which may have relinked them without a line.
+	// tool, or of none established, which may have relinked them without a line, or may restate
+	// the environment after a revision with no package line.
 	// lineAmbiguous counts those whose last `+` line has more than one `::`, which conda splits
-	// at the first and this table at the last.
-	versionUnknown, subdirContradicted, relinkUnconfirmed, lineAmbiguous := 0, 0, 0, 0
+	// at the first and this table at the last, or whose revision has another line about them.
+	versionUnknown, lineUnmatched, relinkUnconfirmed, lineAmbiguous := 0, 0, 0, 0
 	linkedBy := func(entry condaEntry) string {
 		switch {
 		case !pixi && !markerUndecided && historyRead:
@@ -1265,15 +1266,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 				lineAmbiguous++
 			}
 			tool := history.linkedBy[dist]
-			// A record that states no subdir, absent, null or dropped, is contradicted by any line
-			// that states one, an empty one included, as a channel ending in `/` states. conda
-			// writes no subdir for a record with none (PackageRecord.dist_str in
-			// conda/models/records.py at 26.11.0), and a local channel's canonical name is its
-			// path, so for such a record a local path's last part is a directory, not a subdir.
-			if subdir, stated := history.subdir[dist]; tool != "" && stated &&
-				!(entry.Subdir == "" && history.localChannel[dist]) &&
-				(entry.Subdir == "" || subdir != entry.Subdir) {
-				subdirContradicted++
+			text, stated := history.channel[dist]
+			if tool != "" && (!stated ||
+				!historyNamesRecord(text, entry.Channel, entry.Subdir, history.libmamba[dist])) {
+				lineUnmatched++
 				return ""
 			}
 			return tool
@@ -1448,7 +1444,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnSubdirNotStated, subdirMissing, condaMetaDir},
 		{warnChannelNotStated, channelMissing, condaMetaDir},
 		{warnHistoryVersionUnknown, versionUnknown, historyFile},
-		{warnHistorySubdirContradicted, subdirContradicted, historyFile},
+		{warnHistoryLineUnmatched, lineUnmatched, historyFile},
 		{warnHistoryRelinkUnconfirmed, relinkUnconfirmed, historyFile},
 		{warnHistoryLineAmbiguous, lineAmbiguous, historyFile},
 		{warnHistoryChanged, historyChanged, condaMetaDir},

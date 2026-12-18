@@ -809,21 +809,22 @@ type historyResult struct {
 	// neither libmamba's nor one historyVersionKnown accepts, so its tool is withheld rather than
 	// not established.
 	versionUnknown map[string]bool
-	// subdir maps each dist in linkedBy to the subdir its last mention states, see historySubdir,
-	// or holds no entry when that mention states none.
-	subdir map[string]string
-	// localChannel holds each dist in linkedBy whose last mention's channel is a local path,
-	// see localChannel, whose last part is not empty and does not look like a subdir, so it names
-	// a directory rather than a subdir when the record states none.
-	localChannel map[string]bool
+	// channel maps each dist in linkedBy to the text its last mention states before its last `::`,
+	// the channel and, when the line states one, the subdir, or holds no entry when that mention has
+	// no `::`. linked_by is reported only when this text spells the record's channel and subdir,
+	// see historyNamesRecord.
+	channel map[string]string
+	// libmamba holds each dist in channel whose last mention is in a revision with libmamba's
+	// version marker, see historyNamesRecord.
+	libmamba map[string]bool
 	// relinkUnconfirmed holds each dist whose last mention is a `+` line of a revision that
 	// established a tool, followed by a revision another tool wrote, or one whose tool is not
-	// established, or a `+` line that may restate the environment after a revision with no
-	// package line, see parseHistory. Its linkedBy is "".
+	// established, or a `+` line conda's History class wrote that follows an earlier `+` line
+	// for the dist and so restates it, see parseHistory. Its linkedBy is "".
 	relinkUnconfirmed map[string]bool
 	// lineAmbiguous holds each dist whose last mention is a `+` line with more than one `::`,
-	// which conda's dist_str_to_quad splits at the first and this table at the last. Its linkedBy
-	// is "".
+	// which conda's dist_str_to_quad splits at the first and this table at the last, or whose last
+	// mention's revision has more than one line about it, see parseHistory. Its linkedBy is "".
 	lineAmbiguous map[string]bool
 }
 
@@ -899,15 +900,16 @@ func parseHistory(data []byte) historyResult {
 		linked   bool
 		// state is a dist a revision lists as part of the environment's whole state.
 		state bool
-		// subdir is the subdir the line states, see historySubdir, when subdirStated.
-		subdir       string
-		subdirStated bool
-		// local is a line whose channel is a local path, see localChannel.
-		local bool
+		// channel is the text before the line's last `::`, when hasChannel.
+		channel    string
+		hasChannel bool
 		// ambiguous is a line with more than one `::`.
 		ambiguous bool
-		// restated is a line about a dist that the state before its revision already held, which
-		// a revision restating the environment writes again, see replay.
+		// duplicate is a dist with more than one line in this revision.
+		duplicate bool
+		// restated is a `+` or whole-state line about a dist whose previous line, in an earlier
+		// revision and after the last whole-state revision, was a `+` or whole-state line, see
+		// the restatement rule below.
 		restated bool
 	}
 	type revision struct {
@@ -957,16 +959,10 @@ func parseHistory(data []byte) historyResult {
 				revisions[current].state = true
 				lastState = current
 			}
-			subdir, subdirStated, local := "", false, false
+			channel, hasChannel := "", false
 			ambiguous := strings.Count(dist, "::") > 1
 			if cut := strings.LastIndex(dist, "::"); cut >= 0 {
-				subdir, subdirStated = historySubdir(dist[:cut])
-				// A local path ending in `/` or in a part that is, or looks like, a subdir, see
-				// subdirSegmentRe, may be the subdir conda derives for a record that states
-				// none, from its url or its platform and arch (SubdirField in
-				// conda/models/records.py at 26.11.0), so only another last part states none.
-				local = subdirStated && subdir != "" && !subdirSegmentRe.MatchString(subdir) &&
-					localChannel(dist[:cut])
+				channel, hasChannel = dist[:cut], true
 				dist = dist[cut+2:]
 			}
 			previous, seen := mentions[dist]
@@ -974,10 +970,19 @@ func parseHistory(data []byte) historyResult {
 				overflow = true
 				return
 			}
-			restated := seen && previous.linked && previous.revision < current &&
-				previous.revision >= lastState
+			// History.parse keeps a revision's lines in a set and construct_states applies them in
+			// the set's order (conda/history.py at 26.11.0), so a second line about the same dist in
+			// one revision, such as the `-` and `+` conda writes when it spells a libmamba line's
+			// channel URL as its canonical name, leaves which line wins unknown, and the revision does
+			// not establish a link. The first line's restatement is kept.
+			duplicate := seen && previous.revision == current
+			restated := previous.restated
+			if !duplicate {
+				restated = seen && previous.linked && previous.revision < current &&
+					previous.revision >= lastState
+			}
 			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
-				subdir: subdir, subdirStated: subdirStated, local: local, ambiguous: ambiguous,
+				channel: channel, hasChannel: hasChannel, ambiguous: ambiguous, duplicate: duplicate,
 				restated: restated}
 		}
 	})
@@ -1042,53 +1047,53 @@ func parseHistory(data []byte) historyResult {
 			wholeState = index
 		}
 	}
-	// A revision with no package line is read by construct_states as an empty state, so the next
-	// revision conda's History.update writes is a `+` line for every dist the environment then
-	// holds (write_changes diffs against that empty state), and its `+` line for a dist the state
-	// before the empty revision already held restates it rather than records a link. Such a line
-	// does not establish who last linked the dist, and is withheld and counted as an unconfirmed
-	// relink. A `+` line for a dist that state did not hold is a new link and keeps its tool.
-	// libmamba writes the transaction's own links (History::add_entry in
-	// libmamba/src/core/history.cpp at mamba 2.10.0), so its revisions are not restatements.
-	replay := make([]bool, len(revisions))
-	for index := 1; index < len(revisions); index++ {
-		before := revisions[index-1]
-		replay[index] = !before.diff && !before.state &&
-			revisions[index].version != libmambaCondaVersion
-	}
+	// conda's History.update writes a `+` line for each dist the environment holds that the state
+	// construct_states builds from the history lacks (write_changes in conda/history.py at
+	// 26.11.0). That state holds every dist whose last line is a `+` line, unless something made
+	// construct_states drop it: a revision with no package line, which conda writes for a
+	// transaction that changed no dist, such as `--force-reinstall`, and which construct_states
+	// reads as an empty state, or a revision with two lines about the dist, which construct_states
+	// applies in the order of a Python set. So a `+` line conda's History class writes for a dist
+	// whose previous line was a `+` line, with no whole-state revision between them, restates the
+	// dist rather than records a link, whatever came between, libmamba revisions included, and it
+	// is withheld and counted as an unconfirmed relink. libmamba writes the transaction's own links
+	// (History::add_entry in libmamba/src/core/history.cpp at mamba 2.10.0), so its revisions are
+	// not restatements.
 	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
-		versionUnknown: make(map[string]bool), subdir: make(map[string]string),
-		localChannel: make(map[string]bool), relinkUnconfirmed: make(map[string]bool),
+		versionUnknown: make(map[string]bool), channel: make(map[string]string),
+		libmamba: make(map[string]bool), relinkUnconfirmed: make(map[string]bool),
 		lineAmbiguous: make(map[string]bool)}
 	for dist, last := range mentions {
-		if !last.linked || last.revision < wholeState {
+		// A dist whose last revision has a `-` and a `+` line about it is counted as ambiguous
+		// whichever line comes last.
+		if !(last.linked || last.duplicate) || last.revision < wholeState {
 			continue
 		}
 		tool := ""
 		if !last.state {
 			tool = tools[last.revision]
-			if unknown[last.revision] {
+			if unknown[last.revision] && last.linked {
 				result.versionUnknown[dist] = true
 			}
 			switch {
 			case tool == "":
-			case last.ambiguous:
+			case last.ambiguous || last.duplicate:
 				// conda's dist_str_to_quad splits a dist at its first `::` (conda/models/dist.py
 				// at 26.11.0), and this table at its last, so the line may name another package.
+				// A dist with two lines in its revision is applied in an order this table cannot
+				// know, see duplicate above.
 				result.lineAmbiguous[dist] = true
 				tool = ""
-			case replay[last.revision] && last.restated,
+			case last.restated && revisions[last.revision].version != libmambaCondaVersion,
 				later[last.revision] != laterNone && later[last.revision] != tool:
 				result.relinkUnconfirmed[dist] = true
 				tool = ""
 			}
 		}
 		result.linkedBy[dist] = tool
-		if last.subdirStated {
-			result.subdir[dist] = last.subdir
-		}
-		if last.local {
-			result.localChannel[dist] = true
+		if last.hasChannel {
+			result.channel[dist] = last.channel
+			result.libmamba[dist] = revisions[last.revision].version == libmambaCondaVersion
 		}
 	}
 	return result
@@ -1109,30 +1114,45 @@ func cmdSplittable(line string) bool {
 	return true
 }
 
-// subdirFreeChannels are the channel names with a `/` in them that conda writes before `::` for
-// a record with no subdir: the default channels and the default custom channel, `pkgs/main`,
-// `pkgs/r`, `pkgs/msys2` and `pkgs/pro` (DEFAULT_CHANNELS_WIN and DEFAULT_CUSTOM_CHANNELS in
-// conda/base/constants.py at 26.11.0), and `pkgs/free`, a default channel until conda 4.7
-// (conda/base/constants.py at 4.6.14).
-var subdirFreeChannels = map[string]bool{"pkgs/main": true, "pkgs/r": true, "pkgs/msys2": true,
-	"pkgs/pro": true, "pkgs/free": true}
+// condaAliasPrefix is conda's default channel_alias with the `/` join_url adds
+// (DEFAULT_CHANNEL_ALIAS in conda/base/constants.py at 26.11.0).
+const condaAliasPrefix = "https://conda.anaconda.org/"
 
-// historySubdir returns the subdir a history line's text before `::` states, and whether it
-// states one. conda writes the channel's canonical name, a name or a URL, then `/<subdir>` when
-// the record has one (PackageRecord.dist_str in conda/models/records.py at 26.11.0), and libmamba
-// writes the package's channel, which ends in its subdir (PackageInfo::long_str in
-// libmamba/src/specs/package_info.cpp at mamba 2.10.0). A text with no `/`, such as
-// `conda-forge`, or one of subdirFreeChannels states none. Any other text states its last
-// `/`-separated part, whether or not it is a subdir conda knows, so a subdir conda does not list,
-// such as libmamba's `linux-riscv32`, or a channel name with a `/` and no subdir, such as
-// `conda-forge/label/dev`, is compared with the record's subdir and withholds linked_by when it
-// differs, rather than being taken for a line that states no subdir.
-func historySubdir(channel string) (string, bool) {
-	cut := strings.LastIndexByte(channel, '/')
-	if cut < 0 || subdirFreeChannels[channel] {
-		return "", false
+// defaultsChannels are the channels conda's default `defaults` multichannel holds
+// (DEFAULT_CHANNELS_WIN in conda/base/constants.py at 26.11.0), whose canonical name is `defaults`
+// (Channel.canonical_name and Context.custom_multichannels).
+var defaultsChannels = map[string]bool{"https://repo.anaconda.com/pkgs/main": true,
+	"https://repo.anaconda.com/pkgs/r": true, "https://repo.anaconda.com/pkgs/msys2": true}
+
+// historyNamesRecord reports whether the text a history line states before its last `::` spells
+// the channel and subdir of a record as reported, its channel without its subdir, so the line is
+// about this record. libmamba writes the package's channel exactly as it writes it in the record
+// (PackageInfo::long_str and to_json in libmamba/src/specs/package_info.cpp at mamba 2.10.0), which
+// mamba 2 writes without the subdir, such as `conda-forge` (Channel::id in
+// libmamba/src/specs/channel.cpp), and mamba 1 with it, so a line of a revision with libmamba's
+// version marker, libmambaRevision, matches the record's channel exactly, or the channel and
+// `/<subdir>`. conda writes the channel's canonical name and `/<subdir>` (PackageRecord.dist_str in
+// conda/models/records.py at 26.11.0, since conda 4.8.1), and the canonical name is the channel's
+// URL for a channel that is no name under conda's configuration (Channel.canonical_name in
+// conda/models/channel.py), so a line of any other revision matches exactly `<channel>/<subdir>`,
+// or the canonical name conda writes with its default configuration: `<name>/<subdir>` for a
+// channel below https://conda.anaconda.org/, and `defaults/<subdir>` for one of defaultsChannels.
+// Any other text, a line with no `::`, and a record with no reported channel or subdir are not
+// matched, even where some configuration of conda could have written the line for this record,
+// such as another channel_alias, as the line may also be about a build of the same name, version
+// and build from another channel or for another platform.
+func historyNamesRecord(text, channel, subdir string, libmambaRevision bool) bool {
+	if channel == "" || subdir == "" {
+		return false
 	}
-	return channel[cut+1:], true
+	if text == channel+"/"+subdir || (libmambaRevision && text == channel) {
+		return true
+	}
+	if name, below := strings.CutPrefix(channel, condaAliasPrefix); below && name != "" &&
+		text == name+"/"+subdir {
+		return true
+	}
+	return defaultsChannels[channel] && text == "defaults/"+subdir
 }
 
 // condaVersionRe is the conda versions a history revision's `# conda version:` line is accepted

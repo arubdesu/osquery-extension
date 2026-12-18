@@ -2,7 +2,7 @@
   "arch": "arm64",
   "build": "26_osxarm64_openblas",
   "build_number": 26,
-  "channel": "https://conda.anaconda.org/conda-forge/",
+  "channel": "conda-forge",
   "depends": [
     "libopenblas >=0.3.28,<1.0a0"
   ],
