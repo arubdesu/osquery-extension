@@ -238,3 +238,24 @@ func TestASystemDirectoryBelowALinkIsRefused(t *testing.T) {
 		t.Errorf("rows = %+v, want one ruby_gem_dir_link_refused row about %s", rows, root)
 	}
 }
+
+// TestALinkedSpecificationsInASystemDirectoryIsOneFinding: a symbolic link where a system gem
+// directory has specifications, which the system reads do not probe for storage, is one finding
+// about specifications, and specifications/default inside it is not opened.
+func TestALinkedSpecificationsInASystemDirectoryIsOneFinding(t *testing.T) {
+	base := systemTempDir(t)
+	installGem(t, filepath.Join(base, "real"), "rack", "3.0.0", "ruby", false, false)
+	if err := os.MkdirAll(filepath.Join(base, "Gems", "3.4.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "real", specDir),
+		filepath.Join(base, "Gems", "3.4.0", specDir)); err != nil {
+		t.Fatal(err)
+	}
+	reader := gemReader{base: base, cont: func() bool { return true },
+		read: func(string) ([]byte, error) { return nil, os.ErrNotExist }}
+	items, stopped := readGemDir(reader, filepath.Join("Gems", "3.4.0"))
+	if stopped || len(items) != 1 || items[0].source != specDir || items[0].warning.Code != warnGemDirLinkRefused {
+		t.Errorf("stopped %v, items %+v, want one finding about specifications", stopped, items)
+	}
+}

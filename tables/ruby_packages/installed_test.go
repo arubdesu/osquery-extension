@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -306,9 +307,9 @@ func TestTheBudgetStopsTheBuildMarkerSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel := filepath.Join(".gem", "ruby", "3.4.0")
-	// Two listings of extensions, the specifications source and the gem specification's read,
-	// and then the build marker's look is refused.
-	items, stopped := readGemDir(homeReader(home, ownerID(), budgetOf(4)), rel)
+	// Two listings of extensions, the API version directory, the specifications source and the
+	// gem specification's read, and then the build marker's look is refused.
+	items, stopped := readGemDir(homeReader(home, ownerID(), budgetOf(5)), rel)
 	if !stopped || len(items) != 1 || items[0].entry.Name != "sqlite3" {
 		t.Fatalf("stopped %v, items %+v, want sqlite3 kept and a stop", stopped, items)
 	}
@@ -792,5 +793,95 @@ func TestAStopBeforeTheSelectionIsDecidedLeavesItOut(t *testing.T) {
 		if rows := selectionRows(scope, files); len(rows) != 0 {
 			t.Errorf("a stop after %d opens: rows %+v, want none", calls, rows)
 		}
+	}
+}
+
+// TestABundleConfigInARefusedDirectoryIsNotUsed: a .bundle directory stored on another
+// filesystem than the home is refused, and the BUNDLE_PATH of the .bundle/config in it is not
+// used, so no gem is read through it.
+func TestABundleConfigInARefusedDirectoryIsNotUsed(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		bundleConfigFile: "---\nBUNDLE_PATH: \"custom\"\n"})
+	installGem(t, filepath.Join(project, "custom", "ruby", "3.4.0"), "rack", "3.0.0", "ruby", false, false)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == filepath.Join("web", ".bundle") {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := installedRows(rows); len(got) != 0 {
+		t.Errorf("installed = %v, want none through a refused .bundle", got)
+	}
+	var about []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			about = append(about, r["gem_dir"])
+		}
+	}
+	if want := []string{filepath.Join(project, ".bundle")}; !reflect.DeepEqual(about, want) {
+		t.Errorf("findings about %v, want %v", about, want)
+	}
+}
+
+// TestACancellationDuringARefusedProbeMarksTheProjectIncomplete: the budget is checked after a
+// storage probe that refuses its directory too, so a cancellation during the last probe of a
+// project marks its rows incomplete, and the refusal is still reported.
+func TestACancellationDuringARefusedProbeMarksTheProjectIncomplete(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		gemfileLockFile: minimalLock("rack", "3.0.0")})
+	installGem(t, filepath.Join(project, ".bundle"), "json", "2.7.0", "ruby", false, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == filepath.Join("web", ".bundle", "specifications", "default") {
+			cancel()
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows, err := generate(ctx, table.QueryContext{}, roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packages(rows); !reflect.DeepEqual(got, []string{"json@2.7.0-ruby specifications",
+		"rack@3.0.0-ruby Gemfile.lock"}) {
+		t.Errorf("packages = %v", got)
+	}
+	refused := false
+	for _, r := range rows {
+		if r["package_name"] != "" && r["scan_complete"] != "0" {
+			t.Errorf("row %v is complete after the cancellation", r)
+		}
+		refused = refused || strings.HasPrefix(r["warning"], defaultSpecDir+": ")
+	}
+	if !refused {
+		t.Errorf("warnings = %v, want the refusal of specifications/default", warnings(rows))
+	}
+}
+
+// TestBuiltExtensionDirsChecksTheBudgetBeforeEachProbe: the budget is checked before each API
+// version directory is probed, so a stop after the platform directory's listing probes nothing
+// more.
+func TestBuiltExtensionDirsChecksTheBudgetBeforeEachProbe(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".gem", "ruby", "3.4.0")
+	version := filepath.Join(rel, extensionsDir, "arm64-darwin-24", "3.4.0")
+	if err := os.MkdirAll(filepath.Join(home, version), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var probed []string
+	// The extensions check and probe, the platform's check and probe, and nothing after.
+	reader := homeReader(home, ownerID(), budgetOf(4))
+	reader.storage = func(dir string) (bool, *projectscan.Warning) {
+		probed = append(probed, dir)
+		return true, nil
+	}
+	if _, _, stopped := builtExtensionDirs(reader, rel); !stopped || slices.Contains(probed, version) {
+		t.Errorf("stopped %v, probed %v, want a stop before %s", stopped, probed, version)
 	}
 }

@@ -166,20 +166,19 @@ func homeReader(home, owner string, cont func() bool) gemReader {
 }
 
 // probe checks where a directory is stored before it is listed, when the reader checks storage,
-// and then the budget again, as the probe is a read of its own. read is false for a directory not
-// to be listed, with finding set when it is not simply absent, and stopped reports that the budget
-// ran out.
+// and then the budget again, whatever the check found, as the probe is a read of its own. read is
+// false for a directory not to be listed, with finding set when it is not simply absent, and
+// stopped reports that the budget ran out, with finding kept, as the reader reports a directory's
+// finding the first time only.
 func (reader gemReader) probe(dir string) (read bool, finding *projectscan.Warning, stopped bool) {
 	if reader.storage == nil {
 		return true, nil, false
 	}
-	if read, finding = reader.storage(dir); !read {
-		return false, finding, false
-	}
+	read, finding = reader.storage(dir)
 	if !reader.cont() {
-		return false, nil, true
+		return false, finding, true
 	}
-	return true, nil, false
+	return read, finding, false
 }
 
 // dirFinding is a finding about a directory listed to find gem directories, relative to the base.
@@ -265,6 +264,11 @@ type gemItem struct {
 func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 	extensionDirs, extensionsFinding, halted := builtExtensionDirs(reader, rel)
 	if halted {
+		if extensionsFinding != nil {
+			// A refusal the stop came with is reported once, about specifications, whose gems'
+			// extension_built it is about.
+			return []gemItem{{source: specDir, warning: *extensionsFinding}}, true
+		}
 		return nil, true
 	}
 	for _, source := range []string{specDir, defaultSpecDir} {
@@ -275,6 +279,9 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		var findings []projectscan.Warning
 		listed, finding, halted := reader.probe(dir)
 		if halted {
+			if finding != nil {
+				items = append(items, gemItem{source: source, warning: *finding})
+			}
 			return incomplete(items), true
 		}
 		if finding != nil {
@@ -293,6 +300,11 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 			names, truncated, err = fsscan.ListDirNamesCapped(reader.base, dir, maxGemspecs)
 		}
 		if err != nil {
+			if source == specDir {
+				// specifications/default is inside the directory that could not be listed, so it
+				// is not opened, and the finding about specifications covers it.
+				return append(items, gemItem{source: source, warning: dirFailure(err)}), false
+			}
 			findings = append(findings, dirFailure(err))
 		}
 		if truncated {
@@ -408,7 +420,7 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 	list := func(dir string) ([]string, bool) {
 		read, refused, halted := reader.probe(dir)
 		if halted {
-			stopped = true
+			stopped, finding = true, refused
 			return nil, false
 		}
 		if refused != nil {
@@ -438,7 +450,7 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 	// ListSubdirNames lists as empty.
 	platforms, ok := list(root)
 	if stopped {
-		return nil, nil, true
+		return nil, finding, true
 	}
 	if !ok {
 		return nil, finding, false
@@ -449,7 +461,7 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 		}
 		versions, ok := list(filepath.Join(root, platform))
 		if stopped {
-			return nil, nil, true
+			return nil, finding, true
 		}
 		if !ok {
 			return nil, finding, false
@@ -458,11 +470,14 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 			if len(dirs) == maxExtensionDirs {
 				return nil, &projectscan.Warning{Code: warnEntriesTruncated, Limit: maxExtensionDirs}, false
 			}
+			if !reader.cont() {
+				return nil, nil, true
+			}
 			// Each API version directory is probed too, as build markers are opened inside it.
 			dir := filepath.Join(root, platform, version)
 			read, refused, halted := reader.probe(dir)
 			if halted {
-				return nil, nil, true
+				return nil, refused, true
 			}
 			if refused != nil {
 				return nil, refused, false
@@ -615,10 +630,13 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 			if count.full() || !scope.Continue() {
 				return rows
 			}
-			read, finding := reader.storage(dir)
+			read, finding, halted := reader.probe(dir)
 			if finding != nil {
 				rows = append(rows, row{ProjectPath: abs, Entry: lockEntry{GemDir: abs, Installed: true},
 					Warning: *finding})
+			}
+			if halted {
+				return rows
 			}
 			if !read {
 				continue
@@ -701,7 +719,26 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 	reader.storage = storageCheck(scope.Home, scope.Storage)
 	var rows []row
 	bases := append([]string(nil), projectBases...)
-	if config := values[slices.Index(scanFiles, bundleConfigFile)]; config.BundlePath != "" {
+	config := values[slices.Index(scanFiles, bundleConfigFile)]
+	if config.BundlePath != "" {
+		// .bundle/config is used only when its directory is stored where the project is: the
+		// file is read before the directory's storage is known, and a BUNDLE_PATH from a
+		// directory this scan refuses is not used. The refusal is reported here, once, as for
+		// any directory this scan does not read.
+		configDir := filepath.Join(project.Rel, filepath.Dir(filepath.FromSlash(bundleConfigFile)))
+		read, finding, halted := reader.probe(configDir)
+		if finding != nil {
+			rows = append(rows, row{Entry: lockEntry{GemDir: filepath.Join(scope.Home, configDir),
+				Installed: true}, Warning: *finding})
+		}
+		if halted {
+			return rows
+		}
+		if !read {
+			config.BundlePath = ""
+		}
+	}
+	if config.BundlePath != "" {
 		if rel, inside := bundlePathIn(project.Abs, config.BundlePath); inside {
 			if !slices.Contains(bases, rel) {
 				bases = append(bases, rel)
@@ -748,9 +785,12 @@ func installedProjectRows(scope projectscan.ProjectScope, values []parseResult) 
 				return rows
 			}
 			abs := filepath.Join(scope.Home, dir)
-			read, finding := reader.storage(dir)
+			read, finding, halted := reader.probe(dir)
 			if finding != nil {
 				rows = append(rows, row{Entry: lockEntry{GemDir: abs, Installed: true}, Warning: *finding})
+			}
+			if halted {
+				return rows
 			}
 			if !read {
 				continue
