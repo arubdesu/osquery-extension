@@ -560,3 +560,24 @@ func TestInstallDetailsListingFewerExecutables(t *testing.T) {
 		}
 	}
 }
+
+// TestInstallDetailsMissingADroppedExecutable: an executable .crates.toml lists that the binaries
+// column drops, such as a name past maxBinaryLen, is still one the .crates2.json record must list,
+// so a record with only the kept names has no build details.
+func TestInstallDetailsMissingADroppedExecutable(t *testing.T) {
+	const key = "tool 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"
+	long := strings.Repeat("x", maxBinaryLen+1)
+	installs, result := parseInstallRecord([]byte("[v1]\n\"" + key + "\" = [\"a\", \"" + long + "\"]\n"))
+	if len(installs) != 1 || strings.Join(installs[0].entry.Binaries, ",") != "a" || result.DroppedValues != 1 {
+		t.Fatalf("installs = %+v, result = %+v, want binaries a and one dropped value", installs, result)
+	}
+	for bins, want := range map[string]bool{`"a"`: false, `"a","` + long + `"`: true} {
+		attempt := slices.Clone(installs)
+		details := parseInstallDetails([]byte(`{"installs":{"` + key + `":` + installInfo(bins, `"f"`, "debug") + `}}`))
+		unmatched, _ := matchDetails(attempt, details.Records)
+		if attempt[0].entry.Details != want || (unmatched == 1) == want {
+			t.Errorf("record bins %.20s: details = %v, unmatched = %d, want details %v", bins,
+				attempt[0].entry.Details, unmatched, want)
+		}
+	}
+}

@@ -214,6 +214,9 @@ type installed struct {
 	entry lockEntry
 	key   string
 	id    packageID
+	// bins are every executable the key lists, deduplicated, those entry.Binaries drops included,
+	// when the list is within its cap.
+	bins []string
 }
 
 // readInstallID reads a key as Cargo's PackageId deserializer does: a name up to the first space,
@@ -287,10 +290,15 @@ func parseInstallRecord(data []byte) ([]installed, parseResult) {
 			result.DroppedValues++
 		}
 		entry.Binaries, entry.BinariesKnown = installValues(bins, maxBinaries, validBinary)
-		if !entry.BinariesKnown || len(entry.Binaries) < len(dedupe(bins)) {
+		all := dedupe(bins)
+		if !entry.BinariesKnown || len(entry.Binaries) < len(all) {
 			result.DroppedValues++
 		}
-		installs = append(installs, installed{entry: entry, key: key, id: id})
+		install := installed{entry: entry, key: key, id: id}
+		if entry.BinariesKnown {
+			install.bins = all
+		}
+		installs = append(installs, install)
 	}
 	installs = mergeInstalls(installs, &result)
 	if len(installs) > maxEntriesPerFile {
@@ -681,17 +689,18 @@ func readInstallInfo(decoder *json.Decoder, key string) (detailRecord, error) {
 	return record, err
 }
 
-// binsRecorded reports whether every executable an installed package lists is in a .crates2.json
-// record's bins. A package whose executables are not known has none established.
-func binsRecorded(entry lockEntry, bins []string) bool {
-	if !entry.BinariesKnown {
+// binsRecorded reports whether every executable an installed package's key lists, one the
+// binaries column drops included, is in a .crates2.json record's bins. A package whose executables
+// are not known has none established.
+func binsRecorded(install installed, bins []string) bool {
+	if !install.entry.BinariesKnown {
 		return false
 	}
 	recorded := make(map[string]bool, len(bins))
 	for _, bin := range bins {
 		recorded[bin] = true
 	}
-	for _, bin := range entry.Binaries {
+	for _, bin := range install.bins {
 		if !recorded[bin] {
 			return false
 		}
@@ -793,7 +802,7 @@ func matchDetails(installs []installed, records map[string]detailRecord) (unmatc
 		case matches == 1 && !record.recorded:
 			// Cargo wrote this record without knowing how the package was built
 			// (InstallInfo::from_v1), so its defaults are not the build settings.
-		case matches == 1 && !binsRecorded(install.entry, record.bins):
+		case matches == 1 && !binsRecorded(*install, record.bins):
 			// .crates.toml lists an executable this record does not, as when a later install of
 			// the package saved .crates.toml and not .crates2.json, or a Cargo before 1.41 wrote
 			// only .crates.toml. sync_v1 keeps these details beside .crates.toml's executables,
