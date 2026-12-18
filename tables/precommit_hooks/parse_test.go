@@ -835,6 +835,12 @@ func TestDoubleQuotedEscapes(t *testing.T) {
 	}
 }
 
+// flowHook is a local hook written as a flow mapping, with extra in it, on line 4.
+func flowHook(extra string) string {
+	return "repos:\n- repo: local\n  hooks:\n  - {id: h, name: n, entry: e, language: system, " +
+		extra + "}\n"
+}
+
 // TestUnreadableYAML: a file with a tag, a directive line or a tab outside a comment and a quoted
 // scalar, or with an escape that yaml.v3 and libyaml refuse and the pure-Python loader reads, lists
 // nothing and is counted, never refused, and a file without them is read as before.
@@ -893,6 +899,18 @@ func TestUnreadableYAML(t *testing.T) {
 		"%TAG after the document":       {hook("a") + "%TAG !e! tag:x\n", want{1, 6}},
 		"directives and a tag":          {"%YAML 1.0000000002\n%TAG ! !!\n---\n" + hook("!str a"), want{2, 1}},
 		"percent in a quoted line":      {"x: \"a\n%b\"\n" + hook("a"), want{1, 2}},
+		// Round 20: yaml.v3 reads these, libyaml refuses them, and the pure-Python loader
+		// refuses some and reads others.
+		"colon ends a flow value":         {flowHook("extra: b:"), want{1, 4}},
+		"colon ends a flow key":           {flowHook("extra:"), want{1, 4}},
+		"colon ends a flow sequence item": {flowHook("args: [b:, c]"), want{1, 4}},
+		// The pure-Python loader refuses a `#` right after a block scalar header.
+		"comment right after a header":  {strings.Replace(local, "entry: e", "entry: |#c\n      e", 1), want{1, 6}},
+		"anchored header and a comment": {strings.Replace(local, "entry: e", "entry: &a >-#c\n      e", 1), want{1, 6}},
+		// yaml.v3 refuses these, and one of PyYAML's loaders reads them.
+		"question mark in a flow URL":   {flowHook("args: [https://example.com/?a=b]"), want{1, 4}},
+		"colon before a bracket":        {flowHook("x:[1]"), want{1, 4}},
+		"escaped slash after a comment": {"# a\\/b\n" + hook("a") + "    files: \"^src\\/\"\n", want{1, 7}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -925,6 +943,12 @@ func TestUnreadableYAML(t *testing.T) {
 		"tab in quotes":                 {strings.Replace(local, "name: n", "name: \"a\tb\"", 1), listed},
 		"percent after a space":         {strings.Replace(local, "name: n", "name: '\n      %n'", 1), listed},
 		"gemini's comment of bangs":     {"# " + strings.Repeat("! ", 50) + "x\n" + local, listed},
+		"bang after a word in a block":  {strings.Replace(local, "entry: e", "entry: |\n      echo hi!", 1), listed},
+		"comment after a block header":  {strings.Replace(local, "entry: e", "entry: | # c\n      e", 1), listed},
+		"quoted flow URL":               {flowHook("args: ['https://example.com/?a=b']"), listed},
+		"block URL with a query":        {strings.Replace(local, "entry: e", "entry: e\n    args:\n    - https://example.com/?a=b", 1), listed},
+		"colon inside a flow scalar":    {flowHook("args: [a:b]"), listed},
+		"JSON colon before a bracket":   {flowHook(`"args":["a"]`), listed},
 		// Both of PyYAML's loaders refuse these, so they are refused whatever else they have.
 		"another unknown escape":          {hook("a") + "    files: \"\\/\\q\"\n", malformed},
 		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", malformed},

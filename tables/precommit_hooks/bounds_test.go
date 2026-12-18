@@ -308,6 +308,28 @@ func aliasedOversizedHooks(asID bool) string {
 		"]}\nrepos: [" + aliases("r", 520) + "]\n"
 }
 
+// TestRefusalRewriteIsOneParse: a file yaml.v3 refuses only for an escape, a `?` in a flow plain
+// scalar and a `:` before `[` is parsed once more with all three rewritten, so it allocates
+// within twice the bound of one parse.
+func TestRefusalRewriteIsOneParse(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation")
+	}
+	input := []byte(dense("x: [", "a,", "a", "]\ny: \"\\/\"\nz: [b?c]\nw: {k:[1]}\nrepos: []\n"))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	result := parseConfig(input)
+	runtime.ReadMemStats(&after)
+	if result.UnreadableYAML != 3 || result.UnreadableYAMLLine != 2 {
+		t.Errorf("result %+v, want 3 unreadable places from line 2", result)
+	}
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if limit := uint64(len(input)) * maxBytesPerInputByte * 2; allocated > limit {
+		t.Errorf("%d bytes allocated for %d bytes read, over %d", allocated, len(input), limit)
+	}
+}
+
 // TestOversizedHookValuesAreNotHashed: a hook id, language version or repository location longer
 // than its cap is refused from its length, so the hundreds of thousands of hooks that name one
 // such value through aliases do not each hash it in full as a map key.
