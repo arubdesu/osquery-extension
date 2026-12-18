@@ -371,17 +371,21 @@ func TestOversizedHookValuesAreNotHashed(t *testing.T) {
 func TestTextCheckIsLinear(t *testing.T) {
 	gemini := "# " + strings.Repeat("! ", 65500) + "x\nrepos: []\n"
 	for name, testCase := range map[string]struct {
-		data       string
-		unreadable bool
+		data              string
+		unreadable, loads bool
 	}{
-		"comment of bangs":   {gemini, false},
-		"refused, bangs":     {"x: [" + strings.Repeat("! '", 43000) + "\n", true},
-		"refused, quotes":    {"x: [" + strings.Repeat("'! \"", 32000) + "\n", false},
-		"loaded, tags":       {"x: [" + strings.Repeat("!a b, ", 21000) + "c]\nrepos: []\n", true},
-		"loaded, plain bang": {"x: [" + strings.Repeat("a ! b, ", 18000) + "c]\nrepos: []\n", false},
+		"comment of bangs":   {gemini, false, true},
+		"refused, bangs":     {"x: [" + strings.Repeat("! '", 43000) + "\n", true, false},
+		"refused, quotes":    {"x: [" + strings.Repeat("'! \"", 32000) + "\n", false, false},
+		"loaded, tags":       {"x: [" + strings.Repeat("!a b, ", 21000) + "c]\nrepos: []\n", true, true},
+		"loaded, plain bang": {"x: [" + strings.Repeat("a ! b, ", 18000) + "c]\nrepos: []\n", false, true},
 	} {
 		if len(testCase.data) > maxConfigFileSize {
 			t.Fatalf("%s: %d bytes, over the %d-byte cap", name, len(testCase.data), maxConfigFileSize)
+		}
+		// Each input reaches the path it times only when yaml.v3 loads or refuses it as built.
+		if _, err := loadDocument([]byte(testCase.data)); (err == nil) != testCase.loads {
+			t.Fatalf("%s: yaml.v3 load error %v, want loaded %v", name, err, testCase.loads)
 		}
 		start := time.Now()
 		result := parseConfig([]byte(testCase.data))
