@@ -1241,11 +1241,20 @@ func TestCacheStorageChecks(t *testing.T) {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)
 		}
 	}
-	// A constraint naming the clone on a network filesystem does not read it either.
+	// A constraint naming the clone on a network filesystem does not read it either, and still
+	// gets the row that says why (Round 24, CodeRabbit).
+	var named []string
 	for _, r := range run(t, roster(map[string]string{"alice": home}), onPath(network)) {
 		if r["source"] != "" {
 			t.Errorf("row = %v, want no row read from the clone on a network filesystem", r)
 		}
+		if r["project_path"] == network {
+			named = append(named, r["warning"])
+		}
+	}
+	if want := warnSentences[warnCloneUnreadable] + " [reason=network_filesystem]"; len(named) != 1 ||
+		named[0] != want {
+		t.Errorf("rows at the named clone = %q, want one %q", named, want)
 	}
 	// On the home's own storage, a network filesystem is read.
 	seams.ProbeProject = func(string, string) error { return fsscan.ErrNetworkFilesystem }
