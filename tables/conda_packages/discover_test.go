@@ -2344,7 +2344,7 @@ func TestACondaMetaRemovedAfterItsProbeIsAFinding(t *testing.T) {
 		if r["package_name"] != "" {
 			listed = append(listed, r["package_name"]+" "+r["scan_complete"])
 		}
-		if strings.Contains(r["warning"], "added to or removed from this environment's conda-meta") {
+		if strings.Contains(r["warning"], warnSentences[warnRecordsChanged]) {
 			changed = append(changed, r["project_path"])
 		}
 	}
@@ -2485,8 +2485,9 @@ func TestRecordsRewrittenUnderTheirNamesWhileReadAreAFinding(t *testing.T) {
 		}
 	}
 	sort.Strings(listed)
+	// The sentence names the in-place rewrite it reports, not only an addition or removal.
 	if !rewritten || !reflect.DeepEqual(listed, []string{"a 0", "b 0"}) || len(changed) != 1 ||
-		!strings.HasPrefix(changed[0], env+" ") {
+		!strings.HasPrefix(changed[0], env+" ") || !strings.Contains(changed[0], "written again under their names") {
 		t.Errorf("rewritten %v, listed %q, changed %q, want both incomplete and the change at %s",
 			rewritten, listed, changed, env)
 	}
