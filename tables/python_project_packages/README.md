@@ -413,7 +413,7 @@ WHERE artifact_kinds IN ('sdist', 'sdist,wheel')
 GROUP BY project_path, source_file ORDER BY may_build DESC;
 ```
 
-An empty `artifact_kinds` on a package row means this table does not say, as for every Pipfile.lock package and every package not from a registry, such as one from git, a directory, a path, a file or a URL, so these queries do not list those packages. To review the packages these queries leave out, filter on `resolved_kind IN ('git', 'local')`, which also lists packages from an index on the disk.
+An empty `artifact_kinds` on a package row means this table does not say, as for every Pipfile.lock package and every package not from a registry, such as one from git, a directory, a path, a file or a URL, so these queries do not list those packages. To review the packages these queries leave out, filter on `package_name != '' AND artifact_kinds = ''`, which lists every package row without a value, including remote Pipfile.lock packages, URL packages and registry packages whose value was withheld, and leaves out diagnostic rows.
 
 Dependencies a project declares itself, as opposed to the ones it inherits:
 
