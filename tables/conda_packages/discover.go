@@ -567,9 +567,27 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 		return finish()
 	}
 	listed := filepath.Dir(environmentsListFile)
+	// listUnread notes a finding that left environments.txt unread at ~/.conda, and, as a
+	// project_path constraint does not keep a row there, at each path the constraint names in the
+	// home that no location found and that was not found absent or read in full with no row, as
+	// the list could record it as an environment, so it is not answered as having no rows.
+	listUnread := func(w projectscan.Warning) {
+		note(listed, environmentsListFile, w)
+		for _, path := range sortedPaths(q.pathFilter) {
+			rel, err := fsscan.ContainProjectPath(home, path, false)
+			if err != nil || filepath.Join(home, rel) != path {
+				continue
+			}
+			_, listedAt := found.seen[rel]
+			_, done := checked[path]
+			if !listedAt && !done {
+				note(rel, environmentsListFile, w)
+			}
+		}
+	}
 	readable, finding := probeDir(home, listed, scope.Storage)
 	if finding != nil {
-		note(listed, environmentsListFile, *finding)
+		listUnread(*finding)
 	}
 	if readable && cont() {
 		data, err := fsscan.ReadProjectFile(home, listed, filepath.Base(environmentsListFile),
@@ -607,7 +625,7 @@ func (q *query) homeRows(scope projectscan.HomeScope) []row {
 			}
 		case fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
 		default:
-			note(listed, environmentsListFile, readFailure(err, projectscan.MaxListSize))
+			listUnread(readFailure(err, projectscan.MaxListSize))
 		}
 	}
 	listRead = !stopped
@@ -725,13 +743,8 @@ func (q *query) namedStops(home string, rows []row, found *environmentSet, check
 	for _, r := range rows {
 		answered[r.ProjectPath] = struct{}{}
 	}
-	paths := make([]string, 0, len(q.pathFilter))
-	for path := range q.pathFilter {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
 	var stops []row
-	for _, path := range paths {
+	for _, path := range sortedPaths(q.pathFilter) {
 		rel, err := fsscan.ContainProjectPath(home, path, false)
 		if err != nil || filepath.Join(home, rel) != path {
 			continue
@@ -746,6 +759,17 @@ func (q *query) namedStops(home string, rows []row, found *environmentSet, check
 		stops = append(stops, row{ProjectPath: path, Warning: projectscan.Warning{Code: code}})
 	}
 	return stops
+}
+
+// sortedPaths returns the paths in set, sorted, so findings at them come in the same order on
+// every run.
+func sortedPaths(set map[string]struct{}) []string {
+	paths := make([]string, 0, len(set))
+	for path := range set {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // homeStopCode is the finding pkg/projectscan reports for a stop part way through a home:

@@ -2818,3 +2818,38 @@ func TestAProjectReportsTheEnvironmentCapOnceAndStopsAtTheOutputCap(t *testing.T
 			q.out.full(), findings)
 	}
 }
+
+// TestAnUnreadableEnvironmentsListIsReportedAtNamedPaths: environments.txt, or the .conda
+// directory it is in, that could not be read leaves a named prefix only the list could record
+// with the finding at its own path, which the constraint keeps, rather than answered as having no
+// rows. A named environment another location found does not get it.
+func TestAnUnreadableEnvironmentsListIsReportedAtNamedPaths(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a mode that refuses the test's own account")
+	}
+	noSystem(t)
+	for _, refuse := range []string{".conda", filepath.Join(".conda", "environments.txt")} {
+		home := filepath.Join(t.TempDir(), "alice")
+		listedOnly := filepath.Join(home, "work", "env")
+		found := filepath.Join(home, "miniforge3", "envs", "ml")
+		writeRecord(t, listedOnly, "zlib", "1.3.1", "0")
+		writeRecord(t, found, "openssl", "3.4.0", "0")
+		testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"), listedOnly+"\n")
+		refused := filepath.Join(home, refuse)
+		if err := os.Chmod(refused, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(refused, 0o755) })
+		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", listedOnly, found))
+		at := map[string][]string{}
+		for _, r := range rows {
+			at[r["project_path"]] = append(at[r["project_path"]], r["package_name"]+r["warning"])
+		}
+		if got := at[listedOnly]; len(got) != 1 || !strings.HasPrefix(got[0], environmentsListFile+": ") {
+			t.Errorf("%s refused: rows at %s %q, want only the list's finding", refuse, listedOnly, got)
+		}
+		if got := at[found]; !reflect.DeepEqual(got, []string{"openssl"}) {
+			t.Errorf("%s refused: rows at %s %q, want only openssl", refuse, found, got)
+		}
+	}
+}
