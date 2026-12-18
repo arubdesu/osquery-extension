@@ -110,6 +110,8 @@ type parseResult struct {
 	ValueLimit int
 	// records are the lock file's package records, which the manifests are matched to.
 	records []cargoRecord
+	// recordsUnread is true when a package record is written as an array, which is not read.
+	recordsUnread bool
 	// manifestData is a Cargo.toml as read, parsed only beside a lock file, and manifestPresent
 	// is set when one was read. Noted is set on a file the scan has a finding about.
 	manifestData    []byte
@@ -654,6 +656,13 @@ func urlIdentity(raw string) (string, bool) {
 		}
 	}
 	return kind + "+" + scheme + "://" + userinfo + host + "/" + strings.Join(kept, "/") + suffix, true
+}
+
+// recordsMissing reports whether a package record of the lock file was not read, past the record
+// cap or written as an array, so it may be any package, a replacement's target or a member
+// included.
+func (result parseResult) recordsMissing() bool {
+	return result.RecordCapReached || result.recordsUnread
 }
 
 // finish returns the result with its entries sorted by name, version, kind and host, so the order

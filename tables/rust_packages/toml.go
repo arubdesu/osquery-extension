@@ -396,29 +396,6 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	return document, parseResult{}, true
 }
 
-// tableList returns a TOML value that is an array of tables, written as `[[name]]` sections or as
-// an inline array of inline tables, and reports whether it is one. An absent value is an empty
-// list.
-func tableList(value any) ([]map[string]any, bool) {
-	switch typed := value.(type) {
-	case nil:
-		return nil, true
-	case []map[string]any:
-		return typed, true
-	case []any:
-		tables := make([]map[string]any, 0, len(typed))
-		for _, element := range typed {
-			table, ok := element.(map[string]any)
-			if !ok {
-				return nil, false
-			}
-			tables = append(tables, table)
-		}
-		return tables, true
-	}
-	return nil, false
-}
-
 // isArray reports whether a TOML value is an array, written inline or as `[[name]]` sections.
 // Where Cargo deserializes a derived struct, which a TOML table normally gives, the toml crate
 // Cargo 0.101.0 uses, 1.1.5, hands an array to the struct's derived visit_seq

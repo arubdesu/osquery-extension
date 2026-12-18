@@ -238,24 +238,37 @@ func parseCargo(data []byte) parseResult {
 		declared = strconv.FormatInt(number, 10)
 	}
 
+	// A record written as an array, which isArray says is undecided, is not read, and is counted in
+	// unreadRecords.
 	var tables []map[string]any
+	unreadRecords := 0
 	if root, present := document["root"]; present {
 		table, isTable := root.(map[string]any)
-		if !isTable {
+		switch {
+		case isTable:
+			tables = append(tables, table)
+		case isArray(root):
+			unreadRecords++
+		default:
 			return parseResult{Malformed: true}
 		}
-		tables = append(tables, table)
 	}
-	packageTables, isList := tableList(document["package"])
+	packageTables, arrays, isList := structList(document["package"])
 	if !isList {
 		return parseResult{Malformed: true}
 	}
+	unreadRecords += arrays
 	tables = append(tables, packageTables...)
 	var result parseResult
 	if len(tables) > maxRecordsPerFile {
 		tables = tables[:maxRecordsPerFile]
 		result.Truncated, result.RecordCapReached = true, true
 	}
+	// A record that is not read may be any package, as one past the record cap may, so the file's
+	// format, checksums and replacements are decided as for a file past the cap.
+	result.Unchecked += unreadRecords
+	result.recordsUnread = unreadRecords > 0
+	unread := result.recordsMissing()
 
 	records := make([]cargoRecord, 0, len(tables))
 	seen := make(map[string]struct{}, len(tables))
@@ -341,11 +354,11 @@ func parseCargo(data []byte) parseResult {
 		}
 	}
 	lockfileVersion := declared
-	if declared == "" && !result.Truncated {
+	if declared == "" && !unread {
 		lockfileVersion = undeclaredVersion(data, graph, certain, possible)
 	}
 
-	checksums := assignChecksums(records, keys, certain, possible, result.Truncated, &result)
+	checksums := assignChecksums(records, keys, certain, possible, unread, &result)
 	// Records Cargo reads as one PackageId are one package, which Cargo builds once, and listed
 	// once. Which record's checksum Cargo keeps for it depends on the order and form of the
 	// records, so none is reported.
@@ -360,14 +373,14 @@ func parseCargo(data []byte) parseResult {
 		}
 		identity := record.name + "\x00" + record.version + "\x00" + record.source.Key
 		recordIdentities[index] = identity
-		replacedIdentities[identity] = replacedIdentities[identity] || replaced(record, edges, result.RecordCapReached)
+		replacedIdentities[identity] = replacedIdentities[identity] || replaced(record, edges, unread)
 		uncleanIdentities[identity] = uncleanIdentities[identity] || !record.source.Clean
 	}
 	identities := map[string]int{}
 	merged, checksumDroppedAt := map[int]bool{}, map[int]bool{}
 	for index, record := range records {
 		identity := recordIdentities[index]
-		if replaced(record, edges, result.RecordCapReached) || replacedIdentities[identity] || !validName(record.name) {
+		if replaced(record, edges, unread) || replacedIdentities[identity] || !validName(record.name) {
 			result.Dropped++
 			continue
 		}
@@ -550,37 +563,33 @@ func readMetadataKeys(value any) ([]metadataKey, bool) {
 
 // readPatches checks the `[patch]` table's unused patches, which are not listed, as Cargo reads
 // them: `unused` must be an array of package records, and Cargo reads the version of each one with
-// a source. `patch` may also be an array, which the toml crate hands to TomlLockfilePatch's
-// derived visit_seq: its first element is `unused`, an empty array is refused, and later elements
-// are not read. It reports false when Cargo refuses the table, and counts each source outside the
+// a source. It reports false when Cargo refuses the table, and counts each source outside the
 // allowlist in an unused patch, its dependency edges and its replacement, and each unused patch
-// with no source and a version the semver crate refuses, in result.Unchecked.
+// with no source and a version the semver crate refuses, in result.Unchecked. A `patch` or an
+// unused patch written as an array, which isArray says is undecided, is not read and is counted
+// there too.
 func readPatches(document map[string]any, result *parseResult) bool {
 	value, present := document["patch"]
 	if !present {
 		return true
 	}
-	var unused any
-	switch typed := value.(type) {
-	case map[string]any:
-		if unused, present = typed["unused"]; !present {
-			return false
-		}
-	case []any:
-		if len(typed) == 0 {
-			return false
-		}
-		unused = typed[0]
-	case []map[string]any:
-		// `[[patch]]` sections: the first element is a table, not an array.
-		return false
-	default:
+	table, isTable := value.(map[string]any)
+	switch {
+	case isArray(value):
+		result.Unchecked++
+		return true
+	case !isTable:
 		return false
 	}
-	patches, isList := tableList(unused)
+	unused, present := table["unused"]
+	if !present {
+		return false
+	}
+	patches, arrays, isList := structList(unused)
 	if !isList {
 		return false
 	}
+	result.Unchecked += arrays
 	for _, patch := range patches {
 		record, readable := readRecord(patch)
 		if !readable || (record.hasSource && !semverVersion(record.version)) {

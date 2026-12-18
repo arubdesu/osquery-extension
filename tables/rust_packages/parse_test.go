@@ -858,37 +858,73 @@ func TestUndecidedSourcesBesideAnother(t *testing.T) {
 	}
 }
 
-// TestPatchAsAnArray: the toml crate hands an array to TomlLockfilePatch's derived visit_seq, so
-// `patch = [[]]` is a patch whose `unused` is the first element, and later elements are not read.
-// An empty array, a first element that is not an array of records, and `[[patch]]` sections are
-// refused.
-func TestPatchAsAnArray(t *testing.T) {
+// TestLockStructsWrittenAsArrays: the toml crate hands an array where Cargo deserializes a
+// derived struct to the struct's visit_seq, which reads the fields by position, so `patch`, an
+// unused patch, `root` and a package record written as an array are undecided: the file is not
+// malformed, the array is counted in values_unchecked, and the packages read are listed. A package
+// record that is not read may be any package, so the format, checksums, replacements and
+// relationships are decided as for a file past the record cap.
+func TestLockStructsWrittenAsArrays(t *testing.T) {
 	const header = "version = 4\n"
 	const packages = "\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"dep\"]\n\n" +
 		"[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n"
+	positional := "[\"u\", \"1.0.0\", \"" + cratesIO + "\", \"" + testChecksum + "\", [], \"none 0.0.0\"]"
 	for name, patch := range map[string]string{
-		"an empty unused list":  "patch = [[]]\n",
-		"an unused patch":       "patch = [[{ name = \"p\", version = \"1.0.0\", source = \"" + cratesIO + "\" }]]\n",
-		"elements not read":     "patch = [[], 1, \"x\"]\n",
-		"the table form, empty": "patch = { unused = [] }\n",
+		"an empty unused list":        "patch = [[]]\n",
+		"an unused patch":             "patch = [[{ name = \"p\", version = \"1.0.0\", source = \"" + cratesIO + "\" }]]\n",
+		"an empty array":              "patch = []\n",
+		"a first element of numbers":  "patch = [[1]]\n",
+		"a first table":               "patch = [{ unused = [] }]\n",
+		"an unused patch as an array": "patch = { unused = [" + positional + "] }\n",
 	} {
 		result := parseText(header + patch + packages)
-		if result.Malformed || len(result.Entries) != 2 || result.Unchecked != 0 {
-			t.Errorf("%s: %+v, want both packages listed", name, result)
+		if result.Malformed || len(result.Entries) != 2 || result.Unchecked != 1 {
+			t.Errorf("%s: %+v, want both packages listed and one value counted", name, result)
 		}
 	}
+	if result := parseText(header + packages + "\n[[patch]]\nunused = []\n"); result.Malformed || result.Unchecked != 1 {
+		t.Errorf("[[patch]] sections: %+v, want one value counted", result)
+	}
+	if result := parseText(header + "patch = { unused = [] }\n" + packages); result.Malformed || result.Unchecked != 0 {
+		t.Errorf("the table form, empty: %+v, want nothing counted", result)
+	}
 	for name, patch := range map[string]string{
-		"an empty array":             "patch = []\n",
-		"a first element of numbers": "patch = [[1]]\n",
-		"a first table":              "patch = [{ unused = [] }]\n",
-		"a version Cargo refuses":    "patch = [[{ name = \"p\", version = \"1\", source = \"" + cratesIO + "\" }]]\n",
+		"a patch of another type": "patch = 1\n",
+		"an unused table":         "patch = { unused = {} }\n",
+		"an unused string":        "patch = { unused = [\"x\"] }\n",
+		"a version Cargo refuses": "patch = { unused = [{ name = \"p\", version = \"1\", source = \"" + cratesIO + "\" }] }\n",
 	} {
 		if result := parseText(header + patch + packages); !result.Malformed {
 			t.Errorf("%s: %+v, want malformed", name, result)
 		}
 	}
-	if result := parseText(header + packages + "\n[[patch]]\nunused = []\n"); !result.Malformed {
-		t.Errorf("[[patch]] sections: %+v, want malformed", result)
+
+	record := "{ name = \"app\", version = \"0.1.0\", dependencies = [\"serde\"] }"
+	for name, text := range map[string]string{
+		"a package record":        header + "package = [" + record + ", " + positional + "]\n",
+		"a [root] record":         header + "root = " + positional + "\npackage = [" + record + "]\n",
+		"a record and no version": "package = [" + record + ", " + positional + "]\n",
+	} {
+		result := parseText(text)
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != 1 {
+			t.Errorf("%s: %+v, want app listed and one value counted", name, result)
+		}
+	}
+	if result := parseText("package = [" + record + ", " + positional + "]\n"); len(result.Entries) != 1 || result.Entries[0].LockfileVersion != "" {
+		t.Errorf("no version: %+v, want no format version", result.Entries)
+	}
+	replacedText := header + "package = [{ name = \"a\", version = \"1.0.0\", source = \"" + cratesIO +
+		"\", replace = \"b 1.0.0\" }, " + positional + "]\n"
+	if result := parseText(replacedText); len(result.Entries) != 0 || result.Dropped != 1 {
+		t.Errorf("a replacement: %+v, want the replaced package dropped", result)
+	}
+	if result := parseText(header + "package = [" + record + ", \"serde\"]\n"); !result.Malformed {
+		t.Errorf("a record of another type: %+v, want malformed", result)
+	}
+	lock, got := related(t, header+"package = ["+record+", "+positional+"]\n", memoryReader(map[string]string{
+		cargoManifestFile: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"}, nil, 100))
+	if lock.related || got["app@0.1.0"] != "/" {
+		t.Errorf("relationships: rows = %v, findings = %v, want none", got, lock.manifestFindings)
 	}
 }
 

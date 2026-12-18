@@ -124,7 +124,7 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 			projectscan.Warning{Code: warnManifestUnresolved})
 	}
 	switch {
-	case manifestFile.Noted || lock.RecordCapReached:
+	case manifestFile.Noted || lock.recordsMissing():
 		return
 	case !manifestFile.manifestPresent:
 		unresolved()
@@ -208,7 +208,7 @@ func relate(lock *parseResult, manifestFile parseResult, reader workspaceReader)
 			}
 			// A manifest with [replace] is not resolved, so a replaced package means the lock file
 			// lags the manifests.
-			if replaced(records[found], index, lock.RecordCapReached) {
+			if replaced(records[found], index, lock.recordsMissing()) {
 				unresolved()
 				return
 			}
