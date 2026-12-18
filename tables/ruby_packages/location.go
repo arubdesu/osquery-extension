@@ -79,7 +79,8 @@ func normalizeSuffix(remote string) string {
 // with each `%` before two hexadecimal digits, as RFC3986_Parser's USERINFO reads it, a host of ASCII letters, digits, `-` and `.`, or a plain IPv6 address in brackets that
 // ipv6Literal accepts, an optional port of one or more digits,
 // and a path of modeledPathChars from a `/`, with each `%` before two hexadecimal digits, which
-// RFC3986_Parser reads as an escape in a path segment, or `file:///` and such a path. Gem::URI
+// RFC3986_Parser reads as an escape in a path segment, then an optional `?` and a query with no
+// `#`, which may follow the authority with no path, or `file:///` and such a path with no query. Gem::URI
 // parses each of them into an absolute URI, with a host for http and https, and raises for none of
 // them. Any other remote is not decided, as Gem::URI raises for some of them by rules this table
 // does not port.
@@ -88,13 +89,20 @@ func gemRemoteModeled(remote string) bool {
 	if !found {
 		return false
 	}
+	// RFC3986_URI's query is every character up to a `#`, and Gem::URI has already refused a
+	// remote with a byte that is not ASCII. No character of user information, host, port or path
+	// is a `?`, so the first one starts the query.
+	rest, query, hasQuery := strings.Cut(rest, "?")
+	if strings.Contains(query, "#") {
+		return false
+	}
 	authority, path, hasPath := strings.Cut(rest, "/")
-	if !hasPath || strings.Trim(path, modeledPathChars) != "" || !plainEscapes(path) {
+	if (!hasPath && !hasQuery) || strings.Trim(path, modeledPathChars) != "" || !plainEscapes(path) {
 		return false
 	}
 	switch scheme {
 	case "file":
-		return authority == ""
+		return authority == "" && !hasQuery
 	case "http", "https":
 	default:
 		return false

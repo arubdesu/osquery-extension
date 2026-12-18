@@ -276,15 +276,14 @@ func TestLayoutsNotRead(t *testing.T) {
 		"a GEM IPvFuture literal":             {"GEM\n  remote: https://[v1.x]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM remote with an empty port":     {"GEM\n  remote: https://gems.example:/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM remote of another scheme":      {"GEM\n  remote: s3://bucket/gems/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM remote with a query":           {"GEM\n  remote: https://gems.example.com/?token=x\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM remote with a query space":     {"GEM\n  remote: https://gems.example/?a b\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM rootless path with brackets":   {"GEM\n  remote: file:/gems[1]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM query with a bad escape":       {"GEM\n  remote: https://gems.example/?%ZZ\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM mailto remote":                 {"GEM\n  remote: mailto:not-an-email\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM ftp remote with no path":       {"GEM\n  remote: ftp:gems\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM ldap remote with a fragment":   {"GEM\n  remote: ldap://ldap.example/dc=example#frag\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM uppercase scheme":              {"GEM\n  remote: HTTPS://gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GEM file remote with a host":       {"GEM\n  remote: file://host/gems/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
+		"a GEM query with a fragment":         {"GEM\n  remote: https://gems.example/?a#b\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
+		"a GEM file remote with a query":      {"GEM\n  remote: file:///gems/?a\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
 		"a GIT mailto remote":                 {"GIT\n  remote: mailto:not-an-email\n  specs:\n\n" + gemSection("    rack (1.0)"), 3},
 		"a GIT ftp host":                      {"GIT\n  remote: ftp:repo.git\n  specs:\n    x (1.0)\n", 3},
 		"a GIT Mailto host":                   {"GIT\n  remote: Mailto:repo.git\n  specs:\n    x (1.0)\n", 3},
@@ -952,7 +951,8 @@ func TestAnIPv6GemRemoteIsRead(t *testing.T) {
 
 // TestGemRemotesWithRFC3986PathAndUserCharactersAreRead: Gem::URI's RFC3986 parser reads every
 // character of SEG in a path, including `@`, `:` and the sub-delimiters, and a `%HH` escape in user
-// information, so normalize_uri accepts these remotes. Each is listed with its host withheld and
+// information, and a query of any characters up to a `#`, with or without a path before it, so
+// normalize_uri accepts these remotes. Each is listed with its host withheld and
 // counted, a credential is counted as dropped, and the file's other sections are listed beside it.
 func TestGemRemotesWithRFC3986PathAndUserCharactersAreRead(t *testing.T) {
 	for remote, wantDropped := range map[string]int{
@@ -961,6 +961,11 @@ func TestGemRemotesWithRFC3986PathAndUserCharactersAreRead(t *testing.T) {
 		"https://build:p%40ss@gems.example/":          1,
 		"https://to%6Ben!$&'()*+,;=:x@gems.example/":  1,
 		"https://build:s3cr%2Ft@gems.example:8443/a/": 1,
+		"https://gems.example.com/?token=x":           0,
+		"https://gems.example/team/?channel=stable":   0,
+		"https://gems.example/?a b":                   0,
+		"https://gems.example/?%ZZ":                   0,
+		"https://gems.example?channel=stable":         0,
 	} {
 		result := parseLockfile([]byte("GEM\n  remote: " + remote + "\n  specs:\n    internal (1.0)\n\n" +
 			"GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n"))
