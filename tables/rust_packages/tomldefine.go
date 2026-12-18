@@ -239,11 +239,26 @@ func (scan *tomlDefinitions) value() (*tomlNode, int, bool) {
 	for end < len(scan.data) && bytes.IndexByte([]byte(" \t\r\n,]}#"), scan.data[end]) < 0 {
 		end++
 	}
-	if end == start {
+	if end == start || tomlOffsetRefused(scan.data[start:end]) {
 		return nil, start, false
 	}
 	scan.pos = end
 	return tomlLeaf, 0, true
+}
+
+// tomlOffsetRefused reports whether a bare value the decoder read as a date and time has an offset
+// that toml_datetime 1.1.1, which Cargo 0.101.0 uses, refuses: an hour past 23 or a minute past
+// 59 (`Datetime::from_str`). The decoder parses the value with Go's time package, which takes an
+// offset hour up to 24 and a minute up to 60, so `+24:00` decodes there.
+func tomlOffsetRefused(token []byte) bool {
+	token = bytes.TrimRight(token, " ")
+	length := len(token)
+	if !tomlDatetime(token) || length < 6 || (token[length-6] != '+' && token[length-6] != '-') ||
+		token[length-3] != ':' {
+		return false
+	}
+	hours, minutes := token[length-5:length-3], token[length-2:]
+	return string(hours) > "23" || string(minutes) > "59"
 }
 
 // defineInline sets a key in an inline table as inline_table.rs's finish_value does, and reports

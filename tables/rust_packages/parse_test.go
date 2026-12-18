@@ -1258,7 +1258,8 @@ func TestAChecksumOnAPackageWithNoSource(t *testing.T) {
 // BTreeMap<String, String> as one entry whose key does not start with `checksum `, so Cargo reads
 // the file and the metadata has no checksum.
 func TestADatetimeInPlaceOfTheMetadataTable(t *testing.T) {
-	for _, value := range []string{"1979-05-27T07:32:00Z", "1979-05-27", "07:32:00", "1979-05-27T07:32:00"} {
+	for _, value := range []string{"1979-05-27T07:32:00Z", "1979-05-27", "07:32:00", "1979-05-27T07:32:00",
+		"1979-05-27T07:32:00+23:59", "1979-05-27 07:32:00.5-23:59  # a comment", "1979-05-27T07:32-00:00"} {
 		result := parseText("version = 4\nmetadata = " + value + "\n\n" + registryPackage("idna", "1.0.3"))
 		idna, listed := entryNamed(result, "idna")
 		if result.Malformed || !listed || result.ChecksumsIgnored || idna.Checksum != testChecksum {
@@ -1267,5 +1268,14 @@ func TestADatetimeInPlaceOfTheMetadataTable(t *testing.T) {
 	}
 	if result := parseText("version = 4\n[metadata]\nother = 1979-05-27\n\n" + registryPackage("idna", "1.0.3")); !result.Malformed {
 		t.Errorf("a date as a metadata value: %+v, want malformed", result)
+	}
+	// toml_datetime refuses an offset hour past 23 or minute past 59, which Go's time package
+	// takes, so Cargo refuses the file.
+	for _, value := range []string{"1979-05-27T07:32:00+24:00", "1979-05-27T07:32:00-24:00",
+		"1979-05-27 07:32:00.5+23:60 ", "1979-05-27T07:32+00:60"} {
+		result := parseText("version = 4\nmetadata = " + value + "\n\n" + registryPackage("idna", "1.0.3"))
+		if !result.Malformed || result.ErrorLine != 2 || len(result.Entries) != 0 {
+			t.Errorf("metadata = %s: %+v, want malformed at line 2", value, result)
+		}
 	}
 }
