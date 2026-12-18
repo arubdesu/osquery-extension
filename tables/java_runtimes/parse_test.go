@@ -8,19 +8,20 @@ import (
 	"testing"
 )
 
-// TestRealReleaseFiles: each copied release file gives the values its vendor build wrote, with
-// nothing unread or dropped. The jlinked Zulu runtime has no JAVA_RUNTIME_VERSION, so its
-// column is empty rather than inferred. The synthetic JDK 8 file is flagged, and its vendor and
-// runtime version are empty.
-func TestRealReleaseFiles(t *testing.T) {
+// TestVendorReleaseFiles: each release file, written in the form a vendor build writes, gives
+// the values in it, with nothing unread or dropped. The jlinked Zulu runtime has no
+// JAVA_RUNTIME_VERSION, so its column is empty rather than inferred. The Temurin file has
+// Adoptium's added keys and mixed CR LF and LF line ends, and the JBR file's keys are unsorted.
+// The JDK 8 file is flagged, and its vendor and runtime version are empty.
+func TestVendorReleaseFiles(t *testing.T) {
 	for dir, want := range map[string]release{
-		"real/zulu-17-macos": {vendor: "Azul Systems, Inc.", vendorVersion: "Zulu17.40+19-CA",
+		"synthetic/zulu-17-macos-jlinked": {vendor: "Azul Systems, Inc.", vendorVersion: "Zulu17.40+19-CA",
 			javaVersion: "17.0.6", osName: "Darwin", osArch: "x86_64"},
-		"real/temurin-17-windows": {vendor: "Eclipse Adoptium", vendorVersion: "Temurin-17.0.13+11",
+		"synthetic/temurin-17-windows": {vendor: "Eclipse Adoptium", vendorVersion: "Temurin-17.0.13+11",
 			javaVersion: "17.0.13", runtimeVersion: "17.0.13+11", osName: "Windows", osArch: "x86_64"},
-		"real/corretto-17-linux": {vendor: "Amazon.com Inc.", vendorVersion: "Corretto-17.0.4.9.1",
+		"synthetic/corretto-17-linux": {vendor: "Amazon.com Inc.", vendorVersion: "Corretto-17.0.4.9.1",
 			javaVersion: "17.0.4.1", osName: "Linux", osArch: "x86_64"},
-		"real/jbr-17-windows": {vendor: "JetBrains s.r.o.", javaVersion: "17.0.11",
+		"synthetic/jbr-17-windows-unsorted": {vendor: "JetBrains s.r.o.", javaVersion: "17.0.11",
 			runtimeVersion: "17.0.11+0--11852314", osName: "Windows", osArch: "x86_64"},
 		"synthetic/openjdk-21-macos": {vendor: "N/A", javaVersion: "21.0.2",
 			runtimeVersion: "21.0.2+13", osName: "Darwin", osArch: "aarch64"},

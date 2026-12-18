@@ -1,0 +1,8 @@
+JAVA_VERSION="17.0.11"
+MODULES="java.base java.datatransfer java.desktop java.logging java.management java.xml jdk.attach jdk.unsupported"
+SOURCE=".:git:555555555555"
+IMPLEMENTOR="JetBrains s.r.o."
+JAVA_RUNTIME_VERSION="17.0.11+0--11852314"
+OS_NAME="Windows"
+OS_ARCH="x86_64"
+LIBC="default"
