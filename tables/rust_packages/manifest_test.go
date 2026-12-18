@@ -1859,6 +1859,7 @@ func TestManifestDatetimesInPlaceOfAStruct(t *testing.T) {
 		pkg + "[target]\n\"x86_64-unknown-linux-gnu\" = 1979-05-27\n": manifestUnresolved,
 		pkg + "[dependencies]\nserde = 1979-05-27\n":                  manifestUnresolved,
 		pkg + "[features]\ndefault = 1979-05-27\n":                    manifestMalformed,
+		"bin = [1979-05-27]\n" + pkg:                                  manifestMalformed,
 		pkg + "[profile]\ndev = 3\n":                                  manifestMalformed,
 	} {
 		if _, verdict := parseManifest([]byte(text)); verdict != want {

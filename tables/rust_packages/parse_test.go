@@ -330,6 +330,15 @@ func TestMetadataChecksums(t *testing.T) {
 	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || !idna.ChecksumUnknown || idna.LockfileVersion != "" {
 		t.Errorf("a format that depends on the workspace: %+v, want checksums unknown", result)
 	}
+	// Cargo keeps ghost's checksum, which makes the file format 2 before the [metadata] keys are
+	// read, so it discards them, or skips ghost, keeps idna's [metadata] checksum and then applies
+	// the newline rule. The file is format 2 either way and idna's checksum is unknown.
+	result = parseText(plain("idna", "1.0.3") + "\n[metadata]\n\"checksum idna 1.0.3 (" + cratesIO + ")\" = \"" +
+		testChecksum + "\"\n[[package]]\nname = \"ghost\"\nversion = \"9.9.9\"\nchecksum = \"x\"\n")
+	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || !idna.ChecksumUnknown ||
+		idna.ChecksumRecorded || idna.LockfileVersion != "2" {
+		t.Errorf("a path package's checksum and the newline rule: %+v, want format 2 and idna's checksum unknown", result)
+	}
 	// A key with no source names a path package when the workspace has it, and nothing otherwise.
 	result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n" +
 		"[metadata]\n\"checksum app 0.1.0\" = \"" + testChecksum + "\"\n\n")
