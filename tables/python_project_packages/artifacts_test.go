@@ -83,6 +83,31 @@ func TestUVArtifactKinds(t *testing.T) {
 		"local index sdist hash":  {`{ registry = "../index" }`, []string{sdist("")}, artifactCase{0, true}},
 		"local index wheel path":  {`{ registry = "../index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{artifactWheel, false}},
 		"local index wheel named": {`{ registry = "../index" }`, []string{wheel(`filename = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		// Only `http://` or `https://` in lowercase is a URL index, and only a value with no
+		// scheme is an index on the disk. uv reads `HTTPS` and a drive letter as paths and `file`
+		// as a URL, which this table does not model, so each is withheld and counted (Grok).
+		"registry HTTPS":       {`{ registry = "HTTPS://pypi.org/simple" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"registry drive":       {`{ registry = "C:/index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"registry file scheme": {`{ registry = "file:///srv/index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"registry git scheme": {`{ registry = "git+https://pypi.org/simple" }`,
+			[]string{pypiWheel}, artifactCase{0, true}},
+		"registry leading space": {`{ registry = " ../index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"registry http":          {`{ registry = "http://pypi.corp.example.com/simple" }`, []string{pypiWheel}, artifactCase{artifactWheel, false}},
+		// A file URL is read only in its simple form: lowercase `http` or `https`, a valid host,
+		// no user information, and no `:` or `@` after the host, which covers uv's ambiguous
+		// credential check (Gemini, Sol).
+		"registry sdist ambiguous credential": {registry, []string{sdist(`url = "https://files.pythonhosted.org/a:b@c/x-1.0.tar.gz", `)},
+			artifactCase{0, true}},
+		"registry wheel ambiguous credential": {registry, []string{wheel(`url = "https://files.pythonhosted.org/a:b@c/x-1.0-py3-none-any.whl", `)},
+			artifactCase{0, true}},
+		"registry wheel fragment credential": {registry, []string{wheel(`url = "https://files.pythonhosted.org/x-1.0-py3-none-any.whl#a:b@c", `)},
+			artifactCase{0, true}},
+		"registry wheel colon": {registry, []string{wheel(`url = "https://files.pythonhosted.org/a:b/x-1.0-py3-none-any.whl", `)},
+			artifactCase{0, true}},
+		"registry wheel HTTPS": {registry, []string{wheel(`url = "HTTPS://files.pythonhosted.org/x-1.0-py3-none-any.whl", `)},
+			artifactCase{0, true}},
+		"registry wheel port": {registry, []string{wheel(`url = "https://files.example.com:8443/x-1.0-py3-none-any.whl", `)},
+			artifactCase{artifactWheel, false}},
 		// A package that is not from a registry has no kinds, and none is counted.
 		"url sdist": {`{ url = "https://files.example.com/x-1.0.tar.gz" }`, []string{sdist("")}, artifactCase{0, false}},
 		"url wheel": {`{ url = "https://files.example.com/x-1.0-py3-none-any.whl" }`,

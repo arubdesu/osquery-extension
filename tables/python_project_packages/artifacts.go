@@ -80,15 +80,53 @@ func uvArchiveKind(path string, backslashSeparates bool) (wheel, sdist, decided 
 // prefix, `.` or `..` component, or byte a percent-decoding or the system's path rules may change.
 var uvPlainFileNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
 
-// uvFileURL reports whether uv 0.13.14 fetches a registry file's `url` without failing, as this
-// table decides it: an absolute `http` or `https` URL that Go's net/url parses, with a host
-// validHost accepts and no user information. uv reads any string as the `url` and parses it only
-// when it fetches the file (`UrlString::to_url` in crates/uv-distribution-types/src/file.rs),
-// which fails on a relative or malformed URL (`ToUrlError::InvalidAbsolute`).
+// uvFileURL reports whether a registry file's `url` is in the one simple form this table reads
+// as a file uv 0.13.14 fetches: `http://` or `https://` in lowercase, then a host validHost
+// accepts with no user information, and no `:` or `@` anywhere after the host. uv reads any
+// string as the `url` and parses it only when it fetches the file (`UrlString::to_url` in
+// crates/uv-distribution-types/src/file.rs), which fails on a relative or malformed URL
+// (`ToUrlError::InvalidAbsolute`) and on a `:` followed later by `@` in the path or fragment,
+// which `SafeUrl` reads as an ambiguous credential (crates/uv-redacted/src/lib.rs). Every other
+// form is not decided, even one uv fetches, rather than modeled.
 func uvFileURL(location string) bool {
+	rest, found := strings.CutPrefix(location, "https://")
+	if !found {
+		rest, found = strings.CutPrefix(location, "http://")
+	}
+	if !found {
+		return false
+	}
+	host := strings.IndexAny(rest, "/?#")
+	if host < 0 {
+		host = len(rest)
+	}
+	if strings.ContainsAny(rest[host:], ":@") {
+		return false
+	}
 	parsed, err := url.Parse(location)
-	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") &&
-		parsed.Opaque == "" && parsed.User == nil && validHost(parsed.Host)
+	return err == nil && parsed.Opaque == "" && parsed.User == nil && validHost(parsed.Host)
+}
+
+// uvRegistryForm reads a registry source for its artifact kinds, as uv 0.13.14 reads it
+// (`RegistrySourceWire`, with `split_scheme` and `Scheme::parse` in crates/uv-pep508/src/
+// verbatim_url.rs), and reports whether this table decides it. A value that starts with `http://`
+// or `https://` in lowercase is a URL index. A value with no scheme `split_scheme` finds, and no
+// control character or space at either end, which uv trims before it looks, is an index on the
+// disk. Every other value is not decided: another scheme `Scheme::parse` knows, such as `file` or
+// `git+https`, which uv reads as a URL index this table does not model, and a scheme it does not
+// know, such as `HTTPS` or a Windows drive letter, which uv reads as a path.
+func uvRegistryForm(value string) (urlIndex, decided bool) {
+	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
+		return true, true
+	}
+	if value == "" || value[0] <= ' ' || value[len(value)-1] <= ' ' {
+		return false, false
+	}
+	letters := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	scheme, _, found := strings.Cut(value, ":")
+	hasScheme := found && scheme != "" && strings.ContainsRune(letters, rune(scheme[0])) &&
+		strings.Trim(scheme, letters+"0123456789+-.") == ""
+	return false, !hasScheme
 }
 
 // uvExtractedSdist reports whether uv 0.13.14 extracts a source archive with a plain name, which
@@ -132,15 +170,18 @@ func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
 // is decided, as uv 0.13.14 installs it (`Package::to_dist`, `Wheel::to_registry_wheel` and
 // `Package::to_source_dist` in crates/uv-lock/src/lock/mod.rs). uv takes the best matching wheel,
 // after reading every wheel's location, which from a URL index is its `url` and from an index on
-// the disk its `url` or `path`, and fails on a wheel without one or with a `url` uvFileURL does
-// not accept. Otherwise it builds the `sdist` entry, whose file name must have a source archive's
-// extension uv extracts (uvExtractedSdist). A wheel without the location its index needs, and an
-// `sdist` entry whose file name this table does not decide as a source archive uv extracts, leave
-// the kinds not decided. uv refuses the file over a wheel whose name is not a
-// wheel's, so each listed wheel is one.
+// the disk its `url` or `path`, and fails on a wheel without one or with a malformed `url`.
+// Otherwise it builds the `sdist` entry, whose file name must have a source archive's extension uv
+// extracts (uvExtractedSdist). A wheel without the location its index needs or with a `url`
+// uvFileURL does not accept, and an `sdist` entry whose file name this table does not decide as a source archive uv extracts, leave
+// the kinds not decided, as does a registry source uvRegistryForm does not decide. uv refuses
+// the file over a wheel whose name is not a wheel's, so each listed wheel is one.
 func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string]any) (
 	artifactKinds, bool) {
-	urlIndex := uvRegistryURL(index)
+	urlIndex, decided := uvRegistryForm(index)
+	if !decided {
+		return 0, false
+	}
 	for _, wheel := range wheels {
 		location, hasURL := wheel["url"].(string)
 		_, hasPath := wheel["path"].(string)
