@@ -998,3 +998,42 @@ func TestTheMainCodexConfigIsReadOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestACancellationDuringTheLastProjectReadIsReported: a query cancelled while the only trusted
+// Codex project's config is read keeps that project's server and reports one
+// cancelled_during_home row. Each budget check is made the point of cancellation in turn, and
+// some point lists the server, so the read had begun, and also reports the stop.
+func TestACancellationDuringTheLastProjectReadIsReported(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "svc")
+	testutil.WriteFile(t, filepath.Join(project, ".codex", "config.toml"),
+		"[mcp_servers.x]\ncommand = \"npx\"\n")
+	testutil.WriteFile(t, filepath.Join(home, ".codex", "config.toml"),
+		"[projects."+strconv.Quote(project)+"]\ntrust_level = \"trusted\"\n")
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	reported := false
+	for point := range counter.calls {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		listed, stops := false, 0
+		for _, row := range rows {
+			if row.rawName == "x" {
+				listed = true
+			}
+			if row.Warning.Code == warnCancelledInHome {
+				stops++
+			}
+		}
+		if stops != 1 {
+			t.Errorf("cancelled at budget check %d of %d: %d cancelled_during_home rows, want one",
+				point, counter.calls, stops)
+		}
+		reported = reported || listed
+	}
+	if !reported {
+		t.Error("no cancellation after the project's config was read reported the stop")
+	}
+}

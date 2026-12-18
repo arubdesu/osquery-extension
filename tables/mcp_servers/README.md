@@ -454,6 +454,8 @@ Positional, not hashed. A server name is short and drawn from a small vocabulary
 
 An account the budget never reached says so under its own name rather than stopping quietly, because a user who was never scanned and a user with no MCP configuration are otherwise the same empty answer.
 
+The budget is checked before each read, and once more after the last project read of pass 5, the last read of the scan, so a query cancelled, or a deadline passed, during an account's final read is a `cancelled_during_home` or `budget_exhausted_during_home` row rather than an account that reads as fully scanned. The servers that read listed are kept. A stop the VS Code workspace pass already reported is one row.
+
 The name is now a misnomer: nothing walks. It is kept because it is a documented environment variable an operator may already have set.
 
 ## Size caps

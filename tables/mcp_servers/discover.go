@@ -1365,7 +1365,10 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			}
 		}
 	}
-	return append(out, aggregatedRefusals(user, home, refusals)...), false
+	// Checked once more after the last read, as pass 1 is: a query cancelled, or a deadline
+	// passed, during the final project's read would otherwise end with nothing saying so. The
+	// caller reports one stop when the workspace pass already reported it.
+	return append(out, aggregatedRefusals(user, home, refusals)...), !fsscan.BudgetRemains(ctx, deadline)
 }
 
 // declaresServers reports whether rows hold a server rather than only diagnostics.
