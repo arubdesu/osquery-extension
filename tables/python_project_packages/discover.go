@@ -1,8 +1,10 @@
 package python_project_packages
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -153,7 +155,8 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // differently and the setting is not known, and the
 // selected listing's truncation, dropped entries and dropped values are diagnostic rows that mark
 // its rows incomplete, as a finding would. A
-// Pipfile that could not be parsed is a diagnostic row of its own when it withheld a host or another value. A
+// Pipfile that could not be parsed is a diagnostic row of its own when the setting it would give
+// changes any row or finding. A
 // Pipfile the scan could not read has its finding from the scan, and a missing one has none.
 func buildRows(_ devclients.Project, files []parseResult) []row {
 	var rows, notes []row
@@ -190,12 +193,9 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 			selected.DroppedValues += withheld
 		}
 		// The Pipfile would give the listing with the setting off or on, so it is reported when
-		// either of those differs from the listing reported in its place.
+		// either of those differs from the listing reported in its place in any row or finding.
 		if warning, refused := refusal[setting]; refused && file.SearchAll != nil &&
-			(pipenvSourcesDiffer(file.Entries, file.SearchAll.Entries) ||
-				file.DroppedValues != file.SearchAll.DroppedValues ||
-				pipenvSourcesDiffer(file.Entries, selected.Entries) ||
-				file.DroppedValues != selected.DroppedValues) {
+			(pipenvListingsDiffer(file, *file.SearchAll) || pipenvListingsDiffer(file, selected)) {
 			notes = append(notes, row{SourceFile: pipfileFile, Warning: warning})
 		}
 		file = selected
@@ -215,20 +215,53 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 	return append(rows, notes...)
 }
 
-// pipenvSourcesDiffer reports whether a Pipfile.lock's packages have another kind or host when the
-// Pipfile sets `install_search_all_sources`. Each package version is compared by the kinds and
-// hosts it has in each listing, as a setting that makes two packages one row, or one two, while
-// their kind and host stay the same changes no reported source.
-func pipenvSourcesDiffer(off, on []lockEntry) bool {
-	// sources maps each name and version to the set of kind and host pairs its rows have.
-	sources := func(entries []lockEntry) map[[4]string]struct{} {
-		set := make(map[[4]string]struct{}, len(entries))
-		for _, entry := range entries {
-			set[[4]string{entry.Name, entry.Version, entry.Kind, entry.Host}] = struct{}{}
-		}
-		return set
+// pipenvListingsDiffer reports whether two listings of a Pipfile.lock report anything
+// differently: a row's name, version, kind, host, dependency type, groups or hashes, how many rows
+// there are, or the truncation, dropped entries and dropped values. Rows are compared as a
+// multiset, so a setting that only moves a kind or a hash list from one row of a package to
+// another still differs.
+func pipenvListingsDiffer(first, second parseResult) bool {
+	if first.DroppedValues != second.DroppedValues || first.Dropped != second.Dropped ||
+		first.Truncated != second.Truncated || first.RecordCapReached != second.RecordCapReached ||
+		first.Unchecked != second.Unchecked || len(first.Entries) != len(second.Entries) {
+		return true
 	}
-	return !maps.Equal(sources(off), sources(on))
+	// rows counts each row by everything it reports.
+	rows := make(map[string]int, len(first.Entries))
+	for _, entry := range first.Entries {
+		rows[pipenvRowText(entry)]++
+	}
+	for _, entry := range second.Entries {
+		text := pipenvRowText(entry)
+		if rows[text] == 0 {
+			return true
+		}
+		rows[text]--
+	}
+	return false
+}
+
+// pipenvRowText is everything a Pipfile.lock row reports, each part length-prefixed.
+func pipenvRowText(entry lockEntry) string {
+	var built strings.Builder
+	write := func(part string) { fmt.Fprintf(&built, "%d:%s", len(part), part) }
+	write(entry.Name)
+	write(entry.Version)
+	write(entry.Kind)
+	write(entry.Host)
+	write(entry.DependencyType)
+	write(entry.Relationship)
+	write(strconv.FormatBool(entry.HashesRecorded))
+	write(strconv.Itoa(int(entry.ArtifactKinds)))
+	write(strconv.Itoa(len(entry.Groups)))
+	for _, group := range entry.Groups {
+		write(group)
+	}
+	write(strconv.Itoa(len(entry.Hashes)))
+	for _, hash := range entry.Hashes {
+		write(hash)
+	}
+	return built.String()
 }
 
 // pipenvWithholdUnsettled returns a listing for an unknown setting with the dependency type and

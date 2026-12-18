@@ -4363,3 +4363,43 @@ func TestPoetryAmbiguousLongVersionCost(t *testing.T) {
 	}
 	t.Logf("allocated %d KiB for a %d KiB file", allocated>>10, len(data)>>10)
 }
+
+// TestPipenvRefusedPipfileRowPairing: an unusable Pipfile is reported when the setting moves a
+// kind from one row to another, or ends a truncation, while the set of name, version, kind and
+// host pairs and the dropped-value counts stay the same (Gemini).
+func TestPipenvRefusedPipfileRowPairing(t *testing.T) {
+	hash := "sha512:" + strings.Repeat("ab", 64)
+	paired := `{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+		`{"name": "a", "url": "file://user:pass@/srv/a"}]}, ` +
+		`"default": {"demo": {"version": "==1.0", "index": "a"}}, ` +
+		`"develop": {"demo": {"version": "==1.0", "index": "missing", "hashes": ["` + hash + `"]}}, ` +
+		`"custom": {"demo": {"version": "==1.0", "file": ""}}}`
+	var truncated strings.Builder
+	truncated.WriteString(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+		`{"name": "a", "url": "file:///srv/a"}]}, "bad 1": {"demo": {"version": "==1.0", "index": "a"}}, ` +
+		`"default": {`)
+	for index := range maxEntriesPerFile - 1 {
+		if index > 0 {
+			truncated.WriteString(", ")
+		}
+		fmt.Fprintf(&truncated, `"p%d": {"version": "==1.0", "index": "a"}`, index)
+	}
+	truncated.WriteString(`}, "develop": {"demo": {"version": "==1.0", "index": "missing"}}}`)
+	for name, data := range map[string]string{"paired": paired, "truncated": truncated.String()} {
+		lock := parsePipenv([]byte(data))
+		if lock.SearchAll == nil {
+			t.Fatalf("%s: no listing with the setting on", name)
+		}
+		files := make([]parseResult, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = lock
+		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
+		var unusable bool
+		for _, built := range buildRows(devclients.Project{}, files) {
+			unusable = unusable || (built.SourceFile == pipfileFile &&
+				built.Warning.Code == projectscan.WarnSourceUnusable)
+		}
+		if !unusable {
+			t.Errorf("%s: no source_unusable row for the Pipfile", name)
+		}
+	}
+}
