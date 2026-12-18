@@ -154,8 +154,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"absolute paths, so those environments are not read",
 	warnEnvironmentsUndecided: "~/.conda/environments.txt records lines that conda and " +
 		"micromamba read as different prefixes, as conda removes Unicode white space from a " +
-		"line's ends and ends a line at a lone carriage return and micromamba does neither, so " +
-		"this table does not choose a reading and those environments are not read from it",
+		"line's ends and ends a line at a lone carriage return and micromamba does neither, or " +
+		"that are not UTF-8, which conda reads with the locale's encoding and micromamba as " +
+		"bytes, so this table does not choose a reading and those environments are not read from it",
 	warnEnvironmentElsewhere: "this conda environment is stored with a cloud storage provider, " +
 		"or on a network or userspace filesystem unlike this account's home, and was not read, " +
 		"so its packages are not listed",

@@ -2378,6 +2378,21 @@ func TestAListLineCondaAndMicromambaReadDifferentlyIsNotRead(t *testing.T) {
 	}
 }
 
+// TestAListLineThatIsNotUTF8SaysSo: a line that is not UTF-8 is counted in
+// conda_environments_undecided, and the finding's sentence names that reason too, not only the
+// white space and line ends conda and micromamba read differently.
+func TestAListLineThatIsNotUTF8SaysSo(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".conda", "environments.txt"),
+		filepath.Join(home, "work")+"/\xffenv\n")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "that are not UTF-8") ||
+		!strings.Contains(got[0], "[count=1]") {
+		t.Errorf("warnings %q, want the line counted with a sentence naming UTF-8", got)
+	}
+}
+
 // writeChannelRecord writes a record for name 1-0 in metaDir that states channel.
 func writeChannelRecord(t *testing.T, metaDir, name, channel string) {
 	t.Helper()
