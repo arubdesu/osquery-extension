@@ -531,7 +531,7 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 }
 
 // unescape applies the backslash escapes of Regex.Unescape, \uXXXX, \xXX, an octal escape of one
-// to three digits, the control escapes such as \n and \cJ, and a backslash before another
+// to three digits, the control escapes such as \n, \cJ and \c\, and a backslash before another
 // character, for the credential check only. A control character can end a URL parameter.
 func unescape(value []byte) string {
 	var out strings.Builder
@@ -546,7 +546,10 @@ func unescape(value []byte) string {
 			out.WriteByte(control)
 			continue
 		}
-		if value[index] == 'c' && index+1 < len(value) && isLetter(value[index+1]) {
+		// RegexParser.ScanControl takes any character from @ to _ or from a to z after \c, so
+		// \c\ is 0x1C and the backslash after the c starts no other escape.
+		if value[index] == 'c' && index+1 < len(value) &&
+			(value[index+1] >= '@' && value[index+1] <= '_' || value[index+1] >= 'a' && value[index+1] <= 'z') {
 			index++
 			out.WriteByte(value[index]&^0x20 - '@')
 			continue
