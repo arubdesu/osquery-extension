@@ -911,6 +911,10 @@ func TestUnreadableYAML(t *testing.T) {
 		"question mark in a flow URL":   {flowHook("args: [https://example.com/?a=b]"), want{1, 4}},
 		"colon before a bracket":        {flowHook("x:[1]"), want{1, 4}},
 		"escaped slash after a comment": {"# a\\/b\n" + hook("a") + "    files: \"^src\\/\"\n", want{1, 7}},
+		// Round 21: a `:` directly after a quoted key is a value indicator in all three loaders,
+		// so it is not rewritten, and a quote after it starts the value.
+		"escape after a quoted key's bracket": {strings.Replace(local, "language: python", "language: system\n    first: {\"d\":[1]}\n    second: \"b\\/c\"", 1), want{1, 9}},
+		"JSON value with a query and escape":  {`{"repos":[{"repo":"local","hooks":[{"id":"h1","name":"n","entry":"https://example.com/?x=1\/2","language":"system"}]}]}` + "\n", want{1, 1}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -955,6 +959,7 @@ func TestUnreadableYAML(t *testing.T) {
 		"tag comma and apostrophe escape": {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", malformed},
 		"bang in a comment, bad flow":     {"# note !, todo\nrepos: [\n", malformed},
 		"duplicate anchor and a tab":      {"a: &x 1\nb: &x\t2\n" + local, malformed},
+		"tab in an unclosed JSON value":   {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\":\"a\tb\"}]}\n", malformed},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		ok := result.UnreadableYAML == 0

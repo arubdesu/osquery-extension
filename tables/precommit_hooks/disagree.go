@@ -26,7 +26,8 @@ import (
 // are found from yaml.v3's nodes (quotedSpans), and any node yaml.v3 gives a tag is withheld too,
 // as is a flow plain scalar ending with `:` or a block scalar header followed by `#`
 // (scalarDisagreements). When yaml.v3 refuses the file, a quoted scalar is taken to start at a
-// quote after white space, a line break, `[`, `{` or `,`, and the file is then checked for text
+// quote after white space, a line break, `[`, `{` or `,`, or after a `:` directly after a quoted
+// scalar, and the file is then checked for text
 // yaml.v3 refuses and one of PyYAML's loaders reads (refusalDisagreement).
 //
 // The scan is one pass over the text. A comment is a `#` at the start of a line or after white
@@ -68,7 +69,8 @@ func directiveLines(data []byte) (count, line int) {
 // unreadableText returns the number of tags and tabs outside comments and the quoted spans in
 // data, and the line of the first, or 0 and 0. A plain span is checked for tabs only, as a `!`
 // after its first character is text. When detect is set, spans is ignored and a quote after white
-// space, a line break, `[`, `{` or `,` starts a quoted scalar.
+// space, a line break, `[`, `{` or `,`, or after a `:` that directly follows a quoted scalar,
+// starts a quoted scalar (quoteStart).
 func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 	first := -1
 	mark := func(offset int) {
@@ -76,8 +78,9 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 			first = offset
 		}
 	}
-	// blank is set after white space or a line break, and opener where a tag can start.
-	blank, opener := true, true
+	// blank is set after white space or a line break, and opener where a tag can start. closed is
+	// the offset after the last quoted scalar.
+	blank, opener, closed := true, true, -1
 	for offset := 0; offset < len(data); {
 		for !detect && len(spans) > 0 && spans[0].start < offset {
 			spans = spans[1:]
@@ -111,9 +114,9 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 				offset = len(data)
 			}
 			continue
-		case detect && (char == '\'' || char == '"') && (blank || prevFlowStart(data, offset)):
+		case detect && (char == '\'' || char == '"') && quoteStart(data, offset, blank, closed):
 			offset = quoteEnd(data, offset)
-			blank, opener = false, false
+			blank, opener, closed = false, false, offset
 			continue
 		case char == '\t', char == '!' && opener:
 			mark(offset)
@@ -128,9 +131,18 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 	return count, lineOf(data, first)
 }
 
-// prevFlowStart reports whether the character before offset is `[`, `{` or `,`.
-func prevFlowStart(data []byte, offset int) bool {
-	return offset > 0 && strings.IndexByte("[{,", data[offset-1]) >= 0
+// quoteStart reports whether a quote at offset starts a quoted scalar when yaml.v3 refused the
+// file: after white space or a line break, which blank is set for, or `[`, `{` or `,`, or after a
+// `:` directly after a quoted scalar, which ended at closed. In a flow collection such as
+// `{"entry":"x"}`, all three loaders read a `:` as a value indicator, so the quote after it starts
+// the value. Outside one, `"a":"x"` is refused by all three, as a `:` there needs white space
+// after it.
+func quoteStart(data []byte, offset int, blank bool, closed int) bool {
+	if blank || offset == 0 {
+		return blank
+	}
+	previous := data[offset-1]
+	return strings.IndexByte("[{,", previous) >= 0 || (previous == ':' && closed == offset-1)
 }
 
 // quoteEnd returns the offset after the quoted scalar whose opening quote is at start, or the
@@ -331,12 +343,17 @@ func refusalDisagreement(data []byte) (count, line int) {
 // flowMarks returns the offsets of each `?` and of each `:` refusalDisagreement rewrites, both
 // outside regions and inside a flow collection, in order. A `[` or `{` outside regions opens a
 // flow collection when it is at the start of the file or after white space, a line break, `[`,
-// `{`, `,` or `:`, or is already inside one, and a `]` or `}` inside one closes it.
+// `{`, `,` or `:`, or is already inside one, and a `]` or `}` inside one closes it. A `:` directly
+// after a quoted scalar, as in `{"d":[1]}`, is not rewritten, as all three loaders read it as a
+// value indicator.
 func flowMarks(data []byte, regions []region) (marks, colons []int) {
-	depth, opener := 0, true
+	depth, opener, closed := 0, true, -1
 	for offset := 0; offset < len(data); {
 		if len(regions) > 0 && regions[0].start == offset {
 			offset, opener = regions[0].end, false
+			if !regions[0].comment {
+				closed = offset
+			}
 			regions = regions[1:]
 			continue
 		}
@@ -351,7 +368,7 @@ func flowMarks(data []byte, regions []region) (marks, colons []int) {
 			depth--
 		case char == '?' && depth > 0 && !opener:
 			marks = append(marks, offset)
-		case char == ':' && depth > 0 && offset+1 < len(data) &&
+		case char == ':' && depth > 0 && offset != closed && offset+1 < len(data) &&
 			(data[offset+1] == '[' || data[offset+1] == '{'):
 			colons = append(colons, offset)
 		}
@@ -372,7 +389,7 @@ type region struct {
 // finds them when detect is set.
 func textRegions(data []byte) []region {
 	var regions []region
-	blank := true
+	blank, closed := true, -1
 	for offset := 0; offset < len(data); {
 		char, size := rune(data[offset]), 1
 		if char >= utf8.RuneSelf {
@@ -388,10 +405,10 @@ func textRegions(data []byte) []region {
 			regions = append(regions, region{start: offset, end: end, comment: true})
 			offset = end
 			continue
-		case (char == '\'' || char == '"') && (blank || prevFlowStart(data, offset)):
+		case (char == '\'' || char == '"') && quoteStart(data, offset, blank, closed):
 			end := quoteEnd(data, offset)
 			regions = append(regions, region{start: offset, end: end, double: char == '"'})
-			offset, blank = end, false
+			offset, blank, closed = end, false, end
 			continue
 		}
 		blank = char == ' ' || char == '\t'
