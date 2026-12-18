@@ -584,7 +584,9 @@ func TestOnlyInventoryLinksAreReported(t *testing.T) {
 		}
 	}
 	// A constraint naming a clone and not the store keeps the store's warning, under the clone's
-	// directory, and one naming the store as well keeps it once, under the store.
+	// directory, a linked clone's included, and one naming the store as well keeps it once, under
+	// the store.
+	linked := filepath.Join(store, "repocccccccc")
 	linksWarning := " 0 " + warnSentences[warnCacheLinks] + " [count=1]"
 	for name, testCase := range map[string]struct {
 		paths []string
@@ -592,6 +594,7 @@ func TestOnlyInventoryLinksAreReported(t *testing.T) {
 	}{
 		"clone":           {[]string{tracked}, []string{tracked + linksWarning, tracked + "python 1 "}},
 		"clone and store": {[]string{tracked, store}, []string{store + linksWarning, tracked + "python 1 "}},
+		"linked clone":    {[]string{linked}, []string{linked + linksWarning}},
 	} {
 		var got []string
 		for _, r := range run(t, roster(map[string]string{"alice": home}), onPath(testCase.paths...)) {

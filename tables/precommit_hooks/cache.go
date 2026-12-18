@@ -118,7 +118,7 @@ var anyVersion = map[string]bool{
 // about a clone, a finding included, has the clone's directory as its ProjectPath, so the scan's
 // row and output caps apply to each clone on its own, and a finding about the store has the
 // store's directory, or, under a project_path constraint that names a clone and not the store,
-// each named clone's directory. The store is listed to learn the clones' names, which pre-commit chooses at
+// each named clone's directory, a link named as a clone included. The store is listed to learn the clones' names, which pre-commit chooses at
 // random, and a clone a project_path constraint does not name is not opened. The store, each
 // clone and each environment directory get the storage checks a project's directory gets before
 // anything in them is listed or read. It calls scope.Continue before each of those checks, and
@@ -167,8 +167,18 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 	}
 	var rows []row
 	// A project_path constraint that names a clone and not the store would drop the store's
-	// warnings, so each clone read then gets a copy with its own directory as ProjectPath.
+	// warnings, so each clone read then gets a copy with its own directory as ProjectPath, and so
+	// does each link named as a clone that the constraint names, which is not read.
 	storeNamed := scope.Wanted(store)
+	for _, name := range linkNames {
+		linked := filepath.Join(store, name)
+		if storeNamed || !cloneNameRe.MatchString(name) || !scope.Wanted(linked) {
+			continue
+		}
+		for _, warning := range storeWarnings {
+			rows = append(rows, row{ProjectPath: linked, Warning: warning})
+		}
+	}
 	if storeNamed {
 		for _, warning := range storeWarnings {
 			rows = append(rows, row{ProjectPath: store, Warning: warning})
