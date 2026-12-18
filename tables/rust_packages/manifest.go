@@ -705,9 +705,12 @@ type memberFinder struct {
 	// manifests is each member directory's manifest, stored before its path dependencies are
 	// followed.
 	manifests map[string]cargoManifest
-	listings  int
-	verdict   manifestVerdict
-	stopped   bool
+	// reads counts the member manifests read, which the root's is not, so the cap is the same
+	// whether or not a member's path dependency reaches the root before the last member.
+	reads    int
+	listings int
+	verdict  manifestVerdict
+	stopped  bool
 	// excludes and memberPrefixes are the exclude and members entries, globWork the glob steps
 	// taken, and lookups the entries excluded looked up.
 	excludes, memberPrefixes map[string]bool
@@ -789,7 +792,8 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 	finder.seen[dir] = true
 	manifest := finder.root
 	if dir != "." {
-		if len(finder.seen) > maxMembers {
+		finder.reads++
+		if finder.reads > maxMembers {
 			finder.verdict = manifestUnresolved
 			return false
 		}

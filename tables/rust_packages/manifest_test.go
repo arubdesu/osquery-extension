@@ -1817,3 +1817,24 @@ func TestAPathRecordOfAMemberIsNotResolved(t *testing.T) {
 		t.Errorf("related = %v, rows = %v, findings = %v, want unresolved", lock.related, got, lock.manifestFindings)
 	}
 }
+
+// TestTheMemberCapCountsMemberManifests: maxMembers member manifests are read whether or not the
+// first member's path dependency on the root package marks the root as seen before the last
+// member, and one more is unresolved.
+func TestTheMemberCapCountsMemberManifests(t *testing.T) {
+	for _, count := range []int{maxMembers, maxMembers + 1} {
+		files := map[string]string{}
+		for index := range count {
+			manifest := fmt.Sprintf("[package]\nname = \"m%03d\"\nversion = \"0.1.0\"\n", index)
+			if index == 0 {
+				manifest += "[dependencies]\napp = { path = \"../..\" }\n"
+			}
+			files[fmt.Sprintf("crates/m%03d/Cargo.toml", index)] = manifest
+		}
+		root, _ := parseManifest([]byte("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[workspace]\nmembers = [\"crates/*\"]\n"))
+		found := findMembers(root, memoryReader(files, nil, 1000))
+		if want := count == maxMembers; (found.verdict == manifestRead) != want || want && len(found.members) != count+1 {
+			t.Errorf("%d members: verdict %v, %d members found, want read %v", count, found.verdict, len(found.members), want)
+		}
+	}
+}
