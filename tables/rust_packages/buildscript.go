@@ -217,19 +217,34 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs []string, name, ve
 // budget is checked again between the directory probe and the open of `.cargo-ok`, as
 // extractedBuildVerdict checks it, and stopped reports that it ran out there.
 func copyStillAbsent(scope projectscan.ProjectScope, base string) (absent, stopped bool) {
-	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, base)); storage {
-	case fsscan.ClassAbsent:
+	switch absent, readable := extractionStorage(scope, base); {
+	case absent:
 		return true, false
-	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem, fsscan.ClassCloudPlaceholder:
-		if storage != scope.Storage || storage == fsscan.ClassCloudPlaceholder {
-			return false, false
-		}
+	case !readable:
+		return false, false
 	}
 	if !scope.Continue() {
 		return false, true
 	}
 	_, err := markerIdentity(scope.Home, base)
 	return fsscan.ClassifyError(err) == fsscan.ClassAbsent, false
+}
+
+// extractionStorage probes an extraction directory, relative to the home, before any file in it is
+// opened. It reports absent when there is no directory, and readable only when the probe succeeds
+// or finds the network or userspace filesystem the home is on. Any other result, a cloud
+// placeholder, other storage, or a probe that fails without establishing the storage, such as an
+// I/O error or a denial, is neither, so the copy is not opened and establishes nothing.
+func extractionStorage(scope projectscan.ProjectScope, base string) (absent, readable bool) {
+	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, base)); storage {
+	case fsscan.ClassAbsent:
+		return true, false
+	case fsscan.ClassNone:
+		return false, true
+	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
+		return false, storage == scope.Storage
+	}
+	return false, false
 }
 
 // extractionBase is the directory, relative to the home, Cargo extracts a package of the registry
@@ -255,13 +270,11 @@ func extractedBuildVerdict(scope projectscan.ProjectScope, dir, name, version st
 	// The directory is probed before any file in it is opened, as a mount inside .cargo is not
 	// one the probe of .cargo sees: on a network or userspace filesystem the home is not on, the
 	// copy is not read and establishes nothing.
-	switch storage := fsscan.ClassifyError(seams.ProbeProject(scope.Home, base)); storage {
-	case fsscan.ClassAbsent:
+	switch absent, readable := extractionStorage(scope, base); {
+	case absent:
 		return buildUnknown, nil, false, false
-	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem, fsscan.ClassCloudPlaceholder:
-		if storage != scope.Storage || storage == fsscan.ClassCloudPlaceholder {
-			return buildUnknown, nil, true, false
-		}
+	case !readable:
+		return buildUnknown, nil, true, false
 	}
 	if !scope.Continue() {
 		return buildUnknown, nil, true, true

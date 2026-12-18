@@ -3,7 +3,9 @@ package rust_packages
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -724,6 +726,45 @@ func TestAnExtractionOnOtherStorageIsNotRead(t *testing.T) {
 			len(lock.manifestFindings) != map[bool]int{true: 0, false: 1}[read] {
 			t.Errorf("home storage %q: opened %v, entry = %+v, findings = %v, want read %v", storage, opened,
 				entry, lock.manifestFindings, read)
+		}
+	}
+}
+
+// TestAnInconclusiveExtractionProbeWithholds: a package directory whose probe fails without
+// establishing its storage, by an I/O error, a denial or a refused origin, has no `.cargo-ok`
+// opened, so a copy that would give a verdict is withheld and counted, and a copy found absent
+// earlier whose second probe fails is not taken as still absent.
+func TestAnInconclusiveExtractionProbeWithholds(t *testing.T) {
+	gitBase := extractionBase(cratesIOSourceDirs[1], "demo", "1.0.0")
+	sparseBase := extractionBase(cratesIOSourceDirs[0], "demo", "1.0.0")
+	for _, failure := range []error{errors.New("probe failed"), fs.ErrPermission, fsscan.ErrUnsupportedOrigin} {
+		for _, copyProbed := range []string{"read", "absent"} {
+			home := t.TempDir()
+			extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, map[string]string{
+				cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+			saved := seams
+			sparseProbes := 0
+			seams.ProbeProject = func(base, rel string) error {
+				switch {
+				case copyProbed == "read" && rel == gitBase:
+					return failure
+				case copyProbed == "absent" && rel == sparseBase:
+					// The first probe finds the sparse copy absent, and the one before the verdict
+					// fails.
+					if sparseProbes++; sparseProbes > 1 {
+						return failure
+					}
+				}
+				return saved.ProbeProject(base, rel)
+			}
+			lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+			readBuildManifests(testScope(home, 100), &lock)
+			seams = saved
+			entry := lock.Entries[0]
+			if entry.BuildKnown || !entry.buildWithheld || len(lock.manifestFindings) != 1 {
+				t.Errorf("%v on the %s copy: entry = %+v, findings = %v, want withheld and counted", failure,
+					copyProbed, entry, lock.manifestFindings)
+			}
 		}
 	}
 }
