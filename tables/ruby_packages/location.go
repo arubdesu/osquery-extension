@@ -75,8 +75,8 @@ func normalizeSuffix(remote string) string {
 
 // gemRemoteModeled reports whether a GEM remote, as normalize_uri parses it after
 // normalizeSuffix, is in the small set of forms this table reads without porting Gem::URI: a
-// lowercase `http://` or `https://`, optional user information of plainUserChars and `:` before
-// one `@`, a host of ASCII letters, digits, `-` and `.`, or a plain IPv6 address in brackets that
+// lowercase `http://` or `https://`, optional user information of modeledUserChars before one `@`,
+// with each `%` before two hexadecimal digits, as RFC3986_Parser's USERINFO reads it, a host of ASCII letters, digits, `-` and `.`, or a plain IPv6 address in brackets that
 // ipv6Literal accepts, an optional port of one or more digits,
 // and a path of modeledPathChars from a `/`, with each `%` before two hexadecimal digits, which
 // RFC3986_Parser reads as an escape in a path segment, or `file:///` and such a path. Gem::URI
@@ -100,7 +100,7 @@ func gemRemoteModeled(remote string) bool {
 		return false
 	}
 	if userinfo, after, hasUser := strings.Cut(authority, "@"); hasUser {
-		if strings.Trim(userinfo, plainUserChars+":") != "" {
+		if strings.Trim(userinfo, modeledUserChars) != "" || !plainEscapes(userinfo) {
 			return false
 		}
 		authority = after
@@ -203,11 +203,13 @@ func localPath(remote string) bool {
 	return colon < 0 || (slash >= 0 && slash < colon)
 }
 
-// modeledPathChars are the characters of a path in the forms gemRemoteModeled reads, and
-// modeledHostChars a host's there and in git's scp-like form with no user that gitRemoteModeled
-// reads.
+// modeledPathChars are the characters of a path in the forms gemRemoteModeled reads, the
+// characters of RFC3986_Parser's SEG and `%`, modeledUserChars those of user information there,
+// USERINFO's and `%`, and modeledHostChars a host's there and in git's scp-like form with no user
+// that gitRemoteModeled reads.
 const (
-	modeledPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~.-+/$%"
+	modeledPathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/%"
+	modeledUserChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:%"
 	modeledHostChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-."
 )
 
