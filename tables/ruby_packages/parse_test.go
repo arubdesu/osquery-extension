@@ -703,6 +703,34 @@ func TestAContentAddressedGemHasItsAddressesChecksums(t *testing.T) {
 	}
 }
 
+// TestAContentAddressedChecksumWithNoChecksumsSectionIsCounted: Bundler 4.1.2 registers a
+// CONTENT ADDRESSES line's checksum in the source's checksum store in a file with no CHECKSUMS
+// section too, and the table gives every gem of such a file checksum_recorded NULL, so the
+// checksum is withheld and counted rather than lost silently. An address with no checksum is not
+// counted.
+func TestAContentAddressedChecksumWithNoChecksumsSectionIsCounted(t *testing.T) {
+	spec := gemSection("    nokogiri (1.16.0-x86_64-linux)", "    rack (3.1.8)")
+	for name, testCase := range map[string]struct {
+		addresses string
+		dropped   int
+	}{
+		"an address with a checksum": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum + "\n", 1},
+		"two addresses with one each": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4 " + nokoSum +
+			"\n  nokogiri (1.16.0-x86_64-linux) b1b2c3d4 abi=3.3 " + nokoSum + "\n", 1},
+		"an address with none": {"  nokogiri (1.16.0-x86_64-linux) a1b2c3d4 abi=3.4\n", 0},
+	} {
+		result := parseLockfile([]byte(spec + "CONTENT ADDRESSES\n" + testCase.addresses +
+			"\nRUBY ABIS\n  3.4\n\nBUNDLED WITH\n   4.1.2\n"))
+		want := []string{"nokogiri@1.16.0-x86_64-linux - remote rubygems.org - -",
+			"rack@3.1.8-ruby - remote rubygems.org - -"}
+		if got := briefs(result); result.Malformed || result.LayoutUnread || !reflect.DeepEqual(got, want) ||
+			result.DroppedValues != testCase.dropped {
+			t.Errorf("%s: entries = %q, %d dropped, result %+v, want %q, %d dropped", name, got,
+				result.DroppedValues, result, want, testCase.dropped)
+		}
+	}
+}
+
 // TestAContentAddressedChecksumOutsideThePlainCaseIsWithheld: a content-addressed gem's checksum
 // is withheld and counted when a later spec of the same full name replaced the one an address
 // named, when its CHECKSUMS line has a different sha256 from its addresses', and when the content

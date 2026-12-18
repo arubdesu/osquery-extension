@@ -862,6 +862,27 @@ func (parser *lockParser) finish() parseResult {
 		if bundlerDropped {
 			result.DroppedValues++
 		}
+		addressSets := make([]*checksumSet, 0, len(spec.addresses))
+		addressChecksums := false
+		for _, address := range spec.addresses {
+			addressKey := strconv.AppendInt(nil, int64(spec.source), 10)
+			addressKey = append(addressKey, 0)
+			addressKey = append(addressKey, spec.name...)
+			addressKey = append(addressKey, '-')
+			addressKey = append(addressKey, gemVersionString(spec.version, true)...)
+			addressKey = append(addressKey, '-')
+			addressKey = append(addressKey, address...)
+			set := parser.checksums[string(addressKey)]
+			addressSets = append(addressSets, set)
+			addressChecksums = addressChecksums || set != nil
+		}
+		if !parser.hasChecksums && addressChecksums {
+			// Bundler registers a CONTENT ADDRESSES line's checksums in the source's checksum
+			// store whatever the file's sections, and checks an installed gem against them, but
+			// a file with no CHECKSUMS section gives every gem checksum_recorded NULL, so such a
+			// checksum is withheld and counted.
+			result.DroppedValues++
+		}
 		if parser.hasChecksums {
 			entry.ChecksumRecorded, entry.Checksum = checksumNo, ""
 			key := strconv.AppendInt(nil, int64(spec.source), 10)
@@ -869,20 +890,6 @@ func (parser *lockParser) finish() parseResult {
 			key = append(key, parser.fullKey(spec.name, spec.version, true, spec.platform,
 				spec.hasPlatform)...)
 			own := parser.checksums[string(key)]
-			addressSets := make([]*checksumSet, 0, len(spec.addresses))
-			addressChecksums := false
-			for _, address := range spec.addresses {
-				addressKey := strconv.AppendInt(nil, int64(spec.source), 10)
-				addressKey = append(addressKey, 0)
-				addressKey = append(addressKey, spec.name...)
-				addressKey = append(addressKey, '-')
-				addressKey = append(addressKey, gemVersionString(spec.version, true)...)
-				addressKey = append(addressKey, '-')
-				addressKey = append(addressKey, address...)
-				set := parser.checksums[string(addressKey)]
-				addressSets = append(addressSets, set)
-				addressChecksums = addressChecksums || set != nil
-			}
 			if spec.addressNamed && (addressChecksums || own != nil || spec.replaced ||
 				spec.addressesShort || parser.checksumsShort) {
 				// A content-addressed gem's checksum is reported only in the plain case, and is
