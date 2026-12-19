@@ -659,27 +659,37 @@ func TestAJuliaEnvironmentNeedsNoFurtherRead(t *testing.T) {
 
 // TestNoBudgetCheckForAConfigNotRead: a .git/config written after the fetch is not read, so the
 // budget is not checked for it, and a budget that runs out there still lists the clone with its
-// location withheld (Round 24, Gemini Low 2).
+// location withheld (Round 24, Gemini Low 2). It checks the budget exactly two fewer times than a
+// clone whose .git/config is read (Round 25, CodeRabbit).
 func TestNoBudgetCheckForAConfigNotRead(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
 	rewritten := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
 	setModTime(t, filepath.Join(rewritten, ".git", "config"), fetchTime.Add(time.Hour))
-	// The clone whose .git/config is read checks the budget once more than the other.
+	// The clone whose .git/config is read checks the budget twice more than the other, before
+	// .git/config is read and before its time is read again.
 	calls := 0
 	counted := func() bool { calls++; return true }
 	if _, stopped := cloneRows(projectscan.HomeScope{Home: home, Continue: counted}, "",
 		filepath.Join(cacheRel, "repoaaaaaaaa"), maxRows+1); stopped {
 		t.Fatal("the clone stopped with no budget")
 	}
-	allowed := calls - 1
+	allowed := calls - 2
 	budget := func() bool { allowed--; return allowed >= 0 }
 	rows, stopped := cloneRows(projectscan.HomeScope{Home: home, Continue: budget}, "",
 		filepath.Join(cacheRel, "repobbbbbbbb"), maxRows+1)
 	if stopped || len(rows) != 2 || rows[0].Entry.Rev != "v1.25.1" || rows[0].Entry.RepoKind != "" ||
 		rows[1].SourceFile != gitConfigFile {
 		t.Errorf("rows = %+v, stopped = %v; want the clone and its .git/config row with %d reads "+
-			"allowed", rows, stopped, calls-1)
+			"allowed", rows, stopped, calls-2)
+	}
+	read := calls
+	calls = 0
+	cloneRows(projectscan.HomeScope{Home: home, Continue: counted}, "",
+		filepath.Join(cacheRel, "repobbbbbbbb"), maxRows+1)
+	if calls != read-2 {
+		t.Errorf("the clone whose .git/config is not read checks the budget %d times, want %d",
+			calls, read-2)
 	}
 }
 
