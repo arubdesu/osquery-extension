@@ -76,3 +76,25 @@ func TestCacheUnsearchableFolderIsAFinding(t *testing.T) {
 		t.Errorf("rows = %q, findings %q, want one gradle_cache_unreadable", listed, findings)
 	}
 }
+
+// TestCacheUnreadableFolderMarksItsParent: a version folder that cannot be listed leaves its
+// module's other versions incomplete, as the module folder was not read in full.
+func TestCacheUnreadableFolderMarksItsParent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists every folder")
+	}
+	home := t.TempDir()
+	cacheFile(t, home, "g", "m", "1.0", jarSHA1Dir, "m-1.0.jar")
+	cacheFile(t, home, "g", "m", "2.0", jarSHA1Dir, "m-2.0.jar")
+	cacheFile(t, home, "h", "m", "1.0", jarSHA1Dir, "m-1.0.jar")
+	version := filepath.Join(home, filepath.FromSlash(cacheFolder), "g", "m", "2.0")
+	if err := os.Chmod(version, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(version, 0o700) })
+	listed, findings := cacheSummary(cacheRows(homeScope(home), nil, nil))
+	want := []string{"g:m:1.0 m-1.0.jar " + jarSHA1Dir + " false", "h:m:1.0 m-1.0.jar " + jarSHA1Dir + " true"}
+	if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheUnreadable)}) {
+		t.Errorf("rows = %q, findings %q, want %q", listed, findings, want)
+	}
+}

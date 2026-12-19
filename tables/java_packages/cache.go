@@ -111,17 +111,18 @@ func cacheRows(scope projectscan.HomeScope, groups, modules []string) []row {
 }
 
 // level lists the directories in rel, or returns the names a constraint gives, and reports
-// whether the listing is short: refused, cut at its cap, or with a link left out. A named
-// directory that is absent lists nothing and is not short.
-func (scan *cacheScan) level(rel string, named []string, limit int) ([]string, bool) {
+// whether the listing is short: refused, cut at its cap, or with a link left out, and whether it
+// failed: refused or not read. A failed folder has no rows of its own, so the folder that contains
+// it marks its rows incomplete. A named directory that is absent lists nothing and is not short.
+func (scan *cacheScan) level(rel string, named []string, limit int) (names []string, short, failed bool) {
 	if scan.stopped = scan.stopped || !scan.scope.Continue(); scan.stopped {
-		return nil, true
+		return nil, true, false
 	}
 	if named != nil {
-		return named, false
+		return named, false, false
 	}
 	names, links, truncated, err := listSubdirNames(scan.scope.Home, rel, limit)
-	return names, scan.listed(err, links, truncated, limit)
+	return names, scan.listed(err, links, truncated, limit), err != nil
 }
 
 // listed notes what a listing left out and reports whether it is short.
@@ -143,7 +144,7 @@ func (scan *cacheScan) listed(err error, links int, truncated bool, limit int) b
 
 // readGroups reads every group in the store, or the named ones.
 func (scan *cacheScan) readGroups(rel string) {
-	groups, short := scan.level(rel, scan.groups, maxGroups)
+	groups, short, _ := scan.level(rel, scan.groups, maxGroups)
 	start := len(scan.rows)
 	for _, group := range groups {
 		if scan.stopped {
@@ -154,15 +155,18 @@ func (scan *cacheScan) readGroups(rel string) {
 			short = true
 			continue
 		}
-		scan.readModules(filepath.Join(rel, group), group)
+		if scan.readModules(filepath.Join(rel, group), group) {
+			short = true
+		}
 	}
 	scan.finish(start, short)
 }
 
-// readModules reads the modules of one group. A short listing marks only the rows below it
-// incomplete, as each level's own does.
-func (scan *cacheScan) readModules(rel, group string) {
-	modules, short := scan.level(rel, scan.modules, maxModules)
+// readModules reads the modules of one group and reports whether the group's folder could not be
+// listed. A short listing marks only the rows below it incomplete, as each level's own does, and
+// a module folder that could not be listed marks the group's rows.
+func (scan *cacheScan) readModules(rel, group string) bool {
+	modules, short, failed := scan.level(rel, scan.modules, maxModules)
 	start := len(scan.rows)
 	for _, module := range modules {
 		if scan.stopped {
@@ -173,14 +177,18 @@ func (scan *cacheScan) readModules(rel, group string) {
 			short = true
 			continue
 		}
-		scan.readVersions(filepath.Join(rel, module), group, module)
+		if scan.readVersions(filepath.Join(rel, module), group, module) {
+			short = true
+		}
 	}
 	scan.finish(start, short)
+	return failed
 }
 
-// readVersions reads the versions of one module.
-func (scan *cacheScan) readVersions(rel, group, module string) {
-	versions, short := scan.level(rel, nil, maxVersions)
+// readVersions reads the versions of one module and reports whether the module's folder could
+// not be listed.
+func (scan *cacheScan) readVersions(rel, group, module string) bool {
+	versions, short, failed := scan.level(rel, nil, maxVersions)
 	start := len(scan.rows)
 	for _, version := range versions {
 		if scan.stopped {
@@ -191,15 +199,19 @@ func (scan *cacheScan) readVersions(rel, group, module string) {
 			short = true
 			continue
 		}
-		scan.readHashes(filepath.Join(rel, version), packageEntry{Group: group, Artifact: module,
-			Version: version, Cache: true, SourceFile: cacheFolder})
+		if scan.readHashes(filepath.Join(rel, version), packageEntry{Group: group, Artifact: module,
+			Version: version, Cache: true, SourceFile: cacheFolder}) {
+			short = true
+		}
 	}
 	scan.finish(start, short)
+	return failed
 }
 
-// readHashes reads the SHA-1 folders of one version and the files in each.
-func (scan *cacheScan) readHashes(rel string, base packageEntry) {
-	hashes, short := scan.level(rel, nil, maxHashDirs)
+// readHashes reads the SHA-1 folders of one version and the files in each, and reports whether
+// the version's folder could not be listed.
+func (scan *cacheScan) readHashes(rel string, base packageEntry) bool {
+	hashes, short, failed := scan.level(rel, nil, maxHashDirs)
 	start := len(scan.rows)
 	for _, hash := range hashes {
 		if scan.stopped = scan.stopped || !scan.scope.Continue(); scan.stopped {
@@ -233,6 +245,7 @@ func (scan *cacheScan) readHashes(rel string, base packageEntry) {
 		}
 	}
 	scan.finish(start, short)
+	return failed
 }
 
 // finish marks the rows a short listing contains incomplete.
