@@ -238,7 +238,10 @@ func loadMunkiReport(fs utils.FileSystem) (*munkiReport, string, error) {
 		}
 	}
 
-	path := newestArchivedReport(archiveDir, archiveMaxAge, time.Now())
+	path, err := newestArchivedReport(archiveDir, archiveMaxAge, time.Now())
+	if err != nil {
+		return nil, archiveDir, err
+	}
 	if path == "" {
 		if partial != nil {
 			return partial, reportPath, nil
@@ -260,16 +263,21 @@ func reportInProgress(report *munkiReport) bool {
 
 // newestArchivedReport returns the path of the most recently modified archived report in dir,
 // or "" when there is none or the newest is older than maxAge. A maxAge of 0 or less removes
-// the bound.
+// the bound. A dir that does not exist has no archived reports. Any other error reading dir,
+// or checking an entry that has not been removed since dir was read, is returned, because the
+// newest report could be the one that was not read.
 //
 // The modification time is used, not the timestamp in the file name: Munki renames the live
 // report into the archive, and a rename keeps the modification time, so it dates the run that
 // wrote the contents. The name records only when the file was rotated. Munki itself sorts the
 // archive by modification time when it prunes it to 100 files.
-func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) string {
+func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) (string, error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", errors.Wrap(err, "read ManagedInstallReport archive directory")
 	}
 
 	var newestPath string
@@ -280,7 +288,14 @@ func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) strin
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() {
+		if errors.Is(err, os.ErrNotExist) {
+			// Munki prunes the oldest archives near the start of a run.
+			continue
+		}
+		if err != nil {
+			return "", errors.Wrap(err, "check archived ManagedInstallReport file")
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		if info.ModTime().After(newestModified) {
@@ -289,12 +304,12 @@ func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) strin
 		}
 	}
 	if newestPath == "" {
-		return ""
+		return "", nil
 	}
 	if maxAge > 0 && now.Sub(newestModified) > maxAge {
-		return ""
+		return "", nil
 	}
-	return newestPath
+	return newestPath, nil
 }
 
 func decodeMunkiReport(path string) (*munkiReport, error) {

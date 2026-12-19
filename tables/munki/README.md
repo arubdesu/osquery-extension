@@ -15,7 +15,7 @@ The tables choose the report in this order:
 5. If no archived report is chosen, the in-progress live report from step 3 is read, if there is one. Its rows describe the run in progress. Its `end_time` is empty, or for an install-only run it is the previous run's end, earlier than `start_time`.
 6. If there is no live report and no archived report is chosen, the tables return no rows and no error.
 
-An archived report that is chosen and cannot be decoded makes the query fail with an error. The tables do not try an older archive or fall back to an in-progress live report.
+An archived report that is chosen and cannot be decoded makes the query fail with an error. So does an `Archives/` that exists and cannot be read (for example a permission error, or a file where the directory should be), and an entry in it that cannot be checked for a reason other than having been removed since the directory was read. In these cases the tables do not try an older archive or fall back to an in-progress live report, because the newest archived report could be the one that was not read. A missing `Archives/` has no archived reports.
 
 ## The report_path column
 

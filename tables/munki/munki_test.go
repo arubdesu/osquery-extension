@@ -457,8 +457,12 @@ func TestNewestArchivedReportNoBound(t *testing.T) {
 	withReportPath(t)
 	path := writeArchivedReport(t, "ManagedInstallReport-2000-01-01-000000.plist", testManagedInstallReport, 365*24*time.Hour)
 
-	assert.Equal(t, path, newestArchivedReport(archiveDir, 0, time.Now()))
-	assert.Equal(t, "", newestArchivedReport(archiveDir, archiveMaxAge, time.Now()))
+	got, err := newestArchivedReport(archiveDir, 0, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, path, got)
+	got, err = newestArchivedReport(archiveDir, archiveMaxAge, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
 }
 
 func TestJoinProblemInstalls(t *testing.T) {
@@ -533,4 +537,22 @@ func TestLoadMunkiReportLiveDirectoryIsError(t *testing.T) {
 	_, gotPath, err := loadMunkiReport(utils.OSFileSystem{})
 	assert.Equal(t, reportPath, gotPath)
 	assert.ErrorContains(t, err, "decode ManagedInstallReport plist")
+}
+
+// An archive directory that exists but cannot be read is an error, not an empty archive: the
+// newest report could be in it. Here a regular file stands where the directory should be, and
+// the in-progress live report is not returned in its place.
+func TestLoadMunkiReportArchiveDirUnreadableIsError(t *testing.T) {
+	withReportPath(t)
+	require.NoError(t, os.WriteFile(archiveDir, []byte("not a directory"), 0600))
+
+	rows, err := MunkiInfoGenerate(context.Background(), table.QueryContext{})
+	assert.ErrorContains(t, err, "read ManagedInstallReport archive directory")
+	assert.Nil(t, rows)
+
+	require.NoError(t, os.WriteFile(reportPath, inProgressReport, 0600))
+	report, gotPath, err := loadMunkiReport(utils.OSFileSystem{})
+	assert.Nil(t, report)
+	assert.Equal(t, archiveDir, gotPath)
+	assert.ErrorContains(t, err, "read ManagedInstallReport archive directory")
 }
