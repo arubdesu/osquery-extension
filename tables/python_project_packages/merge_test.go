@@ -3440,7 +3440,11 @@ func TestPipenvOrdinaryMarker(t *testing.T) {
 			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"foo": {"version": "==1.0", ` +
 			fields + `}}}`))
 		listed := len(result.Entries) == 1
-		if result.Malformed || listed != want.listed || (result.Dropped == 1) == want.listed ||
+		wantDropped := 1
+		if want.listed {
+			wantDropped = 0
+		}
+		if result.Malformed || listed != want.listed || result.Dropped != wantDropped ||
 			(result.Unchecked > 0) != want.unchecked {
 			t.Errorf("%s: %+v, want listed %v and unchecked %v", fields, result, want.listed, want.unchecked)
 		}
