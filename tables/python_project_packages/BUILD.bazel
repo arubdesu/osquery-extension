@@ -15,7 +15,6 @@ go_library(
         "parse_pyproject.go",
         "parse_uv.go",
         "python_project_packages.go",
-        "tomldatetime.go",
         "warnings.go",
     ],
     importpath = "github.com/macadmins/osquery-extension/tables/python_project_packages",

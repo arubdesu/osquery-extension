@@ -2266,17 +2266,11 @@ func parsePipfile(data []byte) pipfileSetting {
 }
 
 // parsePipfileResult is parsePipfile with the limit or line of a refusal that is not unusable.
-// decodeTOML refuses bytes that are not UTF-8 and reads past one leading byte order mark, as
-// pipenv's `utf-8-sig` decoding does. It is not tomlscan.Decode with UniversalNewlines, which does
-// not run the date-time scan (tomlDatetimes) that decodeTOML runs.
+// tomlscan refuses bytes that are not UTF-8 and reads past one leading byte order mark, as
+// pipenv's `utf-8-sig` decoding does, and reads a carriage return that is not part of CRLF as a
+// line feed (pipfileTOML), as Python's text mode does.
 func parsePipfileResult(data []byte) parseResult {
-	// pipenv opens the Pipfile in Python's text mode (`Pipfile.read`), which reads a carriage
-	// return that is not part of CRLF as a line feed before tomlkit parses the text, so it is read
-	// as one here too, where decodeTOML would refuse it.
-	if bareCR(data) >= 0 {
-		data = pythonNewlines(data)
-	}
-	document, refused, ok := decodeTOML(data)
+	document, _, refused, ok := decodeTOMLKeys(data, pipfileTOML)
 	switch {
 	case !ok && refused.TooManyValues:
 		return parseResult{Pipfile: pipfileTooManyValues, ValueLimit: refused.ValueLimit}
@@ -2286,18 +2280,6 @@ func parsePipfileResult(data []byte) parseResult {
 		return parseResult{Pipfile: pipfileUnusable}
 	}
 	return parseResult{Pipfile: parsePipfileDocument(document)}
-}
-
-// pythonNewlines returns a copy of data with each carriage return that is not part of CRLF
-// written as a line feed, as Python's text mode reads it.
-func pythonNewlines(data []byte) []byte {
-	converted := bytes.Clone(data)
-	for index, char := range converted {
-		if char == '\r' && (index+1 == len(converted) || converted[index+1] != '\n') {
-			converted[index] = '\n'
-		}
-	}
-	return converted
 }
 
 // parsePipfileDocument reads the setting from a decoded Pipfile.

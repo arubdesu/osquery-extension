@@ -1,9 +1,7 @@
 package python_project_packages
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"errors"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -11,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 
@@ -982,187 +979,39 @@ func asciiDigits(text string) bool {
 	return true
 }
 
-// tomlDatetime reports whether a bare value is read as a date or time: digits followed by a `-`
-// or `:` (`lexNumberOrDate`).
-func tomlDatetime(value []byte) bool {
-	digits := 0
-	for digits < len(value) && value[digits] >= '0' && value[digits] <= '9' {
-		digits++
-	}
-	return digits > 0 && digits < len(value) && (value[digits] == '-' || value[digits] == ':')
-}
-
-// skipTOMLString returns the index of the last byte of the string that starts at index: a basic
-// string, with backslash escapes, or a literal string, each single-line or multi-line.
-func skipTOMLString(data []byte, index int) int {
-	quote := data[index]
-	escapes := quote == '"'
-	if index+2 < len(data) && data[index+1] == quote && data[index+2] == quote {
-		for position := index + 3; position < len(data); position++ {
-			if escapes && data[position] == '\\' {
-				position++
-				continue
-			}
-			if data[position] != quote {
-				continue
-			}
-			run := 0
-			for position+run < len(data) && data[position+run] == quote {
-				run++
-			}
-			if run >= 3 {
-				return position + run - 1
-			}
-			position += run - 1
-		}
-		return len(data)
-	}
-	for position := index + 1; position < len(data); position++ {
-		switch data[position] {
-		case '\\':
-			if escapes {
-				position++
-			}
-		case quote, '\n':
-			return position
-		}
-	}
-	return len(data)
-}
-
 // decodeTOML checks a TOML lock file's nesting, value count and estimated decode allocation with
 // tomlscan's limits and decodes it into a generic document, or returns the result that refuses
 // it: not UTF-8, a carriage return that is not part of CRLF, not TOML, or a date-time offset the
-// tools refuse (tomlDatetimes), is malformed, with the line of the first syntax error or of that
+// tools refuse (tomlscan.Options.StrictOffsets), is malformed, with the line of the first syntax error or of that
 // value, a number past the decoder's range is NumberUnreadable, and a file past a pre-scan limit
 // or the estimate is TooManyValues, with the limit it passed. A second of 60 and a date or
-// date-time in year 0000 are refused, as Python's tomllib, tomli and tomlkit refuse them. When
-// tomlDatetimes stops at tomlscan.MaxDepth, the decoder's refusal is returned when it refuses the
-// file, and the file is TooManyValues when the decoder accepts it or when the stopped scan had
-// begun a leap second copy.
+// date-time in year 0000 are refused, as Python's tomllib, tomli and tomlkit refuse them.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
-	document, _, refused, ok := decodeTOMLKeys(data, false)
+	document, _, refused, ok := decodeTOMLKeys(data, pythonTOML)
 	return document, refused, ok
 }
 
+// The tomlscan options each TOML file is decoded with. Every tool this table reads TOML for
+// refuses a date-time offset past 23:59. uv 0.13.14's toml_datetime 1.1.3 takes a second of 60 as
+// a leap second and a year of 0000, while Poetry 2.5.3's tomllib or tomli and pipenv's vendored
+// tomlkit 0.15.0 and its tomllib fallback build a Python `datetime`, which refuses both. pipenv
+// opens the Pipfile in Python's text mode (`Pipfile.read`), which reads a carriage return that is
+// not part of CRLF as a line feed before tomlkit parses the text.
+var (
+	pythonTOML  = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true}
+	uvTOML      = tomlscan.Options{StrictOffsets: true, LeapSeconds: true}
+	pipfileTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, UniversalNewlines: true}
+)
+
 // decodeTOMLKeys is decodeTOML that also returns the decoder's metadata, whose key list is in
-// document order, and, when leapSeconds is set, reads a second of 60 as uv's toml_datetime does.
-// The limits are tomlscan.CheckLimits and tomlscan.EstimateDecodeBytes with tomlscan's defaults.
-// It does not call tomlscan.DecodeKeys, because the date-time scan runs between the estimate and
-// the decode and may change what is decoded.
-func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaData, parseResult, bool) {
-	// uv, Poetry and pipenv read the file as UTF-8 and refuse other bytes, which a UTF-16 byte
-	// order mark is. The decoder reads past a leading UTF-8 mark (`parser.parse`), as uv's TOML
-	// lexer does, so the scans start where it does, and a table header after the mark is at the
-	// start of a line.
-	if !utf8.Valid(data) {
-		return nil, toml.MetaData{}, parseResult{Malformed: true}, false
-	}
-	// TOML ends a line with LF or CRLF only, and uv's toml crate and Poetry's tomllib refuse a
-	// carriage return that is not part of CRLF anywhere in a file, while the decoder ends a
-	// comment at one and the scans below do not, so such a file is refused before either runs.
-	// A syntax error on an earlier line comes first in the tools' report and is not looked for,
-	// so the line is given only when the carriage return is on the first line.
-	if at := bareCR(data); at >= 0 {
-		refused := parseResult{Malformed: true}
-		if bytes.IndexByte(data[:at], '\n') < 0 {
-			refused.ErrorLine = 1
-		}
-		return nil, toml.MetaData{}, refused, false
-	}
-	scanned := bytes.TrimPrefix(data, utf8BOM)
-	// A file past a limit may still be one the tool reads, so it is never called malformed.
-	if limit := tomlscan.CheckLimits(scanned, tomlscan.Options{}); limit != 0 {
-		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: limit}, false
-	}
-	cost := tomlscan.EstimateDecodeBytes(scanned, tomlscan.MaxDecodeBytes)
-	if cost > tomlscan.MaxDecodeBytes {
-		return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: tomlscan.MaxDecodeBytes}, false
-	}
-	// The decoder takes an offset hour of 24 and a minute of 60, which every tool refuses, and,
-	// for uv.lock, refuses a leap second that uv takes, so it reads a copy where such a second is
-	// 59, which costs one more copy of the file. The mark, if any, is put back in front of the
-	// copy, so that a second mark after it is still refused, as the decoder skips only one, which
-	// costs a second copy.
-	refusedAt, copied, passed := tomlDatetimes(scanned, leapSeconds)
-	source := data
-	if copied != nil {
-		copies := len(copied)
-		if len(scanned) != len(data) {
-			copies += len(data)
-		}
-		if cost+copies > tomlscan.MaxDecodeBytes {
-			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: tomlscan.MaxDecodeBytes}, false
-		}
-		// A scan that stopped at a limit did not rewrite the leap seconds after it.
-		if passed != 0 {
-			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: passed}, false
-		}
-		source = copied
-		if len(scanned) != len(data) {
-			source = append(data[:len(data)-len(scanned):len(data)-len(scanned)], copied...)
-		}
-	}
-	refusedLine := 0
-	if refusedAt >= 0 {
-		refusedLine = 1 + bytes.Count(scanned[:refusedAt], []byte("\n"))
-	}
-	var document map[string]any
-	meta, err := toml.Decode(string(source), &document)
-	if err != nil {
-		result := parseResult{Malformed: true}
-		var parseErr toml.ParseError
-		if errors.As(err, &parseErr) {
-			result.ErrorLine = parseErr.Position.Line
-			// At the end of the input the lexer reports the last byte as the error's start and,
-			// for an error such as an escape cut short, the line before the one it is on
-			// (`errorPrevLine`), so the line is taken from that byte, which the decoder counts
-			// from past the byte order mark.
-			if start := parseErr.Position.Start; start == len(scanned)-1 {
-				result.ErrorLine = 1 + bytes.Count(scanned[:start], []byte("\n"))
-			}
-			// The decoder stops at the first error, so the file up to the number is TOML.
-			if strings.HasSuffix(parseErr.Message, " is out of range for int64") ||
-				strings.HasSuffix(parseErr.Message, " is out of range for float64") {
-				result.Malformed, result.NumberUnreadable = false, true
-			}
-		}
-		// A refused offset before the error is the one the tool refuses the file at. Beside a
-		// number the decoder cannot read, which the tool reads, the file is refused, but the
-		// decoder has not read the text after the number, which may have a syntax error the tool
-		// stops at first, so a refused offset on or after the number's line gives no line.
-		switch {
-		case refusedLine > 0 && (result.ErrorLine == 0 || refusedLine < result.ErrorLine):
-			result = parseResult{Malformed: true, ErrorLine: refusedLine}
-		case refusedLine > 0 && result.NumberUnreadable:
-			result = parseResult{Malformed: true}
-		}
-		return nil, meta, result, false
-	}
-	// A scan that stopped at a limit did not read the rest of a document the decoder accepts.
-	if passed != 0 {
-		return nil, meta, parseResult{TooManyValues: true, ValueLimit: passed}, false
-	}
-	if refusedLine > 0 {
-		return nil, meta, parseResult{Malformed: true, ErrorLine: refusedLine}, false
+// document order, with the tomlscan options given.
+func decodeTOMLKeys(data []byte, options tomlscan.Options) (map[string]any, toml.MetaData, parseResult, bool) {
+	document, meta, refusal, ok := tomlscan.DecodeKeys(data, options)
+	if !ok {
+		return nil, meta, parseResult{Malformed: refusal.Malformed, NumberUnreadable: refusal.NumberUnreadable,
+			ErrorLine: refusal.ErrorLine, TooManyValues: refusal.Limit != 0, ValueLimit: refusal.Limit}, false
 	}
 	return document, meta, parseResult{}, true
-}
-
-// bareCR returns the offset of the first carriage return in data that is not followed by a line
-// feed, or -1 when there is none.
-func bareCR(data []byte) int {
-	for offset := 0; ; {
-		index := bytes.IndexByte(data[offset:], '\r')
-		if index < 0 {
-			return -1
-		}
-		offset += index
-		if offset+1 == len(data) || data[offset+1] != '\n' {
-			return offset
-		}
-		offset++
-	}
 }
 
 // stringList returns a TOML or JSON array of strings, and reports whether it is one. An absent

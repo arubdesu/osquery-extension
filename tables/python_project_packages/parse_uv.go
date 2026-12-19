@@ -103,7 +103,7 @@ type uvDependency struct {
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
 // malformed, and one whose `version` is not 1 is unsupported.
 func parseUV(data []byte) parseResult {
-	document, meta, refused, ok := decodeTOMLKeys(data, true)
+	document, meta, refused, ok := decodeTOMLKeys(data, uvTOML)
 	if !ok {
 		return refused
 	}

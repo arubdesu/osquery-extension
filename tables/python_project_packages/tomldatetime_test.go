@@ -82,7 +82,7 @@ func TestTOMLDatetimeOffsetsRefused(t *testing.T) {
 // second of 60 (`Datetime::from_str` refuses only a second past 60), which Go's time package
 // refuses, so a uv.lock with one is read. tomllib, tomli and tomlkit build a Python `datetime` or
 // `time`, which refuses a second of 60, so poetry.lock stays malformed and the Pipfile unusable.
-// A second of 61 is refused everywhere, and a `:60` in a string, comment or key is never changed.
+// A second of 61 is refused everywhere.
 func TestTOMLLeapSecondPerTool(t *testing.T) {
 	uv := uvLock(uvRegistry("idna", "3.10"))
 	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
@@ -104,18 +104,6 @@ func TestTOMLLeapSecondPerTool(t *testing.T) {
 		if result := parseUV([]byte(uv + "note = " + value + "\n")); !result.Malformed || result.ErrorLine != line {
 			t.Errorf("uv.lock with %q: %+v, want malformed at line %d", value, result, line)
 		}
-	}
-	unchanged := "a = \"07:32:60\"\nb = '1979-05-27T07:32:60Z' # 07:32:60\nc = \"\"\"\n07:32:60\n\"\"\"\n" +
-		"\"07:32:60\" = 1\n[\"x:60\"]\nd = [ 1, \"07:32:60\" ]\n"
-	if _, copied, _ := tomlDatetimes([]byte(unchanged), true); copied != nil {
-		t.Errorf("tomlDatetimes changed a string, comment or key: %q", copied)
-	}
-	data := "a = [07:32:60, { b = 1979-05-27 07:32:60Z }]\nc = \"07:32:60\"\n"
-	if _, copied, _ := tomlDatetimes([]byte(data), true); string(copied) != "a = [07:32:59, { b = 1979-05-27 07:32:59Z }]\nc = \"07:32:60\"\n" {
-		t.Errorf("tomlDatetimes = %q", copied)
-	}
-	if _, copied, _ := tomlDatetimes([]byte(data), false); copied != nil {
-		t.Errorf("tomlDatetimes without leap seconds copied: %q", copied)
 	}
 }
 
