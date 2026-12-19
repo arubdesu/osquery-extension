@@ -146,6 +146,10 @@ func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	switch {
 	case stats == nil || !stats.root || stats.earlier || wrapper.noted:
 		project.wrapperUndecided = true
+	case wrapper.present && bazelGOOS == "windows":
+		// On Windows Bazelisk picks tools/bazel without an extension last, then refuses to run
+		// it: makeBazelCmd runs only a .ps1 or .bat wrapper there.
+		project.wrapperUndecided = true
 	case wrapper.present:
 		project.wrapperSHA256 = wrapper.jarSHA256
 	}
@@ -153,6 +157,10 @@ func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 		Bazel: project}
 	return row{Entry: entry, SourceFile: bazelVersionFile}
 }
+
+// bazelGOOS is the operating system Bazelisk runs on, which is this one, a variable so tests can
+// check another's wrapper rule.
+var bazelGOOS = runtime.GOOS
 
 // wrapperStats is what the names Bazelisk stats at a project root are: root when one of the
 // workspace markers is there and not a directory, as ws.FindWorkspaceRoot's os.Stat finds it, and
@@ -180,7 +188,7 @@ func (probe *wrapperProbe) observe(home, projectRel string) {
 			break
 		}
 	}
-	for _, name := range bazelWrapperCandidates(runtime.GOOS) {
+	for _, name := range bazelWrapperCandidates(bazelGOOS) {
 		if there, known := statBeneath(home, filepath.Join(projectRel, name)); there || !known {
 			stats.earlier = true
 			break

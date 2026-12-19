@@ -410,3 +410,18 @@ func TestBazeliskCacheRowDropped(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazelWrapperWindows: on Windows Bazelisk refuses to run tools/bazel without an extension,
+// so its hash is not reported.
+func TestBazelWrapperWindows(t *testing.T) {
+	saved := bazelGOOS
+	bazelGOOS = "windows"
+	t.Cleanup(func() { bazelGOOS = saved })
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazelWrapperFile: wrapperScript})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != "" || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, "tools/bazel: which tools/bazel wrapper") {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
