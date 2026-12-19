@@ -317,6 +317,10 @@ func TestParseManifestArrayElementName(t *testing.T) {
 		"output hash":     withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out#x"]`),
 		"output escape":   withOutputs("legacyPackages.x86_64-linux.ripgrep", `["%zz"]`),
 		"attrPath brace":  withOutputs("legacyPackages.{x}", `null`),
+		// With no query in the original, lenient parseURL takes the `?` as the query's start and
+		// leaves the `^` before the outputs unencoded, which boost::urls refuses.
+		"output question mark":   withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out?x"]`),
+		"attrPath question mark": withOutputs("legacyPackages.x86_64-linux.rip?grep", `["out"]`),
 	} {
 		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
 		if result := parseManifest([]byte(data), testStore); !result.Unmodeled || len(result.Entries) != 0 {

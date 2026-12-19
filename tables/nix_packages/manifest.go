@@ -321,21 +321,27 @@ func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string
 // knows Nix derives. Nix names such an element with a locked reference by parsing
 // `<original>#<attrPath>^<outputs>` with parseURL in src/libutil/url.cc in its lenient mode,
 // which percent-encodes a space, `"` and `^` in the fragment and then refuses any other fragment
-// character RFC 3986 does not allow, throwing out of the ProfileManifest constructor. An attrPath
-// or output with a character outside fragmentChars is outside the modeled form, so the manifest
-// is unmodeled. An element with no locked reference is named without parseURL.
+// character RFC 3986 does not allow, throwing out of the ProfileManifest constructor. The lenient
+// parsing looks for `?` before `#`, so when the original has no query, a `?` in the fragment
+// starts what it treats as the query, and a space, `"` or `^` around it, the `^` before the
+// outputs included, is left unencoded and refused. An attrPath or output with a `?` or a character
+// outside fragmentChars is outside the modeled form, so the manifest is unmodeled. An element with
+// no locked reference is named without parseURL.
 func nameFragmentModeled(fields map[string]json.RawMessage, urlKey string) bool {
 	if lockedURL, _ := jsonString(fields[urlKey]); lockedURL == "" {
 		return true
 	}
+	modeled := func(text string) bool {
+		return fragmentChars(text) && !strings.Contains(text, "?")
+	}
 	attrPath, _ := jsonString(fields["attrPath"])
-	if !fragmentChars(attrPath) {
+	if !modeled(attrPath) {
 		return false
 	}
 	var outputs []json.RawMessage
 	if raw := fields["outputs"]; len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) == nil {
 		for _, member := range outputs {
-			if output, _ := jsonString(member); !fragmentChars(output) {
+			if output, _ := jsonString(member); !modeled(output) {
 				return false
 			}
 		}
