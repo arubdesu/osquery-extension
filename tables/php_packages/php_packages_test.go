@@ -1955,7 +1955,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		warnInstalledMalformed, warnLockfileNotSelected, warnSettingsUnusable, warnVendorDirUnread,
 		warnHomeUndecided, warnHomeUnread, warnHomeUndetermined, warnEntriesDropped,
 		warnValuesDropped, warnEntriesTruncated, warnHomeAuthUnread, warnLockfileNoDevList,
-		warnLockfileDisabled, warnSettingsChanged, warnProjectAuthUnread,
+		warnLockfileDisabled, warnSettingsChanged, warnProjectAuthUnread, warnLockfileInstalledPlugin,
 		projectscan.WarnSourceLinkRefused} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
@@ -2099,6 +2099,42 @@ func TestAnUnsureHomeIsReportedOnlyBesideRows(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("site rows = %v, want the %s finding", byProject[site], homeFile[0])
+			}
+		})
+	}
+}
+
+// TestAnInstalledPluginComposerMayStopOnLeavesTheLockIncomplete: with an empty allow-plugins,
+// Composer asks about or stops on an installed plugin before it reads composer.lock, for a lock
+// file of any plugin-api-version, so the lock file's rows are incomplete beside
+// php_lockfile_installed_plugin, and a boolean or a pattern list leaves them complete.
+func TestAnInstalledPluginComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		manifest, pluginAPI string
+		incomplete          bool
+	}{
+		"pre-2.2 and empty":   {`{}`, "2.1.0", true},
+		"2.6 and empty":       {`{}`, "2.6.0", true},
+		"an allowing pattern": {allowInstallers, "2.1.0", false},
+		"false":               {`{"config":{"allow-plugins":false}}`, "2.1.0", false},
+		"a missing pattern":   {`{"config":{"allow-plugins":{"other/*":true}}}`, "2.6.0", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lock := strings.Replace(lockWith(monologEntry), `"2.6.0"`, strconv.Quote(testCase.pluginAPI), 1)
+			home, _ := projectWith(t, map[string]string{manifestFile: testCase.manifest, lockFile: lock,
+				installedDefaultFile: installedWith(nil, installersEntry)})
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			wantComplete := "1"
+			if testCase.incomplete {
+				wantComplete = "0"
+			}
+			for _, r := range rows {
+				if r["package_name"] == "monolog/monolog" && r["scan_complete"] != wantComplete {
+					t.Errorf("lock row = %v", r)
+				}
+			}
+			if hasWarning(rows, lockFile, warnLockfileInstalledPlugin) != testCase.incomplete {
+				t.Errorf("warnings = %v", warnings(rows))
 			}
 		})
 	}

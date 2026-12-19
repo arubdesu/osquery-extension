@@ -10,23 +10,24 @@ type warnCode = projectscan.Code
 // project lists, storage and the output caps, and this file adds the ones for what the Composer
 // readers find. The codes other lockfile tables report too keep their names.
 const (
-	warnLockfileMalformed   warnCode = "php_lockfile_malformed"
-	warnLockfileUnsupported warnCode = "php_lockfile_unsupported"
-	warnInstalledMalformed  warnCode = "php_installed_malformed"
-	warnLockfileNotSelected warnCode = "php_lockfile_not_selected"
-	warnLockfileDisabled    warnCode = "php_lockfile_disabled"
-	warnLockfileNoDevList   warnCode = "php_lockfile_no_dev_list"
-	warnSettingsUnusable    warnCode = "php_settings_unusable"
-	warnSettingsChanged     warnCode = "php_settings_changed"
-	warnVendorDirUnread     warnCode = "php_vendor_dir_unread"
-	warnHomeUndecided       warnCode = "php_composer_home_undecided"
-	warnHomeUnread          warnCode = "php_composer_home_unread"
-	warnHomeUndetermined    warnCode = "php_composer_home_undetermined"
-	warnHomeAuthUnread      warnCode = "php_composer_auth_unread"
-	warnProjectAuthUnread   warnCode = "php_project_auth_unread"
-	warnEntriesDropped      warnCode = "entries_dropped"
-	warnValuesDropped       warnCode = "values_dropped"
-	warnEntriesTruncated    warnCode = "entries_truncated"
+	warnLockfileMalformed       warnCode = "php_lockfile_malformed"
+	warnLockfileUnsupported     warnCode = "php_lockfile_unsupported"
+	warnInstalledMalformed      warnCode = "php_installed_malformed"
+	warnLockfileNotSelected     warnCode = "php_lockfile_not_selected"
+	warnLockfileDisabled        warnCode = "php_lockfile_disabled"
+	warnLockfileNoDevList       warnCode = "php_lockfile_no_dev_list"
+	warnLockfileInstalledPlugin warnCode = "php_lockfile_installed_plugin"
+	warnSettingsUnusable        warnCode = "php_settings_unusable"
+	warnSettingsChanged         warnCode = "php_settings_changed"
+	warnVendorDirUnread         warnCode = "php_vendor_dir_unread"
+	warnHomeUndecided           warnCode = "php_composer_home_undecided"
+	warnHomeUnread              warnCode = "php_composer_home_unread"
+	warnHomeUndetermined        warnCode = "php_composer_home_undetermined"
+	warnHomeAuthUnread          warnCode = "php_composer_auth_unread"
+	warnProjectAuthUnread       warnCode = "php_project_auth_unread"
+	warnEntriesDropped          warnCode = "entries_dropped"
+	warnValuesDropped           warnCode = "values_dropped"
+	warnEntriesTruncated        warnCode = "entries_truncated"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages,
@@ -53,6 +54,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileNoDevList: "this composer.lock has no packages-dev list, so Composer refuses it " +
 		"for an install with dev requirements, the default, and reads it only with --no-dev; its " +
 		"packages are listed as incomplete",
+	warnLockfileInstalledPlugin: "the install record beside this composer.lock lists a plugin, or " +
+		"a package whose type is not reported, and the merged allow-plugins is empty or not known, " +
+		"where Composer asks an interactive user about the plugin or stops before it reads this " +
+		"composer.lock; its packages are listed as incomplete",
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
 		"home's composer.json or the Composer home's config.json, could not be parsed, sets " +
 		"vendor-dir, allow-plugins or lock in a form this table does not read, or is a " +

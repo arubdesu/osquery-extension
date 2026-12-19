@@ -221,9 +221,19 @@ func projectRows(states homeStates,
 			// only beside an install record row.
 			composerFiles := manifest.Present || manifest.Noted || lock.Present || lock.Noted
 			before := len(report.rows)
-			report.installed(settings, settings.allow, read, !composerFiles)
+			plugin := report.installed(settings, settings.allow, read, !composerFiles)
 			if len(report.rows) > before {
 				reportHome()
+			}
+			// PluginManager::loadInstalledPlugins runs isPluginAllowed on each installed plugin
+			// in Factory::createComposer, before any command reads composer.lock, and with an
+			// empty allow-plugins it asks an interactive user or throws, also for a lock file
+			// whose plugin-api-version is below 2.2.0 (Factory.php:457 and
+			// PluginManager.php:213,747-750,799-807,878 at 2.11.4). So the lock file's rows are
+			// incomplete when the install record lists a plugin, or a package whose type is
+			// withheld, and the merged allow-plugins is empty or unknown.
+			if plugin && !settings.allow.isBoolean && len(settings.allow.rules) == 0 {
+				report.installedPluginBlocks()
 			}
 		case homeListed(path):
 			// homeRows runs after every project of the account, so it lists the install record
@@ -415,6 +425,21 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 	for _, finding := range findings {
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
 			Warning: finding})
+	}
+}
+
+// installedPluginBlocks marks the lock file's package rows incomplete, beside
+// php_lockfile_installed_plugin, when there are any.
+func (report *reporter) installedPluginBlocks() {
+	found := false
+	for index := range report.rows {
+		if report.rows[index].SourceFile == lockFile && report.rows[index].Entry.Name != "" {
+			report.rows[index].ScanComplete, found = false, true
+		}
+	}
+	if found {
+		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: lockFile,
+			Warning: projectscan.Warning{Code: warnLockfileInstalledPlugin}})
 	}
 }
 
