@@ -2146,11 +2146,13 @@ func pythonJSONLiterals(data []byte) ([]byte, int) {
 	return substituted, first
 }
 
-// maxPythonIntDigits is the most digits Python's `int` reads from a string by default
-// (`sys.int_info.default_max_str_digits`, from Python 3.11), which `json.load` reads each integer
-// with. The limit is set by `PYTHONINTMAXSTRDIGITS` or `sys.set_int_max_str_digits`, so whether
-// pipenv reads a longer integer depends on how it runs.
-const maxPythonIntDigits = 4300
+// maxPythonIntDigits is the lowest digit limit Python's `int` can have from Python 3.11
+// (`sys.int_info.str_digits_check_threshold`), past which this table does not decide whether a
+// number converts. The limit is 4,300 by default (`sys.int_info.default_max_str_digits`), and
+// `PYTHONINTMAXSTRDIGITS` or `sys.set_int_max_str_digits` set it to 0 for none or 640 or more, so
+// whether pipenv's `json.load` or packaging, or Poetry, reads a longer number depends on how it
+// runs.
+const maxPythonIntDigits = 640
 
 // jsonLongIntegers counts the integers of valid JSON with more than maxPythonIntDigits digits.
 // A number with a fraction or an exponent is a float, which has no such limit.

@@ -271,13 +271,14 @@ func poetryIndexFile(file, normalized, version string) (wheel, sdist bool) {
 
 // poetryBuildTagReadable reports whether Python reads a wheel build tag's leading digits as a
 // number: `Chooser._sort_key` (src/poetry/installation/chooser.py) converts them with `int()`,
-// which refuses more than 4,300 digits, so Poetry fails on such a wheel before it chooses one.
+// which refuses more digits than Python's limit (maxPythonIntDigits), so Poetry may fail on such
+// a wheel before it chooses one.
 func poetryBuildTagReadable(tag string) bool {
 	digits := 0
 	for digits < len(tag) && tag[digits] >= '0' && tag[digits] <= '9' {
 		digits++
 	}
-	return digits <= 4300
+	return digits <= maxPythonIntDigits
 }
 
 // poetryExtension returns a file name's extension as poetry-core 2.5.0's `splitext(name,

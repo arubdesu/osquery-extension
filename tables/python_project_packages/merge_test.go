@@ -1669,14 +1669,14 @@ func TestPipenvErrorLineCountsCarriageReturns(t *testing.T) {
 	}
 }
 
-// TestPipenvLongIntegers: Python's json reads an integer of more than 4,300 digits only when its
-// digit limit is raised, so such an integer is unchecked and the packages are still listed, while
+// TestPipenvLongIntegers: Python's json reads an integer longer than its digit limit, which can
+// be as low as 640 digits, only when the limit is raised, so such an integer is unchecked and the packages are still listed, while
 // a float of any length and digits in a string are read.
 func TestPipenvLongIntegers(t *testing.T) {
 	demo := `, "default": {"demo": {"version": "==1.0", "index": "pypi"}}`
 	digits := func(count int) string { return "1" + strings.Repeat("0", count-1) }
 	for value, want := range map[string]int{
-		digits(4300): 0, digits(4301): 1, "-" + digits(4301): 1, `"` + digits(4301) + `"`: 0,
+		digits(640): 0, digits(641): 1, digits(4301): 1, "-" + digits(641): 1, `"` + digits(4301) + `"`: 0,
 		digits(4301) + ".5": 0, digits(4301) + "e2": 0, "0." + digits(5000): 0,
 		"[" + digits(4301) + ", " + digits(4301) + "]": 2,
 	} {
@@ -2822,7 +2822,7 @@ func TestUVSpecifierFields(t *testing.T) {
 
 // TestPoetryMarkerStrings: a Poetry 2.1 marker string poetry-core refuses makes the file
 // malformed, for the package's groups only, as `Locker.locked_packages` parses nothing else, and
-// one it reads is listed as complete. Markers nested past 100 levels or with a number past 4,300
+// one it reads is listed as complete. Markers nested past 100 levels or with a number past 640
 // digits are counted as unchecked.
 func TestPoetryMarkerStrings(t *testing.T) {
 	deep := strings.Repeat("(", 101) + `os_name == "nt"` + strings.Repeat(")", 101)
@@ -3435,11 +3435,11 @@ func TestPipenvOrdinaryMarker(t *testing.T) {
 		`"markers": "python_version === '3.8'"`:      {true, true},
 		`"markers": "extra == 'dev'"`:                {true, false},
 		`"markers": "'linux' in sys_platform"`:       {true, false},
-		// packaging's `Version` converts each number with `int`, which refuses more than 4,300
-		// digits from Python 3.11 on, so a quoted string with a longer run is unchecked (Gemini,
-		// Sol, CodeRabbit).
-		`"markers": "python_version == '` + strings.Repeat("9", 4301) + `'"`:                                {true, true},
-		`"markers": "python_version == '` + strings.Repeat("9", 4300) + `'"`:                                {true, false},
+		// packaging's `Version` converts each number with `int`, which refuses more digits than
+		// Python's limit from 3.11 on, 4,300 by default and as low as 640, so a quoted string with
+		// a run of more than 640 digits is unchecked (Gemini, Sol, CodeRabbit).
+		`"markers": "python_version == '` + strings.Repeat("9", 641) + `'"`:                                 {true, true},
+		`"markers": "python_version == '` + strings.Repeat("9", 640) + `'"`:                                 {true, false},
 		`"os_markers": "'3.` + strings.Repeat("0", 4301) + `' < python_full_version"`:                       {true, true},
 		`"markers": "python_version == '3.10+` + strings.Repeat("1", 4301) + `'"`:                           {true, true},
 		`"markers": "'dev' in dependency_groups and python_version == '` + strings.Repeat("9", 4301) + `'"`: {true, true},

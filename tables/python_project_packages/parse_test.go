@@ -1664,25 +1664,25 @@ func TestPoetryLegacyDependencyStructure(t *testing.T) {
 }
 
 // TestPoetryPythonVersionsRound14: `<>` is equality in `parse_single_constraint`, and a number of
-// more than 4,300 digits depends on the Python that runs Poetry.
+// more than 640 digits depends on the Python that runs Poetry and its digit limit.
 func TestPoetryPythonVersionsRound14(t *testing.T) {
 	for constraint, want := range map[string]string{
-		"<>3.8,==3.8":                      "read",
-		"<>3.8,=3.8":                       "read",
-		"<>3.8, !=3.8":                     "malformed",
-		"~2.7, ~3.8":                       "unchecked",
-		"==3.8.*, ==3.9.*":                 "unchecked",
-		"~2.7 || ~3.8":                     "read",
-		"^3.8, ^4.0":                       "unchecked",
-		"~3.8, ~3.10":                      "unchecked",
-		">=3.8.*, <=3.7.*":                 "malformed",
-		"<>3.8, <>3.9":                     "malformed",
-		"<>3.8, >=3.8, <=3.8":              "read",
-		">=3." + strings.Repeat("0", 4301): "unchecked",
-		"<>3.8,==3.9":                      "malformed",
-		"<>3.8.*,>=3.8,<3.9":               "unchecked",
-		">=1" + strings.Repeat("1", 4301):  "unchecked",
-		">=3.9":                            "read",
+		"<>3.8,==3.8":                     "read",
+		"<>3.8,=3.8":                      "read",
+		"<>3.8, !=3.8":                    "malformed",
+		"~2.7, ~3.8":                      "unchecked",
+		"==3.8.*, ==3.9.*":                "unchecked",
+		"~2.7 || ~3.8":                    "read",
+		"^3.8, ^4.0":                      "unchecked",
+		"~3.8, ~3.10":                     "unchecked",
+		">=3.8.*, <=3.7.*":                "malformed",
+		"<>3.8, <>3.9":                    "malformed",
+		"<>3.8, >=3.8, <=3.8":             "read",
+		">=3." + strings.Repeat("0", 641): "unchecked",
+		"<>3.8,==3.9":                     "malformed",
+		"<>3.8.*,>=3.8,<3.9":              "unchecked",
+		">=1" + strings.Repeat("1", 4301): "unchecked",
+		">=3.9":                           "read",
 	} {
 		table := strings.Replace(poetryPackage("demo", "1.0", `groups = ["main"]`, "files = []"),
 			`python-versions = ">=3.9"`, `python-versions = "`+constraint+`"`, 1)
@@ -2069,17 +2069,17 @@ func TestPoetryOrderedWildcard(t *testing.T) {
 	}
 }
 
-// TestPoetryLongNumberOnlyInVersions: a run of more than 4,300 digits is unchecked in a comparison
+// TestPoetryLongNumberOnlyInVersions: a run of more than 640 digits is unchecked in a comparison
 // `SingleMarker` reads as a version, where `int` reads it, and read in a string comparison.
 func TestPoetryLongNumberOnlyInVersions(t *testing.T) {
-	digits := strings.Repeat("1", 4301)
-	nines, ones := strings.Repeat("9", 4300), strings.Repeat("1", 4300)
+	digits := strings.Repeat("1", 641)
+	nines, ones := strings.Repeat("9", 640), strings.Repeat("1", 640)
 	for marker, wantUnchecked := range map[string]bool{
 		`os_name == "` + digits + `"`:          false,
 		`python_version == "3.` + digits + `"`: true,
 		`platform_release == "` + digits + `"`: true,
 		// poetry-core may add one to a release number, as for the upper bound of `~=` or `^`,
-		// and a number of 4,300 nines then has 4,301 digits, so it is flagged with any operator.
+		// and a number of 640 nines then has 641 digits, so it is flagged with any operator.
 		`python_version <= "3.` + nines + `"`: true,
 		`python_version <= "3.` + ones + `"`:  false,
 		`python_version ~= "` + nines + `.0"`: true,

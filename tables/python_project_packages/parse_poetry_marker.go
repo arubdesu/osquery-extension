@@ -13,8 +13,8 @@ import (
 // poetryMarker reports whether poetry-core 2.5.0's `parse_marker` reads a marker string without an
 // error (src/poetry/core/version/markers.py), and whether the answer depends on what this table
 // cannot see: a nesting deeper than poetryMarkerDepth, where Python's recursion limit decides, or
-// a version number of more than 4,300 digits, which `int` refuses on Python 3.11 and later only,
-// a version packaging 26.3 matches differently from Python 3.11.5 on (poetrySingleVersion), or
+// a version number of more than maxPythonIntDigits digits, which `int` may refuse on Python 3.11
+// and later only, a version packaging 26.3 matches differently from Python 3.11.5 on (poetrySingleVersion), or
 // comparisons that `parse_marker` may merge into one it reads back from text that can differ
 // (poetryMergeClass).
 // `<empty>`, an empty string and `*` are read without parsing. Anything else is lexed and parsed
@@ -94,11 +94,11 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 // `_compact_markers` and the simplification after it, may fail the read.
 const poetryMarkerDepth = 100
 
-// poetryLongNumber reports whether text has a run of more than 4,300 digits, which Python's
-// `int` refuses from 3.11 on, and reads on 3.10, which Poetry 2.5.3 also supports, or a run of
-// 4,300 nines, which poetry-core may add one to, for the bound of a range or a normalized marker
-// (`Release.next_major` and the like), and then fails to write as text (`Release.__post_init__`)
-// from 3.11 on.
+// poetryLongNumber reports whether text has a run of more than maxPythonIntDigits digits, which
+// Python's `int` may refuse from 3.11 on, and reads on 3.10, which Poetry 2.5.3 also supports, or
+// a run of maxPythonIntDigits nines, which poetry-core may add one to, for the bound of a range
+// or a normalized marker (`Release.next_major` and the like), and then may fail to write as text
+// (`Release.__post_init__`) from 3.11 on.
 func poetryLongNumber(text string) bool {
 	run, nines := 0, 0
 	for index := 0; index < len(text); index++ {
@@ -110,10 +110,10 @@ func poetryLongNumber(text string) bool {
 		if text[index] == '9' && nines == run-1 {
 			nines++
 		}
-		if run > 4300 {
+		if run > maxPythonIntDigits {
 			return true
 		}
-		if nines == 4300 && (index+1 == len(text) || text[index+1] < '0' || text[index+1] > '9') {
+		if nines == maxPythonIntDigits && (index+1 == len(text) || text[index+1] < '0' || text[index+1] > '9') {
 			return true
 		}
 	}
@@ -221,8 +221,8 @@ func (parser *poetryMarkerParser) item() bool {
 		return false
 	}
 	ok, unchecked, level := poetrySingleMarker(name, operator, value, !nameFirst)
-	// A version's number of more than 4,300 digits is read on Python 3.10 and refused by `int`
-	// from 3.11 on. A string comparison converts none.
+	// A version's number of more than maxPythonIntDigits digits is read on Python 3.10 and may be
+	// refused by `int` from 3.11 on. A string comparison converts none.
 	parser.unchecked = parser.unchecked || unchecked ||
 		(poetryVersionLike[name] && poetryLongNumber(value))
 	// lark parses the whole text before `_compact_markers` builds a comparison.
@@ -832,7 +832,8 @@ var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
 // `>=1,<=2,!=1.*,!=2`, so a branch an exclusion empties is undecided there.
 func poetryPythonConstraint(constraint string, budget *int64, marker bool) (ok, unchecked bool) {
 	ok, unchecked = poetryVersionConstraint(constraint, true)
-	// A number of more than 4,300 digits is read on Python 3.10 and refused from 3.11 on.
+	// A number of more than maxPythonIntDigits digits is read on Python 3.10 and may be refused
+	// from 3.11 on.
 	unchecked = unchecked || poetryLongNumber(constraint)
 	if !ok || strings.TrimFunc(constraint, pyIsSpace) == "*" {
 		return ok, unchecked
