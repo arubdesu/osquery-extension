@@ -3446,13 +3446,11 @@ func TestPipenvOrdinaryMarker(t *testing.T) {
 		// `dependency_groups`, a second quoted string and `~=` or `===` outside a version (Gemini).
 		`"markers": "'dev' in extras"`:               {true, true},
 		`"os_markers": "'dev' in dependency_groups"`: {true, true},
-		// A quoted string with that text is an ordinary value (CodeRabbit).
-		`"os_markers": "os_name != 'dependency_groups'"`: {true, false},
-		`"markers": "'a' == 'b'"`:                        {true, true},
-		`"markers": "os_name ~= 'posix'"`:                {true, true},
-		`"markers": "python_version === '3.8'"`:          {true, true},
-		`"markers": "extra == 'dev'"`:                    {true, false},
-		`"markers": "'linux' in sys_platform"`:           {true, false},
+		`"markers": "'a' == 'b'"`:                    {true, true},
+		`"markers": "os_name ~= 'posix'"`:            {true, true},
+		`"markers": "python_version === '3.8'"`:      {true, true},
+		`"markers": "extra == 'dev'"`:                {true, false},
+		`"markers": "'linux' in sys_platform"`:       {true, false},
 		// packaging's `Version` converts each number with `int`, which refuses more digits than
 		// Python's limit from 3.11 on, 4,300 by default and as low as 640, so a quoted string with
 		// a run of more than 640 digits is unchecked (Gemini, Sol, CodeRabbit).

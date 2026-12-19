@@ -1905,7 +1905,8 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 		}
 		// `_pip_marker` reads only `markers`, so a group condition in `os_markers` reaches pip,
 		// whose evaluation has no `dependency_groups` and raises.
-		if parsed, _, decided, grouped := pipMarkerGroups(text); !parsed || !decided || grouped {
+		if parsed, _, decided := pipMarkerGroups(text); !parsed || !decided ||
+			strings.Contains(text, "dependency_groups") {
 			unchecked = true
 		}
 	}
@@ -1925,7 +1926,7 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 				// conditions beside a true `os_markers` that is not a string fails either way.
 				// When conditions other than group ones are left, `str(Marker)` writes them into the
 				// line, where pip's requirements file reader may rewrite them as it may a plain part.
-				parsed, onlyGroups, decided, _ := pipMarkerGroups(text)
+				parsed, onlyGroups, decided := pipMarkerGroups(text)
 				switch {
 				case (!parsed && decided) || (onlyGroups && other):
 					return false, false
