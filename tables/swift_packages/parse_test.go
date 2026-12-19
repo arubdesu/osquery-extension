@@ -433,6 +433,20 @@ func TestKindForPath(t *testing.T) {
 	}
 }
 
+// TestScmURLVersions: a registry download's scmUrl is read by version 7 alone, and versions 5
+// and 6 ignore one of any type.
+func TestScmURLVersions(t *testing.T) {
+	registry := dependency("m.l", "registry", "m.l", `{"name":"registryDownload","version":"1.1.0","scmUrl":5}`)
+	for version, malformed := range map[string]bool{"5": false, "6": false, "7": true} {
+		file := `{"object":{"artifacts":[],"dependencies":[` + registry + `],"prebuilts":[]},"version":` +
+			version + `}`
+		result := parseState([]byte(file))
+		if result.Malformed != malformed || (!malformed && len(result.Entries) != 1) {
+			t.Errorf("version %s: parsed %+v, want malformed %v", version, result, malformed)
+		}
+	}
+}
+
 // TestStateRefused: a workspace state SwiftPM discards is malformed, and one outside the forms
 // this table reads is formUnsupported.
 func TestStateRefused(t *testing.T) {

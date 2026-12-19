@@ -79,7 +79,7 @@ func parseState(data []byte) parseResult {
 		}
 		var dependency entry
 		var identityKey string
-		dependency, identityKey, failure = readDependency(raw, true, &result)
+		dependency, identityKey, failure = readDependency(raw, version, true, &result)
 		if failure != nil {
 			return false
 		}
@@ -197,9 +197,10 @@ func readPackageRef(members object, target *entry, result *parseResult) (identit
 	return identityKey, nil
 }
 
-// readDependency reads one dependency. outer is false for an edited dependency's basedOn, which
-// SwiftPM writes as a dependency whose own basedOn is null, the one form of it this table reads.
-func readDependency(raw []byte, outer bool, result *parseResult) (dependency entry,
+// readDependency reads one dependency of a file of the given version. outer is false for an
+// edited dependency's basedOn, which SwiftPM writes as a dependency whose own basedOn is null, the
+// one form of it this table reads.
+func readDependency(raw []byte, version int, outer bool, result *parseResult) (dependency entry,
 	identityKey string, err error) {
 	members, ok := objectOf(raw)
 	if !ok {
@@ -241,7 +242,7 @@ func readDependency(raw []byte, outer bool, result *parseResult) (dependency ent
 		}
 		// SwiftPM decodes basedOn, and refuses the file if it cannot, so it is checked whole.
 		var nested parseResult
-		if _, _, err := readDependency(basedOn, false, &nested); err != nil {
+		if _, _, err := readDependency(basedOn, version, false, &nested); err != nil {
 			return entry{}, "", err
 		}
 	}
@@ -261,15 +262,18 @@ func readDependency(raw []byte, outer bool, result *parseResult) (dependency ent
 		}
 		dependency.State = stateCheckout
 	case "registryDownload":
-		version, err := requiredString(state, "version")
+		registryVersion, err := requiredString(state, "version")
 		if err != nil {
 			return entry{}, "", err
 		}
-		if err := readVersion(version, &dependency, result); err != nil {
+		if err := readVersion(registryVersion, &dependency, result); err != nil {
 			return entry{}, "", err
 		}
-		if _, _, err := optionalString(state, "scmUrl"); err != nil {
-			return entry{}, "", err
+		// Only the version 7 decoder reads scmUrl, and versions 5 and 6 ignore it.
+		if version == 7 {
+			if _, _, err := optionalString(state, "scmUrl"); err != nil {
+				return entry{}, "", err
+			}
 		}
 		dependency.State = stateRegistryDownload
 	case "edited":
@@ -290,7 +294,7 @@ func readDependency(raw []byte, outer bool, result *parseResult) (dependency ent
 		}
 		dependency.State = stateEdited
 	case "custom":
-		version, err := requiredString(state, "version")
+		customVersion, err := requiredString(state, "version")
 		if err != nil {
 			return entry{}, "", err
 		}
@@ -301,7 +305,7 @@ func readDependency(raw []byte, outer bool, result *parseResult) (dependency ent
 		if !localPath(path) {
 			return entry{}, "", errMalformed
 		}
-		if err := readVersion(version, &dependency, result); err != nil {
+		if err := readVersion(customVersion, &dependency, result); err != nil {
 			return entry{}, "", err
 		}
 		dependency.State = stateCustom
