@@ -735,6 +735,17 @@ func TestParentDiagnosticKeepsToItsChildren(t *testing.T) {
 	if len(paths) != 1 || paths[0] != alice || len(bySource(rows, sourceGeneration)) != 1 {
 		t.Errorf("unreadable warning under %v, rows %v", paths, rows)
 	}
+	// A query that names the per-user directory too gets the warning under both directories.
+	paths = nil
+	for _, r := range run(t, roster(map[string]string{"alice": home}), constrained("project_path", perUserDir, alice)) {
+		if strings.Contains(r["warning"], unreadable) {
+			paths = append(paths, r["project_path"])
+		}
+	}
+	sort.Strings(paths)
+	if !slices.Equal(paths, []string{perUserDir, alice}) {
+		t.Errorf("unreadable warning with per-user named under %v", paths)
+	}
 }
 
 // TestPerUserRosterFailure: a roster that cannot be read is reported, not counted as per-user

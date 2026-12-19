@@ -258,11 +258,22 @@ func publishedSystemPath(path string) string {
 	return ""
 }
 
+// stopsPerUser reports whether r is a failure of the per-user directory that leaves every
+// directory in it unread, which scopeDiagnostics copies to each requested directory inside it
+// even when the query names the per-user directory too.
+func stopsPerUser(r row) bool {
+	switch r.Warning.Code {
+	case warnProfileDirUnreadable, projectscan.WarnRosterUnreachable, projectscan.WarnRosterQueryFailed:
+		return r.ProjectPath == filepath.Join(nixStateDir, perUserRel)
+	}
+	return false
+}
+
 // scopeDiagnostics gives each system diagnostic row that belongs to no account the query's
 // constraints, as rosterFailureRows in pkg/projectscan does, so osquery's own filtering does not
 // drop the row that explains an empty result: one copy for each requested user, and, when the
-// row's directory is not one a project_path constraint names, one copy for each named directory
-// inside it, such as a per-user directory under an unreadable per-user parent, or for each named
+// row's directory is not one a project_path constraint names, or is a per-user failure stopsPerUser
+// reports, one copy for each named directory inside it, such as a per-user directory under an unreadable per-user parent, or for each named
 // directory when the row has none, such as a budget stop. A row whose directory holds no named
 // directory keeps its own, so it does not describe a directory it is not about. A copy of a row
 // with a directory, for a per-user directory whose name is a requested user, goes to that user
@@ -288,7 +299,7 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 			rowUsers = users
 		}
 		rowPaths := []string{r.ProjectPath}
-		if _, named := wanted[r.ProjectPath]; wanted != nil && !named {
+		if _, named := wanted[r.ProjectPath]; wanted != nil && (!named || stopsPerUser(r)) {
 			if inside := pathsInside(paths, r.ProjectPath); len(inside) > 0 {
 				rowPaths = inside
 			}
