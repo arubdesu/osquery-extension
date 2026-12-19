@@ -17,7 +17,7 @@ A package of type `composer-plugin` or `composer-installer` is PHP code Composer
 | `installed` | `vendor/composer/installed.json` | Below each Composer home's `vendor-dir`, the tools `composer global require` installs. `project_path` is the Composer home. |
 | `phar` | `composer.phar` | The project root. Hashed with SHA-256 and never parsed. getcomposer.org publishes `download/<version>/composer.phar.sha256sum` for each release (`update.sh` in composer/getcomposer.org at `e3a2d96`), so the hash names the release. |
 
-`composer.json` and the Composer home's `config.json` are read for `config.vendor-dir`, `config.allow-plugins`, `config.lock` and `config.preferred-install` only, and have no rows of their own. `vendor/composer/installed.php` has the same packages as `installed.json` and is PHP code Composer and the project's autoloader include, so it is never read.
+`composer.json` and the Composer home's `config.json` are read for `config.vendor-dir`, `config.allow-plugins`, `config.lock` and `config.preferred-install` only, and have no rows of their own. The table reads `installed.json` and never reads `vendor/composer/installed.php`, which is PHP code Composer and the project's autoloader include. Composer writes `installed.php` separately, with the root package and the names packages provide or replace beside the installed packages, so its package list differs from `installed.json`.
 
 ### Composer homes
 
