@@ -391,14 +391,19 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 		// manifest's store path. Its presence is checked as a file or a link, never followed. A
 		// store path with neither, such as a home-manager generation, is not a manifest's
 		// profile. An open that fails other than for absence, such as a manifest.nix that cannot
-		// be read, finds an entry there too, so it is reported the same way.
+		// be read, finds an entry there too, so it is reported the same way. std::filesystem::exists
+		// in src/nix/profile.cc follows the link, so a link naming a store path that is absent is
+		// no manifest.nix. A link naming anything else is reported.
 		file, openErr := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, storeBase, manifestNixFile))
 		if openErr == nil {
 			_ = file.Close()
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
-		if _, linkErr := fsscan.ReadLinkBeneath(nixParent, underNixParent(storeDir, storeBase), manifestNixFile); linkErr == nil ||
-			fsscan.ClassifyError(openErr) != fsscan.ClassAbsent {
+		linkTarget, linkErr := fsscan.ReadLinkBeneath(nixParent, underNixParent(storeDir, storeBase), manifestNixFile)
+		if linkErr == nil && storePathAbsent(linkTarget) {
+			return nil
+		}
+		if linkErr == nil || fsscan.ClassifyError(openErr) != fsscan.ClassAbsent {
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
 		return nil
@@ -474,6 +479,21 @@ func storePathExists(storeBase string) bool {
 	}
 	_ = file.Close()
 	return true
+}
+
+// storePathAbsent reports whether target is written as storeDir/<base>, with a base that is a
+// store path name, and the store has no entry of that name.
+func storePathAbsent(target string) bool {
+	base := filepath.Base(target)
+	if filepath.Clean(target) != target || filepath.Dir(target) != storeDir || !validStoreBase(base) {
+		return false
+	}
+	file, err := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, base))
+	if err == nil {
+		_ = file.Close()
+		return false
+	}
+	return fsscan.ClassifyError(err) == fsscan.ClassAbsent
 }
 
 // defaultProfileTarget reads an account's user profile links: ~/.local/state/nix/profile, which

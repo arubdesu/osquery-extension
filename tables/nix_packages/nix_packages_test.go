@@ -444,13 +444,37 @@ func TestNixEnvManifestLink(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	dir := filepath.Join(home, homeProfilesRel)
 	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
-	symlink(t, filepath.Join(storeDir, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"),
-		filepath.Join(envPath, manifestNixFile))
+	manifestNix := filepath.Join(storeDir, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix")
+	testutil.WriteFile(t, manifestNix, "[ ]")
+	symlink(t, manifestNix, filepath.Join(envPath, manifestNixFile))
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got := warnings(rows)
 	if len(bySource(rows, sourceGeneration)) != 1 || len(got) != 1 ||
 		!strings.HasPrefix(got[0], "manifest.nix: this profile's generation has a manifest.nix") {
 		t.Errorf("warnings = %v", got)
+	}
+}
+
+// TestNixEnvManifestLinkDangling: a manifest.nix link naming a store path that is absent, such as
+// one garbage collected, is no manifest.nix to std::filesystem::exists, so the generation has a
+// generation row only. A dangling link naming a path outside the store is still reported.
+func TestNixEnvManifestLinkDangling(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	symlink(t, filepath.Join(storeDir, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"),
+		filepath.Join(envPath, manifestNixFile))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(bySource(rows, sourceGeneration)) != 1 || len(got) != 0 {
+		t.Errorf("store path absent: warnings = %v", got)
+	}
+	otherPath := generationIn(t, dir, "other", 1, "5c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	symlink(t, "/no/such/manifest.nix", filepath.Join(otherPath, manifestNixFile))
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 ||
+		!strings.HasPrefix(got[0], "manifest.nix: this profile's generation has a manifest.nix") {
+		t.Errorf("outside the store: warnings = %v", got)
 	}
 }
 
