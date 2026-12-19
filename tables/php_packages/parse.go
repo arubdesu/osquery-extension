@@ -100,16 +100,25 @@ const (
 	dependencyDev  = "dev"
 )
 
+// versionModifier is VersionParser's $modifierRegex with each run of digits repeated at most four
+// times, followed by optional build metadata.
+const versionModifier = `[._-]?((stable|beta|b|rc|alpha|a|patch|pl|p)([.-]?[0-9]{1,9}){0,4})?([.-]?dev)?(\+[0-9a-z._-]{1,64})?`
+
 var (
 	// nameRe is a package name as Composer writes one, vendor and project, each starting and
 	// ending with a letter or digit, as ValidatingArrayLoader's name rule allows in either case.
 	nameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?/[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
 	// The version forms reported, each one composer/semver 3.6.0's VersionParser::normalize, which
-	// Composer 2.11.4 locks, accepts: a classical version with an optional `v`, up to four numbers
-	// and an optional stability suffix, a numbered branch such as `2.x-dev`, and a `dev-` branch.
-	classicalVersionRe = regexp.MustCompile(`^v?[0-9]{1,5}(\.[0-9]{1,9}){0,3}([-.]?(alpha|beta|RC|rc|a|b|patch|pl|p)([.-]?[0-9]{1,9})?)?([.-]dev)?$`)
-	branchVersionRe    = regexp.MustCompile(`^v?[0-9]{1,9}(\.([0-9]{1,9}|x|X|\*)){0,3}[.-]dev$`)
-	devVersionRe       = regexp.MustCompile(`^dev-[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	// Composer 2.11.4 locks, accepts, with its case-insensitive matching (src/VersionParser.php): a
+	// classical version with an optional `v`, up to four numbers, its stability modifier
+	// ($modifierRegex) and build metadata, a date version, a numbered branch such as `2.x-dev`, a
+	// `dev-` branch, and `master`, `trunk` and `default`, which normalize reads as `dev-` branches.
+	// Each run of digits and the build metadata are bounded, and the build metadata is a subset of
+	// what normalize strips: letters, digits, `.`, `_` and `-`.
+	classicalVersionRe = regexp.MustCompile(`(?i)^v?[0-9]{1,5}(\.[0-9]{1,9}){0,3}` + versionModifier + `$`)
+	dateVersionRe      = regexp.MustCompile(`(?i)^v?[0-9]{4}([.:-]?[0-9]{2}){1,6}([.:-]?[0-9]{1,3}){0,2}` + versionModifier + `$`)
+	branchVersionRe    = regexp.MustCompile(`(?i)^v?[0-9]{1,9}(\.([0-9]{1,9}|x|\*)){0,3}[.-]?dev$`)
+	devVersionRe       = regexp.MustCompile(`^((?i:dev)-[A-Za-z0-9][A-Za-z0-9._/-]*|master|trunk|default)$`)
 	typeRe             = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	referenceRe        = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 	shasumRe           = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -138,7 +147,8 @@ func validName(name string) bool {
 // validVersion reports whether a version can be reported as written.
 func validVersion(version string) bool {
 	return len(version) <= maxVersionLen && (classicalVersionRe.MatchString(version) ||
-		branchVersionRe.MatchString(version) || devVersionRe.MatchString(version)) &&
+		dateVersionRe.MatchString(version) || branchVersionRe.MatchString(version) ||
+		devVersionRe.MatchString(version)) &&
 		credentialFree(version)
 }
 

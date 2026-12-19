@@ -141,13 +141,16 @@ func TestVendorDirRel(t *testing.T) {
 // TestVersionGrammar: the reported forms are ones composer/semver normalizes.
 func TestVersionGrammar(t *testing.T) {
 	for _, version := range []string{"1.0.0", "v6.4.3", "1.2", "1.0.0-beta1", "2.0.0-RC2",
-		"1.2.3-p1", "1.0.0.0", "2.x-dev", "1.0.x-dev", "dev-main", "dev-full/stable", "1.0.0-dev"} {
+		"1.2.3-p1", "1.0.0.0", "2.x-dev", "1.0.x-dev", "dev-main", "dev-full/stable", "1.0.0-dev",
+		"1.2.3+build.7", "V1.0.0", "1.0.0-BETA1", "1.0.0-stable", "1.0.0_RC1", "1.0.0-beta.1.2",
+		"1.0.0dev", "20240115", "2024-01-15", "2024.01.15.12.30", "2.x-DEV", "2.xdev", "DEV-main",
+		"master"} {
 		if !validVersion(version) {
 			t.Errorf("%q is not reported", version)
 		}
 	}
-	for _, version := range []string{"", "latest", "1.0.0 as 2.0.0", "dev-", "1.0.0+build",
-		"123456.0", "1.0.0@dev", " 1.0.0"} {
+	for _, version := range []string{"", "latest", "1.0.0 as 2.0.0", "dev-", "1.0.0+",
+		"1.0.0+a b", "1.2.3.4.5", "1.0.0@dev", " 1.0.0", "Master", "1.0.0-gamma"} {
 		if validVersion(version) {
 			t.Errorf("%q is reported", version)
 		}
