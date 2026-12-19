@@ -145,10 +145,16 @@ func parseLock(data []byte) lockResult {
 	if result.YankedTruncated {
 		return lockResult{YankedTruncated: true, Version: version}
 	}
+	if !ok && result.NotModeled {
+		return lockResult{NotModeled: true, Version: version}
+	}
 	if !ok {
 		return lockResult{Malformed: true}
 	}
 	modules, ok := readRegistryHashes(top["registryFileHashes"], &result)
+	if !ok && result.NotModeled {
+		return lockResult{NotModeled: true, Version: version}
+	}
 	if !ok {
 		return lockResult{Malformed: true}
 	}
@@ -213,7 +219,8 @@ type moduleKey struct{ registry, name, version string }
 type nameVersion struct{ name, version string }
 
 // readRegistryHashes reads registryFileHashes into one entry per module version, and reports
-// false for a value Bazel refuses. An absent member lists nothing.
+// false for a value Bazel refuses. An absent member lists nothing. A JSON number, which Gson's
+// nextString reads as its text, sets NotModeled and reports false.
 func readRegistryHashes(raw json.RawMessage, result *lockResult) (map[moduleKey]*moduleEntry, bool) {
 	modules := map[moduleKey]*moduleEntry{}
 	if raw == nil {
@@ -222,6 +229,10 @@ func readRegistryHashes(raw json.RawMessage, result *lockResult) (map[moduleKey]
 	records := 0
 	ok := forEachMember(raw, func(key string, value json.RawMessage) bool {
 		var hash string
+		if jsonNumber(value) {
+			result.NotModeled = true
+			return false
+		}
 		if value[0] != '"' || json.Unmarshal(value, &hash) != nil {
 			return false
 		}
@@ -390,9 +401,11 @@ func validHost(host string) bool {
 
 // readYanked reads selectedYankedVersions into the module versions it lists, and whether every
 // key was read, so that yanked is decided. It reports false for a value Bazel refuses: a key with
-// no @, a version Version.parse refuses, a value that is not a string, and two keys
-// ModuleKey.fromString reads as one, such as <root> and @_. A key with a second @, which
-// fromString ignores past it, is counted in values_dropped and leaves yanked undecided.
+// no @, a version Version.parse refuses, a value that is not a string, a number or a boolean, and
+// two keys ModuleKey.fromString reads as one, such as <root> and @_. A key with a second @, which
+// fromString ignores past it, is counted in values_dropped and leaves yanked undecided. A number,
+// which Gson's nextString reads as its text, or a boolean, which Gson's own String adapter reads as
+// text in Bazel 8.6.0 and earlier, which register no other, sets NotModeled and reports false.
 func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct{}, bool, bool) {
 	yanked := map[nameVersion]struct{}{}
 	if raw == nil {
@@ -402,6 +415,10 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 	ok := forEachMember(raw, func(key string, value json.RawMessage) bool {
 		if keys++; keys > maxYankedPerFile {
 			result.YankedTruncated = true
+			return false
+		}
+		if jsonNumber(value) || value[0] == 't' || value[0] == 'f' {
+			result.NotModeled = true
 			return false
 		}
 		if value[0] != '"' {
@@ -444,6 +461,11 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		return true
 	})
 	return yanked, known, ok
+}
+
+// jsonNumber reports whether value, a valid JSON value, is a number.
+func jsonNumber(value json.RawMessage) bool {
+	return value[0] == '-' || (value[0] >= '0' && value[0] <= '9')
 }
 
 // forEachMember calls visit with each member of a JSON object in order, and reports false when

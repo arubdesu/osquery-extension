@@ -76,7 +76,7 @@ func TestParseLockMalformed(t *testing.T) {
 		"yanked no @":     lockWith("11", "", `"a": "x"`),
 		"yanked bad":      lockWith("11", "", `"a@1..0": "x"`),
 		"yanked repeated": lockWith("11", "", `"a@1.0": "x", "a@1.0+b": "y"`),
-		"yanked not text": lockWith("11", "", `"a@1.0": 1`),
+		"yanked object":   lockWith("11", "", `"a@1.0": {}`),
 	} {
 		if result := parseLock([]byte(text)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v", name, result)
@@ -569,5 +569,23 @@ func TestParseLockYankedAllocations(t *testing.T) {
 	}
 	if len(result.Entries) != 0 {
 		t.Errorf("%d entries listed past the yanked cap", len(result.Entries))
+	}
+}
+
+// TestParseLockNumbersNotModeled: a JSON number where Bazel reads a string with nextString, which
+// reads it as its text, and a boolean yanked reason, which Gson's own String adapter reads as text,
+// list nothing, with bazel_lockfile_not_modeled, not malformed.
+func TestParseLockNumbersNotModeled(t *testing.T) {
+	source := `"https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"`
+	for name, text := range map[string]string{
+		"number yanked reason":  lockWith("28", source, `"a@1.0": 123`),
+		"boolean yanked reason": lockWith("11", source, `"a@1.0": true`),
+		"number hash": lockWith("28", source+`, "https://bcr.bazel.build/modules/a/1.0/MODULE.bazel": `+
+			strings.Repeat("1", 64), ""),
+	} {
+		if result := parseLock([]byte(text)); !result.NotModeled || result.Malformed || len(result.Entries) != 0 ||
+			result.Version == 0 {
+			t.Errorf("%s: %+v", name, result)
+		}
 	}
 }
