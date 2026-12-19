@@ -2,6 +2,7 @@ package build_wrappers
 
 import (
 	"bytes"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -352,8 +353,15 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		entry.URLCredential = rcCredential(base) || rcCredential(format)
 		result.dropped++
 	case format.set():
-		entry.URLCredential = rcCredential(format)
-		host, ok := formatURLHost(format)
+		checksum, checksumKnown := config.get(keyVerifySHA256)
+		if strings.Contains(format.text, "%h") && !checksumKnown {
+			// %h is BAZELISK_VERIFY_SHA256, from a layer that was not read.
+			entry.URLCredentialUnknown = true
+			unknown()
+			break
+		}
+		host, expanded, ok := formatURLHost(format, checksum)
+		entry.URLCredential = rcCredential(format) || (ok && urlCredential(expanded))
 		if ok {
 			entry.Host = host
 		} else {
@@ -508,36 +516,83 @@ func validBazelHost(host string) bool {
 // baseURLHost is the host net/url reads from BAZELISK_BASE_URL followed by /<version>/<file>, as
 // DownloadFromBaseURL requests it: the authority after http:// or https:// up to the first /, ?
 // or #, without any user information. Only lowercase schemes, and hosts in validBazelHost, are
-// read.
+// read, and only from a URL net/url parses, as DownloadBinary refuses one it cannot.
 func baseURLHost(value rcValue) (string, bool) {
 	if value.oversized {
 		return "", false
 	}
-	return urlAuthorityHost(value.text)
-}
-
-// formatURLHost is the host of BAZELISK_FORMAT_URL, read as baseURLHost reads a base URL, when
-// every % placeholder in it is one BuildURLFromFormat accepts and none is in the authority, so
-// the host is the same whatever the placeholders expand to.
-func formatURLHost(value rcValue) (string, bool) {
-	if value.oversized {
-		return "", false
-	}
-	text := value.text
-	for index := 0; index < len(text); index++ {
-		if text[index] != '%' {
-			continue
-		}
-		index++
-		if index == len(text) || strings.IndexByte("ehmov%", text[index]) < 0 {
-			return "", false
-		}
-	}
-	host, ok := urlAuthorityHost(text)
-	if !ok || strings.Contains(host, "%") {
+	host, ok := urlAuthorityHost(value.text)
+	if !ok || !parsesWithHost(value.text+"/0.0.0/bazel-0.0.0-linux-x86_64", host) {
 		return "", false
 	}
 	return host, true
+}
+
+// formatURLHost is the host of BAZELISK_FORMAT_URL, read as baseURLHost reads a base URL, and the
+// URL BuildURLFromFormat makes of it with checksum for %h and fixed text for the other
+// placeholders. It is read when every % placeholder is one BuildURLFromFormat accepts, none is in
+// the authority, user information included, so the host is the same whatever they expand to, and
+// net/url parses the expanded URL.
+func formatURLHost(value, checksum rcValue) (host, expanded string, ok bool) {
+	if value.oversized || checksum.oversized {
+		return "", "", false
+	}
+	text := value.text
+	var builder strings.Builder
+	for index := 0; index < len(text); index++ {
+		if text[index] != '%' {
+			builder.WriteByte(text[index])
+			continue
+		}
+		index++
+		if index == len(text) {
+			return "", "", false
+		}
+		switch text[index] {
+		case 'e':
+		case 'h':
+			builder.WriteString(checksum.text)
+		case 'm':
+			builder.WriteString("x86_64")
+		case 'o':
+			builder.WriteString("linux")
+		case 'v':
+			builder.WriteString("0.0.0")
+		case '%':
+			builder.WriteByte('%')
+		default:
+			return "", "", false
+		}
+	}
+	if strings.Contains(urlAuthority(text), "%") {
+		return "", "", false
+	}
+	expanded = builder.String()
+	host, ok = urlAuthorityHost(text)
+	if !ok || !parsesWithHost(expanded, host) {
+		return "", "", false
+	}
+	return host, expanded, true
+}
+
+// parsesWithHost reports whether net/url parses text, as DownloadBinary does before it requests
+// it, with host as its host.
+func parsesWithHost(text, host string) bool {
+	parsed, err := url.Parse(text)
+	return err == nil && parsed.Host == host
+}
+
+// urlAuthority is the authority of an http or https URL: the text after the scheme up to the first
+// /, ? or #, user information included.
+func urlAuthority(text string) string {
+	rest, found := strings.CutPrefix(text, "https://")
+	if !found {
+		rest, _ = strings.CutPrefix(text, "http://")
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	return rest
 }
 
 // urlAuthorityHost reads the host of an http or https URL as net/url does for the forms

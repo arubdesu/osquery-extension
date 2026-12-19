@@ -178,13 +178,13 @@ func TestBazelWrapperUndecided(t *testing.T) {
 // TestBazelDownloadURLs: a format URL with a placeholder in its host, both URLs at once, and a
 // version Bazelisk cannot parse have no host, counted in values_dropped.
 func TestBazelDownloadURLs(t *testing.T) {
-	if host, ok := formatURLHost(rcValue{text: "https://mirror.example.com/%v/bazel-%v-%o-%m%e?h=%h%%"}); !ok ||
-		host != "mirror.example.com" {
+	if host, _, ok := formatURLHost(rcValue{text: "https://mirror.example.com/%v/bazel-%v-%o-%m%e?h=%h%%25"},
+		rcValue{}); !ok || host != "mirror.example.com" {
 		t.Errorf("format host = %q %v", host, ok)
 	}
 	for _, format := range []string{"https://%o.example.com/x", "https://mirror.example.com/%q", "https://x/%",
 		"ftp://mirror.example.com/x", "HTTPS://mirror.example.com/x", "https://[::1]/x"} {
-		if host, ok := formatURLHost(rcValue{text: format}); ok {
+		if host, _, ok := formatURLHost(rcValue{text: format}, rcValue{}); ok {
 			t.Errorf("%q = %q", format, host)
 		}
 	}
@@ -322,5 +322,40 @@ func TestBazeliskSharedHome(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no row for alice: %v", rows)
+	}
+}
+
+// TestBazelDownloadURLParsing: a placeholder in the user information can move the host, and a URL
+// net/url refuses, which Bazelisk cannot download from, has no host, counted. A secret %h puts in
+// the URL makes it a credential.
+func TestBazelDownloadURLParsing(t *testing.T) {
+	for name, rc := range map[string]string{
+		"placeholder in user information": "BAZELISK_FORMAT_URL=https://%h@good.example.com/bazel\nBAZELISK_VERIFY_SHA256=evil.example.com/",
+		"bad escape in user information":  "BAZELISK_FORMAT_URL=https://user%%zz@good.example.com/bazel",
+		"bad escape in base path":         "BAZELISK_BASE_URL=https://good.example.com/%zz",
+		"control character in base path":  "BAZELISK_BASE_URL=https://good.example.com/a\x01b",
+		"bad escape after expansion":      "BAZELISK_FORMAT_URL=https://good.example.com/%%zz/%v",
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+			bazeliskrcFile: rc})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_host"] != "" || rows[0]["scan_complete"] != "0" ||
+			!strings.Contains(warned, ".bazelversion: values in this file") {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazeliskrcFile: "BAZELISK_FORMAT_URL=https://mirror.example.com/?%h\nBAZELISK_VERIFY_SHA256=token=opaqueSecret"})
+	rows, _ := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["distribution_url_credential"] != "1" {
+		t.Errorf("secret through %%h: rows = %v", rows)
+	}
+	sum := strings.Repeat("ab", 32)
+	home, _ = projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazeliskrcFile: "BAZELISK_FORMAT_URL=https://mirror.example.com/%v/%h\nBAZELISK_VERIFY_SHA256=" + sum})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["distribution_url_credential"] != "0" ||
+		rows[0]["distribution_host"] != "mirror.example.com" || rows[0]["scan_complete"] != "1" {
+		t.Errorf("checksum through %%h: rows = %v, warnings = %s", rows, warned)
 	}
 }
