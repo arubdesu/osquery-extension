@@ -916,3 +916,103 @@ func TestJSONItemCount(t *testing.T) {
 		}
 	}
 }
+
+// filledTo builds open, members made by member and separated by commas, and close, with as many
+// members as keep it under size bytes.
+func filledTo(size int, open string, member func(index int) string, close string) []byte {
+	var built strings.Builder
+	built.WriteString(open)
+	for index := 0; built.Len()+len(close)+32 < size; index++ {
+		if index > 0 {
+			built.WriteString(",")
+		}
+		built.WriteString(member(index))
+	}
+	built.WriteString(close)
+	return []byte(built.String())
+}
+
+// shortKey is the index written in base 62, the shortest distinct object keys for a filled value.
+func shortKey(index int) string {
+	const digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	key := []byte{digits[index%62]}
+	for index /= 62; index > 0; index /= 62 {
+		key = append([]byte{digits[index%62]}, key...)
+	}
+	return string(key)
+}
+
+// TestParseAllocationEachField: for each array and object a flake.lock or manifest.json reader
+// decodes, a file at the size cap made of that value's smallest members is parsed within
+// maxParseAllocation, so a reader that copies a value instead of walking it in place fails here.
+func TestParseAllocationEachField(t *testing.T) {
+	number := func(int) string { return `1` }
+	text := func(int) string { return `"a"` }
+	numberMember := func(index int) string { return `"` + shortKey(index) + `":1` }
+	// A repeated key keeps the map small, so the members written, which size it, are what cost.
+	spacedMember := func(index int) string { return `"` + shortKey(62*62+index%(62*62*61)) + `" :0` }
+	edge := func(index int) string { return `"` + itoa(index) + `":"a"` }
+	good := githubNode("o", "r", "", "")
+	goodLocked := good[len(`{"locked":`):strings.Index(good, `,"original":`)]
+	goodOriginal := good[strings.Index(good, `"original":`)+len(`"original":`) : len(good)-1]
+	// lock wraps the node "a", which the root names, between open and close.
+	lock := func(open string, member func(int) string, close string) []byte {
+		return filledTo(maxLockFileSize, `{"version":7,"root":"root","nodes":{"root":{"inputs":{"a":"a"}},"a":`+open,
+			member, close+`}}`)
+	}
+	lockCases := map[string][]byte{
+		"top-level members": filledTo(maxLockFileSize, `{"version":7,"root":"root","nodes":{"root":{}},`, numberMember, `}`),
+		"nodes members":     filledTo(maxLockFileSize, `{"version":7,"root":"root","nodes":{`, numberMember, `}}`),
+		"nodes members with a space before the colon": filledTo(maxLockFileSize, `{"version":7,"root":"root","nodes":{`,
+			spacedMember, `}}`),
+		"root inputs object": filledTo(maxLockFileSize, `{"version":7,"root":"root","nodes":{"a":`+good+`,"root":{"inputs":{`,
+			edge, `}}}}`),
+		"root inputs array": filledTo(maxLockFileSize, `{"version":7,"root":"root","nodes":{"a":`+good+`,"root":{"inputs":[`,
+			text, `]}}}`),
+		"follows path":            filledTo(maxLockFileSize, `{"version":7,"root":"root","nodes":{"root":{"inputs":{"a":[`, text, `]}}}}`),
+		"node members":            lock(`{"locked":`+goodLocked+`,"original":`+goodOriginal+`,`, numberMember, `}`),
+		"node inputs object":      lock(`{"locked":`+goodLocked+`,"original":`+goodOriginal+`,"inputs":{`, numberMember, `}}`),
+		"locked members":          lock(`{"original":`+goodOriginal+`,"locked":{"type":"github",`, numberMember, `}}`),
+		"original members":        lock(`{"locked":`+goodLocked+`,"original":{"type":"github",`, numberMember, `}}`),
+		"info object":             lock(`{"locked":`+goodLocked+`,"original":`+goodOriginal+`,"info":{`, numberMember, `}}`),
+		"info array":              lock(`{"locked":`+goodLocked+`,"original":`+goodOriginal+`,"info":[`, number, `]}`),
+		"locked object with info": lock(`{"original":`+goodOriginal+`,"info":{"type":"x"},"locked":{`, numberMember, `}}`),
+		"locked array with info":  lock(`{"original":`+goodOriginal+`,"info":{"type":"x"},"locked":[`, number, `]}`),
+		"parent numbers":          lock(`{"locked":`+goodLocked+`,"original":`+goodOriginal+`,"parent":[`, number, `]}`),
+		"parent strings":          lock(`{"locked":`+goodLocked+`,"original":`+goodOriginal+`,"parent":[`, text, `]}`),
+	}
+	for name, data := range lockCases {
+		if len(data) > maxLockFileSize || len(data) < maxLockFileSize-128 {
+			t.Fatalf("%s: %d bytes, want just under %d", name, len(data), maxLockFileSize)
+		}
+		result, allocated := allocatedBy(parseLock, data)
+		t.Logf("flake.lock %s: allocated %d bytes", name, allocated)
+		if !raceEnabled && allocated > maxParseAllocation {
+			t.Errorf("flake.lock %s: allocated %d bytes, want at most %d (%d entries, malformed %v)", name,
+				allocated, maxParseAllocation, len(result.Entries), result.Malformed)
+		}
+	}
+	sourcedElement := `{"active":true,"storePaths":[],"attrPath":"a","originalUrl":"flake:nixpkgs","url":"` + lockedRipgrep + `",`
+	manifestCases := map[string][]byte{
+		"top-level members": filledTo(maxManifestSize, `{"version":2,"elements":[],`, numberMember, `}`),
+		"elements array":    filledTo(maxManifestSize, `{"version":2,"elements":[`, func(int) string { return `{"active":true}` }, `]}`),
+		"elements object":   filledTo(maxManifestSize, `{"version":3,"elements":{`, numberMember, `}}`),
+		"element members":   filledTo(maxManifestSize, `{"version":2,"elements":[{"active":true,`, numberMember, `}]}`),
+		"storePaths array":  filledTo(maxManifestSize, `{"version":2,"elements":[{"active":true,"storePaths":[`, number, `]}]}`),
+		"storePaths object": filledTo(maxManifestSize, `{"version":2,"elements":[{"active":true,"storePaths":{`, numberMember, `}}]}`),
+		"outputs strings":   filledTo(maxManifestSize, `{"version":2,"elements":[`+sourcedElement+`"outputs":[`, text, `]}]}`),
+		"outputs numbers":   filledTo(maxManifestSize, `{"version":2,"elements":[`+sourcedElement+`"outputs":[`, number, `]}]}`),
+	}
+	parse := func(data []byte) manifestResult { return parseManifest(data, testStore) }
+	for name, data := range manifestCases {
+		if len(data) > maxManifestSize || len(data) < maxManifestSize-128 {
+			t.Fatalf("%s: %d bytes, want just under %d", name, len(data), maxManifestSize)
+		}
+		result, allocated := allocatedBy(parse, data)
+		t.Logf("manifest.json %s: allocated %d bytes", name, allocated)
+		if !raceEnabled && allocated > maxParseAllocation {
+			t.Errorf("manifest.json %s: allocated %d bytes, want at most %d (%d entries, malformed %v)", name,
+				allocated, maxParseAllocation, len(result.Entries), result.Malformed)
+		}
+	}
+}

@@ -335,8 +335,7 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	lockedForm, infoForm := formModeled, formModeled
 	effective := map[string]json.RawMessage(nil)
 	if raw, present := fields["info"]; present {
-		lockedForm, infoForm = lockedUnderInfo(fields["locked"], raw), lockInfo(raw)
-		effective = infoOverLocked(fields["locked"], raw)
+		lockedForm, infoForm, effective = lockedWithInfo(fields["locked"], raw)
 	} else {
 		locked, lockedForm = inputAttrs(fields["locked"])
 	}
@@ -358,14 +357,12 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	// `parent` is read as an optional list, which json-utils.hh's adl_serializer reads as absent
 	// when it is null.
 	if raw, present := fields["parent"]; present && !isNull(raw) {
-		var parent []json.RawMessage
-		if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &parent) != nil {
+		allStrings := len(raw) > 0 && raw[0] == '['
+		if !allStrings || !eachJSONItem(raw, func(_ int, _ string, element json.RawMessage) bool {
+			_, allStrings = jsonString(element)
+			return allStrings
+		}) || !allStrings {
 			return lockNode{}, formMalformed
-		}
-		for _, element := range parent {
-			if _, isString := jsonString(element); !isString {
-				return lockNode{}, formMalformed
-			}
 		}
 	}
 	if lockedForm == formUnmodeled || originalForm == formUnmodeled || infoForm == formUnmodeled {
@@ -380,81 +377,57 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	return node, formModeled
 }
 
-// lockInfo classifies a node's `info`, whose attributes getFlakeRef in src/libflake/lockfile.cc
-// reads with jsonToAttrs and lays over `locked` for every version, so they replace the locked
-// revision or hash. jsonToAttrs iterates an array's members as it does an object's values, so an
-// object or array with a member it refuses, an object, an array or null, is a file Nix refuses.
-// Any other `info` is unmodeled, so the node is withheld and counted.
-func lockInfo(raw json.RawMessage) form {
-	var members []json.RawMessage
-	switch {
-	case len(raw) == 0:
-		return formUnmodeled
-	case raw[0] == '{':
-		var attrs map[string]json.RawMessage
-		if json.Unmarshal(raw, &attrs) != nil {
-			return formUnmodeled
-		}
-		for _, value := range attrs {
-			members = append(members, value)
-		}
-	case raw[0] == '[':
-		if json.Unmarshal(raw, &members) != nil {
-			return formUnmodeled
-		}
+// lockedWithInfo classifies `locked` and `info` on a node with `info`, and returns the attributes
+// getFlakeRef in src/libflake/lockfile.cc reads as its locked reference. getFlakeRef reads both
+// with jsonToAttrs, which iterates an array's members as it does an object's values, and refuses
+// an object, array or null member, lays the attributes of `info` over those of `locked`, for every
+// version, so they replace the locked revision or hash, and only then has FlakeRef::fromAttrs look
+// for `type`. So a missing `locked`, a member jsonToAttrs refuses in either, or no `type` in
+// either, is a file Nix refuses. Any other node with `info` is unmodeled, so it is withheld and
+// counted. Each value is walked once as slices of the document, and only the attributes the
+// checks after it read are kept in effective, so a large `locked` or `info` costs no copy of it.
+// Only object members can name an attribute, since jsonToAttrs keys an array's members by index.
+func lockedWithInfo(locked, info json.RawMessage) (lockedForm, infoForm form, effective map[string]json.RawMessage) {
+	if len(locked) == 0 {
+		return formMalformed, formModeled, nil
 	}
-	for _, value := range members {
-		switch value[0] {
-		case '{', '[', 'n':
-			return formMalformed
+	effective = map[string]json.RawMessage{}
+	refused := false
+	walk := func(raw json.RawMessage) {
+		if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') {
+			return
 		}
+		object := raw[0] == '{'
+		eachJSONItem(raw, func(_ int, key string, value json.RawMessage) bool {
+			switch value[0] {
+			case '{', '[', 'n':
+				refused = true
+				return false
+			}
+			if _, checked := effectiveAttrs[key]; object && checked {
+				effective[key] = value
+			}
+			return true
+		})
 	}
-	return formUnmodeled
+	walk(locked)
+	if refused {
+		return formMalformed, formModeled, nil
+	}
+	walk(info)
+	if refused {
+		return formModeled, formMalformed, nil
+	}
+	if _, typed := effective["type"]; !typed {
+		return formMalformed, formModeled, nil
+	}
+	return formUnmodeled, formUnmodeled, effective
 }
 
-// lockedUnderInfo classifies `locked` on a node with `info`. getFlakeRef reads `locked` with
-// jsonToAttrs, which iterates a value that is not an object too and refuses an object, array or
-// null member, lays `info` over it, and only then has FlakeRef::fromAttrs look for `type`. So a
-// `locked` that is missing is a file Nix refuses, as is a member jsonToAttrs refuses, or no `type`
-// in either `locked` or `info`. Any other `locked` is unmodeled, since the node is withheld.
-func lockedUnderInfo(raw, info json.RawMessage) form {
-	if len(raw) == 0 {
-		return formMalformed
-	}
-	var members []json.RawMessage
-	typed := false
-	switch raw[0] {
-	case '{':
-		var attrs map[string]json.RawMessage
-		if json.Unmarshal(raw, &attrs) != nil {
-			return formMalformed
-		}
-		_, typed = attrs["type"]
-		for _, value := range attrs {
-			members = append(members, value)
-		}
-	case '[':
-		if json.Unmarshal(raw, &members) != nil {
-			return formMalformed
-		}
-	}
-	for _, value := range members {
-		switch value[0] {
-		case '{', '[', 'n':
-			return formMalformed
-		}
-	}
-	var infoAttrs map[string]json.RawMessage
-	if len(info) > 0 && info[0] == '{' && json.Unmarshal(info, &infoAttrs) == nil {
-		if _, present := infoAttrs["type"]; present {
-			typed = true
-		}
-	}
-	if !typed {
-		return formMalformed
-	}
-	return formUnmodeled
-}
+// effectiveAttrs are the attributes of a node with `info` that forgeLacksOwnerOrRepo and
+// commonAttrsMistyped check.
+var effectiveAttrs = map[string]struct{}{"type": {}, "owner": {}, "repo": {}, "ref": {}, "dir": {},
+	"revCount": {}, "lastModified": {}}
 
 // inputAttrs reads `locked` or `original` as jsonToAttrs in src/libfetchers/attrs.cc reads it: an
 // object whose values are numbers, strings or booleans, any other value refused. One that is
@@ -511,23 +484,6 @@ func forgeLacksOwnerOrRepo(attrs map[string]json.RawMessage) bool {
 	_, ownerIsString := jsonString(attrs["owner"])
 	_, repoIsString := jsonString(attrs["repo"])
 	return !ownerIsString || !repoIsString
-}
-
-// infoOverLocked returns the attributes getFlakeRef in src/libflake/lockfile.cc reads as the
-// locked reference of a node with `info`: the members of `locked`, with those of `info` laid over
-// them. Only object members can name `owner`, `repo` or `type`, since jsonToAttrs keys an array's
-// members by index.
-func infoOverLocked(locked, info json.RawMessage) map[string]json.RawMessage {
-	effective := map[string]json.RawMessage{}
-	for _, raw := range []json.RawMessage{locked, info} {
-		var attrs map[string]json.RawMessage
-		if len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &attrs) == nil {
-			for name, value := range attrs {
-				effective[name] = value
-			}
-		}
-	}
-	return effective
 }
 
 // inputModel is what this table keeps of an input it models.

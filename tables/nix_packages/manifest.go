@@ -70,8 +70,8 @@ func parseManifest(data []byte, storeDir string) manifestResult {
 	case jsonMalformed:
 		return manifestResult{Malformed: true, ErrorLine: syntaxErrorLine(data)}
 	}
-	var top map[string]json.RawMessage
-	if json.Unmarshal(data, &top) != nil || top == nil {
+	top, isObject := jsonObject(data)
+	if !isObject {
 		return manifestResult{Malformed: true}
 	}
 	switch versionForm(top["version"], 0) {
@@ -169,8 +169,8 @@ type elementRead struct {
 // manifest lists.
 func readElement(element manifestElement, urlKey, originalKey, storeDir string, room int) (
 	read elementRead, elementForm form) {
-	var fields map[string]json.RawMessage
-	if len(element.raw) == 0 || element.raw[0] != '{' || json.Unmarshal(element.raw, &fields) != nil {
+	fields, isObject := jsonObject(element.raw)
+	if !isObject {
 		return elementRead{}, formMalformed
 	}
 	paths, pathsForm := elementStorePaths(fields["storePaths"], storeDir)
@@ -386,22 +386,22 @@ func nameFragmentForm(fields map[string]json.RawMessage, urlKey string) nameForm
 	}
 	attrPath, _ := jsonString(fields["attrPath"])
 	raw := fields["outputs"]
-	var outputs []json.RawMessage
-	if len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) != nil {
-		outputs = nil
-	}
 	// Each piece of `<attrPath>^<outputs>` is checked on its own, which gives the result checking
 	// the joined text would, since a `^` is allowed and is not a hexadecimal digit, so the name
-	// is never built and an element with many outputs costs time linear in its size.
+	// is never built, and the outputs are walked as slices of the document, so an element with
+	// many outputs costs time linear in its size and no copy of them.
 	question, refused := false, false
 	check := func(piece string) {
 		question = question || strings.Contains(piece, "?")
 		refused = refused || !urlCharsWith(piece, " \"^#")
 	}
 	check(attrPath)
-	for _, member := range outputs {
-		output, _ := jsonString(member)
-		check(output)
+	if len(raw) > 0 && raw[0] == '[' {
+		eachJSONItem(raw, func(_ int, _ string, member json.RawMessage) bool {
+			output, _ := jsonString(member)
+			check(output)
+			return true
+		})
 	}
 	beforeQuery, afterQuery, hasQuery := strings.Cut(attrPath, "?")
 	switch {
@@ -425,16 +425,19 @@ func outputsForm(raw json.RawMessage) form {
 	if len(raw) == 0 || isNull(raw) {
 		return formModeled
 	}
-	var members []json.RawMessage
-	if raw[0] != '[' || json.Unmarshal(raw, &members) != nil {
+	if raw[0] != '[' {
 		return formMalformed
 	}
-	for _, member := range members {
-		if _, isString := jsonString(member); !isString {
-			return formMalformed
-		}
-	}
-	if len(members) == 0 {
+	members, allStrings := 0, true
+	eachJSONItem(raw, func(_ int, _ string, member json.RawMessage) bool {
+		members++
+		_, allStrings = jsonString(member)
+		return allStrings
+	})
+	switch {
+	case !allStrings:
+		return formMalformed
+	case members == 0:
 		return formUnmodeled
 	}
 	return formModeled
