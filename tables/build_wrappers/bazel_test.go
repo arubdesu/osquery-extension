@@ -388,3 +388,25 @@ func TestBazelVersionWithheld(t *testing.T) {
 		}
 	}
 }
+
+// TestBazeliskCacheRowDropped: a mapping file whose version is not reported gives an incomplete
+// row beside values_dropped.
+func TestBazeliskCacheRowDropped(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	downloads := filepath.ToSlash(filepath.Dir(folder))
+	binary := "bazel"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	present := strings.Repeat("1", 64)
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		folder + "/bazelbuild/bazel-notaversion-" + runtime.GOOS + "-arm64": present,
+		downloads + "/sha256/" + present + "/bin/" + binary:                 "binary",
+	})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["installed"] != "1" || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, "count=1") {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}

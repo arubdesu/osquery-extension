@@ -152,10 +152,13 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 	if match[1] == "bazel_nojdk" {
 		entry.DistributionType = typeNojdk
 	}
+	// A value counted in values_dropped leaves the row incomplete, as on a Gradle or Maven row.
+	partial := false
 	if validDistributionName(name) {
 		entry.DistributionName = name
 	} else {
 		scan.dropped++
+		partial = true
 	}
 	switch version := match[2]; {
 	case validBazelVersion(version):
@@ -164,8 +167,8 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 		// A commit has no version to report.
 	default:
 		scan.dropped++
+		partial = true
 	}
-	partial := false
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return
 	}
