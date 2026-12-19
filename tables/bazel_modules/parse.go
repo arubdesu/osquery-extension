@@ -44,6 +44,11 @@ const (
 	maxLockfileVersion = 28
 )
 
+// buildMetadataVersion is the lock file version Bazel 7.2, whose Version keeps the build part in
+// toString and equals, and 7.3 and 7.4, whose Version leaves it out, both write. A registry file
+// URL with a build part, which only 7.2 writes, is counted in values_dropped.
+const buildMetadataVersion = 11
+
 // maxEntriesPerFile bounds the module versions listed from one lock file, and maxRecordsPerFile
 // the registry file hashes read from it.
 const (
@@ -379,6 +384,12 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 			match := versionKeyRe.FindStringSubmatch(version)
 			if match == nil || !parseableVersion(match[1]) {
 				return false
+			}
+			if match[1] != version && result.Version == buildMetadataVersion {
+				// Bazel 7.2 compares versions with their build part and 7.3 without it, and both
+				// write lock file version 11, so which module version the key names is not known.
+				known = false
+				result.Dropped++
 			}
 			version = match[1]
 		}

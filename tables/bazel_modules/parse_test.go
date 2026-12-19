@@ -359,3 +359,20 @@ func TestParseLockExtensionAllocations(t *testing.T) {
 		t.Errorf("result %+v", result)
 	}
 }
+
+// TestParseLockVersion11BuildPart: in a version 11 file, a yanked key with a build part names a
+// version Bazel 7.2 and 7.3 read differently, so yanked is NULL, counted, and a URL with one is
+// counted. Version 28 compares without the build part.
+func TestParseLockVersion11BuildPart(t *testing.T) {
+	hashes := `"https://bcr.bazel.build/modules/a/1.0/MODULE.bazel": "` + sumA + `",
+    "https://bcr.bazel.build/modules/b/1.0+build/MODULE.bazel": "` + sumA + `"`
+	result := parseLock([]byte(lockWith("11", hashes, `"a@1.0+build": "CVE"`)))
+	want := []string{"a@1.0 false  bcr.bazel.build " + sumA + " "}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 2 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+	result = parseLock([]byte(lockWith("28", hashes, `"a@1.0+build": "CVE"`)))
+	if got := summary(result); len(got) != 1 || got[0] != "a@1.0 false 1 bcr.bazel.build "+sumA+" " {
+		t.Errorf("version 28: %s", strings.Join(got, "\n"))
+	}
+}
