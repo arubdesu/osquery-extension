@@ -178,9 +178,24 @@ func TestBazelWrapperNotExecutable(t *testing.T) {
 	if err := os.Chmod(filepath.Join(project, filepath.FromSlash(bazelWrapperCandidates(runtime.GOOS)[0])), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	executableWrapper(t, project)
 	rows, warned := bazelRows(t, home)
 	if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != sha256Hex(wrapperScript) ||
 		rows[0]["scan_complete"] != "1" || warned != "" {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
+// TestBazelWrapperFileNotExecutable: Bazelisk skips a tools/bazel without an execute bit on macOS
+// and Linux and runs Bazel, so no wrapper hash is reported and the row is complete.
+func TestBazelWrapperFileNotExecutable(t *testing.T) {
+	home, project := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazelWrapperFile: wrapperScript})
+	if err := os.Chmod(filepath.Join(project, filepath.FromSlash(bazelWrapperFile)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != "" || rows[0]["scan_complete"] != "1" || warned != "" {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }

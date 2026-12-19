@@ -150,7 +150,7 @@ func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 		// On Windows Bazelisk picks tools/bazel without an extension last, then refuses to run
 		// it: makeBazelCmd runs only a .ps1 or .bat wrapper there.
 		project.wrapperUndecided = true
-	case wrapper.present:
+	case wrapper.present && !stats.noWrapper:
 		project.wrapperSHA256 = wrapper.jarSHA256
 	}
 	entry := wrapperEntry{Tool: toolBazel, Source: sourceProject, SourceFile: bazelVersionFile,
@@ -171,8 +171,9 @@ type wrapperStats struct {
 	// not absent or a directory, which Bazelisk's ws.FindFile stops at, is not a regular file,
 	// such as a FIFO, which projectscan's upward search walks past.
 	rcNotFile bool
-	// noWrapper is set when tools/bazel opened as a directory or is absent, which Bazelisk skips,
-	// so a directory's not_regular finding does not leave the wrapper undecided.
+	// noWrapper is set when tools/bazel opened as a directory, is absent or, except on Windows,
+	// has no execute bit, which Bazelisk skips, so a directory's not_regular finding does not
+	// leave the wrapper undecided, and no hash is reported for a file Bazelisk does not run.
 	noWrapper bool
 }
 
@@ -203,8 +204,9 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 			break
 		}
 	}
-	there, _, known := statBeneath(home, filepath.Join(projectRel, bazelWrapperFile))
-	stats.noWrapper = known && !there
+	// Except on Windows, Bazelisk skips tools/bazel without an execute bit too.
+	there, executable, known := statBeneath(home, filepath.Join(projectRel, bazelWrapperFile))
+	stats.noWrapper = known && (!there || (bazelGOOS != "windows" && !executable))
 	// A .bazelversion that is a link, which the scan can follow, is not known here, and the row
 	// can exist all the same.
 	if there, _, known := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there || !known {

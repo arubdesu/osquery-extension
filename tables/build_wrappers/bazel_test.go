@@ -37,8 +37,9 @@ func bazelRows(t *testing.T, home string) ([]map[string]string, string) {
 // TestBazeliskProjectRow: a workspace root with .bazelversion and tools/bazel is one row with the
 // version, the default host for a release and the wrapper's SHA-256, complete.
 func TestBazeliskProjectRow(t *testing.T) {
-	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\n", "MODULE.bazel": "",
+	home, project := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\n", "MODULE.bazel": "",
 		bazelWrapperFile: wrapperScript})
+	executableWrapper(t, project)
 	rows, warned := bazelRows(t, home)
 	if len(rows) != 1 || warned != "" {
 		t.Fatalf("rows = %v, warnings = %s", rows, warned)
@@ -53,6 +54,15 @@ func TestBazeliskProjectRow(t *testing.T) {
 		}
 	}
 	t.Logf("project row: %v", rows[0])
+}
+
+// executableWrapper gives the project's tools/bazel an execute bit, which Bazelisk requires
+// except on Windows.
+func executableWrapper(t *testing.T, project string) {
+	t.Helper()
+	if err := os.Chmod(filepath.Join(project, filepath.FromSlash(bazelWrapperFile)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestBazeliskrcLayers: the nearest .bazeliskrc comes before ~/.bazeliskrc key by key, an empty
