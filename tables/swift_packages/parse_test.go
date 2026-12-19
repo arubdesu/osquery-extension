@@ -515,6 +515,19 @@ func TestArtifactKeysDistinct(t *testing.T) {
 	}
 }
 
+// TestArtifactTargetsCanonicallyEquivalent: ManagedArtifacts compares target names as Swift
+// strings, so two whose Unicode forms are canonically equivalent are one target, and SwiftPM
+// refuses the file. A non-ASCII target name is not read.
+func TestArtifactTargetsCanonicallyEquivalent(t *testing.T) {
+	local := func(target string) string {
+		return artifact("a", target, `{"type":"local"}`, "/opt/a/T.xcframework", `{"xcframework":{}}`)
+	}
+	result := parseState([]byte(stateV7(nil, []string{local(`\u00e9`), local(`e\u0301`)})))
+	if !result.FormUnsupported || len(result.Entries) != 0 {
+		t.Errorf("parsed %+v, want formUnsupported and nothing listed", result)
+	}
+}
+
 // TestArtifactPackageLocationUnread: an artifact's package location, which its row does not
 // report, is not read, so a form whose host this table does not read leaves the file complete.
 func TestArtifactPackageLocationUnread(t *testing.T) {
@@ -556,6 +569,10 @@ func TestPrebuiltsChecked(t *testing.T) {
 		"two with one library": {prebuilt + `,` + strings.Replace(prebuilt, `"swift-syntax"`, `"Swift-Syntax"`, 1),
 			parseResult{Malformed: true}},
 		"a non-ASCII identity": {strings.Replace(prebuilt, `"swift-syntax"`, `"swift-sýntax"`, 1),
+			parseResult{FormUnsupported: true}},
+		"two whose library names are canonically equivalent": {
+			strings.Replace(prebuilt, `"SwiftSyntax",`, `"\u00e9",`, 1) + `,` +
+				strings.Replace(prebuilt, `"SwiftSyntax",`, `"e\u0301",`, 1),
 			parseResult{FormUnsupported: true}},
 		"two whose identity and library differ around a NUL": {
 			strings.Replace(strings.Replace(prebuilt, `"swift-syntax"`, `"a\u0000b"`, 1), `"SwiftSyntax",`, `"c",`, 1) +

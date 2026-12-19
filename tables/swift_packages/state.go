@@ -255,7 +255,8 @@ type pairKey struct{ identity, name string }
 // Workspace+State.swift reads it: an identity, a version Version reads, a libraryName, an
 // absolute path, an optional absolute checkoutPath, products and cModules arrays of strings, and
 // an optional includePath array of relative paths. key is its identity lowercased and its library
-// name, which ManagedPrebuilts refuses two prebuilts sharing (ManagedPrebuilt.swift).
+// name, which ManagedPrebuilts refuses two prebuilts sharing (ManagedPrebuilt.swift). A non-ASCII
+// library name is errUnsupported, as a non-ASCII target name is in readArtifact.
 func readPrebuilt(raw []byte) (key pairKey, err error) {
 	members, ok := objectOf(raw)
 	if !ok {
@@ -278,6 +279,10 @@ func readPrebuilt(raw []byte) (key pairKey, err error) {
 	library, err := requiredString(members, "libraryName")
 	if err != nil {
 		return pairKey{}, err
+	}
+	if !asciiOnly(library) {
+		// ManagedPrebuilts compares library names as Swift strings, by canonical equivalence.
+		return pairKey{}, errUnsupported
 	}
 	path, err := requiredString(members, "path")
 	if err != nil {
@@ -466,7 +471,8 @@ func readCheckout(state object, target *entry, result *parseResult) error {
 }
 
 // readArtifact reads one artifact. artifactKey is its identity lowercased and its target name,
-// which SwiftPM refuses two artifacts sharing.
+// which SwiftPM refuses two artifacts sharing. A non-ASCII target name is errUnsupported, since
+// Swift compares two by canonical equivalence, which this table does not model.
 func readArtifact(raw []byte, version int, result *parseResult) (artifact entry, artifactKey pairKey,
 	err error) {
 	members, ok := objectOf(raw)
@@ -480,6 +486,10 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 	target, err := requiredString(members, "targetName")
 	if err != nil {
 		return entry{}, pairKey{}, err
+	}
+	if !asciiOnly(target) {
+		// ManagedArtifacts compares target names as Swift strings, by canonical equivalence.
+		return entry{}, pairKey{}, errUnsupported
 	}
 	source, err := requiredObject(members, "source")
 	if err != nil {
