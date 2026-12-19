@@ -463,7 +463,7 @@ func manifestConfigMayStop(config []byte) bool {
 
 // preferredInstallMayStop reports whether value, a `preferred-install` that is a PHP array, is
 // outside the forms checked: an empty array, or an object whose keys json_decode keeps as strings
-// and whose values are strings. Factory::createDownloadManager passes any array to
+// and whose values, the last of a repeated key, are strings. Factory::createDownloadManager passes any array to
 // DownloadManager::setPreferences, and resolvePackageInstallPreference passes each key to
 // preg_quote for every package it installs, a TypeError under strict_types for an integer key,
 // as a list has (Factory.php:526-541 and DownloadManager.php:394-397 at 2.11.4).
@@ -474,10 +474,12 @@ func preferredInstallMayStop(value []byte) bool {
 	if value[0] != '{' {
 		return true
 	}
+	// A repeated key keeps its last value, as checkManifestSchema reads it, and its key whatever
+	// the value, so every key is checked and only the last values.
 	stops := false
-	jsonMembers(value, func(key string, member []byte) bool {
-		stops = phpIntegerKey(key) || !jsonIsString(member)
+	jsonMembers(value, func(key string, _ []byte) bool {
+		stops = phpIntegerKey(key)
 		return !stops
 	})
-	return stops
+	return stops || stringValues(value) != schemaPassed
 }

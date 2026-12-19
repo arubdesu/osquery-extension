@@ -938,6 +938,8 @@ func TestAPreferredInstallOutsideTheCheckedFormsMayStopComposer(t *testing.T) {
 		`{"config":{"preferred-install":{"-5":"source"}}}`:         {true, true},
 		`{"config":{"preferred-install":["dist"]}}`:                {true, true},
 		`{"config":{"preferred-install":{"*":1}}}`:                 {true, true},
+		`{"config":{"preferred-install":{"*":1,"*":"dist"}}}`:      {false, false},
+		`{"config":{"preferred-install":{"*":"dist","*":1}}}`:      {true, true},
 		`{"config":{"preferred-install":{"*":"dist"}}}`:            {false, false},
 		`{"config":{"preferred-install":{"a/*":"source"}}}`:        {false, false},
 		`{"config":{"preferred-install":{}}}`:                      {false, false},
