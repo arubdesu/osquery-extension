@@ -146,7 +146,9 @@ type profileReader struct {
 // profileTally counts what read leaves out of a directory.
 type profileTally struct {
 	dropped, unmodeledLinks, malformedLinks, storeElsewhere, unattributed int
-	truncated                                                             bool
+	// entriesTruncated is set when the directory has more than maxProfileEntries entries, and
+	// profilesTruncated when it has more than maxProfiles profiles.
+	entriesTruncated, profilesTruncated bool
 }
 
 // read lists the generation of each profile in the directory and, with readManifests, the store
@@ -165,7 +167,7 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		note(projectscan.Warning{Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(err)}, "")
 		return rows, false, 0
 	}
-	tally := profileTally{truncated: truncated}
+	tally := profileTally{entriesTruncated: truncated}
 	profiles := 0
 	for _, name := range names {
 		if generationLinkRe.MatchString(name) {
@@ -189,7 +191,7 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 			continue
 		}
 		if profiles >= maxProfiles {
-			tally.truncated = true
+			tally.profilesTruncated = true
 			break
 		}
 		profiles++
@@ -213,7 +215,10 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 			note(projectscan.Warning{Code: finding.code, Count: finding.count}, "")
 		}
 	}
-	if tally.truncated {
+	if tally.entriesTruncated {
+		note(projectscan.Warning{Code: warnProfilesTruncated, Limit: maxProfileEntries}, "")
+	}
+	if tally.profilesTruncated {
 		note(projectscan.Warning{Code: warnProfilesTruncated, Limit: maxProfiles}, "")
 	}
 	// A stop leaves the directory's rows incomplete. A finding about another profile leaves a
