@@ -573,6 +573,26 @@ func TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete(t *testing.T) {
 	}
 }
 
+// TestAHomeComposerJSONComposerMayStopOnIsReported: a Composer home's composer.json taken as
+// refused, such as one with an integer config key or a `{$` string, may throw a TypeError past the
+// try around the global install, stopping Composer in every project, so the project's lock rows
+// read scan_complete = 0 beside php_settings_unusable about composer.json.
+func TestAHomeComposerJSONComposerMayStopOnIsReported(t *testing.T) {
+	for _, homeManifest := range []string{`{"config":{"0":"x"}}`,
+		`{"config":{"vendor-dir":"{$vendor-dir}"}}`, `{"config":{"home":null}}`} {
+		home, _ := projectWith(t, map[string]string{manifestFile: allowInstallers,
+			lockFile: lockWith(installersEntry)})
+		testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), manifestFile), homeManifest)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" {
+			t.Errorf("%s: packages = %v", homeManifest, got)
+		}
+		if !hasWarning(rows, manifestFile, warnSettingsUnusable) || !hasWarning(rows, lockFile, warnValuesDropped) {
+			t.Errorf("%s: warnings = %v", homeManifest, warnings(rows))
+		}
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the

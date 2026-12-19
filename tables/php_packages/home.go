@@ -324,7 +324,11 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 // Factory::createGlobalComposer puts around reading the home's composer.json, so a home
 // composer.json the global install loads with an allow-plugins key PHP stores as an integer, or
 // whose merge with config.json keeps an allow-plugins Composer stops on, stops Composer in every
-// project, and so may one that could not be read. Each makes the layer opaque.
+// project, and so may one that could not be read. createGlobalComposer catches only \Exception
+// (Factory.php:505-509), so a composer.json readSettings takes as refused, such as one with an
+// integer `config` key, a `{$` string or a `home` of null, may throw a TypeError past it; one the
+// schema check alone refuses, which Composer catches, is taken the same way, a false incomplete.
+// Each makes the layer opaque.
 func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding, []scopedFinding) {
 	layer, findings := dir.config, []scopedFinding(nil)
 	switch {
@@ -336,7 +340,7 @@ func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding, []scopedF
 	manifest := dir.manifest
 	global := mergeSettings(dir.config, homeConfigFile, manifest, manifestFile)
 	if !dir.manifestPresent || !global.allow.mayStop() && !manifest.allow.integerKey &&
-		!(manifest.opaque && !manifest.unparsed) {
+		!manifest.refused && !(manifest.opaque && !manifest.unparsed) {
 		return layer, findings, nil
 	}
 	finding := projectscan.Warning{Code: warnSettingsUnusable}
