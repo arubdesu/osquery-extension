@@ -350,6 +350,9 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 			return true
 		}
 		scheme, _, hasScheme := strings.Cut(location, "://")
+		if !hasScheme {
+			scheme = ""
+		}
 		switch strings.ToLower(scheme) {
 		case "http", "https":
 			return hostOf(entry, kindRemote, location)
@@ -372,6 +375,9 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 		return false
 	}
 	scheme, _, hasScheme := strings.Cut(location, "://")
+	if !hasScheme {
+		scheme = ""
+	}
 	switch strings.ToLower(scheme) {
 	case "http", "https", "ssh", "git":
 		return hostOf(entry, kindGit, location)
