@@ -74,7 +74,9 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"ended by an ordered item not starting at one", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n2. `one` | a wrong sentence | none\n", false},
 		{"row starting with ten digits and a period", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n1234567890. | a wrong sentence | none\n", true},
 		{"row starting with a triple-backtick code span", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n```one``` | a wrong sentence | none\n", true},
-		{"checked row starting with a triple-backtick code span", header + "| `one` | the first sentence | none |\n```two``` | the second sentence | none\n", false},
+		// A row starting with a triple-backtick code span is checked, and fails because its Code cell
+		// is not a bare code or a single-backtick code span.
+		{"checked row starting with a triple-backtick code span", header + "| `one` | the first sentence | none |\n```two``` | the second sentence | none\n", true},
 		{"row indented three spaces", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n   `one` | a wrong sentence | none\n", true},
 		{"only a fenced copy", "```markdown\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n```\n", true},
 		{"fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n```\n" + header + "| `one` | a wrong sentence | none |\n```\n", false},
@@ -122,6 +124,10 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"catalog on a continuation line of an indented bullet", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n  - Notes\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", true},
 		{"fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n```\n" + catalogHeader + "\n| --- | --- | --- |\n| `one` | a wrong sentence | none |\n```\n", false},
 		{"catalog after a closed fence", "```\ncode\n```\n\n" + header + "| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
+		// A Code cell is a bare code or one single-backtick code span; unmatched backticks render.
+		{"bare code cell", header + "| one | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		{"code cell with unmatched backticks", header + "| `one`` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"code cell with a leading backtick only", header + "| `one | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter beside a valid table", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader + "\n\n", true},

@@ -35,7 +35,20 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			t.Errorf("%s: catalog row does not have three cells: %s", readme, line)
 			return
 		}
-		code := K(strings.Trim(cells[0], "`"))
+		// A Code cell is a bare code or one code span with a single backtick on each side. Any
+		// other backtick, such as one before the code and two after it, renders literally, so it
+		// fails rather than being trimmed into a valid code.
+		code := K(cells[0])
+		if inner, ok := strings.CutPrefix(cells[0], "`"); ok {
+			if inner, ok := strings.CutSuffix(inner, "`"); ok {
+				code = K(inner)
+			}
+		}
+		if strings.Contains(string(code), "`") {
+			t.Errorf("%s: catalog code cell is not a bare code or a single-backtick code span: %s",
+				readme, line)
+			return
+		}
 		want, known := sentences[code]
 		switch {
 		case documented[code]:
