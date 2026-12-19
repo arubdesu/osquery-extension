@@ -69,7 +69,7 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 | `input_type` | TEXT | profile, lockfile | the fetcher type: `github`, `gitlab`, `sourcehut`, `git`, `hg`, `tarball`, `file` or `path` |
 | `source_host` | TEXT | profile, lockfile | the host the input is fetched from, never the URL, and the default host Nix uses for a `github`, `gitlab` or `sourcehut` input that names none |
 | `repo` | TEXT | profile, lockfile | `owner/repo` on a forge, left out and counted in `values_dropped` when either is empty |
-| `rev`, `ref`, `nar_hash`, `last_modified` | TEXT, BIGINT | profile, lockfile | what the lock records; `ref` is the original's when the locked input has none, and a ref that contains a credential format is left out of a listed row and counted in `values_dropped`, with no other ref reported in its place |
+| `rev`, `ref`, `nar_hash`, `last_modified` | TEXT, BIGINT | profile, lockfile | what the lock records; `ref` is the original's when the locked input has none, and a ref or NAR hash that contains a credential format is left out of a listed row and counted in `values_dropped`, with no other ref reported in its place |
 | `relationship` | TEXT | lockfile | `direct` for an input the root node names, `indirect` otherwise |
 | `is_flake` | INTEGER | lockfile | `0` for an input with `flake = false` |
 | `source_file` | TEXT | profile, lockfile | `manifest.json` or `flake.lock` |
@@ -99,7 +99,7 @@ Every rule is taken from Nix 2.36.1.
 | `nix_lockfile_unmodeled` | nesting deeper than 16, or `inputs` that is neither null, an object nor an array |
 | `values_unchecked` | inputs outside the modeled subset, withheld |
 | `entries_dropped` | names that are outside their form or contain a credential format, manifest store paths in `/nix/store` written other than as `/nix/store/<name>`, and generations whose store path contains a credential format, withheld |
-| `values_dropped` | values left out of listed rows: an element name, attrPath, input path, host, repository, `ref`, `priority` or `default_profile` |
+| `values_dropped` | values left out of listed rows: an element name, attrPath, input path, host, repository, `ref`, `nar_hash`, `priority` or `default_profile` |
 | `entries_truncated` | more than 5,000 inputs, elements or store paths in one file |
 | `nix_profile_dir_unreadable` | a profiles directory or link that could not be read, or one stored on a filesystem the home is not on |
 | `nix_profile_link_malformed` | a generation link that is missing or does not name a store path |

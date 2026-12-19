@@ -721,6 +721,12 @@ func (model inputModel) entry(isFlake, originalRef string) (nixEntry, int) {
 		entry.Ref = ""
 		dropped++
 	}
+	// A NAR hash in the SRI form can still spell a credential format in its base64 payload, such
+	// as an AWS access key id, so one that does is left out and counted.
+	if entry.NarHash != "" && !credentialFree(entry.NarHash) {
+		entry.NarHash = ""
+		dropped++
+	}
 	resolved := resolution{Kind: model.kind}
 	if model.hostKnown {
 		var clean bool

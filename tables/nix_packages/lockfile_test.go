@@ -697,3 +697,18 @@ func TestParseByteOrderMark(t *testing.T) {
 		t.Errorf("manifest.json with a mark: %+v, want one ripgrep row", result)
 	}
 }
+
+// TestParseLockCredentialNarHash: a NAR hash in the SRI form whose base64 payload spells a
+// credential format is left out and counted, and the input is listed.
+func TestParseLockCredentialNarHash(t *testing.T) {
+	secretHash := "sha256-AKIAABCDEFGHIJKLMNOP" + strings.Repeat("A", 23) + "="
+	if !validNarHash(secretHash) {
+		t.Fatalf("%s is not a valid NAR hash", secretHash)
+	}
+	node := strings.Replace(githubNode("o", "r", "", ""), narHashA, secretHash, 1)
+	result := parseLock([]byte(lockWith(`"a":"a"`, `"a":`+node)))
+	if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 ||
+		result.Entries[0].NarHash != "" || result.DroppedValues != 1 {
+		t.Errorf("%+v, want listed with nar_hash dropped", result)
+	}
+}
