@@ -1,0 +1,163 @@
+<!-- markdownlint-disable MD013 -->
+
+# `nix_packages`
+
+One row per store path that the manifest of a Nix profile lists, one row per profile's current generation, and one row per input that a project's `flake.lock` locks. It reads what Nix wrote and never runs `nix`, `nix-env` or a profile's activation script. Security uses it to find which computers have a vulnerable build installed in a profile and which projects pin a compromised nixpkgs revision, and IT and operations use it to see which nix-darwin, NixOS or home-manager generation is current on a computer.
+
+Core osquery has no Nix reader. The table is registered on macOS and Linux only, because Nix has no native Windows install.
+
+## What a row establishes
+
+- A `profile` row records what the manifest of the profile's current generation lists. A package `nix-env` installed is not listed, because that profile's manifest is a Nix expression (see [Sources](#sources)).
+- A `generation` row records which store path a profile's current generation link names. It does not say what that store path contains. The store database does, through osquery's automatic table construction (see [What the store database adds](#what-the-store-database-adds)).
+- A `lockfile` row records what a `flake.lock` pins. `nix develop`, `nix run` and `nix build` fetch and evaluate these inputs on the developer's computer, and a dev shell's `shellHook` runs in the user's shell. A row is a candidate to confirm with Nix in that project, not proof that a build used the input.
+
+## Sources
+
+| `source` | Where | What is read |
+| --- | --- | --- |
+| `generation` | each profile in `~/.local/state/nix/profiles`, `/nix/var/nix/profiles`, `/nix/var/nix/profiles/system-profiles` and `/nix/var/nix/profiles/per-user/<user>` | the profile link and the generation link it names, never followed |
+| `profile` | each profile in `~/.local/state/nix/profiles` and `/nix/var/nix/profiles/per-user/<user>` | `manifest.json` in the store path of the current generation, the manifest `nix profile` writes |
+| `lockfile` | each recorded project's root | `flake.lock` |
+
+Projects come from the lists that the VS Code family, JetBrains IDEs, Claude Code and Codex record, as in the [go_modules](../go_modules/README.md) table, which documents them. It never walks a directory tree.
+
+A profile is a symbolic link `<profile>` beside generation links `<profile>-<N>-link`. The profile link names the current generation link, written as that name alone, and the generation link names a store path such as `/nix/store/<hash>-profile`. `name` on a generation row is the profile's name, `generation` is `N`, and `version` is the version Nix derives from the store path's name. `default_profile = 1` marks the profile that the account's `~/.nix-profile` names, or `~/.local/state/nix/profile` when `~/.nix-profile` is absent, the link Nix puts on `PATH`.
+
+The profiles in `/nix/var/nix/profiles` and `system-profiles` include `default` and the `system` profile that nix-darwin's `darwin-rebuild` and NixOS set. Their rows have no user, and their manifests are not read. A directory in `per-user` is attributed to the account in osquery's `users` table with the same name, and each profile in it only when that account owns the profile link. Root's profiles are in `per-user/root`, and accounts from before Nix 2.14 moved profiles to the home have theirs there too.
+
+Not read:
+
+- `manifest.nix`, the manifest of a profile `nix-env` manages, which is a Nix expression. Such a profile has a generation row and a `nix_manifest_nix_unmodeled` row instead of package rows. A generation with neither manifest, such as a home-manager generation, has a generation row only.
+- The trees with no manifest: nix-darwin and NixOS `sw`, home-manager's `home-path`, and nix-darwin's `/etc/profiles/per-user/<user>`.
+- A profiles directory set through `$XDG_STATE_HOME` or `$NIX_STATE_HOME`, which are the user's environment and which the table cannot see.
+
+### What the project lists do not cover
+
+- A project the user never opened in one of the clients above, unless a query names it with `project_path`.
+- A `flake.lock` that is not at the project root.
+- A recorded project outside the home, on another host, in a cloud storage provider's folder, or on a network or userspace filesystem the home is not on. Each is counted in a warning row and not read.
+
+### What the store database adds
+
+The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every valid store path and its references. A buildEnv refers to each package it links, so the references of the environments named `profile` (`nix profile`), `user-environment` (`nix-env` and nix-darwin's per-user packages), `system-path` (nix-darwin and NixOS) and `home-manager-path` (home-manager) list what each one contains, including the ones this table does not list. Read it with automatic table construction, renaming `path`, which ATC reserves:
+
+```json
+{
+  "auto_table_construction": {
+    "nix_env_members": {
+      "query": "SELECT env.path AS env_path, member.path AS member_path, member.registrationTime AS registration_time FROM Refs JOIN ValidPaths env ON env.id = Refs.referrer JOIN ValidPaths member ON member.id = Refs.reference WHERE env.path LIKE '%-profile' OR env.path LIKE '%-user-environment' OR env.path LIKE '%-system-path' OR env.path LIKE '%-home-manager-path'",
+      "path": "/nix/var/nix/db/db.sqlite",
+      "columns": ["env_path", "member_path", "registration_time"],
+      "platform": "posix"
+    }
+  }
+}
+```
+
+## Columns
+
+| Column | Type | Rows | Value |
+| --- | --- | --- | --- |
+| `name` | TEXT | all | the package name from a store path's name on a profile row, as `nix profile list` derives it (the name ends at the first `-` not followed by a letter), the profile's name on a generation row, and the input's name on a lockfile row |
+| `version` | TEXT | profile, generation | the rest of the store path's name |
+| `source` | TEXT | all | `profile`, `generation` or `lockfile` |
+| `element_name` | TEXT | profile | the element's key in a version 3 manifest |
+| `attr_path` | TEXT | profile, lockfile | the element's `attrPath`, or the input's path from the root with its names joined by `/` |
+| `store_path` | TEXT | profile, generation | the store path |
+| `active`, `priority` | INTEGER | profile | the element's `active` and `priority` |
+| `generation` | BIGINT | generation | the current generation's number |
+| `default_profile` | INTEGER | generation | `1` for the profile the user profile link names |
+| `input_type` | TEXT | profile, lockfile | the fetcher type: `github`, `gitlab`, `sourcehut`, `git`, `hg`, `tarball`, `file` or `path` |
+| `source_host` | TEXT | profile, lockfile | the host the input is fetched from, never the URL, and the default host Nix uses for a `github`, `gitlab` or `sourcehut` input that names none |
+| `repo` | TEXT | profile, lockfile | `owner/repo` on a forge |
+| `rev`, `ref`, `nar_hash`, `last_modified` | TEXT, BIGINT | profile, lockfile | what the lock records; `ref` is the original's when the locked input has none |
+| `relationship` | TEXT | lockfile | `direct` for an input the root node names, `indirect` otherwise |
+| `is_flake` | INTEGER | lockfile | `0` for an input with `flake = false` |
+| `source_file` | TEXT | profile, lockfile | `manifest.json` or `flake.lock` |
+| `format_version` | INTEGER | profile, lockfile | the version the file declares |
+| `project_path` | TEXT | all | the project on a lockfile row, and the profiles directory on a profile or generation row |
+| `user`, `uid`, `user_id` | TEXT, BIGINT, TEXT | home and per-user rows | the account, as osquery's `users` table reports it |
+| `scan_complete` | INTEGER | all | `1` when the row's own file, or its own links, were read in full with nothing left out, and `0` on every warning row |
+| `warning` | TEXT | warning rows | a fixed sentence, prefixed with the file it is about |
+
+### How the files are read
+
+Every rule is taken from Nix 2.36.1.
+
+- `flake.lock` follows `LockFile::LockFile` in `src/libflake/lockfile.cc`. Version 7, the only version `LockFile::toJSON` writes, is listed. Versions 5 and 6, which Nix still reads, and a version written as a number with a fraction or as a boolean, list nothing and are a `nix_lockfile_version_unmodeled` row. Any other version is one Nix refuses. Only the nodes a string input reaches from the root are read, as Nix reads them, and a node only `follows` arrays name is not listed.
+- Each input's `locked` and `original` attributes are checked against the fetcher their `type` names, in `src/libfetchers`: the attributes each fetcher allows, its value checks, and, for `locked`, `isLocked`. The table models a subset of each: a revision of 40 lowercase hexadecimal digits, a SHA-256 NAR hash in SRI form, a branch or tag name in a conservative form that libgit2 accepts, a forge input with the NAR hash Nix writes beside its revision, and a git, Mercurial, tarball or file URL written as `scheme://`. An input outside it is withheld and counted in `values_unchecked`, and the file's other rows are marked incomplete, since whether Nix accepts the file is not established.
+- `manifest.json` follows the `ProfileManifest` constructor in `src/nix/profile.cc`. Versions 1, 2 and 3 are read. Elements are an array in versions 1 and 2 and an object keyed by element name in 3, and version 1 names the locked flake reference `uri` where 2 and 3 name it `url`. A store path must be one `StorePath` accepts (`src/libstore/path.cc`) in `/nix/store`. The source columns come from the locked flake reference in the forms `nix profile` writes for GitHub, GitLab, SourceHut, git and path flakes. An element whose references are in another form is listed without a source, with a `nix_manifest_source_unchecked` row.
+- A store file is read under `/nix/store` with every symbolic link refused, with hard links allowed, since `auto-optimise-store` and `nix-store --optimise` hard-link identical files, and with the owner check, which a root-owned store and a store the account owns both pass. A `/nix` that the reads refuse, such as a link, is a `source_link_refused` row, not worked around.
+- A value is checked against its grammar and the credential check before it is kept, and again when it is reported. A value that fails is left out and counted, never rewritten.
+
+### Warning codes
+
+| Code | Meaning |
+| --- | --- |
+| `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, no root, no `locked` or `original`, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
+| `nix_lockfile_version_unsupported` | a version outside 5 to 7 |
+| `nix_lockfile_version_unmodeled` | version 5 or 6, or a version that is not written as an integer |
+| `nix_lockfile_unmodeled` | a byte order mark, a UTF-16 surrogate escape, nesting deeper than 16, or `inputs` that is neither null nor an object |
+| `values_unchecked` | inputs outside the modeled subset, withheld |
+| `entries_dropped` | names that are outside their form or contain a credential format, withheld |
+| `values_dropped` | values left out of listed rows |
+| `entries_truncated` | more than 5,000 inputs, elements or store paths in one file |
+| `nix_profile_dir_unreadable` | a profiles directory or link that could not be read, or one stored on a filesystem the home is not on |
+| `nix_profile_link_malformed` | a generation link that is missing or does not name a store path |
+| `nix_profile_link_unmodeled` | a profile link that does not name `<profile>-<N>-link` beside it, such as `default` naming `per-user/root/profile` |
+| `nix_store_dir_unmodeled` | a generation in a store other than `/nix/store` |
+| `nix_profiles_truncated` | more than 4,096 entries or 64 profiles in one directory |
+| `nix_profiles_unattributed` | per-user profiles whose directory is not a rostered account, or whose link another account owns |
+| `nix_manifest_malformed`, `nix_manifest_version_unsupported`, `nix_manifest_version_unmodeled`, `nix_manifest_unmodeled` | as for a lock file, about a `manifest.json` |
+| `nix_manifest_source_unchecked` | elements whose flake references are in a form not modeled |
+| `nix_manifest_nix_unmodeled` | a generation with a `manifest.nix` |
+| `system_budget_exhausted`, `system_cancelled`, `system_row_limit_reached`, `system_output_size_reached` | the system profiles were cut short |
+
+The project, account, storage and read failure codes are the ones every table on this scan reports, as [go_modules](../go_modules/README.md) documents.
+
+## Size caps
+
+| What | Cap |
+| --- | --- |
+| `flake.lock`, `manifest.json` | 4 MiB |
+| nesting in one file | 16 |
+| inputs, elements or store paths from one file | 5,000 |
+| entries read in one profiles directory | 4,096 |
+| profiles read in one directory | 64 |
+| rows in one query | 20,000 |
+| bytes of rows in one query | 32 MiB |
+
+## Query budget
+
+One time budget covers every account, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default, and the system profiles have a budget of their own after it. A stop is a warning row.
+
+## Narrowing by user and project
+
+`WHERE user = 'alice'` reads only that account, including its `per-user` directory, and skips the system profiles, whose rows have no user. `WHERE project_path = '/nix/var/nix/profiles'` reads only that system directory, and a `project_path` in a home reads only that directory, as in [go_modules](../go_modules/README.md#narrowing-by-project).
+
+## Example queries
+
+Which computers have a package of a given name in a profile, and from which nixpkgs revision:
+
+```sql
+SELECT user, name, version, store_path, repo, rev, scan_complete
+FROM nix_packages
+WHERE source = 'profile' AND name = 'ripgrep';
+```
+
+Which projects pin a given nixpkgs revision:
+
+```sql
+SELECT user, project_path, name, rev, relationship
+FROM nix_packages
+WHERE source = 'lockfile' AND repo = 'NixOS/nixpkgs'
+  AND rev = 'd33083e70a19ddc785e800fe616d5458c4651efb';
+```
+
+Which system generation is current:
+
+```sql
+SELECT name, generation, store_path, version FROM nix_packages
+WHERE source = 'generation' AND project_path = '/nix/var/nix/profiles';
+```

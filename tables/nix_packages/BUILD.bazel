@@ -1,0 +1,85 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+# srcs stays a flat list: rules_go applies the Go build constraints on the per-platform files
+# itself when compiling. deps is the part that has to be conditional, as in pkg/fsscan.
+go_library(
+    name = "nix_packages",
+    srcs = [
+        "discover.go",
+        "link_other.go",
+        "link_unix.go",
+        "lockfile.go",
+        "manifest.go",
+        "nix_packages.go",
+        "parse.go",
+        "profiles.go",
+        "system.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/nix_packages",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ] + select({
+        "@io_bazel_rules_go//go/platform:aix": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:dragonfly": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:freebsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:illumos": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:netbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:openbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:solaris": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "nix_packages_test",
+    srcs = [
+        "lockfile_test.go",
+        "manifest_test.go",
+        "nix_packages_test.go",
+        "norace_test.go",
+        "race_test.go",
+        "refusal_unix_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":nix_packages"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

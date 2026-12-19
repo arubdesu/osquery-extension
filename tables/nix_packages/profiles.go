@@ -1,0 +1,364 @@
+package nix_packages
+
+import (
+	"errors"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+)
+
+// Profiles follow src/libstore/profiles.cc at Nix 2.36.1 and the layout
+// doc/manual/source/command-ref/files/profiles.md documents: a profile is a symbolic link named
+// <profile> beside links named <profile>-<N>-link, it names the current one, written as that name
+// alone by switchLink, and each <profile>-<N>-link names a store path. This table reads the two
+// links and never follows them, then opens manifest.json inside the store path under the store
+// directory with every symbolic link refused.
+
+// storeDir is the store a generation link must name a path in, and nixStateDir the directory
+// whose profiles directory holds the system profiles. Tests replace both.
+var (
+	storeDir    = "/nix/store"
+	nixStateDir = "/nix/var/nix"
+)
+
+// Paths relative to a home: the profiles directory profilesDir() returns for a regular user, and
+// the two user profile links getDefaultProfile in profiles.cc creates, ~/.nix-profile, or, with
+// use-xdg-base-directories, ~/.local/state/nix/profile. $XDG_STATE_HOME and $NIX_STATE_HOME are
+// the environment of the user's own processes, which this table cannot see, so the defaults are
+// read.
+const (
+	homeProfilesRel = ".local/state/nix/profiles"
+	homeStateRel    = ".local/state/nix"
+	userProfileLink = ".nix-profile"
+	xdgProfileLink  = "profile"
+)
+
+// Paths relative to nixStateDir.
+const (
+	systemProfilesRel = "profiles"
+	systemExtraRel    = "profiles/system-profiles"
+	perUserRel        = "profiles/per-user"
+)
+
+// Bounds on one profiles directory.
+const (
+	// maxProfileEntries bounds the entries read in one profiles directory. Every generation is
+	// an entry, and Nix keeps them until they are deleted, so a long-used profile can have
+	// hundreds.
+	maxProfileEntries = 4096
+	// maxProfiles bounds the profiles read in one directory.
+	maxProfiles = 64
+	// maxManifestSize bounds the read of one manifest.json, which lists a few hundred bytes for
+	// each element.
+	maxManifestSize = 4 << 20
+	// maxStoreNameLen is StorePath::MaxNameLen, and storeHashLen StorePath::HashLen.
+	maxStoreNameLen = 211
+	storeHashLen    = 32
+)
+
+var (
+	// generationLinkRe is a generation link's name: parseName in profiles.cc reads the number
+	// before `-link`.
+	generationLinkRe = regexp.MustCompile(`^(.+)-([0-9]{1,18})-link$`)
+	// profileNameRe is the form of a profile name this table reports.
+	profileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+)
+
+// checkName is checkName in src/libstore/path.cc: a store path name of 1 to 211 characters from
+// letters, digits and `+-._?=`, whose first dash-separated component is neither `.` nor `..`.
+func checkName(name string) bool {
+	if name == "" || len(name) > maxStoreNameLen || name == "." || name == ".." ||
+		strings.HasPrefix(name, ".-") || strings.HasPrefix(name, "..-") {
+		return false
+	}
+	for _, char := range []byte(name) {
+		switch {
+		case char >= '0' && char <= '9', char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z':
+		case strings.IndexByte("+-._?=", char) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validStoreBase is the check StorePath's constructor makes on a store path's base name: a hash
+// part of 32 characters from the store's base-32 alphabet, a `-`, and a name checkName accepts.
+func validStoreBase(base string) bool {
+	if len(base) < storeHashLen+1 || base[storeHashLen] != '-' {
+		return false
+	}
+	for _, char := range []byte(base[:storeHashLen]) {
+		if strings.IndexByte(nix32Alphabet, char) < 0 {
+			return false
+		}
+	}
+	return checkName(base[storeHashLen+1:])
+}
+
+// drvName splits a store path name as DrvName in src/libstore/names.cc does: the name ends at the
+// first `-` not followed by a letter, and the version is what follows it.
+func drvName(name string) (string, string) {
+	for index := 0; index+1 < len(name); index++ {
+		next := name[index+1]
+		if name[index] == '-' && !(next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z') {
+			return name[:index], name[index+1:]
+		}
+	}
+	return name, ""
+}
+
+// packageName is the name and version Nix derives from a valid store path base name, and reports
+// whether they can be reported.
+func packageName(base string) (string, string, bool) {
+	full := base[storeHashLen+1:]
+	if !credentialFree(full) {
+		return "", "", false
+	}
+	name, version := drvName(full)
+	return name, version, name != ""
+}
+
+// profileReader lists the profiles in one directory.
+type profileReader struct {
+	// base is what rel is relative to, dir is base joined with rel, and every row's
+	// project_path.
+	base, rel, dir string
+	// owner is the account whose manifests are read: a store file must be that account's or
+	// root's. readManifests is false for the system profiles, whose generations are listed and
+	// whose manifests are not read.
+	owner         string
+	readManifests bool
+	// linkOwner, when set, is the uid every profile link must be owned by, and a profile whose
+	// link another account owns is counted and not read.
+	linkOwner string
+	// defaultTarget is what the account's user profile link names, so the profile it names is
+	// marked.
+	defaultTarget string
+	proceed       func() bool
+}
+
+// profileTally counts what read leaves out of a directory.
+type profileTally struct {
+	dropped, unmodeledLinks, malformedLinks, storeElsewhere, unattributed int
+	truncated                                                             bool
+}
+
+// read lists the generation of each profile in the directory and, with readManifests, the store
+// paths its manifest.json lists. stopped reports that the time budget ran out, which leaves the
+// directory's rows incomplete and the rest unread. unattributed counts the profiles linkOwner
+// refused.
+func (reader profileReader) read() (rows []row, stopped bool, unattributed int) {
+	note := func(w projectscan.Warning, file string) {
+		rows = append(rows, row{ProjectPath: reader.dir, SourceFile: file, Warning: w})
+	}
+	if !reader.proceed() {
+		return nil, true, 0
+	}
+	names, truncated, err := fsscan.ListDirNamesCapped(reader.base, reader.rel, maxProfileEntries)
+	if err != nil {
+		note(projectscan.Warning{Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(err)}, "")
+		return rows, false, 0
+	}
+	tally := profileTally{truncated: truncated}
+	profiles := 0
+	for _, name := range names {
+		if generationLinkRe.MatchString(name) {
+			continue
+		}
+		if !reader.proceed() {
+			stopped = true
+			break
+		}
+		target, refused, readErr := reader.readProfileLink(name)
+		switch {
+		case refused:
+			tally.unattributed++
+			continue
+		case errors.Is(readErr, syscall.EINVAL), fsscan.ClassifyError(readErr) == fsscan.ClassAbsent:
+			// Not a symbolic link, such as the profile's lock file or a directory, or removed
+			// since the listing.
+			continue
+		case readErr != nil:
+			note(projectscan.Warning{Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(readErr)}, "")
+			continue
+		}
+		if profiles >= maxProfiles {
+			tally.truncated = true
+			break
+		}
+		profiles++
+		found, halted := reader.profile(name, target, &tally)
+		rows = append(rows, found...)
+		if halted {
+			stopped = true
+			break
+		}
+	}
+	for _, finding := range []struct {
+		code  warnCode
+		count int
+	}{
+		{warnEntriesDropped, tally.dropped},
+		{warnProfileLinkUnmodeled, tally.unmodeledLinks},
+		{warnProfileLinkMalformed, tally.malformedLinks},
+		{warnStoreDirUnmodeled, tally.storeElsewhere},
+	} {
+		if finding.count > 0 {
+			note(projectscan.Warning{Code: finding.code, Count: finding.count}, "")
+		}
+	}
+	if tally.truncated {
+		note(projectscan.Warning{Code: warnProfilesTruncated, Limit: maxProfiles}, "")
+	}
+	// A stop leaves the directory's rows incomplete. A finding about another profile leaves a
+	// row alone, since each row describes its own links and manifest.
+	for index := range rows {
+		if stopped {
+			rows[index].ScanComplete = false
+		}
+	}
+	return rows, stopped, tally.unattributed
+}
+
+// readProfileLink reads one entry's link target. refused reports a profile whose link an account
+// other than linkOwner owns.
+func (reader profileReader) readProfileLink(name string) (string, bool, error) {
+	if reader.linkOwner == "" {
+		target, err := fsscan.ReadLinkBeneath(reader.base, reader.rel, name)
+		return target, false, err
+	}
+	target, owner, err := readOwnedLink(reader.base, reader.rel, name)
+	if err != nil {
+		return "", false, err
+	}
+	return target, owner != reader.linkOwner, nil
+}
+
+// profile reads one profile whose link names target: its generation row, then its packages.
+func (reader profileReader) profile(name, target string, tally *profileTally) ([]row, bool) {
+	if !profileNameRe.MatchString(name) || !credentialFree(name) {
+		tally.dropped++
+		return nil, false
+	}
+	match := generationLinkRe.FindStringSubmatch(target)
+	if match == nil || match[1] != name {
+		tally.unmodeledLinks++
+		return nil, false
+	}
+	if !reader.proceed() {
+		return nil, true
+	}
+	generationTarget, err := fsscan.ReadLinkBeneath(reader.base, reader.rel, target)
+	if err != nil && !errors.Is(err, syscall.EINVAL) && fsscan.ClassifyError(err) != fsscan.ClassAbsent {
+		return []row{{ProjectPath: reader.dir, Warning: projectscan.Warning{
+			Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(err)}}}, false
+	}
+	storeBase := filepath.Base(generationTarget)
+	switch {
+	case err != nil, !filepath.IsAbs(generationTarget), filepath.Clean(generationTarget) != generationTarget,
+		!validStoreBase(storeBase):
+		tally.malformedLinks++
+		return nil, false
+	case filepath.Dir(generationTarget) != storeDir:
+		tally.storeElsewhere++
+		return nil, false
+	}
+	generation := row{ProjectPath: reader.dir, ScanComplete: true, Entry: nixEntry{
+		Name: name, Source: sourceGeneration, StorePath: generationTarget, Generation: match[2],
+		DefaultProfile: "0"}}
+	if _, version, ok := packageName(storeBase); ok {
+		generation.Entry.Version = version
+	}
+	if reader.defaultTarget == filepath.Join(reader.dir, name) {
+		generation.Entry.DefaultProfile = "1"
+	}
+	rows := []row{generation}
+	if !reader.readManifests {
+		return rows, false
+	}
+	if !reader.proceed() {
+		return rows, true
+	}
+	return append(rows, reader.manifestRows(storeBase)...), false
+}
+
+// manifestRows reads the manifest.json of one generation. Store files are read with hard links
+// allowed, since auto-optimise-store and `nix-store --optimise` hard-link identical files, and
+// with the owner check, which a root-owned store of a multi-user install and a store the account
+// owns in a single-user install both pass.
+func (reader profileReader) manifestRows(storeBase string) []row {
+	note := func(w projectscan.Warning, file string) []row {
+		return []row{{ProjectPath: reader.dir, SourceFile: file, Warning: w}}
+	}
+	opts := fsscan.ReadOpts{MaxSize: maxManifestSize, OwnerUID: reader.owner,
+		CloudPlaceholder: seams.CloudPlaceholder}
+	data, err := fsscan.ReadBoundedUnder(storeDir, filepath.Join(storeBase, manifestFile), opts)
+	switch class := fsscan.ClassifyError(err); {
+	case class == fsscan.ClassAbsent:
+		// A generation nix-env manages has a manifest.nix, which is a Nix expression. A store
+		// path with neither, such as a home-manager generation, is not a manifest's profile.
+		if file, openErr := fsscan.OpenBeneath(storeDir, filepath.Join(storeBase, manifestNixFile)); openErr == nil {
+			_ = file.Close()
+			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
+		}
+		return nil
+	case class == fsscan.ClassRefusedPath:
+		return note(projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, manifestFile)
+	case err != nil:
+		if w, report := projectscan.ReadFailure(err, maxManifestSize); report {
+			return note(w, manifestFile)
+		}
+		return nil
+	}
+	result := parseManifest(data, storeDir)
+	var findings []projectscan.Warning
+	switch {
+	case result.Malformed:
+		findings = append(findings, projectscan.Warning{Code: warnManifestMalformed, Line: result.ErrorLine})
+	case result.Unsupported:
+		findings = append(findings, projectscan.Warning{Code: warnManifestUnsupported})
+	case result.VersionUnmodeled:
+		findings = append(findings, projectscan.Warning{Code: warnManifestVersionUnmodeled})
+	case result.Unmodeled:
+		findings = append(findings, projectscan.Warning{Code: warnManifestUnmodeled})
+	}
+	if result.Unchecked > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnManifestSourceUnchecked, Count: result.Unchecked})
+	}
+	if result.Truncated {
+		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxEntriesPerFile})
+	}
+	if result.Dropped > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnEntriesDropped, Count: result.Dropped})
+	}
+	if result.DroppedValues > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})
+	}
+	rows := make([]row, 0, len(result.Entries)+len(findings))
+	for _, entry := range result.Entries {
+		rows = append(rows, row{ProjectPath: reader.dir, SourceFile: manifestFile, Entry: entry,
+			ScanComplete: len(findings) == 0})
+	}
+	for _, finding := range findings {
+		rows = append(rows, note(finding, manifestFile)...)
+	}
+	return rows
+}
+
+// defaultProfileTarget is the absolute path an account's user profile link names: ~/.nix-profile,
+// or ~/.local/state/nix/profile when that is absent. The link is read, not followed.
+func defaultProfileTarget(home string) string {
+	target, err := fsscan.ReadLinkBeneath(home, ".", userProfileLink)
+	if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+		target, err = fsscan.ReadLinkBeneath(home, homeStateRel, xdgProfileLink)
+	}
+	if err != nil || !filepath.IsAbs(target) || filepath.Clean(target) != target {
+		return ""
+	}
+	return target
+}

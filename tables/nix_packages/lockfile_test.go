@@ -1,0 +1,359 @@
+package nix_packages
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+const (
+	revA     = "d33083e70a19ddc785e800fe616d5458c4651efb"
+	revB     = "ea2630b7470978622c7689a1ff75d2b389175399"
+	narHashA = "sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo="
+)
+
+// githubNode is a locked GitHub node with the given extra locked and original attributes.
+func githubNode(owner, repo, lockedExtra, originalExtra string) string {
+	return `{"locked":{"lastModified":1796020869,"narHash":"` + narHashA + `","owner":"` + owner +
+		`","repo":"` + repo + `","rev":"` + revA + `","type":"github"` + lockedExtra + `},` +
+		`"original":{"owner":"` + owner + `","repo":"` + repo + `","type":"github"` + originalExtra + `}}`
+}
+
+// lockWith builds a version 7 lock file whose root has the given inputs and whose nodes are the
+// given members.
+func lockWith(rootInputs string, nodes ...string) string {
+	members := append([]string{`"root":{"inputs":{` + rootInputs + `}}`}, nodes...)
+	return `{"nodes":{` + strings.Join(members, ",") + `},"root":"root","version":7}`
+}
+
+func names(entries []nixEntry) []string {
+	var out []string
+	for _, entry := range entries {
+		out = append(out, entry.Name+"|"+entry.AttrPath+"|"+entry.Relationship)
+	}
+	return out
+}
+
+// TestParseLockRealFixtures: each real lock file lists every input the root reaches, with the
+// columns its locked attributes give, and no finding.
+func TestParseLockRealFixtures(t *testing.T) {
+	for name, want := range map[string][]string{
+		"home-manager": {"nixpkgs|nixpkgs|direct"},
+		"flake-parts":  {"nixpkgs-lib|nixpkgs-lib|direct"},
+		"nixvim":       {"flake-parts|flake-parts|direct", "nixpkgs|nixpkgs|direct", "systems|systems|direct"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", "real", "flake-lock-7", name, "flake.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := parseLock(data)
+			if got := names(result.Entries); strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Errorf("entries = %v, want %v", got, want)
+			}
+			if result.Unchecked+result.Dropped+result.DroppedValues != 0 || result.Truncated {
+				t.Errorf("findings in %+v", result)
+			}
+		})
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "real", "flake-lock-7", "home-manager", "flake.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := parseLock(data).Entries[0]
+	if entry.InputType != typeTarball || entry.SourceHost != "releases.nixos.org" ||
+		entry.Rev != "aa994752b26810444f71141fd14eb427c0748824" || entry.Repo != "" ||
+		entry.IsFlake != "1" || entry.FormatVersion != "7" || entry.LastModified != "1796878850" {
+		t.Errorf("tarball entry = %+v", entry)
+	}
+	data, err = os.ReadFile(filepath.Join("testdata", "real", "flake-lock-7", "nixvim", "flake.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range parseLock(data).Entries {
+		switch entry.Name {
+		case "systems":
+			if entry.IsFlake != "0" || entry.Ref != "future-26.11" || entry.Repo != "nix-systems/default" ||
+				entry.SourceHost != "github.com" {
+				t.Errorf("systems = %+v", entry)
+			}
+		case "nixpkgs":
+			if entry.Ref != "nixpkgs-unstable" || entry.Repo != "NixOS/nixpkgs" {
+				t.Errorf("nixpkgs = %+v", entry)
+			}
+		}
+	}
+}
+
+// TestParseLockVersions: version 7 is read, 5 and 6 and a non-integer number or boolean are
+// unmodeled, any other integer or a missing version is unsupported, and a string, null, array or
+// object is malformed, as json.value("version", 0) throws on one.
+func TestParseLockVersions(t *testing.T) {
+	body := `"nodes":{"root":{}},"root":"root"`
+	for version, want := range map[string]string{
+		`7`: "ok", `5`: "unmodeled", `6`: "unmodeled", `7.0`: "unmodeled", `true`: "unmodeled",
+		`1e1`: "unmodeled", `8`: "unsupported", `4`: "unsupported", `-7`: "unsupported", ``: "unsupported",
+		`"7"`: "malformed", `null`: "malformed", `[7]`: "malformed", `{}`: "malformed",
+	} {
+		document := `{` + body + `}`
+		if version != "" {
+			document = `{` + body + `,"version":` + version + `}`
+		}
+		result := parseLock([]byte(document))
+		got := "ok"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unsupported:
+			got = "unsupported"
+		case result.VersionUnmodeled:
+			got = "unmodeled"
+		}
+		if got != want {
+			t.Errorf("version %q: got %s, want %s", version, got, want)
+		}
+	}
+}
+
+// TestParseLockMalformed: each file LockFile::LockFile refuses lists nothing and is malformed.
+func TestParseLockMalformed(t *testing.T) {
+	node := githubNode("NixOS", "nixpkgs", "", "")
+	for name, document := range map[string]string{
+		"not json":            `{"version":7,`,
+		"invalid utf-8":       "{\"version\":7,\"root\":\"r\xff\"}",
+		"not an object":       `[7]`,
+		"no root":             `{"version":7,"nodes":{}}`,
+		"root not a string":   `{"version":7,"root":1,"nodes":{}}`,
+		"nodes a string":      `{"version":7,"root":"root","nodes":"x"}`,
+		"missing node":        lockWith(`"a":"a"`),
+		"cycle to root":       lockWith(`"a":"root"`),
+		"input a number":      lockWith(`"a":1`),
+		"follows not strings": lockWith(`"a":[1]`),
+		"node not an object":  lockWith(`"a":"a"`, `"a":"x"`),
+		"no locked":           lockWith(`"a":"a"`, `"a":{"original":{"type":"github","owner":"o","repo":"r"}}`),
+		"no original":         lockWith(`"a":"a"`, `"a":{"locked":{"type":"github"}}`),
+		"no type":             lockWith(`"a":"a"`, `"a":{"locked":{"owner":"o"},"original":{"type":"indirect","id":"a"}}`),
+		"attribute an object": lockWith(`"a":"a"`, `"a":{"locked":{"type":"github","x":{}},"original":{"type":"indirect","id":"a"}}`),
+		"flake not a boolean": lockWith(`"a":"a"`, `"a":`+strings.TrimSuffix(node, "}")+`,"flake":"no"}`),
+		"parent not a list":   lockWith(`"a":"a"`, `"a":`+strings.TrimSuffix(node, "}")+`,"parent":"x"}`),
+		"deep missing node":   lockWith(`"a":"a"`, `"a":`+strings.TrimSuffix(node, "}")+`,"inputs":{"b":"b"}}`),
+	} {
+		if result := parseLock([]byte(document)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+}
+
+// TestParseLockEmptyForms: a lock file with no nodes, a root node that is absent or not an
+// object, or a root with no inputs locks nothing, which Nix reads as an empty lock.
+func TestParseLockEmptyForms(t *testing.T) {
+	for name, document := range map[string]string{
+		"no nodes":        `{"version":7,"root":"root"}`,
+		"null nodes":      `{"version":7,"root":"root","nodes":null}`,
+		"no root node":    `{"version":7,"root":"root","nodes":{}}`,
+		"root a string":   `{"version":7,"root":"root","nodes":{"root":"x"}}`,
+		"null inputs":     `{"version":7,"root":"root","nodes":{"root":{"inputs":null}}}`,
+		"unreached node":  `{"version":7,"root":"root","nodes":{"root":{},"x":"anything"}}`,
+		"follows to none": lockWith(`"a":["b","c"]`),
+	} {
+		result := parseLock([]byte(document))
+		if result.Malformed || result.Unmodeled || result.Unsupported || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want an empty lock", name, result)
+		}
+	}
+}
+
+// TestParseLockUnmodeledFiles: a byte order mark, a surrogate escape, deep nesting and inputs that
+// are not an object leave the whole file unread.
+func TestParseLockUnmodeledFiles(t *testing.T) {
+	for name, document := range map[string]string{
+		"byte order mark": "\xef\xbb\xbf" + lockWith(""),
+		"surrogate":       "{\"version\":7,\"root\":\"\\ud83d\\ude00\",\"nodes\":{}}",
+		"deep":            `{"version":7,"root":"root","nodes":{},"x":` + strings.Repeat("[", maxJSONDepth) + strings.Repeat("]", maxJSONDepth) + `}`,
+		"inputs a list":   `{"version":7,"root":"root","nodes":{"root":{"inputs":["a"]}}}`,
+	} {
+		if result := parseLock([]byte(document)); !result.Unmodeled || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want unmodeled", name, result)
+		}
+	}
+}
+
+// TestParseLockTraversal: inputs are listed breadth first under the shortest path, a node two
+// inputs name is listed once, direct only for the root's own inputs, and a follows input lists
+// nothing of its own.
+func TestParseLockTraversal(t *testing.T) {
+	document := lockWith(`"app":"app","nixpkgs":"nixpkgs"`,
+		`"app":`+strings.TrimSuffix(githubNode("corp", "app", "", ""), "}")+
+			`,"inputs":{"nixpkgs":["nixpkgs"],"utils":"utils","shared":"nixpkgs"}}`,
+		`"nixpkgs":`+githubNode("NixOS", "nixpkgs", "", `,"ref":"nixos-26.11"`),
+		`"utils":`+githubNode("numtide", "flake-utils", "", ""))
+	result := parseLock([]byte(document))
+	want := "app|app|direct,nixpkgs|nixpkgs|direct,utils|app/utils|indirect"
+	if got := strings.Join(names(result.Entries), ","); got != want {
+		t.Errorf("entries = %s, want %s", got, want)
+	}
+	if result.Entries[1].Ref != "nixos-26.11" {
+		t.Errorf("the original's ref is not reported: %+v", result.Entries[1])
+	}
+}
+
+// TestParseLockInputTypes: each modeled fetcher type gives its type and host, a forge with no host
+// gets the default one, and a relative path input needs no NAR hash.
+func TestParseLockInputTypes(t *testing.T) {
+	cases := map[string]struct{ node, kind, host, repo string }{
+		"gitlab": {`{"locked":{"type":"gitlab","owner":"o","repo":"r","rev":"` + revA + `","narHash":"` + narHashA +
+			`"},"original":{"type":"gitlab","owner":"o","repo":"r"}}`, typeGitLab, "gitlab.com", "o/r"},
+		"sourcehut": {`{"locked":{"type":"sourcehut","owner":"~o","repo":"r","rev":"` + revA + `","narHash":"` + narHashA +
+			`"},"original":{"type":"sourcehut","owner":"~o","repo":"r"}}`, typeSourcehut, "git.sr.ht", "~o/r"},
+		"github enterprise": {`{"locked":{"type":"github","host":"git.corp.example.com","owner":"o","repo":"r","rev":"` + revA +
+			`","narHash":"` + narHashA + `"},"original":{"type":"github","host":"git.corp.example.com","owner":"o","repo":"r"}}`,
+			typeGitHub, "git.corp.example.com", "o/r"},
+		"git https": {`{"locked":{"type":"git","url":"https://git.corp.example.com/team/repo","ref":"main","rev":"` + revA +
+			`","narHash":"` + narHashA + `","lastModified":1,"revCount":5,"submodules":true},"original":{"type":"git","url":"https://git.corp.example.com/team/repo","ref":"main"}}`,
+			typeGit, "git.corp.example.com", ""},
+		"git ssh with user": {`{"locked":{"type":"git","url":"ssh://git@git.corp.example.com:2222/team/repo","rev":"` + revA +
+			`"},"original":{"type":"git","url":"ssh://git@git.corp.example.com:2222/team/repo"}}`,
+			typeGit, "git.corp.example.com:2222", ""},
+		"git file": {`{"locked":{"type":"git","url":"file:///srv/repo","rev":"` + revA +
+			`"},"original":{"type":"git","url":"file:///srv/repo"}}`, typeGit, "", ""},
+		"hg": {`{"locked":{"type":"hg","url":"https://hg.corp.example.com/repo","rev":"` + revA +
+			`"},"original":{"type":"hg","url":"https://hg.corp.example.com/repo","ref":"default"}}`, typeHg, "hg.corp.example.com", ""},
+		"file": {`{"locked":{"type":"file","url":"https://corp.example.com/x.nix","narHash":"` + narHashA +
+			`"},"original":{"type":"file","url":"https://corp.example.com/x.nix"}}`, typeFile, "corp.example.com", ""},
+		"relative path": {`{"locked":{"type":"path","path":"./sub"},"original":{"type":"path","path":"./sub"},"parent":[]}`,
+			typePath, "", ""},
+		"absolute path": {`{"locked":{"type":"path","path":"/srv/flake","narHash":"` + narHashA + `","lastModified":1},` +
+			`"original":{"type":"path","path":"/srv/flake"}}`, typePath, "", ""},
+		"indirect original": {`{"locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"` + revA + `","narHash":"` +
+			narHashA + `"},"original":{"type":"indirect","id":"nixpkgs","ref":"nixos-26.11"}}`, typeGitHub, "github.com", "NixOS/nixpkgs"},
+	}
+	for name, test := range cases {
+		result := parseLock([]byte(lockWith(`"a":"a"`, `"a":`+test.node)))
+		if len(result.Entries) != 1 || result.Unchecked != 0 || result.DroppedValues != 0 {
+			t.Errorf("%s: %+v, want one entry", name, result)
+			continue
+		}
+		entry := result.Entries[0]
+		if entry.InputType != test.kind || entry.SourceHost != test.host || entry.Repo != test.repo {
+			t.Errorf("%s: type %q host %q repo %q, want %q %q %q", name, entry.InputType,
+				entry.SourceHost, entry.Repo, test.kind, test.host, test.repo)
+		}
+	}
+}
+
+// TestParseLockUncheckedInputs: an input outside the modeled subset is counted and not listed,
+// the others are listed, and a node it names is still read.
+func TestParseLockUncheckedInputs(t *testing.T) {
+	good := githubNode("NixOS", "nixpkgs", "", "")
+	for name, node := range map[string]string{
+		"unknown type":         `{"locked":{"type":"svn","url":"x"},"original":{"type":"svn","url":"x"}}`,
+		"unknown attribute":    githubNode("o", "r", `,"extra":"x"`, ""),
+		"forge without hash":   strings.Replace(good, `"narHash":"`+narHashA+`",`, "", 1),
+		"short rev":            strings.Replace(good, revA, "abc", 1),
+		"bad nar hash":         strings.Replace(good, narHashA, "sha256-x", 1),
+		"ref and rev":          githubNode("o", "r", `,"ref":"main"`, ""),
+		"forge host refused":   githubNode("o", "r", `,"host":"a_b"`, ""),
+		"indirect locked":      `{"locked":{"type":"indirect","id":"nixpkgs","narHash":"` + narHashA + `"},"original":{"type":"indirect","id":"nixpkgs"}}`,
+		"scp git url":          `{"locked":{"type":"git","url":"git@corp.example.com:r","rev":"` + revA + `"},"original":{"type":"git","url":"git@corp.example.com:r"}}`,
+		"null rev":             `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + strings.Repeat("0", 40) + `"},"original":{"type":"git","url":"https://corp.example.com/r"}}`,
+		"float lastModified":   githubNode("o", "r", "", "") + "",
+		"type not a string":    `{"locked":{"type":1},"original":{"type":"indirect","id":"a"}}`,
+		"ref with two dots":    githubNode("o", "r", "", `,"ref":"a..b"`),
+		"tarball without hash": `{"locked":{"type":"tarball","url":"https://corp.example.com/x.tar.gz"},"original":{"type":"tarball","url":"https://corp.example.com/x.tar.gz"}}`,
+	} {
+		if name == "float lastModified" {
+			node = strings.Replace(node, `"lastModified":1796020869`, `"lastModified":1.5`, 1)
+		}
+		node = strings.TrimSuffix(node, "}") + `,"inputs":{"n":"n"}}`
+		result := parseLock([]byte(lockWith(`"a":"a","b":"b"`, `"a":`+node, `"b":`+good, `"n":`+good)))
+		if result.Malformed || result.Unchecked != 1 || strings.Join(names(result.Entries), ",") !=
+			"b|b|direct,n|a/n|indirect" {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
+// TestParseLockDroppedValues: a name outside the flake id form drops the input, and a host or
+// repository outside its form leaves the input listed without it.
+func TestParseLockDroppedValues(t *testing.T) {
+	result := parseLock([]byte(lockWith(`"1bad":"a","upper":"b","ok":"c"`,
+		`"a":`+githubNode("o", "r", "", ""),
+		`"b":`+githubNode("o", "r", `,"host":"GIT.corp.example.com"`, `,"host":"GIT.corp.example.com"`),
+		`"c":`+githubNode("o", "r r", "", ""))))
+	if result.Dropped != 1 || result.DroppedValues != 2 || len(result.Entries) != 2 {
+		t.Fatalf("%+v", result)
+	}
+	for _, entry := range result.Entries {
+		if entry.Name == "upper" && (entry.SourceHost != "" || entry.Repo != "o/r") {
+			t.Errorf("upper = %+v", entry)
+		}
+		if entry.Name == "ok" && (entry.Repo != "" || entry.SourceHost != "github.com") {
+			t.Errorf("ok = %+v", entry)
+		}
+	}
+}
+
+// TestParseLockTruncated: inputs past maxEntriesPerFile are not listed and the file says so.
+func TestParseLockTruncated(t *testing.T) {
+	var rootInputs, nodes []string
+	for index := range maxEntriesPerFile + 3 {
+		name := "i" + strings.Repeat("x", index%5) + string(rune('a'+index%26)) + itoa(index)
+		rootInputs = append(rootInputs, `"`+name+`":"`+name+`"`)
+		nodes = append(nodes, `"`+name+`":`+githubNode("o", "r", "", ""))
+	}
+	result := parseLock([]byte(lockWith(strings.Join(rootInputs, ","), nodes...)))
+	if !result.Truncated || len(result.Entries) != maxEntriesPerFile {
+		t.Errorf("truncated %v with %d entries", result.Truncated, len(result.Entries))
+	}
+}
+
+func itoa(number int) string {
+	if number == 0 {
+		return "0"
+	}
+	var digits []byte
+	for ; number > 0; number /= 10 {
+		digits = append([]byte{byte('0' + number%10)}, digits...)
+	}
+	return string(digits)
+}
+
+// maxParseAllocation bounds the bytes one parse of a file at the size cap may allocate.
+const maxParseAllocation = 96 << 20
+
+// allocatedBy runs parse on data and reports the bytes it allocated.
+func allocatedBy[R any](parse func([]byte) R, data []byte) (R, uint64) {
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	result := parse(data)
+	runtime.ReadMemStats(&after)
+	return result, after.TotalAlloc - before.TotalAlloc
+}
+
+// TestParseLockAllocationAtTheCap: a lock file at the size cap made of the smallest nodes, and one
+// made of one long string, are parsed within maxParseAllocation.
+func TestParseLockAllocationAtTheCap(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"version":7,"root":"root","nodes":{"root":{"inputs":{`)
+	for index := 0; built.Len() < maxLockFileSize-64; index++ {
+		if index > 0 {
+			built.WriteString(",")
+		}
+		built.WriteString(`"a` + itoa(index) + `":"a` + itoa(index) + `"`)
+	}
+	built.WriteString(`}}}}`)
+	result, allocated := allocatedBy(parseLock, []byte(built.String()))
+	if !result.Malformed {
+		t.Errorf("a lock naming missing nodes is not malformed")
+	}
+	if !raceEnabled && allocated > maxParseAllocation {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+	long := `{"version":7,"root":"` + strings.Repeat("a", maxLockFileSize-40) + `","nodes":{}}`
+	if _, allocated := allocatedBy(parseLock, []byte(long)); !raceEnabled && allocated > maxParseAllocation {
+		t.Errorf("long string: allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+}

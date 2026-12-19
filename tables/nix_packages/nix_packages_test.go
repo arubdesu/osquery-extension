@@ -1,0 +1,434 @@
+//go:build unix
+
+package nix_packages
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// wantUID is the uid column the test account reports.
+var wantUID, _ = testutil.Account()
+
+// roster answers the users query with one login account per home, each the account running the
+// test, because the files under its home belong to that account.
+func roster(homes map[string]string) utils.OsqueryClienter {
+	names := make([]string, 0, len(homes))
+	for name := range homes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var rows []map[string]string
+	uid, uuid := testutil.Account()
+	for _, name := range names {
+		rows = append(rows, map[string]string{"uid": uid, "uuid": uuid, "username": name,
+			"directory": homes[name], "shell": "/bin/zsh"})
+	}
+	return &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: rows}}
+}
+
+func run(t *testing.T, clienter utils.OsqueryClienter, qc table.QueryContext) []map[string]string {
+	t.Helper()
+	rows, err := generate(context.Background(), qc, clienter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func constrained(column string, values ...string) table.QueryContext {
+	var constraints []table.Constraint
+	for _, value := range values {
+		constraints = append(constraints, table.Constraint{Operator: table.OperatorEquals, Expression: value})
+	}
+	return table.QueryContext{Constraints: map[string]table.ConstraintList{column: {Constraints: constraints}}}
+}
+
+// claudeList writes a ~/.claude.json recording the given project directories.
+func claudeList(t testing.TB, home string, projects ...string) {
+	t.Helper()
+	var entries []string
+	for _, project := range projects {
+		entries = append(entries, strconv.Quote(project)+`:{}`)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strings.Join(entries, ",")+`}}`)
+}
+
+// symlink makes a symbolic link at link naming target.
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nixRoot points the table at a temporary store and state directory, and returns the root.
+func nixRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	oldStore, oldState := storeDir, nixStateDir
+	storeDir, nixStateDir = filepath.Join(root, "nix", "store"), filepath.Join(root, "nix", "var", "nix")
+	t.Cleanup(func() { storeDir, nixStateDir = oldStore, oldState })
+	if err := os.MkdirAll(storeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// generationIn makes profile in dir name generation number in the store, with the given
+// manifest.json when it is not empty, and returns the store path.
+func generationIn(t *testing.T, dir, profile string, number int, storeName, manifest string) string {
+	t.Helper()
+	storePath := filepath.Join(storeDir, storeName)
+	if err := os.MkdirAll(storePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if manifest != "" {
+		testutil.WriteFile(t, filepath.Join(storePath, manifestFile), manifest)
+	}
+	linkName := profile + "-" + strconv.Itoa(number) + "-link"
+	symlink(t, storePath, filepath.Join(dir, linkName))
+	symlink(t, linkName, filepath.Join(dir, profile))
+	return storePath
+}
+
+// profileManifest is a version 3 manifest listing ripgrep from nixpkgs.
+func profileManifest() string {
+	return `{"version":3,"elements":{"ripgrep":{"active":true,"priority":5,"storePaths":["` +
+		filepath.Join(storeDir, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0") + `"],` +
+		`"attrPath":"legacyPackages.aarch64-darwin.ripgrep","originalUrl":"flake:nixpkgs","url":"` +
+		lockedRipgrep + `","outputs":null}}}`
+}
+
+func bySource(rows []map[string]string, source string) []map[string]string {
+	var out []map[string]string
+	for _, r := range rows {
+		if r["source"] == source {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func warnings(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			out = append(out, r["warning"])
+		}
+	}
+	return out
+}
+
+// TestListsLockfileInputsFromARecordedProject: a recorded project's flake.lock is listed under the
+// account that recorded it.
+func TestListsLockfileInputsFromARecordedProject(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "src", "app")
+	data, err := os.ReadFile(filepath.Join("testdata", "real", "flake-lock-7", "nixvim", "flake.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(project, lockFile), string(data))
+	claudeList(t, home, project)
+	rows := bySource(run(t, roster(map[string]string{"alice": home}), table.QueryContext{}), sourceLockfile)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %v", rows)
+	}
+	for column, want := range map[string]string{
+		"name": "flake-parts", "input_type": "github", "source_host": "github.com",
+		"repo": "hercules-ci/flake-parts", "rev": "ea2630b7470978622c7689a1ff75d2b389175399",
+		"relationship": "direct", "is_flake": "1", "source_file": lockFile, "format_version": "7",
+		"project_path": project, "user": "alice", "uid": wantUID, "scan_complete": "1", "warning": "",
+		"store_path": "", "version": "", "generation": "",
+	} {
+		if got := rows[0][column]; got != want {
+			t.Errorf("%s = %q, want %q", column, got, want)
+		}
+	}
+}
+
+// TestMalformedLockfileIsAWarning: a malformed flake.lock lists nothing and says so.
+func TestMalformedLockfileIsAWarning(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "app")
+	testutil.WriteFile(t, filepath.Join(project, lockFile), `{"version":7,"nodes":{}}`)
+	claudeList(t, home, project)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	if len(bySource(rows, sourceLockfile)) != 0 || len(got) != 1 ||
+		!strings.HasPrefix(got[0], "flake.lock: Nix refuses this flake.lock") {
+		t.Errorf("warnings = %v", got)
+	}
+}
+
+// TestListsHomeProfile: a profile in ~/.local/state/nix/profiles gives a generation row and a row
+// for each store path its manifest lists, and the profile ~/.nix-profile names is the default.
+func TestListsHomeProfile(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	old := generationIn(t, dir, "old", 1, "1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	_ = old
+	storePath := generationIn(t, dir, "profile", 7, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	symlink(t, filepath.Join(dir, "profile"), filepath.Join(home, userProfileLink))
+	testutil.WriteFile(t, filepath.Join(dir, "profile.lock"), "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 2 {
+		t.Fatalf("generations = %v", generations)
+	}
+	current := generations[1]
+	for column, want := range map[string]string{
+		"name": "profile", "generation": "7", "store_path": storePath, "default_profile": "1",
+		"project_path": dir, "user": "alice", "scan_complete": "1", "source_file": "",
+	} {
+		if got := current[column]; got != want {
+			t.Errorf("generation %s = %q, want %q", column, got, want)
+		}
+	}
+	if generations[0]["default_profile"] != "0" {
+		t.Errorf("old default_profile = %q", generations[0]["default_profile"])
+	}
+	packages := bySource(rows, sourceProfile)
+	if len(packages) != 2 {
+		t.Fatalf("packages = %v", packages)
+	}
+	for column, want := range map[string]string{
+		"name": "ripgrep", "version": "15.1.0", "element_name": "ripgrep", "active": "1",
+		"priority": "5", "input_type": "github", "repo": "NixOS/nixpkgs", "rev": revA,
+		"source_file": manifestFile, "format_version": "3", "project_path": dir, "scan_complete": "1",
+	} {
+		if got := packages[0][column]; got != want {
+			t.Errorf("package %s = %q, want %q", column, got, want)
+		}
+	}
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v", got)
+	}
+}
+
+// TestProfileLinkFindings: a profile link not in the form Nix writes, a dangling generation link,
+// a generation in another store, a nix-env profile and a profile with no manifest each give the
+// row they should.
+func TestProfileLinkFindings(t *testing.T) {
+	root := nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	symlink(t, "/elsewhere/profile", filepath.Join(dir, "absolute"))
+	symlink(t, "dangling-1-link", filepath.Join(dir, "dangling"))
+	symlink(t, filepath.Join(root, "other", "store", "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"), filepath.Join(dir, "elsewhere-1-link"))
+	symlink(t, "elsewhere-1-link", filepath.Join(dir, "elsewhere"))
+	envPath := generationIn(t, dir, "channels", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	testutil.WriteFile(t, filepath.Join(envPath, manifestNixFile), "[ ]")
+	generationIn(t, dir, "home-manager", 2, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-home-manager-generation", "")
+	generationIn(t, dir, "broken", 1, "5c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", `{"version":9}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	gotNames := []string{}
+	for _, r := range bySource(rows, sourceGeneration) {
+		gotNames = append(gotNames, r["name"])
+	}
+	if strings.Join(gotNames, ",") != "broken,channels,home-manager" {
+		t.Errorf("generations = %v", gotNames)
+	}
+	joined := strings.Join(warnings(rows), "\n")
+	for _, want := range []string{
+		"manifest.nix: this profile's generation has a manifest.nix",
+		"manifest.json: this manifest.json declares a version outside 1 to 3",
+		"such as one naming another profile, so they are not listed [count=1]",
+		"does not name a store path, so they are not listed [count=1]",
+		"store other than /nix/store, which this table does not read, so they are not listed [count=1]",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("warnings lack %q:\n%s", want, joined)
+		}
+	}
+}
+
+// TestSystemProfiles: the system profiles are listed with no account, a per-user directory is
+// attributed to the rostered account of its name, and one for an account not in the roster is
+// counted.
+func TestSystemProfiles(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profiles := filepath.Join(nixStateDir, systemProfilesRel)
+	systemPath := generationIn(t, profiles, "system", 42, "4y1x0nvzh0wd3vl5kq2bf7wxa1pnm6qs-darwin-system-26.11.4748a9b", "")
+	symlink(t, filepath.Join(profiles, "per-user", "root", "profile"), filepath.Join(profiles, "default"))
+	perUser := filepath.Join(profiles, "per-user", "alice")
+	generationIn(t, perUser, "profile", 3, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	symlink(t, filepath.Join(perUser, "profile"), filepath.Join(home, userProfileLink))
+	generationIn(t, filepath.Join(profiles, "per-user", "bob"), "profile", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var system, aliceGeneration map[string]string
+	for _, r := range bySource(rows, sourceGeneration) {
+		switch r["name"] {
+		case "system":
+			system = r
+		case "profile":
+			aliceGeneration = r
+		}
+	}
+	if system == nil || system["store_path"] != systemPath || system["version"] != "26.11.4748a9b" ||
+		system["generation"] != "42" || system["user"] != "" || system["project_path"] != profiles ||
+		system["scan_complete"] != "1" {
+		t.Errorf("system = %v", system)
+	}
+	if aliceGeneration == nil || aliceGeneration["user"] != "alice" || aliceGeneration["uid"] != wantUID ||
+		aliceGeneration["project_path"] != perUser || aliceGeneration["default_profile"] != "1" {
+		t.Errorf("alice's per-user generation = %v", aliceGeneration)
+	}
+	if packages := bySource(rows, sourceProfile); len(packages) != 1 || packages[0]["user"] != "alice" {
+		t.Errorf("packages = %v", packages)
+	}
+	joined := strings.Join(warnings(rows), "\n")
+	if !strings.Contains(joined, "per-user Nix profiles are not listed because the directory's name is not an account in the roster") ||
+		!strings.Contains(joined, "such as one naming another profile, so they are not listed [count=1]") {
+		t.Errorf("warnings = %s", joined)
+	}
+	// A user constraint reads only that account's per-user directory.
+	filtered := run(t, roster(map[string]string{"alice": home}), constrained("user", "alice"))
+	for _, r := range filtered {
+		if r["user"] != "alice" {
+			t.Errorf("a row of another account under user = alice: %v", r)
+		}
+	}
+	// A project_path constraint naming the system directory is answered by the system pass alone.
+	named := run(t, roster(map[string]string{"alice": home}), constrained("project_path", profiles))
+	if generations := bySource(named, sourceGeneration); len(generations) != 1 || generations[0]["name"] != "system" {
+		t.Errorf("named = %v", named)
+	}
+	for _, r := range named {
+		if strings.Contains(r["warning"], "not inside the home") {
+			t.Errorf("the system directory was reported as outside every home: %v", r)
+		}
+	}
+}
+
+// TestPerUserProfileOwnedByAnotherAccount: a per-user profile whose link another account owns is
+// counted and not listed.
+func TestPerUserProfileOwnedByAnotherAccount(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	perUser := filepath.Join(nixStateDir, systemProfilesRel, "per-user", "alice")
+	generationIn(t, perUser, "profile", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	uid, uuid := testutil.Account()
+	other := map[string]string{"uid": uid + "1", "uuid": uuid, "username": "alice", "directory": home,
+		"shell": "/bin/zsh"}
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {other}}}
+	rows := run(t, clienter, table.QueryContext{})
+	if len(bySource(rows, sourceGeneration)) != 0 || len(bySource(rows, sourceProfile)) != 0 {
+		t.Errorf("rows = %v", rows)
+	}
+	if !strings.Contains(strings.Join(warnings(rows), "\n"), "per-user Nix profiles are not listed") {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
+// TestPublishedSystemPath: only the system profiles directories are reported for a row with no
+// home.
+func TestPublishedSystemPath(t *testing.T) {
+	nixRoot(t)
+	profiles := filepath.Join(nixStateDir, systemProfilesRel)
+	for path, want := range map[string]string{
+		profiles: profiles,
+		filepath.Join(profiles, "per-user", "alice"):  filepath.Join(profiles, "per-user", "alice"),
+		filepath.Join(profiles, "system-profiles"):    filepath.Join(profiles, "system-profiles"),
+		filepath.Join(profiles, "per-user", "a", "b"): "",
+		"/etc": "",
+	} {
+		if got := publishedSystemPath(path); got != want {
+			t.Errorf("publishedSystemPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// TestFitSystemRows: listed system rows past the room are not kept, the directory they stop in is
+// marked incomplete, and the limit is reported.
+func TestFitSystemRows(t *testing.T) {
+	listed := func(dir string) row {
+		return row{ProjectPath: dir, ScanComplete: true, Entry: nixEntry{Name: "system",
+			Source: sourceGeneration, Generation: "1"}}
+	}
+	kept := fitSystemRows([]row{listed("/a"), listed("/b"), listed("/b")}, projectscan.Limits{Rows: 2, Bytes: 1 << 20})
+	if len(kept) != 3 || !kept[0].ScanComplete || kept[1].ScanComplete || kept[2].Warning.Code != warnSystemRowLimit {
+		t.Errorf("kept = %+v", kept)
+	}
+}
+
+// TestCatalogueCoversEveryCode: every code this table reports has a sentence.
+func TestCatalogueCoversEveryCode(t *testing.T) {
+	for _, code := range []warnCode{warnLockMalformed, warnLockUnsupported, warnLockVersionUnmodeled,
+		warnLockUnmodeled, warnValuesUnchecked, warnEntriesDropped, warnValuesDropped,
+		warnEntriesTruncated, warnProfileDirUnreadable, warnProfileLinkMalformed,
+		warnProfileLinkUnmodeled, warnStoreDirUnmodeled, warnProfilesTruncated,
+		warnProfilesUnattributed, warnManifestMalformed, warnManifestUnsupported,
+		warnManifestVersionUnmodeled, warnManifestUnmodeled, warnManifestSourceUnchecked,
+		warnManifestNixUnmodeled, warnSystemBudget, warnSystemCancelled, warnSystemRowLimit,
+		warnSystemOutputSize} {
+		if warnSentences[code] == "" {
+			t.Errorf("no sentence for %s", code)
+		}
+	}
+}
+
+// TestExampleOutput shows the rows the draft's example query returns, with the temporary paths
+// replaced by placeholders. Run with -v to see them.
+func TestExampleOutput(t *testing.T) {
+	root := nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "src", "app")
+	testutil.WriteFile(t, filepath.Join(project, lockFile), lockWith(`"nixpkgs":"nixpkgs"`,
+		`"nixpkgs":`+githubNode("NixOS", "nixpkgs", "", `,"ref":"nixos-26.11"`)))
+	claudeList(t, home, project)
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 7, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	generationIn(t, filepath.Join(nixStateDir, systemProfilesRel), "system", 42,
+		"4y1x0nvzh0wd3vl5kq2bf7wxa1pnm6qs-darwin-system-26.11.4748a9b", "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	columns := []string{"name", "version", "source", "input_type", "source_host", "repo", "rev",
+		"store_path", "generation", "project_path", "scan_complete"}
+	replacer := strings.NewReplacer(home, "/Users/alice", root, "")
+	var lines []string
+	for _, r := range rows {
+		if r["name"] != "nixpkgs" && r["name"] != "ripgrep" && r["name"] != "system" {
+			continue
+		}
+		selected := map[string]string{}
+		for _, column := range columns {
+			selected[column] = replacer.Replace(r[column])
+		}
+		encoded, err := json.Marshal(selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(encoded))
+	}
+	if len(lines) != 3 {
+		t.Fatalf("lines = %v", lines)
+	}
+	t.Logf("\n%s", strings.Join(lines, ",\n"))
+}

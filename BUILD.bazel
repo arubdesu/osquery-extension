@@ -54,6 +54,7 @@ go_library(
         "//tables/mdm",
         "//tables/munki",
         "//tables/networkquality",
+        "//tables/nix_packages",
         "//tables/pendingappleupdates",
         "//tables/privileges",
         "//tables/puppet",

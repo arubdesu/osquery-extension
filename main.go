@@ -23,6 +23,7 @@ import (
 	"github.com/macadmins/osquery-extension/tables/mdm"
 	"github.com/macadmins/osquery-extension/tables/munki"
 	"github.com/macadmins/osquery-extension/tables/networkquality"
+	nixpackages "github.com/macadmins/osquery-extension/tables/nix_packages"
 	"github.com/macadmins/osquery-extension/tables/pendingappleupdates"
 	"github.com/macadmins/osquery-extension/tables/privileges"
 	"github.com/macadmins/osquery-extension/tables/puppet"
@@ -128,6 +129,14 @@ func main() {
 				crowdstrike_falcon.CrowdstrikeFalconColumns(),
 				func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 					return crowdstrike_falcon.CrowdstrikeFalconGenerate(ctx, queryContext, *flSocketPath)
+				}),
+			// Nix has no native Windows install, so nix_packages is registered on macOS and
+			// Linux only.
+			newTable(
+				"nix_packages",
+				nixpackages.NixPackagesColumns(),
+				func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+					return nixpackages.NixPackagesGenerate(ctx, queryContext, *flSocketPath)
 				}),
 		}
 		plugins = append(plugins, linuxPlugins...)

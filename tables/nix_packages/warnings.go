@@ -1,0 +1,114 @@
+package nix_packages
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
+// project lists, storage and the output caps, and this file adds the ones for what the flake.lock,
+// profile and manifest readers find. The codes for conditions other tables report too, such as a
+// truncated file or a dropped value, keep their names.
+const (
+	warnLockMalformed        warnCode = "nix_lockfile_malformed"
+	warnLockUnsupported      warnCode = "nix_lockfile_version_unsupported"
+	warnLockVersionUnmodeled warnCode = "nix_lockfile_version_unmodeled"
+	warnLockUnmodeled        warnCode = "nix_lockfile_unmodeled"
+	warnValuesUnchecked      warnCode = "values_unchecked"
+	warnEntriesDropped       warnCode = "entries_dropped"
+	warnValuesDropped        warnCode = "values_dropped"
+	warnEntriesTruncated     warnCode = "entries_truncated"
+
+	warnProfileDirUnreadable     warnCode = "nix_profile_dir_unreadable"
+	warnProfileLinkMalformed     warnCode = "nix_profile_link_malformed"
+	warnProfileLinkUnmodeled     warnCode = "nix_profile_link_unmodeled"
+	warnStoreDirUnmodeled        warnCode = "nix_store_dir_unmodeled"
+	warnProfilesTruncated        warnCode = "nix_profiles_truncated"
+	warnProfilesUnattributed     warnCode = "nix_profiles_unattributed"
+	warnManifestMalformed        warnCode = "nix_manifest_malformed"
+	warnManifestUnsupported      warnCode = "nix_manifest_version_unsupported"
+	warnManifestVersionUnmodeled warnCode = "nix_manifest_version_unmodeled"
+	warnManifestUnmodeled        warnCode = "nix_manifest_unmodeled"
+	warnManifestSourceUnchecked  warnCode = "nix_manifest_source_unchecked"
+	warnManifestNixUnmodeled     warnCode = "nix_manifest_nix_unmodeled"
+
+	warnSystemBudget     warnCode = "system_budget_exhausted"
+	warnSystemCancelled  warnCode = "system_cancelled"
+	warnSystemRowLimit   warnCode = "system_row_limit_reached"
+	warnSystemOutputSize warnCode = "system_output_size_reached"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for Nix, and this
+// table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "Nix row",
+	Rows:    "Nix rows",
+	Items:   "Nix packages and inputs",
+	File:    "flake.lock or manifest.json",
+	Files:   "flake.lock files and manifests",
+	Sources: "flake.lock",
+	Unread:  "its flake.lock locks no inputs or was not read",
+}, map[warnCode]string{
+	warnLockMalformed: "Nix refuses this flake.lock: it is not JSON, or lacks a root, a locked or " +
+		"original input, or a node an input names, or names the root as an input, or has a " +
+		"value of a type Nix does not read there, so none of its inputs are listed",
+	warnLockUnsupported: "this flake.lock declares a version outside 5 to 7, which Nix refuses, so " +
+		"none of its inputs are listed",
+	warnLockVersionUnmodeled: "this flake.lock declares version 5 or 6, or writes its version as a " +
+		"number with a fraction or as a boolean, which Nix reads and this table does not, so none " +
+		"of its inputs are listed",
+	warnLockUnmodeled: "this flake.lock starts with a byte order mark, escapes a UTF-16 " +
+		"surrogate, nests deeper than this table reads, or writes its nodes' inputs in a form " +
+		"this table does not read, so whether Nix reads it the same way is not established and " +
+		"none of its inputs are listed",
+	warnValuesUnchecked: "inputs in this flake.lock have a type, attribute or value this table " +
+		"does not model, so whether Nix accepts them, and so this file, is not established, and " +
+		"they are not listed",
+	warnEntriesDropped: "entries are not listed because a name is outside the form this table " +
+		"reports, longer than it reports, or contains a known credential format",
+	warnValuesDropped: "values, an element name, attrPath, input path, host or repository, are " +
+		"outside their form, longer than this table reports, or contain a known credential " +
+		"format, so they are not reported and the rows are listed without them",
+	warnEntriesTruncated: "this file lists more inputs or store paths than this scan reads, so " +
+		"those past the limit are not listed",
+
+	warnProfileDirUnreadable: "this Nix profiles directory, or a link in it, could not be read, " +
+		"or is stored on a filesystem this account's home is not on, so its profiles are not " +
+		"listed",
+	warnProfileLinkMalformed: "profiles in this directory have a generation link that is missing " +
+		"or does not name a store path, so they are not listed",
+	warnProfileLinkUnmodeled: "profiles in this directory have a profile link that does not name " +
+		"a generation link beside it in the form Nix writes, such as one naming another profile, " +
+		"so they are not listed",
+	warnStoreDirUnmodeled: "profiles in this directory name a generation in a store other than " +
+		"/nix/store, which this table does not read, so they are not listed",
+	warnProfilesTruncated: "this Nix profiles directory has more entries or profiles than this " +
+		"scan reads, so profiles past the limit are not listed",
+	warnProfilesUnattributed: "per-user Nix profiles are not listed because the directory's name " +
+		"is not an account in the roster, or the profile link's owner is not that account",
+	warnManifestMalformed: "Nix refuses this manifest.json, so none of this profile's packages " +
+		"are listed",
+	warnManifestUnsupported: "this manifest.json declares a version outside 1 to 3, which Nix " +
+		"refuses, so none of this profile's packages are listed",
+	warnManifestVersionUnmodeled: "this manifest.json writes its version as a number with a " +
+		"fraction or as a boolean, which Nix reads and this table does not, so none of this " +
+		"profile's packages are listed",
+	warnManifestUnmodeled: "this manifest.json is in a form this table does not read as Nix reads " +
+		"it, such as a byte order mark, a store path written in another form, or elements that " +
+		"are neither a list nor an object, so none of this profile's packages are listed",
+	warnManifestSourceUnchecked: "elements of this manifest.json name a flake reference or " +
+		"outputs in a form this table does not model, so whether Nix reads this manifest is not " +
+		"established, and their packages are listed without a source",
+	warnManifestNixUnmodeled: "this profile's generation has a manifest.nix, the Nix expression " +
+		"nix-env evaluates, which this table does not read, so its packages are not listed",
+
+	warnSystemBudget: "the query budget was exhausted while the Nix system profiles were read, " +
+		"so some are not listed",
+	warnSystemCancelled: "the query was cancelled while the Nix system profiles were read, so " +
+		"some are not listed",
+	warnSystemRowLimit: "the query reached the number of Nix rows this table returns, so some " +
+		"Nix system profile rows are not listed",
+	warnSystemOutputSize: "the query reached the number of bytes this table returns, so some Nix " +
+		"system profile rows are not listed",
+})

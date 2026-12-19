@@ -1,0 +1,224 @@
+// Package nix_packages implements the nix_packages table: one row per store path a Nix profile's
+// manifest lists, one per profile's current generation, and one per input a project's flake.lock
+// locks.
+//
+// It reads what Nix wrote and never runs nix, nix-env or a profile's activation script. A
+// profile row says what the profile's current manifest lists, and a lockfile row what a lock file
+// pins, which `nix develop`, `nix run` and `nix build` fetch and evaluate; neither is proof that a
+// store path is in use.
+//
+// Core osquery has no Nix reader.
+//
+// Credential handling. Every column has a value from a closed set, an integer, a value checked
+// against a grammar (store paths, names, versions, revisions, refs, hashes, hosts and attribute
+// paths), the account's name and identifiers as osquery's users table reports them, or a
+// directory: the project path, under the rule every project table applies, or a profiles
+// directory, which is a fixed path in the home or one of the system profiles directories. A
+// value containing a known credential format is dropped and counted. A URL is never reported,
+// only its host.
+package nix_packages
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// NixPackagesColumns returns the table schema.
+func NixPackagesColumns() []table.ColumnDefinition {
+	return []table.ColumnDefinition{
+		// The package name and version from a store path's name, as `nix profile list` derives
+		// them, on profile rows. A generation row's name is the profile's. A lockfile row's name
+		// is the input's, and its version is empty.
+		table.TextColumn("name"),
+		table.TextColumn("version"),
+		// profile, generation or lockfile.
+		table.TextColumn("source"),
+		// The element's key in a version 3 manifest.
+		table.TextColumn("element_name"),
+		// The element's attrPath on a profile row, and the input's path from the root, its names
+		// joined by `/`, on a lockfile row.
+		table.TextColumn("attr_path"),
+		table.TextColumn("store_path"),
+		// Whether the element's files are linked into the profile, and its priority, on profile
+		// rows.
+		table.IntegerColumn("active"),
+		table.IntegerColumn("priority"),
+		// The current generation's number, and 1 for the profile the account's user profile link
+		// names, on generation rows.
+		table.BigIntColumn("generation"),
+		table.IntegerColumn("default_profile"),
+		// The fetcher type of the flake an element or input comes from, the host it is fetched
+		// from (never the URL), owner/repo on a forge, and what the lock records.
+		table.TextColumn("input_type"),
+		table.TextColumn("source_host"),
+		table.TextColumn("repo"),
+		table.TextColumn("rev"),
+		table.TextColumn("ref"),
+		table.TextColumn("nar_hash"),
+		table.BigIntColumn("last_modified"),
+		// direct for an input the root names, indirect otherwise, and 0 for an input with
+		// `flake = false`, on lockfile rows.
+		table.TextColumn("relationship"),
+		table.IntegerColumn("is_flake"),
+		// flake.lock or manifest.json, and the version it declares.
+		table.TextColumn("source_file"),
+		table.IntegerColumn("format_version"),
+		// The project on a lockfile row and the profiles directory on a profile or generation
+		// row.
+		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works,
+		// and is not indexed, as in js_packages.
+		table.BigIntColumn("uid", table.OptimizedColumn()),
+		table.TextColumn("user_id"),
+		// 1 when the row's own file, or its own links, were read in full with nothing left out.
+		// 0 on every diagnostic row.
+		table.IntegerColumn("scan_complete"),
+		table.TextColumn("warning"),
+	}
+}
+
+// NixPackagesGenerate generates the table's rows.
+func NixPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
+	socketPath string) ([]map[string]string, error) {
+	return generate(ctx, queryContext, utils.SocketClienter(socketPath))
+}
+
+// generate is NixPackagesGenerate with the osquery client injected, so tests drive it through a
+// mock. The accounts are read first, then the system profiles, within their own time budget and in
+// what the output caps leave. A project_path constraint naming a system profiles directory is
+// answered by the system pass and not given to the account scan, which would report it as outside
+// every home.
+func generate(ctx context.Context, queryContext table.QueryContext,
+	clienter utils.OsqueryClienter) ([]map[string]string, error) {
+	userFilter, pathFilter := projectscan.Filters(queryContext)
+	homePaths, systemPaths := pathFilter, map[string]struct{}(nil)
+	if pathFilter != nil {
+		homePaths, systemPaths = map[string]struct{}{}, map[string]struct{}{}
+		for path := range pathFilter {
+			if isSystemPath(path) {
+				systemPaths[path] = struct{}{}
+			} else {
+				homePaths[path] = struct{}{}
+			}
+		}
+	}
+	found := scanner.DiscoverAll(ctx, clienter, userFilter, homePaths)
+	if pathFilter == nil || len(systemPaths) > 0 {
+		room := projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}
+		for _, r := range found {
+			switch r.Warning.Code {
+			case projectscan.WarnRowLimitPreHome, projectscan.WarnRowLimitInHome:
+				room.Rows = 0
+			case projectscan.WarnOutputSizePreHome, projectscan.WarnOutputSizeInHome:
+				room.Bytes = 0
+			}
+			if r.Entry.Listed() {
+				room.Rows--
+				room.Bytes -= scanner.RowBytes(r, fsscan.UserHome{Name: r.User, UID: r.UID, ID: r.UserID})
+			}
+		}
+		system := systemRows(systemScope{ctx: ctx, deadline: time.Now().Add(fsscan.WalkTimeout()),
+			clienter: clienter, userFilter: userFilter, wanted: systemPaths})
+		found = append(found, fitSystemRows(system, room)...)
+	}
+	rows := make([]map[string]string, 0, len(found))
+	for _, r := range found {
+		rows = append(rows, publish(r))
+	}
+	return rows, nil
+}
+
+// The closed sets checked before a row is reported.
+var (
+	allowedSourceFiles = map[string]struct{}{lockFile: {}, manifestFile: {}, manifestNixFile: {}}
+	allowedSources     = map[string]struct{}{sourceProfile: {}, sourceGeneration: {}, sourceLockfile: {}}
+	allowedTypes       = map[string]struct{}{typeGitHub: {}, typeGitLab: {}, typeSourcehut: {},
+		typeGit: {}, typeHg: {}, typeTarball: {}, typeFile: {}, typePath: {}}
+	allowedRelationships = map[string]struct{}{relationshipDirect: {}, relationshipIndirect: {}}
+	allowedFlags         = map[string]struct{}{"0": {}, "1": {}}
+	priorityRe           = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})$`)
+	versionNameRe        = regexp.MustCompile(`^[A-Za-z0-9+._?=-]{1,211}$`)
+)
+
+// publish converts a row to the strings osquery receives, applying each column's rule. Each value
+// is checked again against its grammar, which the reader already applied, so its form is a fact
+// at the point the row is reported.
+func publish(r row) map[string]string {
+	published := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
+	if r.Home == "" && !r.NamedPath {
+		published["project_path"] = publishedSystemPath(r.ProjectPath)
+	}
+	entry := r.Entry
+	check := func(value string, valid bool) string {
+		if valid {
+			return value
+		}
+		return ""
+	}
+	published["source"] = projectscan.ClosedValue(entry.Source, allowedSources)
+	published["name"] = check(entry.Name, entry.Name != "" && versionNameRe.MatchString(entry.Name) &&
+		credentialFree(entry.Name))
+	published["version"] = check(entry.Version, entry.Version != "" &&
+		versionNameRe.MatchString(entry.Version) && credentialFree(entry.Version))
+	published["element_name"] = check(entry.ElementName, validAttrPath(entry.ElementName))
+	published["attr_path"] = check(entry.AttrPath, publishedAttrPath(entry))
+	published["store_path"] = check(entry.StorePath, publishedStorePath(entry.StorePath))
+	published["active"] = projectscan.ClosedValue(entry.Active, allowedFlags)
+	published["priority"] = check(entry.Priority, priorityRe.MatchString(entry.Priority))
+	published["generation"] = check(entry.Generation, integerRe.MatchString(entry.Generation))
+	published["default_profile"] = projectscan.ClosedValue(entry.DefaultProfile, allowedFlags)
+	published["input_type"] = projectscan.ClosedValue(entry.InputType, allowedTypes)
+	published["source_host"] = check(entry.SourceHost, entry.SourceHost != "" &&
+		(validHost(entry.SourceHost, true) || validHost(entry.SourceHost, false)))
+	published["repo"] = check(entry.Repo, publishedRepo(entry.Repo))
+	published["rev"] = check(entry.Rev, revRe.MatchString(entry.Rev))
+	published["ref"] = check(entry.Ref, entry.Ref != "" && validRef(entry.Ref))
+	published["nar_hash"] = check(entry.NarHash, validNarHash(entry.NarHash))
+	published["last_modified"] = check(entry.LastModified, integerRe.MatchString(entry.LastModified))
+	published["relationship"] = projectscan.ClosedValue(entry.Relationship, allowedRelationships)
+	published["is_flake"] = projectscan.ClosedValue(entry.IsFlake, allowedFlags)
+	published["source_file"] = ""
+	if entry.Listed() && entry.Source != sourceGeneration {
+		published["source_file"] = projectscan.ClosedValue(r.SourceFile, allowedSourceFiles)
+	}
+	published["format_version"] = check(entry.FormatVersion, integerRe.MatchString(entry.FormatVersion))
+	return published
+}
+
+// publishedStorePath reports whether a store path can be reported: a valid base name directly in
+// the store directory.
+func publishedStorePath(path string) bool {
+	if len(path) <= len(storeDir)+1 || path[:len(storeDir)+1] != storeDir+"/" {
+		return false
+	}
+	base := path[len(storeDir)+1:]
+	return validStoreBase(base) && credentialFree(base)
+}
+
+// publishedAttrPath reports whether a row's attr_path can be reported: an input path on a
+// lockfile row and an attrPath otherwise.
+func publishedAttrPath(entry nixEntry) bool {
+	if entry.Source == sourceLockfile {
+		return entry.AttrPath != "" && validInputPath(strings.Split(entry.AttrPath, "/"), entry.AttrPath)
+	}
+	return validAttrPath(entry.AttrPath)
+}
+
+// publishedRepo reports whether an owner/repo can be reported.
+func publishedRepo(repo string) bool {
+	for index := 0; index < len(repo); index++ {
+		if repo[index] == '/' {
+			return validOwnerRepo(repo[:index], repo[index+1:])
+		}
+	}
+	return false
+}

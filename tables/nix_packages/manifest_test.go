@@ -1,0 +1,228 @@
+package nix_packages
+
+import (
+	"strings"
+	"testing"
+)
+
+const (
+	testStore      = "/nix/store"
+	ripgrepPath    = testStore + "/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0"
+	ripgrepManPath = testStore + "/1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0-man"
+	lockedRipgrep  = "github:NixOS/nixpkgs/" + revA + "?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D"
+)
+
+// element builds one manifest element.
+func element(paths []string, extra string) string {
+	quoted := make([]string, 0, len(paths))
+	for _, path := range paths {
+		quoted = append(quoted, `"`+path+`"`)
+	}
+	return `{"active":true,"priority":5,"storePaths":[` + strings.Join(quoted, ",") + `]` + extra + `}`
+}
+
+// sourced is the source members `nix profile` writes for an element from nixpkgs.
+func sourced(locked, original string) string {
+	return `,"attrPath":"legacyPackages.aarch64-darwin.ripgrep","originalUrl":"` + original +
+		`","url":"` + locked + `","outputs":null`
+}
+
+// TestParseManifestVersion3: a version 3 manifest lists each store path of each element under the
+// element's name, with the package name and version from the store path's name and the source of
+// its locked flake reference.
+func TestParseManifestVersion3(t *testing.T) {
+	data := `{"version":3,"elements":{"ripgrep":` +
+		element([]string{ripgrepPath, ripgrepManPath}, sourced(lockedRipgrep, "flake:nixpkgs")) + `}}`
+	result := parseManifest([]byte(data), testStore)
+	if len(result.Entries) != 2 || result.Unchecked+result.Dropped+result.DroppedValues != 0 {
+		t.Fatalf("%+v", result)
+	}
+	first, second := result.Entries[0], result.Entries[1]
+	if first.Name != "ripgrep" || first.Version != "15.1.0" || first.ElementName != "ripgrep" ||
+		first.AttrPath != "legacyPackages.aarch64-darwin.ripgrep" || first.StorePath != ripgrepPath ||
+		first.Active != "1" || first.Priority != "5" || first.InputType != typeGitHub ||
+		first.SourceHost != "github.com" || first.Repo != "NixOS/nixpkgs" || first.Rev != revA ||
+		first.NarHash != narHashA || first.FormatVersion != "3" || first.Source != sourceProfile {
+		t.Errorf("first = %+v", first)
+	}
+	if second.Name != "ripgrep" || second.Version != "15.1.0-man" {
+		t.Errorf("second = %+v", second)
+	}
+}
+
+// TestParseManifestVersions1And2: version 1 names the locked reference uri, and 2 url, both in an
+// array with no element names.
+func TestParseManifestVersions1And2(t *testing.T) {
+	v1 := `{"version":1,"elements":[{"active":false,"storePaths":["` + ripgrepPath + `"],"uri":"` +
+		lockedRipgrep + `","originalUri":"nixpkgs","attrPath":"legacyPackages.x86_64-linux.ripgrep"}]}`
+	v2 := `{"version":2,"elements":[` + element([]string{ripgrepPath}, sourced(lockedRipgrep, "nixpkgs/nixos-26.11")) + `]}`
+	for name, data := range map[string]string{"1": v1, "2": v2} {
+		result := parseManifest([]byte(data), testStore)
+		if len(result.Entries) != 1 || result.Unchecked != 0 {
+			t.Errorf("version %s: %+v", name, result)
+			continue
+		}
+		if entry := result.Entries[0]; entry.ElementName != "" || entry.Repo != "NixOS/nixpkgs" ||
+			entry.FormatVersion != name {
+			t.Errorf("version %s: %+v", name, entry)
+		}
+	}
+	if entry := parseManifest([]byte(v1), testStore).Entries[0]; entry.Active != "0" || entry.Priority != "" {
+		t.Errorf("v1 active and priority = %q %q", entry.Active, entry.Priority)
+	}
+}
+
+// TestParseManifestRefusals: each manifest the ProfileManifest constructor refuses lists nothing.
+func TestParseManifestRefusals(t *testing.T) {
+	good := element([]string{ripgrepPath}, "")
+	for name, test := range map[string]struct{ data, want string }{
+		"version 4":            {`{"version":4,"elements":[]}`, "unsupported"},
+		"no version":           {`{"elements":[]}`, "unsupported"},
+		"version string":       {`{"version":"3"}`, "malformed"},
+		"version float":        {`{"version":3.0}`, "version_unmodeled"},
+		"not json":             {`{"version":3`, "malformed"},
+		"element not object":   {`{"version":3,"elements":{"a":1}}`, "malformed"},
+		"no active":            {`{"version":3,"elements":{"a":{"storePaths":[]}}}`, "malformed"},
+		"active a number":      {`{"version":3,"elements":{"a":{"active":1,"storePaths":[]}}}`, "malformed"},
+		"priority a string":    {`{"version":3,"elements":{"a":{"active":true,"priority":"5"}}}`, "malformed"},
+		"priority a float":     {`{"version":3,"elements":{"a":{"active":true,"priority":5.5}}}`, "unmodeled"},
+		"store path invalid":   {`{"version":3,"elements":{"a":` + element([]string{testStore + "/e-x"}, "") + `}}`, "malformed"},
+		"store path not text":  {`{"version":3,"elements":{"a":{"active":true,"storePaths":[1]}}}`, "malformed"},
+		"other store":          {`{"version":3,"elements":{"a":` + element([]string{"/opt/store/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "unmodeled"},
+		"url not a string":     {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":1}}}`, "malformed"},
+		"no originalUrl":       {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":"x","attrPath":"a"}}}`, "malformed"},
+		"elements a string":    {`{"version":3,"elements":"x"}`, "unmodeled"},
+		"store paths a string": {`{"version":3,"elements":{"a":{"active":true,"storePaths":"x"}}}`, "unmodeled"},
+	} {
+		result := parseManifest([]byte(test.data), testStore)
+		got := "ok"
+		switch {
+		case result.Malformed:
+			got = "malformed"
+		case result.Unsupported:
+			got = "unsupported"
+		case result.VersionUnmodeled:
+			got = "version_unmodeled"
+		case result.Unmodeled:
+			got = "unmodeled"
+		}
+		if got != test.want || len(result.Entries) != 0 {
+			t.Errorf("%s: %s with %d entries, want %s", name, got, len(result.Entries), test.want)
+		}
+	}
+}
+
+// TestParseManifestEmpty: no elements, null elements, and an element with no store paths list
+// nothing and are complete.
+func TestParseManifestEmpty(t *testing.T) {
+	for _, data := range []string{`{"version":3}`, `{"version":3,"elements":null}`,
+		`{"version":3,"elements":{}}`, `{"version":3,"elements":{"a":{"active":true}}}`} {
+		result := parseManifest([]byte(data), testStore)
+		if result.Malformed || result.Unmodeled || result.Unsupported || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", data, result)
+		}
+	}
+}
+
+// TestParseFlakeURLForms: the flake references each modeled form is read from, and forms outside
+// them are unchecked: the store paths are listed without a source.
+func TestParseFlakeURLForms(t *testing.T) {
+	pathLocked := "path:/nix/store/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-source?lastModified=1&narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D"
+	gitLocked := "git+https://git.corp.example.com/team/flake?ref=main&rev=" + revA + "&submodules=1"
+	for name, test := range map[string]struct {
+		locked, original, kind, host string
+		unchecked                    bool
+	}{
+		"github":           {lockedRipgrep, "github:NixOS/nixpkgs/nixos-26.11", typeGitHub, "github.com", false},
+		"github host":      {"github:o/r/" + revA + "?host=git.corp.example.com&narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "github:o/r?host=git.corp.example.com", typeGitHub, "git.corp.example.com", false},
+		"path":             {pathLocked, "path:/srv/flake", typePath, "", false},
+		"git":              {gitLocked, "git+https://git.corp.example.com/team/flake?ref=main", typeGit, "git.corp.example.com", false},
+		"flake id":         {lockedRipgrep, "nixpkgs", typeGitHub, "github.com", false},
+		"github no hash":   {"github:NixOS/nixpkgs/" + revA, "nixpkgs", "", "", true},
+		"tarball":          {"https://corp.example.com/x.tar.gz?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "https://corp.example.com/x.tar.gz", "", "", true},
+		"unknown param":    {lockedRipgrep + "&x=1", "nixpkgs", "", "", true},
+		"repeated param":   {lockedRipgrep + "&narHash=x", "nixpkgs", "", "", true},
+		"fragment":         {lockedRipgrep, "nixpkgs#ripgrep", "", "", true},
+		"relative path":    {"path:./x?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "path:./x", "", "", true},
+		"locked indirect":  {"flake:nixpkgs", "nixpkgs", "", "", true},
+		"git bool unknown": {gitLocked + "&lfs=true", "nixpkgs", "", "", true},
+	} {
+		data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, sourced(test.locked, test.original)) + `}}`
+		result := parseManifest([]byte(data), testStore)
+		if len(result.Entries) != 1 {
+			t.Errorf("%s: %+v", name, result)
+			continue
+		}
+		entry := result.Entries[0]
+		if (result.Unchecked == 1) != test.unchecked || entry.InputType != test.kind || entry.SourceHost != test.host {
+			t.Errorf("%s: unchecked %d type %q host %q, want %v %q %q", name, result.Unchecked,
+				entry.InputType, entry.SourceHost, test.unchecked, test.kind, test.host)
+		}
+	}
+}
+
+// TestParseManifestDropped: a store path whose name contains a credential format is not listed,
+// and an element name outside its form is left out of the row.
+func TestParseManifestDropped(t *testing.T) {
+	secret := testStore + "/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ghp_" + strings.Repeat("A", 36)
+	data := `{"version":3,"elements":{"a b":` + element([]string{ripgrepPath, secret}, "") + `}}`
+	result := parseManifest([]byte(data), testStore)
+	if result.Dropped != 1 || result.DroppedValues != 1 || len(result.Entries) != 1 ||
+		result.Entries[0].ElementName != "" {
+		t.Errorf("%+v", result)
+	}
+}
+
+// TestDrvName: the name ends at the first dash not followed by a letter.
+func TestDrvName(t *testing.T) {
+	for input, want := range map[string]string{
+		"apache-httpd-2.0.48":         "apache-httpd|2.0.48",
+		"ripgrep-15.1.0":              "ripgrep|15.1.0",
+		"darwin-system-26.11.4748a9b": "darwin-system|26.11.4748a9b",
+		"hello":                       "hello|",
+		"user-environment":            "user-environment|",
+		"foo-":                        "foo-|",
+	} {
+		name, version := drvName(input)
+		if got := name + "|" + version; got != want {
+			t.Errorf("drvName(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+// TestValidStoreBase: StorePath's checks on a base name.
+func TestValidStoreBase(t *testing.T) {
+	hash := "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f"
+	for base, want := range map[string]bool{
+		hash + "-ripgrep-15.1.0": true, hash + "-a?b=c": true, hash + "-.x": true,
+		hash + "-.": false, hash + "-..": false, hash + "-.-x": false, hash + "-..-x": false,
+		hash + "-": false, hash + "-a b": false, hash + "-" + strings.Repeat("a", 212): false,
+		strings.Replace(hash, "0", "e", 1) + "-x": false, hash[:31] + "-x": false, hash + "x": false,
+	} {
+		if got := validStoreBase(base); got != want {
+			t.Errorf("validStoreBase(%q) = %v, want %v", base, got, want)
+		}
+	}
+}
+
+// TestParseManifestAllocationAtTheCap: a manifest at the size cap of the smallest elements is
+// parsed within maxParseAllocation.
+func TestParseManifestAllocationAtTheCap(t *testing.T) {
+	var built strings.Builder
+	built.WriteString(`{"version":2,"elements":[`)
+	for index := 0; built.Len() < maxManifestSize-64; index++ {
+		if index > 0 {
+			built.WriteString(",")
+		}
+		built.WriteString(`{"active":true}`)
+	}
+	built.WriteString(`]}`)
+	parse := func(data []byte) manifestResult { return parseManifest(data, testStore) }
+	result, allocated := allocatedBy(parse, []byte(built.String()))
+	if result.Malformed || len(result.Entries) != 0 {
+		t.Errorf("%+v", result.Malformed)
+	}
+	if !raceEnabled && allocated > maxParseAllocation {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+}

@@ -1,0 +1,647 @@
+package nix_packages
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"sort"
+	"strings"
+)
+
+// The flake.lock reader follows LockFile::LockFile in src/libflake/lockfile.cc at Nix 2.36.1:
+//
+//   - The file is parsed with nlohmann::json, and `version` is read with json.value("version", 0),
+//     so a file that is not an object, or whose version is a string, null, an array or an object,
+//     is refused, a missing version is 0, and only 5 to 7 are read. Version 7 is the only one
+//     LockFile::toJSON writes and the only one this table lists. 5 and 6, and a version written as
+//     a non-integer number or a boolean, which nlohmann converts, are counted and list nothing.
+//   - `root` names the root node and must be a string. The root node's `inputs` are followed, and
+//     each input's node is read, and its own inputs followed, the first time a string reference
+//     reaches it. A node only `follows` arrays name, or that no input reaches, is never read.
+//   - An input that is a string names a node, which must exist and must not be the root. One that
+//     is an array is a follows path, whose elements must be strings. Anything else is refused.
+//   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
+//     strings or booleans, `flake` when present must be a boolean, and `parent` when present an
+//     array of strings.
+//
+// What each input's attributes must be is decided by the fetcher its `type` names, in
+// src/libfetchers. This table models a subset of each fetcher's attributes and values, checked
+// against that fetcher's allowedAttrs, inputFromAttrs and isLocked, and withholds and counts an
+// input outside it, whose acceptance by Nix it does not establish.
+
+// lockResult is what one flake.lock yielded.
+type lockResult struct {
+	Entries []nixEntry
+	// Malformed is a file Nix refuses, Unsupported one whose version Nix refuses, VersionUnmodeled
+	// one whose version Nix reads and this table does not, and Unmodeled one whose JSON this table
+	// does not read as nlohmann::json would. Each lists nothing.
+	Malformed, Unsupported, VersionUnmodeled, Unmodeled bool
+	// ErrorLine is the line of the first JSON syntax error, when one is known.
+	ErrorLine int
+	// Unchecked counts the inputs outside the modeled subset, which are not listed.
+	Unchecked int
+	// Dropped counts inputs whose name cannot be reported, which are not listed.
+	Dropped int
+	// DroppedValues counts values left out of a listed input: a host, a repository, a ref or an
+	// input path that fails its check.
+	DroppedValues int
+	// Truncated is set when the file has more inputs than maxEntriesPerFile.
+	Truncated bool
+}
+
+// lockNodeRef is one input of a node: the node it names, or a follows path.
+type lockNodeRef struct {
+	name    string
+	node    string
+	follows bool
+}
+
+// parseLock reads one flake.lock.
+func parseLock(data []byte) lockResult {
+	switch classifyJSON(data) {
+	case jsonUnmodeled:
+		return lockResult{Unmodeled: true}
+	case jsonMalformed:
+		return lockResult{Malformed: true, ErrorLine: syntaxErrorLine(data)}
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil || top == nil {
+		return lockResult{Malformed: true}
+	}
+	switch versionForm(top["version"], 7) {
+	case versionMalformed:
+		return lockResult{Malformed: true}
+	case versionUnmodeled:
+		return lockResult{VersionUnmodeled: true}
+	case versionOther:
+		number := versionNumber(top["version"])
+		if number >= 5 && number <= 7 {
+			return lockResult{VersionUnmodeled: true}
+		}
+		return lockResult{Unsupported: true}
+	}
+	rootKey, isString := jsonString(top["root"])
+	if !isString {
+		return lockResult{Malformed: true}
+	}
+	var nodes map[string]json.RawMessage
+	if raw := top["nodes"]; len(raw) > 0 && !isNull(raw) {
+		if raw[0] != '{' || json.Unmarshal(raw, &nodes) != nil {
+			return lockResult{Malformed: true}
+		}
+	}
+	return walkLock(rootKey, nodes)
+}
+
+// walkLock reads the nodes the root reaches, breadth first and in input name order, so each
+// input is listed under the shortest path that reaches it.
+func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
+	result := lockResult{}
+	rootInputs, form := nodeInputs(nodes[rootKey])
+	switch form {
+	case formMalformed:
+		return lockResult{Malformed: true}
+	case formUnmodeled:
+		return lockResult{Unmodeled: true}
+	}
+	type pending struct {
+		key    string
+		path   []string
+		direct bool
+	}
+	var queue []pending
+	queued := map[string]bool{}
+	enqueue := func(refs []lockNodeRef, parent []string, direct bool) bool {
+		for _, ref := range refs {
+			if ref.follows {
+				continue
+			}
+			if ref.node == rootKey {
+				return false
+			}
+			if _, exists := nodes[ref.node]; !exists {
+				return false
+			}
+			if queued[ref.node] {
+				continue
+			}
+			queued[ref.node] = true
+			path := append(append([]string(nil), parent...), ref.name)
+			queue = append(queue, pending{key: ref.node, path: path, direct: direct})
+		}
+		return true
+	}
+	if !enqueue(rootInputs, nil, true) {
+		return lockResult{Malformed: true}
+	}
+	for index := 0; index < len(queue); index++ {
+		if index >= maxEntriesPerFile {
+			result.Truncated = true
+			break
+		}
+		item := queue[index]
+		node, form := readLockNode(nodes[item.key])
+		switch form {
+		case formMalformed:
+			return lockResult{Malformed: true}
+		case formUnmodeled:
+			result.Unchecked++
+		}
+		if !enqueue(node.inputs, item.path, false) {
+			return lockResult{Malformed: true}
+		}
+		if node.inputsUnmodeled {
+			return lockResult{Unmodeled: true}
+		}
+		if form != formModeled {
+			continue
+		}
+		name := item.path[len(item.path)-1]
+		if !flakeIDRe.MatchString(name) || !credentialFree(name) {
+			result.Dropped++
+			continue
+		}
+		entry := node.entry
+		entry.Name, entry.Source, entry.FormatVersion = name, sourceLockfile, "7"
+		entry.Relationship = relationshipIndirect
+		if item.direct {
+			entry.Relationship = relationshipDirect
+		}
+		if attrPath := strings.Join(item.path, "/"); validInputPath(item.path, attrPath) {
+			entry.AttrPath = attrPath
+		} else {
+			result.DroppedValues++
+		}
+		result.DroppedValues += node.droppedValues
+		result.Entries = append(result.Entries, entry)
+	}
+	return result
+}
+
+// validInputPath reports whether an input's path from the root can be reported: each name a
+// flake input name, as parseInputAttrPath in src/libflake/lockfile.cc requires when it reads one.
+func validInputPath(path []string, joined string) bool {
+	if len(joined) > maxAttrPathLen || !credentialFree(joined) {
+		return false
+	}
+	for _, name := range path {
+		if !flakeIDRe.MatchString(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// form is how a part of a file stands against the tool's reader.
+type form int
+
+const (
+	formModeled form = iota
+	formMalformed
+	formUnmodeled
+)
+
+// nodeInputs reads a node's `inputs`. A node that is absent or not an object has none, as
+// json.find returns end() on a value that is not an object. An `inputs` that is null has none
+// either, and one that is neither null nor an object is unmodeled.
+func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, formModeled
+	}
+	var node map[string]json.RawMessage
+	if json.Unmarshal(raw, &node) != nil {
+		return nil, formMalformed
+	}
+	return parseInputs(node["inputs"])
+}
+
+// parseInputs reads an `inputs` object, sorted by name as nlohmann::json orders an object.
+func parseInputs(raw json.RawMessage) ([]lockNodeRef, form) {
+	if len(raw) == 0 || isNull(raw) {
+		return nil, formModeled
+	}
+	if raw[0] != '{' {
+		return nil, formUnmodeled
+	}
+	var inputs map[string]json.RawMessage
+	if json.Unmarshal(raw, &inputs) != nil {
+		return nil, formMalformed
+	}
+	names := make([]string, 0, len(inputs))
+	for name := range inputs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	refs := make([]lockNodeRef, 0, len(names))
+	for _, name := range names {
+		value := inputs[name]
+		if key, isString := jsonString(value); isString {
+			refs = append(refs, lockNodeRef{name: name, node: key})
+			continue
+		}
+		var path []json.RawMessage
+		if value[0] != '[' || json.Unmarshal(value, &path) != nil {
+			return nil, formMalformed
+		}
+		for _, element := range path {
+			if _, isString := jsonString(element); !isString {
+				return nil, formMalformed
+			}
+		}
+		refs = append(refs, lockNodeRef{name: name, follows: true})
+	}
+	return refs, formModeled
+}
+
+// lockNode is what one locked node yielded.
+type lockNode struct {
+	entry  nixEntry
+	inputs []lockNodeRef
+	// inputsUnmodeled is set when the node's `inputs` is in a form this table does not read.
+	inputsUnmodeled bool
+	droppedValues   int
+}
+
+// readLockNode reads one node a string reference reached: LockedNode::LockedNode, then its inputs.
+func readLockNode(raw json.RawMessage) (lockNode, form) {
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &fields) != nil {
+		return lockNode{}, formMalformed
+	}
+	node := lockNode{}
+	inputs, inputsForm := parseInputs(fields["inputs"])
+	switch inputsForm {
+	case formMalformed:
+		return lockNode{}, formMalformed
+	case formUnmodeled:
+		node.inputsUnmodeled = true
+	}
+	node.inputs = inputs
+	locked, lockedForm := inputAttrs(fields["locked"])
+	original, originalForm := inputAttrs(fields["original"])
+	if lockedForm == formMalformed || originalForm == formMalformed {
+		return lockNode{}, formMalformed
+	}
+	node.entry.IsFlake = "1"
+	if raw, present := fields["flake"]; present {
+		switch string(bytes.TrimSpace(raw)) {
+		case "true":
+		case "false":
+			node.entry.IsFlake = "0"
+		default:
+			return lockNode{}, formMalformed
+		}
+	}
+	if raw, present := fields["parent"]; present {
+		var parent []json.RawMessage
+		if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &parent) != nil {
+			return lockNode{}, formMalformed
+		}
+		for _, element := range parent {
+			if _, isString := jsonString(element); !isString {
+				return lockNode{}, formMalformed
+			}
+		}
+	}
+	if lockedForm == formUnmodeled || originalForm == formUnmodeled {
+		return node, formUnmodeled
+	}
+	lockedInput, lockedOK := modelInput(locked, true)
+	originalInput, originalOK := modelInput(original, false)
+	if !lockedOK || !originalOK {
+		return node, formUnmodeled
+	}
+	node.entry, node.droppedValues = lockedInput.entry(node.entry.IsFlake, originalInput.ref)
+	return node, formModeled
+}
+
+// inputAttrs reads `locked` or `original` as jsonToAttrs in src/libfetchers/attrs.cc reads it: an
+// object whose values are numbers, strings or booleans, any other value refused. One that is
+// missing or not an object is refused too, by getFlakeRef or by Input::fromAttrs finding no
+// `type`. A `type` that is not a string is unmodeled.
+func inputAttrs(raw json.RawMessage) (map[string]json.RawMessage, form) {
+	var attrs map[string]json.RawMessage
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &attrs) != nil {
+		return nil, formMalformed
+	}
+	for _, value := range attrs {
+		switch value[0] {
+		case '{', '[', 'n':
+			return nil, formMalformed
+		}
+	}
+	typeRaw, present := attrs["type"]
+	if !present {
+		return nil, formMalformed
+	}
+	if _, isString := jsonString(typeRaw); !isString {
+		return nil, formUnmodeled
+	}
+	return attrs, formModeled
+}
+
+// inputModel is what this table keeps of an input it models.
+type inputModel struct {
+	kind, host, owner, repo, rev, ref, narHash, lastModified string
+	// hostKnown is set when the location names a host this table can check, as opposed to a
+	// local one or a location with none.
+	hostKnown bool
+	urlRules  bool
+}
+
+// attrRule is how one attribute of a fetcher is modeled.
+type attrRule int
+
+const (
+	attrString attrRule = iota
+	attrInteger
+	attrBool
+)
+
+// fetcherAttrs are the attributes this table models for each fetcher type: a subset of the
+// allowedAttrs each one declares at Nix 2.36.1, plus `dir`, which FlakeRef::fromAttrs removes
+// before the fetcher sees the attributes (src/libflake/flakeref.cc).
+var fetcherAttrs = map[string]map[string]attrRule{
+	// GitArchiveInputScheme in src/libfetchers/github.cc.
+	typeGitHub:    forgeAttrs,
+	typeGitLab:    forgeAttrs,
+	typeSourcehut: forgeAttrs,
+	// GitInputScheme in src/libfetchers/git.cc.
+	typeGit: {"url": attrString, "ref": attrString, "rev": attrString, "narHash": attrString,
+		"lastModified": attrInteger, "revCount": attrInteger, "shallow": attrBool,
+		"submodules": attrBool, "lfs": attrBool, "allRefs": attrBool, "exportIgnore": attrBool,
+		"dir": attrString},
+	// MercurialInputScheme in src/libfetchers/mercurial.cc.
+	typeHg: {"url": attrString, "ref": attrString, "rev": attrString, "revCount": attrInteger,
+		"narHash": attrString, "dir": attrString},
+	// CurlInputScheme in src/libfetchers/tarball.cc.
+	typeTarball: curlAttrs,
+	typeFile:    curlAttrs,
+	// PathInputScheme in src/libfetchers/path.cc.
+	typePath: {"path": attrString, "rev": attrString, "revCount": attrInteger,
+		"lastModified": attrInteger, "narHash": attrString, "dir": attrString},
+	// IndirectInputScheme in src/libfetchers/indirect.cc.
+	typeIndirect: {"id": attrString, "ref": attrString, "rev": attrString, "dir": attrString},
+}
+
+var (
+	forgeAttrs = map[string]attrRule{"owner": attrString, "repo": attrString, "ref": attrString,
+		"rev": attrString, "narHash": attrString, "lastModified": attrInteger, "host": attrString,
+		"treeHash": attrString, "dir": attrString}
+	curlAttrs = map[string]attrRule{"url": attrString, "narHash": attrString,
+		"lastModified": attrInteger, "rev": attrString, "revCount": attrInteger, "dir": attrString}
+)
+
+// defaultForgeHosts are the hosts GitHub, GitLab and SourceHut inputs use when they name none:
+// getHost in src/libfetchers/github.cc.
+var defaultForgeHosts = map[string]string{
+	typeGitHub: "github.com", typeGitLab: "gitlab.com", typeSourcehut: "git.sr.ht",
+}
+
+// modelInput checks one `locked` or `original` against the subset this table models, and reports
+// whether it is inside it. A locked input must be one isLocked accepts, or a relative path, which
+// LockedNode::LockedNode lets through.
+func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool) {
+	kind, _ := jsonString(attrs["type"])
+	rules, known := fetcherAttrs[kind]
+	if !known || (locked && kind == typeIndirect) {
+		return inputModel{}, false
+	}
+	values := map[string]string{}
+	for name, raw := range attrs {
+		if name == "type" {
+			continue
+		}
+		rule, allowed := rules[name]
+		if !allowed {
+			return inputModel{}, false
+		}
+		value, ok := attrValue(raw, rule)
+		if !ok {
+			return inputModel{}, false
+		}
+		values[name] = value
+	}
+	model := inputModel{kind: kind, rev: values["rev"], ref: values["ref"],
+		narHash: values["narHash"], lastModified: values["lastModified"]}
+	_, hasRev := values["rev"]
+	_, hasRef := values["ref"]
+	_, hasNarHash := values["narHash"]
+	if (hasRev && !revRe.MatchString(model.rev)) || (hasRef && !validRef(model.ref)) ||
+		(hasNarHash && !validNarHash(model.narHash)) {
+		return inputModel{}, false
+	}
+	switch kind {
+	case typeGitHub, typeGitLab, typeSourcehut:
+		owner, hasOwner := values["owner"]
+		repo, hasRepo := values["repo"]
+		host, hasHost := values["host"]
+		if !hasOwner || !hasRepo || (hasRef && hasRev) || (hasHost && !forgeHostRe.MatchString(host)) {
+			return inputModel{}, false
+		}
+		if treeHash, present := values["treeHash"]; present && !revRe.MatchString(treeHash) {
+			return inputModel{}, false
+		}
+		// Trusting a forge's tarball by its revision alone is a setting, so a locked forge input
+		// is modeled only with the NAR hash Nix writes beside the revision.
+		if locked && (!hasRev || !hasNarHash) {
+			return inputModel{}, false
+		}
+		if !hasHost {
+			host = defaultForgeHosts[kind]
+		}
+		model.owner, model.repo, model.host, model.hostKnown, model.urlRules = owner, repo, host,
+			true, true
+	case typeGit, typeHg:
+		location, ok := parseLocation(values["url"], kind)
+		if !ok || (locked && (!hasRev || model.rev == strings.Repeat("0", 40))) {
+			return inputModel{}, false
+		}
+		model.host, model.hostKnown, model.urlRules = location.host, location.remote, location.urlRules
+	case typeTarball, typeFile:
+		location, ok := parseLocation(values["url"], kind)
+		if !ok || (locked && !hasNarHash) {
+			return inputModel{}, false
+		}
+		model.host, model.hostKnown, model.urlRules = location.host, location.remote, location.urlRules
+	case typePath:
+		path, hasPath := values["path"]
+		if !hasPath || path == "" || (locked && !hasNarHash && strings.HasPrefix(path, "/")) {
+			return inputModel{}, false
+		}
+	case typeIndirect:
+		if !flakeIDRe.MatchString(values["id"]) || (hasRef && hasRev) {
+			return inputModel{}, false
+		}
+	}
+	return model, true
+}
+
+// attrValue decodes one attribute as its rule says, and reports whether it has that type. An
+// integer must be written as one: Nix reads any JSON number as an unsigned integer, and a
+// fraction, an exponent or a sign is unmodeled.
+func attrValue(raw json.RawMessage, rule attrRule) (string, bool) {
+	switch rule {
+	case attrString:
+		return jsonString(raw)
+	case attrInteger:
+		text := string(bytes.TrimSpace(raw))
+		return text, integerRe.MatchString(text)
+	default:
+		text := string(bytes.TrimSpace(raw))
+		return text, text == "true" || text == "false"
+	}
+}
+
+// location is the part of a URL this table reports: the host of a remote one.
+type location struct {
+	host     string
+	remote   bool
+	urlRules bool
+}
+
+// locationSchemes are the URL schemes modeled for each fetcher type. A git URL is modeled only in
+// the `scheme://` form, not the scp-like or bare path forms fixGitURL in src/libutil/url.cc also
+// accepts. Each value reports whether the scheme names a remote host, and whether that host is
+// read by a WHATWG-style URL parser.
+var locationSchemes = map[string]map[string][2]bool{
+	typeGit:     {"https": {true, true}, "http": {true, true}, "ssh": {true, false}, "git": {true, false}, "file": {false, false}},
+	typeHg:      {"https": {true, true}, "http": {true, true}, "ssh": {true, false}, "file": {false, false}},
+	typeTarball: {"https": {true, true}, "http": {true, true}, "file": {false, false}},
+	typeFile:    {"https": {true, true}, "http": {true, true}, "file": {false, false}},
+}
+
+// parseLocation reads an input's URL, and reports whether it is in a form this table models.
+func parseLocation(raw, kind string) (location, bool) {
+	scheme, rest, found := strings.Cut(raw, "://")
+	kinds, known := locationSchemes[kind][scheme]
+	if !found || !known || rest == "" {
+		return location{}, false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Opaque != "" {
+		return location{}, false
+	}
+	if !kinds[0] {
+		return location{}, parsed.Host == ""
+	}
+	if parsed.Host == "" {
+		return location{}, false
+	}
+	return location{host: parsed.Host, remote: true, urlRules: kinds[1]}, true
+}
+
+// entry turns a modeled locked input into a row's columns, and counts the values that fail their
+// check. originalRef is the ref the original names, reported when the locked input has none.
+func (model inputModel) entry(isFlake, originalRef string) (nixEntry, int) {
+	entry := nixEntry{IsFlake: isFlake, Rev: model.rev, NarHash: model.narHash,
+		LastModified: model.lastModified, Ref: model.ref}
+	if entry.Ref == "" {
+		entry.Ref = originalRef
+	}
+	dropped := 0
+	resolved := resolution{Kind: model.kind}
+	if model.hostKnown {
+		var clean bool
+		resolved, clean = locate(model.kind, model.host, true, model.urlRules)
+		if !clean {
+			dropped++
+		}
+	}
+	entry.InputType, entry.SourceHost = resolved.Kind, resolved.Host
+	if model.owner != "" || model.repo != "" {
+		if validOwnerRepo(model.owner, model.repo) {
+			entry.Repo = model.owner + "/" + model.repo
+		} else {
+			dropped++
+		}
+	}
+	return entry, dropped
+}
+
+// The forms a format version can take.
+type versionKind int
+
+const (
+	versionWanted versionKind = iota
+	versionOther
+	versionUnmodeled
+	versionMalformed
+)
+
+// versionForm classifies a `version` member as json.value("version", 0) reads it: absent is 0, a
+// number or boolean is converted, and anything else throws. A version written as an integer is
+// compared with want. A boolean, a number written with a fraction or an exponent, and an integer
+// too long to compare are unmodeled.
+func versionForm(raw json.RawMessage, want int64) versionKind {
+	text := string(bytes.TrimSpace(raw))
+	switch {
+	case text == "":
+		return versionOther
+	case text == "true" || text == "false":
+		return versionUnmodeled
+	case strings.HasPrefix(text, "-") && integerRe.MatchString(text[1:]):
+		return versionOther
+	case integerRe.MatchString(text):
+		if versionNumber(raw) == want {
+			return versionWanted
+		}
+		return versionOther
+	case text[0] == '-' || (text[0] >= '0' && text[0] <= '9'):
+		return versionUnmodeled
+	default:
+		return versionMalformed
+	}
+}
+
+// versionNumber is the value of a version versionForm reports as versionWanted or versionOther,
+// with an absent version as 0 and a negative one as -1.
+func versionNumber(raw json.RawMessage) int64 {
+	text := string(bytes.TrimSpace(raw))
+	if !integerRe.MatchString(text) {
+		if text == "" {
+			return 0
+		}
+		return -1
+	}
+	var number int64
+	for _, digit := range text {
+		number = number*10 + int64(digit-'0')
+	}
+	return number
+}
+
+// jsonString decodes raw as a JSON string, and reports whether it is one.
+func jsonString(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '"' {
+		return "", false
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return "", false
+	}
+	return value, true
+}
+
+// isNull reports whether raw is the JSON null.
+func isNull(raw json.RawMessage) bool {
+	return string(bytes.TrimSpace(raw)) == "null"
+}
+
+// syntaxErrorLine is the line of the first JSON syntax error in data, or 0.
+func syntaxErrorLine(data []byte) int {
+	var syntaxErr *json.SyntaxError
+	if !errors.As(json.Unmarshal(data, new(any)), &syntaxErr) {
+		return 0
+	}
+	offset := int(syntaxErr.Offset) - 1
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(data) {
+		offset = len(data)
+	}
+	return bytes.Count(data[:offset], []byte("\n")) + 1
+}

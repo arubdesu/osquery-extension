@@ -1,0 +1,441 @@
+package nix_packages
+
+import (
+	"encoding/json"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// The manifest.json reader follows the ProfileManifest constructor in src/nix/profile.cc at Nix
+// 2.36.1:
+//
+//   - The file is parsed with nlohmann::json and `version` read with json.value("version", 0), as
+//     a lock file's is, and only 1, 2 and 3 are read. Version 1 names the locked flake reference
+//     `uri` and the original `originalUri`, and 2 and 3 name them `url` and `originalUrl`.
+//   - `elements` is iterated whatever the version: an object gives each element its key as its
+//     name, which version 3 writes, and an array, which 1 and 2 write, does not. Absent or null, it
+//     has no elements.
+//   - Each element's `storePaths` is a list of strings, each one parseStorePath must accept, and
+//     `active` must be a boolean. `priority`, when present, is an integer. When the locked
+//     reference is a non-empty string, the original reference and `attrPath` must be strings,
+//     `outputs` null or a list of output names, and both references flake references
+//     parseFlakeRef accepts.
+//
+// This table models the forms of flake reference `nix profile` writes for GitHub, GitLab,
+// SourceHut, git and path flakes, and an original that names a flake in the registry. An element
+// whose references are in another form is listed without its source, and the manifest is marked
+// incomplete, since whether Nix reads it is not established.
+
+// manifestResult is what one manifest.json yielded.
+type manifestResult struct {
+	Entries []nixEntry
+	// Malformed, Unsupported, VersionUnmodeled and Unmodeled are lockResult's, for a manifest.
+	Malformed, Unsupported, VersionUnmodeled, Unmodeled bool
+	ErrorLine                                           int
+	// Unchecked counts the elements whose flake references, or outputs, are in a form this table
+	// does not model. Their store paths are listed without a source.
+	Unchecked int
+	// Dropped counts store paths whose name cannot be reported, which are not listed.
+	Dropped int
+	// DroppedValues counts values left out of a listed row: an element name, an attrPath, a host
+	// or a repository that fails its check.
+	DroppedValues int
+	// Truncated is set when the manifest lists more elements, or store paths, than
+	// maxEntriesPerFile.
+	Truncated bool
+}
+
+// manifestElement is one element as the manifest writes it, with its name when it has one.
+type manifestElement struct {
+	name string
+	raw  json.RawMessage
+}
+
+// parseManifest reads one manifest.json. storeDir is the store its store paths must be in.
+func parseManifest(data []byte, storeDir string) manifestResult {
+	switch classifyJSON(data) {
+	case jsonUnmodeled:
+		return manifestResult{Unmodeled: true}
+	case jsonMalformed:
+		return manifestResult{Malformed: true, ErrorLine: syntaxErrorLine(data)}
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil || top == nil {
+		return manifestResult{Malformed: true}
+	}
+	switch versionForm(top["version"], 0) {
+	case versionMalformed:
+		return manifestResult{Malformed: true}
+	case versionUnmodeled:
+		return manifestResult{VersionUnmodeled: true}
+	}
+	version := versionNumber(top["version"])
+	if version < 1 || version > 3 {
+		return manifestResult{Unsupported: true}
+	}
+	urlKey, originalKey := "url", "originalUrl"
+	if version == 1 {
+		urlKey, originalKey = "uri", "originalUri"
+	}
+	elements, elementsForm := manifestElements(top["elements"])
+	switch elementsForm {
+	case formMalformed:
+		return manifestResult{Malformed: true}
+	case formUnmodeled:
+		return manifestResult{Unmodeled: true}
+	}
+	result := manifestResult{}
+	listed := 0
+	for index, element := range elements {
+		// Each element is decoded, so their number is bounded as the rows are. The elements past
+		// the bound are not checked, so the manifest is marked short.
+		if index >= maxEntriesPerFile {
+			result.Truncated = true
+			break
+		}
+		rows, elementForm, unchecked, droppedValues := readElement(element, urlKey, originalKey, storeDir)
+		switch elementForm {
+		case formMalformed:
+			return manifestResult{Malformed: true}
+		case formUnmodeled:
+			return manifestResult{Unmodeled: true}
+		}
+		if unchecked {
+			result.Unchecked++
+		}
+		for _, row := range rows {
+			if row.Name == "" {
+				result.Dropped++
+				continue
+			}
+			if listed >= maxEntriesPerFile {
+				result.Truncated = true
+				continue
+			}
+			listed++
+			row.FormatVersion = strconv.FormatInt(version, 10)
+			result.Entries = append(result.Entries, row)
+			result.DroppedValues += droppedValues
+		}
+	}
+	return result
+}
+
+// manifestElements reads `elements`, an object's members sorted by key as nlohmann::json orders
+// them.
+func manifestElements(raw json.RawMessage) ([]manifestElement, form) {
+	if len(raw) == 0 || isNull(raw) {
+		return nil, formModeled
+	}
+	switch raw[0] {
+	case '[':
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) != nil {
+			return nil, formMalformed
+		}
+		elements := make([]manifestElement, 0, len(list))
+		for _, element := range list {
+			elements = append(elements, manifestElement{raw: element})
+		}
+		return elements, formModeled
+	case '{':
+		var members map[string]json.RawMessage
+		if json.Unmarshal(raw, &members) != nil {
+			return nil, formMalformed
+		}
+		names := make([]string, 0, len(members))
+		for name := range members {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		elements := make([]manifestElement, 0, len(names))
+		for _, name := range names {
+			elements = append(elements, manifestElement{name: name, raw: members[name]})
+		}
+		return elements, formModeled
+	default:
+		return nil, formUnmodeled
+	}
+}
+
+// readElement reads one element, and returns one row for each store path, with an empty Name for
+// a store path whose name cannot be reported. unchecked reports that its source is not modeled,
+// and droppedValues counts the values left out of each row.
+func readElement(element manifestElement, urlKey, originalKey, storeDir string) (
+	rows []nixEntry, elementForm form, unchecked bool, droppedValues int) {
+	var fields map[string]json.RawMessage
+	if len(element.raw) == 0 || element.raw[0] != '{' || json.Unmarshal(element.raw, &fields) != nil {
+		return nil, formMalformed, false, 0
+	}
+	paths, pathsForm := elementStorePaths(fields["storePaths"], storeDir)
+	if pathsForm != formModeled {
+		return nil, pathsForm, false, 0
+	}
+	base := nixEntry{Source: sourceProfile}
+	switch string(fields["active"]) {
+	case "true":
+		base.Active = "1"
+	case "false":
+		base.Active = "0"
+	default:
+		return nil, formMalformed, false, 0
+	}
+	if raw, present := fields["priority"]; present {
+		text := string(raw)
+		switch {
+		case integerRe.MatchString(text), strings.HasPrefix(text, "-") && integerRe.MatchString(text[1:]):
+			base.Priority = text
+		case text == "true" || text == "false" || text[0] == '-' || (text[0] >= '0' && text[0] <= '9'):
+			return nil, formUnmodeled, false, 0
+		default:
+			return nil, formMalformed, false, 0
+		}
+	}
+	if element.name != "" {
+		if validAttrPath(element.name) {
+			base.ElementName = element.name
+		} else {
+			droppedValues++
+		}
+	}
+	source, sourceForm, attrPath := elementSource(fields, urlKey, originalKey)
+	switch sourceForm {
+	case formMalformed:
+		return nil, formMalformed, false, 0
+	case formUnmodeled:
+		unchecked = true
+	}
+	if attrPath != "" {
+		if validAttrPath(attrPath) {
+			base.AttrPath = attrPath
+		} else {
+			droppedValues++
+		}
+	}
+	if source != nil {
+		sourceEntry, dropped := source.entry("", "")
+		droppedValues += dropped
+		base.InputType, base.SourceHost, base.Repo = sourceEntry.InputType, sourceEntry.SourceHost,
+			sourceEntry.Repo
+		base.Rev, base.Ref, base.NarHash = sourceEntry.Rev, sourceEntry.Ref, sourceEntry.NarHash
+	}
+	for _, storeBase := range paths {
+		row := base
+		if name, version, ok := packageName(storeBase); ok {
+			row.Name, row.Version = name, version
+			row.StorePath = storeDir + "/" + storeBase
+		}
+		rows = append(rows, row)
+	}
+	return rows, formModeled, unchecked, droppedValues
+}
+
+// elementStorePaths reads `storePaths` and returns each path's base name. Absent or null it is
+// empty. A list whose members are strings in the form storeDir/<base> is modeled, and a member
+// that is not a string, or whose base is not a store path name, is one Nix refuses. Any other
+// value, and a path written another way, which parseStorePath canonicalizes, is unmodeled.
+func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
+	if len(raw) == 0 || isNull(raw) {
+		return nil, formModeled
+	}
+	if raw[0] != '[' {
+		return nil, formUnmodeled
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return nil, formMalformed
+	}
+	bases := make([]string, 0, len(list))
+	for _, member := range list {
+		path, isString := jsonString(member)
+		if !isString {
+			return nil, formMalformed
+		}
+		base, found := strings.CutPrefix(path, storeDir+"/")
+		if !found || base == "" || strings.Contains(base, "/") {
+			return nil, formUnmodeled
+		}
+		if !validStoreBase(base) {
+			return nil, formMalformed
+		}
+		bases = append(bases, base)
+	}
+	return bases, formModeled
+}
+
+// elementSource reads an element's flake references and attrPath. A nil model with formModeled is
+// an element with no locked reference.
+func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string) (
+	*inputModel, form, string) {
+	raw, present := fields[urlKey]
+	if !present {
+		return nil, formModeled, ""
+	}
+	lockedURL, isString := jsonString(raw)
+	if !isString {
+		return nil, formMalformed, ""
+	}
+	if lockedURL == "" {
+		return nil, formModeled, ""
+	}
+	originalURL, originalIsString := jsonString(fields[originalKey])
+	attrPath, attrPathIsString := jsonString(fields["attrPath"])
+	if !originalIsString || !attrPathIsString {
+		return nil, formMalformed, ""
+	}
+	if !modeledOutputs(fields["outputs"]) {
+		return nil, formUnmodeled, attrPath
+	}
+	locked, lockedOK := parseFlakeURL(lockedURL, true)
+	_, originalOK := parseFlakeURL(originalURL, false)
+	if !lockedOK || !originalOK {
+		return nil, formUnmodeled, attrPath
+	}
+	return &locked, formModeled, attrPath
+}
+
+// modeledOutputs reports whether `outputs` is in a form this table models: absent or null, the
+// default outputs, or a non-empty list of output names (src/libstore/outputs-spec.cc).
+func modeledOutputs(raw json.RawMessage) bool {
+	if len(raw) == 0 || isNull(raw) {
+		return true
+	}
+	var names []string
+	return raw[0] == '[' && json.Unmarshal(raw, &names) == nil && len(names) > 0
+}
+
+// flakeURLQuery are the query parameters modeled in each form of flake reference: those
+// inputFromURL in each fetcher reads, plus `dir`, which parseFlakeRef reads.
+var flakeURLQuery = map[string]map[string]attrRule{
+	typeGitHub: {"rev": attrString, "ref": attrString, "host": attrString, "narHash": attrString,
+		"dir": attrString},
+	typeGit: {"ref": attrString, "rev": attrString, "shallow": attrBool, "submodules": attrBool,
+		"lfs": attrBool, "allRefs": attrBool, "exportIgnore": attrBool, "narHash": attrString,
+		"lastModified": attrInteger, "revCount": attrInteger, "dir": attrString},
+	typePath: {"lastModified": attrInteger, "narHash": attrString, "rev": attrString,
+		"revCount": attrInteger, "dir": attrString},
+}
+
+// parseFlakeURL reads a flake reference as a manifest writes it into the attributes of the input
+// it names, and checks them as a lock file's are. Modeled: `github:`, `gitlab:` and `sourcehut:`
+// references, `path:` with an absolute path, `git+https`, `git+http`, `git+ssh` and `git+file`
+// URLs, and, as an original reference, a flake id with an optional ref, bare or after `flake:`.
+func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
+	if strings.ContainsAny(reference, "# \t\n") {
+		return inputModel{}, false
+	}
+	body, rawQuery, _ := strings.Cut(reference, "?")
+	scheme, rest, hasScheme := strings.Cut(body, ":")
+	attrs := map[string]json.RawMessage{}
+	put := func(name, value string) {
+		encoded, _ := json.Marshal(value)
+		attrs[name] = encoded
+	}
+	queryKind := ""
+	switch {
+	case hasScheme && defaultForgeHosts[scheme] != "":
+		segments := nonEmpty(strings.Split(rest, "/"))
+		if len(segments) < 2 || strings.HasPrefix(rest, "//") || strings.Contains(rest, "%") {
+			return inputModel{}, false
+		}
+		put("type", scheme)
+		put("owner", segments[0])
+		put("repo", segments[1])
+		switch {
+		case len(segments) == 3 && revRe.MatchString(segments[2]):
+			put("rev", segments[2])
+		case len(segments) >= 3:
+			put("ref", strings.Join(segments[2:], "/"))
+		}
+		queryKind = typeGitHub
+	case hasScheme && scheme == "path":
+		if !strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "//") || strings.Contains(rest, "%") {
+			return inputModel{}, false
+		}
+		put("type", typePath)
+		put("path", rest)
+		queryKind = typePath
+	case hasScheme && strings.HasPrefix(scheme, "git+"):
+		put("type", typeGit)
+		put("url", strings.TrimPrefix(body, "git+"))
+		queryKind = typeGit
+	case !locked && (!hasScheme || scheme == "flake"):
+		if !hasScheme {
+			rest = body
+		}
+		id, ref, hasRef := strings.Cut(rest, "/")
+		if rawQuery != "" || strings.Contains(reference, "?") {
+			return inputModel{}, false
+		}
+		put("type", typeIndirect)
+		put("id", id)
+		if hasRef {
+			put("ref", ref)
+		}
+	default:
+		return inputModel{}, false
+	}
+	if queryKind != "" && !addQuery(attrs, rawQuery, flakeURLQuery[queryKind]) {
+		return inputModel{}, false
+	}
+	if _, repeated := attrs["rev"]; repeated && queryKind == typeGitHub {
+		if _, ref := attrs["ref"]; ref {
+			return inputModel{}, false
+		}
+	}
+	return modelInput(attrs, locked)
+}
+
+// addQuery adds a flake reference's query parameters to its attributes. A parameter outside rules,
+// one given twice, one that names an attribute the path already set, and a boolean other than 0
+// or 1, which is how Nix writes one in a URL, are unmodeled.
+func addQuery(attrs map[string]json.RawMessage, rawQuery string, rules map[string]attrRule) bool {
+	if rawQuery == "" {
+		return true
+	}
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return false
+	}
+	for name, values := range query {
+		rule, allowed := rules[name]
+		if _, set := attrs[name]; !allowed || set || len(values) != 1 {
+			return false
+		}
+		value := values[0]
+		switch rule {
+		case attrString:
+			encoded, _ := json.Marshal(value)
+			attrs[name] = encoded
+		case attrInteger:
+			if !integerRe.MatchString(value) {
+				return false
+			}
+			attrs[name] = json.RawMessage(value)
+		case attrBool:
+			switch value {
+			case "1":
+				attrs[name] = json.RawMessage("true")
+			case "0":
+				attrs[name] = json.RawMessage("false")
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// nonEmpty returns the segments that are not empty, as pathSegments(skipEmpty) does in
+// GitArchiveInputScheme::inputFromURL.
+func nonEmpty(segments []string) []string {
+	kept := segments[:0:0]
+	for _, segment := range segments {
+		if segment != "" {
+			kept = append(kept, segment)
+		}
+	}
+	return kept
+}
