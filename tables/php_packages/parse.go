@@ -352,11 +352,12 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 // Filesystem::isLocalPath takes as local, such as a Windows drive letter with a forward slash or
 // an artifact repository's relative path with a separator, is local. A git source is git, with
 // the host of an http, https, ssh or git URL or an scp-style address, and is git with no host for
-// a file URL or a local path. A path with no separator, such as `pkg.zip`, which isLocalPath does
-// not take as local, is not modeled. A file URL followed by `//`, such as `file:////srv/share`,
-// is a network share on Windows, which isLocalPath's Windows pattern refuses, and is not modeled.
-// A source of type hg,
-// svn, fossil or perforce, and any other form, is not modeled and reports false with no kind.
+// a file URL or a local path with no `:`. Any other location with no scheme and a `:`, such as
+// a drive path with a backslash or a git source on a drive, is not modeled. A path with no
+// separator, such as `pkg.zip`, which isLocalPath does not take as local, is not modeled. A file
+// URL followed by `//`, such as `file:////srv/share`, is a network share on Windows, which
+// isLocalPath's Windows pattern refuses, and is not modeled. A source of type hg, svn, fossil or
+// perforce, and any other form, is not modeled and reports false with no kind.
 // Package::setDistType and setDistUrl store an empty string as null, so a dist with an empty type
 // is no dist and the source decides, and one with an empty URL, like a source with one, is not
 // modeled. DownloadManager::getDownloader lowercases a dist type, so `PATH` picks the path

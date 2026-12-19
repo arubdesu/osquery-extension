@@ -368,6 +368,9 @@ func TestLocate(t *testing.T) {
 		"a file dist":            {`"dist":{"type":"zip","url":"file:///srv/pkg.zip"}`, "local", "", true},
 		"a long s artifact":      {`"dist":{"type":"zip","url":"\u017frc/pkg.zip"}`, "", "", false},
 		"a Kelvin git path":      {`"source":{"type":"git","url":"\u212a/repo.git","reference":"` + refA + `"}`, "", "", false},
+		"a colon artifact":       {`"dist":{"type":"zip","url":"artifacts/x:y.zip"}`, "", "", false},
+		"a backslash drive":      {`"dist":{"type":"zip","url":"C:\\artifacts\\pkg.zip"}`, "", "", false},
+		"a git drive path":       {`"source":{"type":"git","url":"C:/repos/pkg.git","reference":"` + refA + `"}`, "", "", false},
 		"a 0x name":              {`"dist":{"type":"zip","url":"http://0xcafe.example.com/x.zip"}`, "remote", "0xcafe.example.com", true},
 	} {
 		var result parseResult
