@@ -199,7 +199,8 @@ func resolvedRows(scope projectscan.HomeScope, found record) []row {
 // readRecord reads a project directory's info.plist. ok is set for a record in the form Xcode
 // writes: an XML property list with exactly the two keys LastAccessedDate, a date, and
 // WorkspacePath, a string that is an absolute, clean path ending in .xcodeproj or .xcworkspace,
-// whose directory is inside the home. finding is a read failure other than absence. An absent
+// whose directory is inside the home and at most devclients.MaxProjectPathLen bytes, the bound a
+// recorded project's path has. finding is a read failure other than absence. An absent
 // info.plist, or one in any other form, is neither, and is counted.
 func readRecord(scope projectscan.HomeScope, dirRel string) (found record, ok bool,
 	finding *projectscan.Warning) {
@@ -236,6 +237,9 @@ func readRecord(scope projectscan.HomeScope, dirRel string) (found record, ok bo
 		return record{}, false, nil
 	}
 	found.projectAbs = filepath.Dir(path)
+	if len(found.projectAbs) > devclients.MaxProjectPathLen {
+		return record{}, false, nil
+	}
 	found.projectRel, err = fsscan.ContainProjectPath(scope.Home, found.projectAbs, false)
 	if err != nil {
 		return record{}, false, nil

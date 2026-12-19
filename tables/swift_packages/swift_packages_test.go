@@ -208,6 +208,10 @@ func TestDerivedDataRecordForms(t *testing.T) {
 		"a path outside the home": func(home, plist string) string {
 			return strings.Replace(plist, home, "/opt/other", 1)
 		},
+		"a project directory past the path bound": func(home, plist string) string {
+			return strings.Replace(plist, filepath.Join(home, "Code", "App"),
+				filepath.Join(home, strings.Repeat("d/", 520)+"App"), 1)
+		},
 		"a missing date": func(_, plist string) string {
 			return strings.Replace(plist, "<key>LastAccessedDate</key>", "<key>LastOpened</key>", 1)
 		},
