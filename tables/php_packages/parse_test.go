@@ -96,6 +96,14 @@ func TestAnInstallFromSourceReportsTheSource(t *testing.T) {
 		"other":  {`"path"`, "", "", 1},
 	} {
 		entry := `{"name":"a/b","version":"1.0.0","installation-source":` + testCase.from + `,` + location + `}`
+		if name == "dist" {
+			untyped := `{"name":"a/b","version":"1.0.0","installation-source":"dist",` +
+				`"dist":{"type":"","url":"https://dist.example.com/a.zip"}}`
+			got := parseInstalled([]byte(`{"packages":[`+untyped+`]}`), installedDefaultFile)
+			if len(got.Entries) != 1 || got.Entries[0].Kind != "" || got.DroppedValues != 1 {
+				t.Errorf("dist with an empty type: %+v", got)
+			}
+		}
 		got := parseInstalled([]byte(`{"packages":[`+entry+`]}`), installedDefaultFile)
 		if len(got.Entries) != 1 || got.Entries[0].Kind != testCase.kind ||
 			got.Entries[0].Host != testCase.host || got.DroppedValues != testCase.dropped {

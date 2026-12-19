@@ -407,17 +407,19 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 // `installation-source`, which Composer writes for each package it installed and reads back as
 // the source it used (ArrayLoader::configureObject and DownloadManager at 2.11.4): `source` makes
 // the source the location and `dist` the dist. Any other value, or `source` or `dist` naming a
-// location the entry does not have, is not modeled and reports false with no kind.
+// location the entry does not have, such as `dist` beside a dist with an empty type, which
+// Package::setDistType stores as null, is not modeled and reports false with no kind.
 func locateInstalled(entry *phpEntry, source, dist [3][]byte, installed bool,
 	installationSource []byte) bool {
 	if !installed || jsonNull(installationSource) {
 		return locate(entry, source, dist)
 	}
 	from, _ := jsonString(installationSource)
+	distType, _ := jsonString(dist[0])
 	switch {
 	case from == "source" && source[0] != nil:
 		return locate(entry, source, [3][]byte{})
-	case from == "dist" && dist[0] != nil:
+	case from == "dist" && distType != "":
 		return locate(entry, [3][]byte{}, dist)
 	}
 	return false
