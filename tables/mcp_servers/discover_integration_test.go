@@ -973,8 +973,8 @@ func (ctx *changeAt) Err() error {
 
 // TestTheMainCodexConfigIsReadOnce: ~/.codex/config.toml is read in pass 1, and the named-profile
 // pass, which lists ~/.codex, does not read it again although it declared no server. The file is
-// rewritten at each budget check in turn, and a server from the rewritten file is listed only
-// with the project list of the same version.
+// rewritten at each budget check in turn, and a server from the rewritten file is listed exactly
+// when the project list of the same version is, and some check comes before the read.
 func TestTheMainCodexConfigIsReadOnce(t *testing.T) {
 	home := t.TempDir()
 	config := filepath.Join(home, ".codex", "config.toml")
@@ -986,6 +986,7 @@ func TestTheMainCodexConfigIsReadOnce(t *testing.T) {
 	testutil.WriteFile(t, config, "model = \"x\"\n")
 	counter := &errCounter{Context: context.Background()}
 	discoverForHome(counter, account, deadline)
+	both := false
 	for point := range counter.calls {
 		testutil.WriteFile(t, config, "model = \"x\"\n")
 		ctx := &changeAt{Context: context.Background(), remaining: point,
@@ -999,10 +1000,16 @@ func TestTheMainCodexConfigIsReadOnce(t *testing.T) {
 				outsideRow = true
 			}
 		}
-		if listed && !outsideRow {
-			t.Errorf("rewritten at budget check %d of %d: server later listed from a second read of config.toml",
-				point, counter.calls)
+		// Either generation alone gives both rows or neither, so a mismatch in either direction
+		// means the servers and the project list came from two reads.
+		if listed != outsideRow {
+			t.Errorf("rewritten at budget check %d of %d: server later listed = %v, outside project "+
+				"row = %v; want both from one read of config.toml", point, counter.calls, listed, outsideRow)
 		}
+		both = both || listed
+	}
+	if !both {
+		t.Error("no budget check came before the read of config.toml (fixture wrong)")
 	}
 }
 
