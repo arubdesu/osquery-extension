@@ -141,6 +141,10 @@ type profileReader struct {
 	// marked.
 	defaultTarget string
 	proceed       func() bool
+	// admit, when set, takes each profile's rows as they are read and returns those that fit the
+	// output caps. account, when set, is the account every row belongs to.
+	admit   func([]row) []row
+	account *fsscan.UserHome
 }
 
 // profileTally counts what read leaves out of a directory.
@@ -157,7 +161,7 @@ type profileTally struct {
 // refused.
 func (reader profileReader) read() (rows []row, stopped bool, unattributed int) {
 	note := func(w projectscan.Warning, file string) {
-		rows = append(rows, row{ProjectPath: reader.dir, SourceFile: file, Warning: w})
+		rows = append(rows, reader.stamp([]row{{ProjectPath: reader.dir, SourceFile: file, Warning: w}})...)
 	}
 	if !reader.proceed() {
 		return nil, true, 0
@@ -196,6 +200,10 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		}
 		profiles++
 		found, halted := reader.profile(name, target, &tally)
+		found = reader.stamp(found)
+		if reader.admit != nil {
+			found = reader.admit(found)
+		}
 		rows = append(rows, found...)
 		if halted {
 			stopped = true
@@ -234,6 +242,17 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 // linkStatHook runs in readOwnedLink between the first stat of a link and the read of its
 // target, so a test can replace the link there.
 var linkStatHook = func() {}
+
+// stamp gives rows the reader's account, when it has one.
+func (reader profileReader) stamp(rows []row) []row {
+	if reader.account != nil {
+		for index := range rows {
+			rows[index].User, rows[index].UID, rows[index].UserID = reader.account.Name,
+				reader.account.UID, reader.account.ID
+		}
+	}
+	return rows
+}
 
 // readProfileLink reads one entry's link target. refused reports a profile whose link an account
 // other than linkOwner owns.

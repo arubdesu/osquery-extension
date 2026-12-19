@@ -128,7 +128,7 @@ The project, account, storage and read failure codes are the ones every table on
 
 ## Query budget
 
-One time budget covers every account, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default, and the system profiles have a budget of their own after it. A stop is a warning row.
+One time budget covers every account, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default, and the system profiles have a budget of their own after it. A stop is a warning row. The system profiles' rows are fitted to what the accounts leave of the row and byte caps as each profile is read, and reading stops once a cap is reached, with a `system_row_limit_reached` or `system_output_size_reached` row.
 
 ## Narrowing by user and project
 

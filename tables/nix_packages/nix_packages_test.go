@@ -603,3 +603,34 @@ func TestPerUserRosterFailure(t *testing.T) {
 		t.Errorf("no roster failure for the per-user directory: %v", rows)
 	}
 }
+
+// TestSystemPassStopsAtTheCaps: once the accounts fill the row cap, the system pass reads nothing,
+// opens no osquery client for the per-user roster, and reports the cap.
+func TestSystemPassStopsAtTheCaps(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	paths := make([]string, 0, maxEntriesPerFile)
+	for index := range maxEntriesPerFile {
+		hash := []byte("0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f")
+		for position, digit := 0, index; position < 4; position, digit = position+1, digit/len(nix32Alphabet) {
+			hash[position] = nix32Alphabet[digit%len(nix32Alphabet)]
+		}
+		paths = append(paths, strconv.Quote(filepath.Join(storeDir, string(hash)+"-p-1")))
+	}
+	manifest := `{"version":3,"elements":{"p":{"active":true,"storePaths":[` + strings.Join(paths, ",") + `]}}}`
+	for profile := range maxRows/maxEntriesPerFile + 1 {
+		generationIn(t, dir, "p"+strconv.Itoa(profile), 1,
+			"1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2"+string(nix32Alphabet[profile])+"-profile", manifest)
+	}
+	generationIn(t, filepath.Join(nixStateDir, perUserRel, "alice"), "profile", 1,
+		"6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	counting := &countingClienter{inner: roster(map[string]string{"alice": home})}
+	rows := run(t, counting, table.QueryContext{})
+	if counting.opens != 1 {
+		t.Errorf("%d osquery clients opened, want only the account scan's", counting.opens)
+	}
+	if !strings.Contains(strings.Join(warnings(rows), "\n"), "so some Nix system profile rows are not listed") {
+		t.Errorf("no system row limit among %d rows", len(rows))
+	}
+}

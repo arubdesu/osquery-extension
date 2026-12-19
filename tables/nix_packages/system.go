@@ -34,6 +34,8 @@ type systemScope struct {
 	userFilter map[string]struct{}
 	// wanted is the set of system directories a `project_path =` constraint names, or nil.
 	wanted map[string]struct{}
+	// room is what the account scan left of the output caps.
+	room projectscan.Limits
 }
 
 // systemProfilesDir is the absolute system profiles directory.
@@ -62,10 +64,17 @@ func wantsPerUser(wanted map[string]struct{}) bool {
 	return false
 }
 
-// systemRows lists the system profiles, then reports a stop for the budget or a cancellation.
+// systemRows lists the system profiles within what the account scan left of the output caps,
+// then reports a stop for the budget or a cancellation and the cap it reached. Each profile's rows
+// are fitted as they are read, and reading stops once a cap is reached, so the pass never holds
+// more rows than it can return.
 func systemRows(scope systemScope) []row {
+	fitter := newSystemFitter(scope.room)
 	stopped := false
 	proceed := func() bool {
+		if fitter.full() {
+			return false
+		}
 		stopped = stopped || !fsscan.BudgetRemains(scope.ctx, scope.deadline)
 		return !stopped
 	}
@@ -80,7 +89,8 @@ func systemRows(scope systemScope) []row {
 			if !want(dir) {
 				continue
 			}
-			reader := profileReader{base: nixStateDir, rel: rel, dir: dir, proceed: proceed}
+			reader := profileReader{base: nixStateDir, rel: rel, dir: dir, proceed: proceed,
+				admit: fitter.admit}
 			found, halted, _ := reader.read()
 			rows = append(rows, found...)
 			if halted {
@@ -89,7 +99,7 @@ func systemRows(scope systemScope) []row {
 		}
 	}
 	if !stopped && wantsPerUser(scope.wanted) {
-		rows = append(rows, perUserRows(scope, want, proceed)...)
+		rows = append(rows, perUserRows(scope, want, proceed, fitter.admit)...)
 	}
 	if stopped {
 		code := warnSystemBudget
@@ -98,12 +108,13 @@ func systemRows(scope systemScope) []row {
 		}
 		rows = append(rows, row{Warning: projectscan.Warning{Code: code}})
 	}
-	return rows
+	return fitter.finish(rows)
 }
 
 // perUserRows lists the profiles in each per-user directory attributed to a rostered account. The
 // directories not attributed, and the profiles whose link another account owns, are counted.
-func perUserRows(scope systemScope, want func(string) bool, proceed func() bool) []row {
+func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
+	admit func([]row) []row) []row {
 	if !proceed() {
 		return nil
 	}
@@ -151,16 +162,15 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool)
 		}
 		reader := profileReader{base: nixStateDir, rel: filepath.Join(perUserRel, name), dir: dir,
 			owner: account.OwnerID(), readManifests: true, linkOwner: account.UID,
-			defaultTarget: defaultProfileTarget(account.Path), proceed: proceed}
+			defaultTarget: defaultProfileTarget(account.Path), proceed: proceed, admit: admit,
+			account: &account}
 		found, halted, refused := reader.read()
+		rows = append(rows, found...)
 		if refused > 0 {
 			// The account's own directory, so a query about the account keeps the row.
-			found = append(found, row{ProjectPath: dir, Warning: projectscan.Warning{
-				Code: warnProfilesUnattributed, Count: refused}})
-		}
-		for _, listed := range found {
-			listed.User, listed.UID, listed.UserID = account.Name, account.UID, account.ID
-			rows = append(rows, listed)
+			rows = append(rows, row{ProjectPath: dir, User: account.Name, UID: account.UID,
+				UserID: account.ID, Warning: projectscan.Warning{Code: warnProfilesUnattributed,
+					Count: refused}})
 		}
 		if halted {
 			break
@@ -235,39 +245,66 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 	return out
 }
 
-// fitSystemRows keeps every finding and the listed system rows that fit room, in order, stopping
-// at the first that does not. The kept rows of the directory it stops in are marked incomplete,
-// and the limit it reached is reported.
-func fitSystemRows(rows []row, room projectscan.Limits) []row {
-	kept := make([]row, 0, len(rows))
-	byRows, byBytes := false, false
-	cutDir := ""
-	for _, r := range rows {
+// systemFitter applies what the account scan left of the output caps to the system rows, in
+// order, as they are read. A listed row that does not fit, and every one after it, is not kept,
+// the kept rows of the directory it was in are marked incomplete, and the cap it reached is
+// reported. Findings are always kept.
+type systemFitter struct {
+	room            projectscan.Limits
+	byRows, byBytes bool
+	cutDir          string
+}
+
+// newSystemFitter starts from room. A cap the account scan already reached is reached here too,
+// so the system profiles are not read.
+func newSystemFitter(room projectscan.Limits) *systemFitter {
+	return &systemFitter{room: room, byRows: room.Rows <= 0, byBytes: room.Bytes <= 0}
+}
+
+// full reports whether a cap is reached.
+func (fitter *systemFitter) full() bool { return fitter.byRows || fitter.byBytes }
+
+// admit keeps the findings in found and the listed rows that fit.
+func (fitter *systemFitter) admit(found []row) []row {
+	kept := make([]row, 0, len(found))
+	for _, r := range found {
 		if r.Entry.Listed() {
-			if byRows || byBytes {
+			if fitter.full() {
 				continue
 			}
 			size := scanner.RowBytes(r, fsscan.UserHome{Name: r.User, UID: r.UID, ID: r.UserID})
-			if room.Rows <= 0 || size > room.Bytes {
-				byRows, byBytes, cutDir = room.Rows <= 0, size > room.Bytes, r.ProjectPath
+			if fitter.room.Rows <= 0 || size > fitter.room.Bytes {
+				fitter.byRows, fitter.byBytes = fitter.room.Rows <= 0, size > fitter.room.Bytes
+				fitter.cutDir = r.ProjectPath
 				continue
 			}
-			room.Rows--
-			room.Bytes -= size
+			fitter.room.Rows--
+			fitter.room.Bytes -= size
 		}
 		kept = append(kept, r)
 	}
-	for index := range kept {
-		if cutDir != "" && kept[index].ProjectPath == cutDir {
-			kept[index].ScanComplete = false
+	return kept
+}
+
+// finish marks the kept rows of the directory a cap was reached in incomplete and reports the cap.
+func (fitter *systemFitter) finish(rows []row) []row {
+	for index := range rows {
+		if fitter.cutDir != "" && rows[index].ProjectPath == fitter.cutDir {
+			rows[index].ScanComplete = false
 		}
 	}
-	if byRows {
-		kept = append(kept, row{Warning: projectscan.Warning{Code: warnSystemRowLimit, Limit: maxRows}})
+	if fitter.byRows {
+		rows = append(rows, row{Warning: projectscan.Warning{Code: warnSystemRowLimit, Limit: maxRows}})
 	}
-	if byBytes {
-		kept = append(kept, row{Warning: projectscan.Warning{Code: warnSystemOutputSize,
+	if fitter.byBytes {
+		rows = append(rows, row{Warning: projectscan.Warning{Code: warnSystemOutputSize,
 			Limit: maxOutputBytes}})
 	}
-	return kept
+	return rows
+}
+
+// fitSystemRows fits rows that were read in full to room.
+func fitSystemRows(rows []row, room projectscan.Limits) []row {
+	fitter := newSystemFitter(room)
+	return fitter.finish(fitter.admit(rows))
 }
