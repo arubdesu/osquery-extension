@@ -178,15 +178,32 @@ func TestParseLockEmptyForms(t *testing.T) {
 	}
 }
 
-// TestParseLockUnmodeledFiles: deep nesting and inputs that are neither an object nor an array
-// leave the whole file unread.
+// TestParseLockUnmodeledFiles: deep nesting leaves the whole file unread.
 func TestParseLockUnmodeledFiles(t *testing.T) {
-	for name, document := range map[string]string{
-		"deep":            `{"version":7,"root":"root","nodes":{},"x":` + strings.Repeat("[", maxJSONDepth) + strings.Repeat("]", maxJSONDepth) + `}`,
-		"inputs a string": `{"version":7,"root":"root","nodes":{"root":{"inputs":"a"}}}`,
-	} {
-		if result := parseLock([]byte(document)); !result.Unmodeled || len(result.Entries) != 0 {
-			t.Errorf("%s: %+v, want unmodeled", name, result)
+	document := `{"version":7,"root":"root","nodes":{},"x":` + strings.Repeat("[", maxJSONDepth) + strings.Repeat("]", maxJSONDepth) + `}`
+	if result := parseLock([]byte(document)); !result.Unmodeled || len(result.Entries) != 0 {
+		t.Errorf("deep: %+v, want unmodeled", result)
+	}
+}
+
+// TestParseLockScalarInputs: Nix iterates `inputs` with items(), which yields a value that is not
+// an object, an array or null once, under an empty name. A string names a node, which is read and
+// whose edge, named outside the flake input form, is counted. A number or a boolean is refused.
+func TestParseLockScalarInputs(t *testing.T) {
+	path := func(dir string) string {
+		return `{"locked":{"type":"path","path":"` + dir + `"},"original":{"type":"path","path":"` + dir + `"}}`
+	}
+	nodeA := path("./sub")
+	document := lockWith(`"a":"a"`, `"a":`+nodeA[:len(nodeA)-1]+`,"inputs":"b"}`, `"b":`+path("./sub2"))
+	result := parseLock([]byte(document))
+	if result.Unmodeled || result.Malformed || strings.Join(names(result.Entries), ",") != "a|a|direct" ||
+		result.Dropped != 1 {
+		t.Errorf("inputs a string: %+v", result)
+	}
+	for _, inputs := range []string{`"missing"`, `"root"`, `1`, `true`} {
+		document := `{"version":7,"root":"root","nodes":{"root":{"inputs":` + inputs + `}}}`
+		if result := parseLock([]byte(document)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("inputs %s: %+v, want malformed", inputs, result)
 		}
 	}
 }

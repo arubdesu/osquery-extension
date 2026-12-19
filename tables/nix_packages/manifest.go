@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/url"
 	"path"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -15,10 +14,11 @@ import (
 //   - The file is parsed with nlohmann::json and `version` read with json.value("version", 0), as
 //     a lock file's is, and only 1, 2 and 3 are read. Version 1 names the locked flake reference
 //     `uri` and the original `originalUri`, and 2 and 3 name them `url` and `originalUrl`.
-//   - `elements` is iterated whatever the version: an object gives each element its key as its
-//     name, which version 3 writes, and an array, which 1 and 2 write, does not. Absent or null, it
-//     has no elements.
-//   - Each element's `storePaths` is a list of strings, each one parseStorePath must accept, and
+//   - `elements` is iterated with items() whatever the version: an object gives each element its
+//     key as its name, which version 3 writes, and an array, which 1 and 2 write, does not. Absent
+//     or null, it has no elements, and any other value is one element that is not an object.
+//   - Each element's `storePaths` is iterated with a range-for loop, so a list, an object's
+//     values or a single string, each a string parseStorePath must accept, and
 //     `active` must be a boolean. `priority`, when present, is an integer, read as an int. When the locked
 //     reference is a non-empty string, the original reference and `attrPath` must be strings,
 //     `outputs` null or a list of strings, and both references flake references
@@ -89,11 +89,8 @@ func parseManifest(data []byte, storeDir string) manifestResult {
 		urlKey, originalKey = "uri", "originalUri"
 	}
 	elements, elementsForm := manifestElements(top["elements"])
-	switch elementsForm {
-	case formMalformed:
+	if elementsForm == formMalformed {
 		return manifestResult{Malformed: true}
-	case formUnmodeled:
-		return manifestResult{Unmodeled: true}
 	}
 	result := manifestResult{}
 	listed := 0
@@ -129,41 +126,24 @@ func parseManifest(data []byte, storeDir string) manifestResult {
 	return result
 }
 
-// manifestElements reads `elements`, an object's members sorted by key as nlohmann::json orders
-// them.
+// manifestElements reads `elements` as the ProfileManifest constructor iterates it, with items():
+// an object's members sorted by key, each keyed by its name, an array's members, and any other
+// value as one element, which is not an object, so Nix refuses it.
 func manifestElements(raw json.RawMessage) ([]manifestElement, form) {
-	if len(raw) == 0 || isNull(raw) {
-		return nil, formModeled
+	items, decoded := jsonItems(raw)
+	if !decoded {
+		return nil, formMalformed
 	}
-	switch raw[0] {
-	case '[':
-		var list []json.RawMessage
-		if json.Unmarshal(raw, &list) != nil {
-			return nil, formMalformed
+	keyed := len(raw) > 0 && raw[0] == '{'
+	elements := make([]manifestElement, 0, len(items))
+	for _, item := range items {
+		element := manifestElement{raw: item.value, keyed: keyed}
+		if keyed {
+			element.name = item.key
 		}
-		elements := make([]manifestElement, 0, len(list))
-		for _, element := range list {
-			elements = append(elements, manifestElement{raw: element})
-		}
-		return elements, formModeled
-	case '{':
-		var members map[string]json.RawMessage
-		if json.Unmarshal(raw, &members) != nil {
-			return nil, formMalformed
-		}
-		names := make([]string, 0, len(members))
-		for name := range members {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		elements := make([]manifestElement, 0, len(names))
-		for _, name := range names {
-			elements = append(elements, manifestElement{name: name, keyed: true, raw: members[name]})
-		}
-		return elements, formModeled
-	default:
-		return nil, formUnmodeled
+		elements = append(elements, element)
 	}
+	return elements, formModeled
 }
 
 // elementRead is what readElement found in one element.
@@ -282,25 +262,25 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 	return read, formModeled
 }
 
-// elementStorePaths reads `storePaths` and returns each path's base name. Absent or null it is
-// empty. A list whose members are strings in the form storeDir/<base> is modeled. parseStorePath
-// in src/libstore/store-dir-config.cc refuses a member that is not a string, is empty or relative,
-// which canonPath refuses, or whose canonical form's last component is not a store path name,
-// whatever the store directory. A member whose canonical form is storeDir/<base> but which is
-// written another way, such as with `.`, `..` or a doubled separator, is returned as an empty
-// base, which no row lists, so the path is counted. canonPath cleans a path without reading links,
-// as path.Clean does. A member whose canonical form is a store path name in another directory is
-// in another store, and unmodeled. Any other value is unmodeled.
+// elementStorePaths reads `storePaths` and returns each path's base name. The constructor
+// iterates it with a range-for loop, which jsonItems follows: a list's members, an object's values
+// sorted by key, nothing for null or absent, and any other value as one member. Each member is a
+// string in the form storeDir/<base>. parseStorePath in src/libstore/store-dir-config.cc refuses a
+// member that is not a string, which get<std::string> refuses, is empty or relative, which
+// canonPath refuses, or whose canonical form's last component is not a store path name, whatever
+// the store directory. A member whose canonical form is storeDir/<base> but which is written
+// another way, such as with `.`, `..` or a doubled separator, is returned as an empty base, which
+// no row lists, so the path is counted. canonPath cleans a path without reading links, as
+// path.Clean does. A member whose canonical form is a store path name in another directory is in
+// another store, and unmodeled.
 func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
-	if len(raw) == 0 || isNull(raw) {
-		return nil, formModeled
-	}
-	if raw[0] != '[' {
-		return nil, formUnmodeled
-	}
-	var list []json.RawMessage
-	if json.Unmarshal(raw, &list) != nil {
+	items, decoded := jsonItems(raw)
+	if !decoded {
 		return nil, formMalformed
+	}
+	list := make([]json.RawMessage, 0, len(items))
+	for _, item := range items {
+		list = append(list, item.value)
 	}
 	// ProfileElement::storePaths is a StorePathSet, so a path listed twice is one path.
 	bases := make([]string, 0, len(list))

@@ -60,9 +60,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockVersionUnmodeled: "this flake.lock declares version 5 or 6, or writes its version as a " +
 		"number with a fraction or an exponent, a boolean or an integer outside 32 bits, which " +
 		"Nix converts and this table does not, so none of its inputs are listed",
-	warnLockUnmodeled: "this flake.lock nests deeper than this table reads, or writes its " +
-		"nodes' inputs in a form this table does not read, so whether Nix reads it the same way is not established and " +
-		"none of its inputs are listed",
+	warnLockUnmodeled: "this flake.lock nests deeper than this table reads, so whether Nix " +
+		"reads it the same way is not established and none of its inputs are listed",
 	warnValuesUnchecked: "inputs in this flake.lock have a type, attribute or value this table " +
 		"does not model, so whether Nix accepts them, and so this file, is not established, and " +
 		"they are not listed",
@@ -98,8 +97,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"fraction or an exponent, a boolean or an integer outside 32 bits, which Nix converts and " +
 		"this table does not, so none of this profile's packages are listed",
 	warnManifestUnmodeled: "this manifest.json is in a form this table does not read as Nix reads " +
-		"it, such as a store path in another store, or elements that " +
-		"are neither a list nor an object, so none of this profile's packages are listed",
+		"it, such as a store path in another store, so none of this profile's packages are listed",
 	warnManifestSourceUnchecked: "elements of this manifest.json name a flake reference or " +
 		"outputs in a form this table does not model, so whether Nix reads this manifest is not " +
 		"established, and their packages are listed without a source",

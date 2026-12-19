@@ -114,8 +114,14 @@ func TestParseManifestRefusals(t *testing.T) {
 		"store path in a store path": {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, ripgrepPath + "/1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "unmodeled"},
 		"url not a string":           {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":1}}}`, "malformed"},
 		"no originalUrl":             {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":"x","attrPath":"a"}}}`, "malformed"},
-		"elements a string":          {`{"version":3,"elements":"x"}`, "unmodeled"},
-		"store paths a string":       {`{"version":3,"elements":{"a":{"active":true,"storePaths":"x"}}}`, "unmodeled"},
+		// items() and a range-for loop yield a value that is not an array, an object or null once,
+		// so Nix reads a string or number element, which is not an object, and a relative or
+		// numeric store path, and refuses each.
+		"elements a string":       {`{"version":3,"elements":"x"}`, "malformed"},
+		"elements a number":       {`{"version":3,"elements":1}`, "malformed"},
+		"store paths a string":    {`{"version":3,"elements":{"a":{"active":true,"storePaths":"x"}}}`, "malformed"},
+		"store paths a number":    {`{"version":3,"elements":{"a":{"active":true,"storePaths":1}}}`, "malformed"},
+		"store path member false": {`{"version":3,"elements":{"a":{"active":true,"storePaths":{"x":false}}}}`, "malformed"},
 		// get<StringSet> refuses a member that is not a string.
 		"outputs null member": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
 			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":[null]}}}`, "malformed"},
@@ -141,6 +147,27 @@ func TestParseManifestRefusals(t *testing.T) {
 		}
 		if got != test.want || len(result.Entries) != 0 {
 			t.Errorf("%s: %s with %d entries, want %s", name, got, len(result.Entries), test.want)
+		}
+	}
+}
+
+// TestParseManifestStorePathsIteration: Nix iterates `storePaths` with a range-for loop, which
+// yields an object's values in key order and a string once, so each lists its store paths, and an
+// empty object lists none.
+func TestParseManifestStorePathsIteration(t *testing.T) {
+	for name, test := range map[string]struct {
+		storePaths string
+		want       int
+	}{
+		"object":       {`{"x":"` + ripgrepPath + `"}`, 1},
+		"string":       {`"` + ripgrepPath + `"`, 1},
+		"empty object": {`{}`, 0},
+	} {
+		data := `{"version":3,"elements":{"ripgrep":{"active":true,"storePaths":` + test.storePaths + `}}}`
+		result := parseManifest([]byte(data), testStore)
+		if result.Malformed || result.Unmodeled || len(result.Entries) != test.want ||
+			(test.want == 1 && result.Entries[0].Version != "15.1.0") {
+			t.Errorf("%s: %+v, want %d listed", name, result, test.want)
 		}
 	}
 }

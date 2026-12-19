@@ -23,8 +23,9 @@ import (
 //     each input's node is read, and its own inputs followed, the first time a string reference
 //     reaches it. A node only `follows` arrays name, or that no input reaches, is never read.
 //   - An input that is a string names a node, which must exist and must not be the root. One that
-//     is an array is a follows path, whose elements must be strings. Anything else is refused. An
-//     `inputs` array is iterated by items() as inputs named by index.
+//     is an array is a follows path, whose elements must be strings. Anything else is refused.
+//     `inputs` is iterated by items(), so an array gives inputs named by index, and a string one
+//     input with an empty name.
 //   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
 //     strings or booleans, `flake` when present must be a boolean, and `parent` when present and
 //     not null an array of strings. An `info` object's attributes are laid over `locked` whatever the
@@ -108,11 +109,8 @@ func parseLock(data []byte) lockResult {
 func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 	result := lockResult{}
 	rootInputs, rootForm := nodeInputs(nodes[rootKey])
-	switch rootForm {
-	case formMalformed:
+	if rootForm == formMalformed {
 		return lockResult{Malformed: true}
-	case formUnmodeled:
-		return lockResult{Unmodeled: true}
 	}
 	// Each queued node keeps the index of the node that reached it and its own input name, not a
 	// copy of its whole path, so a long chain costs memory linear in its length. pathLen is the
@@ -187,9 +185,6 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			if !enqueue(node.inputs, index, false) {
 				return lockResult{Malformed: true}
 			}
-			if node.inputsUnmodeled {
-				return lockResult{Unmodeled: true}
-			}
 			known = readNode{entry: node.entry, form: form, droppedValues: node.droppedValues}
 			read[item.key] = known
 		}
@@ -255,8 +250,7 @@ const (
 )
 
 // nodeInputs reads a node's `inputs`. A node that is absent or not an object has none, as
-// json.find returns end() on a value that is not an object. An `inputs` that is null has none
-// either, and one that is neither null, an object nor an array is unmodeled.
+// json.find returns end() on a value that is not an object.
 func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil, formModeled
@@ -268,45 +262,25 @@ func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 	return parseInputs(node["inputs"])
 }
 
-// parseInputs reads an `inputs` object, sorted by name as nlohmann::json orders an object. An
-// array is read as items() reads it, each member named by its index, and sorted by that name as
-// Node::inputs, a std::map, orders it.
+// parseInputs reads `inputs` as getInputs in LockFile::LockFile iterates it, with items(): an
+// object's members by name, an array's members named by index, nothing for null, and any other
+// value as one input with an empty name, which Nix reads when it is a string. The inputs are
+// sorted by name, as Node::inputs, a std::map, orders them. Each value must be a string naming a
+// node or an array of strings, a follows path, and Nix refuses any other.
 func parseInputs(raw json.RawMessage) ([]lockNodeRef, form) {
-	if len(raw) == 0 || isNull(raw) {
-		return nil, formModeled
+	items, decoded := jsonItems(raw)
+	if !decoded {
+		return nil, formMalformed
 	}
-	var inputs map[string]json.RawMessage
-	switch raw[0] {
-	case '{':
-		if json.Unmarshal(raw, &inputs) != nil {
-			return nil, formMalformed
-		}
-	case '[':
-		var members []json.RawMessage
-		if json.Unmarshal(raw, &members) != nil {
-			return nil, formMalformed
-		}
-		inputs = make(map[string]json.RawMessage, len(members))
-		for index, member := range members {
-			inputs[strconv.Itoa(index)] = member
-		}
-	default:
-		return nil, formUnmodeled
-	}
-	names := make([]string, 0, len(inputs))
-	for name := range inputs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	refs := make([]lockNodeRef, 0, len(names))
-	for _, name := range names {
-		value := inputs[name]
-		if key, isString := jsonString(value); isString {
-			refs = append(refs, lockNodeRef{name: name, node: key})
+	sort.Slice(items, func(left, right int) bool { return items[left].key < items[right].key })
+	refs := make([]lockNodeRef, 0, len(items))
+	for _, item := range items {
+		if key, isString := jsonString(item.value); isString {
+			refs = append(refs, lockNodeRef{name: item.key, node: key})
 			continue
 		}
 		var path []json.RawMessage
-		if value[0] != '[' || json.Unmarshal(value, &path) != nil {
+		if item.value[0] != '[' || json.Unmarshal(item.value, &path) != nil {
 			return nil, formMalformed
 		}
 		for _, element := range path {
@@ -314,18 +288,16 @@ func parseInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 				return nil, formMalformed
 			}
 		}
-		refs = append(refs, lockNodeRef{name: name, follows: true})
+		refs = append(refs, lockNodeRef{name: item.key, follows: true})
 	}
 	return refs, formModeled
 }
 
 // lockNode is what one locked node yielded.
 type lockNode struct {
-	entry  nixEntry
-	inputs []lockNodeRef
-	// inputsUnmodeled is set when the node's `inputs` is in a form this table does not read.
-	inputsUnmodeled bool
-	droppedValues   int
+	entry         nixEntry
+	inputs        []lockNodeRef
+	droppedValues int
 }
 
 // readLockNode reads one node a string reference reached: LockedNode::LockedNode, then its inputs.
@@ -336,11 +308,8 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	}
 	node := lockNode{}
 	inputs, inputsForm := parseInputs(fields["inputs"])
-	switch inputsForm {
-	case formMalformed:
+	if inputsForm == formMalformed {
 		return lockNode{}, formMalformed
-	case formUnmodeled:
-		node.inputsUnmodeled = true
 	}
 	node.inputs = inputs
 	original, originalForm := inputAttrs(fields["original"])
@@ -867,6 +836,50 @@ func jsonString(raw json.RawMessage) (string, bool) {
 // isNull reports whether raw is the JSON null.
 func isNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
+}
+
+// jsonItem is one member nlohmann::json iterates: its key and its value.
+type jsonItem struct {
+	key   string
+	value json.RawMessage
+}
+
+// jsonItems returns the members nlohmann::json 3.12.0 iterates in raw with items() or a range-for
+// loop: an array's members in order, keyed by index, an object's members sorted by key, as its
+// std::map orders them, nothing for null or an absent value, and any other value once, as itself,
+// under an empty key (iter_impl::set_begin in detail/iterators/iter_impl.hpp and
+// iteration_proxy_value::key in detail/iterators/iteration_proxy.hpp). It reports false for a
+// value that does not decode.
+func jsonItems(raw json.RawMessage) ([]jsonItem, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || isNull(raw) {
+		return nil, true
+	}
+	switch raw[0] {
+	case '[':
+		var members []json.RawMessage
+		if json.Unmarshal(raw, &members) != nil {
+			return nil, false
+		}
+		items := make([]jsonItem, 0, len(members))
+		for index, member := range members {
+			items = append(items, jsonItem{key: strconv.Itoa(index), value: member})
+		}
+		return items, true
+	case '{':
+		var members map[string]json.RawMessage
+		if json.Unmarshal(raw, &members) != nil {
+			return nil, false
+		}
+		items := make([]jsonItem, 0, len(members))
+		for key, value := range members {
+			items = append(items, jsonItem{key: key, value: value})
+		}
+		sort.Slice(items, func(left, right int) bool { return items[left].key < items[right].key })
+		return items, true
+	default:
+		return []jsonItem{{value: raw}}, true
+	}
 }
 
 // syntaxErrorLine is the line of the first JSON syntax error in data, or 0. Unmarshal checks the
