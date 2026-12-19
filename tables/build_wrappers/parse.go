@@ -348,10 +348,12 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 			dropped++
 		}
 		// The scripts choose mvnd by the text past the URL's last /, as written, and the jar
-		// takes its file name from the decoded path, so for %6Daven-mvnd-1.0.2-bin.zip or a
-		// query after the name they choose different tools, and neither the tool's version nor the
-		// jar's name is reported. Without the jar's file name, which is counted as dropped above,
-		// there is nothing to compare.
+		// takes its file name from the decoded path and runs Maven's launcher whatever the name
+		// (BootstrapMainStarter). For %6Daven-mvnd-1.0.2-bin.zip the jar requests and names the
+		// mvnd archive that the scripts run as Maven, and for a query that ends in maven-mvnd-
+		// the scripts run mvnd from a Maven archive, so the names state different tools, and
+		// neither the tool, its version nor the jar's name is reported. Without the jar's file
+		// name, which is counted as dropped above, there is nothing to compare.
 		jarMvnd := strings.HasPrefix(url.mavenSegment, mvndPrefix)
 		switch {
 		case !url.parsed || url.mavenSegment == "":
