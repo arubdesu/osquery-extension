@@ -72,11 +72,14 @@ const (
 
 // readProperties reads data as Properties.load does and returns the values of the keys in wanted,
 // the last of each. Every other key is converted, so a malformed escape anywhere is found, and
-// not kept.
+// not kept. An escape Java releases read differently leaves the line boundaries as they are, so
+// the lines after it are still converted and a later escape every release refuses refuses the
+// file. A line Java releases split differently stops the read.
 func readProperties(data []byte, wanted map[string]struct{}) (map[string]string, propertiesStatus) {
 	values := make(map[string]string, len(wanted))
 	// A logical line is never longer than the file, so the line buffer is allocated once.
 	reader := lineReader{data: data, buffer: make([]byte, 0, len(data))}
+	escapeUndecided := false
 	for {
 		line, ok := reader.next()
 		if !ok {
@@ -93,20 +96,24 @@ func readProperties(data []byte, wanted map[string]struct{}) (map[string]string,
 		if reader.droppedBackslash {
 			end++
 		}
-		key, status := loadConvert(line[:keyEnd], line[keyEnd:end], true)
-		if status != propertiesRead {
-			return nil, status
+		key, keyStatus := loadConvert(line[:keyEnd], line[keyEnd:end], true)
+		if keyStatus == propertiesRefused {
+			return nil, keyStatus
 		}
 		_, keep := wanted[key]
-		value, status := loadConvert(line[valueStart:], line[len(line):end], keep)
-		if status != propertiesRead {
-			return nil, status
+		value, valueStatus := loadConvert(line[valueStart:], line[len(line):end], keep)
+		if valueStatus == propertiesRefused {
+			return nil, valueStatus
+		}
+		if keyStatus == propertiesUndecided || valueStatus == propertiesUndecided {
+			escapeUndecided = true
+			continue
 		}
 		if keep {
 			values[key] = value
 		}
 	}
-	if reader.undecided {
+	if reader.undecided || escapeUndecided {
 		return nil, propertiesUndecided
 	}
 	return values, propertiesRead
