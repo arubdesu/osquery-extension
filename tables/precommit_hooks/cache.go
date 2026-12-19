@@ -1133,7 +1133,8 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 // every line that names the same location. git writes a remote-tracking ref without its
 // `refs/remotes/` (store_updated_refs in builtin/fetch.c), and the name is returned with it, as
 // git's ref_rev_parse_rules resolve `upstream/main` alone to a tag or branch of that name before a
-// remote-tracking ref.
+// remote-tracking ref. git writes a note only when the name is not empty, so a clear split with an
+// empty name returns no location.
 func splitNote(text string) (rev, location string, clear bool) {
 	for _, kind := range []struct{ note, ref string }{
 		{"branch '", ""}, {"tag '", ""}, {"remote-tracking branch '", "refs/remotes/"}, {"'", ""},
@@ -1147,6 +1148,11 @@ func splitNote(text string) (rev, location string, clear bool) {
 			continue
 		case 1:
 			name, after, _ := strings.Cut(rest, "' of ")
+			if name == "" {
+				// git writes no note for an empty name, so the location returned is empty and
+				// the file is refused.
+				return "", "", true
+			}
 			return kind.ref + name, after, true
 		}
 		return "", rest[strings.LastIndex(rest, "' of ")+len("' of "):], false

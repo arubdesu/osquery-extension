@@ -833,6 +833,12 @@ func TestParseFetchHead(t *testing.T) {
 			"", 0, false},
 		// git always writes a location.
 		{commitA + "\t\ttag 'v1' of \n", "", 0, false},
+		// git writes no note for an empty name (store_updated_refs in builtin/fetch.c).
+		{commitA + "\t\ttag '' of https://example.com/x\n", "", 0, false},
+		{commitA + "\t\tbranch '' of https://example.com/x\n", "", 0, false},
+		{commitA + "\t\t'' of https://example.com/x\n", "", 0, false},
+		{commitA + "\t\tremote-tracking branch '' of https://example.com/x\n", "", 0, false},
+		{commitA + "\tnot-for-merge\ttag '' of https://example.com/x\n", "", 0, false},
 		{commitA + "\t\t\n", "", 0, false},
 		{"", "", 0, false},
 		// git ends each line with one line feed, so a blank line, a final one included, is not
