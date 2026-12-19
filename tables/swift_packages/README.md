@@ -67,7 +67,7 @@ Xcode is closed source and links SwiftPM's library for its package support, so i
 | `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)`; on Windows it is only the last part of the SID |
 | `user_id` | the whole SID on Windows, and the uid on macOS and Linux |
 | `scan_complete` | `1` (yes) when the file the row comes from was read in full with nothing left out; `0` (no) otherwise, and on every diagnostic row |
-| `warning` | empty on a package row; on a diagnostic row, a fixed sentence for the kind of problem, followed in brackets by whichever details apply, and prefixed with the file's `source_file` name and a space when the problem is in one file |
+| `warning` | empty on a package row; on a diagnostic row, a fixed sentence for the kind of problem, followed in brackets by whichever details apply, and prefixed with the file's `source_file` name, a colon and a space when the problem is in one file |
 
 ### Column order
 
@@ -106,7 +106,7 @@ The workspace state is read as `WorkspaceStateStorage.load` in `Sources/Workspac
 
 Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets. The column reports the sentence, so a query selects a kind of warning with `LIKE` on its opening words, or on the file-name prefix.
 
-**About one file.** The sentence starts with the file's `source_file` name and a space. That file's rows read `scan_complete = 0`.
+**About one file.** The sentence starts with the file's `source_file` name, a colon and a space. That file's rows read `scan_complete = 0`.
 
 | Code | Means |
 | --- | --- |
