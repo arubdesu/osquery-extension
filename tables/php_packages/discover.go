@@ -106,7 +106,7 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 
 // projectRows lists a project's rows: the lock file's packages, the install record's packages and
 // the composer.phar. The project's composer.json is merged over the Composer home's config.json
-// for vendor-dir, allow-plugins and lock. Composer reads composer.lock only beside a composer.json
+// for vendor-dir, allow-plugins, lock and preferred-install. Composer reads composer.lock only beside a composer.json
 // (Factory::getLockFile at 2.11.4), so a lock file without one is listed incomplete, with
 // php_lockfile_not_selected, and every plugin of a project without one reads plugin_allowed = 0,
 // as Composer does not run there, and Composer ignores the lock file when the merged lock is false (Factory::createComposer
@@ -279,6 +279,12 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 	matcher := newAllowMatcher(settings.allow)
 	for index := range result.Entries {
 		entry := &result.Entries[index]
+		if entry.ByPreference && entry.Kind != "" && !settings.preferDist() {
+			// Composer may take the source first, so the dist's location is withheld.
+			entry.Kind, entry.Host = "", ""
+			dropped++
+			report.blame(settings.preferFrom, settingPrefer)
+		}
 		if entry.plugin() != "1" {
 			continue
 		}

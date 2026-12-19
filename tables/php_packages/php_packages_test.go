@@ -270,6 +270,60 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 	}
 }
 
+// TestPreferredInstallDecidesTheLocation: a lock file entry with a dist and a source reports the
+// dist only when the merged preferred-install is `dist`, the default, and is withheld and counted
+// otherwise. An entry with only a dist, and an install record's installation-source, do not
+// depend on it.
+func TestPreferredInstallDecidesTheLocation(t *testing.T) {
+	distOnly := `{"name":"a/b","version":"1.0.0","dist":{"type":"zip","url":"https://dist.example.com/a.zip"}}`
+	installed := strings.Replace(monologEntry, `"type":"library",`, `"type":"library","installation-source":"dist",`, 1)
+	for name, testCase := range map[string]struct {
+		home, project string
+		withheld      bool
+	}{
+		"unset":                   {"", `{}`, false},
+		"dist":                    {"", `{"config":{"preferred-install":"dist"}}`, false},
+		"a dist wildcard":         {"", `{"config":{"preferred-install":{"*":"dist"}}}`, false},
+		"source":                  {"", `{"config":{"preferred-install":"source"}}`, true},
+		"auto":                    {"", `{"config":{"preferred-install":"auto"}}`, true},
+		"a source pattern":        {"", `{"config":{"preferred-install":{"monolog/*":"source","*":"dist"}}}`, true},
+		"dist without a wildcard": {"", `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, true},
+		"the home's source":       {`{"config":{"preferred-install":"source"}}`, `{}`, true},
+		"the project replaces":    {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"*":"dist"}}}`, false},
+		"an object is not undone": {`{"config":{"preferred-install":{"x/*":"source"}}}`, `{"config":{"preferred-install":"dist"}}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
+				lockFile:             lockWith(monologEntry, distOnly),
+				installedDefaultFile: installedWith(nil, installed)})
+			if testCase.home != "" {
+				testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), testCase.home)
+			}
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			for _, r := range rows {
+				switch {
+				case r["package_name"] == "a/b":
+					if r["resolved_host"] != "dist.example.com" {
+						t.Errorf("dist only: %v", r)
+					}
+				case r["package_name"] == "monolog/monolog" && r["source_file"] == installedDefaultFile:
+					if r["resolved_host"] != "api.github.com" || r["scan_complete"] != "1" {
+						t.Errorf("installed: %v", r)
+					}
+				case r["package_name"] == "monolog/monolog":
+					if withheld := r["resolved_kind"] == "" && r["resolved_host"] == ""; withheld != testCase.withheld ||
+						(r["scan_complete"] == "1") == testCase.withheld {
+						t.Errorf("lock: %v", r)
+					}
+				}
+			}
+			if hasWarning(rows, lockFile, warnValuesDropped) != testCase.withheld {
+				t.Errorf("warnings = %v", warnings(rows))
+			}
+		})
+	}
+}
+
 // TestAnUnusableSettingsFileIsReported: a home config.json Composer would read differently makes
 // plugin_allowed NULL, counted in the lock file's values_dropped, with php_settings_unusable about
 // config.json, and the lock file's rows incomplete.
@@ -291,7 +345,10 @@ func TestAnUnusableSettingsFileIsReported(t *testing.T) {
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the
 // project sets its own.
 func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
-	record := installedWith(nil, monologEntry)
+	// An install record Composer 2 writes names the source it installed, so its location does
+	// not depend on preferred-install, which an unparsable home leaves unknown.
+	record := installedWith(nil, strings.Replace(monologEntry, `"type":"library",`,
+		`"type":"library","installation-source":"dist",`, 1))
 	for name, testCase := range map[string]struct {
 		home, project, recordAt string
 		wantFile                string

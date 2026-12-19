@@ -221,7 +221,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 // agreeingLayer is the config.json layer the projects merge when either of two Composer homes may
 // be the one Composer uses: each setting whose effective value is the same in both, with an unset
 // value read as Composer's default (`vendor`, an empty allow-plugins, which merges as an unset one
-// does, and a lock of true), and unknown where they differ. differ names the settings that differ.
+// does, a lock of true and a preferred-install of `dist`), and unknown where they differ. differ names the settings that differ.
 func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ settingMask) {
 	defaultVendor := vendorLayer{state: layerSet, value: "vendor"}
 	effectiveVendor := func(vendor vendorLayer) vendorLayer {
@@ -251,6 +251,16 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 	layer.lock = effectiveLock(first.lock)
 	if layer.lock != effectiveLock(second.lock) {
 		layer.lock, differ = lockLayer{state: layerUnknown}, differ|settingLock
+	}
+	effectivePrefer := func(prefer preferLayer) preferLayer {
+		if prefer.state == layerUnset {
+			return preferLayer{state: layerSet, value: "dist"}
+		}
+		return prefer
+	}
+	layer.prefer = effectivePrefer(first.prefer)
+	if layer.prefer != effectivePrefer(second.prefer) {
+		layer.prefer, differ = preferLayer{state: layerUnknown}, differ|settingPrefer
 	}
 	firstAllow, secondAllow := effectiveAllow(first.allow), effectiveAllow(second.allow)
 	layer.allow = firstAllow

@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// Composer reads three settings this table needs, `config.vendor-dir`, `config.allow-plugins` and
-// `config.lock`, from the Composer home's config.json and then from the project's composer.json,
+// Composer reads four settings this table needs, `config.vendor-dir`, `config.allow-plugins`,
+// `config.lock` and `config.preferred-install`, from the Composer home's config.json and then from the project's composer.json,
 // merging the second over the first (Factory::createConfig and Factory::createComposer in
 // src/Composer/Factory.php, Config::merge in src/Composer/Config.php, at composer/composer
 // 2.11.4). Every other key is ignored.
@@ -52,11 +52,19 @@ type lockLayer struct {
 	value bool
 }
 
-// settingsLayer is what one settings file says about the three values.
+// preferLayer is what one file says about preferred-install: a string, or unknown for any other
+// form, such as an object of patterns.
+type preferLayer struct {
+	state layerState
+	value string
+}
+
+// settingsLayer is what one settings file says about the four values.
 type settingsLayer struct {
 	vendor vendorLayer
 	allow  allowLayer
 	lock   lockLayer
+	prefer preferLayer
 	// unparsed is set when the file was read and is not a JSON object json_decode decodes.
 	unparsed bool
 	// opaque is set when the file may be one Composer stops at: it could not be read, or is not a
@@ -68,11 +76,13 @@ type settingsLayer struct {
 
 // unknownLayer is the layer of a file that was read and sets the values in forms not modeled.
 var unknownLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
-	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown}}
+	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
+	prefer: preferLayer{state: layerUnknown}}
 
 // opaqueLayer is the layer of a file that may set the values and could not be read.
 var opaqueLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
-	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown}, opaque: true}
+	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
+	prefer: preferLayer{state: layerUnknown}, opaque: true}
 
 // settingMask names a set of the settings, so a finding about a settings file is reported only
 // beside a value it left unknown.
@@ -83,9 +93,12 @@ const (
 	settingVendor settingMask = 1 << iota
 	settingAllow
 	settingLock
+	settingPrefer
 )
 
-// unknownSettings names the settings the layer leaves unknown.
+// unknownSettings names the settings the layer leaves unknown. preferred-install is named only
+// for an opaque file, as one in a form this table does not model, such as an object of patterns,
+// is one Composer accepts, so no finding about the file is reported beside it.
 func (layer settingsLayer) unknownSettings() settingMask {
 	var mask settingMask
 	if layer.vendor.state == layerUnknown {
@@ -96,6 +109,9 @@ func (layer settingsLayer) unknownSettings() settingMask {
 	}
 	if layer.lock.state == layerUnknown {
 		mask |= settingLock
+	}
+	if layer.opaque {
+		mask |= settingPrefer
 	}
 	return mask
 }
@@ -114,7 +130,7 @@ const (
 	maxPatternLen = 256
 )
 
-// readSettings reads the three values from a composer.json or config.json Composer reads with
+// readSettings reads the four values from a composer.json or config.json Composer reads with
 // JsonFile::read, which decodes it with json_decode. Composer validates a composer.json against
 // res/composer-schema.json and refuses it when `vendor-dir` is not a string or `allow-plugins`
 // is not an object of booleans or a boolean, and only warns for a config.json and merges it
@@ -126,7 +142,7 @@ func readSettings(data []byte) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
 			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
-			unparsed: true, opaque: true}
+			prefer: preferLayer{state: layerUnknown}, unparsed: true, opaque: true}
 	}
 	trimmed := data[jsonSpace(data, 0):]
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -134,7 +150,7 @@ func readSettings(data []byte) settingsLayer {
 		// which takes an array, throws on a scalar.
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
 			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
-			unparsed: true, opaque: true}
+			prefer: preferLayer{state: layerUnknown}, unparsed: true, opaque: true}
 	}
 	config := lastMember(trimmed, "config")
 	var layer settingsLayer
@@ -166,7 +182,38 @@ func readSettings(data []byte) settingsLayer {
 			layer.lock = lockLayer{state: layerUnknown}
 		}
 	}
+	if prefer := lastMember(config, "preferred-install"); prefer != nil {
+		layer.prefer = readPreferredInstall(prefer)
+	}
 	return layer
+}
+
+// readPreferredInstall reads a preferred-install value: a string, or an object of patterns whose
+// values are all `dist` with a `*` pattern, which DownloadManager::resolvePackageInstallPreference
+// reads as `dist` for every package, as the string `dist` is. Any other form, such as a pattern of
+// `source` or `auto`, is unknown.
+func readPreferredInstall(raw []byte) preferLayer {
+	if text, ok := jsonString(raw); ok {
+		return preferLayer{state: layerSet, value: text}
+	}
+	if raw[0] != '{' {
+		return preferLayer{state: layerUnknown}
+	}
+	members, exceeded, ok := orderedMembers(raw, maxAllowRules)
+	if !ok || exceeded {
+		return preferLayer{state: layerUnknown}
+	}
+	wildcard := false
+	for _, entry := range members {
+		if value, isString := jsonString(entry.value); !isString || value != "dist" {
+			return preferLayer{state: layerUnknown}
+		}
+		wildcard = wildcard || entry.key == "*"
+	}
+	if !wildcard {
+		return preferLayer{state: layerUnknown}
+	}
+	return preferLayer{state: layerSet, value: "dist"}
 }
 
 // phpIntegerKey matches a key json_decode stores in a PHP array as an integer, which array_merge
@@ -225,9 +272,11 @@ type merged struct {
 	vendor     vendorLayer
 	allow      allowLayer
 	lock       lockLayer
+	prefer     preferLayer
 	vendorFrom string
 	allowFrom  string
 	lockFrom   string
+	preferFrom string
 	// vendorSetBy names the file whose vendor-dir is the merged value, empty for the default.
 	vendorSetBy string
 	// homeAllowUnknown is set when the home layer's allow-plugins is unknown and still matters
@@ -239,8 +288,11 @@ type merged struct {
 }
 
 // mergeSettings merges a home layer and then a project layer as Config::merge does, starting from
-// Composer's defaults, `vendor-dir` = `vendor`, `allow-plugins` = an empty array and `lock` =
-// true. vendor-dir and lock: a later value replaces an earlier one. allow-plugins: when both are arrays, the result is
+// Composer's defaults, `vendor-dir` = `vendor`, `allow-plugins` = an empty array, `lock` = true
+// and `preferred-install` = `dist`. vendor-dir and lock: a later value replaces an earlier one.
+// preferred-install: a later string replaces an earlier one, and once either is an object the two
+// are merged as arrays, the later `*` replacing the earlier, so a later value read as `dist`
+// gives `dist` and a value in a form not modeled leaves it unknown whatever follows. allow-plugins: when both are arrays, the result is
 // array_merge(project, home, project), the project's patterns in its order with its values and
 // then the home's the project does not name, in the home's order. When either is a boolean, the
 // later value replaces the earlier. homeName and projectName are the source files of each layer,
@@ -252,7 +304,20 @@ type merged struct {
 func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	projectName string) merged {
 	result := merged{vendor: vendorLayer{state: layerSet, value: "vendor"},
-		allow: allowLayer{state: layerSet}, lock: lockLayer{state: layerSet, value: true}}
+		allow: allowLayer{state: layerSet}, lock: lockLayer{state: layerSet, value: true},
+		prefer: preferLayer{state: layerSet, value: "dist"}}
+	for _, layer := range []struct {
+		prefer preferLayer
+		name   string
+	}{{home.prefer, homeName}, {project.prefer, projectName}} {
+		switch {
+		case result.prefer.state == layerUnknown:
+		case layer.prefer.state == layerSet:
+			result.prefer = layer.prefer
+		case layer.prefer.state == layerUnknown:
+			result.prefer, result.preferFrom = layer.prefer, layer.name
+		}
+	}
 	for _, layer := range []struct {
 		lock lockLayer
 		name string
@@ -307,6 +372,13 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 		result.homeAllowUnknown = true
 	}
 	return result
+}
+
+// preferDist reports whether the merged preferred-install is the string `dist`, which makes
+// Composer take a package's dist before its source (Factory::createDownloadManager and
+// DownloadManager::getAvailableSources at 2.11.4).
+func (settings merged) preferDist() bool {
+	return settings.prefer.state == layerSet && settings.prefer.value == "dist"
 }
 
 // arrayMerge is array_merge(first, second, first) on string-keyed arrays: first's keys in its

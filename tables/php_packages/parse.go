@@ -36,6 +36,10 @@ type phpEntry struct {
 	PharSHA256       string
 	// PluginAllowed is "1", "0" or "" for NULL, set on plugin rows once the settings are merged.
 	PluginAllowed string
+	// ByPreference is set when Kind and Host describe the dist, taken over a source the entry
+	// also has because preferred-install is `dist`, the default, so another value of it withholds
+	// them.
+	ByPreference bool
 }
 
 // Listed reports whether the entry describes a package or a composer.phar.
@@ -63,7 +67,8 @@ type parseResult struct {
 	// Present is set when the file was read and parsed. Noted is set by the scan on a file that
 	// has a finding or that a stop left unread, so it is not taken for an absent one.
 	Present, Noted bool
-	// Settings is what a composer.json says about vendor-dir, allow-plugins and lock.
+	// Settings is what a composer.json says about vendor-dir, allow-plugins, lock and
+	// preferred-install.
 	Settings settingsLayer
 	// Malformed is set for a file Composer 2.11.4 refuses or does not use, and Unsupported for one
 	// it reads in a form this table does not model. Neither lists anything.
@@ -369,6 +374,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	if dist[0] != nil && (!typeOK || distType != "") {
+		entry.ByPreference = source[0] != nil
 		location, urlOK := jsonString(dist[1])
 		if !typeOK || !urlOK || location == "" || !distDownloader(distType) {
 			return false
