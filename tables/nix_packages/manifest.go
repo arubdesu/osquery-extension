@@ -40,8 +40,8 @@ type manifestResult struct {
 	Unchecked int
 	// Dropped counts store paths whose name cannot be reported, which are not listed.
 	Dropped int
-	// DroppedValues counts values left out of a listed row: an element name, an attrPath, a host
-	// or a repository that fails its check.
+	// DroppedValues counts values left out of a listed row: an element name, an attrPath, a priority,
+	// a host or a repository that fails its check.
 	DroppedValues int
 	// Truncated is set when the manifest lists more elements, or store paths, than
 	// maxEntriesPerFile.
@@ -185,8 +185,10 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 	default:
 		return nil, formMalformed, false, 0
 	}
-	// ProfileElement::priority is an int, so a priority outside 32 bits, which the conversion
-	// wraps, and `-0`, which it reads as 0, are unmodeled.
+	// ProfileElement::priority is an int, which nlohmann::json converts any number or boolean to
+	// with a static_cast, so Nix reads the element whatever the number. A priority written other
+	// than as a 32-bit integer, such as `1.5`, `true`, a number outside 32 bits, which the cast
+	// wraps, or `-0`, is not the value Nix keeps, so it is left out and counted.
 	if raw, present := fields["priority"]; present {
 		text := string(raw)
 		_, fits := int32Value(text)
@@ -194,7 +196,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 		case fits && text != "-0":
 			base.Priority = text
 		case text == "true" || text == "false" || text[0] == '-' || (text[0] >= '0' && text[0] <= '9'):
-			return nil, formUnmodeled, false, 0
+			droppedValues++
 		default:
 			return nil, formMalformed, false, 0
 		}
