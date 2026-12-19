@@ -348,8 +348,8 @@ func TestParseFlakeURLPlus(t *testing.T) {
 // TestParseManifestArrayElementName: an element of an `elements` array is named by parsing
 // `<original>#<attrPath>^<outputs>` as a URL, so an output or attrPath with a character a URL
 // fragment cannot have makes the manifest unmodeled, apart from the space, `"` and `^` the lenient
-// parser accepts, and so does a `?` unless the outputs are null and the parse accepts it whether
-// or not the original has a query. A keyed element is not named that way.
+// parser accepts, and so does a `?`, whatever the outputs, since whether Nix accepts it depends on
+// how the original is re-rendered. A keyed element is not named that way.
 func TestParseManifestArrayElementName(t *testing.T) {
 	withOutputs := func(attrPath, outputs string) string {
 		return `,"attrPath":"` + attrPath + `","originalUrl":"flake:nixpkgs","url":"` + lockedRipgrep +
@@ -367,6 +367,11 @@ func TestParseManifestArrayElementName(t *testing.T) {
 		// A space before the `?` stays unencoded, and so does a `^` after it.
 		"space before question mark": withOutputs(`legacyPackages.my tool?x`, `null`),
 		"caret after question mark":  withOutputs(`legacyPackages.rip?grep^x`, `null`),
+		// Null outputs too, since the `?` is read as the start of a query when the re-rendered
+		// original has none.
+		"question mark, null outputs":  withOutputs("legacyPackages.x86_64-linux.rip?grep", `null`),
+		"question mark, no outputs":    strings.TrimSuffix(withOutputs("legacyPackages.x86_64-linux.rip?grep", ``), `,"outputs":`),
+		"question mark, quoted suffix": withOutputs(`legacyPackages.rip?my \"tool\"`, `null`),
 	} {
 		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
 		if result := parseManifest([]byte(data), testStore); !result.Unmodeled || len(result.Entries) != 0 {
@@ -383,19 +388,16 @@ func TestParseManifestArrayElementName(t *testing.T) {
 		result.DroppedValues != 1 {
 		t.Errorf("attrPath with a space and quotes: %+v, want listed with the attrPath dropped", result)
 	}
-	// With null outputs no `^` follows the `?`, so Nix accepts the name whether or not the
-	// original has a query.
-	for _, attrPath := range []string{"legacyPackages.x86_64-linux.rip?grep", `legacyPackages.rip?my \"tool\"`} {
-		for _, outputs := range []string{`null`, ``} {
-			extra := withOutputs(attrPath, outputs)
-			if outputs == "" {
-				extra = strings.TrimSuffix(extra, `,"outputs":`)
-			}
-			data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
-			if result := parseManifest([]byte(data), testStore); result.Unmodeled || result.Malformed ||
-				len(result.Entries) != 1 || result.Entries[0].Name != "ripgrep" {
-				t.Errorf("attrPath %s, outputs %q: %+v, want listed", attrPath, outputs, result)
-			}
+	// With no `?` in the string, the parse finds the `#` and encodes a space, `"` and `^` in the
+	// fragment, so the name is accepted whether the outputs are null or a list.
+	for name, extra := range map[string]string{
+		"caret, null outputs": withOutputs("legacyPackages.foo^bar", `null`),
+		"space, outputs":      withOutputs("legacyPackages.foo bar", `["out"]`),
+	} {
+		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
+		if result := parseManifest([]byte(data), testStore); result.Unmodeled || result.Malformed ||
+			len(result.Entries) != 1 || result.Entries[0].Name != "ripgrep" {
+			t.Errorf("%s: %+v, want listed", name, result)
 		}
 	}
 	data := `{"version":2,"elements":[` + element([]string{ripgrepPath},
