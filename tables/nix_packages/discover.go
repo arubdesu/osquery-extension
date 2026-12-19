@@ -131,7 +131,7 @@ func homeRows(scope projectscan.HomeScope) []row {
 		return found
 	}
 	reader := profileReader{base: scope.Home, rel: homeProfilesRel, dir: dir, owner: scope.Owner,
-		readManifests: true, defaultTarget: defaultProfileTarget(scope.Home), admit: admit,
+		readManifests: true, home: scope.Home, admit: admit,
 		proceed: func() bool { return !overCap() && scope.Continue() }}
 	rows, _, _ := reader.read()
 	return rows

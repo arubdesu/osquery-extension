@@ -1592,3 +1592,31 @@ func TestDefaultProfileOneHop(t *testing.T) {
 		})
 	}
 }
+
+// TestUserProfileLinksNotReadPastTheCap: once an output cap stops the per-user listing, the user
+// profile links of the accounts after it are not read.
+func TestUserProfileLinksNotReadPastTheCap(t *testing.T) {
+	nixRoot(t)
+	homes := map[string]string{}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	for index, name := range []string{"alice", "bob"} {
+		homes[name] = filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(homes[name], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		generationIn(t, filepath.Join(perUserDir, name), "a", 1, strconv.Itoa(index+6)+"c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+		generationIn(t, filepath.Join(perUserDir, name), "b", 1, strconv.Itoa(index+8)+"c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	}
+	var read []string
+	old := userProfileLinks
+	userProfileLinks = func(home string) defaultProfile {
+		read = append(read, home)
+		return old(home)
+	}
+	t.Cleanup(func() { userProfileLinks = old })
+	systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+		clienter: roster(homes), room: projectscan.Limits{Rows: 1, Bytes: maxOutputBytes}})
+	if !slices.Equal(read, []string{homes["alice"]}) {
+		t.Errorf("user profile links read for %v, want alice's alone", read)
+	}
+}

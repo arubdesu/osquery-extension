@@ -196,7 +196,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 		}
 		reader := profileReader{base: nixParent, rel: underNixParent(nixStateDir, perUserRel, name), dir: dir,
 			owner: account.OwnerID(), readManifests: true, linkOwner: account.OwnerID(),
-			defaultTarget: defaultProfileTarget(account.Path), proceed: proceed, admit: admit,
+			home: account.Path, proceed: proceed, admit: admit,
 			account: &account}
 		found, halted, refused := reader.read()
 		rows = append(rows, found...)

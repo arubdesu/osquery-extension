@@ -154,12 +154,13 @@ type profileReader struct {
 	// link another account owns is counted and not read. An account with no uid gives
 	// fsscan.UserHome.OwnerID's value, which no link's owner matches, so its links are refused.
 	linkOwner string
-	// defaultTarget is what the account's user profile links establish, so the profile on its
-	// PATH is marked. accountless is set for the system profiles, whose rows belong to no
-	// account, so default_profile, which is about one account's links, is empty on them.
-	defaultTarget defaultProfile
-	accountless   bool
-	proceed       func() bool
+	// home is the account's home, whose user profile links read reads once its first entry passes
+	// proceed, so the profile on its PATH is marked. accountless is set for the system profiles,
+	// whose rows belong to no account, so default_profile, which is about one account's links, is
+	// empty on them.
+	home        string
+	accountless bool
+	proceed     func() bool
 	// admit, when set, takes each profile's rows as they are read and returns those that fit the
 	// output caps. account, when set, is the account every row belongs to.
 	admit   func([]row) []row
@@ -206,10 +207,7 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 	// confirmed is set once that entry's own link is read as a generation link whose store path
 	// opens, which is what the scripts' `[ -e ]` and PATH lookups follow.
 	onPath := ""
-	if !reader.accountless && reader.defaultTarget.dir == reader.dir {
-		onPath = reader.defaultTarget.name
-	}
-	confirmed := false
+	confirmed, linksRead := false, false
 	for _, name := range names {
 		if generationLinkRe.MatchString(name) && !hasGenerations[name] {
 			continue
@@ -217,6 +215,13 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		if !reader.proceed() {
 			stopped = true
 			break
+		}
+		if !linksRead && !reader.accountless {
+			// Read here, so a read the budget or an output cap stops never opens the links.
+			linksRead = true
+			if target := userProfileLinks(reader.home); target.dir == reader.dir {
+				onPath = target.name
+			}
 		}
 		target, refused, readErr := reader.readProfileLink(name)
 		switch {
@@ -553,6 +558,9 @@ func manifestNixAbsent(storeBase, target string) bool {
 	}
 	return fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err)
 }
+
+// userProfileLinks is defaultProfileTarget, a variable so a test can see when the links are read.
+var userProfileLinks = defaultProfileTarget
 
 // defaultProfileTarget reads an account's user profile links, which scripts/nix-profile.sh.in and
 // nix-profile-daemon.sh.in at Nix 2.36.1 choose between: ~/.local/state/nix/profile when `[ -e ]`
