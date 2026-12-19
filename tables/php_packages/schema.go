@@ -225,7 +225,8 @@ var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-sv
 // homeConfigMayStop reports whether Composer may stop on a Composer home's config.json, the
 // JSON object top, before it loads any plugin or composer.lock. These forms are checked, and any
 // other is one it may stop on:
-//   - a `config` that is an object, or one PHP's empty() takes as empty, which Config::merge skips;
+//   - a `config` that is an object, or one that is not a list with elements, which Config::merge
+//     skips;
 //   - each `config` member a key composer-schema.json lists, so not `home`, which moves the
 //     Composer home and its global plugins, and not an integer key; `lock` and `allow-plugins` are
 //     left to readConfig, and so are the values of an array `preferred-install`;
@@ -264,8 +265,13 @@ func homeConfigMayStop(top []byte) bool {
 	if config == nil || phpEmpty(config) {
 		return false
 	}
-	if config[0] != '{' {
+	// Config::merge skips a `config` that is not an array (Config.php:203 at 2.11.4), and a list
+	// with elements enters the merge with integer keys.
+	if config[0] == '[' {
 		return true
+	}
+	if config[0] != '{' {
+		return false
 	}
 	stops := false
 	jsonMembers(config, func(key string, _ []byte) bool {

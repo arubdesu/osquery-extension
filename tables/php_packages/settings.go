@@ -156,9 +156,9 @@ const (
 // its own, unless homeConfigMayStop finds a form outside the ones it checked, which leaves
 // `allow-plugins`, `lock` and `preferred-install` unknown and the layer opaque. `lock` is read as
 // the booleans true and false, and any other value, which Config::get casts with PHP's
-// truthiness, is unknown. Config::merge skips a `config` PHP's empty() takes as empty, so in a
-// config.json one leaves the values unset, and homeConfigMayStop makes any other `config` that is
-// not an object opaque.
+// truthiness, is unknown. Config::merge skips a `config` that is not an array, or that PHP's
+// empty() takes as empty, so in a config.json one leaves the values unset, and homeConfigMayStop
+// makes a list with elements opaque.
 func readSettings(data []byte, manifest bool) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},

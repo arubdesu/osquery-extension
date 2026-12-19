@@ -171,7 +171,9 @@ func TestReadSettings(t *testing.T) {
 		`{"\u0000x":1,"config":{"allow-plugins":true}}`:                   {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"config":{"allow-plugins":{"a/b":true,"c/*":false,"a/b":false}}}`: {allow: allowLayer{
 			state: layerSet, rules: []allowRule{{"a/b", false}, {"c/*", false}}}},
-		`{"config":"x"}`:                  stoppingVendorUnset,
+		`{"config":"x"}`:                  {},
+		`{"config":1}`:                    {},
+		`{"config":true}`:                 {},
 		`{"config":false}`:                {},
 		`{"config":"0"}`:                  {},
 		`{"config":[{"vendor-dir":"x"}]}`: stoppingVendorUnset,
@@ -259,6 +261,7 @@ func TestAHomeConfigMemberComposerMayStopOn(t *testing.T) {
 		`{"config":{"bin-compat":null}}`:                                    true,
 		`{"config":{"gitlab-protocol":"ssh"}}`:                              true,
 		`{"config":["x"]}`:                                                  true,
+		`{"config":"x"}`:                                                    false,
 		`{"config":{"0":"x"}}`:                                              true,
 		`{"config":{"-1":"x"}}`:                                             true,
 		`{"config":{"unknown-key":"x"}}`:                                    true,
