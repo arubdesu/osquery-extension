@@ -214,7 +214,21 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"command without a type", `{"command":"npx","args":["y"]}`, "stdio"},
 		{"type http", `{"type":"http","url":"https://example.test/mcp"}`, ""},
 		{"command and url", `{"command":"npx","url":"https://example.test/mcp"}`, "stdio"},
-		{"legacy transportType", `{"transportType":"http","url":"https://example.test/mcp"}`, ""},
+		// The legacy transportType: both readers let a type decide; without one, the extension
+		// reads a url entry as sse and a command entry as stdio whatever it says, and the CLI maps
+		// it, so an entry they read differently is counted.
+		{"legacy transportType http on a url", `{"transportType":"http","url":"https://example.test/mcp"}`, "counted"},
+		{"legacy transportType streamableHttp on a url", `{"transportType":"streamableHttp","url":"https://example.test/mcp"}`, "counted"},
+		{"legacy transportType sse on a url", `{"transportType":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"legacy transportType stdio on a url", `{"transportType":"stdio","url":"https://example.test/mcp"}`, ""},
+		{"legacy transportType stdio on a command", `{"transportType":"stdio","command":"npx"}`, "stdio"},
+		{"legacy transportType sse on a command", `{"transportType":"sse","command":"npx"}`, ""},
+		{"legacy transportType http on a command and url", `{"transportType":"http","command":"npx","url":"https://example.test/mcp"}`, "counted"},
+		{"legacy transportType beside a type", `{"type":"streamableHttp","transportType":"sse","url":"https://example.test/mcp"}`, "http"},
+		{"legacy transportType beside type stdio", `{"type":"stdio","transportType":"http","command":"npx"}`, "stdio"},
+		{"legacy transportType outside the CLI's", `{"transportType":"websocket","command":"npx"}`, ""},
+		{"legacy transportType not a string", `{"transportType":1,"command":"npx"}`, ""},
+		{"legacy transportType on a nested entry", `{"transport":{"type":"stdio","command":"npx"},"transportType":"x"}`, "counted"},
 		{"string transport", `{"transport":"sse","url":"https://example.test/mcp"}`, ""},
 		{"env value not a string", `{"command":"npx","env":{"A":1}}`, ""},
 		{"serverUrl only", `{"serverUrl":"https://example.test/mcp"}`, ""},
@@ -244,7 +258,24 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"autoApprove not an array", `{"command":"npx","autoApprove":"all"}`, ""},
 		{"remoteConfigured not a boolean", `{"command":"npx","remoteConfigured":1}`, ""},
 		{"metadata not an object", `{"command":"npx","metadata":[]}`, ""},
-		{"oauth", `{"url":"https://example.test/mcp","oauth":{}}`, ""},
+		// oauth and oauthClient as the CLI's schemas check them; the extension accepts any.
+		{"empty oauth", `{"url":"https://example.test/mcp","oauth":{}}`, "sse"},
+		{"oauth as the CLI writes it", `{"type":"streamableHttp","url":"https://example.test/mcp",` +
+			`"oauth":{"tokens":{"access_token":"x"},"clientInformation":{},"codeVerifier":"v",` +
+			`"redirectUrl":"http://127.0.0.1:1456/callback","lastAuthenticatedAt":1760000000000,` +
+			`"authorizationRequired":false,"other":null},"oauthClient":{"clientId":"id","clientSecret":"s"}}`, "http"},
+		{"oauth not an object", `{"url":"https://example.test/mcp","oauth":"x"}`, ""},
+		{"null oauth", `{"url":"https://example.test/mcp","oauth":null}`, ""},
+		{"oauth tokens not an object", `{"url":"https://example.test/mcp","oauth":{"tokens":[]}}`, ""},
+		{"oauth redirectUrl not a url", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"cb"}}`, ""},
+		{"oauth lastAuthenticatedAt fractional", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":1.5}}`, ""},
+		{"oauth lastAuthenticatedAt zero", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":0}}`, ""},
+		{"oauth lastAuthenticatedAt unsafe", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":9007199254740992}}`, ""},
+		{"oauth authorizationRequired not a boolean", `{"url":"https://example.test/mcp","oauth":{"authorizationRequired":"yes"}}`, ""},
+		{"oauthClient without a clientId", `{"url":"https://example.test/mcp","oauthClient":{}}`, ""},
+		{"oauthClient empty clientSecret", `{"url":"https://example.test/mcp","oauthClient":{"clientId":"a","clientSecret":""}}`, ""},
+		{"oauth on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauth":{"lastError":"e"}}`, "counted"},
+		{"invalid oauthClient on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauthClient":{"clientId":1}}`, ""},
 		{"null entry", `null`, ""},
 		{"command with type sse", `{"command":"npx","type":"sse","url":"https://example.test/mcp"}`, ""},
 		{"empty name", "", "counted"},

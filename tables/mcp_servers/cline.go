@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -97,11 +98,20 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // cwd is read only on a stdio entry, because neither reader declares it on a url entry and both
 // drop it. timeout is not checked, because both readers turn any value into a number. autoApprove
 // must be an array of strings and remoteConfigured a boolean, as the extension requires (the CLI
-// drops both), and metadata an object, as the CLI requires. An entry with transportType, oauth
-// or oauthClient is not accepted: the two readers read transportType differently, and the CLI
-// checks oauth and oauthClient against schemas this table does not model. Nor is an entry with a
-// type outside stdio, sse and streamableHttp, a type that does not match the entry, or neither a
-// command nor a url, such as one with only serverUrl or httpUrl, which both readers ignore.
+// drops both), and metadata an object, as the CLI requires. oauth and oauthClient must pass
+// clineOAuthAccepted and clineOAuthClientAccepted (the extension reads oauth as unknown and drops
+// oauthClient). On a flat entry, the legacy transportType must be absent or one of the CLI's
+// stdio, sse, http and streamableHttp (the extension takes any string). It changes nothing where
+// a type is present, since both readers let the type decide. Where the type is absent the two
+// readers can differ: the extension's stdio form takes any command entry and its sse form any url
+// entry whatever transportType says, while the CLI maps http to streamableHttp and fails a
+// command entry whose transportType is not stdio unless its url passes. So a command entry with
+// a transportType other than stdio, beside a url clineURLAccepted passes, and a url entry with
+// transportType http or streamableHttp, are accepted and not listed; a url entry with
+// transportType stdio, or a command entry with a transportType other than stdio and no such url,
+// is not accepted. Nor is an entry with a type outside stdio, sse and streamableHttp, a type that
+// does not match the entry, or neither a command nor a url, such as one with only serverUrl or
+// httpUrl, which both readers ignore.
 func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, accepted bool) {
 	keys, ok := clineObject(value)
 	if !ok || !clineCommonFieldsAccepted(keys) {
@@ -116,10 +126,15 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 	args, argsOK := clineStrings(keys, "args")
 	env, envOK := clineStringMap(keys, "env")
 	_, headersOK := clineStringMap(keys, "headers")
+	legacy, hasLegacy, legacyOK := clineString(keys, "transportType")
 	disabled, _ := clineBool(keys, "disabled")
-	if !typeOK || !commandOK || !urlOK || !argsOK || !envOK || !headersOK {
+	if !typeOK || !commandOK || !urlOK || !argsOK || !envOK || !headersOK || !legacyOK ||
+		(hasLegacy && legacy != "stdio" && legacy != "sse" && legacy != "http" &&
+			legacy != "streamableHttp") {
 		return rawServerEntry{}, false, false
 	}
+	// Where the readers differ on a transportType, as clineServerEntry describes.
+	legacyDecides := !hasType && hasLegacy
 	out := rawServerEntry{Args: args, Disabled: disabled}
 	switch {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
@@ -127,8 +142,14 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 		if !cwdOK || (hasCwd && cwd == "") {
 			return rawServerEntry{}, false, false
 		}
+		if legacyDecides && legacy != "stdio" {
+			return rawServerEntry{}, false, hasURL && clineURLAccepted(url)
+		}
 		out.Command, out.Type = command, "stdio"
 	case hasURL && !hasCommand && clineURLAccepted(url) && (!hasType || typ == "sse"):
+		if legacyDecides && legacy != "sse" {
+			return rawServerEntry{}, false, legacy != "stdio"
+		}
 		out.URL, out.Type = url, "sse"
 	case hasURL && !hasCommand && clineURLAccepted(url) && typ == "streamableHttp":
 		out.URL, out.Type = url, "streamableHttp"
@@ -147,10 +168,11 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 // clineCommonFieldsAccepted checks the fields both entry forms share, as clineServerEntry
 // describes.
 func clineCommonFieldsAccepted(keys map[string]json.RawMessage) bool {
-	for _, key := range []string{"transportType", "oauth", "oauthClient"} {
-		if _, present := keys[key]; present {
-			return false
-		}
+	if raw, present := keys["oauth"]; present && !clineOAuthAccepted(raw) {
+		return false
+	}
+	if raw, present := keys["oauthClient"]; present && !clineOAuthClientAccepted(raw) {
+		return false
 	}
 	if raw, present := keys["metadata"]; present {
 		if _, ok := clineObject(raw); !ok {
@@ -161,6 +183,54 @@ func clineCommonFieldsAccepted(keys map[string]json.RawMessage) bool {
 	_, remoteOK := clineBool(keys, "remoteConfigured")
 	_, autoApproveOK := clineStrings(keys, "autoApprove")
 	return disabledOK && remoteOK && autoApproveOK
+}
+
+// clineOAuthAccepted checks an oauth value against the CLI's oauthStateSchema at cline/cline
+// v4.1.26, which drops keys it does not declare: an object whose clientInformation, tokens and
+// discoveryState are objects, codeVerifier and lastError strings, redirectUrl a url
+// clineURLAccepted passes, lastAuthenticatedAt a positive safe integer (zod 4's int()) and
+// authorizationRequired a boolean, each when present. The extension reads oauth as unknown.
+func clineOAuthAccepted(raw json.RawMessage) bool {
+	keys, ok := clineObject(raw)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"clientInformation", "tokens", "discoveryState"} {
+		if value, present := keys[key]; present {
+			if _, ok := clineObject(value); !ok {
+				return false
+			}
+		}
+	}
+	_, _, verifierOK := clineString(keys, "codeVerifier")
+	_, _, lastErrorOK := clineString(keys, "lastError")
+	redirect, hasRedirect, redirectOK := clineString(keys, "redirectUrl")
+	_, requiredOK := clineBool(keys, "authorizationRequired")
+	if !verifierOK || !lastErrorOK || !redirectOK || (hasRedirect && !clineURLAccepted(redirect)) ||
+		!requiredOK {
+		return false
+	}
+	if value, present := keys["lastAuthenticatedAt"]; present {
+		var number float64
+		if clineIsNull(value) || json.Unmarshal(value, &number) != nil || number != math.Trunc(number) ||
+			number < 1 || number > 1<<53-1 {
+			return false
+		}
+	}
+	return true
+}
+
+// clineOAuthClientAccepted checks an oauthClient value against the CLI's oauthClientSchema at
+// cline/cline v4.1.26: an object with a non-empty clientId string and a clientSecret that is
+// absent or a non-empty string. The extension drops oauthClient.
+func clineOAuthClientAccepted(raw json.RawMessage) bool {
+	keys, ok := clineObject(raw)
+	if !ok {
+		return false
+	}
+	id, _, idOK := clineString(keys, "clientId")
+	secret, hasSecret, secretOK := clineString(keys, "clientSecret")
+	return idOK && id != "" && secretOK && (!hasSecret || secret != "")
 }
 
 // clineNestedTransportAccepted checks a nested transport object against the discriminated union
