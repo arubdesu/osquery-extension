@@ -2867,10 +2867,16 @@ func TestPoetryMarkerStrings(t *testing.T) {
 		{"2.0", `["main", "dev"]`, `markers = "'a' == 'b'"`, false, 0},
 	} {
 		result := parsePoetry([]byte(poetryLock(testCase.version, poetryPackage("requests", "2.32.3",
-			"groups = "+testCase.groups, testCase.markers, poetryFiles))))
+			"groups = "+testCase.groups, testCase.markers, poetryFilesOf("requests", "2.32.3")))))
 		if result.Malformed != testCase.malformed || result.Unchecked != testCase.unchecked {
 			t.Errorf("%s %s %.80s: %+v, want malformed %v, %d unchecked", testCase.version,
 				testCase.groups, testCase.markers, result, testCase.malformed, testCase.unchecked)
+		}
+		// A marker Poetry reads leaves the package listed, with nothing dropped (CodeRabbit).
+		if !testCase.malformed && (len(result.Entries) != 1 || result.Entries[0].Name != "requests" ||
+			result.Entries[0].Version != "2.32.3" || result.DroppedValues != 0) {
+			t.Errorf("%s %s %.80s: %+v, want requests 2.32.3 listed with nothing dropped",
+				testCase.version, testCase.groups, testCase.markers, result)
 		}
 	}
 }
