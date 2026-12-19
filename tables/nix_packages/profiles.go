@@ -231,6 +231,10 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 	return rows, stopped, tally.unattributed
 }
 
+// linkStatHook runs in readOwnedLink between the first stat of a link and the read of its
+// target, so a test can replace the link there.
+var linkStatHook = func() {}
+
 // readProfileLink reads one entry's link target. refused reports a profile whose link an account
 // other than linkOwner owns.
 func (reader profileReader) readProfileLink(name string) (string, bool, error) {

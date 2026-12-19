@@ -71,3 +71,26 @@ func TestCancelledQueryReportsTheSystemStop(t *testing.T) {
 		t.Errorf("rows = %v", rows)
 	}
 }
+
+// TestReplacedProfileLinkIsRefused: a profile link replaced between the read of its owner and the
+// read of its target is refused, so the replacement is not given the first link's owner.
+func TestReplacedProfileLinkIsRefused(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "profiles")
+	symlink(t, "profile-1-link", filepath.Join(dir, "profile"))
+	if target, _, err := readOwnedLink(base, "profiles", "profile"); err != nil || target != "profile-1-link" {
+		t.Fatalf("unreplaced link: %q %v", target, err)
+	}
+	t.Cleanup(func() { linkStatHook = func() {} })
+	linkStatHook = func() {
+		if err := os.Remove(filepath.Join(dir, "profile")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink("profile-22-link", filepath.Join(dir, "profile")); err != nil {
+			t.Error(err)
+		}
+	}
+	if target, owner, err := readOwnedLink(base, "profiles", "profile"); err == nil {
+		t.Errorf("replaced link read as %q owned by %s", target, owner)
+	}
+}
