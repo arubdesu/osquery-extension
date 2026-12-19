@@ -52,6 +52,10 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	// an open HTML block, as htmlBlockEnd returns it. Both are literal text, so a header or row
 	// in them is not a table.
 	fence, htmlEnd := "", ""
+	// paragraph is whether the previous line leaves a paragraph open, which a line holding one
+	// whole tag cannot interrupt. It errs toward open, which makes such a line paragraph text and
+	// checks a catalog after it, rather than skipping a rendered one.
+	paragraph := false
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimRight(line, "\r\n")
 		if fence != "" {
@@ -74,9 +78,10 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			if cells := catalogCells(line); len(cells) != 3 || !delimiterRow(cells) {
 				t.Errorf("%s: catalog header is not followed by a three-cell delimiter row: %s",
 					readme, line)
+				paragraph = strings.TrimSpace(line) != ""
 				continue
 			}
-			inTable = true
+			inTable, paragraph = true, false
 			tables++
 			continue
 		}
@@ -93,17 +98,23 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		columns, trimmed := indentation(line)
 		if columns < 4 {
 			if opening := openingFence(trimmed); opening != "" {
-				fence = opening
+				fence, paragraph = opening, false
 				continue
 			}
-			if end := htmlBlockEnd(trimmed); end != "" {
+			if end := htmlBlockEnd(trimmed); end != "" &&
+				(!paragraph || htmlInterruptsParagraph.MatchString(trimmed)) {
 				// A comment or an element such as <pre> can end on the line it starts on.
 				if end == endAtBlankLine || !htmlBlockEnds(trimmed, end) {
 					htmlEnd = end
 				}
+				paragraph = false
 				continue
 			}
 		}
+		// A heading, a thematic break and an indented code line outside a paragraph leave no
+		// paragraph open, and nor does a blank line. An indented line in a paragraph continues it.
+		paragraph = strings.TrimSpace(line) != "" && !atxHeading(trimmed) &&
+			!thematicBreak.MatchString(trimmed) && (columns < 4 || paragraph)
 		// The header is matched by its cells, as the rows are, so a header without outer pipes
 		// or with other spacing still starts a checked table. A line indented four columns or
 		// more is code, not a header.
@@ -174,8 +185,7 @@ func startsBlock(line string) bool {
 	if strings.HasPrefix(trimmed, ">") || openingFence(trimmed) != "" {
 		return true
 	}
-	if hashes := len(trimmed) - len(strings.TrimLeft(trimmed, "#")); hashes >= 1 && hashes <= 6 &&
-		(hashes == len(trimmed) || trimmed[hashes] == ' ' || trimmed[hashes] == '\t') {
+	if atxHeading(trimmed) {
 		return true
 	}
 	if htmlBlock.MatchString(trimmed) || thematicBreak.MatchString(trimmed) {
@@ -193,6 +203,14 @@ func startsBlock(line string) bool {
 	rest := trimmed[digits:]
 	return digits >= 1 && digits <= 9 && rest != "" && (rest[0] == '.' || rest[0] == ')') &&
 		markerEnds(rest[1:])
+}
+
+// atxHeading reports whether a line without its indentation is an ATX heading: one to six # and
+// then a space, a tab or the end of the line.
+func atxHeading(trimmed string) bool {
+	hashes := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
+	return hashes >= 1 && hashes <= 6 &&
+		(hashes == len(trimmed) || trimmed[hashes] == ' ' || trimmed[hashes] == '\t')
 }
 
 // indentation returns the columns line is indented by, with a tab advancing to the next multiple
@@ -235,17 +253,28 @@ func closesFence(line, fence string) bool {
 // tabs between them.
 var thematicBreak = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 
-// htmlBlock matches the start of a GitHub-flavored Markdown HTML block: a comment, a processing
-// instruction, a declaration, CDATA, one of the block-level tag names, or a line holding one
-// whole open or closing tag in cmark-gfm's grammar (tagAttribute) and nothing else. Any other tag is inline and is part of the row it begins. Names
-// match in any case, as cmark-gfm's scanners.re matches them, except that a declaration starts
-// with <! and an uppercase letter only, as its [A-Z] requires.
-var htmlBlock = regexp.MustCompile(`(?i)^(?:<(?:script|pre|style|textarea)(?:[ \t\v\f\r\n>]|$)|<!--|<\?|(?-i:<![A-Z])|<!\[CDATA\[|</?(?:` +
+// htmlBlockKinds1to6 matches the start of the HTML blocks that can interrupt a paragraph: a
+// <script>, <pre>, <style> or <textarea> element, a comment, a processing instruction, a
+// declaration, CDATA, and one of the block-level tag names. Names match in any case, as
+// cmark-gfm's scanners.re matches them, except that a declaration starts with <! and an uppercase
+// letter only, as its [A-Z] requires.
+const htmlBlockKinds1to6 = `<(?:script|pre|style|textarea)(?:[ \t\v\f\r\n>]|$)|<!--|<\?|(?-i:<![A-Z])|<!\[CDATA\[|</?(?:` +
 	`address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|` +
 	`dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|` +
 	`header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|` +
-	`param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t\v\f\r\n>]|/>|$)|` +
-	`<[a-z][a-z0-9-]*` + tagAttribute + `*[ \t\v\f\r\n]*/?>[\t\f ]*$|</[a-z][a-z0-9-]*[ \t\v\f\r\n]*>[\t\f ]*$)`)
+	`param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t\v\f\r\n>]|/>|$)`
+
+// htmlBlockKind7 matches a line holding one whole open or closing tag in cmark-gfm's grammar
+// (tagAttribute) and nothing else, the HTML block that cannot interrupt a paragraph.
+const htmlBlockKind7 = `<[a-z][a-z0-9-]*` + tagAttribute + `*[ \t\v\f\r\n]*/?>[\t\f ]*$|` +
+	`</[a-z][a-z0-9-]*[ \t\v\f\r\n]*>[\t\f ]*$`
+
+// htmlBlock matches the start of any of the seven GitHub-flavored Markdown HTML blocks. Any other
+// tag is inline and is part of the row it begins.
+var htmlBlock = regexp.MustCompile(`(?i)^(?:` + htmlBlockKinds1to6 + `|` + htmlBlockKind7 + `)`)
+
+// htmlInterruptsParagraph matches the start of an HTML block that can interrupt a paragraph.
+var htmlInterruptsParagraph = regexp.MustCompile(`(?i)^(?:` + htmlBlockKinds1to6 + `)`)
 
 // tagAttribute is cmark-gfm's attribute: spaces, a name, and optionally = and an unquoted,
 // single-quoted or double-quoted value.
@@ -268,9 +297,7 @@ var rawTextTags = []string{"script", "pre", "style", "textarea"}
 // it: any of the closing tags of <script>, <pre>, <style> and <textarea> for those four, --> for a comment, ?> for a
 // processing instruction, ]]> for CDATA, > for a declaration, and a blank line for a block-level
 // tag or a line holding one whole tag. A line holding one whole tag cannot interrupt a
-// paragraph, which this scanner does not track, so such a line after a paragraph line is still
-// read as starting a block: a catalog right after one fails the check rather than passing
-// unrendered.
+// paragraph, so CheckSentenceCatalog starts no block at one after a paragraph line.
 func htmlBlockEnd(trimmed string) string {
 	if !htmlBlock.MatchString(trimmed) {
 		return ""

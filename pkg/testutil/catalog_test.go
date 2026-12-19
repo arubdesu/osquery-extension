@@ -95,6 +95,11 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		// ends; a tag outside that grammar, such as an attribute value starting with =, is paragraph
 		// text, and a table after it renders.
 		{"example after a whole custom tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<x-a b=c d='e' f=\"g\" h />\n" + header + "| `one` | a wrong sentence | none |\n", false},
+		// A line holding one whole tag cannot interrupt a paragraph, so after a paragraph line it
+		// is paragraph text and a table after it renders. After a heading it starts a block.
+		{"catalog after a paragraph and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\nParagraph text\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"catalog after a list item and a whole closing tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n</x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"example after a heading and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n## Example\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", false},
 		{"catalog after a malformed tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<x a==b>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"catalog after a closing tag with an attribute", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n</x a>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"indented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", false},
