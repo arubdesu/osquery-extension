@@ -99,7 +99,7 @@ Every rule is taken from Nix 2.36.1.
 | `nix_lockfile_unmodeled` | a byte order mark, nesting deeper than 16, or `inputs` that is neither null, an object nor an array |
 | `values_unchecked` | inputs outside the modeled subset, withheld |
 | `entries_dropped` | names that are outside their form or contain a credential format, manifest store paths written other than as `/nix/store/<name>`, and generations whose store path contains a credential format, withheld |
-| `values_dropped` | values left out of listed rows |
+| `values_dropped` | values left out of listed rows: an element name, attrPath, input path, host, repository, `ref`, `priority` or `default_profile` |
 | `entries_truncated` | more than 5,000 inputs, elements or store paths in one file |
 | `nix_profile_dir_unreadable` | a profiles directory or link that could not be read, or one stored on a filesystem the home is not on |
 | `nix_profile_link_malformed` | a generation link that is missing or does not name a store path |

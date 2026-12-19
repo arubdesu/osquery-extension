@@ -916,7 +916,8 @@ func TestXDGProfileWithMissingStorePath(t *testing.T) {
 	if len(generations) != 1 || generations[0]["default_profile"] != "" || generations[0]["scan_complete"] != "0" {
 		t.Errorf("store path missing: %v", generations)
 	}
-	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") {
+	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") ||
+		!strings.Contains(joined, "default_profile") {
 		t.Errorf("warnings = %s", joined)
 	}
 }

@@ -68,9 +68,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"they are not listed",
 	warnEntriesDropped: "entries are not listed because a name or store path is outside the form " +
 		"this table reports, longer than it reports, or contains a known credential format",
-	warnValuesDropped: "values, an element name, attrPath, input path, host or repository, are " +
-		"outside their form, longer than this table reports, or contain a known credential " +
-		"format, so they are not reported and the rows are listed without them",
+	warnValuesDropped: "values, an element name, attrPath, input path, host, repository, ref, " +
+		"priority or default_profile, are outside their form, longer than this table reports, " +
+		"contain a known credential format, or are not established as Nix reads them, so they " +
+		"are not reported and the rows are listed without them",
 	warnEntriesTruncated: "this file lists more inputs or store paths than this scan reads, so " +
 		"those past the limit are not listed",
 
