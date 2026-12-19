@@ -221,7 +221,7 @@ func projectRows(states homeStates,
 		// composer.lock (Factory.php:444-457 and PluginManager.php:107-117,542-586 at 2.11.4).
 		// recordsSure is set when each was fully read and lists no plugin that no allow-plugins
 		// value or rule decides or whose registration members pluginRegistrable does not confirm,
-		// as installed reports it. The skip of a local plugin the root
+		// the extra.class only on a plugin not refused, as installed reports it. The skip of a local plugin the root
 		// package no longer requires is not modeled, so such a plugin leaves the rows
 		// incomplete too.
 		checkRecords := lock.Present && !notSelected
@@ -426,13 +426,15 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 			undecided = true
 			continue
 		}
-		if !entry.Registrable {
-			// registerPackage may stop on the plugin, whatever plugin_allowed reads.
-			undecided = true
-		}
 		value, unknown := matcher.pluginAllowed(entry.Name)
 		if settings.homeUnsure {
 			value, unknown = "", true
+		}
+		if !entry.APIConfirmed || !entry.ClassConfirmed && value != "0" {
+			// registerPackage may stop on the plugin: on its composer-plugin-api requirement
+			// whatever plugin_allowed reads, and on its extra.class unless it refuses the plugin
+			// first.
+			undecided = true
 		}
 		entry.PluginAllowed = value
 		if unknown {
@@ -486,8 +488,9 @@ func (report *reporter) installedPluginBlocks() {
 // unless quiet is set, for a project with no composer.json or composer.lock, which reports only
 // an install record it found. It reports whether the install record was fully read, absent or
 // read with no entry dropped and none past the limit, below a vendor-dir no unread settings file
-// can move, and every plugin it lists has a plugin_allowed of 1 or 0 and the registration
-// members pluginRegistrable confirms, with no package's type withheld. Composer loads that
+// can move, and every plugin it lists has a plugin_allowed of 1 or 0, the composer-plugin-api
+// requirement pluginRegistrable confirms and, unless plugin_allowed is 0, the extra.class it
+// confirms, with no package's type withheld. Composer loads that
 // record's plugins before it reads composer.lock, and stops on one it cannot read, on a plugin no
 // rule decides, or on a plugin registerPackage refuses (PluginManager::loadInstalledPlugins and
 // registerPackage at 2.11.4).

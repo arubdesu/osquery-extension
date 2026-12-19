@@ -43,9 +43,10 @@ type phpEntry struct {
 	// LocationDropped is set when the location is already counted in DroppedValues, so withholding
 	// it for preferred-install does not count it again.
 	LocationDropped bool
-	// Registrable is set when the entry has what PluginManager::registerPackage needs to load it as
-	// a plugin without stopping, as pluginRegistrable confirms.
-	Registrable bool
+	// APIConfirmed is set when the entry has the composer-plugin-api requirement
+	// PluginManager::registerPackage checks before isPluginAllowed, and ClassConfirmed when it has
+	// the extra.class registerPackage checks after it, as pluginRegistrable confirms them.
+	APIConfirmed, ClassConfirmed bool
 	// LinksUnconfirmed is set on an install record's entry with a link constraint linksConfirmed
 	// does not confirm, which may make Composer refuse the record.
 	LinksUnconfirmed bool
@@ -377,7 +378,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		result.DroppedValues++
 	}
 	entry = phpEntry{Name: name, Version: version}
-	entry.Registrable = pluginRegistrable(members)
+	entry.APIConfirmed, entry.ClassConfirmed = pluginRegistrable(members)
 	if installed {
 		entry.LinksUnconfirmed = !linksConfirmed(members, members.version)
 	}
@@ -518,38 +519,32 @@ func checkTypedMembers(members packageMembers) schemaResult {
 }
 
 // pluginRegistrable reports whether a plugin entry has what PluginManager::registerPackage checks
-// before it loads the plugin at 2.11.4 (PluginManager.php:181-192,224-228), so Composer does not
-// stop on it: a `composer-plugin` requires `composer-plugin-api`, written in lowercase with a
-// string constraint, as parseLinks keeps only string constraints, or registerPackage throws whether
-// or not the plugin is allowed, and `extra` is an object whose `class` is a string other than ""
-// and "0", or a non-empty list of strings, as registerPackage throws on an empty `class` for an
-// allowed plugin. Any other form, including a `class` object, is not confirmed.
-func pluginRegistrable(members packageMembers) bool {
-	if len(members.extra) == 0 || members.extra[0] != '{' {
-		return false
-	}
-	class := lastMember(members.extra, "class")
-	switch {
-	case jsonIsString(class):
-		text, ok := jsonString(class)
-		if !ok || text == "" || text == "0" {
-			return false
-		}
-	case len(class) > 0 && class[0] == '[' && !phpEmptyArray(class):
-		if all, _ := phpValuesAll(class, jsonIsString); !all {
-			return false
-		}
-	default:
-		return false
-	}
+// at 2.11.4 (PluginManager.php:181-192,211-228), so Composer does not stop on it. api: a
+// `composer-plugin` requires `composer-plugin-api`, written in lowercase with a string constraint,
+// as parseLinks keeps only string constraints, or registerPackage throws before it asks
+// isPluginAllowed, so whether or not the plugin is allowed; any other plugin type has no such
+// check. class: `extra` is an object whose `class` is a string other than "" and "0", or a
+// non-empty list of strings, as registerPackage throws on an empty `class` after isPluginAllowed
+// allows the plugin, and returns before that for a plugin it refuses. Any other form, including a
+// `class` object, is not confirmed.
+func pluginRegistrable(members packageMembers) (api, class bool) {
 	packageType, _ := jsonString(members.packageType)
-	if strings.ToLower(packageType) != "composer-plugin" {
-		return true
+	api = strings.ToLower(packageType) != "composer-plugin" ||
+		len(members.require) > 0 && members.require[0] == '{' &&
+			jsonIsString(lastMember(members.require, "composer-plugin-api"))
+	if len(members.extra) == 0 || members.extra[0] != '{' {
+		return api, false
 	}
-	if len(members.require) == 0 || members.require[0] != '{' {
-		return false
+	value := lastMember(members.extra, "class")
+	switch {
+	case jsonIsString(value):
+		text, ok := jsonString(value)
+		return api, ok && text != "" && text != "0"
+	case len(value) > 0 && value[0] == '[' && !phpEmptyArray(value):
+		all, _ := phpValuesAll(value, jsonIsString)
+		return api, all
 	}
-	return jsonIsString(lastMember(members.require, "composer-plugin-api"))
+	return api, false
 }
 
 // The link constraint forms linksConfirmed confirms, each one composer/semver 3.6.0's
