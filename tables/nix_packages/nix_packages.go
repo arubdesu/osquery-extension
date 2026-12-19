@@ -41,6 +41,9 @@ func NixPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("version"),
 		// profile, generation or lockfile.
 		table.TextColumn("source"),
+		// The profile a profile or generation row belongs to, as its link in the profiles
+		// directory is named.
+		table.TextColumn("profile"),
 		// The element's key in a version 3 manifest.
 		table.TextColumn("element_name"),
 		// The element's attrPath on a profile row, and the input's path from the root, its names
@@ -173,6 +176,8 @@ func publish(r row) map[string]string {
 		credentialFree(entry.Name))
 	published["version"] = check(entry.Version, entry.Version != "" &&
 		versionNameRe.MatchString(entry.Version) && credentialFree(entry.Version))
+	published["profile"] = check(entry.Profile, profileNameRe.MatchString(entry.Profile) &&
+		credentialFree(entry.Profile))
 	published["element_name"] = check(entry.ElementName, validAttrPath(entry.ElementName))
 	published["attr_path"] = check(entry.AttrPath, publishedAttrPath(entry))
 	published["store_path"] = check(entry.StorePath, publishedStorePath(entry.StorePath))

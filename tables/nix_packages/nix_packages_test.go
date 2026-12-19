@@ -184,7 +184,8 @@ func TestMalformedLockfileIsAWarning(t *testing.T) {
 }
 
 // TestListsHomeProfile: a profile in ~/.local/state/nix/profiles gives a generation row and a row
-// for each store path its manifest lists, and the profile ~/.nix-profile names is the default.
+// for each store path its manifest lists, each naming the profile, and the profile ~/.nix-profile
+// names is the default.
 func TestListsHomeProfile(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -223,6 +224,15 @@ func TestListsHomeProfile(t *testing.T) {
 		if got := packages[0][column]; got != want {
 			t.Errorf("package %s = %q, want %q", column, got, want)
 		}
+	}
+	// Each package row names the profile it belongs to, as its generation row does.
+	var profiles []string
+	for _, r := range packages {
+		profiles = append(profiles, r["profile"])
+	}
+	sort.Strings(profiles)
+	if !slices.Equal(profiles, []string{"old", "profile"}) || current["profile"] != "profile" {
+		t.Errorf("package profiles = %q, generation profile = %q", profiles, current["profile"])
 	}
 	if got := warnings(rows); len(got) != 0 {
 		t.Errorf("warnings = %v", got)

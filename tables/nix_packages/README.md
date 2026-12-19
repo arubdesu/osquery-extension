@@ -60,6 +60,7 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 | `name` | TEXT | all | the package name from a store path's name on a profile row, as `nix profile list` derives it (the name ends at the first `-` not followed by a letter), the profile's name on a generation row, and the input's name on a lockfile row |
 | `version` | TEXT | profile, generation | the rest of the store path's name |
 | `source` | TEXT | all | `profile`, `generation` or `lockfile` |
+| `profile` | TEXT | profile, generation | the name of the profile's link in its profiles directory, so the rows of two profiles in one directory can be told apart and a package row joined to its generation row |
 | `element_name` | TEXT | profile | the element's key in a version 3 manifest. An empty key is left out and counted in `values_dropped` |
 | `attr_path` | TEXT | profile, lockfile | the element's `attrPath`, or the input's path from the root with its names joined by `/` |
 | `store_path` | TEXT | profile, generation | the store path |

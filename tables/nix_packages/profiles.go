@@ -332,8 +332,8 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 		return nil, false
 	}
 	generation := row{ProjectPath: reader.dir, ScanComplete: true, Entry: nixEntry{
-		Name: name, Source: sourceGeneration, StorePath: generationTarget, Generation: match[2],
-		DefaultProfile: "0"}}
+		Name: name, Profile: name, Source: sourceGeneration, StorePath: generationTarget,
+		Generation: match[2], DefaultProfile: "0"}}
 	// The row's name is the profile's, so the version is kept even when the store path's package
 	// name is empty, as DrvName splits `-1.0` into an empty name and version 1.0. storeBase passed
 	// the credential check above.
@@ -378,14 +378,14 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	if !reader.proceed() {
 		return rows, true
 	}
-	return append(rows, reader.manifestRows(storeBase)...), false
+	return append(rows, reader.manifestRows(name, storeBase)...), false
 }
 
-// manifestRows reads the manifest.json of one generation. Store files are read with hard links
+// manifestRows reads the manifest.json of one generation of profile. Store files are read with hard links
 // allowed, since auto-optimise-store and `nix-store --optimise` hard-link identical files, and
 // with the owner check, which a root-owned store of a multi-user install and a store the account
 // owns in a single-user install both pass.
-func (reader profileReader) manifestRows(storeBase string) []row {
+func (reader profileReader) manifestRows(profile, storeBase string) []row {
 	note := func(w projectscan.Warning, file string) []row {
 		return []row{{ProjectPath: reader.dir, SourceFile: file, Warning: w}}
 	}
@@ -454,6 +454,7 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 	}
 	rows := make([]row, 0, len(result.Entries)+len(findings))
 	for _, entry := range result.Entries {
+		entry.Profile = profile
 		rows = append(rows, row{ProjectPath: reader.dir, SourceFile: manifestFile, Entry: entry,
 			ScanComplete: len(findings) == 0})
 	}

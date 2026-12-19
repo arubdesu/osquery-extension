@@ -25,6 +25,9 @@ type nixEntry struct {
 	Name, Version string
 	// Source is sourceProfile, sourceGeneration or sourceLockfile.
 	Source string
+	// Profile is the name of the profile a profile or generation row belongs to, so the rows of
+	// two profiles in one directory can be told apart.
+	Profile string
 	// ElementName is the key of the element in a version 3 manifest. AttrPath is the element's
 	// attrPath on a profile row, and the input's path from the root, its names joined by `/`, on a
 	// lockfile row.
