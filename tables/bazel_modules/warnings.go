@@ -37,7 +37,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockNotModeled: "this MODULE.bazel.lock has no moduleExtensions, or has moduleExtensions, " +
 		"facts or factsVersions in a form this table does not check against Bazel's reader, which " +
 		"can ignore or refuse the file, or has a key Bazel can read as different text, or a number " +
-		"or boolean where Bazel reads text, so none of its modules are listed",
+		"or boolean where Bazel reads text, or a yanked version identifier past an int, so none of " +
+		"its modules are listed",
 	warnValuesDropped: "registry file hashes or yanked versions in this lock file have a URL, " +
 		"module name, version or hash outside the form this table reads, so those entries or " +
 		"values are not reported",

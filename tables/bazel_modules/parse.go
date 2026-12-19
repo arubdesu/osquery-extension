@@ -346,6 +346,13 @@ func parseableVersion(version string) bool {
 	if !moduleVersionRe.MatchString(version) {
 		return false
 	}
+	return numericIdentifiersFit(version, 64)
+}
+
+// numericIdentifiersFit reports whether each digits-only identifier of a normalized version fits
+// an unsigned integer of bits bits. Version.parse splits the release from the prerelease at the
+// first -, and each of them only at dots.
+func numericIdentifiersFit(version string, bits int) bool {
 	release, prerelease, _ := strings.Cut(version, "-")
 	identifiers := strings.Split(release, ".")
 	if prerelease != "" {
@@ -353,7 +360,7 @@ func parseableVersion(version string) bool {
 	}
 	for _, identifier := range identifiers {
 		if strings.Trim(identifier, "0123456789") == "" {
-			if _, err := strconv.ParseUint(identifier, 10, 64); err != nil {
+			if _, err := strconv.ParseUint(identifier, 10, bits); err != nil {
 				return false
 			}
 		}
@@ -406,7 +413,8 @@ func validHost(host string) bool {
 // readYanked reads selectedYankedVersions into the module versions it lists, and whether every
 // key was read, so that yanked is decided. It reports false for a value Bazel refuses: a key with
 // no @, a version Version.parse refuses, a value that is not a string, a number or a boolean, and
-// two keys ModuleKey.fromString reads as one, such as <root> and @_. Two version 11 keys that differ
+// two keys ModuleKey.fromString reads as one, such as <root> and @_. A digits-only identifier
+// past an int, which some Bazels that write each lock file version refuse, sets NotModeled. Two version 11 keys that differ
 // only in a build part, which Bazel 7.2 reads as two and 7.3 as one, set NotModeled. A key with a second @, which
 // fromString ignores past it, is counted in values_dropped and leaves yanked undecided. A number,
 // which Gson's nextString reads as its text, or a boolean, which Gson's own String adapter reads as
@@ -443,6 +451,12 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		if version != "_" && version != "" {
 			match := versionKeyRe.FindStringSubmatch(version)
 			if match == nil || !parseableVersion(match[1]) {
+				return false
+			}
+			if !numericIdentifiersFit(match[1], 31) {
+				// Bazel 7.2.0 to 7.5.0 and 8.0.0 to 8.1.1 parse a digits-only identifier with
+				// Integer.parseInt, and later ones with Long.parseUnsignedLong.
+				result.NotModeled = true
 				return false
 			}
 			if match[1] != version && result.Version == buildMetadataVersion {

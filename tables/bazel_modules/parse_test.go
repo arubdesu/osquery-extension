@@ -616,3 +616,25 @@ func TestParseLockNumbersNotModeled(t *testing.T) {
 		}
 	}
 }
+
+// TestParseLockYankedPastInt: a digits-only identifier past an int in a selectedYankedVersions key,
+// which Bazels that parse it with Integer.parseInt refuse, lists nothing, with
+// bazel_lockfile_not_modeled, and one that fits an int, or a prerelease identifier with a -, which
+// is not digits-only, is read.
+func TestParseLockYankedPastInt(t *testing.T) {
+	source := `"https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"`
+	for _, key := range []string{"a@2147483648", "a@1.0-2147483648", "a@1.2147483648.0"} {
+		for _, version := range []string{"11", "16", "28"} {
+			result := parseLock([]byte(lockWith(version, source, `"`+key+`": "bad"`)))
+			if !result.NotModeled || len(result.Entries) != 0 {
+				t.Errorf("%s in %s: %+v", key, version, result)
+			}
+		}
+	}
+	for _, key := range []string{"a@2147483647", "a@1.0-rc-2147483648"} {
+		if result := parseLock([]byte(lockWith("16", source, `"`+key+`": "bad"`))); result.NotModeled ||
+			result.Malformed || len(result.Entries) != 1 {
+			t.Errorf("%s: %+v", key, result)
+		}
+	}
+}
