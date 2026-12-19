@@ -85,8 +85,8 @@ func newScanner(homes map[string]*bazelHome) projectscan.Scanner[wrapperEntry, s
 		Nearest: &projectscan.Nearest{File: bazeliskrcFile},
 		// The scan calls Observe for a project just before Build, unless it stopped first, so
 		// probe hands Build what the names Bazelisk stats at the project root are.
-		Observe: func(home string, _ fsscan.ErrClass, projectRel string) bool {
-			probe.observe(home, projectRel)
+		Observe: func(home string, homeStorage fsscan.ErrClass, projectRel string) bool {
+			probe.observe(home, homeStorage, projectRel)
 			return false
 		},
 		Seams: func() projectscan.Seams { return seams },
@@ -187,7 +187,7 @@ type wrapperProbe struct {
 // and found not to be a directory, and an earlier wrapper counts unless it is absent, a
 // directory or, except on Windows, without an execute bit, so a link, an executable FIFO or
 // device, or a name that cannot be opened decides neither way toward a hash.
-func (probe *wrapperProbe) observe(home, projectRel string) {
+func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, projectRel string) {
 	stats := &wrapperStats{}
 	for _, name := range bazelWorkspaceFiles {
 		if there, _, known := statBeneath(home, filepath.Join(projectRel, name)); there && known {
@@ -208,7 +208,7 @@ func (probe *wrapperProbe) observe(home, projectRel string) {
 	// A .bazelversion that is a link, which the scan can follow, is not known here, and the row
 	// can exist all the same.
 	if there, _, known := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there || !known {
-		stats.rcNotFile = nearestRcNotFile(home, projectRel)
+		stats.rcNotFile = nearestRcNotFile(home, homeStorage, projectRel)
 	}
 	probe.rel, probe.stats = projectRel, stats
 }
@@ -218,9 +218,14 @@ func (probe *wrapperProbe) observe(home, projectRel string) {
 // that cannot be opened or inspected ends the search as projectscan's does, which reports it
 // unread. A symbolic link does not end it: ws.FindFile and projectscan both pass a dangling one,
 // so a FIFO, device or socket .bazeliskrc above a link counts, even where the link names a file
-// both stop at.
-func nearestRcNotFile(home, projectRel string) bool {
+// both stop at. A directory above the project root first passes the storage checks projectscan's
+// upward search makes, and one they refuse ends the search unopened, as projectscan reports the
+// settings unread there.
+func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel string) bool {
 	for _, dir := range bazelAncestorDirs(projectRel) {
+		if dir != projectRel && dir != "." && !ancestorStoredAlike(home, homeStorage, dir) {
+			return false
+		}
 		file, err := fsscan.OpenBeneath(home, filepath.Join(dir, bazeliskrcFile))
 		if err != nil {
 			if class := fsscan.ClassifyError(err); fsscan.IsNotDirectory(err) || class == fsscan.ClassAbsent ||
@@ -238,6 +243,22 @@ func nearestRcNotFile(home, projectRel string) bool {
 			continue
 		}
 		return !info.Mode().IsRegular()
+	}
+	return false
+}
+
+// ancestorStoredAlike reports whether dir, a directory above a project root, passes the storage
+// checks pkg/projectscan's upward search makes before it opens anything there: not stored with a
+// cloud provider, and on a network or userspace filesystem only when the home is on the same kind.
+func ancestorStoredAlike(home string, homeStorage fsscan.ErrClass, dir string) bool {
+	if seams.UnderCloudStorage(dir) {
+		return false
+	}
+	switch storage := fsscan.ClassifyError(seams.ProbeProject(home, dir)); storage {
+	case fsscan.ClassNone:
+		return true
+	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
+		return storage == homeStorage
 	}
 	return false
 }

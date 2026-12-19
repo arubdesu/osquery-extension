@@ -14,6 +14,8 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
@@ -238,5 +240,36 @@ func TestBazeliskrcFIFOAboveDanglingLink(t *testing.T) {
 	if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["scan_complete"] != "0" ||
 		!strings.Contains(warned, bazeliskrcFile+": "+warnSentences[warnBazeliskrcUnread]) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
+// TestBazeliskrcProbeStorageChecks: the probe does not open a .bazeliskrc in a directory above the
+// project that projectscan's storage checks refuse, such as one on a network filesystem, so a FIFO
+// there is not looked at, and projectscan reports the settings unread.
+func TestBazeliskrcProbeStorageChecks(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "netmount", "app")
+	testutil.WriteFile(t, filepath.Join(project, bazelVersionFile), "7.4.1\n")
+	testutil.WriteFile(t, filepath.Join(project, "MODULE.bazel"), "")
+	if err := syscall.Mkfifo(filepath.Join(home, "netmount", bazeliskrcFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams = projectscan.DefaultSeams()
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == "netmount" {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	scanner := newScanner(map[string]*bazelHome{})
+	projectRel := filepath.Join("netmount", "app")
+	scanner.Observe(home, fsscan.ClassNone, projectRel)
+	values := make([]parsed, bazeliskrcIndex+1)
+	values[bazelVersionIndex] = parsed{present: true, bazelVersion: bazelVersionLine{text: "7.4.1"}}
+	rows := scanner.Build(devclients.Project{Rel: projectRel}, values)
+	if len(rows) != 1 || rows[0].Entry.Bazel == nil || rows[0].Entry.Bazel.nearestUnread {
+		t.Errorf("rows = %+v", rows)
 	}
 }
