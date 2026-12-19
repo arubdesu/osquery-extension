@@ -215,7 +215,10 @@ func TestPoetryArtifactKinds(t *testing.T) {
 			`"}, {file = "x-1.0.tar.gz", hash = "` + sdistHash + `"}]`}, artifactCase{0, true}},
 		"missing hash": {[]string{`files = [{file = "x-1.0-py3-none-any.whl"}]`}, artifactCase{0, true}},
 		"blake2b hash": {[]string{`files = [{file = "x-1.0.tar.gz", hash = "blake2b:` + strings.Repeat("a", 64) + `"}]`}, artifactCase{0, true}},
-		"md5 hash":     {[]string{`files = [{file = "x-1.0.tar.gz", hash = "md5:` + strings.Repeat("a", 32) + `"}]`}, artifactCase{artifactSdist, false}},
+		// Poetry matches a hash of another algorithm than sha256 only on an index that
+		// advertises it, which PyPI does not (CodeRabbit).
+		"md5 hash":    {[]string{`files = [{file = "x-1.0.tar.gz", hash = "md5:` + strings.Repeat("a", 32) + `"}]`}, artifactCase{0, true}},
+		"sha512 hash": {[]string{`files = [{file = "x-1.0.tar.gz", hash = "sha512:` + strings.Repeat("a", 128) + `"}]`}, artifactCase{0, true}},
 		// Poetry's chooser reads a build tag's leading digits with int(), which may refuse more
 		// than 640 digits, the lowest digit limit Python takes (Gemini, CodeRabbit).
 		"long build tag": {[]string{file("x-1.0-" + strings.Repeat("9", 641) + "a-py3-none-any.whl")}, artifactCase{0, true}},

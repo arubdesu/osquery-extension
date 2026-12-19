@@ -302,16 +302,16 @@ func poetryExtension(file string) string {
 }
 
 // poetryLockedHash reports whether Poetry 2.5.3 reads a files list element's `hash` and can match
-// it: a string of an algorithm `hashlib` always has and its digest in lowercase hexadecimal of the
-// length `hashlib.new(algorithm).hexdigest()` gives. Poetry reads `f["hash"]` of every element
-// (`Chooser._is_link_hash_allowed_for_package`) and compares it with the digest it computes
-// (`Chooser._choose_hash_verified_link`, `Executor._validate_archive_hash`), so it fails on an
-// element without one and never matches one in another form. blake2b is left out, as hashlib's
-// blake2b digest is 128 digits and the 64-digit one PyPI names blake2b never matches.
+// it on any index: a sha256 digest in lowercase hexadecimal. Poetry reads `f["hash"]` of every
+// element (`Chooser._is_link_hash_allowed_for_package`) and compares the locked hashes of a file
+// with the link's advertised hash of an algorithm both have, or else with the sha256 it computes
+// (`Chooser._choose_hash_verified_link`), so it fails on an element without one. PyPI's links
+// advertise sha256 only (`PyPiRepository.find_links_for_package`), so a hash of another
+// algorithm matches only on an index that advertises it, which the lock file does not say.
 func poetryLockedHash(value any) bool {
 	hash, isText := value.(string)
 	algorithm, digest, found := strings.Cut(hash, ":")
-	return isText && found && algorithm != "blake2b" && validHash(hash) &&
+	return isText && found && algorithm == "sha256" && validHash(hash) &&
 		strings.Trim(digest, "0123456789abcdef") == ""
 }
 
