@@ -189,7 +189,8 @@ func readPackageRef(members object, target *entry, forArtifact bool, result *par
 		return identityKey, nil
 	}
 	target.Identity = identity
-	if kind == refRemoteSourceControl {
+	// An artifact's row reports its own source's location, so its package's is not read.
+	if kind == refRemoteSourceControl && !forArtifact {
 		readHost(location, target, result)
 	}
 	if valid(name, nameRe) {
@@ -380,9 +381,6 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 	if err != nil {
 		return entry{}, "", err
 	}
-	// The artifact's own location replaces its package's: the row reports where the artifact came
-	// from.
-	artifact.Host = ""
 	checksum, hasChecksum := "", false
 	switch sourceType {
 	case "local":

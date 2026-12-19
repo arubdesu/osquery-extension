@@ -463,6 +463,19 @@ func TestRootArtifact(t *testing.T) {
 	}
 }
 
+// TestArtifactPackageLocationUnread: an artifact's package location, which its row does not
+// report, is not read, so a form whose host this table does not read leaves the file complete.
+func TestArtifactPackageLocationUnread(t *testing.T) {
+	local := strings.Replace(artifact("sdk", "SDK", `{"type":"local"}`, "/opt/a/SDK.xcframework",
+		`{"xcframework":{}}`), "https://github.com/a/sdk", "https://GitHub.com/Org/SDK.git", 1)
+	result := parseState([]byte(stateV7(nil, []string{local})))
+	want := []string{"artifact sdk sdk     local "}
+	if got := summary(result.Entries); !reflect.DeepEqual(got, want) || result.UncheckedValues != 0 ||
+		result.DroppedValues != 0 {
+		t.Errorf("parsed %q (%+v), want %q with nothing counted", got, result, want)
+	}
+}
+
 // TestStateRefused: a workspace state SwiftPM discards is malformed, and one outside the forms
 // this table reads is formUnsupported.
 func TestStateRefused(t *testing.T) {
