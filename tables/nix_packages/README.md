@@ -44,7 +44,7 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 {
   "auto_table_construction": {
     "nix_env_members": {
-      "query": "SELECT env.path AS env_path, member.path AS member_path, member.registrationTime AS registration_time FROM Refs JOIN ValidPaths env ON env.id = Refs.referrer JOIN ValidPaths member ON member.id = Refs.reference WHERE env.path LIKE '%-profile' OR env.path LIKE '%-user-environment' OR env.path LIKE '%-system-path' OR env.path LIKE '%-home-manager-path'",
+      "query": "SELECT env.path AS env_path, member.path AS member_path, member.registrationTime AS registration_time FROM Refs JOIN ValidPaths env ON env.id = Refs.referrer JOIN ValidPaths member ON member.id = Refs.reference WHERE env.path LIKE '/nix/store/%' AND substr(env.path, 45) IN ('profile', 'user-environment', 'system-path', 'home-manager-path') AND substr(env.path, 44, 1) = '-'",
       "path": "/nix/var/nix/db/db.sqlite",
       "columns": ["env_path", "member_path", "registration_time"],
       "platform": "posix"
