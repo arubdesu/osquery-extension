@@ -370,29 +370,40 @@ func numberOverflows(data []byte) bool {
 	return false
 }
 
-// numberOverflowsDouble reports whether a JSON number's magnitude exceeds the largest double.
-// The number is 0.<significant digits> x 10^scale, where scale is its integer digits, leading
-// zeros left out, or minus the zeros that lead its fraction when it has none, plus its exponent.
-// It overflows for a scale above 309 and fits for one below, so only a number of scale 309 is
-// parsed, rewritten with that exponent, since strconv.ParseFloat stops reading an exponent past
-// five digits and would read 0.<10,000 zeros>1e100000 as a small number.
+// numberOverflowsDouble reports whether a JSON number's magnitude exceeds the largest double. It
+// overflows for a scale above 309 and fits for one below, so only a number of scale 309 is
+// parsed.
 func numberOverflowsDouble(number []byte) bool {
+	integer, fraction, scale, zero := decimalParts(number)
+	switch {
+	case zero || scale < 309:
+		return false
+	case scale > 309:
+		return true
+	}
+	return math.IsInf(decimalMagnitude(integer, fraction, scale), 0)
+}
+
+// decimalParts splits a JSON number into 0.<integer><fraction> x 10^scale, where scale is its
+// integer digits, leading zeros left out, or minus the zeros that lead its fraction when it has
+// none, plus its exponent, and reports whether it is zero. The slices are parts of number, so
+// nothing is copied. The exponent is capped far above any scale a capped file can reach.
+func decimalParts(number []byte) (integer, fraction []byte, scale int64, zero bool) {
 	mantissa, exponent := number, []byte(nil)
 	if cut := bytes.IndexAny(number, "eE"); cut >= 0 {
 		mantissa, exponent = number[:cut], number[cut+1:]
 	}
-	integer, fraction, _ := bytes.Cut(bytes.TrimPrefix(mantissa, []byte("-")), []byte("."))
+	integer, fraction, _ = bytes.Cut(bytes.TrimPrefix(mantissa, []byte("-")), []byte("."))
 	integer = bytes.TrimLeft(integer, "0")
-	scale := int64(len(integer))
+	scale = int64(len(integer))
 	if scale == 0 {
 		trimmed := bytes.TrimLeft(fraction, "0")
 		if len(trimmed) == 0 {
-			return false
+			return nil, nil, 0, true
 		}
 		scale = -int64(len(fraction) - len(trimmed))
 		fraction = trimmed
 	}
-	// The exponent is capped far above any scale a capped file can reach.
 	power, negative := int64(0), false
 	for _, char := range exponent {
 		switch {
@@ -405,24 +416,31 @@ func numberOverflowsDouble(number []byte) bool {
 	if negative {
 		power = -power
 	}
-	switch scale += power; {
-	case scale < 309:
-		return false
-	case scale > 309:
-		return true
-	}
-	// 800 significant digits decide the rounding as strconv reads them, and a nonzero digit past
-	// them is kept as a final 1, so the digits that remain cannot round the value down.
-	digits := append(append([]byte("0."), integer...), fraction...)
-	if len(digits) > 802 {
-		rest := digits[802:]
-		digits = digits[:802]
-		if len(bytes.Trim(rest, "0")) > 0 {
-			digits = append(digits, '1')
+	return integer, fraction, scale + power, false
+}
+
+// decimalMagnitude is the double strtod rounds 0.<integer><fraction> x 10^scale to, for a scale
+// a double can reach. The number is rewritten with that scale as its exponent, since
+// strconv.ParseFloat stops reading an exponent past five digits and would read
+// 0.<10,000 zeros>1e100000 as a small number. 800 significant digits decide the rounding as
+// strconv reads them, and a nonzero digit past them is kept as a final 1, so the digits that
+// remain cannot round the value down, and the parse costs the same for any number of digits.
+func decimalMagnitude(integer, fraction []byte, scale int64) float64 {
+	const kept = 800
+	digits := append(make([]byte, 0, kept+3), "0."...)
+	sticky := false
+	for _, part := range [][]byte{integer, fraction} {
+		if room := kept + 2 - len(digits); len(part) > room {
+			sticky = sticky || len(bytes.Trim(part[room:], "0")) > 0
+			part = part[:room]
 		}
+		digits = append(digits, part...)
 	}
-	value, _ := strconv.ParseFloat(string(digits)+"e309", 64)
-	return math.IsInf(value, 0)
+	if sticky {
+		digits = append(digits, '1')
+	}
+	value, _ := strconv.ParseFloat(string(digits)+"e"+strconv.FormatInt(scale, 10), 64)
+	return value
 }
 
 // loneSurrogate reports whether data has a `\u` escape of an unpaired UTF-16 surrogate: a high

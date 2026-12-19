@@ -110,6 +110,10 @@ func TestParseLockVersions(t *testing.T) {
 		// get<int> wraps an integer outside 32 bits, so 2^32+7 and -(2^32)+7 read as 7.
 		`4294967303`: "unmodeled", `-4294967289`: "unmodeled", `2147483647`: "unsupported",
 		`-2147483648`: "unsupported",
+		// strtod reads every digit and exponent digit, so these are 0, 7, 7 and 7.
+		`7` + strings.Repeat("0", 10000) + `e-100000`: "unsupported", `0.` + strings.Repeat("0", 99999) + `7e100000`: "ok",
+		`7` + strings.Repeat("0", 100000) + `e-100000`: "ok", `0.` + strings.Repeat("0", 1000) + `7e1001`: "ok",
+		`0.99999999999999999e1`: "unsupported", `6.99999999999999999`: "ok", `7e-0000000000000000000000000001`: "unsupported",
 	} {
 		document := `{` + body + `}`
 		if version != "" {
@@ -126,7 +130,7 @@ func TestParseLockVersions(t *testing.T) {
 			got = "unmodeled"
 		}
 		if got != want {
-			t.Errorf("version %q: got %s, want %s", version, got, want)
+			t.Errorf("version %.60q: got %s, want %s", version, got, want)
 		}
 	}
 }

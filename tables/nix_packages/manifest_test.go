@@ -87,13 +87,15 @@ func TestParseManifestVersions1And2(t *testing.T) {
 }
 
 // TestParseManifestFractionalVersion: json.value("version", 0) converts a double with get<int>,
-// which truncates it toward zero, so 2.0, 2.9 and 20e-1 are read as version 2.
+// which truncates it toward zero, so 2.0, 2.9, 20e-1 and the long forms strtod reads as 2 are
+// read as version 2.
 func TestParseManifestFractionalVersion(t *testing.T) {
-	for _, version := range []string{"2.0", "2.9", "20e-1"} {
+	for _, version := range []string{"2.0", "2.9", "20e-1", "0." + strings.Repeat("0", 99999) + "2e100000",
+		"2" + strings.Repeat("0", 100000) + "e-100000"} {
 		data := `{"version":` + version + `,"elements":[` + element([]string{ripgrepPath}, "") + `]}`
 		result := parseManifest([]byte(data), testStore)
 		if len(result.Entries) != 1 || result.VersionUnmodeled || result.Entries[0].FormatVersion != "2" {
-			t.Errorf("version %s: %+v", version, result)
+			t.Errorf("version %.60s: %+v", version, result)
 		}
 	}
 }
@@ -107,6 +109,7 @@ func TestParseManifestRefusals(t *testing.T) {
 		"version string":             {`{"version":"3"}`, "malformed"},
 		"version float past 32 bits": {`{"version":3e10}`, "version_unmodeled"},
 		"version float 0.9":          {`{"version":0.9}`, "unsupported"},
+		"version long exponent":      {`{"version":3` + strings.Repeat("0", 10000) + `e-100000,"elements":[]}`, "unsupported"},
 		"not json":                   {`{"version":3`, "malformed"},
 		"element not object":         {`{"version":3,"elements":{"a":1}}`, "malformed"},
 		"no active":                  {`{"version":3,"elements":{"a":{"storePaths":[]}}}`, "malformed"},

@@ -868,10 +868,11 @@ const (
 // conversion is defined. A boolean, a double whose truncation does not fit in 32 bits, and an
 // integer outside 32 bits, which the conversion wraps, are unmodeled.
 func versionForm(raw json.RawMessage, want int64) (versionKind, int64) {
-	text := string(bytes.TrimSpace(raw))
+	trimmed := bytes.TrimSpace(raw)
+	text := string(trimmed)
 	value, fits := int32Value(text)
 	if !fits {
-		value, fits = truncatedInt32(text)
+		value, fits = truncatedInt32(trimmed)
 	}
 	switch {
 	case text == "":
@@ -901,19 +902,27 @@ func int32Value(text string) (int64, bool) {
 }
 
 // truncatedInt32 is the value static_cast<int> gives a JSON number written with a fraction or an
-// exponent, which nlohmann::json parses with strtod into a double, and reports whether it is one
-// whose truncation toward zero fits in 32 bits. strconv.ParseFloat rounds as strtod does, and a
-// number so small it rounds to zero is zero, as strtod gives. A number too large for a double is
-// refused before this, by classifyJSON.
-func truncatedInt32(text string) (int64, bool) {
-	if !jsonFractionRe.MatchString(text) {
+// exponent, which nlohmann::json's lexer (detail/input/lexer.hpp, v3.12.0) parses with strtod
+// into a double, and reports whether it is one whose truncation toward zero fits in 32 bits.
+// A number below 0.1 in magnitude, which strtod cannot round up to 1, truncates to zero, and one
+// of 10^10 or more is outside 32 bits, so neither is parsed. Any other is parsed by
+// decimalMagnitude, whose cost does not grow with the length of its digits or exponent. A number
+// too large for a double is refused before this, by classifyJSON.
+func truncatedInt32(number []byte) (int64, bool) {
+	if !jsonFractionRe.Match(number) {
 		return 0, false
 	}
-	number, err := strconv.ParseFloat(text, 64)
-	if err != nil && !(errors.Is(err, strconv.ErrRange) && number == 0) {
+	integer, fraction, scale, zero := decimalParts(number)
+	switch {
+	case zero || scale < 0:
+		return 0, true
+	case scale > 10:
 		return 0, false
 	}
-	truncated := math.Trunc(number)
+	truncated := math.Trunc(decimalMagnitude(integer, fraction, scale))
+	if number[0] == '-' {
+		truncated = -truncated
+	}
 	if truncated < math.MinInt32 || truncated > math.MaxInt32 {
 		return 0, false
 	}
