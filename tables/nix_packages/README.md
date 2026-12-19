@@ -26,7 +26,7 @@ The profiles in `/nix/var/nix/profiles` and `system-profiles` include `default` 
 
 Not read:
 
-- `manifest.nix`, the manifest of a profile `nix-env` manages, which is a Nix expression. Such a profile has a generation row and a `nix_manifest_nix_unmodeled` row instead of package rows, whether `manifest.nix` is a file or the symbolic link `nix-env` writes, which is checked and not followed. A generation with neither manifest, such as a home-manager generation, has a generation row only.
+- `manifest.nix`, the manifest of a profile `nix-env` manages, which is a Nix expression. Such a profile has a generation row and a `nix_manifest_nix_unmodeled` row instead of package rows, whether `manifest.nix` is a file or the symbolic link `nix-env` writes, which is checked and not followed. A generation with neither manifest, such as a home-manager generation or one whose store path is a file, has a generation row only.
 - The trees with no manifest: nix-darwin and NixOS `sw`, home-manager's `home-path`, and nix-darwin's `/etc/profiles/per-user/<user>`.
 - A profiles directory set through `$XDG_STATE_HOME` or `$NIX_STATE_HOME`, which are the user's environment and which the table cannot see.
 

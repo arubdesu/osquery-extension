@@ -386,6 +386,10 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
 		return nil
+	case fsscan.IsNotDirectory(err):
+		// The store path is a file, so it has no manifest.json or manifest.nix, which
+		// std::filesystem::exists in src/nix/profile.cc reports as absent.
+		return nil
 	case class == fsscan.ClassRefusedPath:
 		return note(projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, manifestFile)
 	case err != nil:

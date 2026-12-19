@@ -788,3 +788,20 @@ func TestPerUserPathWrittenAnotherWay(t *testing.T) {
 		}
 	}
 }
+
+// TestGenerationThatIsAStoreFile: a generation naming a store path that is a file has no
+// manifest, so it has a generation row only, not a refused symbolic link warning.
+func TestGenerationThatIsAStoreFile(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	storePath := filepath.Join(storeDir, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-single-file-1.0")
+	testutil.WriteFile(t, storePath, "data")
+	symlink(t, storePath, filepath.Join(dir, "profile-1-link"))
+	symlink(t, "profile-1-link", filepath.Join(dir, "profile"))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["scan_complete"] != "1" || len(warnings(rows)) != 0 {
+		t.Errorf("rows = %v", rows)
+	}
+}
