@@ -35,7 +35,9 @@ func buildGo(t *testing.T, modulePath, goarch, output string, extra ...string) s
 	build := exec.Command(goCommand, "build", "-o", output, ".")
 	build.Dir = source
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOTOOLCHAIN=local",
-		"GOFLAGS=", "GOOS="+runtime.GOOS, "GOARCH="+goarch)
+		"GOFLAGS=", "GOOS="+runtime.GOOS, "GOARCH="+goarch, "GOEXPERIMENT=")
+	// GOEXPERIMENT is cleared, since the linker appends a non-default experiment to the
+	// binary's toolchain version and go env GOVERSION does not, and extra can set it again.
 	build.Env = append(build.Env, extra...)
 	// Bazel runs a test with no HOME, so the go command has no build cache. Its test temporary
 	// directory, which Bazel removes, stands in.
