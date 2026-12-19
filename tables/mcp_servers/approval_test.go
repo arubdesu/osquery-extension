@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1105,7 +1104,7 @@ func TestApprovalResolutionScalesWithSources(t *testing.T) {
 func TestAHomeRecordedAsAProjectReportsItsSettingsOnce(t *testing.T) {
 	home := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
-		`{"projects":{`+strconv.Quote(home)+`:{"hasTrustDialogAccepted":true}}}`)
+		`{"projects":{`+quotedKey(t, home)+`:{"hasTrustDialogAccepted":true}}}`)
 	testutil.WriteFile(t, filepath.Join(home, ".mcp.json"),
 		`{"mcpServers":{"srv":{"command":"npx","args":["x"]}}}`)
 	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{`)

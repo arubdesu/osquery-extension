@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,18 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
+
+// quotedKey encodes a path as a JSON string, for a project key in a JSON or TOML fixture.
+// strconv.Quote writes Go escapes such as \a and \x, which neither format accepts. Every escape
+// encoding/json writes (\", \\, \b, \f, \n, \r, \t and \uXXXX) is also a TOML basic-string escape.
+func quotedKey(t *testing.T, path string) string {
+	t.Helper()
+	encoded, err := json.Marshal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
 
 // serversOnly drops the diagnostic rows, so a test asserting on the servers found does not
 // also have to account for every note the fixture happens to raise.
@@ -786,7 +797,7 @@ func TestOneCancellationIsOneRow(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(project, ".mcp.json"),
 		`{"mcpServers":{"x":{"command":"npx","args":["pkg@1.0.0"]}}}`)
 	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
-		`{"projects":{`+strconv.Quote(project)+`:{}}}`)
+		`{"projects":{`+quotedKey(t, project)+`:{}}}`)
 	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
 	deadline := time.Now().Add(time.Hour)
 	counter := &errCounter{Context: context.Background()}
@@ -920,9 +931,9 @@ func TestParsedListFindingsSurviveCancellation(t *testing.T) {
 	home := t.TempDir()
 	outside := filepath.Join(filepath.Dir(home), "elsewhere")
 	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
-		`{"mcpServers":{"a":{"command":"npx"}},"projects":{`+strconv.Quote(outside)+`:{}}}`)
+		`{"mcpServers":{"a":{"command":"npx"}},"projects":{`+quotedKey(t, outside)+`:{}}}`)
 	testutil.WriteFile(t, filepath.Join(home, ".codex", "config.toml"),
-		"[mcp_servers.b]\ncommand = \"npx\"\n\n[projects."+strconv.Quote(outside+"2")+
+		"[mcp_servers.b]\ncommand = \"npx\"\n\n[projects."+quotedKey(t, outside+"2")+
 			"]\ntrust_level = \"trusted\"\n")
 	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
 	bothRead := func(rows []Server) bool {
@@ -968,7 +979,7 @@ func TestTheMainCodexConfigIsReadOnce(t *testing.T) {
 	home := t.TempDir()
 	config := filepath.Join(home, ".codex", "config.toml")
 	outside := filepath.Join(filepath.Dir(home), "elsewhere")
-	later := "[mcp_servers.later]\ncommand = \"npx\"\n\n[projects." + strconv.Quote(outside) +
+	later := "[mcp_servers.later]\ncommand = \"npx\"\n\n[projects." + quotedKey(t, outside) +
 		"]\ntrust_level = \"trusted\"\n"
 	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
 	deadline := time.Now().Add(time.Hour)
@@ -1005,7 +1016,7 @@ func TestACancellationDuringTheLastProjectReadIsReported(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(project, ".codex", "config.toml"),
 		"[mcp_servers.x]\ncommand = \"npx\"\n")
 	testutil.WriteFile(t, filepath.Join(home, ".codex", "config.toml"),
-		"[projects."+strconv.Quote(project)+"]\ntrust_level = \"trusted\"\n")
+		"[projects."+quotedKey(t, project)+"]\ntrust_level = \"trusted\"\n")
 	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
 	deadline := time.Now().Add(time.Hour)
 	counter := &errCounter{Context: context.Background()}
