@@ -485,6 +485,39 @@ func TestAnUndecidedHomeKeepsTheSettingsThatAgree(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeReportsEachFinding: the undecided home and each home's own finding about its
+// config.json are all reported, so an allow-plugins both homes leave unusable is named even when
+// vendor-dir differs between them, and two homes' different findings are both kept.
+func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home, project := projectWith(t, map[string]string{manifestFile: `{"config":{"vendor-dir":"vendor"}}`,
+		lockFile: lockWith(installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
+		`{"config":{"vendor-dir":"a","allow-plugins":["bad"]}}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile),
+		`{"config":{"vendor-dir":"b","allow-plugins":["bad"]}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) ||
+		!hasWarning(rows, homeConfigFile, warnHomeUndecided) {
+		t.Errorf("differing vendor-dir: warnings = %v", warnings(rows))
+	}
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile),
+		`{"config":{}}`+strings.Repeat(" ", maxSettingsSize))
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	blamed := 0
+	for _, r := range rows {
+		if r["project_path"] == project && strings.HasPrefix(r["warning"], homeConfigFile+": ") {
+			blamed++
+		}
+	}
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || blamed != 2 {
+		t.Errorf("two findings: warnings = %v", warnings(rows))
+	}
+}
+
 // TestADecidedComposerHomeListsOnlyItself: with /etc/xdg a directory and .config/composer present,
 // Composer uses .config/composer and never loads a leftover .composer, so only the first is listed.
 func TestADecidedComposerHomeListsOnlyItself(t *testing.T) {

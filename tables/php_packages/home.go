@@ -150,11 +150,13 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		dotLayer, dotFindings := projectLayerOf(dot)
 		var agree bool
 		state.layer, agree = agreeingLayer(xdgLayer, dotLayer)
-		if agree {
-			state.findings = append(xdgFindings, dotFindings...)
-		} else {
+		// A setting that differs is unknown because of the undecided home, and one that agrees
+		// can still be unknown because of either home's own finding, so each is kept.
+		if !agree {
 			state.findings = []projectscan.Warning{{Code: warnHomeUndecided}}
 		}
+		state.findings = append(state.findings, xdgFindings...)
+		state.findings = append(state.findings, dotFindings...)
 	}
 	return state
 }
@@ -335,10 +337,10 @@ func globalRows(scope projectscan.HomeScope, dir composerHome, path string) []ro
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
 	report := newReporter(path)
 	if dir.configFinding != nil {
-		report.settingsFindings[homeConfigFile] = *dir.configFinding
+		report.note(homeConfigFile, *dir.configFinding)
 	}
 	if dir.manifestFinding != nil {
-		report.settingsFindings[manifestFile] = *dir.manifestFinding
+		report.note(manifestFile, *dir.manifestFinding)
 	}
 	allow := settings.allow
 	if !dir.manifestPresent {

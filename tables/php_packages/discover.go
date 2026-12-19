@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path/filepath"
+	"slices"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -110,7 +111,7 @@ func projectRows(states homeStates) func(projectscan.ProjectScope, []parseResult
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		report := newReporter("")
 		for _, finding := range state.findings {
-			report.settingsFindings[homeConfigFile] = finding
+			report.note(homeConfigFile, finding)
 		}
 		project := settingsLayer{}
 		switch {
@@ -118,7 +119,7 @@ func projectRows(states homeStates) func(projectscan.ProjectScope, []parseResult
 			project = manifest.Settings
 			if project.unparsed || project.vendor.state == layerUnknown ||
 				project.allow.state == layerUnknown {
-				report.settingsFindings[manifestFile] = projectscan.Warning{Code: warnSettingsUnusable}
+				report.note(manifestFile, projectscan.Warning{Code: warnSettingsUnusable})
 			}
 		case manifest.Noted:
 			// The scan reported why composer.json was not read.
@@ -155,32 +156,42 @@ func projectRows(states homeStates) func(projectscan.ProjectScope, []parseResult
 }
 
 // reporter gathers the rows of one project or Composer home, and reports a settings file's
-// finding once, beside the first value it made unknown.
+// findings once, beside the first value they made unknown.
 type reporter struct {
 	// path is the ProjectPath of a Composer home's rows, and empty for a project's, which the
 	// scan sets.
 	path             string
 	rows             []row
-	settingsFindings map[string]projectscan.Warning
+	settingsFindings map[string][]projectscan.Warning
 	reported         map[string]bool
 }
 
 // newReporter returns a reporter for rows with the ProjectPath path.
 func newReporter(path string) *reporter {
-	return &reporter{path: path, settingsFindings: map[string]projectscan.Warning{},
+	return &reporter{path: path, settingsFindings: map[string][]projectscan.Warning{},
 		reported: map[string]bool{}}
 }
 
-// blame reports the finding about the settings file that made a value unknown, once. A file
+// note records a finding about a settings file, once, for blame to report. A file can have more
+// than one, such as a config.json from each of two Composer homes.
+func (report *reporter) note(file string, finding projectscan.Warning) {
+	if !slices.Contains(report.settingsFindings[file], finding) {
+		report.settingsFindings[file] = append(report.settingsFindings[file], finding)
+	}
+}
+
+// blame reports the findings about the settings file that made a value unknown, once. A file
 // with no finding of its own, such as a composer.json the scan already reported, adds no row.
 func (report *reporter) blame(file string) {
-	finding, found := report.settingsFindings[file]
-	if file == "" || !found || report.reported[file] {
+	findings := report.settingsFindings[file]
+	if file == "" || len(findings) == 0 || report.reported[file] {
 		return
 	}
 	report.reported[file] = true
-	report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: file,
-		Warning: finding})
+	for _, finding := range findings {
+		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: file,
+			Warning: finding})
+	}
 }
 
 // entries lists a lock file's or install record's packages, with plugin_allowed decided on each
