@@ -14,7 +14,9 @@ import (
 // top-level pins array, each pin with identity, kind (localSourceControl, remoteSourceControl or
 // registry), location, optional originalLocation and state (optional version, branch and
 // revision), and version 3 adds an optional originHash. Two pins with one identity, compared
-// without regard to case, are refused.
+// without regard to case, are refused. A version 1 pin's identity comes from its location after
+// mirrors are applied (ResolvedPackage's V1.Pin initializer), so two version 1 pins with one
+// identity derived from the recorded locations are not read.
 
 // The kinds a version 2 or 3 pin and a workspace state's package reference record, as SwiftPM
 // writes them.
@@ -87,6 +89,11 @@ func parseResolved(data []byte) parseResult {
 		}
 		if _, duplicate := seen[identityKey]; duplicate {
 			failure = errMalformed
+			if version == 1 {
+				// SwiftPM derives a version 1 identity from the location a mirror gives, which
+				// this table does not read, so two pins may be distinct to SwiftPM.
+				failure = errUnsupported
+			}
 			return false
 		}
 		seen[identityKey] = struct{}{}

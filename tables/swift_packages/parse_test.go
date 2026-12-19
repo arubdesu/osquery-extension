@@ -219,10 +219,10 @@ func TestResolvedRefused(t *testing.T) {
 			`,"state":{"revision":"`+revisionA+`"}`)), parseResult{Malformed: true}},
 		"version 1 with no revision": {`{"object":{"pins":[{"repositoryURL":"https://a/b",` +
 			`"state":{"version":"1.0.0"}}]},"version":1}`, parseResult{Malformed: true}},
-		"version 1 with one identity twice": {`{"object":{"pins":[` +
+		"version 1 with one identity twice, which a mirror may make distinct": {`{"object":{"pins":[` +
 			`{"repositoryURL":"https://a/b","state":{"revision":"` + revisionA + `"}},` +
 			`{"repositoryURL":"https://c/B.git","state":{"revision":"` + revisionA + `"}}]},"version":1}`,
-			parseResult{Malformed: true}},
+			parseResult{FormUnsupported: true}},
 		"a trailing comma in an array": {`{"pins":[` + good + `,],"version":2}`,
 			parseResult{FormUnsupported: true}},
 		"a trailing comma in an object": {`{"pins":[` + good + `],"version":2 , }`,
