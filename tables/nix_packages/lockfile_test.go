@@ -1042,6 +1042,20 @@ func TestSyntaxErrorLineAllocation(t *testing.T) {
 	}
 }
 
+// TestSyntaxErrorLinePastScannerDepth: a malformed document nested deeper than encoding/json's
+// scanner reads reports no line in either reader, since the scanner stops at its depth limit and
+// not at the lone surrogate on a later line that makes the document malformed.
+func TestSyntaxErrorLinePastScannerDepth(t *testing.T) {
+	deep := strings.Repeat("[", jsonScannerDepth+1) + strings.Repeat("]", jsonScannerDepth+1)
+	tail := ",\n\"y\":\"\\ud800\"}"
+	lock := parseLock([]byte(`{"version":7,"root":"root","nodes":{"root":{}},"x":` + deep + tail))
+	manifest := parseManifest([]byte(`{"version":2,"elements":[],"x":`+deep+tail), testStore)
+	if !lock.Malformed || lock.ErrorLine != 0 || !manifest.Malformed || manifest.ErrorLine != 0 {
+		t.Errorf("flake.lock malformed %v line %d, manifest.json malformed %v line %d, want malformed with no line",
+			lock.Malformed, lock.ErrorLine, manifest.Malformed, manifest.ErrorLine)
+	}
+}
+
 // TestJSONItemCount: whitespace the JSON grammar allows around `:` and `,` does not count a
 // member twice, so the slices and maps sized by the count stay the size of the document.
 func TestJSONItemCount(t *testing.T) {

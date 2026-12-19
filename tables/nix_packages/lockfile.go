@@ -1147,8 +1147,14 @@ func jsonValueEnd(raw json.RawMessage, start int) int {
 
 // syntaxErrorLine is the line of the first JSON syntax error in data, or 0. Unmarshal checks the
 // syntax before it decodes, and a RawMessage keeps the bytes without building values, so a valid
-// document, such as one with a lone surrogate escape, costs one copy rather than a value tree.
+// document, such as one with a lone surrogate escape, costs one copy rather than a value tree. A
+// document nested deeper than encoding/json's scanner reads has no line, since the scanner stops
+// at its depth limit, which is not an error nlohmann::json makes, and does not reach the error
+// that made the document malformed.
 func syntaxErrorLine(data []byte) int {
+	if jsonDeeperThan(data, jsonScannerDepth) {
+		return 0
+	}
 	var syntaxErr *json.SyntaxError
 	if !errors.As(json.Unmarshal(data, new(json.RawMessage)), &syntaxErr) {
 		return 0
