@@ -570,7 +570,8 @@ func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool
 			return inputModel{}, false
 		}
 	case typeIndirect:
-		if !flakeIDRe.MatchString(values["id"]) || (hasRef && hasRev) {
+		// IndirectInputScheme in indirect.cc accepts a ref and a revision together, unlike a forge.
+		if !flakeIDRe.MatchString(values["id"]) {
 			return inputModel{}, false
 		}
 	}

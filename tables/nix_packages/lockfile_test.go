@@ -530,3 +530,16 @@ func TestParseLockInfoSuppliesType(t *testing.T) {
 		}
 	}
 }
+
+// TestParseLockIndirectRefAndRev: an indirect original with both a ref and a revision, which
+// IndirectInputScheme accepts and writes as flake:<id>/<ref>/<rev>, is listed.
+func TestParseLockIndirectRefAndRev(t *testing.T) {
+	node := githubNode("NixOS", "nixpkgs", "", "")
+	cut := strings.Index(node, `"original":`)
+	node = node[:cut] + `"original":{"id":"nixpkgs","ref":"nixos-unstable","rev":"` + revA + `","type":"indirect"}}`
+	result := parseLock([]byte(lockWith(`"nixpkgs":"a"`, `"a":`+node)))
+	if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 ||
+		result.Entries[0].Ref != "nixos-unstable" || result.Entries[0].Rev != revA {
+		t.Errorf("%+v, want one listed input", result)
+	}
+}
