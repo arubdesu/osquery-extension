@@ -168,12 +168,11 @@ func TestParseLockEmptyForms(t *testing.T) {
 	}
 }
 
-// TestParseLockUnmodeledFiles: a byte order mark, a surrogate escape, deep nesting and inputs that
-// are neither an object nor an array leave the whole file unread.
+// TestParseLockUnmodeledFiles: a byte order mark, deep nesting and inputs that are neither an
+// object nor an array leave the whole file unread.
 func TestParseLockUnmodeledFiles(t *testing.T) {
 	for name, document := range map[string]string{
 		"byte order mark": "\xef\xbb\xbf" + lockWith(""),
-		"surrogate":       "{\"version\":7,\"root\":\"\\ud83d\\ude00\",\"nodes\":{}}",
 		"deep":            `{"version":7,"root":"root","nodes":{},"x":` + strings.Repeat("[", maxJSONDepth) + strings.Repeat("]", maxJSONDepth) + `}`,
 		"inputs a string": `{"version":7,"root":"root","nodes":{"root":{"inputs":"a"}}}`,
 	} {
@@ -547,7 +546,8 @@ func TestParseLockIndirectRefAndRev(t *testing.T) {
 }
 
 // TestParseLockLoneSurrogate: nlohmann::json refuses an unpaired surrogate escape, so the file is
-// malformed, and a paired one stays unmodeled.
+// malformed, and a paired one, which encoding/json and nlohmann::json decode to the same code
+// point, is read.
 func TestParseLockLoneSurrogate(t *testing.T) {
 	lock := lockWith(`"a":"a"`, `"a":`+githubNode("o", "r", "", ""))
 	for _, escape := range []string{`\ud800`, `\udc00`, `\ud800\u0041`, `\uDBFFx`, `\ude00\ud83d`} {
@@ -555,8 +555,11 @@ func TestParseLockLoneSurrogate(t *testing.T) {
 			t.Errorf("%s: %+v, want malformed", escape, result)
 		}
 	}
-	if result := parseLock([]byte(`{"extra":"\ud83d\ude00",` + lock[1:])); result.Malformed || !result.Unmodeled {
-		t.Errorf("paired: %+v, want unmodeled", result)
+	for _, paired := range []string{`\ud83d\ude00`, `\uD800\uDC00`, `\\\ud83d\ude00`} {
+		if result := parseLock([]byte(`{"extra":"` + paired + `",` + lock[1:])); result.Malformed ||
+			result.Unmodeled || len(result.Entries) != 1 {
+			t.Errorf("paired %s: %+v, want one listed input", paired, result)
+		}
 	}
 }
 

@@ -96,7 +96,7 @@ Every rule is taken from Nix 2.36.1.
 | `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, an unpaired UTF-16 surrogate escape, a number anywhere in it that overflows a double, which nlohmann::json refuses, no root, no `locked` or `original`, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
 | `nix_lockfile_version_unsupported` | a version outside 5 to 7 |
 | `nix_lockfile_version_unmodeled` | version 5 or 6, or a version that is not written as an integer that fits in 32 bits |
-| `nix_lockfile_unmodeled` | a byte order mark, a paired UTF-16 surrogate escape, nesting deeper than 16, or `inputs` that is neither null, an object nor an array |
+| `nix_lockfile_unmodeled` | a byte order mark, nesting deeper than 16, or `inputs` that is neither null, an object nor an array |
 | `values_unchecked` | inputs outside the modeled subset, withheld |
 | `entries_dropped` | names that are outside their form or contain a credential format, and generations whose store path contains one, withheld |
 | `values_dropped` | values left out of listed rows |

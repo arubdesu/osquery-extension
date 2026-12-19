@@ -267,8 +267,9 @@ const (
 	// unpaired surrogate escape, or a number that overflows a double.
 	jsonMalformed
 	// jsonUnmodeled is a document whose reading by nlohmann::json this table does not model: one
-	// that starts with a byte order mark, or that escapes a UTF-16 surrogate pair, which Go's decoder
-	// and nlohmann::json read differently, or one nested deeper than maxJSONDepth.
+	// that starts with a byte order mark, or one nested deeper than maxJSONDepth. A paired
+	// surrogate escape is modeled, since encoding/json and nlohmann::json both decode it to the
+	// code point it encodes.
 	jsonUnmodeled
 )
 
@@ -278,11 +279,10 @@ func classifyJSON(data []byte) jsonForm {
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
 		return jsonUnmodeled
 	}
-	surrogate, lone := surrogateEscape(data)
-	if lone {
+	if loneSurrogate(data) {
 		return jsonMalformed
 	}
-	if surrogate || jsonTooDeep(data) {
+	if jsonTooDeep(data) {
 		return jsonUnmodeled
 	}
 	if !utf8.Valid(data) {
@@ -384,31 +384,30 @@ func numberOverflowsDouble(number []byte) bool {
 	return math.IsInf(value, 0)
 }
 
-// surrogateEscape reports whether data has a `\u` escape of a UTF-16 surrogate, U+D800 to
-// U+DFFF, and whether one of them is unpaired: a high surrogate not followed at once by a `\u`
-// escape of a low one, or a low surrogate with no high one before it. nlohmann::json's lexer
-// refuses an unpaired surrogate (detail/input/lexer.hpp, v3.12.0). It may report one outside a
-// string too, in a document that is then not JSON at all.
-func surrogateEscape(data []byte) (surrogate, lone bool) {
+// loneSurrogate reports whether data has a `\u` escape of an unpaired UTF-16 surrogate: a high
+// surrogate, U+D800 to U+DBFF, not followed at once by a `\u` escape of a low one, U+DC00 to
+// U+DFFF, or a low surrogate with no high one before it. nlohmann::json's lexer refuses an
+// unpaired surrogate (detail/input/lexer.hpp, v3.12.0), and encoding/json replaces it with
+// U+FFFD. It may report one outside a string too, in a document that is then not JSON at all.
+func loneSurrogate(data []byte) bool {
 	for index := 0; index+5 < len(data); index++ {
 		if data[index] != '\\' {
 			continue
 		}
 		switch surrogateAt(data, index) {
 		case highSurrogate:
-			surrogate = true
 			if surrogateAt(data, index+6) != lowSurrogate {
-				return true, true
+				return true
 			}
 			index += 11
 			continue
 		case lowSurrogate:
-			return true, true
+			return true
 		}
 		// The escaped character is skipped, so `\\u` is not read as an escape.
 		index++
 	}
-	return surrogate, false
+	return false
 }
 
 // Kinds of `\u` escape surrogateAt reports.
