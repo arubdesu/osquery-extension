@@ -858,26 +858,31 @@ func TestALinkedHomeComposerJSONMakesTheHomeOpaque(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege on Windows")
 	}
-	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":true}}`,
-		lockFile: lockWith(installersEntry, monologEntry)})
-	composerHome := filepath.Join(home, dotComposerDir)
-	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
-		installedWith(nil, installersEntry))
-	target := filepath.Join(home, "dotfiles", manifestFile)
-	testutil.WriteFile(t, target, `{"config":{"allow-plugins":true}}`)
-	testutil.WriteFile(t, filepath.Join(home, "dotfiles", authFile), `{`)
-	if err := os.Symlink(target, filepath.Join(composerHome, manifestFile)); err != nil {
-		t.Fatal(err)
-	}
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
-		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
-		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
-	if got := packages(rows); !reflect.DeepEqual(got, want) {
-		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
-	}
-	if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, installedOtherFile, warnVendorDirUnread) {
-		t.Errorf("warnings = %v", warnings(rows))
+	// The second target has a pattern the table does not model, so the home's composer.json also
+	// has a finding, and the auth.json beside its target is still reported.
+	for _, targetSettings := range []string{`{"config":{"allow-plugins":true}}`,
+		`{"config":{"allow-plugins":{"vendor/caf\u00e9":true,"composer/installers":true}}}`} {
+		home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":true}}`,
+			lockFile: lockWith(installersEntry, monologEntry)})
+		composerHome := filepath.Join(home, dotComposerDir)
+		testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+			installedWith(nil, installersEntry))
+		target := filepath.Join(home, "dotfiles", manifestFile)
+		testutil.WriteFile(t, target, targetSettings)
+		testutil.WriteFile(t, filepath.Join(home, "dotfiles", authFile), `{`)
+		if err := os.Symlink(target, filepath.Join(composerHome, manifestFile)); err != nil {
+			t.Fatal(err)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
+			"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+			"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+		if got := packages(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: packages = %v, warnings %v", targetSettings, got, warnings(rows))
+		}
+		if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, installedOtherFile, warnVendorDirUnread) {
+			t.Errorf("%s: warnings = %v", targetSettings, warnings(rows))
+		}
 	}
 }
 

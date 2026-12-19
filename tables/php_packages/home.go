@@ -428,7 +428,7 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 	// (Factory.php:505-510). The target's directory is not looked at, and the home is unsure,
 	// as for the home's own auth.json. That auth.json's non-credential keys are
 	// filtered out, so it cannot move the vendor-dir.
-	dir.auth = ownAuth || dir.manifestPresent && dir.manifestFinding == nil && manifestLinked(home, rel)
+	dir.auth = ownAuth || dir.manifestPresent && manifestLinked(home, rel)
 	if dir.auth {
 		// The vendor-dir config.json gives, or the default, is still followed, so the install
 		// record there is listed, and php_vendor_dir_unread is reported when there is none and
