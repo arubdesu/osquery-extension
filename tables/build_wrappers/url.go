@@ -223,8 +223,9 @@ func lastSegmentStart(path string) int {
 
 // userinfoLike reports whether text has user information anywhere in it, by a conservative rule
 // that may report user information where there is none and never misses it: an @ in what follows
-// any :// up to the next /, ? or #, which is the user information of the URL or of a URL inside
-// its path, query or fragment, or an @ after a : that has text before it, both in one part
+// any // up to the next /, ? or #, which is the user information of the URL or of a URL inside
+// its path, query or fragment, with or without a scheme, as a network-path reference such as
+// //user@host has one, or an @ after a : that has text before it, both in one part
 // between /, ?, # and line breaks, as user:password@host has. Those are the only separators,
 // because user information can contain every other character java.net.URI accepts in a query,
 // including , ; & = + and $, so user:pa;ss@host and a=1,user:pass@host are user information. A
@@ -232,7 +233,7 @@ func lastSegmentStart(path string) int {
 // host whichever reader runs.
 func userinfoLike(text string) bool {
 	for rest := text; ; {
-		_, after, found := strings.Cut(rest, "://")
+		_, after, found := strings.Cut(rest, "//")
 		if !found {
 			break
 		}

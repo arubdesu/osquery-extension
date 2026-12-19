@@ -724,15 +724,18 @@ func TestEscapedCredentials(t *testing.T) {
 	}
 }
 
-// TestNestedUserinfo: a URL with user information inside the query, the fragment or the path is
-// requested from the URL's own host as written, so its password is in the request, and the
-// credential column is 1 while the host and the name stay the outer URL's.
+// TestNestedUserinfo: a URL with user information inside the query, the fragment or the path,
+// with or without a scheme, is requested from the URL's own host as written, so its user
+// information is in the request, and the credential column is 1 while the host and the name stay
+// the outer URL's.
 func TestNestedUserinfo(t *testing.T) {
 	for name, suffix := range map[string]string{
 		"URL in the query":       "?next=https://user:pass@evil.example.com/x",
 		"escaped URL in a query": "?next=https%3A%2F%2Fuser%3Apass%40evil.example.com%2Fx",
 		"URL in the fragment":    "#https://user:pass@evil.example.com/x",
 		"bare user information":  "?next=user:pass@evil.example.com",
+		"network-path reference": "?next=//alice@mirror.example.com/x",
+		"escaped network path":   "?next=%2F%2Falice%40mirror.example.com%2Fx",
 	} {
 		gradle := parseGradle([]byte("distributionUrl=https://example.com/gradle-8.5-bin.zip" + suffix + "\n")).Value.entry
 		if !gradle.URLCredential || gradle.Host != "example.com" || gradle.Version != "8.5" {
