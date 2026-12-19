@@ -127,8 +127,9 @@ var (
 	pluginAPIRe        = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
 	sha256Re           = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	hostRe             = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
-	// scpRe is a git address in scp form, `user@host:path`, which git reads as ssh.
-	scpRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):[^/]`)
+	// scpRe is a git address in scp form, `user@host:path`, which git reads as ssh, with a path
+	// relative to the user's home or an absolute one starting with one `/`.
+	scpRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):/?[^/]`)
 )
 
 // credentialFree reports whether no value contains a known credential format.

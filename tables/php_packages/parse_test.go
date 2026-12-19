@@ -341,6 +341,7 @@ func TestLocate(t *testing.T) {
 		"a path credential": {`"dist":{"type":"path","url":"../ghp_` + strings.Repeat("a", 36) + `"}`, "local", "", false},
 		"an artifact":       {`"dist":{"type":"zip","url":"artifacts/x.zip"}`, "local", "", true},
 		"a git source":      {`"source":{"type":"git","url":"git@github.com:a/b.git","reference":"` + refA + `"}`, "git", "github.com", true},
+		"an absolute scp":   {`"source":{"type":"git","url":"git@git.corp.example.com:/srv/pkg.git","reference":"` + refA + `"}`, "git", "git.corp.example.com", true},
 		"an ssh source":     {`"source":{"type":"git","url":"ssh://git@git.corp.example.com:2222/a.git","reference":"` + refA + `"}`, "git", "git.corp.example.com:2222", true},
 		"an svn source":     {`"source":{"type":"svn","url":"https://svn.example.com/r","reference":"1"}`, "", "", false},
 		"an ftp dist":       {`"dist":{"type":"zip","url":"ftp://h.example.com/x.zip"}`, "", "", false},
