@@ -635,6 +635,23 @@ func TestParseLockInfo(t *testing.T) {
 			t.Errorf("info %s: %+v", info, result)
 		}
 	}
+	// items() gives a number, string or boolean `info` as one attribute with an empty name, which
+	// no forge allows, so Input::fromAttrs refuses a forge node with one, and any other node with
+	// one is withheld, with the other input listed.
+	git := `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + revA + `"},"original":{"type":"git","url":"https://corp.example.com/r"}`
+	unknown := `{"locked":{"type":"svn","url":"x","narHash":"` + narHashA + `"},"original":{"type":"svn","url":"x"}`
+	for _, info := range []string{`1`, `-1`, `1.5`, `"x"`, `true`, `false`} {
+		if result := parseLock(withInfo(info)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("forge info %s: %+v, want malformed", info, result)
+		}
+		for _, node := range []string{git, unknown} {
+			result := parseLock([]byte(lockWith(`"a":"a","b":"b"`, `"a":`+node+`,"info":`+info+`}`,
+				`"b":`+githubNode("o", "r", "", ""))))
+			if result.Malformed || result.Unchecked != 1 || len(result.Entries) != 1 {
+				t.Errorf("info %s on %.40s: %+v, want one withheld and one listed", info, node, result)
+			}
+		}
+	}
 	// jsonToAttrs iterates items(), which gives nothing for null, an empty object or an empty
 	// array, so such an `info` lays nothing over `locked`, and both inputs are listed.
 	for _, info := range []string{`null`, `{}`, `[]`, ` [ ] `, `{ }`} {
