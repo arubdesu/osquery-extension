@@ -396,12 +396,16 @@ func manifestConfigMayStop(config []byte) bool {
 	// A cache-files-ttl of zero or less, which this composer.json sets last, as no later file
 	// merges one, makes Factory::createDownloadManager create no file cache, so FileDownloader
 	// never reads cache-files-maxsize (Factory.php:518 and FileDownloader.php:108-110 at 2.11.4).
-	// Only a JSON integer is taken as one.
-	ttl, ttlInteger := int64(1), false
+	// A JSON integer, or an integral float, which Config::get casts with (int), is taken as one.
+	noFileCache := false
 	if raw, found := last["cache-files-ttl"]; found {
-		ttl, ttlInteger = parseJSONInteger(raw)
+		if ttl, isInteger := parseJSONInteger(raw); isInteger {
+			noFileCache = ttl <= 0
+		} else if integralFloat(raw) {
+			ttl, _ := strconv.ParseFloat(string(raw), 64)
+			noFileCache = ttl <= 0
+		}
 	}
-	noFileCache := ttlInteger && ttl <= 0
 	for key, value := range last {
 		if key == "cache-files-maxsize" && noFileCache {
 			continue
