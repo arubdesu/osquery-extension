@@ -192,3 +192,12 @@ func TestParseLockPrereleaseHyphen(t *testing.T) {
 		t.Errorf("got %+v\n%s", result, strings.Join(got, "\n"))
 	}
 }
+
+// TestParseLockOneFileName: a URL ending in both file names is no module file, and is counted.
+func TestParseLockOneFileName(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "https://bcr.bazel.build/modules/foo/1.0/source.json/MODULE.bazel": "`+sumA+`"`, "")))
+	if len(result.Entries) != 0 || result.Dropped != 1 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(summary(result), "\n"))
+	}
+}

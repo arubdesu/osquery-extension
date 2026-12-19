@@ -213,8 +213,12 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 		result.Dropped++
 		return
 	}
+	// The file name is MODULE.bazel or source.json, never both, as in .../source.json/MODULE.bazel.
 	rest, isModuleFile := strings.CutSuffix(key, "/MODULE.bazel")
-	rest, isSourceJSON := strings.CutSuffix(rest, "/source.json")
+	isSourceJSON := false
+	if !isModuleFile {
+		rest, isSourceJSON = strings.CutSuffix(key, "/source.json")
+	}
 	if !isModuleFile && !isSourceJSON {
 		if !strings.HasSuffix(key, "/bazel_registry.json") {
 			result.Dropped++
