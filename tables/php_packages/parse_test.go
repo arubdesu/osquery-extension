@@ -206,7 +206,8 @@ func TestVersionGrammar(t *testing.T) {
 		}
 	}
 	for _, version := range []string{"", "latest", "1.0.0 as 2.0.0", "dev-", "1.0.0+",
-		"1.0.0+a b", "1.2.3.4.5", "1.0.0@dev", " 1.0.0", "Master", "1.0.0-gamma"} {
+		"1.0.0+a b", "1.2.3.4.5", "1.0.0@dev", " 1.0.0", "Master", "1.0.0-gamma",
+		"1.0.0-\u017ftable", "1.2.3+\u212a"} {
 		if validVersion(version) {
 			t.Errorf("%q is reported", version)
 		}
@@ -365,6 +366,8 @@ func TestLocate(t *testing.T) {
 		"a file UNC dist":        {`"dist":{"type":"zip","url":"file:////srv/share/pkg.zip"}`, "", "", false},
 		"a file UNC git":         {`"source":{"type":"git","url":"file:////srv/share/repo.git","reference":"` + refA + `"}`, "", "", false},
 		"a file dist":            {`"dist":{"type":"zip","url":"file:///srv/pkg.zip"}`, "local", "", true},
+		"a long s artifact":      {`"dist":{"type":"zip","url":"\u017frc/pkg.zip"}`, "", "", false},
+		"a Kelvin git path":      {`"source":{"type":"git","url":"\u212a/repo.git","reference":"` + refA + `"}`, "", "", false},
 		"a 0x name":              {`"dist":{"type":"zip","url":"http://0xcafe.example.com/x.zip"}`, "remote", "0xcafe.example.com", true},
 	} {
 		var result parseResult

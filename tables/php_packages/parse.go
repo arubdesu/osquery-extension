@@ -136,8 +136,10 @@ var (
 	scpRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):/?[^/]`)
 	// localPathRe is Filesystem::isLocalPath's Windows pattern at 2.11.4, the stricter of its
 	// two, without the file:// form locate reads as a scheme: a location with no separator,
-	// such as `pkg.zip`, is one FileDownloader and GitDownloader do not take as local.
-	localPathRe = regexp.MustCompile(`(?i)^(?:/(?:[^/]|$)|/?[a-z]:[\\/]|\.\.[\\/]|[a-z0-9_.-]+[\\/])`)
+	// such as `pkg.zip`, is one FileDownloader and GitDownloader do not take as local. Letters
+	// are listed in both cases instead of `(?i)`, which in Go also matches `ſ` and the Kelvin
+	// sign, where the byte-wise PCRE pattern does not.
+	localPathRe = regexp.MustCompile(`^(?:/(?:[^/]|$)|/?[A-Za-z]:[\\/]|\.\.[\\/]|[A-Za-z0-9_.-]+[\\/])`)
 )
 
 // credentialFree reports whether no value contains a known credential format.
@@ -155,9 +157,11 @@ func validName(name string) bool {
 	return len(name) <= maxNameLen && nameRe.MatchString(name) && credentialFree(name)
 }
 
-// validVersion reports whether a version can be reported as written.
+// validVersion reports whether a version can be reported as written. It is printable ASCII, as
+// Go's case-insensitive matching folds `ſ` and the Kelvin sign into `s` and `k`, which the
+// byte-wise PCRE patterns of VersionParser do not.
 func validVersion(version string) bool {
-	return len(version) <= maxVersionLen && (classicalVersionRe.MatchString(version) ||
+	return len(version) <= maxVersionLen && printableASCII(version) && (classicalVersionRe.MatchString(version) ||
 		dateVersionRe.MatchString(version) || branchVersionRe.MatchString(version) ||
 		devVersionRe.MatchString(version)) &&
 		credentialFree(version)
