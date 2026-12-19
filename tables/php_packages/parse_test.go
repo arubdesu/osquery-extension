@@ -241,6 +241,12 @@ func TestParseLockRefusesWhatComposerRefuses(t *testing.T) {
 		"an array dist reference":  {`{"packages":[{"name":"a/b","version":"1","dist":{"type":"zip","url":"u","reference":{}}}]}`, true, false, 0},
 		"a numeric shasum":         {`{"packages":[{"name":"a/b","version":"1","dist":{"type":"zip","url":"u","shasum":1}}]}`, true, false, 0},
 		"a null shasum":            {`{"packages":[{"name":"a/b","version":"1","dist":{"type":"zip","url":"u","shasum":null}}]}`, false, false, 1},
+		"a numeric name":           {`{"packages":[` + entry + `,{"name":123,"version":"1.0.0"}]}`, true, false, 0},
+		"a boolean name":           {`{"packages":[{"name":true,"version":"1.0.0"}]}`, true, false, 0},
+		"an object name":           {`{"packages":[{"name":{},"version":"1.0.0"}]}`, true, false, 0},
+		"a numeric type":           {`{"packages":[{"name":"a/b","version":"1","type":123}]}`, true, false, 0},
+		"a list type":              {`{"packages":[{"name":"a/b","version":"1","type":[]}]}`, true, false, 0},
+		"a null type":              {`{"packages":[{"name":"a/b","version":"1","type":null}]}`, false, false, 1},
 		"a numeric install source": {`{"packages":[{"name":"a/b","version":"1","installation-source":1}]}`, true, false, 0},
 		"not JSON":                 {`{"packages":[`, true, false, 0},
 	} {
@@ -283,6 +289,8 @@ func TestParseInstalledForms(t *testing.T) {
 		"string packages":            {`{"packages":"x"}`, true, ""},
 		"string dev names":           {`{"packages":[],"dev-package-names":"x"}`, true, ""},
 		"a scalar":                   {`5`, true, ""},
+		"a numeric name":             {`{"packages":[` + entry + `,{"name":1,"version":"1.0.0"}]}`, true, ""},
+		"a boolean type":             {`{"packages":[{"name":"a/b","version":"1.0.0","type":false}]}`, true, ""},
 	} {
 		got := parseInstalled([]byte(testCase.document), installedDefaultFile)
 		if got.Malformed != testCase.malformed {

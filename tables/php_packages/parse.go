@@ -234,21 +234,24 @@ func readMembers(raw []byte) (packageMembers, bool) {
 // what Composer refuses: an entry that is not an object, as load takes an array and a list has no
 // `name`, one with no name or no scalar version, a `source` without `type`, `url` and `reference`,
 // or a `dist` without `type` and `url`, each checked with isset, so null is absent. ArrayLoader.php
-// and Package.php declare strict_types, so a `source` or `dist` `type` or `url`, a non-null dist
-// `shasum` or `installation-source` that is not a string is a TypeError from its ?string setter,
-// and an array `reference`, which configureObject casts with (string), is a warning Composer's
-// ErrorHandler throws as an ErrorException. Both are refused too. installed is set for an install
-// record's entry, whose `installation-source` says whether Composer installed the dist or the
-// source, which then decides the location. It drops, with
-// listed false, an entry whose name or version is not a string or fails its grammar, and counts
-// each value it does not report in result.DroppedValues.
+// and Package.php declare strict_types, so a `name` that is not a string is a TypeError from the
+// Package constructor, a non-null `type` that is not a string one from strtolower, a `source` or
+// `dist` `type` or `url`, a non-null dist `shasum` or `installation-source` that is not a string
+// one from its ?string setter, and an array `reference`, which configureObject casts with
+// (string), is a warning Composer's ErrorHandler throws as an ErrorException. These are refused
+// too. installed is set for an install record's entry, whose `installation-source` says whether
+// Composer installed the dist or the source, which then decides the location. It drops, with
+// listed false, an entry whose version is not a string or whose name or version fails its
+// grammar, and counts each value it does not report in result.DroppedValues.
 func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry, listed,
 	malformed bool) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return phpEntry{}, false, true
 	}
 	members, _ := readMembers(raw)
-	if jsonNull(members.name) || jsonNull(members.version) || phpArray(members.version) {
+	if jsonNull(members.name) || !jsonIsString(members.name) || jsonNull(members.version) ||
+		phpArray(members.version) ||
+		!jsonNull(members.packageType) && !jsonIsString(members.packageType) {
 		return phpEntry{}, false, true
 	}
 	var source, dist [3][]byte
@@ -279,16 +282,16 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	if !jsonNull(members.installationSource) && !jsonIsString(members.installationSource) {
 		return phpEntry{}, false, true
 	}
-	name, nameOK := jsonString(members.name)
+	name, _ := jsonString(members.name)
 	version, versionOK := jsonString(members.version)
-	if !nameOK || !versionOK || !validName(name) || !validVersion(version) {
+	if !versionOK || !validName(name) || !validVersion(version) {
 		result.Dropped++
 		return phpEntry{}, false, false
 	}
 	entry = phpEntry{Name: name, Version: version}
 	if !jsonNull(members.packageType) {
-		packageType, ok := jsonString(members.packageType)
-		if ok && validType(packageType) {
+		packageType, _ := jsonString(members.packageType)
+		if validType(packageType) {
 			entry.Type = packageType
 		} else {
 			entry.TypeWithheld = true
