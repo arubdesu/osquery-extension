@@ -175,12 +175,22 @@ func projectRows(states homeStates,
 				settingAllow|settingLock)
 			settings.allow, settings.allowFrom = allowLayer{state: layerUnknown}, authFile
 		}
+		// A project that is a Composer home whose scan read a different composer.json from the
+		// home's own read, or found one it did not or the reverse, has its global rows withhold
+		// plugin_allowed beside php_settings_changed, so the lock file's rows, which this
+		// snapshot decides, withhold it too and are incomplete, and the two cannot disagree.
+		probe := dir
+		probe.withManifest(manifest, projectAuth)
+		homeChanged := isHome && !dir.unread && probe.manifestChanged
+		if homeChanged {
+			settings.allow, settings.allowFrom = allowLayer{state: layerUnknown}, ""
+		}
 		if lock.Present {
 			reportHome()
 			disabled := !notSelected && settings.lock.state == layerSet && !settings.lock.value
 			lockUnknown := !notSelected && settings.lock.state == layerUnknown
 			report.entries(lock, lockFile, settings,
-				notSelected || disabled || lockUnknown || lock.NoDevList || projectAuth)
+				notSelected || disabled || lockUnknown || lock.NoDevList || projectAuth || homeChanged)
 			if lock.NoDevList {
 				// A default install reads the lock file with its dev requirements and refuses
 				// one without them (InstallCommand.php:137, Installer.php:787 at 2.11.4), and
@@ -255,6 +265,10 @@ func projectRows(states homeStates,
 			// homeRows runs after every project of the account, so it lists the install record
 			// with the composer.json the lock file's rows were decided from.
 			state.useManifest(dir.rel, manifest, projectAuth)
+			if homeChanged && lock.Present && filepath.Clean(scope.Project.Abs) != path {
+				// homeRows reports the change under the home's own spelling only.
+				report.now(manifestFile, projectscan.Warning{Code: warnSettingsChanged})
+			}
 			// The finding compared is this home's own, so another undecided home's composer.json
 			// finding the lock file's rows reported does not stop it.
 			dir.withManifest(manifest, projectAuth)

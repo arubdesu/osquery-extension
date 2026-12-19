@@ -1409,6 +1409,49 @@ func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 	}
 }
 
+// TestAChangedHomeComposerJSONWithholdsTheHomesLockRows: a Composer home scanned as a project
+// whose scan read a different composer.json from the home's own read has its global rows withhold
+// plugin_allowed, so its lock file's rows withhold it too and are incomplete, and an unchanged
+// one keeps the decision.
+func TestAChangedHomeComposerJSONWithholdsTheHomesLockRows(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		scanned, allowed string
+		complete         bool
+	}{
+		"changed":   {scanned: `{"config":{"allow-plugins":{"composer/installers":false}}}`},
+		"unchanged": {scanned: allowInstallers, allowed: "1", complete: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			composerHome := filepath.Join(home, composerHomeRel())
+			testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+			withSystemXDG(t, false)
+			always := func() bool { return true }
+			lock := parseLock([]byte(lockWith(installersEntry, monologEntry)))
+			lock.Present = true
+			manifest := parseResult{Present: true, Settings: readSettings([]byte(testCase.scanned), true)}
+			rows := projectRows(homeStates{}, func(string) bool { return true })(projectscan.ProjectScope{
+				Home: home, Owner: ownerID(),
+				Project: devclients.Project{Rel: composerHomeRel(), Abs: composerHome}, Continue: always},
+				[]parseResult{manifest, lock, {}})
+			listed := 0
+			for _, r := range rows {
+				if r.SourceFile != lockFile || r.Entry.Name == "" {
+					continue
+				}
+				listed++
+				if r.ScanComplete != testCase.complete ||
+					r.Entry.Name == "composer/installers" && r.Entry.PluginAllowed != testCase.allowed {
+					t.Errorf("lock row %+v", r)
+				}
+			}
+			if listed != 2 {
+				t.Errorf("%d lock rows in %+v", listed, rows)
+			}
+		})
+	}
+}
+
 // TestAChangedHomeComposerJSONLeavesLaterLocksUnchecked: once a Composer home scanned as a
 // project read a different composer.json from the home's own read, the global install's plugins
 // are no longer decided from one snapshot, so a later project's lock file is unchecked, as the
