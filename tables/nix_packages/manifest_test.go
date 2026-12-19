@@ -306,6 +306,22 @@ func TestParseManifestOneElementAllocation(t *testing.T) {
 	}
 }
 
+// TestParseManifestManyOutputsAllocation: an array element with many outputs is named in time
+// and memory linear in its size, so its name is checked within maxParseAllocation.
+func TestParseManifestManyOutputsAllocation(t *testing.T) {
+	outputs := strings.TrimSuffix(strings.Repeat(`"a",`, 40000), ",")
+	data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, `,"attrPath":"legacyPackages.x86_64-linux.ripgrep",`+
+		`"originalUrl":"flake:nixpkgs","url":"`+lockedRipgrep+`","outputs":[`+outputs+`]`) + `]}`
+	parse := func(data []byte) manifestResult { return parseManifest(data, testStore) }
+	result, allocated := allocatedBy(parse, []byte(data))
+	if result.Malformed || result.Unmodeled || len(result.Entries) != 1 || result.NameUnchecked != 0 {
+		t.Errorf("%+v, want one listed row", result)
+	}
+	if !raceEnabled && allocated > maxParseAllocation {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+}
+
 // TestParseManifestRefAndLastModified: a profile row reports the locked reference's lastModified,
 // and the original's ref when the locked reference has none, as the README says.
 func TestParseManifestRefAndLastModified(t *testing.T) {

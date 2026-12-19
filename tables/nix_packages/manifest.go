@@ -400,20 +400,30 @@ func nameFragmentForm(fields map[string]json.RawMessage, urlKey string) nameForm
 		return nameAccepted
 	}
 	attrPath, _ := jsonString(fields["attrPath"])
-	text := attrPath
 	raw := fields["outputs"]
 	var outputs []json.RawMessage
-	if len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) == nil {
-		for _, member := range outputs {
-			output, _ := jsonString(member)
-			text += "^" + output
-		}
+	if len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) != nil {
+		outputs = nil
+	}
+	// Each piece of `<attrPath>^<outputs>` is checked on its own, which gives the result checking
+	// the joined text would, since a `^` is allowed and is not a hexadecimal digit, so the name
+	// is never built and an element with many outputs costs time linear in its size.
+	question, fragment, refused := false, true, false
+	check := func(piece string) {
+		question = question || strings.Contains(piece, "?")
+		fragment = fragment && urlCharsWith(piece, " \"^#")
+		refused = refused || fragmentRefused(piece)
+	}
+	check(attrPath)
+	for _, member := range outputs {
+		output, _ := jsonString(member)
+		check(output)
 	}
 	beforeQuery, afterQuery, hasQuery := strings.Cut(attrPath, "?")
 	switch {
-	case !strings.Contains(text, "?") && fragmentChars(strings.ReplaceAll(text, "#", "x")):
+	case !question && fragment:
 		return nameAccepted
-	case !strings.Contains(text, "?") && fragmentRefused(text):
+	case !question && refused:
 		return nameRefused
 	case hasQuery && (len(raw) == 0 || isNull(raw)) && urlChars(beforeQuery) && fragmentChars(afterQuery) &&
 		!strings.ContainsAny(afterQuery, "^#"):
@@ -606,13 +616,18 @@ func addQuery(attrs map[string]json.RawMessage, rawQuery string, rules map[strin
 // parseURL in src/libutil/url.cc uses, requires. A space or `"` in a query, which parseURL lets
 // through when it is lenient, is outside this form too.
 func urlChars(reference string) bool {
-	for index := 0; index < len(reference); index++ {
-		char := reference[index]
+	return urlCharsWith(reference, "")
+}
+
+// urlCharsWith reports whether text has only the characters urlChars allows and those in extra.
+func urlCharsWith(text, extra string) bool {
+	for index := 0; index < len(text); index++ {
+		char := text[index]
 		switch {
 		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
-		case strings.IndexByte("-._~!$&'()*+,;=:@/?", char) >= 0:
+		case strings.IndexByte("-._~!$&'()*+,;=:@/?", char) >= 0, strings.IndexByte(extra, char) >= 0:
 		case char == '%':
-			if index+2 >= len(reference) || !isHex(reference[index+1]) || !isHex(reference[index+2]) {
+			if index+2 >= len(text) || !isHex(text[index+1]) || !isHex(text[index+2]) {
 				return false
 			}
 			index += 2
@@ -627,12 +642,7 @@ func urlChars(reference string) bool {
 // fragment: those urlChars allows, plus a space, `"` and `^`, which extraAllowedCharsInFragment in
 // src/libutil/url.cc lets through.
 func fragmentChars(text string) bool {
-	return urlChars(strings.Map(func(char rune) rune {
-		if char == ' ' || char == '"' || char == '^' {
-			return 'x'
-		}
-		return char
-	}, text))
+	return urlCharsWith(text, " \"^")
 }
 
 // isHex reports whether char is a hexadecimal digit.
