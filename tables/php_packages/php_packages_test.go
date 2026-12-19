@@ -860,6 +860,46 @@ func TestAProjectComposerJSONOfUnknownKindMayHaveAnAuthJSON(t *testing.T) {
 	}
 }
 
+// TestAHomeComposerJSONLinkedBetweenReadsWithholdsGlobalPlugins: a Composer home that is also a
+// project, whose composer.json the home's read saw as a regular file and the project's read as a
+// symbolic link, takes the project's observation, so the global plugin reads plugin_allowed NULL.
+func TestAHomeComposerJSONLinkedBetweenReadsWithholdsGlobalPlugins(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home, composerHome)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(composerHome, manifestFile), link); err != nil {
+		t.Fatal(err)
+	}
+	linkInfo, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := lstatBelow
+	t.Cleanup(func() { lstatBelow = original })
+	manifest, looks := filepath.Join(composerHome, manifestFile), 0
+	lstatBelow = func(root, rel string) (os.FileInfo, error) {
+		if filepath.Join(root, rel) == manifest {
+			looks++
+			if looks > 1 {
+				return linkInfo, nil
+			}
+		}
+		return original(root, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || looks < 2 {
+		t.Errorf("packages = %v, looks %d, warnings %v", got, looks, warnings(rows))
+	}
+}
+
 // TestAnAbsentInstallRecordAHomeAuthJSONMayMoveIsReported: a home auth.json may set vendor-dir,
 // so an absent install record below the default one is reported as php_vendor_dir_unread, not
 // taken as no install record.
@@ -1404,7 +1444,7 @@ func TestAComposerJSONThatChangedBetweenReadsWithholdsGlobalPlugins(t *testing.T
 	second := readSettings([]byte(allowInstallers), true)
 	for _, manifest := range []parseResult{{Present: true, Settings: second}, {}} {
 		dir := composerHome{rel: dotComposerDir, exists: true, manifest: first, manifestPresent: true}
-		dir.withManifest(manifest)
+		dir.withManifest(manifest, false)
 		report := newReporter("")
 		if settings, _ := globalSettings(report, dir, false, homeReported{}); !settings.homeUnsure ||
 			!hasWarningRow(report.rows, manifestFile, warnSettingsChanged) {
@@ -1412,7 +1452,7 @@ func TestAComposerJSONThatChangedBetweenReadsWithholdsGlobalPlugins(t *testing.T
 		}
 	}
 	dir := composerHome{rel: dotComposerDir, exists: true, manifest: second, manifestPresent: true}
-	dir.withManifest(parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)})
+	dir.withManifest(parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)}, false)
 	if settings, allow := globalSettings(newReporter(""), dir, false, homeReported{}); allow.state != layerSet ||
 		settings.homeUnsure {
 		t.Errorf("an unchanged composer.json: %+v", settings)

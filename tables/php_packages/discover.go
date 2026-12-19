@@ -221,10 +221,10 @@ func projectRows(states homeStates,
 		case homeListed(path):
 			// homeRows runs after every project of the account, so it lists the install record
 			// with the composer.json the lock file's rows were decided from.
-			state.useManifest(dir.rel, manifest)
+			state.useManifest(dir.rel, manifest, projectAuth)
 			// The finding compared is this home's own, so another undecided home's composer.json
 			// finding the lock file's rows reported does not stop it.
-			dir.withManifest(manifest)
+			dir.withManifest(manifest, projectAuth)
 			if filepath.Clean(scope.Project.Abs) == path {
 				if manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding) {
 					state.markReported(&state.manifestReported, dir.rel)
@@ -247,7 +247,7 @@ func projectRows(states homeStates,
 					Code: warnHomeUndecided}})
 			}
 			globalReport := newReporter("")
-			dir.withManifest(manifest)
+			dir.withManifest(manifest, projectAuth)
 			global, allow := globalSettings(globalReport, dir, state.unsure, homeReported{
 				manifestFile:   manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),
 				homeConfigFile: report.reportedFinding(homeConfigFile, dir.configFinding),

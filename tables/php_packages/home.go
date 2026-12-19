@@ -179,11 +179,12 @@ func (state *homeState) composerHomeOf(home, rel string) (composerHome, bool) {
 }
 
 // useManifest replaces the composer.json of the Composer home rel with what a project's scan read
-// of it, so the home's lock file and its install record are decided from one snapshot.
-func (state *homeState) useManifest(rel string, manifest parseResult) {
+// of it, and whether that scan could rule out an auth.json beside it, so the home's lock file and
+// its install record are decided from one snapshot.
+func (state *homeState) useManifest(rel string, manifest parseResult, auth bool) {
 	for index := range state.dirs {
 		if state.dirs[index].rel == rel {
-			state.dirs[index].withManifest(manifest)
+			state.dirs[index].withManifest(manifest, auth)
 		}
 	}
 }
@@ -191,8 +192,12 @@ func (state *homeState) useManifest(rel string, manifest parseResult) {
 // withManifest sets the directory's composer.json from a project's scan of it: the layer and the
 // unusable finding of one it parsed, an unknown layer for one it reported as not read, keeping
 // the home's own finding about it, which the global install reports unless the project's rows
-// reported it under the same project_path, and an absent one otherwise.
-func (dir *composerHome) withManifest(manifest parseResult) {
+// reported it under the same project_path, and an absent one otherwise. auth is set when the
+// project's scan found an auth.json beside the composer.json, or beside the target of one that is
+// a symbolic link, or could not rule one out, which leaves the home unsure even when the home's
+// own read found none, as when the composer.json became a link between the two reads.
+func (dir *composerHome) withManifest(manifest parseResult, auth bool) {
+	dir.auth = dir.auth || auth
 	switch {
 	case manifest.Present:
 		dir.manifestChanged = dir.manifestChanged || !dir.manifestPresent ||
