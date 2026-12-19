@@ -268,6 +268,13 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			note(Warning{Code: budgetCode(ctx)})
 			stopped = true
 		}
+		// Without CompletePerSource, a finding about any file Files names marks ProjectRows' rows
+		// incomplete too, as projectRows marks Build's.
+		if scan.ProjectRows != nil && !scan.CompletePerSource {
+			for _, file := range files {
+				partial = partial || len(file.findings) > 0
+			}
+		}
 		switch {
 		case scan.ProjectRows != nil && stopped:
 			// A stop that skipped ProjectRows, such as the one before Observe, left its reads

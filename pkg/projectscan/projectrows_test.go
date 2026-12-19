@@ -272,3 +272,31 @@ func TestAScannerWithOnlyProjectRowsNeedsNoBuild(t *testing.T) {
 		t.Errorf("rows = %+v, want ProjectRows' one complete row", found)
 	}
 }
+
+// TestAFindingAboutAProjectFileMarksProjectRowsRows: without CompletePerSource, a finding about
+// one of the files Files names marks ProjectRows' listed rows incomplete, as it does Build's. With
+// CompletePerSource, ProjectRows' rows keep their own completeness.
+func TestAFindingAboutAProjectFileMarksProjectRowsRows(t *testing.T) {
+	for _, perSource := range []bool{false, true} {
+		home, project := fixtureHome(t, "a bad")
+		scan := fixtureScanner()
+		scan.CompletePerSource = perSource
+		scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+			return []Row[testEntry, struct{}]{{Entry: testEntry{Name: "below"}, ScanComplete: true}}
+		}
+		rows := scan.DiscoverAll(context.Background(),
+			fixtureRoster(map[string]string{"alice": home}), nil, nil)
+		complete := map[string]bool{}
+		for _, r := range rows {
+			if r.ProjectPath == project && r.Entry.Listed() {
+				complete[r.Entry.Name] = r.ScanComplete
+			}
+		}
+		want := map[string]bool{"a": false, "below": perSource}
+		if codes := rowWarnings(rows); !reflect.DeepEqual(complete, want) ||
+			!reflect.DeepEqual(codes, []Code{"fixture_bad_line"}) {
+			t.Errorf("CompletePerSource %v: complete = %v, warnings %v, want %v and one "+
+				"fixture_bad_line", perSource, complete, codes, want)
+		}
+	}
+}
