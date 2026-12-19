@@ -114,7 +114,9 @@ var (
 	// ($modifierRegex) and build metadata, a date version, a numbered branch such as `2.x-dev`, a
 	// `dev-` branch, and `master`, `trunk` and `default`, which normalize reads as `dev-` branches.
 	// Each run of digits and the build metadata are bounded, and the build metadata is a subset of
-	// what normalize strips: letters, digits, `.`, `_` and `-`.
+	// what normalize strips: letters, digits, `.`, `_` and `-`. Another form normalize accepts,
+	// such as a `dev-` branch with a `+`, an `@dev` flag, an `as` alias or surrounding spaces,
+	// fails, so its entry is dropped and counted.
 	classicalVersionRe = regexp.MustCompile(`(?i)^v?[0-9]{1,5}(\.[0-9]{1,9}){0,3}` + versionModifier + `$`)
 	dateVersionRe      = regexp.MustCompile(`(?i)^v?[0-9]{4}([.:-]?[0-9]{2}){1,6}([.:-]?[0-9]{1,3}){0,2}` + versionModifier + `$`)
 	branchVersionRe    = regexp.MustCompile(`(?i)^v?[0-9]{1,9}(\.([0-9]{1,9}|x|\*)){0,3}[.-]?dev$`)
