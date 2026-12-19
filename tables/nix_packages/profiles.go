@@ -304,9 +304,10 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	generation := row{ProjectPath: reader.dir, ScanComplete: true, Entry: nixEntry{
 		Name: name, Source: sourceGeneration, StorePath: generationTarget, Generation: match[2],
 		DefaultProfile: "0"}}
-	if _, version, ok := packageName(storeBase); ok {
-		generation.Entry.Version = version
-	}
+	// The row's name is the profile's, so the version is kept even when the store path's package
+	// name is empty, as DrvName splits `-1.0` into an empty name and version 1.0. storeBase passed
+	// the credential check above.
+	_, generation.Entry.Version = drvName(storeBase[storeHashLen+1:])
 	if reader.defaultTarget == filepath.Join(reader.dir, name) {
 		generation.Entry.DefaultProfile = "1"
 	}

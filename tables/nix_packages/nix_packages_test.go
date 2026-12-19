@@ -657,3 +657,16 @@ func TestPerUserDirectoryConstraintKeepsTheUnattributedCount(t *testing.T) {
 		t.Errorf("no unattributed count for the per-user directory: %v", rows)
 	}
 }
+
+// TestGenerationVersionWithEmptyPackageName: a generation's store path whose name DrvName splits
+// into an empty name still gives the row its version, since the row's name is the profile's.
+func TestGenerationVersionWithEmptyPackageName(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	generationIn(t, filepath.Join(home, homeProfilesRel), "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f--1.0", "")
+	generations := bySource(run(t, roster(map[string]string{"alice": home}), table.QueryContext{}), sourceGeneration)
+	if len(generations) != 1 || generations[0]["name"] != "profile" || generations[0]["version"] != "1.0" ||
+		generations[0]["scan_complete"] != "1" {
+		t.Errorf("generations = %v", generations)
+	}
+}
