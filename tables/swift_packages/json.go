@@ -36,10 +36,11 @@ var (
 var integerRe = regexp.MustCompile(`^(0|-?[1-9][0-9]{0,8})$`)
 
 // checkDocument checks that data is a JSON document in the narrow form, in one pass that keeps
-// only the keys of the objects it is inside: errMalformed for one that is not JSON, and
-// errUnsupported for a byte order mark, a NUL in the first four bytes, invalid UTF-8, nesting
-// past maxJSONDepth, a trailing comma, an unpaired surrogate escape or a key repeated in an
-// object. Foundation reads a document whose first four bytes have a NUL as UTF-16 or UTF-32
+// only the keys of the objects it is inside: errMalformed for one that is not JSON in a way
+// Foundation's scanner refuses, and errUnsupported for a byte order mark, a NUL in the first four
+// bytes, invalid UTF-8, nesting past maxJSONDepth, other JSON Go refuses (a trailing comma, or an
+// invalid number or string in a member SwiftPM ignores), an unpaired surrogate escape or a key
+// repeated in an object. Foundation reads a document whose first four bytes have a NUL as UTF-16 or UTF-32
 // (JSONDecoder.withUTF8Representation in Sources/FoundationEssentials/JSON/JSONDecoder.swift in
 // swift-foundation at swift-6.4.4-RELEASE), which is ASCII and valid UTF-8 to Go when its
 // characters are ASCII.
@@ -52,10 +53,10 @@ func checkDocument(data []byte) error {
 		return errUnsupported
 	}
 	if !json.Valid(data) {
-		if json.Valid(withoutTrailingCommas(data)) {
-			return errUnsupported
+		if certainlyRefused(data) {
+			return errMalformed
 		}
-		return errMalformed
+		return errUnsupported
 	}
 	if unpairedSurrogate(data) {
 		return errUnsupported
@@ -134,44 +135,57 @@ func tooDeep(data []byte) bool {
 	return false
 }
 
-// withoutTrailingCommas returns a copy of data with each comma outside a string that only white
-// space separates from a closing `}` or `]`, and that follows a value, left out. Foundation's JSONScanner (scanArray and
-// _scanObjectLoop in Sources/FoundationEssentials/JSON/JSONScanner.swift in swift-foundation at
-// swift-6.4.4-RELEASE) reads one trailing comma in an array or object, which Go refuses, so a
-// document valid without them is one Foundation reads and this table does not.
-func withoutTrailingCommas(data []byte) []byte {
-	out := make([]byte, 0, len(data))
-	inString, escaped := false, false
-	// previous is the last byte outside white space before this one.
-	var previous byte
-	for index, char := range data {
+// certainlyRefused reports whether a document that is not valid JSON is one Foundation's
+// JSONScanner (Sources/FoundationEssentials/JSON/JSONScanner.swift in swift-foundation at
+// swift-6.4.4-RELEASE) refuses whatever the decoder reads from it: nothing but white space, a
+// string with no closing quote, a `\u` with fewer than four bytes or a quote among them before the
+// end (skipUnicodeHexSequence), a closing bracket that does not match the open one, a bracket left
+// open, a byte outside a string that starts no token the scanner reads, or anything but white space
+// after the top-level value (scan). The scanner skips strings and numbers without checking their
+// characters (skipUTF8StringTillNextUnescapedQuote and skipNumber), checks them only as the decoder
+// reads a value, and reads one trailing comma in an array or object, so any other document Go
+// refuses may be one SwiftPM reads, its invalid part in a member it ignores.
+func certainlyRefused(data []byte) bool {
+	var open []byte
+	started, closed := false, false
+	for index := 0; index < len(data); index++ {
+		char := data[index]
 		switch {
-		case escaped:
-			escaped = false
-		case inString:
-			switch char {
-			case '\\':
-				escaped = true
-			case '"':
-				inString = false
-			}
+		case char == ' ' || char == '\t' || char == '\n' || char == '\r':
+			continue
+		case closed:
+			return true
 		case char == '"':
-			inString = true
-		case char == ',':
-			next := space(data, index+1)
-			afterValue := previous != 0 && previous != '[' && previous != '{' && previous != ',' &&
-				previous != ':'
-			if afterValue && next < len(data) && (data[next] == '}' || data[next] == ']') {
-				previous = char
-				continue
+			for index++; index < len(data) && data[index] != '"'; index++ {
+				if data[index] != '\\' {
+					continue
+				}
+				index++
+				if index < len(data) && data[index] == 'u' {
+					if index+4 >= len(data) || bytes.IndexByte(data[index+1:index+5], '"') >= 0 {
+						return true
+					}
+					index += 4
+				}
 			}
+			if index >= len(data) {
+				return true
+			}
+		case char == '{' || char == '[':
+			open = append(open, char)
+		case char == '}' || char == ']':
+			// `{` and `[` are two bytes below `}` and `]` in ASCII.
+			if len(open) == 0 || open[len(open)-1] != char-2 {
+				return true
+			}
+			open = open[:len(open)-1]
+		case !bytes.ContainsRune([]byte(":,-+.eE0123456789truefalsn"), rune(char)):
+			return true
 		}
-		if inString || !(char == ' ' || char == '\t' || char == '\n' || char == '\r') {
-			previous = char
-		}
-		out = append(out, char)
+		started = true
+		closed = len(open) == 0 && (char == '}' || char == ']')
 	}
-	return out
+	return !started || len(open) > 0
 }
 
 // unpairedSurrogate reports whether a valid JSON document has a \u escape of a UTF-16 surrogate
