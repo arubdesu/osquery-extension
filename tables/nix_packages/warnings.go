@@ -50,7 +50,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Sources: "flake.lock",
 	Unread:  "its flake.lock locks no inputs or was not read",
 }, map[warnCode]string{
-	warnLockMalformed: "Nix refuses this flake.lock: it is not JSON, or lacks a root, a locked or " +
+	warnLockMalformed: "Nix refuses this flake.lock: it is not JSON, has a number too large " +
+		"for Nix's JSON parser, or lacks a root, a locked or " +
 		"original input, or a node an input names, or names the root as an input, or has a " +
 		"value of a type Nix does not read there, so none of its inputs are listed",
 	warnLockUnsupported: "this flake.lock declares a version outside 5 to 7, which Nix refuses, so " +

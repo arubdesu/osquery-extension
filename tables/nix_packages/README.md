@@ -93,7 +93,7 @@ Every rule is taken from Nix 2.36.1.
 
 | Code | Meaning |
 | --- | --- |
-| `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, no root, no `locked` or `original`, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
+| `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, a number anywhere in it that overflows a double, which nlohmann::json refuses, no root, no `locked` or `original`, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
 | `nix_lockfile_version_unsupported` | a version outside 5 to 7 |
 | `nix_lockfile_version_unmodeled` | version 5 or 6, or a version that is not written as an integer |
 | `nix_lockfile_unmodeled` | a byte order mark, a UTF-16 surrogate escape, nesting deeper than 16, or `inputs` that is neither null nor an object |

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -262,7 +263,8 @@ type jsonForm int
 const (
 	// jsonModeled is a document this table decodes as nlohmann::json would.
 	jsonModeled jsonForm = iota
-	// jsonMalformed is a document nlohmann::json::parse refuses: invalid UTF-8, or not JSON.
+	// jsonMalformed is a document nlohmann::json::parse refuses: invalid UTF-8, not JSON, or a
+	// number that overflows a double.
 	jsonMalformed
 	// jsonUnmodeled is a document whose reading by nlohmann::json this table does not model: one
 	// that starts with a byte order mark, or that escapes a UTF-16 surrogate, which Go's decoder
@@ -279,10 +281,72 @@ func classifyJSON(data []byte) jsonForm {
 	if !utf8.Valid(data) {
 		return jsonMalformed
 	}
-	if !json.Valid(data) {
+	if !json.Valid(data) || numberOverflows(data) {
 		return jsonMalformed
 	}
 	return jsonModeled
+}
+
+// numberOverflows reports whether a valid JSON document has a number, anywhere, that overflows a
+// double. nlohmann::json's parser refuses the whole document for one (parse_error with
+// out_of_range 406 in detail/input/parser.hpp, v3.12.0), though encoding/json accepts it and
+// never decodes a member the readers skip. A number is parsed only when its magnitude can reach
+// 1e308, so the pass allocates nothing for the numbers Nix writes.
+func numberOverflows(data []byte) bool {
+	inString, escaped := false, false
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			switch char {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+		case char == '"':
+			inString = true
+		case char == '-' || (char >= '0' && char <= '9'):
+			end := index
+			for end < len(data) && strings.IndexByte("+-.0123456789eE", data[end]) >= 0 {
+				end++
+			}
+			if numberMayOverflow(data[index:end]) {
+				value, _ := strconv.ParseFloat(string(data[index:end]), 64)
+				if math.IsInf(value, 0) {
+					return true
+				}
+			}
+			index = end - 1
+		}
+	}
+	return false
+}
+
+// numberMayOverflow reports whether a JSON number's integer digits, leading zeros left out, plus
+// its exponent reach 309, the least at which its magnitude can exceed the largest double.
+func numberMayOverflow(number []byte) bool {
+	mantissa, exponent := number, []byte(nil)
+	if cut := bytes.IndexAny(number, "eE"); cut >= 0 {
+		mantissa, exponent = number[:cut], number[cut+1:]
+	}
+	integer, _, _ := bytes.Cut(bytes.TrimPrefix(mantissa, []byte("-")), []byte("."))
+	digits := len(bytes.TrimLeft(integer, "0"))
+	power, negative := 0, false
+	for _, char := range exponent {
+		switch {
+		case char == '-':
+			negative = true
+		case char >= '0' && char <= '9' && power < 1<<20:
+			power = power*10 + int(char-'0')
+		}
+	}
+	if negative {
+		power = -power
+	}
+	return digits+power >= 309
 }
 
 // surrogateEscape reports whether data has a `\u` escape of a UTF-16 surrogate, U+D800 to U+DFFF.

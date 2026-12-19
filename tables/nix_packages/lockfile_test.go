@@ -419,3 +419,25 @@ func TestParseLockInfo(t *testing.T) {
 		t.Errorf("info array: %+v", result)
 	}
 }
+
+// TestNumberOverflowIsMalformed: nlohmann::json refuses a document with a number that overflows a
+// double anywhere in it, a member the reader skips included, so the lock file and the manifest
+// are malformed. A large finite number, and a tiny one, are not.
+func TestNumberOverflowIsMalformed(t *testing.T) {
+	lock := lockWith(`"a":"a"`, `"a":`+githubNode("o", "r", "", ""))
+	manifest := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, "") + `}}`
+	for _, number := range []string{"1e309", "-1e400", "0.0001e400", "1" + strings.Repeat("0", 400), "1E+999999999999"} {
+		withExtra := func(document string) []byte { return []byte(`{"extra":` + number + `,` + document[1:]) }
+		if result := parseLock(withExtra(lock)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("lock with %s: %+v", number, result)
+		}
+		if result := parseManifest(withExtra(manifest), testStore); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("manifest with %s: %+v", number, result)
+		}
+	}
+	for _, number := range []string{"1e308", "1.7e308", "1e-400", "1" + strings.Repeat("0", 300) + "e-100", `"1e999"`} {
+		if result := parseLock([]byte(`{"extra":` + number + `,` + lock[1:])); result.Malformed || len(result.Entries) != 1 {
+			t.Errorf("lock with %s: %+v", number, result)
+		}
+	}
+}
