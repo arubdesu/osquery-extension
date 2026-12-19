@@ -75,11 +75,16 @@ type homeState struct {
 	findings []projectscan.Warning
 }
 
+// samePathKey is the key two relative paths that name the same directory share, letter case
+// folded on Windows. Tests substitute it.
+var samePathKey = fsscan.SamePathKey
+
 // isComposerHome reports whether a directory, relative to the home, is one of the Composer homes
-// homeRows lists for the account.
+// homeRows lists for the account, compared as the same directory, so a project list that records
+// the roaming Composer folder in another letter case on Windows still names it.
 func (state *homeState) isComposerHome(rel string) bool {
 	for _, dir := range state.dirs {
-		if dir.exists && filepath.Clean(dir.rel) == filepath.Clean(rel) {
+		if dir.exists && samePathKey(filepath.Clean(dir.rel)) == samePathKey(filepath.Clean(rel)) {
 			return true
 		}
 	}

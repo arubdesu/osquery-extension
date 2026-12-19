@@ -419,6 +419,21 @@ func TestAComposerHomeNamedAsAProjectIsListedOnce(t *testing.T) {
 	}
 }
 
+// TestAComposerHomeInAnotherCaseIsListedOnce: on Windows, where letter case does not tell two
+// directories apart, a project recorded as the Composer home in another case is the Composer home.
+func TestAComposerHomeInAnotherCaseIsListedOnce(t *testing.T) {
+	saved := samePathKey
+	samePathKey = strings.ToLower
+	t.Cleanup(func() { samePathKey = saved })
+	state := homeState{dirs: []composerHome{{rel: windowsComposerDir, exists: true}}}
+	if !state.isComposerHome(strings.ToLower(windowsComposerDir)) {
+		t.Errorf("%q is not taken for %q", strings.ToLower(windowsComposerDir), windowsComposerDir)
+	}
+	if state.isComposerHome(filepath.Join("AppData", "Roaming", "Other")) {
+		t.Error("another directory is taken for the Composer home")
+	}
+}
+
 // TestAnUndecidedComposerHomeIsReported: with .config/composer and no /etc/xdg, which home
 // Composer uses depends on its environment: both are listed with php_composer_home_undecided, and
 // a setting that differs between them is not reported for the projects.
