@@ -426,10 +426,10 @@ func TestAComposerHomeInAnotherCaseIsListedOnce(t *testing.T) {
 	samePathKey = strings.ToLower
 	t.Cleanup(func() { samePathKey = saved })
 	state := homeState{dirs: []composerHome{{rel: windowsComposerDir, exists: true}}}
-	if _, found := state.composerHomeOf(strings.ToLower(windowsComposerDir)); !found {
+	if _, found := state.composerHomeOf(t.TempDir(), strings.ToLower(windowsComposerDir)); !found {
 		t.Errorf("%q is not taken for %q", strings.ToLower(windowsComposerDir), windowsComposerDir)
 	}
-	if _, found := state.composerHomeOf(filepath.Join("AppData", "Roaming", "Other")); found {
+	if _, found := state.composerHomeOf(t.TempDir(), filepath.Join("AppData", "Roaming", "Other")); found {
 		t.Error("another directory is taken for the Composer home")
 	}
 }
@@ -463,6 +463,35 @@ func TestAComposerHomeNamedInAnotherCaseListsItsInstallRecord(t *testing.T) {
 	}
 	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1",
 		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
+// TestAComposerHomeNamedInAnotherCaseIsTheSameDirectory: on a case-insensitive volume, where
+// letter case is part of the path key, a project_path naming the Composer home in another letter
+// case opens the same directory, so its install record has the global install's rules: no
+// composer.json in the home loads no plugin.
+func TestAComposerHomeNamedInAnotherCaseIsTheSameDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows folds letter case in the path key, covered above")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, xdgComposerDir)
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), `{"config":{"allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home)
+	named := filepath.Join(home, ".CONFIG", "composer")
+	if _, err := os.Stat(named); err != nil {
+		t.Skip("this filesystem tells letter case apart")
+	}
+	withSystemXDG(t, true)
+	rows, err := generate(context.Background(), onPath(named), roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/0 complete=1"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 	}

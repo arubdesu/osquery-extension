@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -79,13 +80,31 @@ type homeState struct {
 // folded on Windows. Tests substitute it.
 var samePathKey = fsscan.SamePathKey
 
+// sameDirectory reports whether two directories below the home, neither a symbolic link, are one
+// directory, as two spellings that differ in letter case are on a case-insensitive volume. Tests
+// substitute it.
+var sameDirectory = func(home, first, second string) bool {
+	firstInfo, err := os.Lstat(filepath.Join(home, first))
+	if err != nil || !firstInfo.IsDir() {
+		return false
+	}
+	secondInfo, err := os.Lstat(filepath.Join(home, second))
+	return err == nil && secondInfo.IsDir() && os.SameFile(firstInfo, secondInfo)
+}
+
 // composerHomeOf returns the Composer home a directory, relative to the home, is among those
 // homeRows can list for the account, compared as the same directory, so a project list or a
-// project_path constraint that names the roaming Composer folder in another letter case on
-// Windows still names it.
-func (state *homeState) composerHomeOf(rel string) (composerHome, bool) {
+// project_path constraint that names the Composer home in another letter case still names it: by
+// the path key on Windows, and elsewhere when the two spellings open one directory, as on the
+// default case-insensitive macOS volume.
+func (state *homeState) composerHomeOf(home, rel string) (composerHome, bool) {
 	for _, dir := range state.dirs {
-		if dir.exists && samePathKey(filepath.Clean(dir.rel)) == samePathKey(filepath.Clean(rel)) {
+		if !dir.exists {
+			continue
+		}
+		dirRel, projectRel := filepath.Clean(dir.rel), filepath.Clean(rel)
+		if samePathKey(dirRel) == samePathKey(projectRel) ||
+			(strings.EqualFold(dirRel, projectRel) && sameDirectory(home, dirRel, projectRel)) {
 			return dir, true
 		}
 	}

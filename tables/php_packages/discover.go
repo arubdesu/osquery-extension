@@ -113,7 +113,7 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // project_path, has its install record listed with the global install's rules: by homeRows alone
 // when homeListed says homeRows lists that home, so it is not listed twice with two plugin_allowed
 // values, and here otherwise, as when a project_path constraint names the home in another letter
-// case on Windows.
+// case.
 func projectRows(states homeStates,
 	homeListed func(dir string) bool) func(projectscan.ProjectScope, []parseResult) []row {
 	return func(scope projectscan.ProjectScope, values []parseResult) []row {
@@ -152,7 +152,7 @@ func projectRows(states homeStates,
 				scope.Project.Rel, rel, maxLockfileSize)
 			return data, finding, present, false
 		}
-		dir, isHome := state.composerHomeOf(scope.Project.Rel)
+		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel)
 		switch {
 		case !isHome:
 			report.installed(settings, settings.allow, read)
