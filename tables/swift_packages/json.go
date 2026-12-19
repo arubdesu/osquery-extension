@@ -37,10 +37,15 @@ var integerRe = regexp.MustCompile(`^(0|-?[1-9][0-9]{0,8})$`)
 
 // checkDocument checks that data is a JSON document in the narrow form, in one pass that keeps
 // only the keys of the objects it is inside: errMalformed for one that is not JSON, and
-// errUnsupported for a byte order mark, invalid UTF-8, nesting past maxJSONDepth, a trailing
-// comma, an unpaired surrogate escape or a key repeated in an object.
+// errUnsupported for a byte order mark, a NUL in the first four bytes, invalid UTF-8, nesting
+// past maxJSONDepth, a trailing comma, an unpaired surrogate escape or a key repeated in an
+// object. Foundation reads a document whose first four bytes have a NUL as UTF-16 or UTF-32
+// (JSONDecoder.withUTF8Representation in Sources/FoundationEssentials/JSON/JSONDecoder.swift in
+// swift-foundation at swift-6.4.4-RELEASE), which is ASCII and valid UTF-8 to Go when its
+// characters are ASCII.
 func checkDocument(data []byte) error {
-	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || !utf8.Valid(data) {
+	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || bytes.IndexByte(data[:min(len(data), 4)], 0) >= 0 ||
+		!utf8.Valid(data) {
 		return errUnsupported
 	}
 	if tooDeep(data) {

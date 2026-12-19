@@ -183,6 +183,16 @@ func TestResolvedRefused(t *testing.T) {
 		"pins as an object": {`{"pins":{},"version":2}`, parseResult{Malformed: true}},
 		"a repeated key":    {`{"pins":[],"pins":[],"version":2}`, parseResult{FormUnsupported: true}},
 		"a byte order mark": {"\xef\xbb\xbf" + resolvedV2("2", good), parseResult{FormUnsupported: true}},
+		"UTF-16LE with no byte order mark": {widened(resolvedV2("2", good), 1, false),
+			parseResult{FormUnsupported: true}},
+		"UTF-16BE with no byte order mark": {widened(resolvedV2("2", good), 1, true),
+			parseResult{FormUnsupported: true}},
+		"UTF-32LE with no byte order mark": {widened(resolvedV2("2", good), 3, false),
+			parseResult{FormUnsupported: true}},
+		"UTF-32BE with no byte order mark": {widened(resolvedV2("2", good), 3, true),
+			parseResult{FormUnsupported: true}},
+		"a NUL in the first four bytes": {"{\x00}", parseResult{FormUnsupported: true}},
+		"a NUL after the fourth byte":   {`{"pins":[],"version":2}` + "\x00", parseResult{Malformed: true}},
 		"two pins, one identity": {resolvedV2("2", good, strings.Replace(good, `"b"`, `"B"`, 1)),
 			parseResult{Malformed: true}},
 		"an unknown kind": {resolvedV2("2", strings.Replace(good, "remoteSourceControl", "git", 1)),
@@ -228,6 +238,22 @@ func TestResolvedRefused(t *testing.T) {
 			t.Errorf("%s: parsed %+v, want %+v", name, got, testCase.want)
 		}
 	}
+}
+
+// widened encodes ASCII text as UTF-16 (zeros 1) or UTF-32 (zeros 3), big-endian or
+// little-endian, with no byte order mark.
+func widened(text string, zeros int, bigEndian bool) string {
+	var out strings.Builder
+	for _, char := range []byte(text) {
+		if bigEndian {
+			out.WriteString(strings.Repeat("\x00", zeros))
+		}
+		out.WriteByte(char)
+		if !bigEndian {
+			out.WriteString(strings.Repeat("\x00", zeros))
+		}
+	}
+	return out.String()
 }
 
 // TestSurrogatePairsRead: an escaped surrogate pair, and an escaped backslash before the letter u,
