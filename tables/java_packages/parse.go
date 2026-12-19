@@ -109,7 +109,8 @@ type lockResult struct {
 // resolves a configuration it splits each notation its lock ID maps to on : and refuses one that
 // does not give three parts, group, module and version. A notation no lock ID maps to, such as
 // one whose lock IDs are all empty, is never split, so it is neither checked nor listed. The same
-// notation on several lines is one entry with every lock ID.
+// notation on several lines, or notations that split to the same parts, are one entry with every
+// lock ID.
 func parseLockfile(data []byte) lockResult {
 	var result lockResult
 	if !utf8.Valid(data) {
@@ -150,7 +151,10 @@ func parseLockfile(data []byte) lockResult {
 		if !ok {
 			return lockResult{Malformed: true, ErrorLine: line}
 		}
-		key := string(notation)
+		// Gradle converts each notation to a module identifier and collects them in a set
+		// (DefaultDependencyLockingProvider.loadLockState), so notations that split to the same
+		// three parts, such as g:m:1 and g:m:1:, are one entry.
+		key := string(bytes.TrimRight(notation, ":"))
 		position, seen := index[key]
 		if !seen {
 			if len(result.Entries) >= maxEntriesPerFile {

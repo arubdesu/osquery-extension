@@ -40,7 +40,7 @@ Each is read as `LockFileReaderWriter.readUniqueLockFile` and `DependencyLocking
 - Every other line is split on `=` with Java's `String.split`, which drops trailing empty parts. Gradle refuses the file unless that gives two parts: the module notation and the lock IDs.
 - The lock IDs are split on `,` the same way, and each lock ID maps to the notation. An empty lock ID maps it to a lock ID that no configuration has.
 - When Gradle resolves a locked configuration, it splits each notation its lock ID maps to on `:`, again dropping trailing empty parts, and refuses one that does not give three parts: group, module and version. A notation that only empty lock IDs map to is never split, so it is neither checked nor listed.
-- The same notation on several lines is one row with every lock ID.
+- The same notation on several lines is one row with every lock ID, and so are notations that split to the same three parts, such as `g:m:1` and `g:m:1:`, as Gradle collects the modules it converts in a set (`DefaultDependencyLockingProvider.loadLockState`).
 
 A file Gradle refuses is `gradle_lockfile_malformed`, with the number of the line Gradle refuses, and lists nothing. A notation that does not split into three parts makes Gradle refuse the file only when it resolves a configuration whose lock ID maps to it, and the table refuses the file whatever the build locks.
 

@@ -41,6 +41,7 @@ func TestParseLockfileReadsWhatGradleReads(t *testing.T) {
 		{"lock IDs sorted and merged across lines", "g:m:1=z,a\ng:m:1=b,a\n", []string{"g:m:1=a,b,z"}},
 		{"CR and CRLF end lines", "g:m:1=a\rh:n:2=b\r\ni:o:3=c", []string{"g:m:1=a", "h:n:2=b", "i:o:3=c"}},
 		{"trailing = and : are dropped by split", "g:m:1:=a=\n", []string{"g:m:1=a"}},
+		{"notations that split alike are one entry", "g:m:1:=a\ng:m:1=b\ng:m:1::=a\n", []string{"g:m:1=a,b"}},
 		{"empty lock IDs are skipped", "g:m:1=,a,,b,\n", []string{"g:m:1=a,b"}},
 		{"a line whose lock IDs are all empty is never converted", "not-a-notation=,,\n", nil},
 		{"empty= at any position", "empty=\ng:m:1=a\nempty=x,y\n", []string{"g:m:1=a"}},
