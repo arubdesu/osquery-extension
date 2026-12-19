@@ -125,6 +125,9 @@ func projectRows(states homeStates,
 		for _, finding := range state.findings {
 			report.note(homeConfigFile, finding.warning, finding.settings)
 		}
+		for _, finding := range state.manifestFindings {
+			report.note(manifestFile, finding.warning, finding.settings)
+		}
 		project := settingsLayer{}
 		switch {
 		case manifest.Present:
@@ -148,7 +151,10 @@ func projectRows(states homeStates,
 		if lock.Present {
 			disabled := !notSelected && settings.lock.state == layerSet && !settings.lock.value
 			lockUnknown := !notSelected && settings.lock.state == layerUnknown
-			report.entries(lock, lockFile, settings, notSelected || disabled || lockUnknown)
+			// Composer stops in PluginManager's constructor on such an allow-plugins before it
+			// reads composer.lock for any command, so every row is incomplete.
+			allowStops := !notSelected && settings.allow.mayStop()
+			report.entries(lock, lockFile, settings, notSelected || disabled || lockUnknown || allowStops)
 			switch {
 			case notSelected:
 				report.rows = append(report.rows, row{SourceFile: lockFile,
@@ -158,6 +164,13 @@ func projectRows(states homeStates,
 					Warning: projectscan.Warning{Code: warnLockfileDisabled}})
 			case lockUnknown:
 				report.blame(settings.lockFrom, settingLock)
+				if len(state.manifestFindings) > 0 {
+					// The home's composer.json, not only its config.json, made the lock unknown.
+					report.blame(manifestFile, settingLock)
+				}
+			}
+			if allowStops {
+				report.blame(settings.allowFrom, settingAllow)
 			}
 		}
 		read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {

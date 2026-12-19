@@ -51,6 +51,17 @@ type allowLayer struct {
 	// strict_types (PluginManager.php:95,761-764 at 2.11.4), so a later file's patterns decide
 	// nothing.
 	integerKey bool
+	// scalar is set for an unknown value that is neither an array nor a boolean, such as null or
+	// a string. Config::merge replaces it with any later allow-plugins, and kept, it reaches
+	// parseAllowedPlugins' foreach, which warns, and Composer's ErrorHandler throws the warning
+	// (Config.php:208-212, PluginManager.php:761-762 at 2.11.4).
+	scalar bool
+}
+
+// mayStop reports whether Composer stops on this merged allow-plugins in PluginManager's
+// constructor, before it loads any plugin: an unknown value with integerKey or scalar set.
+func (allow allowLayer) mayStop() bool {
+	return allow.state == layerUnknown && (allow.integerKey || allow.scalar)
 }
 
 // lockLayer is what one file says about lock. Composer ignores composer.lock when the merged
@@ -202,7 +213,7 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 	if manifest && (checkManifestSchema(trimmed) != schemaPassed || jsonNULKey(trimmed) ||
 		len(config) > 0 && config[0] == '{' && manifestConfigMayStop(config) ||
 		layer.allow.integerKey) {
-		layer.allow = allowLayer{state: layerUnknown}
+		layer.allow = allowLayer{state: layerUnknown, integerKey: layer.allow.integerKey}
 		layer.lock = lockLayer{state: layerUnknown}
 		layer.prefer = preferLayer{state: layerUnknown}
 		layer.refused = true
@@ -302,7 +313,7 @@ func readAllowPlugins(raw []byte) allowLayer {
 		return allowLayer{state: layerUnknown, integerKey: true}
 	}
 	if raw[0] != '{' {
-		return allowLayer{state: layerUnknown}
+		return allowLayer{state: layerUnknown, scalar: true}
 	}
 	members, exceeded, ok := orderedMembers(raw, maxAllowRules)
 	if !ok || exceeded {
@@ -428,7 +439,7 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 		result.allow = home.allow
 	case layerUnknown:
 		result.allow, result.allowFrom = allowLayer{state: layerUnknown,
-			integerKey: home.allow.integerKey}, homeName
+			integerKey: home.allow.integerKey, scalar: home.allow.scalar}, homeName
 		result.homeAllowUnknown = true
 	}
 	switch project.allow.state {

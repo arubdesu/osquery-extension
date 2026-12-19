@@ -77,6 +77,9 @@ type homeState struct {
 	// rows to report about it, beside a project's rows, when it made a value one names unknown.
 	layer    settingsLayer
 	findings []scopedFinding
+	// manifestFindings are the findings about a Composer home's composer.json that made layer
+	// opaque, reported beside a project's rows as composer.json findings.
+	manifestFindings []scopedFinding
 	// manifestReported names, by rel, each Composer home a project's scan, under the project_path
 	// homeRows uses, reported its composer.json was not read or unusable, and configReported each
 	// one whose config.json findings a project's rows reported there, so a finding is not reported
@@ -221,7 +224,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		if runtime.GOOS == "windows" || rel == xdgComposerDir && dir.exists && useXDG() {
 			// Composer uses this home and never looks at .composer (Factory::getHomeDir at
 			// 2.11.4), so a stop while reading it cannot discard this one.
-			state.layer, state.findings = projectLayerOf(dir)
+			state.layer, state.findings, state.manifestFindings = projectLayerOf(dir)
 			return state
 		}
 	}
@@ -229,11 +232,12 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	switch {
 	case !xdg.exists || useXDG():
 		state.dirs = state.dirs[1:]
-		state.layer, state.findings = projectLayerOf(dot)
+		state.layer, state.findings, state.manifestFindings = projectLayerOf(dot)
 	default:
 		state.undecided = true
-		xdgLayer, xdgFindings := projectLayerOf(xdg)
-		dotLayer, dotFindings := projectLayerOf(dot)
+		xdgLayer, xdgFindings, xdgManifestFindings := projectLayerOf(xdg)
+		dotLayer, dotFindings, dotManifestFindings := projectLayerOf(dot)
+		state.manifestFindings = append(xdgManifestFindings, dotManifestFindings...)
 		var differ settingMask
 		state.layer, differ = agreeingLayer(xdgLayer, dotLayer)
 		// A setting that differs is unknown because of the undecided home, and any setting can
@@ -312,17 +316,38 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 	return layer, differ
 }
 
-// projectLayerOf is the config.json layer a Composer home gives the projects, and the findings
-// to report when it makes a value unknown, each with the settings it left unknown. A directory
-// that is absent gives Composer's defaults.
-func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding) {
+// projectLayerOf is the config.json layer a Composer home gives the projects, the findings to
+// report when it makes a value unknown, each with the settings it left unknown, and the findings
+// about the home's composer.json when that made the layer opaque. A directory that is absent gives
+// Composer's defaults. A project's PluginManager constructor also parses the global install's
+// merged allow-plugins (PluginManager.php:96 at 2.11.4), outside the try that
+// Factory::createGlobalComposer puts around reading the home's composer.json, so a home
+// composer.json the global install loads with an allow-plugins key PHP stores as an integer, or
+// whose merge with config.json keeps an allow-plugins Composer stops on, stops Composer in every
+// project, and so may one that could not be read. Each makes the layer opaque.
+func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding, []scopedFinding) {
+	layer, findings := dir.config, []scopedFinding(nil)
 	switch {
 	case dir.unread:
-		return opaqueLayer, []scopedFinding{{dir.finding, opaqueLayer.unknownSettings()}}
+		return opaqueLayer, []scopedFinding{{dir.finding, opaqueLayer.unknownSettings()}}, nil
 	case dir.configFinding != nil:
-		return dir.config, []scopedFinding{{*dir.configFinding, dir.config.unknownSettings()}}
+		findings = []scopedFinding{{*dir.configFinding, dir.config.unknownSettings()}}
 	}
-	return dir.config, nil
+	manifest := dir.manifest
+	global := mergeSettings(dir.config, homeConfigFile, manifest, manifestFile)
+	if !dir.manifestPresent || !global.allow.mayStop() && !manifest.allow.integerKey &&
+		!(manifest.opaque && !manifest.unparsed) {
+		return layer, findings, nil
+	}
+	finding := projectscan.Warning{Code: warnSettingsUnusable}
+	if dir.manifestFinding != nil {
+		finding = *dir.manifestFinding
+	}
+	layer.allow = allowLayer{state: layerUnknown}
+	layer.lock = lockLayer{state: layerUnknown}
+	layer.prefer = preferLayer{state: layerUnknown}
+	layer.opaque = true
+	return layer, findings, []scopedFinding{{finding, opaqueLayer.unknownSettings() &^ settingVendor}}
 }
 
 // readComposerHome probes one Composer home directory as a project's directory is probed, so one

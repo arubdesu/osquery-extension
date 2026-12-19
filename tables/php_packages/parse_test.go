@@ -190,6 +190,8 @@ func TestReadSettings(t *testing.T) {
 	refused := settingsLayer{allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
 		prefer: preferLayer{state: layerUnknown}, refused: true}
 	refusedWithVendor := refused
+	refusedIntegerKey := refused
+	refusedIntegerKey.allow.integerKey = true
 	refusedWithVendor.vendor = vendorLayer{state: layerSet, value: "deps"}
 	for document, want := range map[string]settingsLayer{
 		`{}`:                              {},
@@ -198,7 +200,7 @@ func TestReadSettings(t *testing.T) {
 		`{"config":[]}`:                   refused,
 		`{"config":{"allow-plugins":[]}}`: refused,
 		`{"config":{"vendor-dir":"deps","lock":1}}`:                            refusedWithVendor,
-		`{"config":{"allow-plugins":{"0":true}}}`:                              refused,
+		`{"config":{"allow-plugins":{"0":true}}}`:                              refusedIntegerKey,
 		`{"config":{"0":"x","allow-plugins":true}}`:                            refused,
 		`{"config":{"unknown-key":1,"allow-plugins":true}}`:                    refused,
 		`{"config":{"bin-dir":"{$bin-dir}","allow-plugins":true}}`:             refused,

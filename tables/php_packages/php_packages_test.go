@@ -534,6 +534,45 @@ func TestAComposerJSONComposerMayStopOnIsReported(t *testing.T) {
 	}
 }
 
+// TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete: a merged allow-plugins Composer stops
+// on in PluginManager's constructor, a home config.json value with an integer key the project's
+// patterns keep or a null the project does not replace, or a home composer.json the global install
+// loads with an integer key, leaves every lock file row incomplete, not only the plugin rows, with
+// php_settings_unusable about the file. A project boolean replaces the home config.json value.
+func TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete(t *testing.T) {
+	monolog := lockWith(`{"name":"monolog/monolog","version":"3.5.0","type":"library"}`)
+	for _, test := range []struct {
+		config, homeManifest, manifest, source string
+		complete                               bool
+	}{
+		{`{"config":{"allow-plugins":null}}`, "", `{}`, homeConfigFile, false},
+		{`{"config":{"allow-plugins":[true]}}`, "", `{"config":{"allow-plugins":{"acme/*":true}}}`, homeConfigFile, false},
+		{"", `{"config":{"allow-plugins":{"0":true}}}`, `{"config":{"allow-plugins":true}}`, manifestFile, false},
+		{`{"config":{"allow-plugins":"x"}}`, `{}`, `{"config":{"allow-plugins":true}}`, manifestFile, false},
+		{`{"config":{"allow-plugins":null}}`, "", `{"config":{"allow-plugins":true}}`, "", true},
+		{`{"config":{"allow-plugins":"x"}}`, `{"config":{"allow-plugins":true}}`, `{"config":{"allow-plugins":true}}`, "", true},
+	} {
+		home, _ := projectWith(t, map[string]string{manifestFile: test.manifest, lockFile: monolog})
+		if test.config != "" {
+			testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), test.config)
+		}
+		if test.homeManifest != "" {
+			testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), manifestFile), test.homeManifest)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := "monolog/monolog@3.5.0 composer.lock plugin=0/ complete=0"
+		if test.complete {
+			want = "monolog/monolog@3.5.0 composer.lock plugin=0/ complete=1"
+		}
+		if got := packages(rows); len(got) != 1 || got[0] != want {
+			t.Errorf("%+v: packages = %v, warnings %v", test, got, warnings(rows))
+		}
+		if test.source != "" && !hasWarning(rows, test.source, warnSettingsUnusable) {
+			t.Errorf("%+v: warnings = %v", test, warnings(rows))
+		}
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the
