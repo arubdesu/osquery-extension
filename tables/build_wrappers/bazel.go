@@ -551,7 +551,8 @@ func baseURLHost(value rcValue) (string, bool) {
 // checksum for %h and fixed text for the other placeholders, an oversized checksum that %h puts in
 // it included. The host is read when every % placeholder is one BuildURLFromFormat accepts, none
 // is in the authority, user information included, so the host is the same whatever they expand
-// to, and net/url parses the expanded URL. The credential check does not depend on the host.
+// to, %h is not an oversized checksum, and net/url parses the expanded URL. The credential check
+// does not depend on the host.
 func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
 	if value.oversized {
 		return "", true, false
@@ -560,7 +561,7 @@ func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
 	expanded, usesChecksum, expandedOK := expandFormatURL(text, checksum.text)
 	credential = urlCredential(text) || (usesChecksum && checksum.oversized) ||
 		(expandedOK && urlCredential(expanded))
-	if !expandedOK || checksum.oversized || strings.Contains(urlAuthority(text), "%") {
+	if !expandedOK || (usesChecksum && checksum.oversized) || strings.Contains(urlAuthority(text), "%") {
 		return "", credential, false
 	}
 	host, ok = urlAuthorityHost(text)

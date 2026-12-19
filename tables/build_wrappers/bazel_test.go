@@ -520,3 +520,17 @@ func TestBazelURLCredentialWithoutHost(t *testing.T) {
 		}
 	}
 }
+
+// TestBazelFormatURLUnusedChecksum: an oversized BAZELISK_VERIFY_SHA256 leaves the host of a
+// format URL without %h, which Bazelisk requests before it compares the checksum, and is counted.
+func TestBazelFormatURLUnusedChecksum(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazeliskrcFile: "BAZELISK_FORMAT_URL=https://mirror.example.com/%v\nBAZELISK_VERIFY_SHA256=" +
+			strings.Repeat("a", maxSettingLen+1)})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["distribution_host"] != "mirror.example.com" ||
+		rows[0]["distribution_url_credential"] != "0" || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, "count=1") {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
