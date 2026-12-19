@@ -190,6 +190,9 @@ func jsonNull(value []byte) bool {
 	return value == nil || bytes.Equal(value, []byte("null"))
 }
 
+// jsonIsString reports whether a raw value is a JSON string, which json_decode makes a PHP string.
+func jsonIsString(raw []byte) bool { return len(raw) > 0 && raw[0] == '"' }
+
 // jsonString decodes a raw value that is a JSON string, and reports false for any other value.
 func jsonString(raw []byte) (string, bool) {
 	if len(raw) == 0 || raw[0] != '"' {

@@ -29,8 +29,8 @@ type phpEntry struct {
 	// Kind is remote, git or local, and Host the host of the location Composer fetches from.
 	Kind, Host string
 	Reference  string
-	// ChecksumRecorded is "1" when the dist records a shasum, "0" when it records none or there
-	// is no dist, and "" when what it records is not a string.
+	// ChecksumRecorded is "1" when the dist records a shasum, and "0" when it records none or
+	// there is no dist.
 	ChecksumRecorded string
 	Checksum         string
 	PharSHA256       string
@@ -199,7 +199,7 @@ func validHost(host string) bool {
 // packageMembers are the members of a package entry this table reads: the last of each key, as
 // json_decode keeps.
 type packageMembers struct {
-	name, version, packageType, source, dist []byte
+	name, version, packageType, source, dist, installationSource []byte
 }
 
 // readMembers returns an entry's members, and reports false when it is not an object.
@@ -217,6 +217,8 @@ func readMembers(raw []byte) (packageMembers, bool) {
 			members.source = value
 		case "dist":
 			members.dist = value
+		case "installation-source":
+			members.installationSource = value
 		}
 		return true
 	})
@@ -227,7 +229,11 @@ func readMembers(raw []byte) (packageMembers, bool) {
 // configureObject in src/Composer/Package/Loader/ArrayLoader.php). It refuses, with malformed set,
 // what Composer refuses: an entry that is not an object, as load takes an array and a list has no
 // `name`, one with no name or no scalar version, a `source` without `type`, `url` and `reference`,
-// or a `dist` without `type` and `url`, each checked with isset, so null is absent. It drops, with
+// or a `dist` without `type` and `url`, each checked with isset, so null is absent. ArrayLoader.php
+// and Package.php declare strict_types, so a `source` or `dist` `type` or `url`, a non-null dist
+// `shasum` or `installation-source` that is not a string is a TypeError from its ?string setter,
+// and an array `reference`, which configureObject casts with (string), is a warning Composer's
+// ErrorHandler throws as an ErrorException. Both are refused too. It drops, with
 // listed false, an entry whose name or version is not a string or fails its grammar, and counts
 // each value it does not report in result.DroppedValues.
 func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malformed bool) {
@@ -245,7 +251,8 @@ func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malform
 		}
 		source = [3][]byte{lastMember(members.source, "type"), lastMember(members.source, "url"),
 			lastMember(members.source, "reference")}
-		if jsonNull(source[0]) || jsonNull(source[1]) || jsonNull(source[2]) {
+		if jsonNull(source[0]) || jsonNull(source[1]) || jsonNull(source[2]) ||
+			!jsonIsString(source[0]) || !jsonIsString(source[1]) || phpArray(source[2]) {
 			return phpEntry{}, false, true
 		}
 	}
@@ -257,9 +264,13 @@ func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malform
 		dist = [3][]byte{lastMember(members.dist, "type"), lastMember(members.dist, "url"),
 			lastMember(members.dist, "reference")}
 		shasum = lastMember(members.dist, "shasum")
-		if jsonNull(dist[0]) || jsonNull(dist[1]) {
+		if jsonNull(dist[0]) || jsonNull(dist[1]) || !jsonIsString(dist[0]) ||
+			!jsonIsString(dist[1]) || phpArray(dist[2]) || !jsonNull(shasum) && !jsonIsString(shasum) {
 			return phpEntry{}, false, true
 		}
+	}
+	if !jsonNull(members.installationSource) && !jsonIsString(members.installationSource) {
+		return phpEntry{}, false, true
 	}
 	name, nameOK := jsonString(members.name)
 	version, versionOK := jsonString(members.version)
@@ -296,11 +307,8 @@ func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malform
 	}
 	entry.ChecksumRecorded = "0"
 	if !jsonNull(shasum) {
-		checksum, ok := jsonString(shasum)
+		checksum, _ := jsonString(shasum)
 		switch {
-		case !ok:
-			entry.ChecksumRecorded = ""
-			result.DroppedValues++
 		case checksum == "":
 		case validChecksum(checksum):
 			entry.ChecksumRecorded, entry.Checksum = "1", checksum
