@@ -736,3 +736,19 @@ func TestBazeliskLegacyUnreadable(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazelFormatURLRelativeVersionOversized: with a relative version, the host and the credential
+// check expand %v to one placeholder, so a URL that is oversized with it has no host, counted, as it
+// does with a fixed version.
+func TestBazelFormatURLRelativeVersionOversized(t *testing.T) {
+	format := "https://mirror.example.com/" + strings.Repeat("%m", 678) + "%v"
+	for _, version := range []string{"latest", "7.4.1"} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: version, "MODULE.bazel": "",
+			bazeliskrcFile: "BAZELISK_FORMAT_URL=" + format})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_host"] != "" || rows[0]["distribution_url_credential"] != "1" ||
+			rows[0]["scan_complete"] != "0" || warned != ".bazeliskrc: "+warnSentences[warnValuesDropped]+" [count=1]" {
+			t.Errorf("%s: rows = %v, warnings = %s", version, rows, warned)
+		}
+	}
+}

@@ -614,7 +614,8 @@ func formatURLHostWith(value, checksum rcValue, version string) (host string, cr
 // or as expanded with BAZELISK_VERIFY_SHA256 for %h and version for %v, as formatURLHostWith
 // checks it, and unknown when the URL does not look like a credential and either %h is in it and
 // BAZELISK_VERIFY_SHA256 comes from a layer that was not read, or %v is in it and versionKnown is
-// false, as Bazelisk resolves a relative version from a release list this table does not read.
+// false, as Bazelisk resolves a relative version from a release list this table does not read,
+// version being the placeholder then.
 func formatURLCredential(format rcValue, config bazelConfig, version string, versionKnown bool) (credential, unknown bool) {
 	if !format.set() {
 		return false, false
@@ -622,9 +623,6 @@ func formatURLCredential(format rcValue, config bazelConfig, version string, ver
 	checksum, checksumKnown := config.get(keyVerifySHA256)
 	if !checksumKnown {
 		checksum = rcValue{}
-	}
-	if !versionKnown {
-		version = placeholderVersion
 	}
 	_, credential, _ = formatURLHostWith(format, checksum, version)
 	if credential || format.oversized {
@@ -636,13 +634,14 @@ func formatURLCredential(format rcValue, config bazelConfig, version string, ver
 
 // formatVersion is the text Bazelisk passes to %v in BAZELISK_FORMAT_URL, and whether it is known:
 // a fixed version or a commit as written, without its fork. A relative version, which Bazelisk
-// resolves from a release list, an oversized one, and a version that is not known are not known.
+// resolves from a release list, an oversized one, and a version that is not known are not known,
+// and the placeholder stands for them, so the host and the credential check expand one URL.
 // A version Bazelisk refuses, or a local binary, expands to nothing Bazelisk requests, so the
 // placeholder stands for it. A fixed version this table does not report, which Bazelisk downloads,
 // is as written.
 func formatVersion(spec rcValue, specKnown bool) (string, bool) {
 	if !specKnown || spec.oversized {
-		return "", false
+		return placeholderVersion, false
 	}
 	value := spec.text
 	if _, after, found := strings.Cut(value, "/"); found {
@@ -653,7 +652,7 @@ func formatVersion(spec rcValue, specKnown bool) (string, bool) {
 	case kind == bazelVersionInvalid || strings.HasPrefix(spec.text, "~") || filepath.IsAbs(spec.text):
 		return placeholderVersion, true
 	case relative:
-		return "", false
+		return placeholderVersion, false
 	}
 	return value, true
 }
