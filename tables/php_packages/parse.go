@@ -370,8 +370,14 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	}
 	// Package::getUrls puts a preferred mirror before the recorded URL, and the downloaders take
 	// the first URL (Package.php:779-794 and FileDownloader.php:152-182 at 2.11.4). Mirrors are not
-	// modeled, so an entry that lists any has its location withheld, counted once.
-	if entry.Kind != "" && (listsMirrors(members.source) || listsMirrors(members.dist)) {
+	// modeled, so an entry whose chosen location lists any has its location withheld, counted
+	// once. getSourceUrls reads only the source's mirrors and getDistUrls only the dist's
+	// (Package.php:287-290,360-363), and only a source gives kindGit.
+	selected := members.dist
+	if entry.Kind == kindGit {
+		selected = members.source
+	}
+	if entry.Kind != "" && listsMirrors(selected) {
 		entry.Kind, entry.Host = "", ""
 		if !entry.LocationDropped {
 			entry.LocationDropped = true

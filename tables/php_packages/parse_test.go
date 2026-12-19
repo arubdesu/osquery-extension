@@ -891,12 +891,14 @@ func TestAnEntryWithMirrorsWithholdsItsLocation(t *testing.T) {
 		wantHost string
 		dropped  int
 	}{
-		"dist mirrors":         {fmt.Sprintf(dist, preferred), "", 1},
-		"source mirrors":       {fmt.Sprintf(source, preferred), "", 1},
-		"dist mirrors object":  {fmt.Sprintf(dist, `,"mirrors":{"x":{"url":"https://mirror.example/a.zip","preferred":true}}`), "", 1},
-		"empty mirrors":        {fmt.Sprintf(dist, `,"mirrors":[]`), "origin.example", 0},
-		"no mirrors":           {fmt.Sprintf(dist, ""), "origin.example", 0},
-		"withheld host mirror": {`"dist":{"type":"zip","url":"https://0x7f000001/a.zip","mirrors":[{"url":"https://m.example/a.zip","preferred":true}]}`, "", 1},
+		"dist mirrors":                 {fmt.Sprintf(dist, preferred), "", 1},
+		"source mirrors":               {fmt.Sprintf(source, preferred), "", 1},
+		"dist mirrors object":          {fmt.Sprintf(dist, `,"mirrors":{"x":{"url":"https://mirror.example/a.zip","preferred":true}}`), "", 1},
+		"empty mirrors":                {fmt.Sprintf(dist, `,"mirrors":[]`), "origin.example", 0},
+		"no mirrors":                   {fmt.Sprintf(dist, ""), "origin.example", 0},
+		"source mirrors beside a dist": {fmt.Sprintf(dist, "") + "," + fmt.Sprintf(source, preferred), "origin.example", 0},
+		"dist mirrors beside a source": {fmt.Sprintf(dist, preferred) + "," + fmt.Sprintf(source, ""), "", 1},
+		"withheld host mirror":         {`"dist":{"type":"zip","url":"https://0x7f000001/a.zip","mirrors":[{"url":"https://m.example/a.zip","preferred":true}]}`, "", 1},
 	} {
 		got := parseLock([]byte(`{"packages":[{"name":"a/b","version":"1.0.0",` + testCase.members +
 			`}],"packages-dev":[]}`))
@@ -908,6 +910,18 @@ func TestAnEntryWithMirrorsWithholdsItsLocation(t *testing.T) {
 		if entry.Host != testCase.wantHost || got.DroppedValues != testCase.dropped ||
 			testCase.wantHost == "" && entry.Kind != "" {
 			t.Errorf("%s: kind %q host %q dropped %d", name, entry.Kind, entry.Host, got.DroppedValues)
+		}
+	}
+	// An install record's installation-source picks one location, and only its mirrors count.
+	for from, members := range map[string]string{
+		"source": fmt.Sprintf(dist, preferred) + "," + fmt.Sprintf(source, ""),
+		"dist":   fmt.Sprintf(dist, "") + "," + fmt.Sprintf(source, preferred),
+	} {
+		got := parseInstalled([]byte(`{"packages":[{"name":"a/b","version":"1.0.0",`+members+
+			`,"installation-source":"`+from+`"}]}`), installedDefaultFile)
+		if got.Malformed || len(got.Entries) != 1 || got.Entries[0].Host != "origin.example" ||
+			got.DroppedValues != 0 {
+			t.Errorf("installation-source %s: %+v", from, got)
 		}
 	}
 }
