@@ -551,32 +551,46 @@ func baseURLHost(value rcValue) (string, bool) {
 // checksum for %h and fixed text for the other placeholders, an oversized checksum that %h puts in
 // it included. The host is read when every % placeholder is one BuildURLFromFormat accepts, none
 // is in the authority, user information included, so the host is the same whatever they expand
-// to, %h is not an oversized checksum, and net/url parses the expanded URL. The credential check
-// does not depend on the host.
+// to, %h is not an oversized checksum, no % escape takes a character from %e, %m, %o or %v, whose
+// text depends on the computer and the version, and net/url parses the expanded URL. The
+// credential check does not depend on the host.
 func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
 	if value.oversized {
 		return "", true, false
 	}
 	text := value.text
-	expanded, usesChecksum, oversized, expandedOK := expandFormatURL(text, checksum.text)
-	credential = urlCredential(text) || (usesChecksum && checksum.oversized) || oversized ||
-		(expandedOK && urlCredential(expanded))
-	if !expandedOK || oversized || (usesChecksum && checksum.oversized) ||
-		strings.Contains(urlAuthority(text), "%") {
+	expanded := expandFormatURL(text, checksum.text)
+	credential = urlCredential(text) || (expanded.usesChecksum && checksum.oversized) ||
+		expanded.oversized || (expanded.ok && urlCredential(expanded.text))
+	if !expanded.ok || expanded.oversized || expanded.escapeVaries ||
+		(expanded.usesChecksum && checksum.oversized) || strings.Contains(urlAuthority(text), "%") {
 		return "", credential, false
 	}
 	host, ok = urlAuthorityHost(text)
-	if !ok || !parsesWithHost(expanded, host) {
+	if !ok || !parsesWithHost(expanded.text, host) {
 		return "", credential, false
 	}
 	return host, credential, true
 }
 
+// expandedFormat is a format URL as expandFormatURL makes it.
+type expandedFormat struct {
+	text string
+	// usesChecksum is set when %h is in the format, oversized when the URL would be longer than
+	// maxExpandedURLLen, so it is not made, and ok when every placeholder is one
+	// BuildURLFromFormat accepts.
+	usesChecksum, oversized, ok bool
+	// escapeVaries is set when a % in the URL is followed, within the two characters an escape
+	// takes, by text that %e, %m, %o or %v puts there, which can be empty, so whether net/url
+	// accepts the escape depends on what they expand to.
+	escapeVaries bool
+}
+
 // expandFormatURL is BuildURLFromFormat with checksum for %h and fixed text for the other
-// placeholders, whether %h is in it, whether the URL would be longer than maxExpandedURLLen, in
-// which case it is not made, and whether every placeholder is one it accepts.
-func expandFormatURL(text, checksum string) (expanded string, usesChecksum, oversized, ok bool) {
-	length, valid := 0, true
+// placeholders.
+func expandFormatURL(text, checksum string) expandedFormat {
+	result := expandedFormat{ok: true}
+	length := 0
 	for index := 0; index < len(text); index++ {
 		if text[index] != '%' || index+1 == len(text) {
 			length++
@@ -585,20 +599,22 @@ func expandFormatURL(text, checksum string) (expanded string, usesChecksum, over
 		index++
 		switch text[index] {
 		case 'h':
-			usesChecksum = true
+			result.usesChecksum = true
 			length += len(checksum)
 		case 'e', 'm', 'o', 'v':
 			length += len("x86_64")
 		case '%':
 			length++
-		default:
-			valid = false
 		}
 	}
 	if length > maxExpandedURLLen {
-		return "", usesChecksum, true, valid
+		result.oversized = true
+		return result
 	}
 	var builder strings.Builder
+	// varies[position] is set when placeholder text, or the place where empty placeholder text
+	// goes, is at that position of the URL.
+	varies := make([]bool, length+1)
 	for index := 0; index < len(text); index++ {
 		if text[index] != '%' {
 			builder.WriteByte(text[index])
@@ -606,12 +622,15 @@ func expandFormatURL(text, checksum string) (expanded string, usesChecksum, over
 		}
 		index++
 		if index == len(text) {
-			return "", usesChecksum, false, false
+			result.ok = false
+			return result
 		}
+		start := builder.Len()
 		switch text[index] {
 		case 'e':
 		case 'h':
 			builder.WriteString(checksum)
+			start = -1
 		case 'm':
 			builder.WriteString("x86_64")
 		case 'o':
@@ -620,11 +639,26 @@ func expandFormatURL(text, checksum string) (expanded string, usesChecksum, over
 			builder.WriteString("0.0.0")
 		case '%':
 			builder.WriteByte('%')
+			start = -1
 		default:
-			return "", usesChecksum, false, false
+			result.ok = false
+			return result
+		}
+		if start >= 0 {
+			varies[start] = true
+			for position := start; position < builder.Len(); position++ {
+				varies[position] = true
+			}
 		}
 	}
-	return builder.String(), usesChecksum, false, true
+	result.text = builder.String()
+	end := len(result.text)
+	for position := 0; position < end; position++ {
+		if result.text[position] == '%' && (varies[min(position+1, end)] || varies[min(position+2, end)]) {
+			result.escapeVaries = true
+		}
+	}
+	return result
 }
 
 // maxExpandedURLLen bounds the format URL the table expands, which %h can make longer than the

@@ -551,3 +551,21 @@ func TestBazelFormatURLExpansionBound(t *testing.T) {
 		t.Errorf("allocated %d bytes", allocated)
 	}
 }
+
+// TestBazelFormatURLEscapeVaries: a % escape that takes a character from %e, %m, %o or %v, whose
+// text depends on the computer and the version, leaves no host, as net/url accepts it for some
+// expansions only. %%41 and an escape from %h, whose text is known, keep it.
+func TestBazelFormatURLEscapeVaries(t *testing.T) {
+	for _, format := range []string{"https://mirror.example.com/%%A%eB", "https://mirror.example.com/%%%v",
+		"https://mirror.example.com/x%%1%m", "https://mirror.example.com/%%4%o"} {
+		if host, _, ok := formatURLHost(rcValue{text: format}, rcValue{}); ok {
+			t.Errorf("%q = %q", format, host)
+		}
+	}
+	for _, format := range []string{"https://mirror.example.com/%%41/%v", "https://mirror.example.com/%%%h/%v"} {
+		if host, _, ok := formatURLHost(rcValue{text: format}, rcValue{text: "41"}); !ok ||
+			host != "mirror.example.com" {
+			t.Errorf("%q = %q %v", format, host, ok)
+		}
+	}
+}
