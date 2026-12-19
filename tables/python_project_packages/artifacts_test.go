@@ -421,3 +421,27 @@ func TestUVDiskIndexWindowsPrefixedPath(t *testing.T) {
 		}
 	}
 }
+
+// TestUVDiskRegistryWindowsPrefix: uv converts a disk index's `registry` value with
+// `VerbatimUrl::from_absolute_path(root.join(path))` too, even beside a wheel `url`, so on Windows
+// one with a `:` or two leading separators, such as `\\?\bad` or `//bad host/share`, leaves the
+// kinds not decided, as the wheel and sdist paths do (Gemini). Elsewhere the value is a path.
+func TestUVDiskRegistryWindowsPrefix(t *testing.T) {
+	saved := backslashSeparates
+	t.Cleanup(func() { backslashSeparates = saved })
+	pathWheel := []map[string]any{{"path": "demo-1.0-py3-none-any.whl"}}
+	urlWheel := []map[string]any{{"url": "https://files.example.com/demo-1.0-py3-none-any.whl"}}
+	for _, registry := range []string{`\\?\bad`, "//bad host/share", `\\.\device`, "vendor/a:b"} {
+		for _, wheels := range [][]map[string]any{pathWheel, urlWheel} {
+			backslashSeparates = false
+			if kinds, decided := uvRegistryArtifacts(registry, nil, wheels); !decided ||
+				kinds != artifactWheel {
+				t.Errorf("%q off Windows: kinds %v decided %v, want wheel", registry, kinds, decided)
+			}
+			backslashSeparates = true
+			if kinds, decided := uvRegistryArtifacts(registry, nil, wheels); decided {
+				t.Errorf("%q on Windows: kinds %v decided, want not decided", registry, kinds)
+			}
+		}
+	}
+}

@@ -115,7 +115,8 @@ func uvFileURL(location string) bool {
 // (`Wheel::to_registry_wheel`, `Package::to_source_dist`), failing on a value such as `https://[`
 // or `https://pypi.org/a:b@c` (`InvalidUrl`). A value with no scheme `split_scheme` finds, and no
 // control character or space at either end, which uv trims before it looks, is an index on the
-// disk, unless it has a NUL byte, which fails the file system calls that read the index. Every
+// disk, unless uvDiskFilePath does not decide it, as uv converts the index's folder with
+// `VerbatimUrl::from_absolute_path(root.join(path))` as it does a wheel or sdist path. Every
 // other value is not decided: another scheme `Scheme::parse` knows, such as `file` or
 // `git+https`, which uv reads as a URL index this table does not model, and a scheme it does not
 // know, such as `HTTPS` or a Windows drive letter, which uv reads as a path.
@@ -123,7 +124,7 @@ func uvRegistryForm(value string) (urlIndex, decided bool) {
 	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
 		return true, uvFileURL(value)
 	}
-	if value == "" || value[0] <= ' ' || value[len(value)-1] <= ' ' || strings.ContainsRune(value, 0) {
+	if value == "" || value[0] <= ' ' || value[len(value)-1] <= ' ' || !uvDiskFilePath(value) {
 		return false, false
 	}
 	letters := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
