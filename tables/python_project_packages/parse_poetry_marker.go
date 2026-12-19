@@ -75,17 +75,24 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 	}
 	ok = !parser.invalid
 	for class, items := range parser.merges {
+		most, total, folded := poetryMergeSimple, 0, false
+		for _, each := range items {
+			most, total = max(most, each.level), min(total+each.items, poetryExpansionCap+1)
+			folded = folded || each.folded
+		}
+		// `UnionConstraint.intersect` and `union` compare every item of one comparison with every
+		// item of another and look each result up in a list, so two lists of many items take
+		// time up to the cube of their total, bounded as an `of` call is. One `in` list alone,
+		// or beside a dependency's simple comparison, compares nothing across lists and costs
+		// nothing more. `_parse_constraint` intersects the `!=` items of a `not in` one at a
+		// time, each copying the items before it, so a `not in` list counts its items as two
+		// lists would, alone too.
+		if len(items) > 1 || folded {
+			parser.unchecked = parser.unchecked || poetryWorkExpands(total, 1, 1)
+		}
 		if len(items) < 2 && !slices.Contains(nested, class) {
 			continue
 		}
-		most, total := poetryMergeSimple, 0
-		for _, each := range items {
-			most, total = max(most, each.level), min(total+each.items, poetryExpansionCap+1)
-		}
-		// `UnionConstraint.intersect` and `union` compare every item of one comparison with every
-		// item of another and look each result up in a list, so two `in` lists of many items
-		// take time up to the cube of their total, bounded as an `of` call is.
-		parser.unchecked = parser.unchecked || poetryWorkExpands(total, 1, 1)
 		switch class {
 		case "python", "platform_release":
 			parser.unchecked = parser.unchecked || most > poetryMergeSimple
@@ -465,7 +472,7 @@ func (parser *poetryMarkerParser) item() bool {
 		if operator == "in" || operator == "not in" {
 			items = poetryInItems(value)
 		}
-		parser.merges[class][name+"\x00"+operator+"\x00"+value] = poetryMerge{level, items}
+		parser.merges[class][name+"\x00"+operator+"\x00"+value] = poetryMerge{level, items, operator == "not in"}
 		if (operator == "in" || operator == "not in") && poetryCachedVersionNames[name] {
 			parser.unchecked = true
 		}
@@ -752,9 +759,13 @@ func poetryGenericIn(operator, value string, extra bool) (ok bool, level int) {
 	return true, poetryLeafLevel(count, simple)
 }
 
-// poetryMerge is a comparison's merge level and the count of items `SingleMarker` splits its value
-// into for `in` and `not in`, 1 for another operator.
-type poetryMerge struct{ level, items int }
+// poetryMerge is a comparison's merge level, the count of items `SingleMarker` splits its value
+// into for `in` and `not in`, 1 for another operator, and whether it is a `not in`, whose items
+// poetry-core intersects one at a time.
+type poetryMerge struct {
+	level, items int
+	folded       bool
+}
 
 // poetryInItems is the count of items poetryCutValues splits an `in` or `not in` value into.
 func poetryInItems(value string) int {

@@ -364,7 +364,8 @@ func TestPoetryMarkerExpansion(t *testing.T) {
 // TestPoetryMarkerMembershipListWork: poetry-core 2.5.0 intersects two `in` lists of one name by
 // comparing every pair of items and looking each result up in a list, so lists of one name with
 // more than 256 items in all, past the cube bound of an `of` call, are unchecked, and short lists
-// or one long list stay checked (CodeRabbit).
+// or one long `in` list stay checked (CodeRabbit). A `not in` list, which poetry-core intersects
+// one item at a time, counts its items alone.
 func TestPoetryMarkerMembershipListWork(t *testing.T) {
 	list := func(from, to int) string {
 		var items []string
@@ -378,9 +379,24 @@ func TestPoetryMarkerMembershipListWork(t *testing.T) {
 		`os_name in "` + list(0, 100) + `" and os_name in "` + list(50, 150) + `"`:  false,
 		`os_name in "` + list(0, 3) + `" and os_name in "` + list(1, 4) + `"`:       false,
 		`os_name in "` + list(0, 300) + `"`:                                         false,
+		`os_name not in "` + list(0, 300) + `"`:                                     true,
+		`os_name not in "` + list(0, 200) + `"`:                                     false,
+		`extra not in "` + list(0, 5000) + `"`:                                      true,
 	} {
 		if ok, unchecked := poetryMarker(marker); !ok || unchecked != want {
 			t.Errorf("%.60s: ok %v unchecked %v, want unchecked %v", marker, ok, unchecked, want)
+		}
+	}
+	// A dependency's platform is one simple comparison, which compares nothing across lists with
+	// one `in` list of its class (Grok), while a `not in` list still counts alone (Gemini).
+	for marker, want := range map[string]bool{
+		`sys_platform in "` + list(0, 300) + `"`:     false,
+		`sys_platform not in "` + list(0, 300) + `"`: true,
+	} {
+		_, ok, unchecked, _ := poetryMarkerRead(marker, map[string]uint8{}, true, "sys_platform")
+		if !ok || unchecked != want {
+			t.Errorf("%.60s beside a platform: ok %v unchecked %v, want unchecked %v", marker, ok,
+				unchecked, want)
 		}
 	}
 }
