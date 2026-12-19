@@ -58,7 +58,8 @@ func PHPPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
 		// 1 when package_type is composer-plugin or composer-installer, in any case, 0 for any
-		// other type, NULL when the type is not reported and on composer.phar rows.
+		// other type or none, which Composer reads as library, NULL when the entry has a type
+		// this table withholds and on composer.phar rows.
 		table.IntegerColumn("composer_plugin"),
 		// On a plugin row, 1 when the merged allow-plugins allows the package, 0 when it denies it
 		// or no pattern matches, NULL when neither settings file sets allow-plugins or it depends
