@@ -362,6 +362,9 @@ func TestLocate(t *testing.T) {
 		"a local git path":       {`"source":{"type":"git","url":"../repo.git","reference":"` + refA + `"}`, "git", "", true},
 		"an uppercase path dist": {`"dist":{"type":"PATH","url":"https://example.com/pkg"}`, "", "", false},
 		"an uppercase zip dist":  {`"dist":{"type":"Zip","url":"https://example.com/x.zip"}`, "", "", false},
+		"a file UNC dist":        {`"dist":{"type":"zip","url":"file:////srv/share/pkg.zip"}`, "", "", false},
+		"a file UNC git":         {`"source":{"type":"git","url":"file:////srv/share/repo.git","reference":"` + refA + `"}`, "", "", false},
+		"a file dist":            {`"dist":{"type":"zip","url":"file:///srv/pkg.zip"}`, "local", "", true},
 		"a 0x name":              {`"dist":{"type":"zip","url":"http://0xcafe.example.com/x.zip"}`, "remote", "0xcafe.example.com", true},
 	} {
 		var result parseResult
