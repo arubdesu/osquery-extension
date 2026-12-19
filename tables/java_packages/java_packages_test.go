@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -248,6 +249,48 @@ func TestNamedCacheWithoutTheNamedGroupIsEmpty(t *testing.T) {
 		"project_path": {cachePath}, "group_id": {"com.foo"}}))
 	if got := packages(rows); len(got) != 1 || len(warnings(rows)) != 0 {
 		t.Errorf("rows = %q, warnings %q", got, warnings(rows))
+	}
+}
+
+// TestNamedCacheInAnUnreadHomeKeepsItsRow: naming a home's files-2.1 folder with a group, when
+// the home could not be read or the query stopped before it, keeps the project_path_without_rows
+// row, the one row with the named path, so the query does not read as "not in the cache".
+func TestNamedCacheInAnUnreadHomeKeepsItsRow(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "org.apache", "log4j-core", "2.17.1", jarSHA1Dir, "log4j-core-2.17.1.jar")
+	cachePath := filepath.Join(home, filepath.FromSlash(cacheFolder))
+	qc := equals(map[string][]string{"project_path": {cachePath}, "group_id": {"org.apache"}})
+	// kept is the rows SQLite's filter keeps.
+	kept := func(rows []map[string]string) []string {
+		var out []string
+		for _, r := range rows {
+			if r["project_path"] == cachePath && r["group_id"] == "org.apache" {
+				out = append(out, r["warning"])
+			}
+		}
+		return out
+	}
+	original := seams
+	t.Cleanup(func() { seams = original })
+	seams.ProbeProject = func(probed, rel string) error {
+		if rel == "." {
+			return fs.ErrPermission
+		}
+		return original.ProbeProject(probed, rel)
+	}
+	if got := kept(run(t, roster(map[string]string{"alice": home}), qc)); len(got) != 1 ||
+		!strings.Contains(got[0], "matches the project_path this query names") {
+		t.Errorf("unreadable home: kept %q, want the project_path_without_rows row", got)
+	}
+	seams = original
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rows, err := generate(ctx, qc, roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kept(rows); len(got) == 0 {
+		t.Errorf("cancelled query: kept nothing, want a row with the named path")
 	}
 }
 

@@ -114,9 +114,17 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	scan := scanner
 	scan.HomeRows = func(scope projectscan.HomeScope) []row { return cacheRows(scope, groups, modules) }
 	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	// unread is the accounts with a finding about the whole home, such as one that could not be
+	// read or a stop before its cache was read.
+	unread := map[string]struct{}{}
+	for _, r := range found {
+		if r.Warning.Code != "" && r.ProjectPath == "" {
+			unread[r.User] = struct{}{}
+		}
+	}
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {
-		if narrowedCacheWithoutRows(r, groups, modules) {
+		if _, homeFinding := unread[r.User]; !homeFinding && narrowedCacheWithoutRows(r, groups, modules) {
 			continue
 		}
 		published := publish(r)
@@ -137,7 +145,9 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 // files-2.1 folder that a project_path constraint names, under a group_id or artifact_id
 // constraint. A cache that was read and has no file of the named groups and modules, or that is
 // absent, has no row to return, and a cache that was not read in full returns its own warning
-// rows, so the row would only say the folder has no lock files.
+// rows, so the row would only say the folder has no lock files. generate keeps the row for an
+// account with a finding about the whole home, whose project_path is empty, as the row is then
+// the only one with the named path.
 func narrowedCacheWithoutRows(r row, groups, modules []string) bool {
 	return (groups != nil || modules != nil) && r.Warning.Code == projectscan.WarnNamedPathNoRows &&
 		r.Home != "" && r.ProjectPath == filepath.Join(r.Home, filepath.FromSlash(cacheFolder))
