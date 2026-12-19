@@ -3697,8 +3697,9 @@ func TestUVWheelVariantPreview(t *testing.T) {
 	}
 }
 
-// TestPipfilePastALimitIsNotUnusable: a Pipfile refused only because it is past a scan limit, or
-// has a number this scan's decoder refuses, may be one pipenv reads, so when the setting it would
+// TestPipfilePastALimitIsNotUnusable: a Pipfile refused only because it is past a scan limit, has
+// a number this scan's decoder refuses, or defines a key or table twice in an order pipenv's
+// tomlkit 0.15.0 may read, such as `a.b = 1`, `[a.c]` and then `[a]`, may be one pipenv reads, so when the setting it would
 // give changes a package's kind or host, its row names that reason with its limit or line, not
 // source_unusable, and the listing is the one for an unknown setting.
 func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
@@ -3711,6 +3712,8 @@ func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
 		"[pipenv]\ninstall_search_all_sources = false\nx = 99999999999999999999\n": {
 			Code: warnPipfileNumberUnreadable, Line: 3},
 		"[pipenv\n": {Code: projectscan.WarnSourceUnusable},
+		"pipenv.install_search_all_sources = false\n[pipenv.note]\n[pipenv]\n": {
+			Code: warnPipfileRedefinition, Line: 3},
 		"[pipenv]\ninstall_search_all_sources = false\n": {},
 	} {
 		files := make([]projectFile, len(projectFiles))

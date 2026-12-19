@@ -16,12 +16,14 @@ const (
 	warnLockfileTooManyValues warnCode = "python_lockfile_too_many_values"
 	// warnLockfileNumberUnreadable is a lock file with a number this scan's decoder refuses.
 	warnLockfileNumberUnreadable warnCode = "python_lockfile_number_unreadable"
-	// warnPipfileTooManyValues and warnPipfileNumberUnreadable are a Pipfile this scan refused
-	// for a limit or a number its decoder refuses, which pipenv may read.
+	// warnPipfileTooManyValues, warnPipfileNumberUnreadable and warnPipfileRedefinition are a
+	// Pipfile this scan refused for a limit, a number its decoder refuses or a key or table
+	// defined twice, which pipenv may read.
 	// warnLockfileSyncRefused is a Pipfile.lock pipenv sync refuses and pipenv install rewrites.
 	warnLockfileSyncRefused     warnCode = "python_lockfile_sync_refused"
 	warnPipfileTooManyValues    warnCode = "python_pipfile_too_many_values"
 	warnPipfileNumberUnreadable warnCode = "python_pipfile_number_unreadable"
+	warnPipfileRedefinition     warnCode = "python_pipfile_redefinition"
 	warnEntriesTruncated        warnCode = "entries_truncated"
 	warnEntriesDropped          warnCode = "entries_dropped"
 	warnValuesDropped           warnCode = "values_dropped"
@@ -60,6 +62,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"Pipfile.lock packages whose kind or host depends on it are listed without them",
 	warnPipfileNumberUnreadable: "this Pipfile has a number past the range this scan's decoder " +
 		"reads, which pipenv may accept, so whether it sets install_search_all_sources is not " +
+		"known, and the Pipfile.lock packages whose kind or host depends on it are listed without " +
+		"them",
+	warnPipfileRedefinition: "this Pipfile defines a key or table twice, which pipenv refuses " +
+		"in some orders and reads in others, so whether it sets install_search_all_sources is not " +
 		"known, and the Pipfile.lock packages whose kind or host depends on it are listed without " +
 		"them",
 	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +

@@ -86,6 +86,9 @@ type parseResult struct {
 	// first error, so the part of the file after the number is not checked, and a later syntax
 	// error is reported only once the number is changed.
 	NumberUnreadable bool
+	// Redefinition is set with Malformed for a TOML file refused only for a key or table defined
+	// twice (tomlscan.Refusal.Redefinition), which parsePipfileResult tells apart.
+	Redefinition bool
 	// ValueLimit is the limit TooManyValues reached: tomlscan.MaxDepth, tomlscan.MaxKeyDots,
 	// tomlscan.MaxValues, tomlscan.MaxDecodeBytes for what the decode would allocate, or
 	// maxJSONDepth.
@@ -1016,7 +1019,8 @@ func decodeTOMLKeys(data []byte, options tomlscan.Options) (map[string]any, toml
 	document, meta, refusal, ok := tomlscan.DecodeKeys(data, options)
 	if !ok {
 		return nil, meta, parseResult{Malformed: refusal.Malformed, NumberUnreadable: refusal.NumberUnreadable,
-			ErrorLine: refusal.ErrorLine, TooManyValues: refusal.Limit != 0, ValueLimit: refusal.Limit}, false
+			ErrorLine: refusal.ErrorLine, TooManyValues: refusal.Limit != 0, ValueLimit: refusal.Limit,
+			Redefinition: refusal.Redefinition}, false
 	}
 	return document, meta, parseResult{}, true
 }

@@ -2250,6 +2250,10 @@ const (
 	// limit or a number its decoder refuses, which pipenv may read, so its setting is not known.
 	pipfileTooManyValues
 	pipfileNumberUnreadable
+	// pipfileRedefinition is a Pipfile this scan refused only for a key or table defined twice,
+	// which pipenv's tomlkit 0.15.0 reads in some orders, such as `a.b = 1`, `[a.c]` and then
+	// `[a]`, and returns without its stricter tomllib fallback, so its setting is not known.
+	pipfileRedefinition
 )
 
 // parsePipfile reads `install_search_all_sources` from a Pipfile's `[pipenv]` table as pipenv
@@ -2259,8 +2263,9 @@ const (
 // pipenv/utils/settings.py, and routines/install.py), with no environment variable for it. A
 // file that is not UTF-8 or TOML, or whose `pipenv` is not a table, which pipenv fails on, is
 // unusable.
-// A file past a scan limit, or with a number the decoder refuses, may be one pipenv reads, so it
-// is told apart from an unusable one (parsePipfileResult).
+// A file past a scan limit, with a number the decoder refuses, or refused only for a key or table
+// defined twice, may be one pipenv reads, so it is told apart from an unusable one
+// (parsePipfileResult).
 func parsePipfile(data []byte) pipfileSetting {
 	return parsePipfileResult(data).Pipfile
 }
@@ -2276,6 +2281,8 @@ func parsePipfileResult(data []byte) parseResult {
 		return parseResult{Pipfile: pipfileTooManyValues, ValueLimit: refused.ValueLimit}
 	case !ok && refused.NumberUnreadable:
 		return parseResult{Pipfile: pipfileNumberUnreadable, ErrorLine: refused.ErrorLine}
+	case !ok && refused.Redefinition:
+		return parseResult{Pipfile: pipfileRedefinition, ErrorLine: refused.ErrorLine}
 	case !ok:
 		return parseResult{Pipfile: pipfileUnusable}
 	}

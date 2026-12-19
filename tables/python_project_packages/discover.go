@@ -189,6 +189,7 @@ func buildRows(_ devclients.Project, files []projectFile) []row {
 		pipfileUnusable:         {Code: projectscan.WarnSourceUnusable},
 		pipfileTooManyValues:    {Code: warnPipfileTooManyValues, Limit: int64(pipfile.ValueLimit)},
 		pipfileNumberUnreadable: {Code: warnPipfileNumberUnreadable, Line: pipfile.ErrorLine},
+		pipfileRedefinition:     {Code: warnPipfileRedefinition, Line: pipfile.ErrorLine},
 	}
 	for index, read := range files {
 		file := read.parseResult
