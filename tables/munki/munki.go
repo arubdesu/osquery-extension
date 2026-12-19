@@ -179,7 +179,8 @@ func MunkiInstallsGenerate(ctx context.Context, queryContext table.QueryContext)
 var reportPath = "/Library/Managed Installs/ManagedInstallReport.plist"
 
 // archiveDir is where Munki moves the previous run's report near the start of every run. Munki
-// names each file ManagedInstallReport-<yyyy-MM-dd-HHmmss>.plist and keeps the newest 100.
+// names each file ManagedInstallReport-<yyyy-MM-dd-HHmmss>.plist in local time and keeps the
+// newest 100.
 var archiveDir = "/Library/Managed Installs/Archives"
 
 // archiveMaxAge bounds how old an archived report can be and still stand in for the live one.
@@ -270,8 +271,10 @@ func reportInProgress(report *munkiReport) bool {
 //
 // The modification time is used, not the timestamp in the file name: Munki renames the live
 // report into the archive, and a rename keeps the modification time, so it dates the run that
-// wrote the contents. The name records only when the file was rotated. Munki itself sorts the
-// archive by modification time when it prunes it to 100 files.
+// wrote the contents. The name means different things in different Munki versions: Munki 7
+// formats the time of the move (reports.swift), and Munki 6 formats the report's modification
+// time (reports.py). Both use local time with no UTC offset. Munki itself sorts the archive by
+// modification time when it prunes it to 100 files.
 func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
