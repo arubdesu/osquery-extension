@@ -729,8 +729,13 @@ func parseLock(data []byte) parseResult {
 		return parseResult{Malformed: true}
 	}
 	var result parseResult
-	if hasEntries && phpArray(aliases) && !aliasesModeled(aliases) {
-		result.DroppedValues++
+	if hasEntries && phpArray(aliases) {
+		switch aliasesModeled(aliases) {
+		case aliasRefused:
+			return parseResult{Malformed: true}
+		case aliasUnmodeled:
+			result.DroppedValues++
+		}
 	}
 	var version string
 	if !jsonNull(pluginAPI) {
@@ -772,29 +777,52 @@ func parseLock(data []byte) parseResult {
 	return result
 }
 
-// aliasesModeled reports whether every alias of a lock file's `aliases` array is one
-// Locker::getLockedRepository reads without a TypeError or a warning: a value that is not an
-// array, whose `package` isset reads as null, or an array with no `package`, or with a string
-// `package`, `alias` and `alias_normalized`, which CompleteAliasPackage takes as strings. Any
-// other alias, and an `aliases` past maxEntriesPerFile values, is not modeled.
-func aliasesModeled(aliases []byte) bool {
-	modeled, visited := true, 0
+// aliasResult is what aliasesModeled decided about a lock file's `aliases`.
+type aliasResult int
+
+const (
+	// aliasRead: every alias is one Locker reads without an error.
+	aliasRead aliasResult = iota
+	// aliasUnmodeled: an alias may be read with a value CompleteAliasPackage refuses, or the
+	// aliases are past maxEntriesPerFile.
+	aliasUnmodeled
+	// aliasRefused: an alias makes Locker throw, so Composer refuses the file.
+	aliasRefused
+)
+
+// aliasesModeled checks every alias of a lock file's `aliases` array as
+// Locker::getLockedRepository reads it at 2.11.4 (Locker.php:211-219), with
+// `isset($packageByName[$alias['package']])`. isset does not cover `$alias['package']`, so an
+// alias that is not an array (a TypeError on a string, a warning on any other scalar), an array
+// with no `package` (a warning) and a `package` that is an array (a TypeError for the offset) all
+// stop Composer, as its ErrorHandler throws every warning, and the file is refused. A null
+// `package` is read as no match. Any other `package` is read only when its `package`, `alias` and
+// `alias_normalized` are strings, as CompleteAliasPackage takes them, and any other one, and an
+// `aliases` past maxEntriesPerFile values, is not modeled.
+func aliasesModeled(aliases []byte) aliasResult {
+	result, visited := aliasRead, 0
 	phpValues(aliases, maxEntriesPerFile+1, func(alias []byte) bool {
 		if visited++; visited > maxEntriesPerFile {
-			modeled = false
+			result = aliasUnmodeled
 			return false
 		}
 		if alias[0] != '{' {
-			// A scalar's or a list's `package` reads as null.
-			return true
+			result = aliasRefused
+			return false
 		}
-		if target := lastMember(alias, "package"); !jsonNull(target) {
-			modeled = jsonIsString(target) && jsonIsString(lastMember(alias, "alias")) &&
-				jsonIsString(lastMember(alias, "alias_normalized"))
+		target := lastMember(alias, "package")
+		switch {
+		case target == nil || phpArray(target):
+			result = aliasRefused
+			return false
+		case jsonNull(target):
+		case !jsonIsString(target) || !jsonIsString(lastMember(alias, "alias")) ||
+			!jsonIsString(lastMember(alias, "alias_normalized")):
+			result = aliasUnmodeled
 		}
-		return modeled
+		return true
 	})
-	return modeled
+	return result
 }
 
 // parseInstalled reads an install record as FilesystemRepository::initialize does at 2.11.4:

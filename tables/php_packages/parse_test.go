@@ -371,7 +371,14 @@ func TestParseLockRefusesWhatComposerRefuses(t *testing.T) {
 		"scalar aliases beside dev packages": {`{"packages":[],"packages-dev":[` + entry + `],"aliases":1}`, true, false, 0},
 		"scalar aliases and no packages":     {`{"packages":[],"aliases":"bad"}`, false, false, 0},
 		"null aliases":                       {`{"packages":[` + entry + `],"aliases":null}`, false, false, 1},
-		"modeled aliases":                    {`{"packages":[` + entry + `],"aliases":[{"package":"a/b","version":"1.0.0","alias":"1.1","alias_normalized":"1.1.0.0"},"x",[1],{}]}`, false, false, 1},
+		"modeled aliases":                    {`{"packages":[` + entry + `],"aliases":[{"package":"a/b","version":"1.0.0","alias":"1.1","alias_normalized":"1.1.0.0"},{"package":null}]}`, false, false, 1},
+		"a string alias":                     {`{"packages":[` + entry + `],"aliases":["x"]}`, true, false, 0},
+		"a numeric alias":                    {`{"packages":[` + entry + `],"aliases":[1]}`, true, false, 0},
+		"a null alias":                       {`{"packages":[` + entry + `],"aliases":[null]}`, true, false, 0},
+		"a list alias":                       {`{"packages":[` + entry + `],"aliases":[[1]]}`, true, false, 0},
+		"an alias without a package":         {`{"packages":[` + entry + `],"aliases":[{"alias":"1.1"}]}`, true, false, 0},
+		"an alias with a list package":       {`{"packages":[` + entry + `],"aliases":{"x":{"package":[],"alias":"1.1","alias_normalized":"1.1.0.0"}}}`, true, false, 0},
+		"a string alias and no packages":     {`{"packages":[],"aliases":["x"]}`, false, false, 0},
 		"string source mirrors":              {`{"packages":[{"name":"a/b","version":"1","source":{"type":"git","url":"u","reference":"r","mirrors":"x"}}]}`, true, false, 0},
 	} {
 		got := parseLock([]byte(testCase.document))
@@ -391,7 +398,7 @@ func TestAnUnmodeledAliasIsCounted(t *testing.T) {
 		`{"x":{"package":"a/b","alias":"1.1","alias_normalized":"1.1.0.0"}}`: 0,
 		`[{"package":"a/b","alias":1,"alias_normalized":"1.1.0.0"}]`:         1,
 		`[{"package":"a/b","alias":"1.1"}]`:                                  1,
-		`[{"package":[],"alias":"1.1","alias_normalized":"1.1.0.0"}]`:        1,
+		`[{"package":1,"alias":"1.1","alias_normalized":"1.1.0.0"}]`:         1,
 	} {
 		got := parseLock([]byte(`{"packages":[` + entry + `],"aliases":` + aliases + `}`))
 		if got.Malformed || len(got.Entries) != 1 || got.DroppedValues != want {
