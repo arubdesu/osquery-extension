@@ -85,7 +85,7 @@ Every value is checked against a grammar and `redact.ContainsDistinctiveToken` a
 | `php_vendor_dir_unread` | The `vendor-dir` is withheld or depends on an unusable file, so the install record is not read. |
 | `php_composer_home_undecided` | Which Composer home Composer uses depends on its environment. |
 | `php_composer_home_unread` | A Composer home that is a symbolic link, could not be opened, or is stored elsewhere. Its global packages are not listed and its settings are unknown. |
-| `php_composer_home_undetermined` | On Windows, the roaming folder could not be determined or is outside the profile. |
+| `php_composer_home_undetermined` | On Windows, the roaming folder could not be determined or is not the conventional `AppData\Roaming` in the profile, including one redirected to another folder inside the profile. |
 | `entries_dropped`, `values_dropped`, `entries_truncated` | As in the other lockfile tables. |
 
 The project discovery, account, read failure and output cap warnings are the ones `js_packages` reports.

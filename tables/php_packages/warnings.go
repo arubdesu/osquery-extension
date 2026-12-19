@@ -59,8 +59,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"filesystem unlike this account's home, so its global packages are not listed and its " +
 		"settings are not known",
 	warnHomeUndetermined: "the roaming application data folder, where Composer keeps its home on " +
-		"Windows, could not be determined or is outside the profile, so the global packages are " +
-		"not listed and the Composer home's settings are not known",
+		"Windows, could not be determined or is not the conventional one in the profile, so the " +
+		"global packages are not listed and the Composer home's settings are not known",
 	warnEntriesDropped: "entries in this Composer file have a name or version outside the " +
 		"forms this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",

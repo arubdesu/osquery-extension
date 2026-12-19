@@ -66,8 +66,8 @@ type homeState struct {
 	// dirs are the Composer homes Composer can use: the one it uses when that is decided, and
 	// both when it is undecided.
 	dirs []composerHome
-	// undetermined is set on Windows when the roaming folder could not be determined or is
-	// outside the profile, and undecided when which of two directories Composer uses is not known.
+	// undetermined is set on Windows when the roaming folder could not be determined or is not
+	// the conventional one in the profile, and undecided when which of two directories Composer uses is not known.
 	undetermined, undecided bool
 	// layer is the home's config.json as every project of the account reads it, and findings the
 	// rows to report about it, beside a project's rows, when it made a value unknown.
