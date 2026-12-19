@@ -25,8 +25,8 @@ import (
 //   - An input that is a string names a node, which must exist and must not be the root. One that
 //     is an array is a follows path, whose elements must be strings. Anything else is refused.
 //   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
-//     strings or booleans, `flake` when present must be a boolean, and `parent` when present an
-//     array of strings. An `info` object's attributes are laid over `locked` whatever the
+//     strings or booleans, `flake` when present must be a boolean, and `parent` when present and
+//     not null an array of strings. An `info` object's attributes are laid over `locked` whatever the
 //     version, so a node with one is withheld and counted, and one whose attributes jsonToAttrs
 //     refuses is a file Nix refuses.
 //
@@ -326,7 +326,9 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 			return lockNode{}, formMalformed
 		}
 	}
-	if raw, present := fields["parent"]; present {
+	// `parent` is read as an optional list, which json-utils.hh's adl_serializer reads as absent
+	// when it is null.
+	if raw, present := fields["parent"]; present && !isNull(raw) {
 		var parent []json.RawMessage
 		if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &parent) != nil {
 			return lockNode{}, formMalformed

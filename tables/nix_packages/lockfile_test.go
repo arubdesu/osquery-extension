@@ -444,3 +444,13 @@ func TestNumberOverflowIsMalformed(t *testing.T) {
 		}
 	}
 }
+
+// TestParseLockNullParent: a null `parent` is read as absent, as the optional list Nix reads it
+// into is, so the node is listed.
+func TestParseLockNullParent(t *testing.T) {
+	node := githubNode("NixOS", "nixpkgs", "", "")
+	result := parseLock([]byte(lockWith(`"nixpkgs":"a"`, `"a":`+strings.TrimSuffix(node, "}")+`,"parent":null}`)))
+	if result.Malformed || len(result.Entries) != 1 || result.Entries[0].Repo != "NixOS/nixpkgs" {
+		t.Errorf("%+v, want one listed input", result)
+	}
+}
