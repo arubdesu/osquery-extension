@@ -279,7 +279,8 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 		allowed = reads
 		return func() bool { allowed--; return allowed >= 0 }
 	}
-	for reads, stage := range []string{".git is opened", "FETCH_HEAD is read",
+	for reads, stage := range []string{".git is opened", "FETCH_HEAD's time is read first",
+		"FETCH_HEAD is read",
 		".gitmodules is looked for", "HEAD's log is read", ".git/shallow is read",
 		"FETCH_HEAD's time is read", "HEAD's log's time is read", "HEAD's time is read",
 		".git/logs/refs is looked for",
@@ -290,7 +291,7 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 			t.Errorf("rows = %+v, stopped %v, want no rows before %s", rows, stopped, stage)
 		}
 	}
-	rows, stopped := cloneRows(scope(budget(13)), "", cloneRel, maxRows+1)
+	rows, stopped := cloneRows(scope(budget(14)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
@@ -298,12 +299,12 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, cloneRel, "py_env-python3.9", "lib"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rows, stopped = cloneRows(scope(budget(18)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(19)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the listing", rows, stopped)
 	}
 	// .install_state_v1 is read only when Continue allows it after the .install_state_v2 probe.
-	rows, stopped = cloneRows(scope(budget(17)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(18)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the v1 read", rows, stopped)
 	}
@@ -339,8 +340,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 19 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 19 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 20 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 20 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -361,11 +362,11 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		Continue: always}); len(rows) != 2 || !rows[0].ScanComplete || !rows[1].ScanComplete {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
-	// The store's probe and listing, the first clone's probe, listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD, HEAD's log and HEAD,
-	// whether .git/logs/refs exists, HEAD, the times of .git/config and FETCH_HEAD and
+	// The store's probe and listing, the first clone's probe, listing, .git, FETCH_HEAD's time
+	// and contents, .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD, HEAD's log
+	// and HEAD, whether .git/logs/refs exists, HEAD, the times of .git/config and FETCH_HEAD and
 	// .git/config, and its one environment's probe and install state are allowed.
-	allowed := 19
+	allowed := 20
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -1139,6 +1140,40 @@ func TestTheLocationIsTheOneTheRevisionWasFetchedFrom(t *testing.T) {
 	}
 }
 
+// TestAFetchDuringTheScanGivesNoRevision: FETCH_HEAD's time is read before its contents and
+// compared with the time the order check reads, so a fetch that rewrites FETCH_HEAD after its
+// contents are read withholds the revision rather than pair it with the other fetch's time
+// (Round 25, CodeRabbit).
+func TestAFetchDuringTheScanGivesNoRevision(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	// A malformed FETCH_HEAD stops reading after its contents, so its count of budget checks is
+	// the check just before they are read.
+	writeClone(t, home, "repoaaaaaaaa", "not a fetch\n", commitA+"\n")
+	calls := 0
+	counted := func() bool { calls++; return true }
+	cloneRows(projectscan.HomeScope{Home: home, Continue: counted}, "",
+		filepath.Join(cacheRel, "repoaaaaaaaa"), maxRows+1)
+	afterRead := calls + 1
+	clone := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
+	calls = 0
+	refetch := func() bool {
+		calls++
+		if calls == afterRead {
+			fetchHead := filepath.Join(clone, ".git", "FETCH_HEAD")
+			testutil.WriteFile(t, fetchHead, strings.Replace(shallowFetchHead, "v1.25.1", "v2", 1))
+			setModTime(t, fetchHead, fetchTime.Add(time.Second/4))
+		}
+		return true
+	}
+	rows, stopped := cloneRows(projectscan.HomeScope{Home: home, Continue: refetch}, "",
+		filepath.Join(cacheRel, "repobbbbbbbb"), maxRows+1)
+	if stopped || len(rows) != 3 || rows[0].Entry.Rev != "" || rows[0].Entry.RepoHost != "" ||
+		rows[1].SourceFile != fetchHeadFile || rows[2].SourceFile != gitConfigFile {
+		t.Errorf("rows = %+v, stopped = %v; want the clone with its revision and location withheld",
+			rows, stopped)
+	}
+}
+
 // TestAConfigAsOldAsTheFetchGivesNoLocation: a `git remote set-url` in the second of the fetch
 // gives .git/config the fetch's time on a file system that keeps times to the second, so a
 // .git/config modified at FETCH_HEAD's time withholds the location and keeps the revision
@@ -1361,13 +1396,13 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 	if got := describe(rows); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("cap 1: rows = %q, want %q", got, want)
 	}
-	// The store's probe and listing, and for each clone its probe, its listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD, HEAD's log and HEAD,
+	// The store's probe and listing, and for each clone its probe, its listing, .git, FETCH_HEAD's
+	// time and contents, .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD, HEAD's log and HEAD,
 	// whether .git/logs/refs exists, HEAD, the times of .git/config and FETCH_HEAD, .git/config
 	// and its environments' probes and install states: the first clone's one, and the second
 	// clone's first.
-	if reads != 36 {
-		t.Errorf("cap 1: %d reads, want 36", reads)
+	if reads != 38 {
+		t.Errorf("cap 1: %d reads, want 38", reads)
 	}
 
 }

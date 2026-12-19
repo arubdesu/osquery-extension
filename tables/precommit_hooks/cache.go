@@ -317,7 +317,15 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		if !scope.Continue() {
 			return nil, true
 		}
+		// FETCH_HEAD's time before its contents are read, which fetchedBeforeCheckout compares with
+		// the time it reads, so a fetch made while the clone is scanned cannot give the revision
+		// read with the time of another fetch.
+		readAt, _ := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
+		if !scope.Continue() {
+			return nil, true
+		}
 		fetched, finding = readFetchHead(home, owner, cloneRel)
+		fetched.readAt = readAt
 	}
 	if !hasGit || (finding != nil && finding.Code == warnGitFileMissing) {
 		if !scope.Continue() {
@@ -626,7 +634,8 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 	if err != nil || string(shallow) != commit+"\n" {
 		return false, time.Time{}, false
 	}
-	ordered, fetchedAt, halted := fetchedBeforeCheckout(home, cloneRel, checkedAt, proceed)
+	ordered, fetchedAt, halted := fetchedBeforeCheckout(home, cloneRel, checkedAt, fetched.readAt,
+		proceed)
 	if !ordered {
 		return false, time.Time{}, halted
 	}
@@ -681,16 +690,18 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 // checkout's second must also be older than .git/HEAD, which the checkout writes before its log
 // entry (files_transaction_prepare and files_transaction_finish in refs/files-backend.c) and the
 // log rewrite does not touch. Two equal modification times, which a file system that keeps times
-// to the second can give, or a time that cannot be read, leave the order undecided. proceed is
-// called before each time is read, and stopped is set when it returned false. fetchTime is
-// FETCH_HEAD's modification time as read.
-func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
+// to the second can give, or a time that cannot be read, leave the order undecided. readAt is
+// FETCH_HEAD's modification time read before its contents, and a FETCH_HEAD modified since
+// leaves the order undecided, as the contents read may be another fetch's. proceed is called
+// before each time is read, and stopped is set when it returned false. fetchTime is FETCH_HEAD's
+// modification time as read.
+func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64, readAt time.Time,
 	proceed func() bool) (ordered bool, fetchTime time.Time, stopped bool) {
 	if !proceed() {
 		return false, time.Time{}, true
 	}
 	fetchTime, ok := modTime(home, filepath.Join(cloneRel, fetchHeadFile))
-	if !ok || fetchTime.Unix() > checkedAt {
+	if !ok || !fetchTime.Equal(readAt) || fetchTime.Unix() > checkedAt {
 		return false, time.Time{}, false
 	}
 	if !proceed() {
@@ -1001,6 +1012,9 @@ type fetchRecord struct {
 	// merge, and mergeBranch the branch it names, if it names one.
 	shallowShape             bool
 	mergeObject, mergeBranch string
+	// readAt is FETCH_HEAD's modification time read before its contents, zero when it could not
+	// be read.
+	readAt time.Time
 }
 
 // readFetchHead reads a clone's FETCH_HEAD. A file absent, unreadable or not in the form git
