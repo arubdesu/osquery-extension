@@ -851,13 +851,14 @@ func TestRelativeGradleURL(t *testing.T) {
 
 // TestMvndURLWithoutAFileName: a maven-mvnd- URL whose file name this table does not take as the
 // jar does is counted in values_dropped only, as nothing shows the readers choose different
-// tools, and its tool is empty, as nothing shows they choose the same one.
+// tools, and its tool is empty, as nothing shows they choose the same one. A URL java.net.URI
+// refuses drops its host as well, which counts a second value.
 func TestMvndURLWithoutAFileName(t *testing.T) {
-	for _, url := range []string{"https://[::1x]/maven-mvnd-1.0.2-bin.zip",
-		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip", "file:///C:maven-mvnd-1.0.2-bin.zip"} {
+	for url, dropped := range map[string]int{"https://[::1x]/maven-mvnd-1.0.2-bin.zip": 2,
+		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip": 1, "file:///C:maven-mvnd-1.0.2-bin.zip": 1} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		codes := findingCodes(parsedFile)
-		if entry := parsedFile.Value.entry; entry.Version != "" || codes[warnValuesDropped] != 1 ||
+		if entry := parsedFile.Value.entry; entry.Version != "" || codes[warnValuesDropped] != dropped ||
 			codes[warnReadersDiffer] != 0 || publish(row{Entry: entry})["tool"] != "" {
 			t.Errorf("%s: got %+v, findings %v", url, entry, parsedFile.Findings)
 		}
@@ -948,6 +949,17 @@ func TestAnUnreadFileNameKeepsTheHost(t *testing.T) {
 			findingCodes(maven)[warnValuesDropped] != 1 {
 			t.Errorf("maven %s: got %+v, findings %v", url, entry, maven.Findings)
 		}
+	}
+}
+
+// TestMavenDroppedHostAndFileNameCountTwice: a Maven URL with an IPv6 host, which is not
+// reported, and a file name the jar's Paths.get may refuse drops two values, as Gradle counts
+// each.
+func TestMavenDroppedHostAndFileNameCountTwice(t *testing.T) {
+	maven := parseMaven([]byte("distributionUrl=https://[::1]/caf%C3%A9.zip\n"))
+	if entry := maven.Value.entry; entry.Host != "" || entry.DistributionName != "" ||
+		findingCodes(maven)[warnValuesDropped] != 2 {
+		t.Errorf("got %+v, findings %v", entry, maven.Findings)
 	}
 }
 

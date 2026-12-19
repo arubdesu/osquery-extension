@@ -342,9 +342,14 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		url := readMavenURL(rawURL)
 		entry.URLCredential = url.credential
 		entry.Host = url.host
-		// A URL whose file name this table cannot take as the jar does, such as a relative path
-		// or one with a byte outside ASCII before its last segment, lists no name or version.
-		if url.oversized || (url.hierarchical && url.host == "") || url.mavenSegment == "" {
+		// A URL with an authority and no reported host, and one whose file name this table
+		// cannot take as the jar does, such as a relative path or one with a byte outside ASCII
+		// before its last segment, which lists no name or version, each count once. A URL past
+		// the length cap counts once, as nothing of it is read.
+		if url.oversized || (url.hierarchical && url.host == "") {
+			dropped++
+		}
+		if !url.oversized && url.mavenSegment == "" {
 			dropped++
 		}
 		// The scripts choose mvnd by the text past the URL's last /, as written, and the jar
