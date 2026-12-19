@@ -3,6 +3,7 @@ package nix_packages
 import (
 	"encoding/json"
 	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -249,11 +250,14 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 }
 
 // elementStorePaths reads `storePaths` and returns each path's base name. Absent or null it is
-// empty. A list whose members are strings in the form storeDir/<base> is modeled, and a member
-// that is not a string, or whose base is not a store path name, is one Nix refuses. A member that
-// starts with storeDir/ but is written another way, such as with `.`, `..` or a doubled
-// separator, which parseStorePath canonicalizes, is returned as an empty base, which no row
-// lists, so the path is counted. Any other value is unmodeled.
+// empty. A list whose members are strings in the form storeDir/<base> is modeled. parseStorePath
+// in src/libstore/store-dir-config.cc refuses a member that is not a string, is empty or relative,
+// which canonPath refuses, or whose canonical form's last component is not a store path name,
+// whatever the store directory. A member whose canonical form is storeDir/<base> but which is
+// written another way, such as with `.`, `..` or a doubled separator, is returned as an empty
+// base, which no row lists, so the path is counted. canonPath cleans a path without reading links,
+// as path.Clean does. A member whose canonical form is a store path name in another directory is
+// in another store, and unmodeled. Any other value is unmodeled.
 func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 	if len(raw) == 0 || isNull(raw) {
 		return nil, formModeled
@@ -269,20 +273,20 @@ func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 	bases := make([]string, 0, len(list))
 	seen := make(map[string]bool, len(list))
 	for _, member := range list {
-		path, isString := jsonString(member)
-		if !isString {
+		storePath, isString := jsonString(member)
+		if !isString || !strings.HasPrefix(storePath, "/") {
 			return nil, formMalformed
 		}
-		base, found := strings.CutPrefix(path, storeDir+"/")
-		if !found {
+		canonical := path.Clean(storePath)
+		base := path.Base(canonical)
+		switch {
+		case !validStoreBase(base):
+			return nil, formMalformed
+		case path.Dir(canonical) != storeDir:
 			return nil, formUnmodeled
-		}
-		if base == "" || strings.Contains(base, "/") {
+		case storePath != storeDir+"/"+base:
 			bases = append(bases, "")
 			continue
-		}
-		if !validStoreBase(base) {
-			return nil, formMalformed
 		}
 		if seen[base] {
 			continue

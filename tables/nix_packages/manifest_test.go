@@ -89,10 +89,19 @@ func TestParseManifestRefusals(t *testing.T) {
 		"store path invalid":   {`{"version":3,"elements":{"a":` + element([]string{testStore + "/e-x"}, "") + `}}`, "malformed"},
 		"store path not text":  {`{"version":3,"elements":{"a":{"active":true,"storePaths":[1]}}}`, "malformed"},
 		"other store":          {`{"version":3,"elements":{"a":` + element([]string{"/opt/store/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "unmodeled"},
-		"url not a string":     {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":1}}}`, "malformed"},
-		"no originalUrl":       {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":"x","attrPath":"a"}}}`, "malformed"},
-		"elements a string":    {`{"version":3,"elements":"x"}`, "unmodeled"},
-		"store paths a string": {`{"version":3,"elements":{"a":{"active":true,"storePaths":"x"}}}`, "unmodeled"},
+		// parseStorePath refuses a path whose canonical form's last component is not a store path
+		// name, and an empty or relative one, whatever the store directory.
+		"store directory":            {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, testStore + "/"}, "") + `}}`, "malformed"},
+		"file in a store path":       {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, ripgrepPath + "/bin/rg"}, "") + `}}`, "malformed"},
+		"out of the store":           {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, testStore + "/../../etc/passwd"}, "") + `}}`, "malformed"},
+		"dot and invalid name":       {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, testStore + "/./not-a-store-path"}, "") + `}}`, "malformed"},
+		"empty store path":           {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, ""}, "") + `}}`, "malformed"},
+		"relative store path":        {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "malformed"},
+		"store path in a store path": {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, ripgrepPath + "/1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "unmodeled"},
+		"url not a string":           {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":1}}}`, "malformed"},
+		"no originalUrl":             {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":"x","attrPath":"a"}}}`, "malformed"},
+		"elements a string":          {`{"version":3,"elements":"x"}`, "unmodeled"},
+		"store paths a string":       {`{"version":3,"elements":{"a":{"active":true,"storePaths":"x"}}}`, "unmodeled"},
 		// get<StringSet> refuses a member that is not a string.
 		"outputs null member": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
 			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":[null]}}}`, "malformed"},
@@ -277,12 +286,13 @@ func TestParseManifestRefAndLastModified(t *testing.T) {
 }
 
 // TestParseManifestStorePathWrittenAnotherWay: a store path with a `.`, a `..` or a doubled
-// separator, which parseStorePath canonicalizes, is counted, and the manifest's other store paths
-// are listed.
+// separator, before or after the store directory, which parseStorePath canonicalizes to a path in
+// the store, is counted, and the manifest's other store paths are listed.
 func TestParseManifestStorePathWrittenAnotherWay(t *testing.T) {
 	base := strings.TrimPrefix(ripgrepManPath, testStore+"/")
 	for _, path := range []string{testStore + "/./" + base, testStore + "//" + base,
-		testStore + "/foo/../" + base, testStore + "/"} {
+		testStore + "/foo/../" + base, "/nix//store/" + base, "/./nix/store/" + base,
+		testStore + "/" + base + "/"} {
 		data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath, path}, "") + `}}`
 		result := parseManifest([]byte(data), testStore)
 		if result.Unmodeled || result.Malformed || len(result.Entries) != 1 || result.Dropped != 1 {
