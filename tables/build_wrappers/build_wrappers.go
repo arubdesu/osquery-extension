@@ -45,8 +45,9 @@ const (
 // fields for an INTEGER column are "1", "0" or empty, which osquery reports as NULL.
 type wrapperEntry struct {
 	Tool, Version, DistributionVersion string
-	// ToolUnknown is set on a Maven project row when the readers may choose different tools, maven
-	// or mvnd, so the tool column is empty while the row is still listed.
+	// ToolUnknown is set on a Maven project row when the readers may take names that state
+	// different tools, maven or mvnd, and on a home row with an mvnd name whose files are Maven's,
+	// so the tool column is empty while the row is still listed.
 	ToolUnknown                        bool
 	DistributionType, DistributionName string
 	Host, Hash                         string

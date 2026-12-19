@@ -96,7 +96,7 @@ func projectWith(t *testing.T, files map[string]string) (home, project string) {
 func listed(rows []map[string]string) []map[string]string {
 	var out []map[string]string
 	for _, r := range rows {
-		if r["tool"] != "" {
+		if r["warning"] == "" {
 			out = append(out, r)
 		}
 	}
@@ -881,6 +881,38 @@ func TestMvndLayouts(t *testing.T) {
 	want := []string{"1a0b0c0d mvnd   ", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  "}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestMvndNameWithMavenFiles: the jar runs Maven's launcher whatever the name, so a maven-mvnd-
+// directory whose files are Maven's states two tools and lists no tool or version, whether the
+// jar or a script laid it out. An mvnd distribution, whose Maven is in mvn, stays mvnd.
+func TestMvndNameWithMavenFiles(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
+	got, warns := homeRows(t, map[string]string{
+		m + "maven-mvnd-corp/1c1c1c1c/maven-mvnd-corp.zip":                         "zip",
+		m + "maven-mvnd-corp/1c1c1c1c/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": core("3.9.6"),
+		m + "maven-mvnd-1.0.2-bin/2d2d2d2d/maven-mvnd-1.0.2-bin.zip":               "zip",
+		m + "maven-mvnd-1.0.2-bin/2d2d2d2d/maven-corp/lib/maven-core-3.9.6.jar":    core("3.9.6"),
+		m + "maven-mvnd-1.0.2-bin/3e3e3e3e/maven-mvnd-1.0.2-bin.zip":               "zip",
+		m + "maven-mvnd-1.0.2-bin/3e3e3e3e/maven-mvnd-1.0.2-darwin-aarch64/mvn/lib/maven-core-3.9.9.jar": core(
+			"3.9.9"),
+		m + "maven-mvnd-1.0.2-bin/4f4f4f4f/bin/mvn":                  "#!/bin/sh",
+		m + "maven-mvnd-1.0.2-bin/4f4f4f4f/lib/maven-core-3.9.6.jar": core("3.9.6"),
+	}, "distribution_hash", "tool", "version", "distribution_type", "distribution_version", "installed",
+		"scan_complete")
+	want := []string{
+		"1c1c1c1c     1 0",
+		"2d2d2d2d     1 0",
+		"3e3e3e3e mvnd 1.0.2 bin  1 1",
+		"4f4f4f4f      0",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(warns, warnSentences[warnVersionDiffers]+" [count=3]") {
+		t.Errorf("warnings = %q, want distribution_version_differs counting three distributions", warns)
 	}
 }
 
