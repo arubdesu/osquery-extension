@@ -162,6 +162,15 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	} else {
 		candidates = []string{xdgComposerDir, dotComposerDir}
 	}
+	// /etc/xdg is looked at once, and only when .config/composer exists, so both decisions below
+	// come from one observation.
+	xdgLooked, xdgSystem := false, false
+	useXDG := func() bool {
+		if !xdgLooked {
+			xdgLooked, xdgSystem = true, systemXDGDir()
+		}
+		return xdgSystem
+	}
 	for _, rel := range candidates {
 		dir, stopped := readComposerHome(home, owner, storage, rel, continueReads)
 		if stopped {
@@ -171,7 +180,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 			return state
 		}
 		state.dirs = append(state.dirs, dir)
-		if runtime.GOOS == "windows" || rel == xdgComposerDir && dir.exists && systemXDGDir() {
+		if runtime.GOOS == "windows" || rel == xdgComposerDir && dir.exists && useXDG() {
 			// Composer uses this home and never looks at .composer (Factory::getHomeDir at
 			// 2.11.4), so a stop while reading it cannot discard this one.
 			state.layer, state.findings = projectLayerOf(dir)
@@ -180,7 +189,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	}
 	xdg, dot := state.dirs[0], state.dirs[1]
 	switch {
-	case systemXDGDir() || !xdg.exists:
+	case !xdg.exists || useXDG():
 		state.dirs = state.dirs[1:]
 		state.layer, state.findings = projectLayerOf(dot)
 	default:

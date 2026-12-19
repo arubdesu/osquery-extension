@@ -707,6 +707,29 @@ func TestAnUndecidedComposerHomeIsReported(t *testing.T) {
 	}
 }
 
+// TestTheHomeChoiceLooksAtSystemXDGOnce: /etc/xdg appearing during the choice leaves both homes
+// listed as undecided, as the first look found it absent, and never picks .composer alone.
+func TestTheHomeChoiceLooksAtSystemXDGOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lockWith(installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, ".config", "composer", homeConfigFile),
+		`{"config":{"allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile), `{}`)
+	looks := 0
+	saved := systemXDGDir
+	systemXDGDir = func() bool { looks++; return looks > 1 }
+	t.Cleanup(func() { systemXDGDir = saved })
+	rows, err := generate(context.Background(), table.QueryContext{}, roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if looks != 1 || !hasWarning(rows, "", warnHomeUndecided) {
+		t.Errorf("looks = %d, warnings = %v", looks, warnings(rows))
+	}
+}
+
 // TestAnUndecidedHomeWithholdsGlobalPluginAllowed: Composer may not use a home that is undecided,
 // so its global plugin's plugin_allowed is withheld, and without a composer.json it is still 0.
 func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
