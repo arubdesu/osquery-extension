@@ -148,12 +148,12 @@ func (state *homeState) homeRead(home, owner string, storage fsscan.ErrClass, di
 // Factory::createGlobalComposer gives no global install without one. So it is set when the home
 // Composer uses is absent or has no composer.json, or its install record is fully read with every
 // plugin decided, as installed reports it. An unsure home reports false, and its findings already
-// leave every row incomplete. So does a home whose composer.json a project's scan read differently
-// from the home's own read, as the global rows then withhold plugin_allowed, so a project scanned
-// after that does not reuse the decision the first read gave.
+// leave every row incomplete. So does a home globalUnsure reports, the predicate the global rows
+// withhold plugin_allowed by, checked on every call, so a project scanned after a project's scan
+// made the home unsure does not reuse the decision the first read gave.
 func (state *homeState) globalSure(home, owner string, storage fsscan.ErrClass,
 	continueReads func() bool) bool {
-	if state.unsure || len(state.dirs) != 1 || state.dirs[0].manifestChanged {
+	if len(state.dirs) != 1 || globalUnsure(state.unsure, state.dirs[0]) {
 		return false
 	}
 	if !state.globalChecked {
@@ -669,7 +669,7 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 func globalSettings(report *reporter, dir composerHome, unsure bool,
 	reported homeReported) (merged, allowLayer) {
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
-	settings.homeUnsure = unsure || dir.unsure() || dir.manifestChanged
+	settings.homeUnsure = globalUnsure(unsure, dir)
 	if settings.homeUnsure {
 		for _, finding := range dir.findings() {
 			if !reported[finding.file] {
@@ -687,6 +687,16 @@ func globalSettings(report *reporter, dir composerHome, unsure bool,
 		settings.allowFrom = ""
 	}
 	return settings, allow
+}
+
+// globalUnsure reports whether a Composer home's global install has its plugin_allowed withheld
+// and its rows incomplete: the account's homes are unsure (accountUnsure), the home is unsure, as
+// after a project's scan found an auth.json beside its composer.json or did not read it, or a
+// project's scan read its composer.json differently from the home's own read. globalSettings, for
+// the global rows, and globalSure, for every project's lock file, both decide with it, so the two
+// cannot disagree.
+func globalUnsure(accountUnsure bool, dir composerHome) bool {
+	return accountUnsure || dir.unsure() || dir.manifestChanged
 }
 
 // homeReported names each of a Composer home's settings files, by file name, that had a finding a

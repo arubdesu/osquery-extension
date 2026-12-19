@@ -2334,3 +2334,29 @@ func TestAHomeComposerJSONReadThroughALinkStaysLinked(t *testing.T) {
 		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 	}
 }
+
+// TestGlobalSureFollowsTheGlobalRowsPredicate: once a project's scan finds an auth.json beside the
+// Composer home's composer.json, or does not read it, the global rows withhold plugin_allowed, so a
+// later project's lock file does not reuse the global decision cached before.
+func TestGlobalSureFollowsTheGlobalRowsPredicate(t *testing.T) {
+	layer := readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)
+	for name, testCase := range map[string]struct {
+		manifest parseResult
+		auth     bool
+	}{
+		"an auth.json found later": {manifest: parseResult{Present: true, Settings: layer}, auth: true},
+		"a composer.json not read": {manifest: parseResult{Noted: true}},
+		"the same composer.json":   {manifest: parseResult{Present: true, Settings: layer}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := &homeState{dirs: []composerHome{{rel: ".composer", exists: true, manifest: layer,
+				manifestPresent: true}}, globalChecked: true, globalOK: true}
+			state.useManifest(".composer", testCase.manifest, testCase.auth)
+			settings, _ := globalSettings(newReporter(""), state.dirs[0], state.unsure, homeReported{})
+			sure := state.globalSure(t.TempDir(), "alice", fsscan.ClassNone, func() bool { return true })
+			if sure == settings.homeUnsure {
+				t.Errorf("globalSure %v, global rows homeUnsure %v", sure, settings.homeUnsure)
+			}
+		})
+	}
+}
