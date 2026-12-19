@@ -79,14 +79,17 @@ type cacheScan struct {
 
 // cacheRows lists one row per file in the home's Gradle cache, with the files-2.1 folder as
 // project_path and its path in the home as source_file. groups and modules, when set, are the
-// only group and module folders read below the folder that lists them. A folder this scan cannot list, a link in one, an entry
+// only group and module folders read below the folder that lists them, and an empty one reads
+// nothing. A folder this scan cannot list, a link in one, an entry
 // outside the grammar and a listing past its cap are each a finding, and make the rows of the
 // folders that contain it incomplete. The folder is probed as a project's directory is, and one
 // stored elsewhere is one row and is not read. The budget is checked before the probe and each
 // listing, and a stop leaves every row incomplete.
 func cacheRows(scope projectscan.HomeScope, groups, modules []string) []row {
 	path := filepath.Join(scope.Home, filepath.FromSlash(cacheFolder))
-	if !scope.Wanted(path) || !scope.Continue() {
+	// An empty list names no folder, so no row can match, and generate returns no diagnostic row.
+	namesNone := (groups != nil && len(groups) == 0) || (modules != nil && len(modules) == 0)
+	if namesNone || !scope.Wanted(path) || !scope.Continue() {
 		return nil
 	}
 	rel := filepath.FromSlash(cacheFolder)

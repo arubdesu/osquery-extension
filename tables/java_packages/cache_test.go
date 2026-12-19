@@ -146,6 +146,27 @@ func TestCacheRowsNarrowToNamedFolders(t *testing.T) {
 	}
 }
 
+// TestCacheRowsNamingNothingListsNothing: a constraint that names only values outside the
+// grammar gives an empty list, which no folder matches, so the cache is not listed.
+func TestCacheRowsNamingNothingListsNothing(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", jarSHA1Dir, "log4j-core-2.17.1.jar")
+	listings := 0
+	original := listSubdirNames
+	listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+		listings++
+		return original(base, rel, limit)
+	}
+	t.Cleanup(func() { listSubdirNames = original })
+	for _, named := range [][2][]string{{nil, {}}, {{}, nil}} {
+		listings = 0
+		if rows := cacheRows(homeScope(home), named[0], named[1]); rows != nil || listings != 0 {
+			t.Errorf("groups %q, modules %q: rows = %v after %d listings, want none and none",
+				named[0], named[1], rows, listings)
+		}
+	}
+}
+
 // TestCacheRowsMatchNamedFoldersExactly: a named group that differs from a folder's name only in
 // case, or that names a file, lists nothing and is not a finding, as macOS and Windows would open
 // the folder or the file through it.
