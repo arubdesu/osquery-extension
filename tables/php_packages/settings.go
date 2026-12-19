@@ -148,8 +148,8 @@ const (
 // merges it anyway (Factory::validateJsonSchema), so there a value of the wrong type is unknown on
 // its own. `lock` is read as the booleans true and false, and any other value, which Config::get
 // casts with PHP's truthiness, is unknown. Config::merge reads `config` only when it is a
-// non-empty array, so in a config.json a `config` of null or an empty list leaves the values
-// unset, and any other value that is not an object leaves them unknown.
+// non-empty array, and a list has no string keys, so in a config.json a `config` that is not an
+// object leaves the values unset.
 func readSettings(data []byte, manifest bool) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
@@ -165,12 +165,8 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 			prefer: preferLayer{state: layerUnknown}, unparsed: true, opaque: true}
 	}
 	var layer settingsLayer
-	config := lastMember(trimmed, "config")
-	switch {
-	case len(config) > 0 && config[0] == '{':
+	if config := lastMember(trimmed, "config"); len(config) > 0 && config[0] == '{' {
 		layer = readConfig(config)
-	case !manifest && config != nil && !jsonNull(config) && !phpEmptyArray(config):
-		return unknownLayer
 	}
 	if manifest && checkManifestSchema(trimmed) != schemaPassed {
 		layer.allow = allowLayer{state: layerUnknown}

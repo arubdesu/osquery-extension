@@ -159,7 +159,9 @@ func TestReadSettings(t *testing.T) {
 		`{"config":{"allow-plugins":{"a/b":1}}}`:  {allow: allowLayer{state: layerUnknown}},
 		`{"config":{"allow-plugins":{"a/b":true,"c/*":false,"a/b":false}}}`: {allow: allowLayer{
 			state: layerSet, rules: []allowRule{{"a/b", false}, {"c/*", false}}}},
-		`{"config":"x"}`: unknownLayer,
+		`{"config":"x"}`:                  {},
+		`{"config":false}`:                {},
+		`{"config":[{"vendor-dir":"x"}]}`: {},
 	} {
 		if got := readSettings([]byte(document), false); !reflect.DeepEqual(got, want) {
 			t.Errorf("readSettings(%s) = %+v, want %+v", document, got, want)
