@@ -136,12 +136,12 @@ One time budget covers every account, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` 
 
 ## Example queries
 
-Which computers have a package of a given name in a profile, and from which nixpkgs revision:
+Which computers have a package of a given name installed in a profile, leaving out inactive elements, which Nix does not link into the profile, and from which nixpkgs revision:
 
 ```sql
 SELECT user, name, version, store_path, repo, rev, scan_complete
 FROM nix_packages
-WHERE source = 'profile' AND name = 'ripgrep';
+WHERE source = 'profile' AND name = 'ripgrep' AND active = 1;
 ```
 
 Which projects pin a given nixpkgs revision:
