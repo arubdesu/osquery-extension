@@ -275,7 +275,8 @@ func TestMavenBinBesideALinkIsUndecided(t *testing.T) {
 
 // TestMavenPartFileCase: on a case-sensitive filesystem the jar's download is <name>.part in that
 // case, so <NAME>.part beside the archive and <name>.PART alone are not one. On a filesystem that
-// matches names in any case they are, and the row is undecided.
+// matches names in any case they are, and the row is undecided. corp-maven is not an official
+// name, so it is withheld and the row is incomplete on either filesystem.
 func TestMavenPartFileCase(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	m := ".m2/wrapper/dists/corp-maven/"
@@ -284,7 +285,7 @@ func TestMavenPartFileCase(t *testing.T) {
 		m + "1a1a1a1a/CORP-MAVEN.part":  "partial",
 		m + "2b2b2b2b/corp-maven-3.9.6": "/", m + "2b2b2b2b/corp-maven.PART": "archive",
 	})
-	want := "1a1a1a1a 1 1,2b2b2b2b 1 1"
+	want := "1a1a1a1a 1 0,2b2b2b2b 1 0"
 	if caseInsensitive(t, home) {
 		want = "1a1a1a1a  0,2b2b2b2b  0"
 	}
