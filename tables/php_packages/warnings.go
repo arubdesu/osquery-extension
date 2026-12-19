@@ -14,6 +14,7 @@ const (
 	warnLockfileUnsupported warnCode = "php_lockfile_unsupported"
 	warnInstalledMalformed  warnCode = "php_installed_malformed"
 	warnLockfileNotSelected warnCode = "php_lockfile_not_selected"
+	warnLockfileDisabled    warnCode = "php_lockfile_disabled"
 	warnSettingsUnusable    warnCode = "php_settings_unusable"
 	warnVendorDirUnread     warnCode = "php_vendor_dir_unread"
 	warnHomeUndecided       warnCode = "php_composer_home_undecided"
@@ -43,10 +44,12 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"packages are listed",
 	warnLockfileNotSelected: "this composer.lock has no composer.json beside it, so Composer " +
 		"run in this directory does not read it; its packages are listed as incomplete",
+	warnLockfileDisabled: "the Composer settings set the lock option to false, so Composer " +
+		"ignores this composer.lock, and its packages are listed as incomplete",
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
 		"home's composer.json or the Composer home's config.json, could not be parsed or sets " +
-		"vendor-dir or allow-plugins in a form this table does not read, so a value that depends " +
-		"on it is not reported",
+		"vendor-dir, allow-plugins or lock in a form this table does not read, so a value that " +
+		"depends on it is not reported",
 	warnVendorDirUnread: "the vendor-dir Composer uses here is outside the relative paths this " +
 		"table reads, or depends on a Composer file that could not be read or parsed, so the " +
 		"install record is not read and none of its packages are listed",

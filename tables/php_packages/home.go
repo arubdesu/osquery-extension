@@ -192,8 +192,8 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 
 // agreeingLayer is the config.json layer the projects merge when either of two Composer homes may
 // be the one Composer uses: each setting whose effective value is the same in both, with an unset
-// value read as Composer's default (`vendor` and an empty allow-plugins, which merge as an unset
-// one does), and unknown where they differ. agree is false when a setting differs.
+// value read as Composer's default (`vendor`, an empty allow-plugins, which merges as an unset one
+// does, and a lock of true), and unknown where they differ. agree is false when a setting differs.
 func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool) {
 	defaultVendor := vendorLayer{state: layerSet, value: "vendor"}
 	effectiveVendor := func(vendor vendorLayer) vendorLayer {
@@ -212,6 +212,16 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool
 	layer.vendor = effectiveVendor(first.vendor)
 	if layer.vendor != effectiveVendor(second.vendor) {
 		layer.vendor, agree = vendorLayer{state: layerUnknown}, false
+	}
+	effectiveLock := func(lock lockLayer) lockLayer {
+		if lock.state == layerUnset {
+			return lockLayer{state: layerSet, value: true}
+		}
+		return lock
+	}
+	layer.lock = effectiveLock(first.lock)
+	if layer.lock != effectiveLock(second.lock) {
+		layer.lock, agree = lockLayer{state: layerUnknown}, false
 	}
 	firstAllow, secondAllow := effectiveAllow(first.allow), effectiveAllow(second.allow)
 	layer.allow = firstAllow
@@ -291,7 +301,7 @@ func readSettingsFile(home, owner string, storage fsscan.ErrClass, dirRel,
 		return settingsLayer{}, false, nil
 	}
 	layer := readSettings(data)
-	if layer.unparsed || layer.vendor.state == layerUnknown || layer.allow.state == layerUnknown {
+	if layer.unusable() {
 		return layer, true, &projectscan.Warning{Code: warnSettingsUnusable}
 	}
 	return layer, true, nil

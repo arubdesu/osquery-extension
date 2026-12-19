@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// Composer reads two settings this table needs, `config.vendor-dir` and `config.allow-plugins`,
-// from the Composer home's config.json and then from the project's composer.json, merging the
-// second over the first (Factory::createConfig and Factory::createComposer in
+// Composer reads three settings this table needs, `config.vendor-dir`, `config.allow-plugins` and
+// `config.lock`, from the Composer home's config.json and then from the project's composer.json,
+// merging the second over the first (Factory::createConfig and Factory::createComposer in
 // src/Composer/Factory.php, Config::merge in src/Composer/Config.php, at composer/composer
 // 2.11.4). Every other key is ignored.
 
@@ -45,17 +45,32 @@ type allowLayer struct {
 	rules     []allowRule
 }
 
-// settingsLayer is what one settings file says about both values.
+// lockLayer is what one file says about lock. Composer ignores composer.lock when the merged
+// value is false (Factory::createComposer at 2.11.4).
+type lockLayer struct {
+	state layerState
+	value bool
+}
+
+// settingsLayer is what one settings file says about the three values.
 type settingsLayer struct {
 	vendor vendorLayer
 	allow  allowLayer
+	lock   lockLayer
 	// unparsed is set when the file was read and is not a JSON object json_decode decodes.
 	unparsed bool
 }
 
-// unknownLayer is the layer of a file that may set both values and could not be read.
+// unknownLayer is the layer of a file that may set the values and could not be read.
 var unknownLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
-	allow: allowLayer{state: layerUnknown}}
+	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown}}
+
+// unusable reports whether a file that was read left a value unknown, which
+// php_settings_unusable reports.
+func (layer settingsLayer) unusable() bool {
+	return layer.unparsed || layer.vendor.state == layerUnknown ||
+		layer.allow.state == layerUnknown || layer.lock.state == layerUnknown
+}
 
 // maxAllowRules bounds the allow-plugins patterns read from one file, and maxPatternLen the length
 // of one, so matching every plugin row against them stays cheap. A file past either is unknown.
@@ -64,23 +79,27 @@ const (
 	maxPatternLen = 256
 )
 
-// readSettings reads the two values from a composer.json or config.json Composer reads with
+// readSettings reads the three values from a composer.json or config.json Composer reads with
 // JsonFile::read, which decodes it with json_decode. Composer validates a composer.json against
 // res/composer-schema.json and refuses it when `vendor-dir` is not a string or `allow-plugins`
 // is not an object of booleans or a boolean, and only warns for a config.json and merges it
-// anyway (Factory::validateJsonSchema), so either form outside the schema is unknown here.
+// anyway (Factory::validateJsonSchema), so either form outside the schema is unknown here. `lock`
+// is read as the booleans true and false, and any other value, which Config::get casts with PHP's
+// truthiness, is unknown.
 // Config::merge reads `config` only when it is a non-empty array.
 func readSettings(data []byte) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
-			allow: allowLayer{state: layerUnknown}, unparsed: true}
+			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
+			unparsed: true}
 	}
 	trimmed := data[jsonSpace(data, 0):]
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		// A top-level value that is not an object is outside the schema, and Config::merge
 		// reads no `config` from it.
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
-			allow: allowLayer{state: layerUnknown}, unparsed: true}
+			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
+			unparsed: true}
 	}
 	config := lastMember(trimmed, "config")
 	var layer settingsLayer
@@ -103,6 +122,14 @@ func readSettings(data []byte) settingsLayer {
 	}
 	if allow := lastMember(config, "allow-plugins"); allow != nil {
 		layer.allow = readAllowPlugins(allow)
+	}
+	if lock := lastMember(config, "lock"); lock != nil {
+		switch string(lock) {
+		case "true", "false":
+			layer.lock = lockLayer{state: layerSet, value: string(lock) == "true"}
+		default:
+			layer.lock = lockLayer{state: layerUnknown}
+		}
 	}
 	return layer
 }
@@ -156,14 +183,16 @@ func printableASCII(text string) bool {
 	return true
 }
 
-// merged is the value of both settings after Composer merges a home layer and a project layer
-// over its defaults. A value whose layer is unknown, where it decides, is unknown here, and
-// vendorFrom and allowFrom name the file that made it so.
+// merged is the value of the settings after Composer merges a home layer and a project layer over
+// its defaults. A value whose layer is unknown, where it decides, is unknown here, and vendorFrom,
+// allowFrom and lockFrom name the file that made it so.
 type merged struct {
 	vendor     vendorLayer
 	allow      allowLayer
+	lock       lockLayer
 	vendorFrom string
 	allowFrom  string
+	lockFrom   string
 	// vendorSetBy names the file whose vendor-dir is the merged value, empty for the default.
 	vendorSetBy string
 	// homeAllowUnknown is set when the home layer's allow-plugins is unknown and still matters
@@ -175,8 +204,8 @@ type merged struct {
 }
 
 // mergeSettings merges a home layer and then a project layer as Config::merge does, starting from
-// Composer's defaults, `vendor-dir` = `vendor` and `allow-plugins` = an empty array. vendor-dir:
-// a later value replaces an earlier one. allow-plugins: when both are arrays, the result is
+// Composer's defaults, `vendor-dir` = `vendor`, `allow-plugins` = an empty array and `lock` =
+// true. vendor-dir and lock: a later value replaces an earlier one. allow-plugins: when both are arrays, the result is
 // array_merge(project, home, project), the project's patterns in its order with its values and
 // then the home's the project does not name, in the home's order. When either is a boolean, the
 // later value replaces the earlier. homeName and projectName are the source files of each layer,
@@ -184,7 +213,18 @@ type merged struct {
 func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	projectName string) merged {
 	result := merged{vendor: vendorLayer{state: layerSet, value: "vendor"},
-		allow: allowLayer{state: layerSet}}
+		allow: allowLayer{state: layerSet}, lock: lockLayer{state: layerSet, value: true}}
+	for _, layer := range []struct {
+		lock lockLayer
+		name string
+	}{{home.lock, homeName}, {project.lock, projectName}} {
+		switch layer.lock.state {
+		case layerSet:
+			result.lock, result.lockFrom = layer.lock, ""
+		case layerUnknown:
+			result.lock, result.lockFrom = layer.lock, layer.name
+		}
+	}
 	switch home.vendor.state {
 	case layerSet:
 		result.vendor, result.vendorSetBy = home.vendor, homeName

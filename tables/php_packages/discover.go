@@ -107,9 +107,11 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 
 // projectRows lists a project's rows: the lock file's packages, the install record's packages and
 // the composer.phar. The project's composer.json is merged over the Composer home's config.json
-// for vendor-dir and allow-plugins. Composer reads composer.lock only beside a composer.json
+// for vendor-dir, allow-plugins and lock. Composer reads composer.lock only beside a composer.json
 // (Factory::getLockFile at 2.11.4), so a lock file without one is listed incomplete, with
-// php_lockfile_not_selected. A project that is a Composer home, recorded or named by
+// php_lockfile_not_selected, and ignores it when the merged lock is false (Factory::createComposer
+// at 2.11.4), so a lock file is listed incomplete then, with php_lockfile_disabled, and when the
+// lock a settings file gives is not known, beside that file's finding. A project that is a Composer home, recorded or named by
 // project_path, has its install record listed with the global install's rules: by homeRows alone
 // when homeListed says homeRows lists that home, so it is not listed twice with two plugin_allowed
 // values, and here otherwise, as when a project_path constraint names the home in another letter
@@ -127,8 +129,7 @@ func projectRows(states homeStates,
 		switch {
 		case manifest.Present:
 			project = manifest.Settings
-			if project.unparsed || project.vendor.state == layerUnknown ||
-				project.allow.state == layerUnknown {
+			if project.unusable() {
 				report.note(manifestFile, projectscan.Warning{Code: warnSettingsUnusable})
 			}
 		case manifest.Noted:
@@ -138,10 +139,18 @@ func projectRows(states homeStates,
 		settings := mergeSettings(state.layer, homeConfigFile, project, manifestFile)
 		if lock.Present {
 			notSelected := !manifest.Present && !manifest.Noted
-			report.entries(lock, lockFile, settings, notSelected)
-			if notSelected {
+			disabled := !notSelected && settings.lock.state == layerSet && !settings.lock.value
+			lockUnknown := !notSelected && settings.lock.state == layerUnknown
+			report.entries(lock, lockFile, settings, notSelected || disabled || lockUnknown)
+			switch {
+			case notSelected:
 				report.rows = append(report.rows, row{SourceFile: lockFile,
 					Warning: projectscan.Warning{Code: warnLockfileNotSelected}})
+			case disabled:
+				report.rows = append(report.rows, row{SourceFile: lockFile,
+					Warning: projectscan.Warning{Code: warnLockfileDisabled}})
+			case lockUnknown:
+				report.blame(settings.lockFrom)
 			}
 		}
 		read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {

@@ -334,6 +334,40 @@ func TestALockWithoutComposerJSONIsNotSelected(t *testing.T) {
 	}
 }
 
+// TestALockFileTheSettingsDisableIsIncomplete: Composer ignores composer.lock when the merged
+// lock setting is false, so its packages are listed incomplete with php_lockfile_disabled, and a
+// lock setting this table does not read leaves them incomplete beside php_settings_unusable.
+func TestALockFileTheSettingsDisableIsIncomplete(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		manifest, config string
+		complete         string
+		file             string
+		code             warnCode
+	}{
+		"the project disables it": {`{"config":{"lock":false}}`, ``, "0", lockFile, warnLockfileDisabled},
+		"the home disables it":    {`{}`, `{"config":{"lock":false}}`, "0", lockFile, warnLockfileDisabled},
+		"the project enables it":  {`{"config":{"lock":true}}`, `{"config":{"lock":false}}`, "1", "", ""},
+		"a string lock":           {`{"config":{"lock":"no"}}`, ``, "0", manifestFile, warnSettingsUnusable},
+		"no lock setting":         {`{}`, `{"config":{}}`, "1", "", ""},
+	} {
+		home, _ := projectWith(t, map[string]string{manifestFile: testCase.manifest,
+			lockFile: lockWith(monologEntry)})
+		if testCase.config != "" {
+			testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), testCase.config)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := []string{"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=" + testCase.complete}
+		got := packages(rows)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: packages = %v, warnings %v", name, got, warnings(rows))
+		}
+		if testCase.code == "" && len(warnings(rows)) != 0 ||
+			testCase.code != "" && !hasWarning(rows, testCase.file, testCase.code) {
+			t.Errorf("%s: warnings = %v", name, warnings(rows))
+		}
+	}
+}
+
 // TestAMalformedLockListsNothing: a lock file Composer refuses lists nothing and is reported,
 // and the project's install record is still listed.
 func TestAMalformedLockListsNothing(t *testing.T) {

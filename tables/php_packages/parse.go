@@ -63,7 +63,7 @@ type parseResult struct {
 	// Present is set when the file was read and parsed. Noted is set by the scan on a file that
 	// has a finding or that a stop left unread, so it is not taken for an absent one.
 	Present, Noted bool
-	// Settings is what a composer.json says about vendor-dir and allow-plugins.
+	// Settings is what a composer.json says about vendor-dir, allow-plugins and lock.
 	Settings settingsLayer
 	// Malformed is set for a file Composer 2.11.4 refuses or does not use, and Unsupported for one
 	// it reads in a form this table does not model. Neither lists anything.
