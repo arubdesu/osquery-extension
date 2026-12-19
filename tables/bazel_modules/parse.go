@@ -281,14 +281,19 @@ func validVersion(version string) bool {
 }
 
 // parseableVersion reports whether Version.parse accepts a normalized version: identifiers that
-// are not empty, and digits-only ones that fit an unsigned long.
+// are not empty, and digits-only ones that fit an unsigned long. Version.parse splits the release
+// from the prerelease at the first -, and each of them only at dots, so a - inside the prerelease
+// belongs to an identifier.
 func parseableVersion(version string) bool {
 	if !moduleVersionRe.MatchString(version) {
 		return false
 	}
-	for _, identifier := range strings.FieldsFunc(version, func(char rune) bool {
-		return char == '.' || char == '-'
-	}) {
+	release, prerelease, _ := strings.Cut(version, "-")
+	identifiers := strings.Split(release, ".")
+	if prerelease != "" {
+		identifiers = append(identifiers, strings.Split(prerelease, ".")...)
+	}
+	for _, identifier := range identifiers {
 		if strings.Trim(identifier, "0123456789") == "" {
 			if _, err := strconv.ParseUint(identifier, 10, 64); err != nil {
 				return false

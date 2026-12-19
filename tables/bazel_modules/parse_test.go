@@ -179,3 +179,16 @@ func TestParseLockCredentialModuleName(t *testing.T) {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(summary(result), "\n"))
 	}
 }
+
+// TestParseLockPrereleaseHyphen: a - inside a prerelease identifier keeps it one identifier, so
+// its digits are not read as a number of their own.
+func TestParseLockPrereleaseHyphen(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "https://bcr.bazel.build/modules/foo/1.0-rc-18446744073709551616/MODULE.bazel": "`+sumA+`"`,
+		`"foo@1.0.0-rc-99999999999999999999": "yanked"`)))
+	want := []string{"foo@1.0-rc-18446744073709551616 false 0 bcr.bazel.build " + sumA + " "}
+	if got := summary(result); result.Malformed || strings.Join(got, "\n") != strings.Join(want, "\n") ||
+		result.Dropped != 0 {
+		t.Errorf("got %+v\n%s", result, strings.Join(got, "\n"))
+	}
+}
