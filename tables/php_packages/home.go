@@ -120,7 +120,8 @@ var sameDirectory = func(home, first, second string) bool {
 // homeRows can list for the account, compared as the same directory, so a project list or a
 // project_path constraint that names the Composer home in another letter case still names it: by
 // the path key on Windows, and elsewhere when the two spellings open one directory, as on the
-// default case-insensitive macOS volume.
+// default case-insensitive macOS volume. A home that was not read is compared only by the path
+// key, so its refused spelling is never looked at.
 func (state *homeState) composerHomeOf(home, rel string) (composerHome, bool) {
 	for _, dir := range state.dirs {
 		if !dir.exists {
@@ -128,7 +129,8 @@ func (state *homeState) composerHomeOf(home, rel string) (composerHome, bool) {
 		}
 		dirRel, projectRel := filepath.Clean(dir.rel), filepath.Clean(rel)
 		if samePathKey(dirRel) == samePathKey(projectRel) ||
-			(strings.EqualFold(dirRel, projectRel) && sameDirectory(home, dirRel, projectRel)) {
+			(!dir.unread && strings.EqualFold(dirRel, projectRel) &&
+				sameDirectory(home, dirRel, projectRel)) {
 			return dir, true
 		}
 	}

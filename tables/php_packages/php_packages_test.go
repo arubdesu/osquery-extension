@@ -698,6 +698,27 @@ func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 	}
 }
 
+// TestAnUnreadComposerHomeIsNotLookedAtInAnotherCase: a Composer home whose probe was refused is
+// matched only by its path key, so the refused spelling is never looked at to compare it with a
+// project's.
+func TestAnUnreadComposerHomeIsNotLookedAtInAnotherCase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the path key folds letter case on Windows")
+	}
+	saved := sameDirectory
+	looked := 0
+	sameDirectory = func(string, string, string) bool { looked++; return true }
+	t.Cleanup(func() { sameDirectory = saved })
+	state := &homeState{dirs: []composerHome{{rel: dotComposerDir, exists: true, unread: true}}}
+	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir)); found || looked != 0 {
+		t.Errorf("found %v after %d looks", found, looked)
+	}
+	state.dirs[0].unread = false
+	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir)); !found {
+		t.Error("a read home in another case is not found")
+	}
+}
+
 // TestAComposerHomeInAnotherCaseIsListedOnce: on Windows, where letter case does not tell two
 // directories apart, a project recorded as the Composer home in another case is the Composer home.
 func TestAComposerHomeInAnotherCaseIsListedOnce(t *testing.T) {
