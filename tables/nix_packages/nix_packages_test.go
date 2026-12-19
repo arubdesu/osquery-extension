@@ -481,7 +481,8 @@ func TestNixEnvManifestLinkDangling(t *testing.T) {
 // TestNixEnvManifestLinkDanglingForms: a manifest.nix link whose target, resolved against the
 // generation's store path and cleaned, names an absent path in the store is no manifest.nix, in
 // any spelling. A target with `..` after a named component, which the kernel resolves through that
-// component, and one naming a path that exists, are reported.
+// component, one with a trailing `/` or `/.`, which requires a directory, and one naming a path
+// that exists, are reported.
 func TestNixEnvManifestLinkDanglingForms(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -499,6 +500,8 @@ func TestNixEnvManifestLinkDanglingForms(t *testing.T) {
 		"../" + present:                    true,
 		"missing/../../" + absent:          true,
 		storeDir + "/missing/../" + absent: true,
+		"../" + present + "/":              true,
+		"../" + present + "/.":             true,
 	} {
 		link := filepath.Join(envPath, manifestNixFile)
 		symlink(t, target, link)
@@ -1049,6 +1052,42 @@ func TestXDGProfileWithMissingStorePath(t *testing.T) {
 	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") ||
 		!strings.Contains(joined, "default_profile") {
 		t.Errorf("warnings = %s", joined)
+	}
+}
+
+// TestXDGProfileLinkRequiringADirectory: a ~/.local/state/nix/profile target ending in `/` or `/.`
+// requires the generation's store path to be a directory, so the profile scripts' `[ -e ]` fails
+// on a store path that is a regular file, which the cleaned path opens. default_profile is left
+// out and counted for that spelling, and 1 for the target written without it.
+func TestXDGProfileLinkRequiringADirectory(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	storePath := filepath.Join(storeDir, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-regular-file")
+	testutil.WriteFile(t, storePath, "data")
+	symlink(t, storePath, filepath.Join(dir, "profile-1-link"))
+	symlink(t, "profile-1-link", filepath.Join(dir, "profile"))
+	link := filepath.Join(home, homeStateRel, xdgProfileLink)
+	clienter := roster(map[string]string{"alice": home})
+	for target, want := range map[string][2]string{
+		"profiles/profile":   {"1", "1"},
+		"profiles/profile/":  {"", "0"},
+		"profiles/profile/.": {"", "0"},
+		dir + "/profile//":   {"", "0"},
+	} {
+		symlink(t, target, link)
+		rows := run(t, clienter, table.QueryContext{})
+		generations := bySource(rows, sourceGeneration)
+		if len(generations) != 1 || generations[0]["default_profile"] != want[0] ||
+			generations[0]["scan_complete"] != want[1] {
+			t.Errorf("%s: rows = %v", target, rows)
+		}
+		if counted := strings.Contains(strings.Join(warnings(rows), "\n"), "[count=1]"); counted != (want[0] == "") {
+			t.Errorf("%s: warnings = %v", target, warnings(rows))
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

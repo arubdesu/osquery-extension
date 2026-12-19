@@ -486,29 +486,33 @@ func storePathExists(storeBase string) bool {
 // kernel does.
 var errLinkUnresolved = errors.New("profile link target is resolved through a component the table does not open")
 
-// linkTargetUnresolved reports whether the kernel resolves a link target through a component the
-// table has not opened with symbolic links refused, so cleaning the path may name another entry
-// than the one the kernel reaches. That is a `..` after a component that names an entry, such as
-// `missing/../profiles/work`, or, for a relative target, more leading `..` components than the
-// depth components of the link's directory the table opened, which climbs into directories the
-// table has not checked, such as a parent of the home that is a symbolic link. `.` components and
-// the leading `..` of an absolute target, which stays at `/`, resolve the same either way.
+// linkTargetUnresolved reports whether the kernel resolves a link target with a check on a
+// component that cleaning the path drops, so the cleaned path may name an entry the kernel does
+// not reach. That is a `..` after a component that names an entry, such as
+// `missing/../profiles/work`, which the kernel resolves through that component; a trailing `/` or
+// `/.` after one, such as `profiles/work/`, which requires it to be a directory, so a regular
+// store file at the end fails as not a directory; or, for a relative target, more leading `..`
+// components than the depth components of the link's directory the table opened, which climbs
+// into directories the table has not checked, such as a parent of the home that is a symbolic
+// link. A `.` or empty component followed by a named one, and the leading `..` of an absolute
+// target, which stays at `/`, resolve the same either way.
 func linkTargetUnresolved(target string, depth int) bool {
-	named := false
+	named, mustBeDirectory := false, false
 	climbed := 0
 	for _, component := range strings.Split(target, "/") {
 		switch component {
 		case "", ".":
+			mustBeDirectory = named
 		case "..":
 			if named {
 				return true
 			}
 			climbed++
 		default:
-			named = true
+			named, mustBeDirectory = true, false
 		}
 	}
-	return !filepath.IsAbs(target) && climbed > depth
+	return mustBeDirectory || (!filepath.IsAbs(target) && climbed > depth)
 }
 
 // componentDepth is the number of components in rel, a path relative to a directory, with "." for
@@ -558,8 +562,9 @@ func manifestNixAbsent(storeBase, target string) bool {
 // that test fails, which the reader does not establish. A relative target is resolved against the
 // link's directory and the path cleaned, as getDefaultProfile in profiles.cc does with absPath,
 // which canonPath cleans without reading links. A target the scripts' `[ -e ]` and PATH lookups
-// resolve through a component the reader has not opened, a `..` after a named component or a
-// leading `..` that climbs above the home, leaves the profile undetermined.
+// resolve through a component the reader has not opened or with a check cleaning drops, a `..`
+// after a named component, a trailing `/` or `/.`, or a leading `..` that climbs above the home,
+// leaves the profile undetermined.
 func defaultProfileTarget(home string) defaultProfile {
 	read := func(linkDir, rel, name string) (string, bool, error) {
 		target, err := fsscan.ReadLinkBeneath(home, rel, name)
@@ -572,9 +577,9 @@ func defaultProfileTarget(home string) defaultProfile {
 			return "", false, err
 		case linkTargetUnresolved(target, componentDepth(rel)):
 			// The kernel resolves `..` against the component before it, which may be missing or
-			// a link, and climbs above the home through its real parents, while cleaning drops
-			// both, so the profile the cleaned path names is not established as the one the link
-			// reaches.
+			// a link, requires a directory before a trailing `/`, and climbs above the home
+			// through its real parents, while cleaning drops all three, so the profile the
+			// cleaned path names is not established as the one the link reaches.
 			return "", false, errLinkUnresolved
 		case !filepath.IsAbs(target):
 			return filepath.Join(linkDir, target), true, nil
