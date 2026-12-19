@@ -242,7 +242,14 @@ A problem finding a user's projects is reported as a warning row for that user, 
 
 ```sql
 SELECT DISTINCT user FROM ruby_packages
-WHERE warning != '' AND warning NOT LIKE 'recorded project%';
+WHERE warning != '' AND warning NOT LIKE 'recorded project%' AND user != '';
+```
+
+The warning rows of a system gem directory, and any other warning row about no account, have `user` empty, so that query leaves them out. They are:
+
+```sql
+SELECT gem_dir, warning FROM ruby_packages
+WHERE warning != '' AND user = '';
 ```
 
 ### How a value is checked
