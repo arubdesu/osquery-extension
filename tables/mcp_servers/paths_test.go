@@ -250,3 +250,28 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		})
 	}
 }
+
+// TestClineSharedSettingsAllNestedAreCounted: Cline 4's migration of the Cline 3 file writes every
+// copied server in the nested transport form, which Cline 4 loads, so a file holding only that
+// form is not parse_failed: it lists no server and counts each entry in entries_skipped.
+func TestClineSharedSettingsAllNestedAreCounted(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	home := buildFakeHome(t, map[string]string{rel: `{"mcpServers":{` +
+		`"github":{"transport":{"type":"stdio","command":"npx","args":["-y","pkg"]}},` +
+		`"remote":{"transport":{"type":"sse","url":"https://example.test/sse"}}}}`})
+	skipped, others := 0, 0
+	for _, row := range discoverForTest("alice", home) {
+		if row.SourcePath != filepath.Join(home, rel) {
+			continue
+		}
+		if row.rawName == "" && row.Warning.Code == warnEntriesSkipped {
+			skipped += row.Warning.Count
+			continue
+		}
+		others++
+		t.Errorf("unexpected row %+v", row)
+	}
+	if skipped != 2 || others != 0 {
+		t.Errorf("entries skipped = %d, other rows = %d; want 2 and 0", skipped, others)
+	}
+}

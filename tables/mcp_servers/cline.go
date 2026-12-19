@@ -51,9 +51,9 @@ func extractClineSettings(data []byte) ([]Server, error) {
 		}
 		servers[name] = entry
 	}
-	if len(servers) == 0 && skipped > 0 {
-		return nil, errNoDecodableEntries
-	}
+	// No errNoDecodableEntries when every entry is skipped: a file whose servers are all in the
+	// nested form, which Cline 4's migration of the Cline 3 file writes, is one Cline loads, so
+	// it is an entries_skipped row rather than parse_failed.
 	rows, err := materialize(servers, "mcpServers")
 	if err != nil {
 		return nil, err
