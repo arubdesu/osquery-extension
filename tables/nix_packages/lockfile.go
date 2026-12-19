@@ -869,10 +869,12 @@ func isNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-// syntaxErrorLine is the line of the first JSON syntax error in data, or 0.
+// syntaxErrorLine is the line of the first JSON syntax error in data, or 0. Unmarshal checks the
+// syntax before it decodes, and a RawMessage keeps the bytes without building values, so a valid
+// document, such as one with a lone surrogate escape, costs one copy rather than a value tree.
 func syntaxErrorLine(data []byte) int {
 	var syntaxErr *json.SyntaxError
-	if !errors.As(json.Unmarshal(data, new(any)), &syntaxErr) {
+	if !errors.As(json.Unmarshal(data, new(json.RawMessage)), &syntaxErr) {
 		return 0
 	}
 	offset := int(syntaxErr.Offset) - 1

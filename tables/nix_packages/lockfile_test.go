@@ -796,3 +796,16 @@ func TestPublishCredentialNarHash(t *testing.T) {
 		t.Errorf("nar_hash = %q, want %q", published["nar_hash"], narHashA)
 	}
 }
+
+// TestSyntaxErrorLineAllocation: a valid document classifyJSON refuses, such as a large array
+// with a lone surrogate escape, is not decoded into values to look for a syntax error, and a real
+// syntax error keeps its line.
+func TestSyntaxErrorLineAllocation(t *testing.T) {
+	data := []byte("[" + strings.Repeat("0,", 50000) + `"\ud800"]`)
+	if allocs := testing.AllocsPerRun(3, func() { syntaxErrorLine(data) }); allocs > 10 {
+		t.Errorf("allocations = %v", allocs)
+	}
+	if line := syntaxErrorLine([]byte("{\n\n,}")); line != 3 {
+		t.Errorf("line = %d, want 3", line)
+	}
+}
