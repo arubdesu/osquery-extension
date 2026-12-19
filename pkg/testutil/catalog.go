@@ -115,6 +115,16 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			inTable = false
 		}
 		columns, trimmed := indentation(line)
+		// A fence in a block quote or a list item closes when that container ends, which this
+		// scanner does not track, so a fence after a container marker or indented one to three
+		// columns, as a list item's continuation is, fails rather than hiding or exposing the
+		// lines after it.
+		if inner, nested := containerContent(line); nested || columns >= 1 && columns < 4 {
+			if _, innerTrimmed := indentation(inner); openingFence(innerTrimmed) != "" {
+				t.Errorf("%s: fenced code block in a block quote, a list item or an indented line "+
+					"is not followed: %s", readme, line)
+			}
+		}
 		if columns < 4 {
 			if opening := openingFence(trimmed); opening != "" {
 				fence, paragraph = opening, false
@@ -151,6 +161,9 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	}
 	if wantDelimiter {
 		t.Errorf("%s: catalog header is not followed by a three-cell delimiter row", readme)
+	}
+	if fence != "" {
+		t.Errorf("%s: fenced code block opened by %s is not closed", readme, fence)
 	}
 	if tables == 0 {
 		t.Fatalf("%s: no catalog table with header %q", readme, catalogHeader)

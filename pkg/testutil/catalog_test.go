@@ -133,6 +133,11 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"delimiter with no-break spaces", catalogHeader + "\n| \u00a0---\u00a0 | --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"sentence ending in a no-break space", header + "| `one` | the first sentence\u00a0 | none |\n| `two` | the second sentence | none |\n", true},
 		{"header with a no-break space", "| Code\u00a0| Sentence | Details |\n| --- | --- | --- |\n| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
+		// The scanner does not follow a fence's container, so a fence in a block quote or a list
+		// item, or one never closed, fails.
+		{"fence in a block quote", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n> ```\n> code\n> ```\n", true},
+		{"unclosed fence in a list item before the catalog", "- item\n\n  ```\n  code\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"unclosed fence in a list item before a wrong catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n\n  ```\n  code\n\n" + header + "| `one` | a wrong sentence | none |\n\n```\ncode\n```\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter beside a valid table", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader + "\n\n", true},
