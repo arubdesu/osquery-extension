@@ -1604,24 +1604,7 @@ func TestAnOverCapRepeatOfAnAbsentSourceDoesNotShadow(t *testing.T) {
 // server's row names plugin_declaration_shadowed.
 func TestASourceThePerPassBoundSkipsShadowsEarlierServers(t *testing.T) {
 	home := t.TempDir()
-	installs := map[string]string{}
-	var enabled []string
-	// Eight plugins of eight declared files each use the whole bound of 64 reads.
-	for plugin := range maxManifestSourcesPerPass / maxManifestSourcesPerVersion {
-		id := fmt.Sprintf("a%d@mp", plugin)
-		installs[id] = "1.0.0"
-		enabled = append(enabled, fmt.Sprintf("%q:true", id))
-		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", fmt.Sprintf("a%d", plugin), "1.0.0")
-		var declarations []string
-		for index := range maxManifestSourcesPerVersion {
-			rel := fmt.Sprintf("mcp/servers-%d.json", index)
-			declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
-			testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
-				fmt.Sprintf(`{"mcpServers":{"srv-%d-%d":{"command":"npx"}}}`, plugin, index))
-		}
-		testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
-			`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`]}`)
-	}
+	installs, enabled := usePerPassBound(t, home)
 	// The last plugin declares an inline server and then a file the bound leaves unread.
 	installs["z@mp"] = "1.0.0"
 	enabled = append(enabled, `"z@mp":true`)
@@ -1648,6 +1631,79 @@ func TestASourceThePerPassBoundSkipsShadowsEarlierServers(t *testing.T) {
 	if inline.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
 		t.Errorf("inline scan_complete = %v, warning = %+v; want 0 and %s", inline.ScanComplete,
 			inline.Warning, warnPluginShadowedDecl)
+	}
+}
+
+// usePerPassBound installs eight plugins, sorted before "z", that declare eight files each and so
+// use the whole bound of 64 declared reads. It returns their install records and enablement
+// entries.
+func usePerPassBound(t *testing.T, home string) (map[string]string, []string) {
+	t.Helper()
+	installs := map[string]string{}
+	var enabled []string
+	for plugin := range maxManifestSourcesPerPass / maxManifestSourcesPerVersion {
+		id := fmt.Sprintf("a%d@mp", plugin)
+		installs[id] = "1.0.0"
+		enabled = append(enabled, fmt.Sprintf("%q:true", id))
+		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", fmt.Sprintf("a%d", plugin), "1.0.0")
+		var declarations []string
+		for index := range maxManifestSourcesPerVersion {
+			rel := fmt.Sprintf("mcp/servers-%d.json", index)
+			declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
+			testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
+				fmt.Sprintf(`{"mcpServers":{"srv-%d-%d":{"command":"npx"}}}`, plugin, index))
+		}
+		testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+			`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`]}`)
+	}
+	return installs, enabled
+}
+
+// TestAKnownEmptyRootThePerPassBoundSkipsDoesNotShadow: a declared ./.mcp.json the per-pass bound
+// leaves unread is the file the root .mcp.json read already found absent or declaring nothing,
+// so it cannot redefine an earlier server. The earlier server's row is incomplete, from the
+// exhaustion finding, without plugin_declaration_shadowed.
+func TestAKnownEmptyRootThePerPassBoundSkipsDoesNotShadow(t *testing.T) {
+	// An empty root leaves the root .mcp.json absent.
+	for _, tc := range []struct{ name, root string }{
+		{"absent", ""},
+		{"declares nothing", `{"mcpServers":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			installs, enabled := usePerPassBound(t, home)
+			installs["z@mp"] = "1.0.0"
+			enabled = append(enabled, `"z@mp":true`)
+			last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+			if tc.root != "" {
+				testutil.WriteFile(t, filepath.Join(last, ".mcp.json"), tc.root)
+			}
+			testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+				`{"name":"z","mcpServers":[{"s":{"command":"npx"}},"./.mcp.json"]}`)
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+			writeInstalledPlugins(t, home, installs)
+			var server *Server
+			exhausted := 0
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].ServerName == "s" {
+					server = &rows[i]
+				}
+				if rows[i].Warning.Code == warnPluginManifestExhausted {
+					exhausted++
+				}
+			}
+			if server == nil || exhausted != 1 {
+				t.Fatalf("s listed = %v with %d exhaustion rows; want listed and 1 (fixture wrong)",
+					server != nil, exhausted)
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and no %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
+			}
+		})
 	}
 }
 

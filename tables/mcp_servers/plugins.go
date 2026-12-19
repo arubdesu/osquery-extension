@@ -943,8 +943,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 								warning{Code: warnPluginManifestExhausted,
 									Limit: maxManifestSourcesPerPass}))
 						}
-						// Not read, so it may exist and redefine an earlier server.
-						shadowEarlier()
+						// Not read, so it may exist and redefine an earlier server, unless what this
+						// version already read shows it declares none.
+						if mayOverride(source) {
+							shadowEarlier()
+						}
 						continue
 					}
 					declaredReads++
