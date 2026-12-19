@@ -275,7 +275,9 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 // the store directory. A member whose canonical form is storeDir/<base> but which is written
 // another way, such as with `.`, `..` or a doubled separator, is returned as an empty base, which
 // no row lists, so the path is counted. canonPath cleans a path without reading links, as
-// path.Clean does. A member whose canonical form is a store path name in another directory is in
+// path.Clean does. A member whose canonical form is a store path name in a directory inside
+// storeDir, such as a path in a store path, is refused, since its parent is not the store directory
+// of the Nix that wrote the manifest into storeDir. One in a directory outside storeDir is in
 // another store, and unmodeled.
 func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 	// ProfileElement::storePaths is a StorePathSet, so a path listed twice is one path.
@@ -291,7 +293,7 @@ func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 		canonical := path.Clean(storePath)
 		base := path.Base(canonical)
 		switch {
-		case !validStoreBase(base):
+		case !validStoreBase(base), strings.HasPrefix(path.Dir(canonical), storeDir+"/"):
 			pathsForm = formMalformed
 			return false
 		case path.Dir(canonical) != storeDir:

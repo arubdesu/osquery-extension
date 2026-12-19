@@ -127,7 +127,7 @@ func TestParseManifestRefusals(t *testing.T) {
 		"dot and invalid name":       {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, testStore + "/./not-a-store-path"}, "") + `}}`, "malformed"},
 		"empty store path":           {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, ""}, "") + `}}`, "malformed"},
 		"relative store path":        {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "malformed"},
-		"store path in a store path": {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, ripgrepPath + "/1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "unmodeled"},
+		"store path in a store path": {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, ripgrepPath + "/1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "malformed"},
 		"url not a string":           {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":1}}}`, "malformed"},
 		"no originalUrl":             {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":"x","attrPath":"a"}}}`, "malformed"},
 		// items() and a range-for loop yield a value that is not an array, an object or null once,
