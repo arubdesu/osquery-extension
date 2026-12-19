@@ -153,7 +153,8 @@ type Scanner[E Entry, P, F any] struct {
 	// incomplete, Build's and its own, as a finding about any file does, and a finding about a
 	// file Files names marks its rows incomplete as it does Build's. A stop for the time
 	// budget or a cancellation while it reads, or one before it that skips it, marks every row of
-	// the project incomplete and ends the account's scan, as a stop between Files does.
+	// the project incomplete and ends the account's scan, as a stop between Files does. The scan
+	// checks the budget once more after it returns, so a stop during its last read does the same.
 	ProjectRows func(scope ProjectScope, values []F) []Row[E, P]
 	// SharedRows, when set, lists a directory outside every home once per query, after the homes,
 	// such as a package manager's prefix whose entries belong to the accounts that own them. It

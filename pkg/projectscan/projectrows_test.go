@@ -300,3 +300,43 @@ func TestAFindingAboutAProjectFileMarksProjectRowsRows(t *testing.T) {
 		}
 	}
 }
+
+// TestAStopDuringProjectRowsLastReadMarksTheProjectIncomplete: a cancellation during ProjectRows'
+// last read, with no Continue after it, is found once ProjectRows returns: every row of the
+// project is incomplete, the stop is reported once, and the next project is unread.
+func TestAStopDuringProjectRowsLastReadMarksTheProjectIncomplete(t *testing.T) {
+	home, project := fixtureHome(t, "root")
+	second := filepath.Join(home, "zzz")
+	testutil.WriteFile(t, filepath.Join(second, fixtureFile), "two")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{`+strconv.Quote(project)+`:{},`+strconv.Quote(second)+`:{}}}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	scan := fixtureScanner()
+	var seen []string
+	scan.ProjectRows = func(scope ProjectScope, _ [][]string) []Row[testEntry, struct{}] {
+		seen = append(seen, scope.Project.Rel)
+		if !scope.Continue() {
+			return nil
+		}
+		// The query is cancelled while the last read, which Continue allowed, is made.
+		cancel()
+		return []Row[testEntry, struct{}]{{Entry: testEntry{Name: "below"}, ScanComplete: true}}
+	}
+	found := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	var names []string
+	for _, r := range found {
+		if r.Entry.Listed() {
+			names = append(names, r.Entry.Name)
+			if r.ScanComplete {
+				t.Errorf("row %+v is complete after a stop during ProjectRows' last read", r)
+			}
+		}
+	}
+	if codes := rowWarnings(found); len(seen) != 1 ||
+		!reflect.DeepEqual(names, []string{"root", "below"}) ||
+		!reflect.DeepEqual(codes, []Code{WarnCancelledInHome}) {
+		t.Errorf("rows = %+v, ProjectRows called for %q, want both rows incomplete, one %s, and "+
+			"the second project unread", found, seen, WarnCancelledInHome)
+	}
+}

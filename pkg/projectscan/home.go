@@ -285,7 +285,9 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			partial = true
 		case scan.ProjectRows != nil:
 			rows = scan.belowRootRows(home, project, rows, scan.ProjectRows(scope, values))
-			if stopped {
+			// Checked once more, so a stop during its last read, with no Continue after it,
+			// marks the project's rows incomplete and ends the account's scan.
+			if !scope.Continue() {
 				note(Warning{Code: budgetCode(ctx)})
 				partial = true
 			}
