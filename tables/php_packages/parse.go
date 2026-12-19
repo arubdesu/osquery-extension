@@ -495,13 +495,18 @@ func stringValues(raw []byte) schemaResult {
 // is no dist and the source decides, and one with an empty URL, like a source with one, is not
 // modeled. A dist type is modeled only as one of the eight dist downloaders
 // Factory::createDownloadManager registers, written in lowercase: getDownloader lowercases a type,
-// so `PATH` picks the path downloader, getAvailableSources skips a falsy type such as `0` for the
-// source, a source downloader's type such as `git` is refused for a dist install, and a plugin
+// so `PATH` picks the path downloader, getAvailableSources skips a falsy type such as `0`, which
+// leaves a source with a truthy type as the location and is not modeled without one, a source downloader's type such as `git` is refused for a dist install, and a plugin
 // can register another type, so any other type is not modeled. A URL with a user name, password or query is reported as its host, and reports false
 // when that part contains a credential format, as a local location does when any of it does.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
-	if dist[0] != nil && (!typeOK || distType != "") {
+	sourceType, _ := jsonString(source[0])
+	// getAvailableSources lists a location only when its type is truthy, so a dist of type `0`
+	// beside a source of a truthy type leaves the source alone.
+	skipDist := typeOK && (distType == "" ||
+		distType == "0" && sourceType != "" && sourceType != "0")
+	if dist[0] != nil && !skipDist {
 		entry.ByPreference = source[0] != nil
 		location, urlOK := jsonString(dist[1])
 		if !typeOK || !urlOK || location == "" || !distDownloader(distType) {
@@ -535,7 +540,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	if source[0] == nil {
 		return true
 	}
-	sourceType, typeOK := jsonString(source[0])
+	typeOK = jsonIsString(source[0])
 	location, urlOK := jsonString(source[1])
 	if !typeOK || !urlOK || sourceType != "git" || location == "" {
 		return false
