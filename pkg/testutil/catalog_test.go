@@ -100,6 +100,10 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"catalog after a paragraph and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\nParagraph text\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"catalog after a list item and a whole closing tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n</x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"example after a heading and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n## Example\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", false},
+		// A table in a block quote or a list item renders, and the scanner does not follow either,
+		// so a header in one fails.
+		{"catalog in a block quote", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n> | Code | Sentence | Details |\n> | --- | --- | --- |\n> | `one` | a wrong sentence | none |\n", true},
+		{"catalog in a nested list item", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n1. > - Code | Sentence | Details\n", true},
 		{"catalog after a malformed tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<x a==b>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"catalog after a closing tag with an attribute", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n</x a>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"indented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", false},

@@ -120,6 +120,13 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		// more is code, not a header.
 		wantDelimiter = columns < 4 && strings.Contains(line, "|") &&
 			slices.Equal(catalogCells(line), []string{"Code", "Sentence", "Details"})
+		// A table in a block quote or a list item renders, but this scanner does not follow
+		// container blocks, so a header in one fails rather than leaving the table unchecked.
+		if inner, nested := containerContent(line); !wantDelimiter && nested &&
+			slices.Equal(catalogCells(inner), []string{"Code", "Sentence", "Details"}) {
+			t.Errorf("%s: catalog header inside a block quote or list item is not checked: %s",
+				readme, line)
+		}
 	}
 	if wantDelimiter {
 		t.Errorf("%s: catalog header is not followed by a three-cell delimiter row", readme)
@@ -203,6 +210,34 @@ func startsBlock(line string) bool {
 	rest := trimmed[digits:]
 	return digits >= 1 && digits <= 9 && rest != "" && (rest[0] == '.' || rest[0] == ')') &&
 		markerEnds(rest[1:])
+}
+
+// containerContent strips the block quote markers and list markers that start line, each after
+// at most three columns of indentation, and reports whether it stripped any.
+func containerContent(line string) (string, bool) {
+	nested := false
+	for {
+		columns, trimmed := indentation(line)
+		if columns >= 4 {
+			return line, nested
+		}
+		digits := len(trimmed) - len(strings.TrimLeft(trimmed, "0123456789"))
+		marker := 0
+		switch {
+		case strings.HasPrefix(trimmed, ">"):
+			marker = 1
+		case trimmed != "" && strings.ContainsRune("-*+", rune(trimmed[0])):
+			marker = 1
+		case digits >= 1 && digits <= 9 && len(trimmed) > digits &&
+			(trimmed[digits] == '.' || trimmed[digits] == ')'):
+			marker = digits + 1
+		}
+		rest := trimmed[marker:]
+		if marker == 0 || (trimmed[0] != '>' && rest != "" && rest[0] != ' ' && rest[0] != '\t') {
+			return line, nested
+		}
+		line, nested = rest, true
+	}
 }
 
 // atxHeading reports whether a line without its indentation is an ATX heading: one to six # and
