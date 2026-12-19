@@ -71,12 +71,12 @@ func wantsPerUser(wanted map[string]struct{}) bool {
 func systemRows(scope systemScope) []row {
 	fitter := newSystemFitter(scope.room)
 	stopped := false
-	proceed := func() bool {
-		if fitter.full() {
-			return false
-		}
+	inBudget := func() bool {
 		stopped = stopped || !fsscan.BudgetRemains(scope.ctx, scope.deadline)
 		return !stopped
+	}
+	proceed := func() bool {
+		return !fitter.full() && inBudget()
 	}
 	want := func(dir string) bool {
 		_, named := scope.wanted[dir]
@@ -99,7 +99,7 @@ func systemRows(scope systemScope) []row {
 		}
 	}
 	if !stopped && wantsPerUser(scope.wanted) {
-		rows = append(rows, perUserRows(scope, want, proceed, fitter.admit)...)
+		rows = append(rows, perUserRows(scope, want, proceed, inBudget, fitter.admit)...)
 	}
 	if stopped {
 		code := warnSystemBudget
@@ -113,7 +113,10 @@ func systemRows(scope systemScope) []row {
 
 // perUserRows lists the profiles in each per-user directory attributed to a rostered account. The
 // directories not attributed, and the profiles whose link another account owns, are counted.
-func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
+// inBudget is checked before each entry is opened, and stops the pass when the budget is spent or
+// the query is cancelled, which systemRows reports. A full output cap does not stop it, so the
+// directories not attributed are still counted.
+func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget func() bool,
 	admit func([]row) []row) []row {
 	if !proceed() {
 		return nil
@@ -152,6 +155,9 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
 		account, rostered := accounts[name]
 		if _, asked := scope.userFilter[name]; scope.userFilter != nil && !asked {
 			continue
+		}
+		if !inBudget() {
+			break
 		}
 		if perUserEntryIsFile(name) {
 			continue

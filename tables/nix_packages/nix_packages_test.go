@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -889,5 +891,36 @@ func TestXDGProfileWithMissingStorePath(t *testing.T) {
 	}
 	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") {
 		t.Errorf("warnings = %s", joined)
+	}
+}
+
+// slowClienter waits until a time before it answers, so a budget runs out while the roster is read.
+type slowClienter struct {
+	utils.OsqueryClienter
+	until time.Time
+}
+
+func (slow slowClienter) NewOsqueryClient() (utils.OsqueryClient, error) {
+	time.Sleep(time.Until(slow.until))
+	return slow.OsqueryClienter.NewOsqueryClient()
+}
+
+// TestPerUserBudgetStop: a budget spent while the roster is read stops the per-user pass before
+// it opens another entry, and the stop is reported.
+func TestPerUserBudgetStop(t *testing.T) {
+	nixRoot(t)
+	if err := os.MkdirAll(filepath.Join(nixStateDir, perUserRel, "bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(50 * time.Millisecond)
+	clienter := slowClienter{OsqueryClienter: roster(map[string]string{"alice": t.TempDir()}), until: deadline.Add(50 * time.Millisecond)}
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: deadline, clienter: clienter,
+		room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+	codes := make([]warnCode, 0, len(rows))
+	for _, found := range rows {
+		codes = append(codes, found.Warning.Code)
+	}
+	if !slices.Contains(codes, warnSystemBudget) {
+		t.Errorf("codes = %v, want %s", codes, warnSystemBudget)
 	}
 }
