@@ -455,3 +455,18 @@ func TestBazelVersionReadersDifferUnused(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazeliskInstallerMapping: the mapping file of a completion installer is skipped, with no
+// row and no values_dropped.
+func TestBazeliskInstallerMapping(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":              strings.Repeat("2", 64),
+		folder + "/bazelbuild/bazel-7.4.1-installer-" + runtime.GOOS + "-arm64.sh": strings.Repeat("3", 64),
+	})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["installed"] != "0" || rows[0]["scan_complete"] != "1" || warned != "" {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}

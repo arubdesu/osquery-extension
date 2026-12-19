@@ -63,6 +63,11 @@ const maxMappingFileSize = 4096
 // and the architecture.
 var bazeliskMappingRe = regexp.MustCompile(`^(bazel|bazel_nojdk)-(.+)-(darwin|linux|windows)-(x86_64|arm64)$`)
 
+// bazeliskInstallerRe is the name of the mapping file Bazelisk writes for the installer script it
+// downloads for `bazel completion` (downloadCompletionScriptIfNecessary,
+// platforms.DetermineBazelInstallerFilename), which names no Bazel binary and is skipped.
+var bazeliskInstallerRe = regexp.MustCompile(`^bazel-.+-installer-(darwin|linux|windows)-(x86_64|arm64)\.sh$`)
+
 // bazeliskLegacyRe is the name of a directory Bazelisk v1.17.0 and earlier created per binary.
 var bazeliskLegacyRe = regexp.MustCompile(`^bazel(?:_nojdk)?-`)
 
@@ -140,8 +145,9 @@ func (scan *folderScan) readBazelisk(rel string) {
 	scan.countLegacy(downloads)
 }
 
-// inspectMapping reads one entry of an origin directory. A name outside the mapping grammar is a
-// file Bazelisk never writes, and is counted in values_dropped. The row's installed is 1 when the
+// inspectMapping reads one entry of an origin directory. An installer's mapping file is skipped,
+// and another name outside the mapping grammar is a file Bazelisk never writes, and is counted in
+// values_dropped. The row's installed is 1 when the
 // mapping file contains a SHA-256 in the form Bazelisk writes and the binary it names is a regular
 // file, 0 when that binary is absent, and NULL, counted in distribution_install_undecided, when
 // the mapping file or the binary is a symbolic link, cannot be read or opened, is not a regular
@@ -149,7 +155,9 @@ func (scan *folderScan) readBazelisk(rel string) {
 func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 	match := bazeliskMappingRe.FindStringSubmatch(name)
 	if match == nil {
-		scan.dropped++
+		if !bazeliskInstallerRe.MatchString(name) {
+			scan.dropped++
+		}
 		return
 	}
 	entry := wrapperEntry{Tool: toolBazel, Source: sourceHome, SourceFile: scan.folder.rel}
