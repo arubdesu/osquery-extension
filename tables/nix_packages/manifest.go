@@ -354,33 +354,37 @@ func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string
 // nameFragmentModeled reports whether an element of an `elements` array has a name this table
 // knows Nix derives. Nix names such an element with a locked reference by parsing
 // `<original>#<attrPath>^<outputs>`, with no `^<outputs>` when `outputs` is null, with parseURL in
-// src/libutil/url.cc in its lenient mode. With no `?` in the string, splitPrefixTo in
-// src/libutil/include/nix/util/split.hh leaves it whole, so the parse finds the `#` and
-// percent-encodes a space, `"` and `^` in the fragment, and then refuses any other fragment
-// character RFC 3986 does not allow, throwing out of the ProfileManifest constructor. A `?` in
-// the fragment is taken as the start of a query when the re-rendered original has none, which
-// leaves part of the fragment unencoded, so whether Nix accepts it depends on how the original is
-// re-rendered. An attrPath or output with a `?` or a character outside fragmentChars is outside the
-// modeled form, so the manifest is unmodeled. An element with no locked reference is named without
-// parseURL.
+// src/libutil/url.cc in its lenient mode, which percent-encodes a space, `"` and `^` in the
+// fragment and then refuses any other fragment character RFC 3986 does not allow, throwing out of
+// the ProfileManifest constructor. The lenient parsing looks for `?` before `#`. When the
+// re-rendered original has no query, a `?` in the fragment is taken as the query's start: the text
+// before it is left as written, so a space, `"` or `^` there is refused, and the text after it has
+// only a space and `"` encoded, so a `^` there, the one before the outputs included, is refused.
+// When the original has a query, the whole fragment is encoded as usual. So an attrPath with a `?`
+// is modeled only when `outputs` is null or absent, the text before its first `?` has no space,
+// `"` or `^`, and the text after it has no `^`, which Nix accepts whether or not the original has a
+// query. An attrPath or output with a character outside fragmentChars, an output with a `?`, and
+// any other attrPath with a `?` are outside the modeled form, so the manifest is unmodeled. An
+// element with no locked reference is named without parseURL.
 func nameFragmentModeled(fields map[string]json.RawMessage, urlKey string) bool {
 	if lockedURL, _ := jsonString(fields[urlKey]); lockedURL == "" {
 		return true
 	}
-	modeled := func(text string) bool {
-		return fragmentChars(text) && !strings.Contains(text, "?")
-	}
 	attrPath, _ := jsonString(fields["attrPath"])
-	if !modeled(attrPath) {
+	if !fragmentChars(attrPath) {
 		return false
 	}
+	raw := fields["outputs"]
 	var outputs []json.RawMessage
-	if raw := fields["outputs"]; len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) == nil {
+	if len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) == nil {
 		for _, member := range outputs {
-			if output, _ := jsonString(member); !modeled(output) {
+			if output, _ := jsonString(member); !fragmentChars(output) || strings.Contains(output, "?") {
 				return false
 			}
 		}
+	}
+	if beforeQuery, afterQuery, found := strings.Cut(attrPath, "?"); found {
+		return (len(raw) == 0 || isNull(raw)) && urlChars(beforeQuery) && !strings.Contains(afterQuery, "^")
 	}
 	return true
 }
