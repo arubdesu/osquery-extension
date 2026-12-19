@@ -307,11 +307,13 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 		node.inputsUnmodeled = true
 	}
 	node.inputs = inputs
-	locked, lockedForm := inputAttrs(fields["locked"])
 	original, originalForm := inputAttrs(fields["original"])
-	infoForm := formModeled
+	var locked map[string]json.RawMessage
+	lockedForm, infoForm := formModeled, formModeled
 	if raw, present := fields["info"]; present {
-		infoForm = lockInfo(raw)
+		lockedForm, infoForm = lockedUnderInfo(fields["locked"], raw), lockInfo(raw)
+	} else {
+		locked, lockedForm = inputAttrs(fields["locked"])
 	}
 	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed {
 		return lockNode{}, formMalformed
@@ -365,6 +367,50 @@ func lockInfo(raw json.RawMessage) form {
 		case '{', '[', 'n':
 			return formMalformed
 		}
+	}
+	return formUnmodeled
+}
+
+// lockedUnderInfo classifies `locked` on a node with `info`. getFlakeRef reads `locked` with
+// jsonToAttrs, which iterates a value that is not an object too and refuses an object, array or
+// null member, lays `info` over it, and only then has FlakeRef::fromAttrs look for `type`. So a
+// `locked` that is missing is a file Nix refuses, as is a member jsonToAttrs refuses, or no `type`
+// in either `locked` or `info`. Any other `locked` is unmodeled, since the node is withheld.
+func lockedUnderInfo(raw, info json.RawMessage) form {
+	if len(raw) == 0 {
+		return formMalformed
+	}
+	var members []json.RawMessage
+	typed := false
+	switch raw[0] {
+	case '{':
+		var attrs map[string]json.RawMessage
+		if json.Unmarshal(raw, &attrs) != nil {
+			return formMalformed
+		}
+		_, typed = attrs["type"]
+		for _, value := range attrs {
+			members = append(members, value)
+		}
+	case '[':
+		if json.Unmarshal(raw, &members) != nil {
+			return formMalformed
+		}
+	}
+	for _, value := range members {
+		switch value[0] {
+		case '{', '[', 'n':
+			return formMalformed
+		}
+	}
+	var infoAttrs map[string]json.RawMessage
+	if len(info) > 0 && info[0] == '{' && json.Unmarshal(info, &infoAttrs) == nil {
+		if _, present := infoAttrs["type"]; present {
+			typed = true
+		}
+	}
+	if !typed {
+		return formMalformed
 	}
 	return formUnmodeled
 }

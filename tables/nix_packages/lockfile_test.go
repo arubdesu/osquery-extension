@@ -502,3 +502,31 @@ func TestParseLockEmptyForgeOwnerRepo(t *testing.T) {
 		t.Errorf("%+v", result)
 	}
 }
+
+// TestParseLockInfoSuppliesType: getFlakeRef lays `info` over `locked` before FlakeRef::fromAttrs
+// looks for `type`, so a `locked` with no type, or one that is null or an array, is withheld and
+// counted when `info` has the type, and the file's other inputs are listed. With no type in
+// either, or a `locked` member jsonToAttrs refuses, the file is malformed.
+func TestParseLockInfoSuppliesType(t *testing.T) {
+	other := githubNode("o", "r", "", "")
+	withNode := func(locked, info string) []byte {
+		return []byte(lockWith(`"a":"a","b":"b"`, `"a":{"locked":`+locked+`,"info":`+info+
+			`,"original":{"owner":"NixOS","repo":"nixpkgs","type":"github"}}`, `"b":`+other))
+	}
+	typed := `{"type":"github","rev":"` + revA + `","narHash":"` + narHashA + `"}`
+	for _, locked := range []string{`{"owner":"NixOS","repo":"nixpkgs"}`, `null`, `[]`} {
+		result := parseLock(withNode(locked, typed))
+		if result.Malformed || result.Unchecked != 1 || len(result.Entries) != 1 || result.Entries[0].Name != "b" {
+			t.Errorf("locked %s: %+v", locked, result)
+		}
+	}
+	for _, node := range [][2]string{
+		{`{"owner":"NixOS","repo":"nixpkgs"}`, `{"rev":"` + revA + `"}`},
+		{`{"owner":"NixOS","repo":[]}`, typed},
+		{`[{}]`, typed},
+	} {
+		if result := parseLock(withNode(node[0], node[1])); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("locked %s, info %s: %+v", node[0], node[1], result)
+		}
+	}
+}
