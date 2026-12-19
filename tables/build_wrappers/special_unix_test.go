@@ -200,6 +200,30 @@ func TestBazelWrapperFileNotExecutable(t *testing.T) {
 	}
 }
 
+// TestBazelWrapperLinkNotExecutable: a tools/bazel link to a file without an execute bit, which
+// Bazelisk's os.Stat follows and skips, is no wrapper, so the target's hash is not reported, and a
+// link to an executable file reports it.
+func TestBazelWrapperLinkNotExecutable(t *testing.T) {
+	for _, mode := range []os.FileMode{0o644, 0o755} {
+		home, project := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+			"tools/real.sh": wrapperScript})
+		if err := os.Chmod(filepath.Join(project, "tools", "real.sh"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real.sh", filepath.Join(project, filepath.FromSlash(bazelWrapperFile))); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if mode&0o111 != 0 {
+			want = sha256Hex(wrapperScript)
+		}
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != want || rows[0]["scan_complete"] != "1" || warned != "" {
+			t.Errorf("mode %o: rows = %v, warnings = %s", mode, rows, warned)
+		}
+	}
+}
+
 // TestBazeliskrcFIFO: Bazelisk's ws.FindFile stops at a .bazeliskrc that is a FIFO, which the
 // upward search walks past, so the row does not take ~/.bazeliskrc's settings as the nearest
 // file's and is incomplete, with bazeliskrc_unread.

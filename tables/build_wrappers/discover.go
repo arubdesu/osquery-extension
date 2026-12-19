@@ -187,7 +187,8 @@ type wrapperProbe struct {
 // symbolic links refused at every component, and never read. A marker counts only once opened
 // and found not to be a directory, and an earlier wrapper counts unless it is absent, a
 // directory or, except on Windows, without an execute bit, so a link, an executable FIFO or
-// device, or a name that cannot be opened decides neither way toward a hash.
+// device, or a name that cannot be opened decides neither way toward a hash. tools/bazel itself,
+// when it is a link, is decided by the file projectscan's read follows it to (wrapperStat).
 func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, projectRel string) {
 	stats := &wrapperStats{}
 	for _, name := range bazelWorkspaceFiles {
@@ -205,7 +206,7 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 		}
 	}
 	// Except on Windows, Bazelisk skips tools/bazel without an execute bit too.
-	there, executable, known := statBeneath(home, filepath.Join(projectRel, bazelWrapperFile))
+	there, executable, known := wrapperStat(home, homeStorage, projectRel)
 	stats.noWrapper = known && (!there || (bazelGOOS != "windows" && !executable))
 	// A .bazelversion that is a link, which the scan can follow, is not known here, and the row
 	// can exist all the same.
@@ -213,6 +214,26 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 		stats.rcNotFile = nearestRcNotFile(home, homeStorage, projectRel)
 	}
 	probe.rel, probe.stats = projectRel, stats
+}
+
+// wrapperStat is statBeneath for tools/bazel, and when that is a symbolic link, for the file
+// projectscan's read hashes: the target fsscan.FollowLink finds one hop away with the same storage
+// checks, as Bazelisk's os.Stat follows the link to check the target's execute bit. A link it
+// declines, and a target that is itself a link, are not known.
+func wrapperStat(home string, homeStorage fsscan.ErrClass, projectRel string) (there, executable, known bool) {
+	rel := filepath.Join(projectRel, bazelWrapperFile)
+	if there, executable, known = statBeneath(home, rel); known {
+		return there, executable, known
+	}
+	target, result := fsscan.FollowLink(home, homeStorage, filepath.Dir(rel), filepath.Base(rel),
+		seams.LinkChecks())
+	switch result {
+	case fsscan.LinkAbsent:
+		return false, false, true
+	case fsscan.LinkFollowed:
+		return statBeneath(home, target)
+	}
+	return false, false, false
 }
 
 // nearestRcNotFile reports whether the first .bazeliskrc from projectRel up to the home that
