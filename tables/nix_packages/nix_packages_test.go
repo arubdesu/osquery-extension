@@ -82,9 +82,10 @@ func symlink(t *testing.T, target, link string) {
 func nixRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	oldStore, oldState := storeDir, nixStateDir
+	oldStore, oldState, oldParent := storeDir, nixStateDir, nixParent
 	storeDir, nixStateDir = filepath.Join(root, "nix", "store"), filepath.Join(root, "nix", "var", "nix")
-	t.Cleanup(func() { storeDir, nixStateDir = oldStore, oldState })
+	nixParent = root
+	t.Cleanup(func() { storeDir, nixStateDir, nixParent = oldStore, oldState, oldParent })
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -94,3 +94,33 @@ func TestReplacedProfileLinkIsRefused(t *testing.T) {
 		t.Errorf("replaced link read as %q owned by %s", target, owner)
 	}
 }
+
+// TestSymlinkedNixIsRefused: a /nix that is a link, which LocalStore refuses for the store's
+// parents, is not followed: a manifest in the store behind it is a refusal, and the system
+// profiles behind it are not listed.
+func TestSymlinkedNixIsRefused(t *testing.T) {
+	root := nixRoot(t)
+	moved := filepath.Join(root, "real-nix")
+	if err := os.Rename(filepath.Join(root, "nix"), moved); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, moved, filepath.Join(root, "nix"))
+	home := filepath.Join(t.TempDir(), "alice")
+	generationIn(t, filepath.Join(home, homeProfilesRel), "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile",
+		profileManifest())
+	generationIn(t, filepath.Join(nixStateDir, systemProfilesRel), "system", 1,
+		"4y1x0nvzh0wd3vl5kq2bf7wxa1pnm6qs-darwin-system-26.11.4748a9b", "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if profiles := bySource(rows, sourceProfile); len(profiles) != 0 {
+		t.Errorf("a manifest behind a linked /nix was read: %v", profiles)
+	}
+	for _, r := range bySource(rows, sourceGeneration) {
+		if r["name"] == "system" {
+			t.Errorf("a system profile behind a linked /nix was listed: %v", r)
+		}
+	}
+	if got := strings.Join(warnings(rows), "\n"); !strings.Contains(got, "manifest.json: this flake.lock or manifest.json is a symbolic link") ||
+		!strings.Contains(got, "reason=refused_path") {
+		t.Errorf("warnings = %s", got)
+	}
+}

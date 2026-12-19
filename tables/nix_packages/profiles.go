@@ -19,11 +19,27 @@ import (
 // directory with every symbolic link refused.
 
 // storeDir is the store a generation link must name a path in, and nixStateDir the directory
-// whose profiles directory holds the system profiles. Tests replace both.
+// whose profiles directory holds the system profiles. nixParent is the directory /nix is in, and
+// every read of the store or the state directory starts there with a symbolic link refused at
+// each component, so a /nix that is a link is refused. LocalStore in src/libstore/local-store.cc
+// refuses a store with a linked parent unless allow-symlinked-store is set. Tests replace all
+// three.
 var (
 	storeDir    = "/nix/store"
 	nixStateDir = "/nix/var/nix"
+	nixParent   = "/"
 )
+
+// underNixParent is path, inside nixParent, written relative to it with the given components
+// appended, for a read that starts at nixParent.
+func underNixParent(path string, components ...string) string {
+	rel, err := filepath.Rel(nixParent, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		// Not inside nixParent, which the fixed paths always are, so the read fails.
+		rel = ".."
+	}
+	return filepath.Join(append([]string{rel}, components...)...)
+}
 
 // Paths relative to a home: the profiles directory profilesDir() returns for a regular user, and
 // the two user profile links getDefaultProfile in profiles.cc creates, ~/.nix-profile, or, with
@@ -354,7 +370,7 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 	}
 	opts := fsscan.ReadOpts{MaxSize: maxManifestSize, OwnerUID: reader.owner,
 		CloudPlaceholder: seams.CloudPlaceholder}
-	data, err := fsscan.ReadBoundedUnder(storeDir, filepath.Join(storeBase, manifestFile), opts)
+	data, err := fsscan.ReadBoundedUnder(nixParent, underNixParent(storeDir, storeBase, manifestFile), opts)
 	switch class := fsscan.ClassifyError(err); {
 	case class == fsscan.ClassAbsent:
 		// A generation nix-env manages has a manifest.nix, which is a Nix expression, and which
@@ -362,11 +378,11 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 		// manifest's store path. Its presence is checked as a file or a link, never followed. A
 		// store path with neither, such as a home-manager generation, is not a manifest's
 		// profile.
-		if file, openErr := fsscan.OpenBeneath(storeDir, filepath.Join(storeBase, manifestNixFile)); openErr == nil {
+		if file, openErr := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, storeBase, manifestNixFile)); openErr == nil {
 			_ = file.Close()
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
-		if _, linkErr := fsscan.ReadLinkBeneath(storeDir, storeBase, manifestNixFile); linkErr == nil {
+		if _, linkErr := fsscan.ReadLinkBeneath(nixParent, underNixParent(storeDir, storeBase), manifestNixFile); linkErr == nil {
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
 		return nil

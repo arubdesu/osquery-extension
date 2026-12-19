@@ -89,7 +89,7 @@ func systemRows(scope systemScope) []row {
 			if !want(dir) {
 				continue
 			}
-			reader := profileReader{base: nixStateDir, rel: rel, dir: dir, proceed: proceed,
+			reader := profileReader{base: nixParent, rel: underNixParent(nixStateDir, rel), dir: dir, proceed: proceed,
 				admit: fitter.admit, accountless: true}
 			found, halted, _ := reader.read()
 			rows = append(rows, found...)
@@ -118,7 +118,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
 	if !proceed() {
 		return nil
 	}
-	names, truncated, err := fsscan.ListDirNamesCapped(nixStateDir, perUserRel, maxProfileEntries)
+	names, truncated, err := fsscan.ListDirNamesCapped(nixParent, underNixParent(nixStateDir, perUserRel), maxProfileEntries)
 	perUserDir := filepath.Join(nixStateDir, perUserRel)
 	if err != nil {
 		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{
@@ -164,7 +164,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
 		if !want(dir) {
 			continue
 		}
-		reader := profileReader{base: nixStateDir, rel: filepath.Join(perUserRel, name), dir: dir,
+		reader := profileReader{base: nixParent, rel: underNixParent(nixStateDir, perUserRel, name), dir: dir,
 			owner: account.OwnerID(), readManifests: true, linkOwner: account.OwnerID(),
 			defaultTarget: defaultProfileTarget(account.Path), proceed: proceed, admit: admit,
 			account: &account}
