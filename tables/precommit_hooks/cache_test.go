@@ -145,18 +145,31 @@ func TestCacheRows(t *testing.T) {
 		t.Fatalf("hooks = %q\nwant %q", got, want)
 	}
 	paths := map[string]bool{}
+	completeRows, completeDropped := 0, 0
 	for _, r := range rows {
 		paths[r["cache_path"]] = true
 		if r["cache_path"] == complete {
-			if r["scan_complete"] != "0" || (r["warning"] != "" &&
-				r["warning"] != gitConfigFile+": "+warnSentences[warnValuesDropped]+" [count=1]") {
-				t.Errorf("row = %v, want the complete clone incomplete, its location counted", r)
+			switch {
+			case r["scan_complete"] != "0":
+				t.Errorf("row = %v, want the complete clone incomplete", r)
+			case r["warning"] == "":
+				completeRows++
+			case r["warning"] == gitConfigFile+": "+warnSentences[warnValuesDropped]+" [count=1]":
+				completeDropped++
+			default:
+				t.Errorf("row = %v, want only the complete clone's location counted", r)
 			}
 			continue
 		}
 		if r["scan_complete"] != "1" || r["project_path"] != r["cache_path"] || r["warning"] != "" {
 			t.Errorf("row = %v, want a complete cache row with the clone as project_path", r)
 		}
+	}
+	// The operator sees why the location was withheld: one row for the clone and one row
+	// counting its .git/config location.
+	if completeRows != 1 || completeDropped != 1 {
+		t.Errorf("complete clone: %d rows and %d .git/config rows, want 1 and 1", completeRows,
+			completeDropped)
 	}
 	for _, clone := range []string{shallow, complete, local} {
 		if !paths[clone] {
