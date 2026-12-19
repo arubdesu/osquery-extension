@@ -308,6 +308,37 @@ func TestManifestNameUnchecked(t *testing.T) {
 	}
 }
 
+// TestStoreProbeChecksBudget: a budget that runs out at the last check a full read makes stops
+// the read before the store path of the profile on PATH is opened, so default_profile is left out
+// rather than set to 1 on a stopped read.
+func TestStoreProbeChecksBudget(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 1, "5c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	onPath(t, home, dir, "profile")
+	read := func(allowed int) ([]row, bool, int) {
+		calls := 0
+		reader := profileReader{base: home, rel: homeProfilesRel, dir: dir, readManifests: true, home: home,
+			proceed: func() bool { calls++; return calls <= allowed }}
+		rows, stopped, _ := reader.read()
+		return rows, stopped, calls
+	}
+	_, stopped, full := read(1 << 30)
+	if stopped {
+		t.Fatal("an unlimited read stopped")
+	}
+	rows, stopped, _ := read(full - 1)
+	if !stopped {
+		t.Errorf("a budget out at check %d did not stop the read", full)
+	}
+	for _, r := range rows {
+		if r.Entry.Source == sourceGeneration && r.Entry.DefaultProfile == "1" {
+			t.Errorf("default_profile 1 on a stopped read: %+v", r)
+		}
+	}
+}
+
 // TestSystemProfiles: the system profiles are listed with no account, a per-user directory is
 // attributed to the rostered account of its name, and one for an account not in the roster is
 // counted.

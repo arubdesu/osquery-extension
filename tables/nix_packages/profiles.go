@@ -202,13 +202,17 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 			generationsOf[match[1]] = append(generationsOf[match[1]], name)
 		}
 	}
-	hasGenerations := func(name string) bool {
+	// hasGenerations checks the budget before each link it reads, and reports a stop.
+	hasGenerations := func(name string) (found, halted bool) {
 		for _, generation := range generationsOf[name] {
+			if !reader.proceed() {
+				return false, true
+			}
 			if _, err := fsscan.ReadLinkBeneath(reader.base, reader.rel, generation); err == nil {
-				return true
+				return true, false
 			}
 		}
-		return false
+		return false, false
 	}
 	profiles := 0
 	// onPath is the entry the user profile link on PATH names, when it is in this directory, and
@@ -217,8 +221,15 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 	onPath := ""
 	confirmed, linksRead := false, false
 	for _, name := range names {
-		if generationLinkRe.MatchString(name) && !hasGenerations(name) {
-			continue
+		if generationLinkRe.MatchString(name) {
+			found, halted := hasGenerations(name)
+			if halted {
+				stopped = true
+				break
+			}
+			if !found {
+				continue
+			}
 		}
 		if !reader.proceed() {
 			stopped = true
@@ -250,9 +261,14 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		}
 		profiles++
 		found, halted := reader.profile(name, target, &tally)
-		if onPath != "" && name == onPath && len(found) > 0 && found[0].Entry.Source == sourceGeneration &&
-			storePathExists(filepath.Base(found[0].Entry.StorePath)) {
-			confirmed = true
+		// The store path is opened only while the budget lasts. A stop leaves the profile not
+		// confirmed, and the directory's rows incomplete.
+		if !halted && onPath != "" && name == onPath && len(found) > 0 && found[0].Entry.Source == sourceGeneration {
+			if !reader.proceed() {
+				halted = true
+			} else if storePathExists(filepath.Base(found[0].Entry.StorePath)) {
+				confirmed = true
+			}
 		}
 		found = reader.stamp(found)
 		if reader.admit != nil {
