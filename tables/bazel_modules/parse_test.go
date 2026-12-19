@@ -376,3 +376,33 @@ func TestParseLockVersion11BuildPart(t *testing.T) {
 		t.Errorf("version 28: %s", strings.Join(got, "\n"))
 	}
 }
+
+// TestParseLockYankedAllocations: a lock file at the size cap made of yanked versions allocates a
+// bounded multiple of its size, and lists nothing past the yanked cap.
+func TestParseLockYankedAllocations(t *testing.T) {
+	if raceEnabled || testing.Short() {
+		t.Skip("allocation bound does not apply under -race or -short")
+	}
+	var builder strings.Builder
+	builder.WriteString(`{"lockFileVersion": 28, "moduleExtensions": {}, "registryFileHashes": ` +
+		`{"https://r/modules/m/1.0/MODULE.bazel": "not found"}, "selectedYankedVersions": {`)
+	for index := 0; builder.Len() < maxLockFileSize-200; index++ {
+		if index > 0 {
+			builder.WriteString(",")
+		}
+		fmt.Fprintf(&builder, `"m@%d":"x"`, index)
+	}
+	builder.WriteString("}}")
+	data := []byte(builder.String())
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	result := parseLock(data)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 12*uint64(len(data)) {
+		t.Errorf("allocated %d bytes for %d", allocated, len(data))
+	}
+	if len(result.Entries) != 0 {
+		t.Errorf("%d entries listed past the yanked cap", len(result.Entries))
+	}
+}

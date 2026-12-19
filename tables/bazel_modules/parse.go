@@ -56,6 +56,11 @@ const (
 	maxRecordsPerFile = 4 * maxEntriesPerFile
 )
 
+// maxYankedPerFile bounds the selectedYankedVersions keys read from one lock file. Past it,
+// whether two keys name one module version, which Bazel refuses, is not checked, so the file lists
+// nothing.
+const maxYankedPerFile = maxEntriesPerFile
+
 // maxVersionLen and maxURLLen bound a version and a registry file URL this table reads.
 const (
 	maxVersionLen = 128
@@ -101,9 +106,11 @@ type lockResult struct {
 	Malformed   bool
 	Unsupported bool
 	NotModeled  bool
-	Version     int
-	Dropped     int
-	Truncated   bool
+	// YankedTruncated is set when selectedYankedVersions has more keys than maxYankedPerFile.
+	YankedTruncated bool
+	Version         int
+	Dropped         int
+	Truncated       bool
 }
 
 // parseLock reads a MODULE.bazel.lock.
@@ -124,6 +131,9 @@ func parseLock(data []byte) lockResult {
 	}
 	result := lockResult{Version: version}
 	yanked, yankedKnown, ok := readYanked(top["selectedYankedVersions"], &result)
+	if result.YankedTruncated {
+		return lockResult{YankedTruncated: true, Version: version}
+	}
 	if !ok {
 		return lockResult{Malformed: true}
 	}
@@ -366,8 +376,12 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 	if raw == nil {
 		return yanked, true, true
 	}
-	known := true
+	known, keys := true, 0
 	ok := forEachMember(raw, func(key string, value json.RawMessage) bool {
+		if keys++; keys > maxYankedPerFile {
+			result.YankedTruncated = true
+			return false
+		}
 		if value[0] != '"' {
 			return false
 		}

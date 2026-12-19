@@ -70,6 +70,7 @@ On a listed row, `scan_complete = 1` means the lock file was read in full and ev
 | `bazel_lockfile_not_modeled` | this MODULE.bazel.lock has no moduleExtensions, or has them in a form this table does not check against Bazel's reader | a lock file |
 | `values_dropped` | registry file hashes or yanked versions in this lock file have a URL, module name, version or hash outside the form this table reads | a lock file, `count=` |
 | `entries_truncated` | this lock file lists more module versions than this scan reads | a lock file, `limit=` |
+| `bazel_yanked_versions_truncated` | this lock file lists more yanked versions than this scan reads | a lock file, `limit=` |
 | `source_too_large`, `source_unreadable`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder` | as in [go_modules](../go_modules/README.md) | a lock file |
 
 The scan's own codes, for the roster, the project lists, storage, the caps and the budget, are the ones [go_modules](../go_modules/README.md) documents, in this table's words.
@@ -81,6 +82,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | each lock file | 16 MiB | `source_too_large` |
 | module versions listed from one lock file | 10,000 | `entries_truncated` |
 | registry file hashes read from one lock file | 40,000 | `entries_truncated` |
+| `selectedYankedVersions` keys read from one lock file | 10,000 | `bazel_yanked_versions_truncated`, and none of its modules are listed, as two keys that name one version past the cap are not checked |
 | rows per query | 50,000 | `row_limit_reached_during_home` |
 | bytes per query | 64 MiB | `output_size_reached_during_home` |
 

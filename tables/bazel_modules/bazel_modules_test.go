@@ -129,3 +129,19 @@ func TestPublicationRules(t *testing.T) {
 		}
 	}
 }
+
+// TestYankedCapReachesTheTable: past the yanked cap, the lock file is a warning row with the cap
+// and lists nothing.
+func TestYankedCapReachesTheTable(t *testing.T) {
+	var keys []string
+	for index := range 10001 {
+		keys = append(keys, `"m@`+strconv.Itoa(index)+`": "x"`)
+	}
+	home, _ := projectWith(t, lockWith("28", `"https://r/modules/m/1.0/MODULE.bazel": "not found"`,
+		strings.Join(keys, ",")))
+	rows := run(t, home)
+	if len(rows) != 1 || !strings.Contains(rows[0]["warning"], "more yanked versions than this scan reads") ||
+		!strings.Contains(rows[0]["warning"], "limit=10000") {
+		t.Errorf("rows = %v", rows)
+	}
+}

@@ -15,6 +15,7 @@ const (
 	warnLockNotModeled         warnCode = "bazel_lockfile_not_modeled"
 	warnValuesDropped          warnCode = "values_dropped"
 	warnEntriesTruncated       warnCode = "entries_truncated"
+	warnYankedTruncated        warnCode = "bazel_yanked_versions_truncated"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for modules, and
@@ -41,4 +42,6 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"values are not reported",
 	warnEntriesTruncated: "this lock file lists more module versions than this scan reads, so " +
 		"module versions past the limit are not listed",
+	warnYankedTruncated: "this lock file lists more yanked versions than this scan reads, so " +
+		"none of its modules are listed",
 })
