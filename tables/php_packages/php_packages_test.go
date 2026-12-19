@@ -306,6 +306,8 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 		"the home's source":                    {`{"config":{"preferred-install":"source"}}`, `{}`, true},
 		"the project replaces":                 {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"*":"dist"}}}`, false},
 		"an object is not undone":              {`{"config":{"preferred-install":{"x/*":"source"}}}`, `{"config":{"preferred-install":"dist"}}`, true},
+		"an integer key":                       {"", `{"config":{"preferred-install":{"0":"dist","*":"dist"}}}`, true},
+		"the home's integer key is not undone": {`{"config":{"preferred-install":{"0":"dist"}}}`, `{"config":{"preferred-install":"dist"}}`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,

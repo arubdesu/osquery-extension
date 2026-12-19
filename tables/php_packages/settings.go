@@ -214,7 +214,10 @@ func readConfig(config []byte) settingsLayer {
 // readPreferredInstall reads a preferred-install value: a string, or an object of patterns whose
 // values are all `dist`, which DownloadManager::resolvePackageInstallPreference reads as `dist`
 // for every package, as the string `dist` is, when it has a `*` pattern or merges over a value
-// that is `dist`. Any other form, such as a pattern of `source` or `auto`, is unknown.
+// that is `dist`. Any other form, such as a pattern of `source` or `auto`, is unknown, and so is
+// a key json_decode stores as an integer, which Config::merge keeps and
+// resolvePackageInstallPreference passes to preg_quote, a TypeError under strict_types
+// (DownloadManager.php:394-397 at 2.11.4).
 func readPreferredInstall(raw []byte) preferLayer {
 	if text, ok := jsonString(raw); ok {
 		return preferLayer{state: layerSet, value: text}
@@ -228,7 +231,8 @@ func readPreferredInstall(raw []byte) preferLayer {
 	}
 	wildcard := false
 	for _, entry := range members {
-		if value, isString := jsonString(entry.value); !isString || value != "dist" {
+		if value, isString := jsonString(entry.value); !isString || value != "dist" ||
+			phpIntegerKey.MatchString(entry.key) {
 			return preferLayer{state: layerUnknown}
 		}
 		wildcard = wildcard || entry.key == "*"
