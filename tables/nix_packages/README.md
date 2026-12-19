@@ -98,7 +98,7 @@ Every rule is taken from Nix 2.36.1.
 | `nix_lockfile_version_unmodeled` | version 5 or 6, or a version that is not written as an integer that fits in 32 bits |
 | `nix_lockfile_unmodeled` | a byte order mark, a UTF-16 surrogate escape, nesting deeper than 16, or `inputs` that is neither null nor an object |
 | `values_unchecked` | inputs outside the modeled subset, withheld |
-| `entries_dropped` | names that are outside their form or contain a credential format, withheld |
+| `entries_dropped` | names that are outside their form or contain a credential format, and generations whose store path contains one, withheld |
 | `values_dropped` | values left out of listed rows |
 | `entries_truncated` | more than 5,000 inputs, elements or store paths in one file |
 | `nix_profile_dir_unreadable` | a profiles directory or link that could not be read, or one stored on a filesystem the home is not on |

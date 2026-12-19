@@ -268,6 +268,10 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	case filepath.Dir(generationTarget) != storeDir:
 		tally.storeElsewhere++
 		return nil, false
+	case !credentialFree(storeBase):
+		// A store path publish would empty is counted, not reported without it.
+		tally.dropped++
+		return nil, false
 	}
 	generation := row{ProjectPath: reader.dir, ScanComplete: true, Entry: nixEntry{
 		Name: name, Source: sourceGeneration, StorePath: generationTarget, Generation: match[2],

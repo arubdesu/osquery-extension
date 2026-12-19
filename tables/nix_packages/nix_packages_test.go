@@ -474,3 +474,17 @@ func TestGenerationNumberForms(t *testing.T) {
 		t.Errorf("generations %v, warnings %v", bySource(rows, sourceGeneration), got)
 	}
 }
+
+// TestGenerationStorePathWithCredential: a generation whose store path name contains a credential
+// format is counted in entries_dropped, not listed complete with an empty store_path.
+func TestGenerationStorePathWithCredential(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "secret", 1, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ghp_"+strings.Repeat("A", 36), "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	if len(bySource(rows, sourceGeneration)) != 0 || len(got) != 1 || !strings.Contains(got[0], "[count=1]") {
+		t.Errorf("generations %v, warnings %v", bySource(rows, sourceGeneration), got)
+	}
+}
