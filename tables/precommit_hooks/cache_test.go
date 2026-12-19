@@ -62,6 +62,8 @@ func writeClone(t *testing.T, home, name, fetchHead, head string, environments .
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "logs", "HEAD"), checkoutEntry(commit))
 		// The checkout writes its log in the second its entry records, after the fetch.
 		setModTime(t, filepath.Join(clone, ".git", "logs", "HEAD"), fetchTime.Add(time.Second/2))
+		// The checkout writes HEAD before its log entry.
+		setModTime(t, filepath.Join(clone, ".git", "HEAD"), fetchTime.Add(time.Second/4))
 		testutil.WriteFile(t, filepath.Join(clone, ".git", "shallow"), commit+"\n")
 		for _, line := range strings.Split(fetchHead, "\n") {
 			object, rest, _ := strings.Cut(line, "\t\tbranch '")
@@ -987,6 +989,7 @@ func TestALaterFetchGivesNoRevision(t *testing.T) {
 		setModTime(t, filepath.Join(clone, logFile), checkout)
 	}
 	setModTime(t, filepath.Join(installed, ".git", "FETCH_HEAD"), checkout.Add(-time.Second/4))
+	setModTime(t, filepath.Join(installed, ".git", "HEAD"), checkout.Add(-time.Second/8))
 	setModTime(t, filepath.Join(refetched, ".git", "FETCH_HEAD"), checkout.Add(time.Second/4))
 	setModTime(t, filepath.Join(sameTime, ".git", "FETCH_HEAD"), checkout)
 	byPath := map[string][]string{}
@@ -1009,7 +1012,8 @@ func TestALaterFetchGivesNoRevision(t *testing.T) {
 // with a new modification time and the entry's own time, so a later fetch whose FETCH_HEAD is
 // older than the rewritten log but newer than the second the checkout entry records gives no
 // revision, and neither does a later fetch in the checkout's second, whose FETCH_HEAD is newer
-// than .git/HEAD, followed by a rewrite of the log in that second.
+// than .git/HEAD, followed by a rewrite of the log in that second, or by `git reflog expire
+// --updateref`, which writes .git/HEAD after the log.
 func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	installed := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
@@ -1034,6 +1038,13 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	setModTime(t, filepath.Join(sameSecond, ".git", "HEAD"), fetchTime.Add(time.Second/5))
 	setModTime(t, filepath.Join(sameSecond, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second*2/5))
 	setModTime(t, filepath.Join(sameSecond, logFile), fetchTime.Add(time.Second*3/5))
+	// Round 27, CodeRabbit: the checkout, a later fetch, and `git reflog expire --updateref`,
+	// which writes the log and then .git/HEAD again, all in the checkout entry's second.
+	updatedRef := writeClone(t, home, "repoeeeeeeee", strings.Replace(shallowFetchHead, "v1.25.1",
+		"v2", 1), commitA+"\n")
+	setModTime(t, filepath.Join(updatedRef, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second*2/5))
+	setModTime(t, filepath.Join(updatedRef, logFile), fetchTime.Add(time.Second*3/5))
+	setModTime(t, filepath.Join(updatedRef, ".git", "HEAD"), fetchTime.Add(time.Second*4/5))
 	byPath := map[string][]string{}
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
 		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
@@ -1042,7 +1053,7 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	withheld := []string{" 0 ", " 0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
 		" [count=1]", configDropped}
 	for clone, want := range map[string][]string{installed: {"v1.25.1 1 "}, rewritten: withheld,
-		inSecond: withheld, sameSecond: withheld} {
+		inSecond: withheld, sameSecond: withheld, updatedRef: withheld} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
 		}

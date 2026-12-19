@@ -689,7 +689,10 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 // second. A log rewritten in that same second still passes, so a FETCH_HEAD modified in the
 // checkout's second must also be older than .git/HEAD, which the checkout writes before its log
 // entry (files_transaction_prepare and files_transaction_finish in refs/files-backend.c) and the
-// log rewrite does not touch. Two equal modification times, which a file system that keeps times
+// log rewrite does not touch, and .git/HEAD must also be older than HEAD's log. `git reflog expire
+// --updateref` writes the log and then .git/HEAD again with the same commit (files_reflog_expire),
+// so after it .git/HEAD is the newer file, while the checkout leaves it the older. Two equal
+// modification times, which a file system that keeps times
 // to the second can give, or a time that cannot be read, leave the order undecided. readAt is
 // FETCH_HEAD's modification time read before its contents, and a FETCH_HEAD modified since
 // leaves the order undecided, as the contents read may be another fetch's. proceed is called
@@ -717,7 +720,7 @@ func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64, readAt time.T
 			return false, time.Time{}, true
 		}
 		headTime, ok := modTime(home, filepath.Join(cloneRel, headFile))
-		if !ok || !fetchTime.Before(headTime) {
+		if !ok || !fetchTime.Before(headTime) || !headTime.Before(logTime) {
 			return false, time.Time{}, false
 		}
 	}
