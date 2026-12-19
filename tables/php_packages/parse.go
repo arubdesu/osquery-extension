@@ -1,0 +1,571 @@
+package php_packages
+
+import (
+	"bytes"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// phpEntry is one listed row: a package a lock file pins or an install record lists, or a
+// committed composer.phar.
+type phpEntry struct {
+	Name    string
+	Version string
+	// Type is the package's `type` as written, empty when the entry has none, which Composer reads
+	// as `library`. TypeWithheld is set when the entry has a type this table does not report, so
+	// whether the package is a plugin is not known.
+	Type         string
+	TypeWithheld bool
+	// DependencyType is prod or dev, or empty when the file does not record it.
+	DependencyType string
+	// SourceFile is the file the row comes from, from a closed set.
+	SourceFile       string
+	PluginAPIVersion string
+	// Kind is remote, git or local, and Host the host of the location Composer fetches from.
+	Kind, Host string
+	Reference  string
+	// ChecksumRecorded is "1" when the dist records a shasum, "0" when it records none or there
+	// is no dist, and "" when what it records is not a string.
+	ChecksumRecorded string
+	Checksum         string
+	PharSHA256       string
+	// PluginAllowed is "1", "0" or "" for NULL, set on plugin rows once the settings are merged.
+	PluginAllowed string
+}
+
+// Listed reports whether the entry describes a package or a composer.phar.
+func (entry phpEntry) Listed() bool { return entry.Name != "" || entry.PharSHA256 != "" }
+
+// plugin reports whether the package is a plugin Composer loads, as composer_plugin reports it:
+// "1" for the types composer-plugin and composer-installer, compared in lowercase because
+// ArrayLoader::configureObject lowercases the type and PluginManager compares it with these
+// (registerPackage and loadRepository at 2.11.4), "0" for any other, and "" when the type is
+// withheld or the row is a composer.phar.
+func (entry phpEntry) plugin() string {
+	if entry.TypeWithheld || entry.PharSHA256 != "" {
+		return ""
+	}
+	switch strings.ToLower(entry.Type) {
+	case "composer-plugin", "composer-installer":
+		return "1"
+	}
+	return "0"
+}
+
+// parseResult is what one source file yielded.
+type parseResult struct {
+	Entries []phpEntry
+	// Present is set when the file was read and parsed. Noted is set by the scan on a file that
+	// has a finding or that a stop left unread, so it is not taken for an absent one.
+	Present, Noted bool
+	// Settings is what a composer.json says about vendor-dir and allow-plugins.
+	Settings settingsLayer
+	// Malformed is set for a file Composer 2.11.4 refuses or does not use, and Unsupported for one
+	// it reads in a form this table does not model. Neither lists anything.
+	Malformed, Unsupported bool
+	// Dropped counts entries not listed, DroppedValues values not reported, and Truncated is set
+	// when the file has more entries than are read.
+	Dropped, DroppedValues int
+	Truncated              bool
+}
+
+// maxEntriesPerFile bounds the package entries read from one lock file or install record. A large
+// project's lock file has a few hundred.
+const maxEntriesPerFile = 20000
+
+// The longest value of each kind reported. A longer one is dropped and counted.
+const (
+	maxNameLen    = 214
+	maxVersionLen = 128
+	maxTypeLen    = 64
+	maxURLLen     = 2048
+	maxHostLen    = 253
+)
+
+// The kinds of location resolved_kind reports.
+const (
+	kindRemote = "remote"
+	kindGit    = "git"
+	kindLocal  = "local"
+)
+
+// The dependency types dependency_type reports.
+const (
+	dependencyProd = "prod"
+	dependencyDev  = "dev"
+)
+
+var (
+	// nameRe is a package name as Composer writes one, vendor and project, each starting and
+	// ending with a letter or digit, as ValidatingArrayLoader's name rule allows in either case.
+	nameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?/[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
+	// The version forms reported, each one composer/semver 3.6.0's VersionParser::normalize, which
+	// Composer 2.11.4 locks, accepts: a classical version with an optional `v`, up to four numbers
+	// and an optional stability suffix, a numbered branch such as `2.x-dev`, and a `dev-` branch.
+	classicalVersionRe = regexp.MustCompile(`^v?[0-9]{1,5}(\.[0-9]{1,9}){0,3}([-.]?(alpha|beta|RC|rc|a|b|patch|pl|p)([.-]?[0-9]{1,9})?)?([.-]dev)?$`)
+	branchVersionRe    = regexp.MustCompile(`^v?[0-9]{1,9}(\.([0-9]{1,9}|x|X|\*)){0,3}[.-]dev$`)
+	devVersionRe       = regexp.MustCompile(`^dev-[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	typeRe             = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	referenceRe        = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	shasumRe           = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	pluginAPIRe        = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
+	sha256Re           = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hostRe             = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
+	// scpRe is a git address in scp form, `user@host:path`, which git reads as ssh.
+	scpRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):[^/]`)
+)
+
+// credentialFree reports whether no value contains a known credential format.
+func credentialFree(values ...string) bool {
+	for _, value := range values {
+		if redact.ContainsDistinctiveToken(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// validName reports whether a package name can be reported.
+func validName(name string) bool {
+	return len(name) <= maxNameLen && nameRe.MatchString(name) && credentialFree(name)
+}
+
+// validVersion reports whether a version can be reported as written.
+func validVersion(version string) bool {
+	return len(version) <= maxVersionLen && (classicalVersionRe.MatchString(version) ||
+		branchVersionRe.MatchString(version) || devVersionRe.MatchString(version)) &&
+		credentialFree(version)
+}
+
+// validType reports whether a package type can be reported.
+func validType(packageType string) bool {
+	return len(packageType) <= maxTypeLen && typeRe.MatchString(packageType) &&
+		credentialFree(packageType)
+}
+
+// validReference reports whether a reference can be reported: a git commit ID, SHA-1 or SHA-256.
+func validReference(reference string) bool { return referenceRe.MatchString(reference) }
+
+// validChecksum reports whether a dist shasum can be reported. Composer compares it with PHP's
+// lowercase hash_file('sha1') output, so only that form is a checksum it verifies.
+func validChecksum(checksum string) bool { return shasumRe.MatchString(checksum) }
+
+// validPluginAPI reports whether a lock file's plugin-api-version can be reported.
+func validPluginAPI(version string) bool { return pluginAPIRe.MatchString(version) }
+
+// validPharSHA256 reports whether a composer.phar digest can be reported.
+func validPharSHA256(digest string) bool { return sha256Re.MatchString(digest) }
+
+// validHost reports whether a host can be reported: lowercase DNS labels of 1 to 63 characters
+// with a letter or digit at each end and no `xn--` label, or a dotted-decimal IPv4 address as
+// written, and a port from 1 to 65535 when there is one.
+func validHost(host string) bool {
+	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
+		return false
+	}
+	name, port, hasPort := strings.Cut(host, ":")
+	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
+		return false
+	}
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.HasPrefix(label, "xn--") {
+			return false
+		}
+	}
+	if strings.Trim(labels[len(labels)-1], "0123456789") != "" {
+		return true
+	}
+	address, err := netip.ParseAddr(name)
+	return err == nil && address.Is4() && address.String() == name
+}
+
+// packageMembers are the members of a package entry this table reads: the last of each key, as
+// json_decode keeps.
+type packageMembers struct {
+	name, version, packageType, source, dist []byte
+}
+
+// readMembers returns an entry's members, and reports false when it is not an object.
+func readMembers(raw []byte) (packageMembers, bool) {
+	var members packageMembers
+	ok := jsonMembers(raw, func(key string, value []byte) bool {
+		switch key {
+		case "name":
+			members.name = value
+		case "version":
+			members.version = value
+		case "type":
+			members.packageType = value
+		case "source":
+			members.source = value
+		case "dist":
+			members.dist = value
+		}
+		return true
+	})
+	return members, ok
+}
+
+// readEntry reads one package entry as ArrayLoader::load does at 2.11.4 (createObject and
+// configureObject in src/Composer/Package/Loader/ArrayLoader.php). It refuses, with malformed set,
+// what Composer refuses: an entry that is not an object, as load takes an array and a list has no
+// `name`, one with no name or no scalar version, a `source` without `type`, `url` and `reference`,
+// or a `dist` without `type` and `url`, each checked with isset, so null is absent. It drops, with
+// listed false, an entry whose name or version is not a string or fails its grammar, and counts
+// each value it does not report in result.DroppedValues.
+func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malformed bool) {
+	if len(raw) == 0 || raw[0] != '{' {
+		return phpEntry{}, false, true
+	}
+	members, _ := readMembers(raw)
+	if jsonNull(members.name) || jsonNull(members.version) || phpArray(members.version) {
+		return phpEntry{}, false, true
+	}
+	var source, dist [3][]byte
+	if !jsonNull(members.source) {
+		if members.source[0] != '{' {
+			return phpEntry{}, false, true
+		}
+		source = [3][]byte{lastMember(members.source, "type"), lastMember(members.source, "url"),
+			lastMember(members.source, "reference")}
+		if jsonNull(source[0]) || jsonNull(source[1]) || jsonNull(source[2]) {
+			return phpEntry{}, false, true
+		}
+	}
+	var shasum []byte
+	if !jsonNull(members.dist) {
+		if members.dist[0] != '{' {
+			return phpEntry{}, false, true
+		}
+		dist = [3][]byte{lastMember(members.dist, "type"), lastMember(members.dist, "url"),
+			lastMember(members.dist, "reference")}
+		shasum = lastMember(members.dist, "shasum")
+		if jsonNull(dist[0]) || jsonNull(dist[1]) {
+			return phpEntry{}, false, true
+		}
+	}
+	name, nameOK := jsonString(members.name)
+	version, versionOK := jsonString(members.version)
+	if !nameOK || !versionOK || !validName(name) || !validVersion(version) {
+		result.Dropped++
+		return phpEntry{}, false, false
+	}
+	entry = phpEntry{Name: name, Version: version}
+	if !jsonNull(members.packageType) {
+		packageType, ok := jsonString(members.packageType)
+		if ok && validType(packageType) {
+			entry.Type = packageType
+		} else {
+			entry.TypeWithheld = true
+			result.DroppedValues++
+		}
+	}
+	if !locate(&entry, source, dist) {
+		result.DroppedValues++
+	}
+	// The source reference is the commit Composer checks out, and the dist reference the one its
+	// archive is built from. Packagist writes the same commit in both.
+	referenceRaw := source[2]
+	if members.source == nil || jsonNull(members.source) {
+		referenceRaw = dist[2]
+	}
+	if !jsonNull(referenceRaw) {
+		reference, ok := jsonString(referenceRaw)
+		if ok && validReference(reference) {
+			entry.Reference = reference
+		} else if !ok || reference != "" {
+			result.DroppedValues++
+		}
+	}
+	entry.ChecksumRecorded = "0"
+	if !jsonNull(shasum) {
+		checksum, ok := jsonString(shasum)
+		switch {
+		case !ok:
+			entry.ChecksumRecorded = ""
+			result.DroppedValues++
+		case checksum == "":
+		case validChecksum(checksum):
+			entry.ChecksumRecorded, entry.Checksum = "1", checksum
+		default:
+			entry.ChecksumRecorded = "1"
+			result.DroppedValues++
+		}
+	}
+	return entry, true, false
+}
+
+// locate sets the entry's resolved_kind and resolved_host from where Composer fetches it: the
+// dist, which it prefers because preferred-install defaults to dist (Config::$defaultConfig at
+// 2.11.4), and otherwise the source. A dist of type path is local. A dist URL with an http or
+// https scheme is remote with its host, and one with no scheme or a file scheme, such as an
+// artifact repository's, is local. A git source is git, with the host of an http, https, ssh or
+// git URL or an scp-style address. A source of type hg, svn, fossil or perforce, and any other
+// form, is not modeled and reports false with no kind. A URL with a user name, password or query
+// is reported as its host, and reports false when that part contains a credential format.
+func locate(entry *phpEntry, source, dist [3][]byte) bool {
+	if dist[0] != nil {
+		distType, typeOK := jsonString(dist[0])
+		location, urlOK := jsonString(dist[1])
+		if !typeOK || !urlOK {
+			return false
+		}
+		if distType == "path" {
+			entry.Kind = kindLocal
+			return true
+		}
+		scheme, _, hasScheme := strings.Cut(location, "://")
+		switch strings.ToLower(scheme) {
+		case "http", "https":
+			return hostOf(entry, kindRemote, location)
+		case "file":
+			entry.Kind = kindLocal
+			return credentialFree(location)
+		}
+		if !hasScheme && !strings.Contains(location, ":") {
+			entry.Kind = kindLocal
+			return credentialFree(location)
+		}
+		return false
+	}
+	if source[0] == nil {
+		return true
+	}
+	sourceType, typeOK := jsonString(source[0])
+	location, urlOK := jsonString(source[1])
+	if !typeOK || !urlOK || sourceType != "git" {
+		return false
+	}
+	scheme, _, hasScheme := strings.Cut(location, "://")
+	switch strings.ToLower(scheme) {
+	case "http", "https", "ssh", "git":
+		return hostOf(entry, kindGit, location)
+	case "file":
+		entry.Kind = kindGit
+		return credentialFree(location)
+	}
+	if match := scpRe.FindStringSubmatch(location); match != nil && !hasScheme {
+		entry.Kind = kindGit
+		if len(location) > maxURLLen || !validHost(match[1]) {
+			return false
+		}
+		entry.Host = match[1]
+		return credentialFree(location) && !strings.Contains(location, "?")
+	}
+	if !hasScheme && !strings.Contains(location, ":") {
+		entry.Kind = kindGit
+		return credentialFree(location)
+	}
+	return false
+}
+
+// hostOf sets the kind and the host of a URL location, and reports false when the host fails its
+// check or the URL's user name, password or query contains a credential format.
+func hostOf(entry *phpEntry, kind, location string) bool {
+	entry.Kind = kind
+	if len(location) > maxURLLen {
+		return false
+	}
+	parsed, err := url.Parse(location)
+	if err != nil || !validHost(parsed.Host) {
+		return false
+	}
+	entry.Host = parsed.Host
+	clean := credentialFree(location) && redact.Secret(parsed.RawQuery) == parsed.RawQuery
+	if parsed.User != nil {
+		clean = clean && redact.Secret(parsed.User.String()) == parsed.User.String()
+	}
+	return clean
+}
+
+// conflictedContentHash matches the one merge conflict Composer 2.11.4 resolves when a lock file
+// does not decode: a conflict whose sides each have only a content-hash line (JsonFile::parseJson
+// in src/Composer/Json/JsonFile.php). PCRE's \s is written out, as Go's has no vertical tab.
+var conflictedContentHash = regexp.MustCompile(`\r?\n<<<<<<< [^\r\n]+\r?\n[\t\n\v\f\r ]+"content-hash": *"[0-9a-f]+", *\r?\n(?:\|{7} [^\r\n]+\r?\n[\t\n\v\f\r ]+"content-hash": *"[0-9a-f]+", *\r?\n)?=======\r?\n[\t\n\v\f\r ]+"content-hash": *"[0-9a-f]+", *\r?\n>>>>>>> [^\r\n]+(\r?\n)`)
+
+// resolveContentHashConflict returns a lock file with its first content-hash conflict replaced
+// as parseJson replaces it, and reports false when it has none.
+func resolveContentHashConflict(data []byte) ([]byte, bool) {
+	if !bytes.Contains(data, []byte(`"content-hash"`)) {
+		return nil, false
+	}
+	location := conflictedContentHash.FindSubmatchIndex(data)
+	if location == nil {
+		return nil, false
+	}
+	replaced := make([]byte, 0, len(data))
+	replaced = append(replaced, data[:location[0]]...)
+	replaced = append(replaced, `    "content-hash": "00000000000000000000000000000000",`...)
+	replaced = append(replaced, data[location[2]:location[3]]...)
+	replaced = append(replaced, data[location[1]:]...)
+	return replaced, true
+}
+
+// parseLock reads a composer.lock as Locker::getLockedRepository does at 2.11.4: the top level is
+// an object, `packages` is set, and each entry of `packages` and `packages-dev` is one
+// ArrayLoader::load reads. A file without `packages` is one Composer does not take as a lock file
+// (Locker::isLocked), and one whose first package has no name, as very old Composer 1 files
+// wrote, is one it refuses, so both are malformed. `packages` as an object with members is read by
+// Composer only when one of its keys is 0, and `packages-dev` as anything but a list is merged
+// with array_merge, so both are unsupported. A falsy scalar `packages` is unsupported too.
+func parseLock(data []byte) parseResult {
+	if !phpJSONValid(data) {
+		resolved, found := resolveContentHashConflict(data)
+		if !found || !phpJSONValid(resolved) {
+			return parseResult{Malformed: true}
+		}
+		data = resolved
+	}
+	top := data[jsonSpace(data, 0):]
+	if len(top) == 0 || top[0] != '{' {
+		return parseResult{Malformed: true}
+	}
+	var packages, packagesDev, pluginAPI []byte
+	jsonMembers(top, func(key string, value []byte) bool {
+		switch key {
+		case "packages":
+			packages = value
+		case "packages-dev":
+			packagesDev = value
+		case "plugin-api-version":
+			pluginAPI = value
+		}
+		return true
+	})
+	if jsonNull(packages) {
+		return parseResult{Malformed: true}
+	}
+	if !phpArray(packages) {
+		switch string(packages) {
+		case "false", "0", `""`, `"0"`:
+			return parseResult{Unsupported: true}
+		}
+		return parseResult{Malformed: true}
+	}
+	if packages[0] == '{' && !phpEmptyArray(packages) {
+		if lastMember(packages, "0") != nil {
+			return parseResult{Unsupported: true}
+		}
+		return parseResult{Malformed: true}
+	}
+	if !jsonNull(packagesDev) && (packagesDev[0] != '[' && !phpEmptyArray(packagesDev)) {
+		return parseResult{Unsupported: true}
+	}
+	var result parseResult
+	var version string
+	if !jsonNull(pluginAPI) {
+		if text, ok := jsonString(pluginAPI); ok && validPluginAPI(text) {
+			version = text
+		} else {
+			result.DroppedValues++
+		}
+	}
+	for _, list := range []struct {
+		raw        []byte
+		dependency string
+	}{{packages, dependencyProd}, {packagesDev, dependencyDev}} {
+		if jsonNull(list.raw) || list.raw[0] != '[' {
+			continue
+		}
+		malformed := false
+		jsonElements(list.raw, func(element []byte) bool {
+			if len(result.Entries)+result.Dropped >= maxEntriesPerFile {
+				result.Truncated = true
+				return false
+			}
+			entry, listed, refused := readEntry(element, &result)
+			if refused {
+				malformed = true
+				return false
+			}
+			if listed {
+				entry.DependencyType, entry.SourceFile = list.dependency, lockFile
+				entry.PluginAPIVersion = version
+				result.Entries = append(result.Entries, entry)
+			}
+			return true
+		})
+		if malformed {
+			return parseResult{Malformed: true}
+		}
+	}
+	return result
+}
+
+// parseInstalled reads an install record as FilesystemRepository::initialize does at 2.11.4:
+// Composer 2's object, whose `packages` is set, and Composer 1's bare list are both read, and an
+// object without `packages` is read as the list of packages itself. `packages` must be an array,
+// and each of its values an entry ArrayLoader::load reads. `dev-package-names`, when set, must be
+// an array, as setDevPackageNames takes one, and a package it names is dev and any other prod,
+// matched on the lowercase name, which Package::getName returns and write() records. A
+// record without it, such as Composer 1's, does not record dependency types. installed.php has the
+// same packages and is PHP code Composer includes, so it is never read.
+func parseInstalled(data []byte, sourceFile string) parseResult {
+	if !phpJSONValid(data) {
+		return parseResult{Malformed: true}
+	}
+	top := data[jsonSpace(data, 0):]
+	if !phpArray(top) {
+		return parseResult{Malformed: true}
+	}
+	packages := top
+	var devNames map[string]struct{}
+	if top[0] == '{' {
+		if candidate := lastMember(top, "packages"); !jsonNull(candidate) {
+			packages = candidate
+		}
+		if names := lastMember(top, "dev-package-names"); !jsonNull(names) {
+			if !phpArray(names) {
+				return parseResult{Malformed: true}
+			}
+			devNames = map[string]struct{}{}
+			phpValues(names, maxEntriesPerFile, func(value []byte) bool {
+				if len(devNames) >= maxEntriesPerFile {
+					return false
+				}
+				if name, ok := jsonString(value); ok {
+					devNames[strings.ToLower(name)] = struct{}{}
+				}
+				return true
+			})
+		}
+	}
+	if !phpArray(packages) {
+		return parseResult{Malformed: true}
+	}
+	var result parseResult
+	malformed := false
+	phpValues(packages, maxEntriesPerFile+1, func(element []byte) bool {
+		if len(result.Entries)+result.Dropped >= maxEntriesPerFile {
+			result.Truncated = true
+			return false
+		}
+		entry, listed, refused := readEntry(element, &result)
+		if refused {
+			malformed = true
+			return false
+		}
+		if listed {
+			entry.SourceFile = sourceFile
+			if devNames != nil {
+				entry.DependencyType = dependencyProd
+				if _, dev := devNames[strings.ToLower(entry.Name)]; dev {
+					entry.DependencyType = dependencyDev
+				}
+			}
+			result.Entries = append(result.Entries, entry)
+		}
+		return true
+	})
+	if malformed {
+		return parseResult{Malformed: true}
+	}
+	return result
+}

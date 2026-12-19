@@ -24,6 +24,7 @@ import (
 	"github.com/macadmins/osquery-extension/tables/munki"
 	"github.com/macadmins/osquery-extension/tables/networkquality"
 	"github.com/macadmins/osquery-extension/tables/pendingappleupdates"
+	phppackages "github.com/macadmins/osquery-extension/tables/php_packages"
 	"github.com/macadmins/osquery-extension/tables/privileges"
 	"github.com/macadmins/osquery-extension/tables/puppet"
 	"github.com/macadmins/osquery-extension/tables/socpower"
@@ -118,6 +119,11 @@ func main() {
 			"js_packages", jspackages.JSPackagesColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
+			}))
+		plugins = append(plugins, newTable(
+			"php_packages", phppackages.PHPPackagesColumns(),
+			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+				return phppackages.PHPPackagesGenerate(ctx, queryContext, *flSocketPath)
 			}))
 	}
 

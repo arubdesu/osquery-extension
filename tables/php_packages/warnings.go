@@ -1,0 +1,74 @@
+package php_packages
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
+// project lists, storage and the output caps, and this file adds the ones for what the Composer
+// readers find. The codes other lockfile tables report too keep their names.
+const (
+	warnLockfileMalformed   warnCode = "php_lockfile_malformed"
+	warnLockfileUnsupported warnCode = "php_lockfile_unsupported"
+	warnInstalledMalformed  warnCode = "php_installed_malformed"
+	warnLockfileNotSelected warnCode = "php_lockfile_not_selected"
+	warnSettingsUnusable    warnCode = "php_settings_unusable"
+	warnVendorDirUnread     warnCode = "php_vendor_dir_unread"
+	warnHomeUndecided       warnCode = "php_composer_home_undecided"
+	warnHomeUnread          warnCode = "php_composer_home_unread"
+	warnHomeUndetermined    warnCode = "php_composer_home_undetermined"
+	warnEntriesDropped      warnCode = "entries_dropped"
+	warnValuesDropped       warnCode = "values_dropped"
+	warnEntriesTruncated    warnCode = "entries_truncated"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for packages,
+// and this table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "package row",
+	Rows:    "package rows",
+	Items:   "packages",
+	File:    "Composer file",
+	Files:   "Composer files",
+	Sources: "composer.lock, install record or composer.phar",
+	Unread:  "its Composer files list no packages or were not read",
+}, map[warnCode]string{
+	warnLockfileMalformed: "Composer 2.11.4 refuses this composer.lock or does not read it as a " +
+		"lock file, so none of its packages are listed",
+	warnLockfileUnsupported: "this composer.lock lists its packages in a form Composer reads " +
+		"and this table does not, so none of its packages are listed",
+	warnInstalledMalformed: "Composer 2.11.4 refuses this install record, so none of its " +
+		"packages are listed",
+	warnLockfileNotSelected: "this composer.lock has no composer.json beside it, so Composer " +
+		"run in this directory does not read it; its packages are listed as incomplete",
+	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
+		"home's composer.json or the Composer home's config.json, could not be parsed or sets " +
+		"vendor-dir or allow-plugins in a form this table does not read, so a value that depends " +
+		"on it is not reported",
+	warnVendorDirUnread: "the vendor-dir Composer uses here is outside the relative paths this " +
+		"table reads, or depends on a Composer file that could not be read or parsed, so the " +
+		"install record is not read and none of its packages are listed",
+	warnHomeUndecided: "this account has both .composer and .config/composer, or only " +
+		".config/composer, and which one Composer uses depends on XDG_ variables in its " +
+		"environment, so both are listed, and a project setting that differs between them is " +
+		"not reported",
+	warnHomeUnread: "this Composer home could not be opened, is a symbolic link this scan does " +
+		"not follow, or is stored with a cloud storage provider or on a network or userspace " +
+		"filesystem unlike this account's home, so its global packages are not listed and its " +
+		"settings are not known",
+	warnHomeUndetermined: "the roaming application data folder, where Composer keeps its home on " +
+		"Windows, could not be determined or is outside the profile, so the global packages are " +
+		"not listed and the Composer home's settings are not known",
+	warnEntriesDropped: "entries in this Composer file have a name or version outside the " +
+		"forms this table reports, longer than it reports, or containing a known credential " +
+		"format, and are not listed",
+	warnValuesDropped: "values in this Composer file, a package's type, location, reference, " +
+		"checksum or plugin_allowed, the plugin API version or vendor-dir, are outside their grammar, longer than this table " +
+		"reports, in a form it does not model, such as an hg, svn, fossil or perforce source, or " +
+		"contain a known credential format, so they are not reported and the packages are listed " +
+		"without them",
+	warnEntriesTruncated: "this Composer file lists more packages than this scan reads, so " +
+		"packages past the limit are not listed",
+})

@@ -55,6 +55,7 @@ go_library(
         "//tables/munki",
         "//tables/networkquality",
         "//tables/pendingappleupdates",
+        "//tables/php_packages",
         "//tables/privileges",
         "//tables/puppet",
         "//tables/socpower",

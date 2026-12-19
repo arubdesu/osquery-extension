@@ -1,0 +1,326 @@
+package php_packages
+
+import (
+	"regexp"
+	"strings"
+)
+
+// Composer reads two settings this table needs, `config.vendor-dir` and `config.allow-plugins`,
+// from the Composer home's config.json and then from the project's composer.json, merging the
+// second over the first (Factory::createConfig and Factory::createComposer in
+// src/Composer/Factory.php, Config::merge in src/Composer/Config.php, at composer/composer
+// 2.11.4). Every other key is ignored.
+
+// layerState is what one settings file says about one setting.
+type layerState int
+
+const (
+	// layerUnset: the file is absent, or does not set the value. Composer keeps the value it had.
+	layerUnset layerState = iota
+	// layerSet: the file sets the value in a form this table models.
+	layerSet
+	// layerUnknown: the file may set the value and what it sets is not known: it could not be
+	// read or parsed, or sets the value in a form this table does not model.
+	layerUnknown
+)
+
+// vendorLayer is what one file says about vendor-dir.
+type vendorLayer struct {
+	state layerState
+	value string
+}
+
+// allowRule is one `allow-plugins` pattern and whether its value is the boolean true.
+type allowRule struct {
+	pattern string
+	allow   bool
+}
+
+// allowLayer is what one file says about allow-plugins: a boolean, which decides for every plugin,
+// or an object of patterns, in the order json_decode keeps them.
+type allowLayer struct {
+	state     layerState
+	isBoolean bool
+	boolean   bool
+	rules     []allowRule
+}
+
+// settingsLayer is what one settings file says about both values.
+type settingsLayer struct {
+	vendor vendorLayer
+	allow  allowLayer
+	// unparsed is set when the file was read and is not a JSON object json_decode decodes.
+	unparsed bool
+}
+
+// unknownLayer is the layer of a file that may set both values and could not be read.
+var unknownLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
+	allow: allowLayer{state: layerUnknown}}
+
+// maxAllowRules bounds the allow-plugins patterns read from one file, and maxPatternLen the length
+// of one, so matching every plugin row against them stays cheap. A file past either is unknown.
+const (
+	maxAllowRules = 64
+	maxPatternLen = 256
+)
+
+// readSettings reads the two values from a composer.json or config.json Composer reads with
+// JsonFile::read, which decodes it with json_decode. Composer validates a composer.json against
+// res/composer-schema.json and refuses it when `vendor-dir` is not a string or `allow-plugins`
+// is not an object of booleans or a boolean, and only warns for a config.json and merges it
+// anyway (Factory::validateJsonSchema), so either form outside the schema is unknown here.
+// Config::merge reads `config` only when it is a non-empty array.
+func readSettings(data []byte) settingsLayer {
+	if !phpJSONValid(data) {
+		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
+			allow: allowLayer{state: layerUnknown}, unparsed: true}
+	}
+	trimmed := data[jsonSpace(data, 0):]
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		// A top-level value that is not an object is outside the schema, and Config::merge
+		// reads no `config` from it.
+		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
+			allow: allowLayer{state: layerUnknown}, unparsed: true}
+	}
+	config := lastMember(trimmed, "config")
+	var layer settingsLayer
+	if jsonNull(config) {
+		return layer
+	}
+	if config[0] != '{' {
+		// A list, empty or not, or a scalar is outside the schema's object.
+		if phpEmptyArray(config) {
+			return layer
+		}
+		return unknownLayer
+	}
+	if vendor := lastMember(config, "vendor-dir"); vendor != nil {
+		if text, ok := jsonString(vendor); ok {
+			layer.vendor = vendorLayer{state: layerSet, value: text}
+		} else {
+			layer.vendor = vendorLayer{state: layerUnknown}
+		}
+	}
+	if allow := lastMember(config, "allow-plugins"); allow != nil {
+		layer.allow = readAllowPlugins(allow)
+	}
+	return layer
+}
+
+// phpIntegerKey matches a key json_decode stores in a PHP array as an integer, which array_merge
+// renumbers, so a pattern with such a key is not modeled.
+var phpIntegerKey = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
+
+// readAllowPlugins reads an allow-plugins value: true or false, or an object whose values are
+// booleans. null is outside the schema, and Config::merge assigns it over the earlier value, so it
+// is unknown like any other form outside the schema. An empty object or an
+// empty list decodes to the same empty PHP array. A non-boolean value, a list with elements, a
+// key json_decode stores as an integer, a pattern with a byte outside printable ASCII, whose
+// case-insensitive match depends on PCRE's tables, and a file past the caps are unknown.
+func readAllowPlugins(raw []byte) allowLayer {
+	switch string(raw) {
+	case "true":
+		return allowLayer{state: layerSet, isBoolean: true, boolean: true}
+	case "false":
+		return allowLayer{state: layerSet, isBoolean: true, boolean: false}
+	}
+	if phpEmptyArray(raw) {
+		return allowLayer{state: layerSet}
+	}
+	if raw[0] != '{' {
+		return allowLayer{state: layerUnknown}
+	}
+	members, exceeded, ok := orderedMembers(raw, maxAllowRules)
+	if !ok || exceeded {
+		return allowLayer{state: layerUnknown}
+	}
+	layer := allowLayer{state: layerSet, rules: make([]allowRule, 0, len(members))}
+	for _, entry := range members {
+		value := string(entry.value)
+		if (value != "true" && value != "false") || !printableASCII(entry.key) ||
+			len(entry.key) > maxPatternLen || phpIntegerKey.MatchString(entry.key) {
+			return allowLayer{state: layerUnknown}
+		}
+		layer.rules = append(layer.rules, allowRule{pattern: entry.key, allow: value == "true"})
+	}
+	return layer
+}
+
+// printableASCII reports whether every byte of text is a printable ASCII character.
+func printableASCII(text string) bool {
+	for index := 0; index < len(text); index++ {
+		if text[index] < 0x20 || text[index] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// merged is the value of both settings after Composer merges a home layer and a project layer
+// over its defaults. A value whose layer is unknown, where it decides, is unknown here, and
+// vendorFrom and allowFrom name the file that made it so.
+type merged struct {
+	vendor     vendorLayer
+	allow      allowLayer
+	vendorFrom string
+	allowFrom  string
+	// vendorSetBy names the file whose vendor-dir is the merged value, empty for the default.
+	vendorSetBy string
+	// homeAllowUnknown is set when the home layer's allow-plugins is unknown and still matters
+	// for a plugin the project's patterns, if any, do not match.
+	homeAllowUnknown bool
+}
+
+// mergeSettings merges a home layer and then a project layer as Config::merge does, starting from
+// Composer's defaults, `vendor-dir` = `vendor` and `allow-plugins` = an empty array. vendor-dir:
+// a later value replaces an earlier one. allow-plugins: when both are arrays, the result is
+// array_merge(project, home, project), the project's patterns in its order with its values and
+// then the home's the project does not name, in the home's order. When either is a boolean, the
+// later value replaces the earlier. homeName and projectName are the source files of each layer,
+// for the warning that names the file that made a value unknown.
+func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
+	projectName string) merged {
+	result := merged{vendor: vendorLayer{state: layerSet, value: "vendor"},
+		allow: allowLayer{state: layerSet}}
+	switch home.vendor.state {
+	case layerSet:
+		result.vendor, result.vendorSetBy = home.vendor, homeName
+	case layerUnknown:
+		result.vendor, result.vendorFrom = vendorLayer{state: layerUnknown}, homeName
+	}
+	switch project.vendor.state {
+	case layerSet:
+		result.vendor, result.vendorFrom, result.vendorSetBy = project.vendor, "", projectName
+	case layerUnknown:
+		result.vendor, result.vendorFrom = vendorLayer{state: layerUnknown}, projectName
+	}
+	switch home.allow.state {
+	case layerSet:
+		result.allow = home.allow
+	case layerUnknown:
+		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, homeName
+		result.homeAllowUnknown = true
+	}
+	switch project.allow.state {
+	case layerSet:
+		switch {
+		case project.allow.isBoolean || result.allow.isBoolean:
+			result.allow, result.allowFrom = project.allow, ""
+			result.homeAllowUnknown = false
+		case result.allow.state == layerUnknown:
+			// The project's patterns come first and decide a plugin they match. Any other plugin
+			// depends on the unknown home patterns.
+			result.allow = allowLayer{state: layerUnknown, rules: project.allow.rules}
+		default:
+			result.allow = allowLayer{state: layerSet,
+				rules: arrayMerge(project.allow.rules, result.allow.rules)}
+		}
+	case layerUnknown:
+		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, projectName
+		result.homeAllowUnknown = false
+	}
+	return result
+}
+
+// arrayMerge is array_merge(first, second, first) on string-keyed arrays: first's keys in its
+// order with its values, then second's keys first does not have, in second's order.
+func arrayMerge(first, second []allowRule) []allowRule {
+	out := append([]allowRule(nil), first...)
+	named := make(map[string]struct{}, len(first))
+	for _, rule := range first {
+		named[rule.pattern] = struct{}{}
+	}
+	for _, rule := range second {
+		if _, found := named[rule.pattern]; !found {
+			out = append(out, rule)
+		}
+	}
+	return out
+}
+
+// pluginAllowed is the plugin_allowed column for a plugin package, as PluginManager's
+// isPluginAllowed decides at 2.11.4 on the merged allow-plugins, reported as "1", "0" or "" for
+// NULL. A boolean decides for every plugin. Otherwise the first pattern that matches the name
+// decides, and only the boolean true allows. An empty array, which is also what Composer has when
+// neither file sets allow-plugins, is NULL: Composer then asks an interactive user, or stops,
+// depending on the run and on the lock file's plugin-api-version (parseAllowedPlugins). With
+// patterns and no match, Composer skips the plugin or asks, so the plugin does not run until a
+// file allows it, which is "0". unknown is set when the value depends on a file that could not be
+// read or modeled, and the column is then NULL.
+func pluginAllowed(allow allowLayer, name string) (value string, unknown bool) {
+	if allow.isBoolean {
+		if allow.boolean {
+			return "1", false
+		}
+		return "0", false
+	}
+	for _, rule := range allow.rules {
+		if globMatch(rule.pattern, name) {
+			if rule.allow {
+				return "1", false
+			}
+			return "0", false
+		}
+	}
+	if allow.state == layerUnknown {
+		return "", true
+	}
+	if len(allow.rules) == 0 {
+		return "", false
+	}
+	return "0", false
+}
+
+// globMatch reports whether name matches an allow-plugins pattern as
+// BasePackage::packageNameToRegexp makes it, `{^<pattern>$}i` with each `*` as `.*` and the rest
+// quoted: the whole name, ASCII case ignored, `*` matching any run of characters. Both are
+// printable ASCII, so PCRE's case folding is ASCII folding and `.` matches every byte of the name.
+// The literal parts between stars are found leftmost first, which decides a star-only pattern.
+func globMatch(pattern, name string) bool {
+	pattern, name = strings.ToLower(pattern), strings.ToLower(name)
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		return pattern == name
+	}
+	first, last := parts[0], parts[len(parts)-1]
+	if len(name) < len(first)+len(last) || !strings.HasPrefix(name, first) ||
+		!strings.HasSuffix(name, last) {
+		return false
+	}
+	rest := name[len(first) : len(name)-len(last)]
+	for _, part := range parts[1 : len(parts)-1] {
+		index := strings.Index(rest, part)
+		if index < 0 {
+			return false
+		}
+		rest = rest[index+len(part):]
+	}
+	return true
+}
+
+// vendorDirRel returns the merged vendor-dir as a path relative to the project root, or the
+// Composer home for the global install, and reports false when it is withheld. Config::get
+// expands a `{$name}` reference, a `$NAME` or `%NAME%` prefix and a leading `~/`, strips trailing
+// separators, and resolves a relative path from the root (Config::get, Config::realpath and
+// Platform::expandPath at 2.11.4). Only a relative path of plain components is used: letters,
+// digits, `.`, `_` and `-`, separated by `/`, with no `.` or `..` component and no empty one
+// before the trailing separators.
+func vendorDirRel(value string) (string, bool) {
+	value = strings.TrimRight(value, `/\`)
+	if value == "" || len(value) > 255 {
+		return "", false
+	}
+	for _, component := range strings.Split(value, "/") {
+		if component == "" || component == "." || component == ".." {
+			return "", false
+		}
+		for index := 0; index < len(component); index++ {
+			char := component[index]
+			if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
+				char >= '0' && char <= '9' || char == '.' || char == '_' || char == '-') {
+				return "", false
+			}
+		}
+	}
+	return value, true
+}

@@ -1,0 +1,306 @@
+package php_packages
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+)
+
+// The Composer home is `$COMPOSER_HOME`, or on Windows `%APPDATA%/Composer`, or elsewhere
+// `$XDG_CONFIG_HOME/composer` (`.config/composer` in the home without it) when Composer uses the
+// XDG layout and that directory exists, and `.composer` in the home otherwise. Composer uses the
+// XDG layout when any environment variable starting with `XDG_` is set or `/etc/xdg` is a
+// directory (Factory::getHomeDir and Factory::useXdg in src/Composer/Factory.php at 2.11.4). The
+// account's environment is not visible here, so `$COMPOSER_HOME` and `$XDG_CONFIG_HOME` are not
+// known and only the default directories are read, and when `/etc/xdg` is not a directory and
+// `.config/composer` exists, which of the two Composer uses is undecided.
+
+// The Composer home directories read in a home on macOS and Linux, relative to it.
+var (
+	dotComposerDir = ".composer"
+	xdgComposerDir = filepath.Join(".config", "composer")
+)
+
+// windowsComposerDir is the Composer home in the conventional roaming application data folder.
+var windowsComposerDir = filepath.Join("AppData", "Roaming", "Composer")
+
+// systemXDGDir reports whether /etc/xdg is a directory, which makes Composer use the XDG layout
+// for every account. Tests substitute it.
+var systemXDGDir = func() bool {
+	info, err := os.Stat("/etc/xdg")
+	return err == nil && info.IsDir()
+}
+
+// The Composer home's settings files. config.json is the home's own settings, and composer.json
+// the global install's root package, which `composer global` uses as its project.
+const (
+	homeConfigFile = "config.json"
+	manifestFile   = "composer.json"
+)
+
+// maxSettingsSize bounds the read of a composer.json or config.json.
+const maxSettingsSize = 1 << 20
+
+// composerHome is one Composer home directory and what was read in it.
+type composerHome struct {
+	rel string
+	// exists is set when the directory is there, and unread when it is there and was not opened,
+	// with finding saying why.
+	exists, unread bool
+	finding        projectscan.Warning
+	// config is config.json's layer, configFinding the finding about it, if any.
+	config        settingsLayer
+	configFinding *projectscan.Warning
+	// manifest is composer.json's layer, manifestPresent set when the file is there.
+	manifest        settingsLayer
+	manifestPresent bool
+	manifestFinding *projectscan.Warning
+}
+
+// homeState is what one account's Composer homes gave, read once per query.
+type homeState struct {
+	dirs []composerHome
+	// undetermined is set on Windows when the roaming folder could not be determined or is
+	// outside the profile, and undecided when which of two directories Composer uses is not known.
+	undetermined, undecided bool
+	// layer is the home's config.json as every project of the account reads it, and findings the
+	// rows to report about it, beside a project's rows, when it made a value unknown.
+	layer    settingsLayer
+	findings []projectscan.Warning
+}
+
+// homeStates caches each account's homeState for one query, keyed by home and owner.
+type homeStates map[string]*homeState
+
+// stateFor returns the account's homeState, reading it on first use. continueReads is checked
+// before each read, and a stop leaves the state's unread parts unknown.
+func (states homeStates) stateFor(home, owner string, storage fsscan.ErrClass,
+	continueReads func() bool) *homeState {
+	key := home + "\x00" + owner
+	if state, found := states[key]; found {
+		return state
+	}
+	state := readHomeState(home, owner, storage, continueReads)
+	states[key] = state
+	return state
+}
+
+// readHomeState reads an account's Composer homes and decides the config.json layer its projects
+// merge.
+func readHomeState(home, owner string, storage fsscan.ErrClass,
+	continueReads func() bool) *homeState {
+	state := &homeState{}
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		_, redirected, ok := seams.RoamingAppDataFor(owner, home)
+		if !ok || redirected {
+			state.undetermined = true
+			state.layer = unknownLayer
+			state.findings = []projectscan.Warning{{Code: warnHomeUndetermined}}
+			return state
+		}
+		candidates = []string{windowsComposerDir}
+	} else {
+		candidates = []string{xdgComposerDir, dotComposerDir}
+	}
+	for _, rel := range candidates {
+		if !continueReads() {
+			state.layer = unknownLayer
+			return state
+		}
+		state.dirs = append(state.dirs, readComposerHome(home, owner, storage, rel, continueReads))
+	}
+	if runtime.GOOS == "windows" {
+		state.layer, state.findings = projectLayerOf(state.dirs[0])
+		return state
+	}
+	xdg, dot := state.dirs[0], state.dirs[1]
+	switch {
+	case systemXDGDir() && xdg.exists:
+		state.layer, state.findings = projectLayerOf(xdg)
+	case systemXDGDir() || !xdg.exists:
+		state.layer, state.findings = projectLayerOf(dot)
+	default:
+		state.undecided = true
+		xdgLayer, xdgFindings := projectLayerOf(xdg)
+		dotLayer, dotFindings := projectLayerOf(dot)
+		if reflect.DeepEqual(xdgLayer, dotLayer) {
+			state.layer = xdgLayer
+			state.findings = append(xdgFindings, dotFindings...)
+		} else {
+			state.layer = unknownLayer
+			state.findings = []projectscan.Warning{{Code: warnHomeUndecided}}
+		}
+	}
+	return state
+}
+
+// projectLayerOf is the config.json layer a Composer home gives the projects, and the findings
+// to report when it makes a value unknown. A directory that is absent gives Composer's defaults.
+func projectLayerOf(dir composerHome) (settingsLayer, []projectscan.Warning) {
+	switch {
+	case dir.unread:
+		return unknownLayer, []projectscan.Warning{dir.finding}
+	case dir.configFinding != nil:
+		return dir.config, []projectscan.Warning{*dir.configFinding}
+	}
+	return dir.config, nil
+}
+
+// readComposerHome probes one Composer home directory as a project's directory is probed, so one
+// a cloud storage provider holds, or on a network or userspace filesystem the home is not on, is
+// not read, and reads its config.json and composer.json.
+func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
+	continueReads func() bool) composerHome {
+	dir := composerHome{rel: rel}
+	if seams.UnderCloudStorage(rel) {
+		dir.exists, dir.unread = true, true
+		dir.finding = projectscan.Warning{Code: warnHomeUnread, Class: fsscan.ClassCloudPlaceholder}
+		return dir
+	}
+	probe := seams.ProbeProject(home, rel)
+	switch class := fsscan.ClassifyError(probe); {
+	case class == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe):
+		return dir
+	case class == fsscan.ClassNone, class == storage:
+	default:
+		dir.exists, dir.unread = true, true
+		dir.finding = projectscan.Warning{Code: warnHomeUnread, Class: class}
+		return dir
+	}
+	dir.exists = true
+	for _, file := range []string{homeConfigFile, manifestFile} {
+		if !continueReads() {
+			dir.config, dir.manifest = unknownLayer, unknownLayer
+			dir.unread = true
+			dir.finding = projectscan.Warning{Code: warnHomeUnread}
+			return dir
+		}
+		layer, present, finding := readSettingsFile(home, owner, storage, rel, file)
+		if file == homeConfigFile {
+			dir.config, dir.configFinding = layer, finding
+		} else {
+			dir.manifest, dir.manifestPresent, dir.manifestFinding = layer, present, finding
+		}
+	}
+	return dir
+}
+
+// readSettingsFile reads a composer.json or config.json in a directory below the home. An absent
+// file is the unset layer. One that could not be read is unknown, with the read's finding, and
+// one that could not be parsed is unknown, with php_settings_unusable.
+func readSettingsFile(home, owner string, storage fsscan.ErrClass, dirRel,
+	file string) (settingsLayer, bool, *projectscan.Warning) {
+	data, finding, present := readBelow(home, owner, storage, dirRel, file, maxSettingsSize)
+	if finding != nil {
+		return unknownLayer, true, finding
+	}
+	if !present {
+		return settingsLayer{}, false, nil
+	}
+	layer := readSettings(data)
+	if layer.unparsed || layer.vendor.state == layerUnknown || layer.allow.state == layerUnknown {
+		return layer, true, &projectscan.Warning{Code: warnSettingsUnusable}
+	}
+	return layer, true, nil
+}
+
+// readBelow reads a file at a fixed path below a directory in the home, as the scan reads a
+// project's source file: each component opened with symbolic links refused, a link in the last
+// component followed one hop when fsscan accepts its target, and the owner and hard link checks
+// applied. present is false for an absent file, and finding is set for one that is there and was
+// not read.
+func readBelow(home, owner string, storage fsscan.ErrClass, dirRel, file string,
+	maxSize int64) (data []byte, finding *projectscan.Warning, present bool) {
+	opts := seams.ReadOpts(maxSize, owner)
+	data, err := fsscan.ReadProjectFile(home, dirRel, file, opts)
+	if fsscan.IsNotDirectory(err) {
+		return nil, nil, false
+	}
+	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		linkDir := filepath.Join(dirRel, filepath.Dir(file))
+		data, err = fsscan.ReadLinkTarget(home, storage, linkDir, filepath.Base(file), opts,
+			seams.LinkChecks(), err)
+	}
+	if err == nil {
+		return data, nil, true
+	}
+	switch fsscan.ClassifyError(err) {
+	case fsscan.ClassAbsent:
+		return nil, nil, false
+	case fsscan.ClassCloudPlaceholder:
+		return nil, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}, true
+	case fsscan.ClassRefusedPath:
+		return nil, &projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, true
+	}
+	if warning, report := projectscan.ReadFailure(err, maxSize); report {
+		return nil, &warning, true
+	}
+	return nil, nil, false
+}
+
+// homeRows lists the global install of each Composer home that exists, with the home directory
+// as project_path: one installed row per package its install record lists. Its vendor-dir and
+// allow-plugins come from the home's config.json merged with its composer.json, as Composer
+// creates the global install with the home as its project (Factory::createGlobalComposer at
+// 2.11.4). Without a composer.json in the home, createComposer fails and Composer loads no global
+// plugin, so plugin_allowed is 0. When which of two directories Composer uses is undecided, both
+// are listed and php_composer_home_undecided is reported beside them.
+func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
+	return func(scope projectscan.HomeScope) []row {
+		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
+		var rows []row
+		if state.undetermined {
+			rows = append(rows, row{ProjectPath: filepath.Join(scope.Home, windowsComposerDir),
+				Warning: projectscan.Warning{Code: warnHomeUndetermined}})
+			return rows
+		}
+		for _, dir := range state.dirs {
+			path := filepath.Join(scope.Home, dir.rel)
+			if !dir.exists || !scope.Wanted(path) {
+				continue
+			}
+			if dir.unread {
+				rows = append(rows, row{ProjectPath: path, Warning: dir.finding})
+				continue
+			}
+			if state.undecided {
+				rows = append(rows, row{ProjectPath: path,
+					Warning: projectscan.Warning{Code: warnHomeUndecided}})
+			}
+			rows = append(rows, globalRows(scope, dir, path)...)
+		}
+		return rows
+	}
+}
+
+// globalRows lists one Composer home's global install.
+func globalRows(scope projectscan.HomeScope, dir composerHome, path string) []row {
+	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
+	report := newReporter(path)
+	if dir.configFinding != nil {
+		report.settingsFindings[homeConfigFile] = *dir.configFinding
+	}
+	if dir.manifestFinding != nil {
+		report.settingsFindings[manifestFile] = *dir.manifestFinding
+	}
+	allow := settings.allow
+	if !dir.manifestPresent {
+		allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
+		settings.allowFrom, settings.homeAllowUnknown = "", false
+	}
+	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
+		if !scope.Continue() {
+			return nil, nil, false, true
+		}
+		data, finding, present := readBelow(scope.Home, scope.Owner, scope.Storage, dir.rel, rel,
+			maxLockfileSize)
+		return data, finding, present, false
+	}
+	report.installed(settings, allow, read)
+	return report.rows
+}

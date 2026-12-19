@@ -1,0 +1,572 @@
+package php_packages
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// wantUID is the uid column the test account reports.
+var wantUID, _ = testutil.Account()
+
+// roster answers the users query with one login account per home, each the account running the
+// test, which owns the files.
+func roster(homes map[string]string) utils.OsqueryClienter {
+	names := make([]string, 0, len(homes))
+	for name := range homes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var rows []map[string]string
+	uid, uuid := testutil.Account()
+	for _, name := range names {
+		rows = append(rows, map[string]string{"uid": uid, "uuid": uuid, "username": name,
+			"directory": homes[name], "shell": "/bin/zsh"})
+	}
+	return &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: rows}}
+}
+
+// run generates the table's rows, with /etc/xdg taken as absent so the Composer home choice does
+// not depend on the computer.
+func run(t *testing.T, clienter utils.OsqueryClienter, qc table.QueryContext) []map[string]string {
+	t.Helper()
+	withSystemXDG(t, false)
+	rows, err := generate(context.Background(), qc, clienter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// withSystemXDG substitutes whether /etc/xdg is a directory for one test.
+func withSystemXDG(t *testing.T, present bool) {
+	saved := systemXDGDir
+	systemXDGDir = func() bool { return present }
+	t.Cleanup(func() { systemXDGDir = saved })
+}
+
+// onPath constrains project_path to each of paths.
+func onPath(paths ...string) table.QueryContext {
+	var constraints []table.Constraint
+	for _, path := range paths {
+		constraints = append(constraints, table.Constraint{Operator: table.OperatorEquals, Expression: path})
+	}
+	return table.QueryContext{Constraints: map[string]table.ConstraintList{
+		"project_path": {Constraints: constraints}}}
+}
+
+// claudeList records projects in Claude Code's project list.
+func claudeList(t testing.TB, home string, projects ...string) {
+	t.Helper()
+	var entries []string
+	for _, project := range projects {
+		entries = append(entries, strconv.Quote(project)+`:{}`)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strings.Join(entries, ",")+`}}`)
+}
+
+// projectWith writes files in a recorded project and returns the home and the project.
+func projectWith(t *testing.T, files map[string]string) (home, project string) {
+	t.Helper()
+	home = filepath.Join(t.TempDir(), "alice")
+	project = filepath.Join(home, "site")
+	for name, content := range files {
+		testutil.WriteFile(t, filepath.Join(project, filepath.FromSlash(name)), content)
+	}
+	claudeList(t, home, project)
+	return home, project
+}
+
+// packages returns "<name>@<version> <source_file> plugin=<composer_plugin>/<plugin_allowed>" for
+// each package row.
+func packages(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["package_name"] != "" {
+			out = append(out, r["package_name"]+"@"+r["version"]+" "+r["source_file"]+" plugin="+
+				r["composer_plugin"]+"/"+r["plugin_allowed"]+" complete="+r["scan_complete"])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// warnings returns each row's warning.
+func warnings(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			out = append(out, r["warning"])
+		}
+	}
+	return out
+}
+
+// hasWarning reports whether a row's warning starts with prefix, a file name and a sentence.
+func hasWarning(rows []map[string]string, file string, code warnCode) bool {
+	want := warnSentences[code]
+	if file != "" {
+		want = file + ": " + want
+	}
+	for _, got := range warnings(rows) {
+		if strings.HasPrefix(got, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// lockWith is a composer.lock with the given package entries in packages.
+func lockWith(entries ...string) string {
+	return `{"content-hash":"0f","packages":[` + strings.Join(entries, ",") +
+		`],"packages-dev":[],"plugin-api-version":"2.6.0"}`
+}
+
+// installedWith is a Composer 2 install record with the given entries, the dev ones named.
+func installedWith(devNames []string, entries ...string) string {
+	quoted := make([]string, 0, len(devNames))
+	for _, name := range devNames {
+		quoted = append(quoted, strconv.Quote(name))
+	}
+	return `{"packages":[` + strings.Join(entries, ",") + `],"dev":true,"dev-package-names":[` +
+		strings.Join(quoted, ",") + `]}`
+}
+
+const (
+	refA = "12fb2dfe5e16183de69e784a7b84046c43d97e8e"
+	refB = "3d37e8597c2290c095433b4260563986f857a274"
+	// installersEntry is a plugin as Packagist writes it, with an empty shasum.
+	installersEntry = `{"name":"composer/installers","version":"v2.3.0","type":"composer-plugin",` +
+		`"source":{"type":"git","url":"https://github.com/composer/installers.git","reference":"` + refA + `"},` +
+		`"dist":{"type":"zip","url":"https://api.github.com/repos/composer/installers/zipball/` + refA +
+		`","reference":"` + refA + `","shasum":""}}`
+	monologEntry = `{"name":"monolog/monolog","version":"3.9.0","type":"library",` +
+		`"source":{"type":"git","url":"https://github.com/Seldaek/monolog.git","reference":"` + refB + `"},` +
+		`"dist":{"type":"zip","url":"https://api.github.com/repos/Seldaek/monolog/zipball/` + refB +
+		`","reference":"` + refB + `","shasum":"0123456789abcdef0123456789abcdef01234567"}}`
+	allowInstallers = `{"config":{"allow-plugins":{"composer/installers":true}}}`
+)
+
+// TestListsAProjectsLockAndInstallRecord: a recorded project lists the lock file's packages and
+// the install record's, each with every column, and a plugin the project allows reads 1.
+func TestListsAProjectsLockAndInstallRecord(t *testing.T) {
+	home, project := projectWith(t, map[string]string{
+		manifestFile:         allowInstallers,
+		lockFile:             lockWith(installersEntry, monologEntry),
+		installedDefaultFile: installedWith([]string{"monolog/monolog"}, installersEntry, monologEntry),
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 0 {
+		t.Fatalf("warnings = %v", got)
+	}
+	want := []string{
+		"composer/installers@v2.3.0 composer.lock plugin=1/1 complete=1",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=1",
+		"monolog/monolog@3.9.0 vendor/composer/installed.json plugin=0/ complete=1",
+	}
+	if got := packages(rows); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("packages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, r := range rows {
+		if len(r) != len(PHPPackagesColumns()) {
+			t.Errorf("a row has %d columns, the schema %d", len(r), len(PHPPackagesColumns()))
+		}
+		if r["package_name"] == "composer/installers" && r["source"] == sourceLockfile {
+			for column, value := range map[string]string{
+				"package_type": "composer-plugin", "relationship": "", "dependency_type": "prod",
+				"plugin_api_version": "2.6.0", "resolved_kind": "remote",
+				"resolved_host": "api.github.com", "reference": refA, "checksum_recorded": "0",
+				"checksum": "", "phar_sha256": "", "project_path": project, "user": "alice",
+				"uid": wantUID,
+			} {
+				if r[column] != value {
+					t.Errorf("%s = %q, want %q", column, r[column], value)
+				}
+			}
+		}
+		if r["package_name"] == "monolog/monolog" && r["source"] == sourceInstalled {
+			if r["dependency_type"] != "dev" || r["checksum_recorded"] != "1" ||
+				r["checksum"] != "0123456789abcdef0123456789abcdef01234567" {
+				t.Errorf("installed monolog = %v", r)
+			}
+		}
+	}
+}
+
+// TestPluginAllowedFollowsTheMergedSettings: the Composer home's config.json is merged under the
+// project's composer.json as Config::merge does, and each case reads the plugin_allowed Composer
+// decides.
+func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		home, project string
+		want          string
+	}{
+		"neither sets it":              {"", `{}`, ""},
+		"an empty object is unset":     {"", `{"config":{"allow-plugins":{}}}`, ""},
+		"the project allows":           {"", allowInstallers, "1"},
+		"the project denies":           {"", `{"config":{"allow-plugins":{"composer/*":false}}}`, "0"},
+		"no pattern matches":           {"", `{"config":{"allow-plugins":{"other/x":true}}}`, "0"},
+		"case is ignored":              {"", `{"config":{"allow-plugins":{"Composer/Install*":true}}}`, "1"},
+		"the home allows":              {`{"config":{"allow-plugins":{"composer/installers":true}}}`, `{}`, "1"},
+		"the project's pattern first":  {`{"config":{"allow-plugins":{"composer/*":true}}}`, `{"config":{"allow-plugins":{"composer/installers":false}}}`, "0"},
+		"the home's pattern after":     {`{"config":{"allow-plugins":{"composer/*":true}}}`, `{"config":{"allow-plugins":{"other/x":false}}}`, "1"},
+		"the project's true wins":      {`{"config":{"allow-plugins":false}}`, `{"config":{"allow-plugins":true}}`, "1"},
+		"the home's false is replaced": {`{"config":{"allow-plugins":false}}`, `{"config":{"allow-plugins":{"other/x":true}}}`, "0"},
+		"a repeated key keeps its last": {"", `{"config":{"allow-plugins":{"composer/installers":true,` +
+			`"composer/installers":false}}}`, "0"},
+		"an unknown home decided by the project": {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, allowInstallers, "1"},
+		"an unknown home undecided":              {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
+				lockFile: lockWith(installersEntry)})
+			if testCase.home != "" {
+				testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile), testCase.home)
+			}
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			var got []string
+			for _, r := range rows {
+				if r["package_name"] == "composer/installers" {
+					got = append(got, r["plugin_allowed"])
+				}
+			}
+			if len(got) != 1 || got[0] != testCase.want {
+				t.Errorf("plugin_allowed = %v, want %q; rows %v", got, testCase.want, rows)
+			}
+		})
+	}
+}
+
+// TestAnUnusableSettingsFileIsReported: a home config.json Composer would read differently makes
+// plugin_allowed NULL, counted in the lock file's values_dropped, with php_settings_unusable about
+// config.json, and the lock file's rows incomplete.
+func TestAnUnusableSettingsFileIsReported(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lockWith(installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile),
+		`{"config":{"allow-plugins":["composer/installers"]}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" {
+		t.Errorf("packages = %v", got)
+	}
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, lockFile, warnValuesDropped) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
+// TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
+// config.json moves the install record, an absolute or `..` one is withheld with
+// php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the
+// project sets its own.
+func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
+	record := installedWith(nil, monologEntry)
+	for name, testCase := range map[string]struct {
+		home, project, recordAt string
+		wantFile                string
+		wantUnread              bool
+	}{
+		"the default":        {"", `{}`, "vendor", installedDefaultFile, false},
+		"the project's":      {"", `{"config":{"vendor-dir":"lib/deps/"}}`, "lib/deps", installedOtherFile, false},
+		"the home's":         {`{"config":{"vendor-dir":"deps"}}`, `{}`, "deps", installedOtherFile, false},
+		"the project wins":   {`{"config":{"vendor-dir":"deps"}}`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false},
+		"an absolute path":   {"", `{"config":{"vendor-dir":"/opt/vendor"}}`, "vendor", "", true},
+		"a parent":           {"", `{"config":{"vendor-dir":"../vendor"}}`, "vendor", "", true},
+		"a reference":        {"", `{"config":{"vendor-dir":"{$home}/v"}}`, "vendor", "", true},
+		"an unparsable home": {`{"config":`, `{}`, "vendor", "", true},
+		"a home overridden":  {`{"config":`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
+				testCase.recordAt + "/composer/installed.json": record})
+			if testCase.home != "" {
+				testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile), testCase.home)
+			}
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			got := packages(rows)
+			switch {
+			case testCase.wantUnread:
+				if len(got) != 0 || !hasWarning(rows, installedOtherFile, warnVendorDirUnread) {
+					t.Errorf("packages %v, warnings %v, want the record unread", got, warnings(rows))
+				}
+			case len(got) != 1 || !strings.Contains(got[0], " "+testCase.wantFile+" ") ||
+				!strings.HasSuffix(got[0], "complete=1"):
+				t.Errorf("packages = %v, warnings %v, want one complete row from %s", got,
+					warnings(rows), testCase.wantFile)
+			}
+		})
+	}
+}
+
+// TestALockWithoutComposerJSONIsNotSelected: Composer reads composer.lock only beside a
+// composer.json, so a lock file alone is listed incomplete with php_lockfile_not_selected.
+func TestALockWithoutComposerJSONIsNotSelected(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{lockFile: lockWith(monologEntry)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.HasSuffix(got[0], "complete=0") {
+		t.Errorf("packages = %v", got)
+	}
+	if !hasWarning(rows, lockFile, warnLockfileNotSelected) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
+// TestAMalformedLockListsNothing: a lock file Composer refuses lists nothing and is reported,
+// and the project's install record is still listed.
+func TestAMalformedLockListsNothing(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`,
+		lockFile:             `{"packages":[{"version":"1.0.0"}]}`,
+		installedDefaultFile: installedWith(nil, monologEntry)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], installedDefaultFile) {
+		t.Errorf("packages = %v", got)
+	}
+	if !hasWarning(rows, lockFile, warnLockfileMalformed) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
+// TestACommittedPharIsHashed: a composer.phar at the root is a phar row with its SHA-256, and is
+// never parsed.
+func TestACommittedPharIsHashed(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{pharFile: "#!/usr/bin/env php\n<?php"})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var phar []map[string]string
+	for _, r := range rows {
+		if r["source"] == sourcePhar {
+			phar = append(phar, r)
+		}
+	}
+	digest := sha256.Sum256([]byte("#!/usr/bin/env php\n<?php"))
+	if len(phar) != 1 || phar[0]["phar_sha256"] != hex.EncodeToString(digest[:]) ||
+		phar[0]["scan_complete"] != "1" || phar[0]["composer_plugin"] != "" ||
+		phar[0]["package_name"] != "" || phar[0]["source_file"] != pharFile {
+		t.Errorf("phar rows = %v", phar)
+	}
+}
+
+// TestGlobalRowsComeFromEachComposerHome: the global install in a Composer home is listed with the
+// home as project_path, merged from its config.json and composer.json, and a global plugin with no
+// composer.json in the home reads 0, as Composer creates no global install without one.
+func TestGlobalRowsComeFromEachComposerHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	claudeList(t, home)
+	composerHome := filepath.Join(home, ".composer")
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] !=
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1" {
+		t.Fatalf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	for _, r := range rows {
+		if r["package_name"] != "" && (r["project_path"] != composerHome || r["source"] != sourceInstalled) {
+			t.Errorf("global row = %v", r)
+		}
+	}
+	if err := os.Remove(filepath.Join(composerHome, manifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/0") {
+		t.Errorf("without composer.json: packages = %v", got)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), onPath(filepath.Join(home, "elsewhere")))
+	if got := packages(rows); len(got) != 0 {
+		t.Errorf("a project_path naming another directory listed %v", got)
+	}
+}
+
+// TestAnUndecidedComposerHomeIsReported: with .config/composer and no /etc/xdg, which home
+// Composer uses depends on its environment: both are listed with php_composer_home_undecided, and
+// a setting that differs between them is not reported for the projects.
+func TestAnUndecidedComposerHomeIsReported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lockWith(installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, ".config", "composer", homeConfigFile),
+		`{"config":{"allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile), `{}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") {
+		t.Errorf("packages = %v", got)
+	}
+	if !hasWarning(rows, homeConfigFile, warnHomeUndecided) || !hasWarning(rows, "", warnHomeUndecided) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+	withSystemXDG(t, true)
+	found, err := generate(context.Background(), table.QueryContext{}, roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packages(found); len(got) != 1 || !strings.Contains(got[0], "plugin=1/1 complete=1") {
+		t.Errorf("with /etc/xdg: packages = %v", got)
+	}
+}
+
+// TestACraftedValueNeverReachesAColumn: a credential in a URL, an unmodeled source type and values
+// outside their grammar are dropped and counted, and the package is still listed.
+func TestACraftedValueNeverReachesAColumn(t *testing.T) {
+	token := "ghp_" + strings.Repeat("A1b2", 9)
+	entries := []string{
+		`{"name":"corp/private","version":"1.0.0","dist":{"type":"zip","url":"https://user:` + token +
+			`@repo.corp.example.com/dist.zip?token=` + token + `"}}`,
+		`{"name":"corp/hg","version":"1.0.0","source":{"type":"hg","url":"https://hg.example.com/r","reference":"tip"}}`,
+		`{"name":"corp/typed","version":"1.0.0","type":"Bad Type","dist":{"type":"zip","url":"https://h.example.com/a.zip","shasum":"XYZ"}}`,
+		`{"name":"corp/badversion","version":"not a version"}`,
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lockWith(entries...)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	for _, r := range rows {
+		for column, value := range r {
+			if strings.Contains(value, token) || strings.Contains(value, "user") && column != "warning" {
+				t.Errorf("%s = %q contains the credential", column, value)
+			}
+		}
+		switch r["package_name"] {
+		case "corp/private":
+			if r["resolved_host"] != "repo.corp.example.com" || r["resolved_kind"] != "remote" {
+				t.Errorf("private row = %v", r)
+			}
+		case "corp/hg":
+			if r["resolved_kind"] != "" || r["resolved_host"] != "" || r["reference"] != "" {
+				t.Errorf("hg row = %v", r)
+			}
+		case "corp/typed":
+			if r["package_type"] != "" || r["composer_plugin"] != "" || r["checksum_recorded"] != "1" ||
+				r["checksum"] != "" {
+				t.Errorf("typed row = %v", r)
+			}
+		}
+	}
+	if len(packages(rows)) != 3 || !hasWarning(rows, lockFile, warnEntriesDropped) ||
+		!hasWarning(rows, lockFile, warnValuesDropped) {
+		t.Errorf("packages %v, warnings %v", packages(rows), warnings(rows))
+	}
+}
+
+// TestEveryWarningHasASentence: each code this table reports renders from the catalog.
+func TestEveryWarningHasASentence(t *testing.T) {
+	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
+		warnInstalledMalformed, warnLockfileNotSelected, warnSettingsUnusable, warnVendorDirUnread,
+		warnHomeUndecided, warnHomeUnread, warnHomeUndetermined, warnEntriesDropped,
+		warnValuesDropped, warnEntriesTruncated, projectscan.WarnSourceLinkRefused} {
+		if warnSentences[code] == "" {
+			t.Errorf("%s has no sentence", code)
+		}
+	}
+}
+
+// TestExampleOutput shows a plugin row as the table reports it, with placeholder paths, for the
+// README and the issue.
+func TestExampleOutput(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{manifestFile: allowInstallers,
+		lockFile: lockWith(installersEntry), installedDefaultFile: installedWith(nil, installersEntry)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	for _, r := range rows {
+		if r["composer_plugin"] == "1" {
+			t.Logf("%s %s %s %s %s %s %s %s", r["package_name"], r["version"], r["source"],
+				r["resolved_host"], r["composer_plugin"], r["plugin_allowed"], r["reference"],
+				r["scan_complete"])
+		}
+	}
+}
+
+// TestRealProjectsThroughTheTable: Serendipity's composer.json names `bundled-libs` as its
+// vendor-dir, so its install record is read there, and symfony/demo's allow-plugins allows both
+// plugins its lock file pins.
+func TestRealProjectsThroughTheTable(t *testing.T) {
+	copyFixture := func(project, fixture string) {
+		root := filepath.Join("testdata", "real", fixture)
+		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || entry.Name() == "COPIED_FROM.md" {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			testutil.WriteFile(t, filepath.Join(project, rel), string(data))
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	blog, demo := filepath.Join(home, "blog"), filepath.Join(home, "demo")
+	copyFixture(blog, filepath.Join("composer-2.6", "serendipity"))
+	copyFixture(demo, filepath.Join("composer-2.9", "symfony-demo"))
+	claudeList(t, home, blog, demo)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 0 {
+		t.Fatalf("warnings = %v", got)
+	}
+	counts := map[string]int{}
+	for _, r := range rows {
+		counts[r["project_path"]+" "+r["source_file"]]++
+		if r["scan_complete"] != "1" {
+			t.Errorf("incomplete row %v", r)
+		}
+		if r["composer_plugin"] == "1" && r["plugin_allowed"] != "1" {
+			t.Errorf("plugin row %v", r)
+		}
+	}
+	want := map[string]int{blog + " " + lockFile: 11, blog + " " + installedOtherFile: 11,
+		demo + " " + lockFile: 154}
+	if len(counts) != len(want) {
+		t.Errorf("counts = %v, want %v", counts, want)
+	}
+	for key, count := range want {
+		if counts[key] != count {
+			t.Errorf("%s: %d rows, want %d", key, counts[key], count)
+		}
+	}
+}
+
+// TestAFileOwnedByAnotherAccountIsRefused: an install record read under an account whose roster
+// identity does not own it is refused with project_read_refused, as a project's source file is.
+func TestAFileOwnedByAnotherAccountIsRefused(t *testing.T) {
+	home, project := projectWith(t, map[string]string{manifestFile: `{}`,
+		installedDefaultFile: installedWith(nil, monologEntry)})
+	if testutil.PrivilegedOwner(filepath.Join(project, filepath.FromSlash(installedDefaultFile))) {
+		t.Skip("a privileged account owns the fixture, and a privileged owner passes the check")
+	}
+	mine, sid := testutil.Account()
+	uid, uuid := "1001", "S-1-5-21-1-2-3-1001"
+	if sid == "" {
+		number, err := strconv.Atoi(mine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid, uuid = strconv.Itoa(number+1), ""
+	}
+	notOwner := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {
+		{"uid": uid, "uuid": uuid, "username": "alice", "directory": home, "shell": "/bin/zsh"}}}}
+	rows := run(t, notOwner, onPath(project))
+	if got := packages(rows); len(got) != 0 {
+		t.Errorf("packages were listed from another account's files: %v", got)
+	}
+	if !hasWarning(rows, manifestFile, projectscan.WarnProjectRefused) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}

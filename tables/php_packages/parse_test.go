@@ -1,0 +1,320 @@
+package php_packages
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestPHPJSONValidity: json_decode refuses invalid UTF-8, an unpaired surrogate escape and nesting
+// past 512, all of which Go's json.Valid accepts or does not check.
+func TestPHPJSONValidity(t *testing.T) {
+	for document, want := range map[string]bool{
+		`{"a":"b"}`:        true,
+		`{"a":"😀"}`:        true,
+		`{"a":"é"}`:        true,
+		`{"a":"\ud83d"}`:   false,
+		`{"a":"\ude00"}`:   false,
+		`{"a":"\ud83dA"}`:  false,
+		"{\"a\":\"\xff\"}": false,
+		"\xef\xbb\xbf{}":   false,
+		``:                 false,
+		strings.Repeat("[", 512) + strings.Repeat("]", 512): true,
+		strings.Repeat("[", 513) + strings.Repeat("]", 513): false,
+		`{"a":"\\ud83d"}`: true,
+	} {
+		if got := phpJSONValid([]byte(document)); got != want {
+			t.Errorf("phpJSONValid(%.40q) = %v, want %v", document, got, want)
+		}
+	}
+}
+
+// TestGlobMatch: a pattern matches the whole name, ASCII case ignored, with `*` as any run.
+func TestGlobMatch(t *testing.T) {
+	for _, testCase := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"composer/installers", "composer/installers", true},
+		{"composer/installers", "composer/installers-x", false},
+		{"composer/*", "composer/installers", true},
+		{"*", "a/b", true},
+		{"*/*-plugin", "corp/build-plugin", true},
+		{"*/*-plugin", "corp/build-plugins", false},
+		{"a*b*c", "abbc", true},
+		{"a*b*c", "acb", false},
+		{"COMPOSER/*", "composer/x", true},
+		{"composer.installers", "composerXinstallers", false},
+	} {
+		if got := globMatch(testCase.pattern, testCase.name); got != testCase.want {
+			t.Errorf("globMatch(%q, %q) = %v", testCase.pattern, testCase.name, got)
+		}
+	}
+}
+
+// TestReadSettings: the two values are read with exact keys, and a form outside the schema is
+// unknown.
+func TestReadSettings(t *testing.T) {
+	for document, want := range map[string]settingsLayer{
+		`{}`:                                      {},
+		`{"config":{}}`:                           {},
+		`{"config":[]}`:                           {},
+		`{"Config":{"vendor-dir":"x"}}`:           {},
+		`{"config":{"Vendor-Dir":"x"}}`:           {},
+		`{"config":{"vendor-dir":"x"}}`:           {vendor: vendorLayer{state: layerSet, value: "x"}},
+		`{"config":{"vendor-dir":5}}`:             {vendor: vendorLayer{state: layerUnknown}},
+		`{"config":{"vendor-dir":null}}`:          {vendor: vendorLayer{state: layerUnknown}},
+		`{"config":{"allow-plugins":true}}`:       {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+		`{"config":{"allow-plugins":[]}}`:         {allow: allowLayer{state: layerSet}},
+		`{"config":{"allow-plugins":{"0":true}}}`: {allow: allowLayer{state: layerUnknown}},
+		`{"config":{"allow-plugins":{"a/b":1}}}`:  {allow: allowLayer{state: layerUnknown}},
+		`{"config":{"allow-plugins":{"a/b":true,"c/*":false,"a/b":false}}}`: {allow: allowLayer{
+			state: layerSet, rules: []allowRule{{"a/b", false}, {"c/*", false}}}},
+		`{"config":"x"}`: unknownLayer,
+	} {
+		if got := readSettings([]byte(document)); !reflect.DeepEqual(got, want) {
+			t.Errorf("readSettings(%s) = %+v, want %+v", document, got, want)
+		}
+	}
+	if got := readSettings([]byte(`[]`)); !got.unparsed {
+		t.Errorf("a list is %+v, want unparsed", got)
+	}
+}
+
+// TestMergeSettings: array_merge(project, home, project) keeps the project's order and values and
+// appends the home's other patterns.
+func TestMergeSettings(t *testing.T) {
+	home := readSettings([]byte(`{"config":{"allow-plugins":{"b/*":true,"a/a":true},"vendor-dir":"h"}}`))
+	project := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":false,"c/c":true}}}`))
+	got := mergeSettings(home, homeConfigFile, project, manifestFile)
+	want := []allowRule{{"a/a", false}, {"c/c", true}, {"b/*", true}}
+	if !reflect.DeepEqual(got.allow.rules, want) || got.vendor.value != "h" || got.vendorSetBy != homeConfigFile {
+		t.Errorf("merged = %+v", got)
+	}
+}
+
+// TestVendorDirRel: only a relative path of plain components is followed.
+func TestVendorDirRel(t *testing.T) {
+	for value, want := range map[string]string{
+		"vendor": "vendor", "vendor/": "vendor", "lib/deps": "lib/deps", "bundled-libs": "bundled-libs",
+		"/abs": "", "../up": "", "a/../b": "", "./vendor": "", "~/v": "", "$HOME/v": "", "%APPDATA%": "",
+		"{$home}/v": "", "": "", "/": "", "a//b": "", `a\b`: "",
+	} {
+		got, ok := vendorDirRel(value)
+		if got != want || ok != (want != "") {
+			t.Errorf("vendorDirRel(%q) = %q, %v", value, got, ok)
+		}
+	}
+}
+
+// TestVersionGrammar: the reported forms are ones composer/semver normalizes.
+func TestVersionGrammar(t *testing.T) {
+	for _, version := range []string{"1.0.0", "v6.4.3", "1.2", "1.0.0-beta1", "2.0.0-RC2",
+		"1.2.3-p1", "1.0.0.0", "2.x-dev", "1.0.x-dev", "dev-main", "dev-full/stable", "1.0.0-dev"} {
+		if !validVersion(version) {
+			t.Errorf("%q is not reported", version)
+		}
+	}
+	for _, version := range []string{"", "latest", "1.0.0 as 2.0.0", "dev-", "1.0.0+build",
+		"123456.0", "1.0.0@dev", " 1.0.0"} {
+		if validVersion(version) {
+			t.Errorf("%q is reported", version)
+		}
+	}
+}
+
+// TestParseLockRefusesWhatComposerRefuses: each refusal cites the 2.11.4 reader, and a file
+// Composer reads in a form this table does not model is unsupported.
+func TestParseLockRefusesWhatComposerRefuses(t *testing.T) {
+	entry := `{"name":"a/b","version":"1.0.0"}`
+	for name, testCase := range map[string]struct {
+		document               string
+		malformed, unsupported bool
+		entries                int
+	}{
+		"valid":                   {`{"packages":[` + entry + `]}`, false, false, 1},
+		"no packages":             {`{"packages-dev":[]}`, true, false, 0},
+		"null packages":           {`{"packages":null}`, true, false, 0},
+		"a list at the top":       {`[` + entry + `]`, true, false, 0},
+		"no name":                 {`{"packages":[{"version":"1.0.0"}]}`, true, false, 0},
+		"no version":              {`{"packages":[{"name":"a/b"}]}`, true, false, 0},
+		"an array version":        {`{"packages":[{"name":"a/b","version":[]}]}`, true, false, 0},
+		"a source without url":    {`{"packages":[{"name":"a/b","version":"1","source":{"type":"git","reference":"x"}}]}`, true, false, 0},
+		"a dist without type":     {`{"packages":[{"name":"a/b","version":"1","dist":{"url":"x"}}]}`, true, false, 0},
+		"a string source":         {`{"packages":[{"name":"a/b","version":"1","source":"x"}]}`, true, false, 0},
+		"a null source":           {`{"packages":[{"name":"a/b","version":"1","source":null}]}`, false, false, 1},
+		"an entry that is a list": {`{"packages":[["a/b"]]}`, true, false, 0},
+		"a keyed object":          {`{"packages":{"x":` + entry + `}}`, true, false, 0},
+		"a zero-keyed object":     {`{"packages":{"0":` + entry + `}}`, false, true, 0},
+		"false packages":          {`{"packages":false}`, false, true, 0},
+		"an object packages-dev":  {`{"packages":[],"packages-dev":{"x":1}}`, false, true, 0},
+		"an empty object":         {`{"packages":{}}`, false, false, 0},
+		"a numeric version":       {`{"packages":[{"name":"a/b","version":1}]}`, false, false, 0},
+		"not JSON":                {`{"packages":[`, true, false, 0},
+	} {
+		got := parseLock([]byte(testCase.document))
+		if got.Malformed != testCase.malformed || got.Unsupported != testCase.unsupported ||
+			len(got.Entries) != testCase.entries {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// TestParseLockReadsAContentHashConflict: the one merge conflict parseJson resolves is read.
+func TestParseLockReadsAContentHashConflict(t *testing.T) {
+	document := "{\n<<<<<<< HEAD\n    \"content-hash\": \"aa\",\n=======\n    \"content-hash\": \"bb\",\n" +
+		">>>>>>> branch\n    \"packages\": [{\"name\":\"a/b\",\"version\":\"1.0.0\"}]\n}\n"
+	if got := parseLock([]byte(document)); got.Malformed || len(got.Entries) != 1 {
+		t.Errorf("conflict = %+v", got)
+	}
+	other := strings.Replace(document, `"content-hash": "bb"`, `"packages-dev": []`, 1)
+	if got := parseLock([]byte(other)); !got.Malformed {
+		t.Errorf("a conflict on another line = %+v, want malformed", got)
+	}
+}
+
+// TestParseInstalledForms: Composer 2's object, Composer 1's list and an object of packages are
+// read, and dev-package-names gives dependency_type.
+func TestParseInstalledForms(t *testing.T) {
+	entry := `{"name":"A/B","version":"1.0.0"}`
+	for name, testCase := range map[string]struct {
+		document  string
+		malformed bool
+		depType   string
+	}{
+		"composer 2":                 {`{"packages":[` + entry + `],"dev-package-names":["a/b"]}`, false, "dev"},
+		"composer 2 prod":            {`{"packages":[` + entry + `],"dev-package-names":[]}`, false, "prod"},
+		"composer 1":                 {`[` + entry + `]`, false, ""},
+		"keyed packages":             {`{"packages":{"x":` + entry + `}}`, false, ""},
+		"an object without packages": {`{"x":` + entry + `}`, false, ""},
+		"a scalar member":            {`{"dev":true}`, true, ""},
+		"string packages":            {`{"packages":"x"}`, true, ""},
+		"string dev names":           {`{"packages":[],"dev-package-names":"x"}`, true, ""},
+		"a scalar":                   {`5`, true, ""},
+	} {
+		got := parseInstalled([]byte(testCase.document), installedDefaultFile)
+		if got.Malformed != testCase.malformed {
+			t.Errorf("%s: %+v", name, got)
+			continue
+		}
+		if !got.Malformed && len(got.Entries) == 1 && got.Entries[0].DependencyType != testCase.depType {
+			t.Errorf("%s: dependency type %q", name, got.Entries[0].DependencyType)
+		}
+	}
+}
+
+// TestLocate: kinds and hosts for each location form.
+func TestLocate(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		entry      string
+		kind, host string
+		clean      bool
+	}{
+		"a dist url":    {`"dist":{"type":"zip","url":"https://api.github.com/x.zip"}`, "remote", "api.github.com", true},
+		"a path dist":   {`"dist":{"type":"path","url":"../pkg"}`, "local", "", true},
+		"an artifact":   {`"dist":{"type":"zip","url":"artifacts/x.zip"}`, "local", "", true},
+		"a git source":  {`"source":{"type":"git","url":"git@github.com:a/b.git","reference":"` + refA + `"}`, "git", "github.com", true},
+		"an ssh source": {`"source":{"type":"git","url":"ssh://git@git.corp.example.com:2222/a.git","reference":"` + refA + `"}`, "git", "git.corp.example.com:2222", true},
+		"an svn source": {`"source":{"type":"svn","url":"https://svn.example.com/r","reference":"1"}`, "", "", false},
+		"an ftp dist":   {`"dist":{"type":"zip","url":"ftp://h.example.com/x.zip"}`, "", "", false},
+		"no location":   {`"type":"metapackage"`, "", "", true},
+		"an IP host":    {`"dist":{"type":"zip","url":"http://10.0.0.1:8080/x.zip"}`, "remote", "10.0.0.1:8080", true},
+		"a short IP":    {`"dist":{"type":"zip","url":"http://10.1/x.zip"}`, "remote", "", false},
+	} {
+		var result parseResult
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0",`+testCase.entry+`}`), &result)
+		if !listed || malformed || entry.Kind != testCase.kind || entry.Host != testCase.host ||
+			(result.DroppedValues == 0) != testCase.clean {
+			t.Errorf("%s: %+v, dropped %d", name, entry, result.DroppedValues)
+		}
+	}
+}
+
+// TestParseBoundsAllocations: a lock file at the size cap of tiny entries is read within the
+// entry cap and its allocations stay in proportion to the file.
+func TestParseBoundsAllocations(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
+	entry := `{"name":"a/b","version":"1.0.0"},`
+	count := maxLockfileSize / len(entry)
+	document := []byte(`{"packages":[` + strings.TrimSuffix(strings.Repeat(entry, count), ",") + `]}`)
+	var result parseResult
+	allocated := testing.AllocsPerRun(1, func() { result = parseLock(document) })
+	if !result.Truncated || len(result.Entries) != maxEntriesPerFile {
+		t.Errorf("entries = %d, truncated %v", len(result.Entries), result.Truncated)
+	}
+	if allocated > 10*maxEntriesPerFile {
+		t.Errorf("allocations = %.0f", allocated)
+	}
+	var patterns strings.Builder
+	for index := range 100000 {
+		patterns.WriteString(`"a/` + strconv.Itoa(index) + `":true,`)
+	}
+	settings := []byte(`{"config":{"allow-plugins":{` + patterns.String() + `"b":true}}}`)
+	if got := readSettings(settings); got.allow.state != layerUnknown {
+		t.Errorf("a file past the pattern cap = %+v", got.allow)
+	}
+}
+
+// TestRealFixtures: each fixture from a public repository is read as Composer reads it.
+func TestRealFixtures(t *testing.T) {
+	read := func(path string) []byte {
+		data, err := os.ReadFile(filepath.Join("testdata", "real", filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for path, testCase := range map[string]struct {
+		prod, dev int
+		api       string
+		plugins   []string
+	}{
+		"composer-2.9/symfony-demo/composer.lock": {101, 53, "2.9.0", []string{"symfony/flex", "symfony/runtime"}},
+		"composer-2.11/composer/composer.lock":    {30, 6, "2.11.0", nil},
+		"composer-1.10/composer/composer.lock":    {15, 8, "1.1.0", nil},
+		"composer-2.6/serendipity/composer.lock":  {11, 0, "2.6.0", nil},
+	} {
+		result := parseLock(read(path))
+		prod, dev := 0, 0
+		var plugins []string
+		for _, entry := range result.Entries {
+			if entry.DependencyType == dependencyDev {
+				dev++
+			} else {
+				prod++
+			}
+			if entry.PluginAPIVersion != testCase.api || entry.Reference == "" || entry.Kind == "" {
+				t.Errorf("%s: %+v", path, entry)
+			}
+			if entry.plugin() == "1" {
+				plugins = append(plugins, entry.Name)
+			}
+		}
+		if result.Malformed || result.Dropped+result.DroppedValues > 0 || prod != testCase.prod ||
+			dev != testCase.dev || !reflect.DeepEqual(plugins, testCase.plugins) {
+			t.Errorf("%s: prod %d dev %d plugins %v, result %+v", path, prod, dev, plugins,
+				result.Malformed || result.Dropped+result.DroppedValues > 0)
+		}
+	}
+	installed := parseInstalled(read("composer-2.6/serendipity/bundled-libs/composer/installed.json"),
+		installedOtherFile)
+	if installed.Malformed || len(installed.Entries) != 11 || installed.Entries[0].DependencyType != "prod" {
+		t.Errorf("serendipity install record: %d entries, %+v", len(installed.Entries), installed.Malformed)
+	}
+	legacy := parseInstalled(read("composer-1/serendipity-htmlarea/installed.json"), installedDefaultFile)
+	if legacy.Malformed || len(legacy.Entries) != 1 || legacy.Entries[0].Version != "dev-full/stable" ||
+		legacy.Entries[0].DependencyType != "" {
+		t.Errorf("composer 1 install record: %+v", legacy)
+	}
+	for _, path := range []string{"composer-2.9/symfony-demo/composer.json",
+		"composer-2.6/serendipity/composer.json"} {
+		if layer := readSettings(read(path)); layer.allow.state != layerSet || len(layer.allow.rules) == 0 {
+			t.Errorf("%s: %+v", path, layer)
+		}
+	}
+}
