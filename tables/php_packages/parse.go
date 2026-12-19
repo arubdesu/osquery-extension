@@ -511,7 +511,8 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	skipDist := typeOK && (distType == "" ||
 		distType == "0" && sourceType != "" && sourceType != "0")
 	if dist[0] != nil && !skipDist {
-		entry.ByPreference = source[0] != nil
+		// getAvailableSources lists the source only when its type is truthy.
+		entry.ByPreference = sourceType != "" && sourceType != "0"
 		location, urlOK := jsonString(dist[1])
 		if !typeOK || !urlOK || location == "" || !distDownloader(distType) {
 			return false

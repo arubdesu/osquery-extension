@@ -282,16 +282,18 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 		home, project string
 		withheld      bool
 	}{
-		"unset":                   {"", `{}`, false},
-		"dist":                    {"", `{"config":{"preferred-install":"dist"}}`, false},
-		"a dist wildcard":         {"", `{"config":{"preferred-install":{"*":"dist"}}}`, false},
-		"source":                  {"", `{"config":{"preferred-install":"source"}}`, true},
-		"auto":                    {"", `{"config":{"preferred-install":"auto"}}`, true},
-		"a source pattern":        {"", `{"config":{"preferred-install":{"monolog/*":"source","*":"dist"}}}`, true},
-		"dist without a wildcard": {"", `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, true},
-		"the home's source":       {`{"config":{"preferred-install":"source"}}`, `{}`, true},
-		"the project replaces":    {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"*":"dist"}}}`, false},
-		"an object is not undone": {`{"config":{"preferred-install":{"x/*":"source"}}}`, `{"config":{"preferred-install":"dist"}}`, true},
+		"unset":                                {"", `{}`, false},
+		"dist":                                 {"", `{"config":{"preferred-install":"dist"}}`, false},
+		"a dist wildcard":                      {"", `{"config":{"preferred-install":{"*":"dist"}}}`, false},
+		"source":                               {"", `{"config":{"preferred-install":"source"}}`, true},
+		"auto":                                 {"", `{"config":{"preferred-install":"auto"}}`, true},
+		"a source pattern":                     {"", `{"config":{"preferred-install":{"monolog/*":"source","*":"dist"}}}`, true},
+		"dist without a wildcard":              {"", `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, false},
+		"dist patterns over the home's source": {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, true},
+		"dist patterns over the home's dist":   {`{"config":{"preferred-install":{"x/*":"dist"}}}`, `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, false},
+		"the home's source":                    {`{"config":{"preferred-install":"source"}}`, `{}`, true},
+		"the project replaces":                 {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"*":"dist"}}}`, false},
+		"an object is not undone":              {`{"config":{"preferred-install":{"x/*":"source"}}}`, `{"config":{"preferred-install":"dist"}}`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
@@ -322,6 +324,47 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 				t.Errorf("warnings = %v", warnings(rows))
 			}
 		})
+	}
+}
+
+// TestASourceWithAnEmptyTypeLeavesTheDist: a source whose type is empty is one
+// getAvailableSources does not list, so preferred-install does not withhold the dist.
+func TestASourceWithAnEmptyTypeLeavesTheDist(t *testing.T) {
+	entry := `{"name":"a/b","version":"1.0.0","dist":{"type":"zip","url":"https://dist.example.com/a.zip"},` +
+		`"source":{"type":"","url":"https://github.com/a/b.git","reference":"` + refA + `"}}`
+	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"preferred-install":"source"}}`,
+		lockFile: lockWith(entry)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	for _, r := range rows {
+		if r["package_name"] == "a/b" && (r["resolved_host"] != "dist.example.com" || r["scan_complete"] != "1") {
+			t.Errorf("row = %v", r)
+		}
+	}
+}
+
+// TestAnUndecidedHomeLeavesPreferredInstallToTheProject: when two undecided Composer homes give
+// different preferred-install values in modeled forms, a project's string `dist` replaces either,
+// so the dist's location is reported.
+func TestAnUndecidedHomeLeavesPreferredInstallToTheProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	for project, withheld := range map[string]bool{
+		`{"config":{"preferred-install":"dist"}}`:       false,
+		`{"config":{"preferred-install":{"*":"dist"}}}`: false,
+		`{}`: true,
+		`{"config":{"preferred-install":{"monolog/*":"dist"}}}`: true,
+	} {
+		home, _ := projectWith(t, map[string]string{manifestFile: project, lockFile: lockWith(monologEntry)})
+		withSystemXDG(t, false)
+		testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{"config":{"preferred-install":"source"}}`)
+		testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		for _, r := range rows {
+			if r["package_name"] == "monolog/monolog" && (r["resolved_host"] == "") != withheld {
+				t.Errorf("%s: row = %v", project, r)
+			}
+		}
 	}
 }
 

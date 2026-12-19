@@ -282,15 +282,20 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 	if layer.lock != effectiveLock(second.lock) {
 		layer.lock, differ = lockLayer{state: layerUnknown}, differ|settingLock
 	}
+	// An all-`dist` object without `*` merges over the default `dist` as `dist`.
 	effectivePrefer := func(prefer preferLayer) preferLayer {
-		if prefer.state == layerUnset {
+		if prefer.state == layerUnset || prefer.patterns {
 			return preferLayer{state: layerSet, value: "dist"}
 		}
 		return prefer
 	}
-	layer.prefer = effectivePrefer(first.prefer)
-	if layer.prefer != effectivePrefer(second.prefer) {
-		layer.prefer, differ = preferLayer{state: layerUnknown}, differ|settingPrefer
+	firstPrefer, secondPrefer := effectivePrefer(first.prefer), effectivePrefer(second.prefer)
+	layer.prefer = firstPrefer
+	if firstPrefer != secondPrefer {
+		// Two values in modeled forms are each replaced by a later string or `*` object.
+		replaceable := firstPrefer.state == layerSet && secondPrefer.state == layerSet && !layer.opaque
+		layer.prefer = preferLayer{state: layerUnknown, replaceable: replaceable}
+		differ |= settingPrefer
 	}
 	firstAllow, secondAllow := effectiveAllow(first.allow), effectiveAllow(second.allow)
 	layer.allow = firstAllow

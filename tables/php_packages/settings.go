@@ -57,6 +57,12 @@ type lockLayer struct {
 type preferLayer struct {
 	state layerState
 	value string
+	// patterns is set for an object of patterns whose values are all `dist` with no `*` pattern,
+	// which gives `dist` for every package only when the value it merges over does.
+	patterns bool
+	// replaceable is set on an unknown value two undecided Composer homes give in forms this table
+	// models, which a later string or `*` object replaces as it would replace either.
+	replaceable bool
 }
 
 // settingsLayer is what one settings file says about the four values.
@@ -203,9 +209,9 @@ func readConfig(config []byte) settingsLayer {
 }
 
 // readPreferredInstall reads a preferred-install value: a string, or an object of patterns whose
-// values are all `dist` with a `*` pattern, which DownloadManager::resolvePackageInstallPreference
-// reads as `dist` for every package, as the string `dist` is. Any other form, such as a pattern of
-// `source` or `auto`, is unknown.
+// values are all `dist`, which DownloadManager::resolvePackageInstallPreference reads as `dist`
+// for every package, as the string `dist` is, when it has a `*` pattern or merges over a value
+// that is `dist`. Any other form, such as a pattern of `source` or `auto`, is unknown.
 func readPreferredInstall(raw []byte) preferLayer {
 	if text, ok := jsonString(raw); ok {
 		return preferLayer{state: layerSet, value: text}
@@ -224,10 +230,7 @@ func readPreferredInstall(raw []byte) preferLayer {
 		}
 		wildcard = wildcard || entry.key == "*"
 	}
-	if !wildcard {
-		return preferLayer{state: layerUnknown}
-	}
-	return preferLayer{state: layerSet, value: "dist"}
+	return preferLayer{state: layerSet, value: "dist", patterns: !wildcard}
 }
 
 // phpIntegerKey matches a key json_decode stores in a PHP array as an integer, which array_merge
@@ -305,8 +308,10 @@ type merged struct {
 // Composer's defaults, `vendor-dir` = `vendor`, `allow-plugins` = an empty array, `lock` = true
 // and `preferred-install` = `dist`. vendor-dir and lock: a later value replaces an earlier one.
 // preferred-install: a later string replaces an earlier one, and once either is an object the two
-// are merged as arrays, the later `*` replacing the earlier, so a later value read as `dist`
-// gives `dist` and a value in a form not modeled leaves it unknown whatever follows. allow-plugins: when both are arrays, the result is
+// are merged as arrays, the later `*` replacing the earlier, so a later string or `*` object read
+// as `dist` gives `dist`, an all-`dist` object without `*` keeps an earlier `dist`, and a value in
+// a form not modeled leaves it unknown whatever follows, except an unknown two undecided homes
+// give in modeled forms, which a later string or `*` object replaces. allow-plugins: when both are arrays, the result is
 // array_merge(project, home, project), the project's patterns in its order with its values and
 // then the home's the project does not name, in the home's order. When either is a boolean, the
 // later value replaces the earlier. homeName and projectName are the source files of each layer,
@@ -325,9 +330,18 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 		name   string
 	}{{home.prefer, homeName}, {project.prefer, projectName}} {
 		switch {
-		case result.prefer.state == layerUnknown:
+		case result.prefer.state == layerUnknown && !result.prefer.replaceable:
+		case layer.prefer.state == layerSet && layer.prefer.patterns:
+			// Config::merge appends the patterns to the earlier value and moves its `*` last,
+			// so the earlier value decides every package the patterns do not name.
+			switch {
+			case result.prefer.state == layerUnknown:
+				result.prefer.replaceable = false
+			case result.prefer.value != "dist":
+				result.prefer, result.preferFrom = preferLayer{state: layerUnknown}, layer.name
+			}
 		case layer.prefer.state == layerSet:
-			result.prefer = layer.prefer
+			result.prefer, result.preferFrom = layer.prefer, ""
 		case layer.prefer.state == layerUnknown:
 			result.prefer, result.preferFrom = layer.prefer, layer.name
 		}
