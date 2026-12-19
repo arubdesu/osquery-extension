@@ -702,7 +702,7 @@ func TestParentDiagnosticKeepsToItsChildren(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(perUserDir, 0o755) })
 	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", extra, alice))
-	const unreadable = "Nix profiles directory, or a link in it, could not be read"
+	const unreadable = "Nix profiles directory could not be read"
 	var paths []string
 	for _, r := range rows {
 		if strings.Contains(r["warning"], unreadable) {
