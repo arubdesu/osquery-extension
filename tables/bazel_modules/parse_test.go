@@ -381,6 +381,8 @@ func TestParseLockExtensions(t *testing.T) {
 		"leading tilde":        lock("11", `{"@@~foo//a:b.bzl%e": {"general": {`+digests+`}}}`),
 		"plus in version 11":   lock("11", `{"@@foo+//a:b.bzl%e": {"general": {`+digests+`}}}`),
 		"tilde in version 12":  lock("12", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+digests+`}}}`),
+		"tilde in version 14":  lock("14", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+digests+`}}}`),
+		"plus in version 15":   lock("15", `{"@@rules_foo+//:ext.bzl%ext": {"general": {`+digests+`}}}`),
 		"main repo twice": lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}, `+
 			`"@@//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
 		"relative rule label": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
@@ -407,6 +409,7 @@ func TestParseLockExtensions(t *testing.T) {
 			`{"general": {`+digests+`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
 		"version 12": lock("12", `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {`+digests+`}}}`),
 		"version 13": lock("13", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+digests+`}}}`),
+		"version 14": lock("14", `{"@@rules_foo+//:ext.bzl%ext": {"general": {`+digests+`}}}`),
 		"empty":      lock("28", "{}"),
 		"built-in rule": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository"}}}}}`),

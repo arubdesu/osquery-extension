@@ -55,11 +55,14 @@ var (
 )
 
 // The lock file versions whose Bazel's repo names allow ~, 11 and 13, which Bazel 7 writes, and +,
-// 12, which Bazel 8.0.0rc1 and rc2 write, and 16 and later, which Bazel 8.0.0rc3 and later write.
-// A version between them is read with neither.
+// 12, which Bazel 8.0.0rc1 and rc2 write, and Bazel 7.4 with --incompatible_use_plus_in_repo_names,
+// 14, which Bazel 7.5 to 7.7 write with that flag (BazelLockFileModule writes LOCK_FILE_VERSION + 1
+// when the repo name separator is +), and 16 and later, which Bazel 8.0.0rc3 and later write. A
+// version between them, 15, is read with neither.
 const (
 	lastTildeRepoNameVersion = 13
 	plusRepoNameRcVersion    = 12
+	plusRepoNameFlagVersion  = 14
 	firstPlusRepoNameVersion = 16
 )
 
@@ -69,7 +72,8 @@ func validRepoName(name string, version int) bool {
 	switch {
 	case name == "." || name == "..":
 		return false
-	case version == plusRepoNameRcVersion || version >= firstPlusRepoNameVersion:
+	case version == plusRepoNameRcVersion || version == plusRepoNameFlagVersion ||
+		version >= firstPlusRepoNameVersion:
 		return plusRepoNameRe.MatchString(name)
 	case version <= lastTildeRepoNameVersion:
 		return tildeRepoNameRe.MatchString(name)
