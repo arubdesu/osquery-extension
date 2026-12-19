@@ -244,7 +244,7 @@ func (scan *folderScan) countLegacy(downloads string) {
 		if scan.stopped = !scan.scope.Continue(); scan.stopped {
 			return
 		}
-		if scan.elsewhere(originRel) {
+		if scan.legacyElsewhere(originRel) {
 			continue
 		}
 		if scan.stopped = !scan.scope.Continue(); scan.stopped {
@@ -270,4 +270,14 @@ func (scan *folderScan) countLegacy(downloads string) {
 		scan.descriptive = append(scan.descriptive,
 			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxBazeliskLegacy})
 	}
+}
+
+// legacyElsewhere probes a legacy origin directory as elsewhere does, and reports whether it is
+// not listed. As the count is descriptive, a probe that fails is skipped, as a listing that fails
+// is, and leaves the mapping file rows complete.
+func (scan *folderScan) legacyElsewhere(rel string) bool {
+	shared := len(scan.shared)
+	skip := scan.elsewhere(rel)
+	scan.shared = scan.shared[:shared]
+	return skip
 }

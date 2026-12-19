@@ -3,6 +3,7 @@ package build_wrappers
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -702,5 +703,36 @@ func TestBazelFormatURLVersionExpanded(t *testing.T) {
 			(test.complete == "0") != strings.Contains(warned, ".bazeliskrc: ") {
 			t.Errorf("%s %s: rows = %v, warnings = %s", test.version, test.format, rows, warned)
 		}
+	}
+}
+
+// TestBazeliskLegacyUnreadable: a legacy origin directory that cannot be probed is skipped, and
+// the mapping file rows stay complete with no warning about them.
+func TestBazeliskLegacyUnreadable(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	downloads := filepath.Dir(folder)
+	binary := "bazel"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	present := strings.Repeat("1", 64)
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":                               present,
+		filepath.ToSlash(downloads) + "/sha256/" + present + "/bin/" + binary:                       "binary",
+		filepath.ToSlash(downloads) + "/oldorigin/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/bazel": "old",
+	})
+	saved := seams
+	seams = projectscan.DefaultSeams()
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == filepath.Join(downloads, "oldorigin") {
+			return fs.ErrPermission
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows, warned := bazelRows(t, home)
+	seams = saved
+	if len(rows) != 1 || rows[0]["scan_complete"] != "1" || rows[0]["installed"] != "1" || warned != "" {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
