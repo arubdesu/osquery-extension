@@ -1485,6 +1485,28 @@ func TestPerUserSkipsUnrequestedEntries(t *testing.T) {
 	}
 }
 
+// TestPerUserTruncatedWithNoNamedEntry: a per-user listing that stops at the cap with none of
+// the directories the query names among the entries read reports the cap under each named
+// directory, since the entries past the cap may include them.
+func TestPerUserTruncatedWithNoNamedEntry(t *testing.T) {
+	nixRoot(t)
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	for number := 0; number <= maxProfileEntries; number++ {
+		if err := os.MkdirAll(filepath.Join(perUserDir, fmt.Sprintf("a%04d", number)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zoe := filepath.Join(perUserDir, "zoe")
+	wanted := map[string]struct{}{zoe: {}}
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+		clienter: roster(map[string]string{}), wanted: wanted,
+		room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+	scoped := scopeDiagnostics(rows, nil, wanted)
+	if len(scoped) != 1 || scoped[0].Warning.Code != warnProfilesTruncated || scoped[0].ProjectPath != zoe {
+		t.Errorf("rows = %+v, want %s under %s", scoped, warnProfilesTruncated, zoe)
+	}
+}
+
 // TestPerUserRosterNotAskedPastBudget: a budget that runs out while the roster client opens
 // stops the per-user pass before the roster is asked for, and the stop is reported.
 func TestPerUserRosterNotAskedPastBudget(t *testing.T) {

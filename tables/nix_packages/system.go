@@ -137,7 +137,8 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 			Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(err)}}}
 	}
 	// An entry the query reads neither for the count nor for its profiles needs no roster, so a
-	// query that reads none of the entries opens no client.
+	// query that reads none of the entries opens no client. A listing that stopped at the cap may
+	// have left out the entries the query names, so it still reports the cap.
 	needed := false
 	for _, name := range names {
 		if _, asked := scope.userFilter[name]; scope.userFilter != nil && !asked {
@@ -149,6 +150,10 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 		}
 	}
 	if !needed {
+		if truncated {
+			return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{
+				Code: warnProfilesTruncated, Limit: maxProfileEntries}}}
+		}
 		return nil
 	}
 	// A roster that cannot be read leaves every directory unattributed for a reason other than
