@@ -628,8 +628,8 @@ func readBelowLinked(home, owner string, storage fsscan.ErrClass, dirRel, file s
 // creates the global install with the home as its project (Factory::createGlobalComposer at
 // 2.11.4). Without a composer.json in the home, createComposer fails and Composer loads no global
 // plugin, so plugin_allowed is 0, unless the home is unsure. When which of two directories
-// Composer uses is undecided, both are listed and php_composer_home_undecided is reported beside
-// them.
+// Composer uses is undecided, each of the two that is there is listed and
+// php_composer_home_undecided is reported beside them.
 func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 	return func(scope projectscan.HomeScope) []row {
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
