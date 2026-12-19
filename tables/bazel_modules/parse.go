@@ -348,8 +348,8 @@ func validHost(host string) bool {
 // readYanked reads selectedYankedVersions into the module versions it lists, and whether every
 // key was read, so that yanked is decided. It reports false for a value Bazel refuses: a key with
 // no @, a version Version.parse refuses, a value that is not a string, and two keys
-// ModuleKey.fromString reads as one. A key with a second @, which fromString ignores past it, is
-// counted in values_dropped and leaves yanked undecided.
+// ModuleKey.fromString reads as one, such as <root> and @_. A key with a second @, which
+// fromString ignores past it, is counted in values_dropped and leaves yanked undecided.
 func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct{}, bool, bool) {
 	yanked := map[nameVersion]struct{}{}
 	if raw == nil {
@@ -360,8 +360,9 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		if value[0] != '"' {
 			return false
 		}
+		// <root>, @_ and @ are all ModuleKey.ROOT, so two of them are one key twice.
 		if key == "<root>" {
-			return true
+			key = "@"
 		}
 		parts := strings.Split(key, "@")
 		if len(parts) < 2 {

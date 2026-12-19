@@ -214,3 +214,14 @@ func TestParseLockRegistryForms(t *testing.T) {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
 	}
 }
+
+// TestParseLockRootKeys: <root> and @_ are both the root module's key, which Bazel refuses twice.
+func TestParseLockRootKeys(t *testing.T) {
+	for _, yanked := range []string{`"<root>": "a", "@_": "b"`, `"@": "a", "<root>": "b"`} {
+		result := parseLock([]byte(lockWith("28", `
+    "https://bcr.bazel.build/modules/foo/1.0.0/MODULE.bazel": "`+sumA+`"`, yanked)))
+		if !result.Malformed {
+			t.Errorf("%s: %+v", yanked, result)
+		}
+	}
+}
