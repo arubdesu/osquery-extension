@@ -25,16 +25,22 @@ import (
 // written both with and without @@, factors written as
 // ModuleExtensionEvalFactors.toString writes them, each with an object that has bzlTransitiveDigest
 // and usagesDigest in the Base64 form Bazel writes, and, for lockFileVersion 28, a
-// generatedRepoSpecs object in every extension and a string repoRuleId in every repo spec.
+// generatedRepoSpecs object in every extension and, in every repo spec, a repoRuleId that is a
+// rule's name, after a label in the same form and % for a rule a .bzl file defines.
+
+// canonicalLabelPattern is a canonical label of letters, digits and _.+- path segments, with the
+// repo name, which can be empty, as its group when there is one.
+const canonicalLabelPattern = `(?:@@([A-Za-z0-9_.+~-]*))?//` +
+	`(?:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*)?` +
+	`:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*`
 
 var (
 	// extensionIDRe is a canonical label, @@<repo>//<package>:<target> or //<package>:<target>,
-	// then % and the extension's name. Its first group is the repo name, which validRepoName
-	// checks.
-	extensionIDRe = regexp.MustCompile(`^(?:@@([A-Za-z0-9_.+~-]*))?//` +
-		`(?:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*)?` +
-		`:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*` +
-		`%[A-Za-z_][A-Za-z0-9_]*$`)
+	// then % and the extension's name, and repoRuleIDRe is a rule's name, after a canonical label
+	// and % for a rule a .bzl file defines. The first group of each is the repo name, which
+	// validRepoName checks.
+	extensionIDRe = regexp.MustCompile(`^` + canonicalLabelPattern + `%[A-Za-z_][A-Za-z0-9_]*$`)
+	repoRuleIDRe  = regexp.MustCompile(`^(?:` + canonicalLabelPattern + `%)?[A-Za-z_][A-Za-z0-9_]*$`)
 	// base64DigestRe is what Base64.getEncoder writes: groups of four, the last padded with =.
 	base64DigestRe = regexp.MustCompile(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$`)
 	// extensionFactorsRe is what ModuleExtensionEvalFactors.toString writes.
@@ -68,19 +74,26 @@ func validRepoName(name string, version int) bool {
 	return !strings.ContainsAny(name, "~+") && plusRepoNameRe.MatchString(name)
 }
 
-// modeledExtensionID reports whether id is an extension ID in the modeled form for the lock file
-// version, and returns the label's main repo form, the ID without a leading @@, when its repo is
-// the main repo, which Label.parseCanonical reads the same with or without @@.
-func modeledExtensionID(id string, version int) (mainID string, ok bool) {
-	match := extensionIDRe.FindStringSubmatchIndex(id)
+// labelRepo reports whether text matches pattern, whose first group is a label's repo name, with
+// a repo name validRepoName accepts, and returns that name, empty for the main repo or no label.
+func labelRepo(pattern *regexp.Regexp, text string, version int) (string, bool) {
+	match := pattern.FindStringSubmatchIndex(text)
 	if match == nil {
 		return "", false
 	}
 	repo := ""
 	if match[2] >= 0 {
-		repo = id[match[2]:match[3]]
+		repo = text[match[2]:match[3]]
 	}
-	if !validRepoName(repo, version) {
+	return repo, validRepoName(repo, version)
+}
+
+// modeledExtensionID reports whether id is an extension ID in the modeled form for the lock file
+// version, and returns the label's main repo form, the ID without a leading @@, when its repo is
+// the main repo, which Label.parseCanonical reads the same with or without @@.
+func modeledExtensionID(id string, version int) (mainID string, ok bool) {
+	repo, ok := labelRepo(extensionIDRe, id, version)
+	if !ok {
 		return "", false
 	}
 	if repo == "" {
@@ -126,7 +139,7 @@ func modeledExtensions(raw json.RawMessage, version int) bool {
 // in every version and ImmutableMap.copyOf refuses when null, and reports whether it is an object
 // with both digests in the form Base64.getEncoder writes, as BYTE_ARRAY_TYPE_ADAPTER decodes them
 // with Base64.getDecoder, which refuses other text, and, in version 28, a generatedRepoSpecs
-// object whose every repo spec has a string repoRuleId.
+// object whose every repo spec has a repoRuleId in repoRuleIDRe.
 func modeledExtension(decoder *json.Decoder, version int) bool {
 	found, digests := false, 0
 	ok := eachMember(decoder, func(key string) bool {
@@ -146,9 +159,15 @@ func modeledExtension(decoder *json.Decoder, version int) bool {
 				if key != "repoRuleId" {
 					return skipValue(decoder)
 				}
+				// REPO_RULE_ID_TYPE_ADAPTER reads the text before the first % with
+				// Label.parseCanonicalUnchecked, which throws on a label it refuses.
 				token, err := decoder.Token()
-				_, ruleID = token.(string)
-				return err == nil && ruleID
+				text, isString := token.(string)
+				if err != nil || !isString {
+					return false
+				}
+				_, ruleID = labelRepo(repoRuleIDRe, text, version)
+				return ruleID
 			})
 			return ok && ruleID
 		})

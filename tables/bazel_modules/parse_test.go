@@ -325,6 +325,10 @@ func TestParseLockExtensions(t *testing.T) {
 		"plus in version 11":   lock("11", `{"@@foo+//a:b.bzl%e": {"general": {`+digests+`}}}`),
 		"main repo twice": lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}, `+
 			`"@@//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
+		"relative rule label": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "relative:r.bzl%r"}}}}}`),
+		"tilde rule label": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@a~//:r.bzl%r"}}}}}`),
 		"bad digest": lock("28", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "!", `+
 			`"usagesDigest": "", "generatedRepoSpecs": {}}}}`),
 		"version 11 bad digest": lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "", `+
@@ -344,6 +348,8 @@ func TestParseLockExtensions(t *testing.T) {
 		"version 11": lock("11", `{"@@apple_support~//crosstool:setup.bzl%apple_cc_configure_extension": `+
 			`{"general": {`+digests+`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
 		"empty": lock("28", "{}"),
+		"built-in rule": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository"}}}}}`),
 	} {
 		if result := parseLock(data); result.NotModeled || result.Malformed || len(result.Entries) != 1 {
 			t.Errorf("%s: %+v", name, result)
