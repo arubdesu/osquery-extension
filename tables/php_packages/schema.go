@@ -354,13 +354,21 @@ func negativeMaxSize(key string, value []byte) bool {
 	return key == "cache-files-maxsize" && len(value) > 0 && value[0] == '-'
 }
 
+// parseJSONInteger returns the raw JSON value as an integer, and reports false for any other
+// value, such as a float or a string.
+func parseJSONInteger(raw []byte) (int64, bool) {
+	value, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	return value, err == nil
+}
+
 // manifestConfigMayStop reports whether Composer may stop on a composer.json `config` object it
 // does not refuse for its schema, before it loads any plugin or composer.lock, in a form the
 // schema check does not cover: a member whose key the schema does not list, such as an integer
 // key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
 // strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
 // removes before the merge unless it is null (Factory.php:330-334), a `home` of null, a negative
-// `cache-files-maxsize`, or a string configStringMayStop finds. The last
+// `cache-files-maxsize`, or a string configStringMayStop finds, with `cache-files-maxsize` not
+// checked when the file's `cache-files-ttl` gives no file cache. The last
 // of a repeated key is checked, as json_decode keeps it.
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
@@ -379,7 +387,19 @@ func manifestConfigMayStop(config []byte) bool {
 	if stops {
 		return true
 	}
+	// A cache-files-ttl of zero or less, which this composer.json sets last, as no later file
+	// merges one, makes Factory::createDownloadManager create no file cache, so FileDownloader
+	// never reads cache-files-maxsize (Factory.php:518 and FileDownloader.php:108-110 at 2.11.4).
+	// Only a JSON integer is taken as one.
+	ttl, ttlInteger := int64(1), false
+	if raw, found := last["cache-files-ttl"]; found {
+		ttl, ttlInteger = parseJSONInteger(raw)
+	}
+	noFileCache := ttlInteger && ttl <= 0
 	for key, value := range last {
+		if key == "cache-files-maxsize" && noFileCache {
+			continue
+		}
 		if key == "home" {
 			// isset() is false for null, so Factory::createComposer does not remove it, and
 			// Config::get('home') passes null to Platform::expandPath(string), a TypeError
