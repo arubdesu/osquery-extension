@@ -1979,27 +1979,39 @@ func TestAGradleDirectoryNotProbedLeavesItsReleaseUndecided(t *testing.T) {
 
 // TestAGradleBudgetStopKeepsTheRowsAlreadyRead: on macOS Gradle, a stop for the budget at any
 // point after a directory's Contents/Home was read, before the next directory is listed too,
-// keeps that runtime, incomplete, so a row kept with fewer calls is kept with more.
+// keeps that runtime, incomplete, so a row kept with fewer calls is kept with more. The scan
+// with no stop lists both runtimes.
 func TestAGradleBudgetStopKeepsTheRowsAlreadyRead(t *testing.T) {
 	gradle := homeLocations("darwin")[1]
 	home := filepath.Join(t.TempDir(), "alice")
 	top := filepath.Join(home, gradle.folder, "download", "archive")
 	first := filepath.Join(top, "a.jdk", bundleHome)
+	second := filepath.Join(top, "b.jdk", bundleHome)
 	testutil.WriteFile(t, filepath.Join(first, releaseFile), zuluRelease)
-	testutil.WriteFile(t, filepath.Join(top, "b.jdk", bundleHome, releaseFile), zuluRelease)
+	testutil.WriteFile(t, filepath.Join(second, releaseFile), zuluRelease)
 	kept := false
 	for limit := 1; ; limit++ {
 		calls := 0
 		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
 		rows, stopped := rd.read(gradle)
-		found := slices.ContainsFunc(rows, func(r row) bool {
-			return r.Entry.Found && r.Entry.JavaHome == first
-		})
+		listed := func(javaHome string) bool {
+			return slices.ContainsFunc(rows, func(r row) bool {
+				return r.Entry.Found && r.Entry.JavaHome == javaHome
+			})
+		}
+		found := listed(first)
 		if kept && !found {
 			t.Errorf("limit %d: rows %+v, want %s kept as with fewer calls", limit, rows, first)
 		}
 		kept = kept || found
+		if stopped && slices.ContainsFunc(rows, func(r row) bool { return r.ScanComplete }) {
+			t.Errorf("limit %d: rows %+v, want every row kept at a stop incomplete", limit, rows)
+		}
 		if !stopped {
+			if !found || !listed(second) {
+				t.Errorf("limit %d: rows %+v, want %s and %s listed with no stop", limit, rows,
+					first, second)
+			}
 			break
 		}
 	}
