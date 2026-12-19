@@ -33,9 +33,10 @@ func TestReadStub(t *testing.T) {
 			stubLine{name: "a", version: "1.0", suffix: "ruby", hasVersion: true, hasSuffix: true}, stubRead},
 		"content addressed": {generated("# stub: a 1.0 deadbeef lib\n# stub-target: platform=arm64-darwin\n"),
 			stubLine{name: "a", version: "1.0", suffix: "deadbeef", hasVersion: true, hasSuffix: true,
-				target: "arm64-darwin", hasTarget: true}, stubRead},
+				target: "arm64-darwin", hasTarget: true, targetLine: true}, stubRead},
 		"the last platform key, with no value": {generated("# stub: a 1.0 java lib\n# stub-target: platform=x,platform\n"),
-			stubLine{name: "a", version: "1.0", suffix: "java", hasVersion: true, hasSuffix: true}, stubRead},
+			stubLine{name: "a", version: "1.0", suffix: "java", hasVersion: true, hasSuffix: true,
+				targetLine: true}, stubRead},
 		"Windows line endings": {"# -*- encoding: utf-8 -*-\r\n# stub: a 1.0 ruby lib\r\n\r\n",
 			stubLine{name: "a", version: "1.0", suffix: "ruby", hasVersion: true, hasSuffix: true}, stubRead},
 		"any first line": {"Gem::Specification.new\n# stub: a 1.0 ruby lib\n\n",
@@ -97,9 +98,9 @@ func TestInstalledEntry(t *testing.T) {
 		return line
 	}
 	targeted := stub("a", "1.0", "deadbeef")
-	targeted.target, targeted.hasTarget = "arm64-darwin", true
+	targeted.target, targeted.hasTarget, targeted.targetLine = "arm64-darwin", true, true
 	escaping := stub("a", "1.0", "/../../../outside")
-	escaping.target, escaping.hasTarget = "arm64-darwin", true
+	escaping.target, escaping.hasTarget, escaping.targetLine = "arm64-darwin", true, true
 	for name, testCase := range map[string]struct {
 		stub               stubLine
 		platform, fullName string
@@ -122,6 +123,25 @@ func TestInstalledEntry(t *testing.T) {
 		if dropped != testCase.dropped || (!dropped && (entry.Platform != testCase.platform ||
 			fullName != testCase.fullName || !entry.Installed)) {
 			t.Errorf("%s: %+v %q %v", name, entry, fullName, dropped)
+		}
+	}
+}
+
+// TestATargetLineWithNoPlatformIsDropped: a stub-target line that gives no platform value, which
+// RubyGems never writes, drops the gem as a stub-target line beside no content address does, even
+// where RubyGems would read the stub's own platform field.
+func TestATargetLineWithNoPlatformIsDropped(t *testing.T) {
+	for name, data := range map[string]string{
+		"a platform key with no value": generated("# stub: a 1.0 ruby lib\n# stub-target: platform\n"),
+		"no platform key":              generated("# stub: a 1.0 ruby lib\n# stub-target: abi=3.4\n"),
+		"an empty target line":         generated("# stub: a 1.0 ruby lib\n# stub-target: \n"),
+	} {
+		stub, outcome := readStub([]byte(data))
+		if outcome != stubRead {
+			t.Fatalf("%s: outcome %v", name, outcome)
+		}
+		if entry, _, dropped := installedEntry(stub); !dropped {
+			t.Errorf("%s: listed %+v, want it dropped", name, entry)
 		}
 	}
 }

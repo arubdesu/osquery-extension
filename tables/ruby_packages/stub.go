@@ -51,8 +51,9 @@ type stubLine struct {
 	name, version, suffix string
 	hasVersion, hasSuffix bool
 	// target is the stub-target line's platform, and hasTarget whether it has one with a value.
-	target    string
-	hasTarget bool
+	// targetLine reports a stub-target line, with or without a platform value.
+	target                string
+	hasTarget, targetLine bool
 	// extensions reports a stub line of extensions that names at least one.
 	extensions bool
 }
@@ -98,6 +99,7 @@ func readStub(data []byte) (stubLine, stubOutcome) {
 		}
 	}
 	if strings.HasPrefix(line, targetPrefix) {
+		stub.targetLine = true
 		target := rubyChomp(line[len(targetPrefix):])
 		if !utf8.ValidString(target) {
 			return stub, stubMalformed
@@ -208,9 +210,10 @@ func installedEntry(stub stubLine) (entry lockEntry, fullName string, dropped bo
 	}
 	// Gem::Platform.new(target_platform || suffix). RubyGems writes a stub-target line only for a
 	// content-addressed gem, whose suffix is the address, and the suffix of any other is a path
-	// component of its extension directory this table does not check, so such a gem is dropped.
+	// component of its extension directory this table does not check, so such a gem is dropped,
+	// as is one with a stub-target line that gives no platform value, which RubyGems never writes.
 	text, present := stub.suffix, stub.hasSuffix
-	if stub.hasTarget {
+	if stub.targetLine {
 		if !contentAddressed(stub) {
 			return lockEntry{}, "", true
 		}
