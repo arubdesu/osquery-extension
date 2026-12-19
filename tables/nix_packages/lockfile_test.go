@@ -1,6 +1,7 @@
 package nix_packages
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -894,5 +895,24 @@ func TestSyntaxErrorLineAllocation(t *testing.T) {
 	}
 	if line := syntaxErrorLine([]byte("{\n\n,}")); line != 3 {
 		t.Errorf("line = %d, want 3", line)
+	}
+}
+
+// TestJSONItemCount: whitespace the JSON grammar allows around `:` and `,` does not count a
+// member twice, so the slices and maps sized by the count stay the size of the document.
+func TestJSONItemCount(t *testing.T) {
+	for raw, want := range map[string]int{
+		`{"a":1,"b":2}`:                   2,
+		`{"a" : 1, "b" : 2}`:              2,
+		"{\"a\"\t:\n1 ,\r\"b\"  :2 }":     2,
+		`[ 1 , [2, 3] , {"a" : [4]} ]`:    3,
+		`{ }`:                             0,
+		`[ ]`:                             0,
+		`"x"`:                             1,
+		`{"a" :{"b" : 1} , "c" :[1 , 2]}`: 2,
+	} {
+		if got := jsonItemCount(json.RawMessage(raw)); got != want {
+			t.Errorf("jsonItemCount(%q) = %d, want %d", raw, got, want)
+		}
 	}
 }

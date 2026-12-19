@@ -961,7 +961,8 @@ func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 }
 
 // jsonItemCount returns the number of members written in raw, valid JSON, without decoding them:
-// an upper bound on what eachJSONItem visits.
+// an upper bound on what eachJSONItem visits. JSON whitespace may come before and after each `:`
+// and `,`, as the grammar allows, so a key and its value count as one member.
 func jsonItemCount(raw json.RawMessage) int {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || (raw[0] != '[' && raw[0] != '{') {
@@ -969,7 +970,7 @@ func jsonItemCount(raw json.RawMessage) int {
 	}
 	count := 0
 	for position := jsonSpaceEnd(raw, 1); position < len(raw) && raw[position] != ']' && raw[position] != '}'; count++ {
-		position = jsonValueEnd(raw, position)
+		position = jsonSpaceEnd(raw, jsonValueEnd(raw, position))
 		if position < len(raw) && raw[position] == ':' {
 			position = jsonValueEnd(raw, jsonSpaceEnd(raw, position+1))
 		}
