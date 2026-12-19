@@ -128,8 +128,17 @@ func projectRows(states homeStates,
 		for _, finding := range state.manifestFindings {
 			report.note(manifestFile, finding.warning, finding.settings)
 		}
-		// The home's composer.json, not only its config.json, made the home's values unknown.
-		report.homeManifest = len(state.manifestFindings) > 0
+		for _, finding := range state.authFindings {
+			report.note(authFile, finding.warning, finding.settings)
+		}
+		// The home's composer.json or auth.json, not only its config.json, made the home's
+		// values unknown.
+		if len(state.manifestFindings) > 0 {
+			report.homeAlso = append(report.homeAlso, manifestFile)
+		}
+		if len(state.authFindings) > 0 {
+			report.homeAlso = append(report.homeAlso, authFile)
+		}
 		project := settingsLayer{}
 		switch {
 		case manifest.Present:
@@ -198,6 +207,9 @@ func projectRows(states homeStates,
 				if report.reportedFinding(homeConfigFile, dir.configFinding) {
 					state.markReported(&state.configReported, dir.rel)
 				}
+				if dir.auth && report.reported[authFile] {
+					state.markReported(&state.authReported, dir.rel)
+				}
 			}
 		case dir.unread:
 			report.rows = append(report.rows, row{Warning: dir.finding})
@@ -211,9 +223,10 @@ func projectRows(states homeStates,
 			}
 			globalReport := newReporter("")
 			dir.withManifest(manifest)
-			global, allow := globalSettings(globalReport, dir, state.undecided,
-				manifest.Noted || report.reported[manifestFile],
-				report.reportedFinding(homeConfigFile, dir.configFinding))
+			global, allow := globalSettings(globalReport, dir, state.undecided, homeReported{
+				manifest: manifest.Noted || report.reported[manifestFile],
+				config:   report.reportedFinding(homeConfigFile, dir.configFinding),
+				auth:     dir.auth && report.reported[authFile]})
 			globalReport.installed(global, allow, read)
 			report.rows = append(report.rows, globalReport.rows...)
 		}
@@ -237,9 +250,10 @@ type reporter struct {
 	settingsFindings map[string][]notedFinding
 	// reported names each settings file with a finding reported.
 	reported map[string]bool
-	// homeManifest is set on a project's reporter when the Composer home's composer.json made the
-	// home's values unknown, so blaming the home's config.json blames composer.json too.
-	homeManifest bool
+	// homeAlso names the Composer home's composer.json or auth.json when either made the home's
+	// values unknown, so blaming the home's config.json, which the opaque layer names, blames
+	// them too.
+	homeAlso []string
 }
 
 // notedFinding is a finding about a settings file, the settings it left unknown, and whether it
@@ -290,8 +304,10 @@ func (report *reporter) blame(file string, setting settingMask) {
 	if file == "" {
 		return
 	}
-	if file == homeConfigFile && report.homeManifest {
-		report.blame(manifestFile, setting)
+	if file == homeConfigFile {
+		for _, also := range report.homeAlso {
+			report.blame(also, setting)
+		}
 	}
 	findings := report.settingsFindings[file]
 	for index := range findings {
@@ -403,5 +419,8 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 		return
 	}
 	settings.allow = allow
-	report.entries(result, sourceFile, settings, false)
+	if settings.vendorUnsure {
+		report.blame(homeConfigFile, settingVendor)
+	}
+	report.entries(result, sourceFile, settings, settings.vendorUnsure)
 }

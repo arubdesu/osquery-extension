@@ -610,6 +610,41 @@ func TestAHomeComposerJSONIsReportedBesideAnInstallRecord(t *testing.T) {
 	}
 }
 
+// TestAHomeAuthJSONLeavesTheHomeSettingsUnknown: Composer merges a Composer home's auth.json over
+// config.json without a filter, so a present one, which the table never opens, leaves the home's
+// allow-plugins, lock and vendor-dir unknown for the projects and the global install, beside
+// php_composer_auth_unread about auth.json. A project that sets its own vendor-dir still has its
+// install record read.
+func TestAHomeAuthJSONLeavesTheHomeSettingsUnknown(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{
+		manifestFile:         `{"config":{"allow-plugins":{"composer/installers":true},"vendor-dir":"vendor"}}`,
+		lockFile:             lockWith(installersEntry, monologEntry),
+		installedDefaultFile: installedWith(nil, installersEntry)})
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	auth := filepath.Join(composerHome, authFile)
+	testutil.WriteFile(t, auth, `{"allow-plugins":{"composer/installers":false},"lock":false}`)
+	if runtime.GOOS != "windows" {
+		// The table looks at auth.json without opening it.
+		if err := os.Chmod(auth, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, homeConfigFile, warnSettingsUnusable) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the
@@ -1512,7 +1547,8 @@ func TestEveryWarningHasASentence(t *testing.T) {
 	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
 		warnInstalledMalformed, warnLockfileNotSelected, warnSettingsUnusable, warnVendorDirUnread,
 		warnHomeUndecided, warnHomeUnread, warnHomeUndetermined, warnEntriesDropped,
-		warnValuesDropped, warnEntriesTruncated, projectscan.WarnSourceLinkRefused} {
+		warnValuesDropped, warnEntriesTruncated, warnHomeAuthUnread,
+		projectscan.WarnSourceLinkRefused} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
 		}

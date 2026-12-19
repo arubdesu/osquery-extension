@@ -43,6 +43,14 @@ const (
 	manifestFile   = "composer.json"
 )
 
+// authFile is the Composer home's auth.json. Factory::createConfig merges it over config.json as
+// a whole `config` object, without the filter it applies to a project's auth.json, after
+// JsonFile::read, which throws on a file it cannot read or decode (Factory.php:210-217 at 2.11.4).
+// So it can set vendor-dir, allow-plugins, lock and preferred-install, or stop Composer, before
+// any composer.json is merged. It contains credentials and is never opened: one that is present,
+// or whose presence could not be ruled out, makes the home's settings opaque.
+const authFile = "auth.json"
+
 // maxSettingsSize bounds the read of a config.json. A composer.json in a Composer home is read
 // with maxLockfileSize, the cap the scan reads a project's composer.json with, so a Composer home
 // that is also a project reads one composer.json the same way for its lock file and its install
@@ -63,6 +71,9 @@ type composerHome struct {
 	manifest        settingsLayer
 	manifestPresent bool
 	manifestFinding *projectscan.Warning
+	// auth is set when auth.json is present, or its presence could not be ruled out, and config
+	// is then opaque.
+	auth bool
 }
 
 // homeState is what one account's Composer homes gave, read once per query.
@@ -78,13 +89,14 @@ type homeState struct {
 	layer    settingsLayer
 	findings []scopedFinding
 	// manifestFindings are the findings about a Composer home's composer.json that made layer
-	// opaque, reported beside a project's rows as composer.json findings.
-	manifestFindings []scopedFinding
+	// opaque, reported beside a project's rows as composer.json findings, and authFindings those
+	// about a Composer home's auth.json, reported as auth.json findings.
+	manifestFindings, authFindings []scopedFinding
 	// manifestReported names, by rel, each Composer home a project's scan, under the project_path
-	// homeRows uses, reported its composer.json was not read or unusable, and configReported each
-	// one whose config.json findings a project's rows reported there, so a finding is not reported
-	// twice.
-	manifestReported, configReported map[string]bool
+	// homeRows uses, reported its composer.json was not read or unusable, and configReported and
+	// authReported each one whose config.json or auth.json findings a project's rows reported
+	// there, so a finding is not reported twice.
+	manifestReported, configReported, authReported map[string]bool
 }
 
 // scopedFinding is a finding about a settings file and the settings it left unknown, the only
@@ -225,6 +237,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 			// Composer uses this home and never looks at .composer (Factory::getHomeDir at
 			// 2.11.4), so a stop while reading it cannot discard this one.
 			state.layer, state.findings, state.manifestFindings = projectLayerOf(dir)
+			state.authFindings = authFindingsOf(dir)
 			return state
 		}
 	}
@@ -233,11 +246,13 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	case !xdg.exists || useXDG():
 		state.dirs = state.dirs[1:]
 		state.layer, state.findings, state.manifestFindings = projectLayerOf(dot)
+		state.authFindings = authFindingsOf(dot)
 	default:
 		state.undecided = true
 		xdgLayer, xdgFindings, xdgManifestFindings := projectLayerOf(xdg)
 		dotLayer, dotFindings, dotManifestFindings := projectLayerOf(dot)
 		state.manifestFindings = append(xdgManifestFindings, dotManifestFindings...)
+		state.authFindings = authFindingsOf(xdg, dot)
 		var differ settingMask
 		state.layer, differ = agreeingLayer(xdgLayer, dotLayer)
 		// A setting that differs is unknown because of the undecided home, and any setting can
@@ -277,6 +292,7 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 	}
 	// Either home may be the one Composer uses, so one it may stop at makes the layer opaque.
 	layer.opaque = first.opaque || second.opaque
+	layer.vendorUnsure = first.vendorUnsure || second.vendorUnsure
 	layer.vendor = effectiveVendor(first.vendor)
 	if layer.vendor != effectiveVendor(second.vendor) {
 		layer.vendor, differ = vendorLayer{state: layerUnknown}, differ|settingVendor
@@ -316,6 +332,20 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 	layer.allow.integerKey = firstAllow.integerKey || secondAllow.integerKey
 	layer.allow.scalar = firstAllow.scalar || secondAllow.scalar
 	return layer, differ
+}
+
+// authFinding is the finding about a Composer home's auth.json, which leaves every setting unknown.
+var authFinding = scopedFinding{projectscan.Warning{Code: warnHomeAuthUnread},
+	opaqueLayer.unknownSettings()}
+
+// authFindingsOf returns the auth.json finding when any of dirs has an auth.json.
+func authFindingsOf(dirs ...composerHome) []scopedFinding {
+	for _, dir := range dirs {
+		if dir.auth {
+			return []scopedFinding{authFinding}
+		}
+	}
+	return nil
 }
 
 // projectLayerOf is the config.json layer a Composer home gives the projects, the findings to
@@ -393,7 +423,26 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 			dir.manifest, dir.manifestPresent, dir.manifestFinding = layer, present, finding
 		}
 	}
+	if !continueReads() {
+		return dir, true
+	}
+	if dir.auth = authPresent(home, rel); dir.auth {
+		// The vendor-dir config.json gives, or the default, is still followed, so the install
+		// record there is listed, and its rows are incomplete, as auth.json may move it.
+		dir.config.vendorUnsure = true
+		dir.config.allow = allowLayer{state: layerUnknown}
+		dir.config.lock = lockLayer{state: layerUnknown}
+		dir.config.prefer = preferLayer{state: layerUnknown}
+		dir.config.opaque = true
+	}
 	return dir, false
+}
+
+// authPresent reports whether the Composer home rel has an auth.json, or one may be there: it is
+// looked at with Lstat, never opened or followed, and any answer but absent counts as present.
+func authPresent(home, rel string) bool {
+	_, err := os.Lstat(filepath.Join(home, rel, authFile))
+	return err == nil || fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err)
 }
 
 // readSettingsFile reads a composer.json or config.json in a directory below the home. An absent
@@ -482,8 +531,9 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 				rows = append(rows, row{ProjectPath: path,
 					Warning: projectscan.Warning{Code: warnHomeUndecided}})
 			}
-			rows = append(rows, globalRows(scope, dir, path, state.undecided,
-				state.manifestReported[dir.rel], state.configReported[dir.rel])...)
+			rows = append(rows, globalRows(scope, dir, path, state.undecided, homeReported{
+				manifest: state.manifestReported[dir.rel], config: state.configReported[dir.rel],
+				auth: state.authReported[dir.rel]})...)
 		}
 		return rows
 	}
@@ -491,13 +541,21 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 
 // globalSettings is the merged settings of one Composer home's global install, and the
 // allow-plugins its plugin rows are decided by, as globalRows describes. The findings about the
-// home's settings files are noted on report, except a composer.json or config.json finding
-// manifestReported or configReported says a project's rows reported under the same project_path.
-func globalSettings(report *reporter, dir composerHome, undecided, manifestReported,
-	configReported bool) (merged, allowLayer) {
+// home's settings files are noted on report, except a composer.json, config.json or auth.json
+// finding reported says a project's rows reported under the same project_path.
+func globalSettings(report *reporter, dir composerHome, undecided bool,
+	reported homeReported) (merged, allowLayer) {
+	manifestReported, configReported := reported.manifest, reported.config
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
 	if dir.configFinding != nil && !configReported {
 		report.note(homeConfigFile, *dir.configFinding, dir.config.unknownSettings())
+	}
+	if dir.auth {
+		// Blaming config.json, which the opaque layer names, blames auth.json.
+		report.homeAlso = append(report.homeAlso, authFile)
+		if !reported.auth {
+			report.note(authFile, authFinding.warning, authFinding.settings)
+		}
 	}
 	if dir.manifestFinding != nil && !manifestReported {
 		report.note(manifestFile, *dir.manifestFinding, dir.manifest.unknownSettings())
@@ -512,14 +570,20 @@ func globalSettings(report *reporter, dir composerHome, undecided, manifestRepor
 	return settings, allow
 }
 
+// homeReported says which of a Composer home's settings files had a finding a project's rows
+// reported under the project_path its global install uses.
+type homeReported struct {
+	manifest, config, auth bool
+}
+
 // globalRows lists one Composer home's global install. When undecided is set, Composer may not
 // use this home, so a plugin it would allow may never load: plugin_allowed is withheld and
 // counted, except that a home without a composer.json loads no plugin in either case, and a plugin
 // the home's allow-plugins refuses does not run in either case.
-func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided,
-	manifestReported, configReported bool) []row {
+func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided bool,
+	reported homeReported) []row {
 	report := newReporter(path)
-	settings, allow := globalSettings(report, dir, undecided, manifestReported, configReported)
+	settings, allow := globalSettings(report, dir, undecided, reported)
 	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
 		if !scope.Continue() {
 			return nil, nil, false, true

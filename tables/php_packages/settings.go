@@ -105,6 +105,10 @@ type settingsLayer struct {
 	// refused is set for a composer.json Composer may refuse for failing its schema check, which
 	// leaves allow-plugins, lock and preferred-install unknown.
 	refused bool
+	// vendorUnsure is set on a Composer home's layer when an auth.json the table does not read may
+	// set vendor-dir over it: the vendor-dir it gives is followed, and the install record's rows
+	// are incomplete unless a later file sets vendor-dir.
+	vendorUnsure bool
 }
 
 // unknownLayer is the layer of a file that was read and sets the values in forms not modeled.
@@ -372,6 +376,9 @@ type merged struct {
 	// withheld is set when plugin_allowed is withheld whatever allow decides, as for an undecided
 	// Composer home's global install, which Composer may not use.
 	withheld bool
+	// vendorUnsure is set when the home layer's vendorUnsure decides the merged vendor-dir, so the
+	// install record's rows are incomplete.
+	vendorUnsure bool
 }
 
 // mergeSettings merges a home layer and then a project layer as Config::merge does, starting from
@@ -434,6 +441,7 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	case layerUnknown:
 		result.vendor, result.vendorFrom = vendorLayer{state: layerUnknown}, homeName
 	}
+	result.vendorUnsure = home.vendorUnsure && project.vendor.state == layerUnset
 	switch project.vendor.state {
 	case layerSet:
 		result.vendor, result.vendorFrom, result.vendorSetBy = project.vendor, "", projectName

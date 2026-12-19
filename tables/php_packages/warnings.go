@@ -20,6 +20,7 @@ const (
 	warnHomeUndecided       warnCode = "php_composer_home_undecided"
 	warnHomeUnread          warnCode = "php_composer_home_unread"
 	warnHomeUndetermined    warnCode = "php_composer_home_undetermined"
+	warnHomeAuthUnread      warnCode = "php_composer_auth_unread"
 	warnEntriesDropped      warnCode = "entries_dropped"
 	warnValuesDropped       warnCode = "values_dropped"
 	warnEntriesTruncated    warnCode = "entries_truncated"
@@ -67,6 +68,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnHomeUndetermined: "the roaming application data folder, where Composer keeps its home on " +
 		"Windows, could not be determined or is not the conventional one in the profile, so the " +
 		"global packages are not listed and the Composer home's settings are not known",
+	warnHomeAuthUnread: "this Composer home has an auth.json, which Composer merges into its " +
+		"settings and which can set vendor-dir, allow-plugins, lock and preferred-install or stop " +
+		"Composer, and this table never reads it because it contains credentials, so a value " +
+		"that depends on the home's settings is not reported",
 	warnEntriesDropped: "entries in this Composer file have a name or version outside the " +
 		"forms this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",

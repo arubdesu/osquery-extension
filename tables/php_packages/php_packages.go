@@ -113,7 +113,7 @@ const (
 // The closed sets checked before a row is reported.
 var (
 	allowedSourceFiles = map[string]struct{}{manifestFile: {}, lockFile: {}, pharFile: {},
-		homeConfigFile: {}, installedDefaultFile: {}, installedOtherFile: {}}
+		homeConfigFile: {}, authFile: {}, installedDefaultFile: {}, installedOtherFile: {}}
 	allowedSources = map[string]string{lockFile: sourceLockfile, pharFile: sourcePhar,
 		installedDefaultFile: sourceInstalled, installedOtherFile: sourceInstalled}
 	allowedDependencyTypes = map[string]struct{}{dependencyProd: {}, dependencyDev: {}}
