@@ -82,10 +82,11 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // nothing from. listed is true for the two flat forms the table reads:
 //   - a non-empty command, with a type that is absent or "stdio": transport stdio. A url beside
 //     it must be a string and is ignored, as both readers ignore it on a stdio entry.
-//   - a url clineURLAccepted passes, with no command and a type that is absent, "sse" or
-//     "streamableHttp":
-//     transport sse when the type is absent, because both readers try the sse form first, and
-//     otherwise the declared one
+//   - a url clineURLAccepted passes, with a type of "sse" or "streamableHttp", or with no type
+//     and no command: transport sse when the type is absent, because both readers try the sse
+//     form first, and otherwise the declared one. A command string beside a typed url, empty or
+//     not, is ignored: the stdio form of both readers refuses the type, the extension's url forms
+//     declare command as an optional string and the CLI's drop it.
 //
 // An entry in the nested transport form that both readers accept is accepted and not listed, so
 // the caller counts it. An entry whose transport both readers' nested form refuses, such as a
@@ -110,8 +111,9 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // a transportType other than stdio, beside a url clineURLAccepted passes, and a url entry with
 // transportType http or streamableHttp, are accepted and not listed; a url entry with
 // transportType stdio, or a command entry with a transportType other than stdio and no such url,
-// is not accepted. Nor is an entry with a type outside stdio, sse and streamableHttp, a type that
-// does not match the entry, or neither a command nor a url, such as one with only serverUrl or
+// is not accepted. Nor is an entry with a type outside stdio, sse and streamableHttp, a type of
+// stdio with no non-empty command, a type of sse or streamableHttp with no url, or neither a
+// command nor a url, such as one with only serverUrl or
 // httpUrl, which both readers ignore.
 func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, accepted bool) {
 	keys, ok := clineObject(value)
@@ -154,12 +156,12 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 			return rawServerEntry{}, false, hasURL && clineURLAccepted(url)
 		}
 		out.Command, out.Type = command, "stdio"
-	case hasURL && !hasCommand && clineURLAccepted(url) && (!hasType || typ == "sse"):
+	case hasURL && clineURLAccepted(url) && (typ == "sse" || (!hasType && !hasCommand)):
 		if legacyDecides && legacy != "sse" {
 			return rawServerEntry{}, false, legacy != "stdio"
 		}
 		out.URL, out.Type = url, "sse"
-	case hasURL && !hasCommand && clineURLAccepted(url) && typ == "streamableHttp":
+	case hasURL && clineURLAccepted(url) && typ == "streamableHttp":
 		out.URL, out.Type = url, "streamableHttp"
 	default:
 		return rawServerEntry{}, false, false

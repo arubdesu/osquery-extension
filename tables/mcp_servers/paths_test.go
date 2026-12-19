@@ -306,7 +306,13 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"oauth on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauth":{"lastError":"e"}}`, "counted"},
 		{"invalid oauthClient on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauthClient":{"clientId":1}}`, ""},
 		{"null entry", `null`, ""},
-		{"command with type sse", `{"command":"npx","type":"sse","url":"https://example.test/mcp"}`, ""},
+		// The stdio form of both readers refuses a type of sse or streamableHttp, and their url
+		// forms ignore a command string beside it.
+		{"command with type sse", `{"command":"npx","type":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"command with type streamableHttp", `{"command":"npx","type":"streamableHttp","url":"https://example.test/mcp"}`, "http"},
+		{"empty command with type sse", `{"command":"","type":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"command not a string with type sse", `{"command":1,"type":"sse","url":"https://example.test/mcp"}`, ""},
+		{"command with type sse and no url", `{"command":"npx","type":"sse"}`, ""},
 		{"empty name", "", "counted"},
 		// Both readers require a url the WHATWG URL constructor accepts; only a small form of
 		// one is confirmed.
