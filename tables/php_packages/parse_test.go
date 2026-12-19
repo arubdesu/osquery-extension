@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -744,6 +745,43 @@ func TestParseBoundsAllocations(t *testing.T) {
 	settings := []byte(`{"config":{"allow-plugins":{` + patterns.String() + `"b":true}}}`)
 	if got := readSettings(settings, false); got.allow.state != layerUnknown {
 		t.Errorf("a file past the pattern cap = %+v", got.allow)
+	}
+}
+
+// TestJSONInfiniteBoundsStorage: a replaced infinite number beside a long list or a large object
+// is decided with storage that does not grow with the elements or members, and a kept one past
+// them is still found.
+func TestJSONInfiniteBoundsStorage(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
+	const count = 500000
+	list := `{"extra":[` + strings.Repeat("0,", count-1) + `0],"x":1e400,"x":0}`
+	var keys strings.Builder
+	for index := range count {
+		if index > 0 {
+			keys.WriteByte(',')
+		}
+		keys.WriteString(`"k` + strconv.Itoa(index) + `":0`)
+	}
+	object := `{"extra":{` + keys.String() + `},"x":1e400,"x":0}`
+	for name, document := range map[string]string{"list": list, "object": object} {
+		data := []byte(document)
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		infinite := jsonInfinite(data)
+		runtime.ReadMemStats(&after)
+		if infinite {
+			t.Errorf("%s: a replaced infinite number is taken as kept", name)
+		}
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > uint64(len(document)/4) {
+			t.Errorf("%s: allocated %d bytes for a %d-byte document", name, allocated, len(document))
+		}
+		kept := strings.Replace(document, `"x":0}`, `"y":0}`, 1)
+		if !jsonInfinite([]byte(kept)) {
+			t.Errorf("%s: a kept infinite number is not found", name)
+		}
 	}
 }
 

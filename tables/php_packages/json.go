@@ -191,9 +191,16 @@ func anyInfinite(data []byte) bool {
 	return false
 }
 
+// maxInfiniteMembers bounds the members of one object retainedInfinite keeps track of because
+// their values have an infinite number. Past it the object is undecided.
+const maxInfiniteMembers = 1024
+
 // retainedInfinite reports whether value, a JSON value, has an infinite number among the values
 // json_decode keeps: each element of a list and the last value of each key of an object. decided
-// is false when the walk looked at more bytes than budget allows.
+// is false when the walk looked at more bytes than budget allows, or an object has more than
+// maxInfiniteMembers members with an infinite number. Elements are walked as they are found, and
+// only an object's members with an infinite number are kept, so the storage does not grow with
+// the number of elements or members.
 func retainedInfinite(value []byte, budget *int) (infinite, decided bool) {
 	if *budget -= len(value); *budget < 0 {
 		return false, false
@@ -201,31 +208,74 @@ func retainedInfinite(value []byte, budget *int) (infinite, decided bool) {
 	if len(value) == 0 {
 		return false, true
 	}
-	var children [][]byte
 	switch value[0] {
 	case '[':
+		decided = true
 		jsonElements(value, func(element []byte) bool {
-			children = append(children, element)
-			return true
+			infinite, decided = retainedInfinite(element, budget)
+			return !infinite && decided
 		})
+		return infinite, decided
 	case '{':
-		last := map[string][]byte{}
-		var order []string
-		jsonMembers(value, func(key string, member []byte) bool {
-			if _, seen := last[key]; !seen {
-				order = append(order, key)
-			}
-			last[key] = member
-			return true
-		})
-		for _, key := range order {
-			children = append(children, last[key])
-		}
+		return retainedInfiniteMember(value, budget)
 	default:
 		return anyInfinite(value), true
 	}
-	for _, child := range children {
-		if infinite, decided = retainedInfinite(child, budget); infinite || !decided {
+}
+
+// retainedInfiniteMember is retainedInfinite for an object: the members whose values have an
+// infinite number are found, the last of each key, those a later member with the same key
+// replaces are set aside, and the rest are walked.
+func retainedInfiniteMember(value []byte, budget *int) (infinite, decided bool) {
+	type candidate struct {
+		value    []byte
+		position int
+	}
+	var candidates []candidate
+	lastOf := map[string]int{}
+	position, overflow := 0, false
+	jsonMembers(value, func(key string, member []byte) bool {
+		position++
+		if !anyInfinite(member) {
+			return true
+		}
+		if index, seen := lastOf[key]; seen {
+			candidates[index] = candidate{member, position}
+			return true
+		}
+		if len(lastOf) >= maxInfiniteMembers {
+			overflow = true
+			return false
+		}
+		lastOf[key] = len(candidates)
+		candidates = append(candidates, candidate{member, position})
+		return true
+	})
+	if overflow {
+		return false, false
+	}
+	if len(candidates) == 0 {
+		return false, true
+	}
+	if *budget -= len(value); *budget < 0 {
+		return false, false
+	}
+	// A key's last member decides its value, so its last infinite member is kept only when no
+	// member after it has its key.
+	replaced := make([]bool, len(candidates))
+	position = 0
+	jsonMembers(value, func(key string, _ []byte) bool {
+		position++
+		if index, found := lastOf[key]; found && position > candidates[index].position {
+			replaced[index] = true
+		}
+		return true
+	})
+	for index, member := range candidates {
+		if replaced[index] {
+			continue
+		}
+		if infinite, decided = retainedInfinite(member.value, budget); infinite || !decided {
 			return infinite, decided
 		}
 	}
