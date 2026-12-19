@@ -190,8 +190,11 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 	// ProfileElement::priority is an int, which nlohmann::json converts any number or boolean to
 	// with a static_cast, so Nix reads the element whatever the number. A priority written other
 	// than as a 32-bit integer, such as `1.5`, `true`, a number outside 32 bits, which the cast
-	// wraps, or `-0`, is not the value Nix keeps, so it is left out and counted.
+	// wraps, or `-0`, is not the value Nix keeps, so it is left out and counted. An element with no
+	// `priority` keeps ProfileElement's default, defaultPriority, which is 5.
+	base.Priority = "5"
 	if raw, present := fields["priority"]; present {
+		base.Priority = ""
 		text := string(raw)
 		_, fits := int32Value(text)
 		switch {

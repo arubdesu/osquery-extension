@@ -64,7 +64,7 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 | `element_name` | TEXT | profile | the element's key in a version 3 manifest. An empty key is left out and counted in `values_dropped` |
 | `attr_path` | TEXT | profile, lockfile | the element's `attrPath`, or the input's path from the root with its names joined by `/` |
 | `store_path` | TEXT | profile, generation | the store path |
-| `active`, `priority` | INTEGER | profile | the element's `active` and `priority` |
+| `active`, `priority` | INTEGER | profile | the element's `active` and `priority`, with `priority` 5, Nix's `defaultPriority` in `src/nix/profile.cc`, when the element has none |
 | `generation` | BIGINT | generation | the current generation's number, left out and counted in `values_dropped`, with the row incomplete, when it is past 9223372036854775807, which Nix's 64-bit unsigned generation numbers can reach and a BIGINT cannot hold |
 | `default_profile` | INTEGER | generation | `1` for the profile the user profile links put on `PATH` and `0` for the account's other profiles in its directory, left out when the link on `PATH` does not name, in one hop, a profile in the row's directory whose generation link and store path the table reads, and empty on a row from `/nix/var/nix/profiles` or `system-profiles`, which belongs to no account |
 | `input_type` | TEXT | profile, lockfile | the fetcher type: `github`, `gitlab`, `sourcehut`, `git`, `hg`, `tarball`, `file` or `path` |

@@ -80,7 +80,7 @@ func TestParseManifestVersions1And2(t *testing.T) {
 		if entry.ElementName != "" || entry.Repo != "NixOS/nixpkgs" || entry.FormatVersion != name {
 			t.Errorf("version %s: %+v", name, entry)
 		}
-		if name == "1" && (entry.Active != "0" || entry.Priority != "") {
+		if name == "1" && (entry.Active != "0" || entry.Priority != "5") {
 			t.Errorf("v1 active and priority = %q %q", entry.Active, entry.Priority)
 		}
 	}
