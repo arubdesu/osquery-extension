@@ -23,7 +23,8 @@ import (
 // label of letters, digits and _.+- path segments, whose repo name RepositoryName.validate
 // accepts in every Bazel that writes the version, with no isolation key and no main repo ID
 // written both with and without @@, factors written as
-// ModuleExtensionEvalFactors.toString writes them, each with an object, and, for lockFileVersion 28, a
+// ModuleExtensionEvalFactors.toString writes them, each with an object that has bzlTransitiveDigest
+// and usagesDigest in the Base64 form Bazel writes, and, for lockFileVersion 28, a
 // generatedRepoSpecs object in every extension and a string repoRuleId in every repo spec.
 
 var (
@@ -34,6 +35,8 @@ var (
 		`(?:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*)?` +
 		`:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*` +
 		`%[A-Za-z_][A-Za-z0-9_]*$`)
+	// base64DigestRe is what Base64.getEncoder writes: groups of four, the last padded with =.
+	base64DigestRe = regexp.MustCompile(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$`)
 	// extensionFactorsRe is what ModuleExtensionEvalFactors.toString writes.
 	extensionFactorsRe = regexp.MustCompile(
 		`^(?:general|os:[A-Za-z0-9_]+|arch:[A-Za-z0-9_]+|os:[A-Za-z0-9_]+,arch:[A-Za-z0-9_]+)$`)
@@ -114,22 +117,26 @@ func modeledExtensions(raw json.RawMessage, version int) bool {
 			if !extensionFactorsRe.MatchString(factors) {
 				return false
 			}
-			if version != repoSpecsCheckedVersion {
-				// Gson reads each record into a LockFileModuleExtension in every version, and
-				// ImmutableMap.copyOf refuses a null one.
-				return eachMember(decoder, func(string) bool { return skipValue(decoder) })
-			}
-			return modeledExtension(decoder)
+			return modeledExtension(decoder, version)
 		})
 	})
 }
 
-// modeledExtension reads one extension's record and reports whether it has a generatedRepoSpecs
+// modeledExtension reads one extension's record, which Gson reads into a LockFileModuleExtension
+// in every version and ImmutableMap.copyOf refuses when null, and reports whether it is an object
+// with both digests in the form Base64.getEncoder writes, as BYTE_ARRAY_TYPE_ADAPTER decodes them
+// with Base64.getDecoder, which refuses other text, and, in version 28, a generatedRepoSpecs
 // object whose every repo spec has a string repoRuleId.
-func modeledExtension(decoder *json.Decoder) bool {
-	found := false
+func modeledExtension(decoder *json.Decoder, version int) bool {
+	found, digests := false, 0
 	ok := eachMember(decoder, func(key string) bool {
-		if key != "generatedRepoSpecs" {
+		switch {
+		case key == "bzlTransitiveDigest" || key == "usagesDigest":
+			digests++
+			token, err := decoder.Token()
+			text, isString := token.(string)
+			return err == nil && isString && base64DigestRe.MatchString(text)
+		case key != "generatedRepoSpecs" || version != repoSpecsCheckedVersion:
 			return skipValue(decoder)
 		}
 		found = true
@@ -146,7 +153,8 @@ func modeledExtension(decoder *json.Decoder) bool {
 			return ok && ruleID
 		})
 	})
-	return ok && found
+	// A key twice makes the file malformed, so two digests are one of each.
+	return ok && digests == 2 && (found || version != repoSpecsCheckedVersion)
 }
 
 // eachMember reads an object from decoder, calling visit with each key while the decoder is at

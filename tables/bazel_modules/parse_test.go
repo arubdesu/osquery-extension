@@ -284,6 +284,10 @@ func TestParseLockKeyCheckAllocations(t *testing.T) {
 	}
 }
 
+// digests are the two digests of a module extension record, as Bazel writes them.
+const digests = `"bzlTransitiveDigest": "PjIds3feoYE8SGbbIq2SFTZy3zmxeO2tQevJZNDo7iY=", ` +
+	`"usagesDigest": "+hz7IHWN6A1oVJJWNDB6yZRG+RYhF76wAYItpAeIUIg="`
+
 // TestParseLockExtensions: moduleExtensions outside the modeled form, or missing, lists nothing,
 // and the repo specs are checked only in lock file version 28.
 func TestParseLockExtensions(t *testing.T) {
@@ -296,31 +300,37 @@ func TestParseLockExtensions(t *testing.T) {
 		return []byte(text + "}")
 	}
 	spec := `{"repoRuleId": "@@rules_go+//go/private:sdk.bzl%go_download_sdk_rule", "attributes": {"x": [1, {"y": null}]}}`
-	modeled := `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {"bzlTransitiveDigest": "x", ` +
-		`"generatedRepoSpecs": {"go_sdk": ` + spec + `}}, "os:osx,arch:aarch64": {"generatedRepoSpecs": {}}}, ` +
-		`"//:ext.bzl%root_ext": {"os:linux": {"generatedRepoSpecs": {}}}}`
+	modeled := `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {` + digests + `, ` +
+		`"generatedRepoSpecs": {"go_sdk": ` + spec + `}}, "os:osx,arch:aarch64": {` + digests + `, "generatedRepoSpecs": {}}}, ` +
+		`"//:ext.bzl%root_ext": {"os:linux": {` + digests + `, "generatedRepoSpecs": {}}}}`
 	for name, data := range map[string][]byte{
 		"missing":              lock("28", ""),
 		"null":                 lock("28", "null"),
 		"array":                lock("28", "[]"),
-		"null repo specs":      lock("28", `{"//:e.bzl%e": {"general": {"generatedRepoSpecs": null}}}`),
-		"no repo specs":        lock("28", `{"//:e.bzl%e": {"general": {}}}`),
+		"null repo specs":      lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": null}}}`),
+		"no repo specs":        lock("28", `{"//:e.bzl%e": {"general": {`+digests+`}}}`),
 		"null extension":       lock("28", `{"//:e.bzl%e": {"general": null}}`),
-		"no rule id":           lock("28", `{"//:e.bzl%e": {"general": {"generatedRepoSpecs": {"r": {"attributes": {}}}}}}`),
-		"null rule id":         lock("28", `{"//:e.bzl%e": {"general": {"generatedRepoSpecs": {"r": {"repoRuleId": null}}}}}`),
+		"no rule id":           lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {"r": {"attributes": {}}}}}}`),
+		"null rule id":         lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {"r": {"repoRuleId": null}}}}}`),
 		"not a label":          lock("28", `{"e.bzl%e": {}}`),
 		"isolation key":        lock("28", `{"//:e.bzl%e%k": {}}`),
 		"no name":              lock("28", `{"//:e.bzl": {}}`),
-		"other factors":        lock("28", `{"//:e.bzl%e": {"foo": {"generatedRepoSpecs": {}}}}`),
-		"factors out of order": lock("28", `{"//:e.bzl%e": {"arch:x,os:y": {"generatedRepoSpecs": {}}}}`),
+		"other factors":        lock("28", `{"//:e.bzl%e": {"foo": {`+digests+`, "generatedRepoSpecs": {}}}}`),
+		"factors out of order": lock("28", `{"//:e.bzl%e": {"arch:x,os:y": {`+digests+`, "generatedRepoSpecs": {}}}}`),
 		"version 11 label":     lock("11", `{"not a label": {}}`),
-		"repo named dot":       lock("28", `{"@@.//a:b.bzl%e": {"general": {"generatedRepoSpecs": {}}}}`),
-		"repo named dot dot":   lock("11", `{"@@..//a:b.bzl%e": {"general": {}}}`),
-		"tilde in version 28":  lock("28", `{"@@foo~//a:b.bzl%e": {"general": {"generatedRepoSpecs": {}}}}`),
-		"leading tilde":        lock("11", `{"@@~foo//a:b.bzl%e": {"general": {}}}`),
-		"plus in version 11":   lock("11", `{"@@foo+//a:b.bzl%e": {"general": {}}}`),
-		"main repo twice": lock("28", `{"//:e.bzl%e": {"general": {"generatedRepoSpecs": {}}}, `+
-			`"@@//:e.bzl%e": {"general": {"generatedRepoSpecs": {}}}}`),
+		"repo named dot":       lock("28", `{"@@.//a:b.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
+		"repo named dot dot":   lock("11", `{"@@..//a:b.bzl%e": {"general": {`+digests+`}}}`),
+		"tilde in version 28":  lock("28", `{"@@foo~//a:b.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
+		"leading tilde":        lock("11", `{"@@~foo//a:b.bzl%e": {"general": {`+digests+`}}}`),
+		"plus in version 11":   lock("11", `{"@@foo+//a:b.bzl%e": {"general": {`+digests+`}}}`),
+		"main repo twice": lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}, `+
+			`"@@//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
+		"bad digest": lock("28", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "!", `+
+			`"usagesDigest": "", "generatedRepoSpecs": {}}}}`),
+		"version 11 bad digest": lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "", `+
+			`"usagesDigest": "abc"}}}`),
+		"number digest":     lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": 1, "usagesDigest": ""}}}`),
+		"no digest":         lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": ""}}}`),
 		"version 11 null":   lock("11", `{"//:e.bzl%e": {"general": null}}`),
 		"version 11 number": lock("11", `{"//:e.bzl%e": {"general": 123}}`),
 		"version 11 array":  lock("11", `{"//:e.bzl%e": {"general": []}}`),
@@ -332,7 +342,7 @@ func TestParseLockExtensions(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"version 28": lock("28", modeled),
 		"version 11": lock("11", `{"@@apple_support~//crosstool:setup.bzl%apple_cc_configure_extension": `+
-			`{"general": {"generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
+			`{"general": {`+digests+`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
 		"empty": lock("28", "{}"),
 	} {
 		if result := parseLock(data); result.NotModeled || result.Malformed || len(result.Entries) != 1 {
@@ -348,7 +358,7 @@ func TestParseLockExtensionAllocations(t *testing.T) {
 		t.Skip("allocation bound does not apply under -race or -short")
 	}
 	var builder strings.Builder
-	builder.WriteString(`{"lockFileVersion": 28, "moduleExtensions": {"//:e.bzl%e": {"general": {"generatedRepoSpecs": {`)
+	builder.WriteString(`{"lockFileVersion": 28, "moduleExtensions": {"//:e.bzl%e": {"general": {` + digests + `, "generatedRepoSpecs": {`)
 	for index := 0; builder.Len() < maxLockFileSize-200; index++ {
 		if index > 0 {
 			builder.WriteString(",")
