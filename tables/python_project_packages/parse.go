@@ -103,7 +103,8 @@ type parseResult struct {
 	Pipfile pipfileSetting
 	// SyncRefused is true for a Pipfile.lock `pipenv sync` refuses and a plain `pipenv install`
 	// rewrites before it reads it: a `_meta` Python reads as false, or a null `default` or
-	// `develop`. Its packages are listed as the rewritten file has them.
+	// `develop`. Its packages are listed from the file as read, without the sources `pipenv install`
+	// may take from the Pipfile into a rewritten `_meta`.
 	SyncRefused bool
 	// Unchecked counts values the tool reads that this table does not check, a uv.lock
 	// `dependency-metadata` requirement with a URL and a poetry.lock 2.1 marker string, so the
