@@ -291,8 +291,21 @@ func skipBOM(data []byte) []byte {
 	return bytes.TrimPrefix(data, utf8BOM)
 }
 
+// beforeNUL returns the bytes of a document before its first NUL byte. nlohmann::json's lexer
+// takes a NUL as the end of the input (scan in detail/input/lexer.hpp, v3.12.0) and never reads
+// past it, so a complete document followed by a NUL and anything after it is the document, while
+// a NUL inside a string or before the document is complete leaves an incomplete document, which
+// both readers refuse.
+func beforeNUL(data []byte) []byte {
+	if end := bytes.IndexByte(data, 0); end >= 0 {
+		return data[:end]
+	}
+	return data
+}
+
 // classifyJSON reports how a document stands against nlohmann::json, once skipBOM has removed a
-// leading byte order mark. Each check is a linear pass that keeps nothing.
+// leading byte order mark and beforeNUL has ended it at a NUL. Each check is a linear pass that
+// keeps nothing.
 func classifyJSON(data []byte) jsonForm {
 	if loneSurrogate(data) {
 		return jsonMalformed

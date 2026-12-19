@@ -712,3 +712,28 @@ func TestParseLockCredentialNarHash(t *testing.T) {
 		t.Errorf("%+v, want listed with nar_hash dropped", result)
 	}
 }
+
+// TestParseTrailingNUL: nlohmann::json ends its input at a NUL byte, so a flake.lock or
+// manifest.json that is complete before one lists what the file without it lists, whatever
+// follows, and one whose NUL comes before the document is complete is malformed.
+func TestParseTrailingNUL(t *testing.T) {
+	lock := lockWith(`"nixpkgs":"nixpkgs"`, `"nixpkgs":`+githubNode("NixOS", "nixpkgs", "", ""))
+	plain := parseLock([]byte(lock))
+	for name, data := range map[string]string{"NUL": lock + "\x00", "NUL and text": lock + " \x00garbage"} {
+		if result := parseLock([]byte(data)); result.Unmodeled || result.Malformed || len(result.Entries) != 1 ||
+			!reflect.DeepEqual(plain.Entries, result.Entries) {
+			t.Errorf("flake.lock with %s: %+v, want %+v", name, result, plain)
+		}
+	}
+	if result := parseLock([]byte(lock[:len(lock)-1] + "\x00}")); !result.Malformed {
+		t.Errorf("flake.lock with a NUL before its end: %+v, want malformed", result)
+	}
+	manifest := `{"version":3,"elements":{"ripgrep":` + element([]string{ripgrepPath}, "") + `}}`
+	if result := parseManifest([]byte(manifest+"\x00"), testStore); result.Unmodeled || result.Malformed ||
+		len(result.Entries) != 1 || result.Entries[0].Name != "ripgrep" {
+		t.Errorf("manifest.json with a NUL: %+v, want one ripgrep row", result)
+	}
+	if result := parseManifest([]byte(`{"version":3,"elements":{"rip`+"\x00"+`grep":{}}}`), testStore); !result.Malformed {
+		t.Errorf("manifest.json with a NUL in a string: %+v, want malformed", result)
+	}
+}
