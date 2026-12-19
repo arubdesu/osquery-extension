@@ -90,7 +90,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"older packaging release or another Python version reads, a python-versions constraint " +
 		"whose emptiness is not decided, or a marker nested more than 100 deep, with a number of " +
 		"more than 640 digits, whose and and or multiply past 4096 clauses or terms or whose " +
-		"conjunctive normal form may expand past 4096 terms, with " +
+		"conjunctive normal form may expand past 4096 terms, a dependency whose markers, python " +
+		"and platform may expand past 4096 clauses or terms as Poetry intersects them, with " +
 		"comparisons Poetry may merge into one it reads back differently, with an in or not in comparison on a version-like name, or with a " +
 		"comparison another marker in the file has with the string on the other side, or a " +
 		"Pipfile.lock integer of more than 640 digits, a markers or os_markers string this table " +

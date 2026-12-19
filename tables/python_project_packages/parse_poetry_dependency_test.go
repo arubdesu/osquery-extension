@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"regexp"
@@ -213,6 +214,49 @@ func TestPoetryDependencyStrings(t *testing.T) {
 		if got != "malformed" && (len(result.Entries) != 1 || result.Entries[0].Name != "demo" ||
 			result.Entries[0].Version != "1.0") {
 			t.Errorf("%s: entries %+v, want demo 1.0", testCase.extra, result.Entries)
+		}
+	}
+}
+
+// TestPoetryDependencyMarkerExpansion: poetry-core 2.5.0's `create_dependency` builds a marker
+// from `python` with `create_nested_marker` and `parse_marker`, and intersects the `markers`
+// string with it and with the `platform` marker, and `intersection` runs `dnf` and then `cnf`. A
+// dependency whose markers may expand past 4,096 clauses or terms on any of those steps is
+// listed and counted in values_unchecked, while short ones are read (Gemini 4 Neon).
+func TestPoetryDependencyMarkerExpansion(t *testing.T) {
+	cnf := `(os_name == "a" or sys_platform == "b") and (platform_machine == "c" or ` +
+		`platform_system == "d") and (implementation_name == "e" or platform_version == "f") and ` +
+		`(platform_python_implementation == "g" or extra == "h")`
+	var branches []string
+	for index := 1; index <= 21; index++ {
+		branches = append(branches, fmt.Sprintf(">=%d.0,<%d.2", index, index))
+	}
+	for _, testCase := range []struct {
+		dependency    string
+		wantUnchecked bool
+	}{
+		{fmt.Sprintf(`{version = "*", markers = '%s'}`, cnf), false},
+		{fmt.Sprintf(`{version = "*", markers = '%s', python = ">=3.8"}`, cnf), true},
+		{fmt.Sprintf(`{version = "*", markers = '%s', platform = "linux"}`, cnf), true},
+		{fmt.Sprintf(`{version = "*", python = "%s"}`, strings.Join(branches, " || ")), true},
+		{fmt.Sprintf(`{version = "*", python = "%s"}`, strings.Join(branches[:2], " || ")), false},
+		{`{version = "*", markers = 'os_name == "nt" or os_name == "posix"', python = ">=3.8", ` +
+			`platform = "linux"}`, false},
+		// The estimate does not repeat poetry-core's simplification, so two python ranges
+		// intersected with an `or` are counted, which Poetry reads quickly.
+		{`{version = "*", markers = 'os_name == "nt" or os_name == "posix"', ` +
+			`python = ">=3.8,!=3.9.7"}`, true},
+		{`{version = "*", markers = 'os_name == "nt" and sys_platform == "win32"', ` +
+			`python = ">=3.8,<4"}`, false},
+	} {
+		lock := poetryLock("2.0", poetryPackage("demo", "1.0",
+			"dependencies = {idna = "+testCase.dependency+"}", "files = []"))
+		result := parsePoetry([]byte(lock))
+		if result.Malformed || (result.Unchecked > 0) != testCase.wantUnchecked ||
+			len(result.Entries) != 1 || result.Entries[0].Name != "demo" {
+			t.Errorf("%.80s: malformed %v unchecked %d entries %d, want unchecked %v",
+				testCase.dependency, result.Malformed, result.Unchecked, len(result.Entries),
+				testCase.wantUnchecked)
 		}
 	}
 }

@@ -31,7 +31,7 @@ func poetryMarker(marker string) (ok, unchecked bool) {
 // python_full_version` is reused for `python_full_version in "3"`, which has another constraint.
 // A string that has a comparison whose other form the file has already read is unchecked.
 func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bool) {
-	_, ok, unchecked = poetryMarkerRead(marker, forms, false)
+	_, ok, unchecked, _ = poetryMarkerRead(marker, forms, false)
 	return ok, unchecked
 }
 
@@ -43,12 +43,14 @@ func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bo
 // that, one with the string on the left, another operator than `<`, `<=`, `>`, `>=`, `==` and
 // `!=`, or a value that is not a release of numbers (with `.*` after `==` and `!=`), is unchecked.
 // nested are the classes of simple comparisons `create_dependency` intersects the marker with,
-// which merge with the marker's comparisons of the class as two of its own do.
+// which merge with the marker's comparisons of the class as two of its own do. estimate is the
+// marker's poetryForms, zero for a marker `parse_marker` takes without parsing.
 func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
-	nested ...string) (syntax, ok, unchecked bool) {
-	syntax, ok, unchecked, staged := poetryMarkerStage(marker, forms, dependency, nested...)
+	nested ...string) (syntax, ok, unchecked bool, estimate poetryForms) {
+	syntax, ok, unchecked, staged, estimate := poetryMarkerStage(marker, forms, dependency,
+		nested...)
 	poetryKeepForms(forms, staged)
-	return syntax, ok, unchecked
+	return syntax, ok, unchecked, estimate
 }
 
 // poetryKeepForms adds a marker's staged forms to the file's.
@@ -63,14 +65,14 @@ func poetryKeepForms(forms, staged map[string]uint8) {
 // Poetry builds no comparison from a text lark refuses, so such a text has no forms, and what
 // building its comparisons would leave unchecked does not count.
 func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
-	nested ...string) (syntax, ok, unchecked bool, staged map[string]uint8) {
+	nested ...string) (syntax, ok, unchecked bool, staged map[string]uint8, estimate poetryForms) {
 	if marker == "<empty>" || marker == "" || marker == "*" {
-		return true, true, false, nil
+		return true, true, false, nil, poetryForms{}
 	}
 	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]int{}, forms: forms,
 		dependency: dependency}
 	if syntax = parser.marker(); !syntax {
-		return false, false, false, nil
+		return false, false, false, nil, poetryForms{}
 	}
 	ok = !parser.invalid
 	for class, items := range parser.merges {
@@ -87,7 +89,7 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 			parser.unchecked = parser.unchecked || most > poetryMergeCompound
 		}
 	}
-	return syntax, ok, parser.unchecked, parser.staged
+	return syntax, ok, parser.unchecked, parser.staged, parser.estimate
 }
 
 // poetryMarkerDepth is the parenthesis depth past which Python's recursion limit, reached in
@@ -137,6 +139,8 @@ type poetryMarkerParser struct {
 	// to forms once the whole text parses.
 	forms  map[string]uint8
 	staged map[string]uint8
+	// estimate is the whole marker's poetryForms.
+	estimate poetryForms
 }
 
 func (parser *poetryMarkerParser) skip() {
@@ -170,7 +174,7 @@ func (parser *poetryMarkerParser) marker() bool {
 		if !parser.item() {
 			return false
 		}
-		if depth <= poetryMarkerDepth && groups[len(groups)-1].atom(poetryForms{1, 1, 1, 1}) {
+		if depth <= poetryMarkerDepth && groups[len(groups)-1].atom(poetryLeaf) {
 			parser.unchecked = true
 		}
 		// After an atom: any number of `)` closing open ones, then `and`, `or` or the end.
@@ -197,8 +201,9 @@ func (parser *poetryMarkerParser) marker() bool {
 				parser.unchecked = true
 			}
 		default:
-			if forms, expanded := groups[0].end(); depth == 0 && rest == "" &&
-				(expanded || forms.clauses > 1 && forms.cnfThenDNF > poetryExpansionCap) {
+			var expanded bool
+			parser.estimate, expanded = groups[0].end()
+			if depth == 0 && rest == "" && (expanded || parser.estimate.unionExpands()) {
 				parser.unchecked = true
 			}
 			return depth == 0 && rest == ""
@@ -228,8 +233,47 @@ const poetryExpansionCap = 1 << 12
 // A conjunction multiplies its operands' estimates, and an `or` raises the sum of its branches'
 // widths to the power of its clause count. Each is up to poetryExpansionCap and one more. A
 // marker whose estimate is past poetryExpansionCap is counted in values_unchecked rather than
-// refused, as poetry-core may simplify it first.
-type poetryForms struct{ clauses, terms, width, cnfThenDNF int }
+// refused, as poetry-core may simplify it first. termWidth is the most comparisons in one term of
+// the disjunctive normal form, and size the count of comparisons, which bound what `intersection`
+// builds from the marker (poetryIntersectionExpands).
+type poetryForms struct{ clauses, terms, width, cnfThenDNF, termWidth, size int }
+
+// poetryLeaf is the poetryForms of one comparison.
+var poetryLeaf = poetryForms{clauses: 1, terms: 1, width: 1, cnfThenDNF: 1, termWidth: 1, size: 1}
+
+// unionExpands reports whether `union`, which `parse_marker` ends with, may build more than
+// poetryExpansionCap terms with `dnf` from what `cnf` returns.
+func (forms poetryForms) unionExpands() bool {
+	return forms.clauses > 1 && forms.cnfThenDNF > poetryExpansionCap
+}
+
+// poetryIntersectionExpands reports whether poetry-core 2.5.0's `intersection` of markers, each
+// given by its poetryForms as `parse_marker` reads it, may build more than poetryExpansionCap
+// clauses or terms. `intersection` runs `dnf` on the conjunction of the markers and then `cnf` on
+// that, the dual of `union`, and `Dependency`'s `marker` setter runs `dnf` on what it returns
+// (`convert_markers`). `parse_marker` returns the marker as written, what `cnf` returns or what
+// `dnf` returns from that, whichever is simplest, so a marker's terms are at most the larger of
+// its terms and cnfThenDNF, and each term has at most the larger of its termWidth and its clause
+// count of comparisons. The conjunction's terms are the product of those, each with at most the
+// sum of the widths, and `cnf` builds up to that sum to the power of the term count. When
+// `intersection` returns what `cnf` returns, it is no more complex than the conjunction, so the
+// setter's `dnf` builds at most the product of clause widths whose sum is the markers' size and
+// each at most the term count, below 3 to the power of a third of the size.
+func poetryIntersectionExpands(markers ...poetryForms) bool {
+	terms, width, size := 1, 0, 0
+	for _, forms := range markers {
+		terms, _ = poetryProduct(terms, max(forms.terms, forms.cnfThenDNF))
+		width = min(width+max(forms.termWidth, forms.clauses), poetryExpansionCap+1)
+		size = min(size+forms.size, poetryExpansionCap+1)
+	}
+	if terms < 2 {
+		// `dnf` returns one conjunction, which `intersection` returns without `cnf`.
+		return false
+	}
+	base := min(terms, 3)
+	return poetryPower(width, terms) > poetryExpansionCap ||
+		poetryPower(base, (size+base-1)/base) > poetryExpansionCap
+}
 
 // poetryPower raises base to the power of exponent, up to poetryExpansionCap and one more.
 func poetryPower(base, exponent int) int {
@@ -269,6 +313,9 @@ func (group *poetryMarkerGroup) atom(forms poetryForms) (expanded bool) {
 	}
 	group.conjunction.clauses = min(group.conjunction.clauses+forms.clauses, poetryExpansionCap+1)
 	group.conjunction.width = max(group.conjunction.width, forms.width)
+	group.conjunction.termWidth = min(group.conjunction.termWidth+forms.termWidth,
+		poetryExpansionCap+1)
+	group.conjunction.size = min(group.conjunction.size+forms.size, poetryExpansionCap+1)
 	group.conjunction.cnfThenDNF, _ = poetryProduct(group.conjunction.cnfThenDNF, forms.cnfThenDNF)
 	group.conjunction.terms, expanded = poetryProduct(group.conjunction.terms, forms.terms)
 	return expanded
@@ -285,6 +332,8 @@ func (group *poetryMarkerGroup) or() (expanded bool) {
 	}
 	group.branches.terms = min(group.branches.terms+group.conjunction.terms, poetryExpansionCap+1)
 	group.branches.width = min(group.branches.width+group.conjunction.width, poetryExpansionCap+1)
+	group.branches.termWidth = max(group.branches.termWidth, group.conjunction.termWidth)
+	group.branches.size = min(group.branches.size+group.conjunction.size, poetryExpansionCap+1)
 	group.branches.clauses, expanded = poetryProduct(group.branches.clauses,
 		group.conjunction.clauses)
 	group.branches.cnfThenDNF = poetryPower(group.branches.width, group.branches.clauses)

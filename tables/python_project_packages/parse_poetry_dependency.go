@@ -181,6 +181,9 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 		}
 		unchecked = flagged
 	}
+	// built are the poetryForms of each marker `create_dependency` builds and intersects: the
+	// `markers` string, and the markers `python` and `platform` are written as.
+	var built []poetryForms
 	if value := constraint["markers"]; pythonTrue(value) {
 		marker, isString := value.(string)
 		if !isString {
@@ -194,11 +197,12 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 				nested = append(nested, class)
 			}
 		}
-		_, markerOK, flagged := poetryMarkerRead(marker, forms, true, nested...)
+		_, markerOK, flagged, estimate := poetryMarkerRead(marker, forms, true, nested...)
 		if !markerOK {
 			return false, false
 		}
 		unchecked = unchecked || flagged
+		built = append(built, estimate)
 	}
 	if value := constraint["python"]; pythonTrue(value) {
 		python, isString := value.(string)
@@ -209,7 +213,10 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 		if !pythonOK {
 			return false, false
 		}
-		unchecked = unchecked || flagged || !poetryPlainParts(python)
+		estimate, expanded := poetryPythonMarker(python)
+		unchecked = unchecked || flagged || !poetryPlainParts(python) || expanded ||
+			estimate.unionExpands()
+		built = append(built, estimate)
 	}
 	if value := constraint["platform"]; pythonTrue(value) {
 		platform, isString := value.(string)
@@ -220,7 +227,11 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 			return false, false
 		}
 		unchecked = unchecked || !poetrySimplePlatformRe.MatchString(platform)
+		built = append(built, poetryLeaf)
 	}
+	// The markers are intersected when there are two or more, and the intersection may expand
+	// where none of them does alone.
+	unchecked = unchecked || (len(built) > 1 && poetryIntersectionExpands(built...))
 	return true, unchecked
 }
 
@@ -278,6 +289,40 @@ func poetryPlainParts(constraint string) bool {
 		}
 	}
 	return true
+}
+
+// poetryPythonMarker is an upper estimate of the poetryForms of the marker `create_nested_marker`
+// writes for a `python` constraint that poetryPlainParts accepts, and whether its clauses or terms
+// expand past poetryExpansionCap. The constraint is a union of ranges, each written as a
+// conjunction of up to two comparisons, joined by `or` when there are two or more. Each `||`
+// branch is one range, which each `!=` part can split in two, and `parse_version_constraint` may
+// only merge ranges, so a branch adds one range and one more for each `!=` part.
+func poetryPythonMarker(constraint string) (forms poetryForms, expanded bool) {
+	var group poetryMarkerGroup
+	ranges := 0
+	for rest, more := strings.TrimFunc(constraint, pyIsSpace), true; more; {
+		var or string
+		or, rest, more = poetryCutOr(rest)
+		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
+		ranges++
+		for part := range poetryAndParts(or) {
+			if strings.HasPrefix(strings.TrimFunc(part, pyIsSpace), "!=") {
+				ranges++
+			}
+		}
+		if ranges > poetryExpansionCap {
+			return forms, true
+		}
+	}
+	for index := range ranges {
+		group.atom(poetryLeaf)
+		expanded = group.atom(poetryLeaf) || expanded
+		if index < ranges-1 {
+			expanded = group.or() || expanded
+		}
+	}
+	forms, last := group.end()
+	return forms, expanded || last
 }
 
 // poetrySimplePlatformRe is a platform of one value that `create_nested_marker` writes as a
@@ -501,7 +546,7 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 		}
 		// A comparison `SingleMarker` refuses is refused whatever else is unchecked, as no
 		// comparison this table leaves unchecked can let Poetry read past it.
-		syntax, markerOK, _ := poetryMarkerRead(marker, forms, true)
+		syntax, markerOK, _, _ := poetryMarkerRead(marker, forms, true)
 		if syntax && !markerOK {
 			return poetryRequirementError, false
 		}
@@ -535,7 +580,7 @@ func poetryRequirement(text string, forms map[string]uint8, budget *int64) (answ
 			return poetryRequirementInvalid, false
 		}
 		var markerSyntax bool
-		markerSyntax, markerOK, markerUnchecked, staged = poetryMarkerStage(marker, forms, true)
+		markerSyntax, markerOK, markerUnchecked, staged, _ = poetryMarkerStage(marker, forms, true)
 		if !markerSyntax {
 			return poetryRequirementInvalid, false
 		}
