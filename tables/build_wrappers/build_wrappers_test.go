@@ -163,8 +163,13 @@ func TestListsProjectWrappers(t *testing.T) {
 			if !named {
 				t.Errorf("row %d: the test names no value for column %s", index, column.Name)
 			}
-			if got[index][column.Name] != value {
-				t.Errorf("row %d column %s = %q, want %q", index, column.Name, got[index][column.Name], value)
+			// A key the row lacks reads as "", so its presence is checked apart from its value.
+			gotValue, present := got[index][column.Name]
+			if !present {
+				t.Errorf("row %d has no column %s", index, column.Name)
+			}
+			if gotValue != value {
+				t.Errorf("row %d column %s = %q, want %q", index, column.Name, gotValue, value)
 			}
 		}
 		if len(got[index]) != len(BuildWrappersColumns()) || len(wanted) != len(got[index]) {
