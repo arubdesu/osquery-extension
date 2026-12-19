@@ -98,7 +98,7 @@ func nixRoot(t *testing.T) string {
 
 // generationIn makes profile in dir name generation number in the store, with the given
 // manifest.json when it is not empty, and returns the store path.
-func generationIn(t *testing.T, dir, profile string, number int, storeName, manifest string) string {
+func generationIn(t *testing.T, dir, profile string, number int64, storeName, manifest string) string {
 	t.Helper()
 	storePath := filepath.Join(storeDir, storeName)
 	if err := os.MkdirAll(storePath, 0o755); err != nil {
@@ -107,7 +107,7 @@ func generationIn(t *testing.T, dir, profile string, number int, storeName, mani
 	if manifest != "" {
 		testutil.WriteFile(t, filepath.Join(storePath, manifestFile), manifest)
 	}
-	linkName := profile + "-" + strconv.Itoa(number) + "-link"
+	linkName := profile + "-" + strconv.FormatInt(number, 10) + "-link"
 	symlink(t, storePath, filepath.Join(dir, linkName))
 	symlink(t, linkName, filepath.Join(dir, profile))
 	return storePath
