@@ -8,7 +8,7 @@ Near the start of every run, Munki moves the previous run's `/Library/Managed In
 
 The tables choose the report in this order:
 
-1. If the live report exists and cannot be opened or decoded, the query fails with an error. An archived report does not replace it, so that a broken report is not hidden.
+1. If the live path cannot be checked for a reason other than not existing (for example a permission error or a symbolic link loop), or the live report exists and cannot be opened or decoded (a directory at the live path included), the query fails with an error. An archived report does not replace it, so that a broken report is not hidden. Only a live path that does not exist counts as absent.
 2. If the live report decodes and has an `EndTime` that is not before its `StartTime`, it is read. The run that wrote it is finished.
 3. If the live report does not exist, or a run moves it after the existence check and before the file is opened, or it decodes with no `EndTime` or with an `EndTime` before its `StartTime`, the newest archived report is read. "Newest" is the most recent modification time among the regular files in `Archives/` whose names start with `ManagedInstallReport-` and end with `.plist`. The modification time is used, not the timestamp in the file name, because the move keeps the modification time of the run that wrote the report, and the name records only when the report was moved. Munki also sorts its archive by modification time.
 4. If the newest archived report was modified more than 7 days ago, it is not used. Munki usually runs hourly, so on a healthy Mac the newest archive is at most a few hours old. A report older than a week means Munki has not completed a run in a week.

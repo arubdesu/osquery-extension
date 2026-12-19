@@ -206,14 +206,25 @@ const (
 // A live report that decodes and has an EndTime not before its StartTime is returned. When the
 // live report is absent, or decodes with no EndTime or with an EndTime before its StartTime,
 // the newest archived report is read instead, if it is not older than archiveMaxAge. When
-// there is no such archive, the in-progress live report is returned if there is one. A live
-// report that exists but cannot be opened or decoded is returned as an error, not replaced by
-// an archive, so that a broken report is not hidden.
+// there is no such archive, the in-progress live report is returned if there is one. Only a
+// live path that does not exist counts as absent. A live path that cannot be checked, for
+// example because of a permission error or a symbolic link loop, or a live report that exists
+// but cannot be opened or decoded, is returned as an error, not replaced by an archive, so
+// that a broken report is not hidden.
 //
 // A nil report with a nil error means there is no live report and no usable archive.
 func loadMunkiReport(fs utils.FileSystem) (*munkiReport, string, error) {
+	if fs == nil {
+		fs = utils.OSFileSystem{}
+	}
 	var partial *munkiReport
-	if utils.FileExists(fs, reportPath) {
+	_, statErr := fs.Stat(reportPath)
+	switch {
+	case errors.Is(statErr, os.ErrNotExist):
+		// No live report: a Munki run has moved it into archiveDir, or Munki is not installed.
+	case statErr != nil:
+		return nil, reportPath, errors.Wrap(statErr, "check ManagedInstallReport file")
+	default:
 		report, err := decodeMunkiReport(reportPath)
 		switch {
 		case errors.Is(err, os.ErrNotExist):

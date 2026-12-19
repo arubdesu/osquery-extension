@@ -496,3 +496,41 @@ func TestLoadMunkiReportLiveMovedDuringRead(t *testing.T) {
 	assert.Equal(t, archived, gotPath)
 	assert.Equal(t, "7.0.0", report.ManagedInstallVersion)
 }
+
+// A live path that cannot be checked for a reason other than not existing is an error, not a
+// reason to read an archive: the symbolic link loop and the permission error say nothing about
+// whether a run is in progress.
+func TestLoadMunkiReportLiveStatErrorIsReturned(t *testing.T) {
+	withReportPath(t)
+	writeArchivedReport(t, "ManagedInstallReport-2000-01-01-000000.plist", testManagedInstallReportMunki7, time.Hour)
+	require.NoError(t, os.Symlink(reportPath, reportPath))
+
+	report, gotPath, err := loadMunkiReport(utils.OSFileSystem{})
+	assert.Nil(t, report)
+	assert.Equal(t, reportPath, gotPath)
+	assert.ErrorContains(t, err, "check ManagedInstallReport file")
+
+	rows, err := MunkiInfoGenerate(context.Background(), table.QueryContext{})
+	assert.Error(t, err)
+	assert.Nil(t, rows)
+
+	installs, err := MunkiInstallsGenerate(context.Background(), table.QueryContext{})
+	assert.Error(t, err)
+	assert.Nil(t, installs)
+
+	report, gotPath, err = loadMunkiReport(utils.MockFileSystem{Err: os.ErrPermission})
+	assert.Nil(t, report)
+	assert.Equal(t, reportPath, gotPath)
+	assert.ErrorIs(t, err, os.ErrPermission)
+}
+
+// A directory at the live path is a report that cannot be read, so it is an error.
+func TestLoadMunkiReportLiveDirectoryIsError(t *testing.T) {
+	withReportPath(t)
+	writeArchivedReport(t, "ManagedInstallReport-2000-01-01-000000.plist", testManagedInstallReportMunki7, time.Hour)
+	require.NoError(t, os.Mkdir(reportPath, 0755))
+
+	_, gotPath, err := loadMunkiReport(utils.OSFileSystem{})
+	assert.Equal(t, reportPath, gotPath)
+	assert.ErrorContains(t, err, "decode ManagedInstallReport plist")
+}
