@@ -22,12 +22,11 @@
 // credential-named assignments and must be absolute, clean and inside the home it was found in,
 // or it is emptied. The warning rows about a path a project_path constraint names contain that
 // path as the query wrote it, and those under a group_id or artifact_id constraint contain the
-// group and module it names: the query writer's text, not a byte a scanned account chose.
+// first group and module it names: the query writer's text, not a byte a scanned account chose.
 package java_packages
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -102,8 +101,10 @@ func JavaPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 //
 // A group_id or artifact_id constraint narrows the cache listing to the folders it names. SQLite
 // applies the constraint to every row the generator returns, so a diagnostic row, whose group_id
-// and artifact_id are empty, is returned once for each group and module the query names, with
-// them set, and the query still shows why its answer may be short.
+// and artifact_id are empty, is returned once with the first group and module the query names,
+// which the constraint keeps, and the query still shows why its answer may be short. One copy,
+// not one for each named pair, keeps the rows returned within the scan's caps whatever the
+// number of values the query names.
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
@@ -119,13 +120,11 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 			rows = append(rows, published)
 			continue
 		}
-		for _, group := range orAny(groups) {
-			for _, module := range orAny(modules) {
-				labeled := maps.Clone(published)
-				labeled["group_id"], labeled["artifact_id"] = group, module
-				rows = append(rows, labeled)
-			}
+		if (groups != nil && len(groups) == 0) || (modules != nil && len(modules) == 0) {
+			continue
 		}
+		published["group_id"], published["artifact_id"] = firstOrEmpty(groups), firstOrEmpty(modules)
+		rows = append(rows, published)
 	}
 	return rows, nil
 }
@@ -152,12 +151,12 @@ func namedCoordinates(queryContext table.QueryContext, column string) []string {
 	return named
 }
 
-// orAny returns names, or one empty name when the column is not constrained.
-func orAny(names []string) []string {
-	if names == nil {
-		return []string{""}
+// firstOrEmpty returns the first of names, or an empty name when the column is not constrained.
+func firstOrEmpty(names []string) string {
+	if len(names) == 0 {
+		return ""
 	}
-	return names
+	return names[0]
 }
 
 // allowedSourceFiles is the closed set of the files a warning or a row is about. Every value comes

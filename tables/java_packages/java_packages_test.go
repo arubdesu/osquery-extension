@@ -199,8 +199,8 @@ func TestFindingsReachTheTable(t *testing.T) {
 }
 
 // TestCoordinateConstraintKeepsWarnings: under a group_id and artifact_id constraint a diagnostic
-// row is returned with the named group and module, so SQLite keeps it, and a listed row is
-// returned as it is.
+// row is returned once with the first named group and module, so SQLite keeps it, and a listed
+// row is returned as it is.
 func TestCoordinateConstraintKeepsWarnings(t *testing.T) {
 	rows := run(t, unreachable{}, equals(map[string][]string{"group_id": {log4jGroup, "bad/group"},
 		"artifact_id": {"log4j-core", "log4j-api"}}))
@@ -208,13 +208,27 @@ func TestCoordinateConstraintKeepsWarnings(t *testing.T) {
 	for _, r := range rows {
 		got = append(got, r["group_id"]+":"+r["artifact_id"])
 	}
-	want := []string{log4jGroup + ":log4j-api", log4jGroup + ":log4j-core"}
+	want := []string{log4jGroup + ":log4j-api"}
 	if !slices.Equal(got, want) {
 		t.Errorf("rows = %q, want %q", got, want)
 	}
 	if rows := run(t, unreachable{}, equals(map[string][]string{"group_id": {""}})); len(rows) != 1 ||
 		rows[0]["group_id"] != "" {
 		t.Errorf("group_id = '' rows = %v", rows)
+	}
+}
+
+// TestCoordinateConstraintDoesNotMultiplyWarnings: a query naming hundreds of groups and modules
+// gets each diagnostic row once, not once for each named pair.
+func TestCoordinateConstraintDoesNotMultiplyWarnings(t *testing.T) {
+	var groups, modules []string
+	for index := range 320 {
+		groups = append(groups, "g"+strconv.Itoa(index))
+		modules = append(modules, "m"+strconv.Itoa(index))
+	}
+	rows := run(t, unreachable{}, equals(map[string][]string{"group_id": groups, "artifact_id": modules}))
+	if len(rows) != 1 || rows[0]["warning"] == "" {
+		t.Errorf("%d rows, want the one diagnostic row", len(rows))
 	}
 }
 
