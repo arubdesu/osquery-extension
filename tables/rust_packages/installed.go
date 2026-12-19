@@ -186,6 +186,16 @@ func installedRows(scope projectscan.HomeScope) []row {
 			}
 		}
 	}
+	// Cargo empties .crates.toml before it writes the new content (InstallTracker's save), so a
+	// record read with no packages may be one Cargo was writing, and is read again too.
+	if !stopped && recordRead && len(installs) == 0 {
+		switch {
+		case !scope.Continue():
+			stopped = true
+		case !sameFile(installRecordFile, recordData, recordRead, home, owner):
+			findings = append(findings, projectscan.Warning{Code: warnInstallRecordChanged})
+		}
+	}
 	complete := len(findings) == 0 && len(detailFindings) == 0 && !stopped
 	var rows []row
 	for _, install := range installs {

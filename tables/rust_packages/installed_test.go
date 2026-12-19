@@ -443,6 +443,40 @@ func TestAnInstallRecordThatChangesIsNotPaired(t *testing.T) {
 	}
 }
 
+// TestAnEmptyInstallRecordIsReadAgain: a .crates.toml read with no package, as during Cargo's save
+// after it empties the file, is read again after a budget check, and one that has packages by then
+// is one rust_install_record_changed row, while one still empty lists nothing.
+func TestAnEmptyInstallRecordIsReadAgain(t *testing.T) {
+	for _, filled := range []bool{false, true} {
+		home := cargoHome(t, "", "")
+		calls := 0
+		scope := projectscan.HomeScope{Home: home, Owner: ownerID(), Wanted: func(string) bool { return true },
+			Continue: func() bool {
+				if calls++; calls == 4 && filled {
+					testutil.WriteFile(t, filepath.Join(home, cargoHomeDir, installRecordFile),
+						"[v1]\n\""+ripgrepKey+"\" = [\"rg\"]\n")
+				}
+				return true
+			}}
+		rows := installedRows(scope)
+		warnings, warnedFile := 0, ""
+		for _, r := range rows {
+			if r.Warning.Code == warnInstallRecordChanged {
+				warnings++
+				warnedFile = r.SourceFile
+			}
+		}
+		wantRows, wantWarnings, wantFile := 0, 0, ""
+		if filled {
+			wantRows, wantWarnings, wantFile = 1, 1, installRecordFile
+		}
+		if len(rows) != wantRows || warnings != wantWarnings || warnedFile != wantFile || calls != 4 {
+			t.Errorf("filled %v: %d rows, %d change warnings about %q, %d checks, want %d rows, %d warnings about %q and 4 checks",
+				filled, len(rows), warnings, warnedFile, calls, wantRows, wantWarnings, wantFile)
+		}
+	}
+}
+
 // TestAMissingDetailsFileThatCannotBeReadLaterIsAChange: a .crates2.json missing on the first read
 // that is past the size cap on the second read is a change, so the packages are incomplete with
 // one rust_install_record_changed row about it, while one still missing keeps them complete.
