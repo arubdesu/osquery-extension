@@ -115,6 +115,10 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if result.Unchecked > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnValuesUnchecked, Count: result.Unchecked})
 	}
+	if result.UndecidedRemotes > 0 {
+		findings = append(findings,
+			projectscan.Warning{Code: warnLockfileRemoteUndecided, Count: result.UndecidedRemotes})
+	}
 	if result.UnreadLines > 0 {
 		findings = append(findings,
 			projectscan.Warning{Code: warnLockfileLinesUnread, Count: result.UnreadLines})

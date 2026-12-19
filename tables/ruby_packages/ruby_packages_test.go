@@ -285,6 +285,7 @@ func TestFindingsReachTheTable(t *testing.T) {
 		"lines unread":     {minimalLock("a", "1.0") + "FUTURE\n  b (1.0)\n", warnLockfileLinesUnread, "count=1", 1},
 		"entries dropped":  {gemSection("    a (1.0)", "    b c (1.0)"), warnEntriesDropped, "count=1", 1},
 		"values unchecked": {"GEM\n  remote: https://Gems.Example.com/\n  specs:\n    a (1.0)\n\n", warnValuesUnchecked, "count=1", 1},
+		"remote undecided": {"GEM\n  remote: s3://bucket/gems/\n  specs:\n    a (1.0)\n\n", warnLockfileRemoteUndecided, "count=1", 1},
 	} {
 		lock := testCase.lock
 		if name == "unsupported" {

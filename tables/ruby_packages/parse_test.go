@@ -260,49 +260,91 @@ func TestLayoutsNotRead(t *testing.T) {
 		data string
 		line int
 	}{
-		"a spec before specs":                 {"GEM\n  remote: https://rubygems.org/\n    rack (3.1.8)\n", 3},
-		"a GEM IP literal undecided":          {"GEM\n  remote: https://[fe80::1%25en0]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM remote with a space":           {"GEM\n  remote: https://gems.example/te am\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM remote with a bad escape":      {"GEM\n  remote: https://gems.example/%zz/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM fragment with a space":         {"GEM\n  remote: https://gems.example/#a b\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM port that is not digits":       {"GEM\n  remote: https://gems.example:nope/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM path with brackets":            {"GEM\n  remote: https://gems.example/a[b]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM user with a bad escape":        {"GEM\n  remote: https://u%zz@gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM user with a bracket":           {"GEM\n  remote: https://u[1]@gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM remote with two users":         {"GEM\n  remote: https://a@b@gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM host with a bracket":           {"GEM\n  remote: https://gems]example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM IP literal left open":          {"GEM\n  remote: https://[::1/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM IP literal then a name":        {"GEM\n  remote: https://[::1]x/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM IPv6 literal Gem::URI refuses": {"GEM\n  remote: https://[::1:2:3:4:5:6]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM IPv4 address in brackets":      {"GEM\n  remote: https://[192.0.2.1]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM IPv6 literal, empty port":      {"GEM\n  remote: https://[::1]:/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM IPv6 literal, two colons":      {"GEM\n  remote: https://[1::2::3]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM IPvFuture literal":             {"GEM\n  remote: https://[v1.x]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM remote with an empty port":     {"GEM\n  remote: https://gems.example:/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM remote of another scheme":      {"GEM\n  remote: s3://bucket/gems/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM rootless path with brackets":   {"GEM\n  remote: file:/gems[1]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM mailto remote":                 {"GEM\n  remote: mailto:not-an-email\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM ftp remote with no path":       {"GEM\n  remote: ftp:gems\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM ldap remote with a fragment":   {"GEM\n  remote: ldap://ldap.example/dc=example#frag\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM uppercase scheme":              {"GEM\n  remote: HTTPS://gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM file remote with a host":       {"GEM\n  remote: file://host/gems/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM query with a fragment":         {"GEM\n  remote: https://gems.example/?a#b\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GEM file remote with a query":      {"GEM\n  remote: file:///gems/?a\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n", 3},
-		"a GIT mailto remote":                 {"GIT\n  remote: mailto:not-an-email\n  specs:\n\n" + gemSection("    rack (1.0)"), 3},
-		"a GIT ftp host":                      {"GIT\n  remote: ftp:repo.git\n  specs:\n    x (1.0)\n", 3},
-		"a GIT Mailto host":                   {"GIT\n  remote: Mailto:repo.git\n  specs:\n    x (1.0)\n", 3},
-		"a git section with two":              {"GIT\n  remote: https://a.example/x.git\n  remote: https://b.example/y.git\n  specs:\n    x (1.0)\n", 4},
-		"a path section with none":            {"PATH\n  specs:\n    x (1.0)\n", 2},
-		"a path remote of true":               {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
-		"a root_path":                         {"PATH\n  remote: vendor/rack\n  root_path: /srv\n  specs:\n    x (1.0)\n", 4},
-		"a false root_path replaced":          {"PATH\n  remote: vendor/rack\n  root_path: false\n  root_path: /srv\n  specs:\n    x (1.0)\n", 5},
-		"an account's home":                   {"PATH\n  remote: ~nobody/gems\n  specs:\n    x (1.0)\n", 3},
-		"the current platform":                {gemSection("    rack (3.1.8-current)"), 4},
-		"a checksum of the current":           {gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8-current) " + rackSum + "\n", 7},
+		"a spec before specs":        {"GEM\n  remote: https://rubygems.org/\n    rack (3.1.8)\n", 3},
+		"a git section with two":     {"GIT\n  remote: https://a.example/x.git\n  remote: https://b.example/y.git\n  specs:\n    x (1.0)\n", 4},
+		"a path section with none":   {"PATH\n  specs:\n    x (1.0)\n", 2},
+		"a path remote of true":      {"PATH\n  remote: true\n  specs:\n    x (1.0)\n", 3},
+		"a root_path":                {"PATH\n  remote: vendor/rack\n  root_path: /srv\n  specs:\n    x (1.0)\n", 4},
+		"a false root_path replaced": {"PATH\n  remote: vendor/rack\n  root_path: false\n  root_path: /srv\n  specs:\n    x (1.0)\n", 5},
+		"an account's home":          {"PATH\n  remote: ~nobody/gems\n  specs:\n    x (1.0)\n", 3},
+		"the current platform":       {gemSection("    rack (3.1.8-current)"), 4},
+		"a checksum of the current":  {gemSection("    rack (3.1.8)") + "CHECKSUMS\n  rack (3.1.8-current) " + rackSum + "\n", 7},
 	} {
 		result := parseLockfile([]byte(testCase.data))
 		if !result.LayoutUnread || len(result.Entries) != 0 || result.ErrorLine != testCase.line {
 			t.Errorf("%s: layout unread %v at %d, %+v", name, result.LayoutUnread, result.ErrorLine, result)
+		}
+	}
+}
+
+// TestRemotesUndecided: a GEM or GIT remote outside the forms this table reads, for which
+// Gem::URI may raise or read another host, is counted, and the file's gems are still listed.
+func TestRemotesUndecided(t *testing.T) {
+	for name, data := range map[string]string{
+		"a GEM IP literal undecided":          "GEM\n  remote: https://[fe80::1%25en0]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM remote with a space":           "GEM\n  remote: https://gems.example/te am\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM remote with a bad escape":      "GEM\n  remote: https://gems.example/%zz/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM fragment with a space":         "GEM\n  remote: https://gems.example/#a b\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM port that is not digits":       "GEM\n  remote: https://gems.example:nope/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM path with brackets":            "GEM\n  remote: https://gems.example/a[b]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM user with a bad escape":        "GEM\n  remote: https://u%zz@gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM user with a bracket":           "GEM\n  remote: https://u[1]@gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM remote with two users":         "GEM\n  remote: https://a@b@gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM host with a bracket":           "GEM\n  remote: https://gems]example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM IP literal left open":          "GEM\n  remote: https://[::1/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM IP literal then a name":        "GEM\n  remote: https://[::1]x/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM IPv6 literal Gem::URI refuses": "GEM\n  remote: https://[::1:2:3:4:5:6]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM IPv4 address in brackets":      "GEM\n  remote: https://[192.0.2.1]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM IPv6 literal, empty port":      "GEM\n  remote: https://[::1]:/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM IPv6 literal, two colons":      "GEM\n  remote: https://[1::2::3]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM IPvFuture literal":             "GEM\n  remote: https://[v1.x]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM remote with an empty port":     "GEM\n  remote: https://gems.example:/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM remote of another scheme":      "GEM\n  remote: s3://bucket/gems/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM rootless path with brackets":   "GEM\n  remote: file:/gems[1]/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM mailto remote":                 "GEM\n  remote: mailto:not-an-email\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM ftp remote with no path":       "GEM\n  remote: ftp:gems\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM ldap remote with a fragment":   "GEM\n  remote: ldap://ldap.example/dc=example#frag\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM uppercase scheme":              "GEM\n  remote: HTTPS://gems.example/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM file remote with a host":       "GEM\n  remote: file://host/gems/\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM query with a fragment":         "GEM\n  remote: https://gems.example/?a#b\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GEM file remote with a query":      "GEM\n  remote: file:///gems/?a\n  specs:\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0)\n",
+		"a GIT mailto remote":                 "GIT\n  remote: mailto:not-an-email\n  specs:\n\n" + gemSection("    rack (1.0)"),
+		"a GIT ftp host":                      "GIT\n  remote: ftp:repo.git\n  specs:\n    x (1.0)\n",
+		"a GIT Mailto host":                   "GIT\n  remote: Mailto:repo.git\n  specs:\n    x (1.0)\n",
+	} {
+		result := parseLockfile([]byte(data))
+		if result.Malformed || result.LayoutUnread || len(result.Entries) != 1 ||
+			result.UndecidedRemotes != 1 || result.Unchecked != 0 {
+			t.Errorf("%s: %+v, want one entry and one undecided remote", name, result)
+		}
+	}
+}
+
+// TestUndecidedRemoteWithholdsItsHost: Bundler 4.1.2 reads `git+ssh://` through Gem::URI::Generic,
+// an uppercase GEM scheme as its lowercase class (Gem::URI.for) and an empty port as the default
+// (Gem::URI::Generic#set_port), so their gems are listed with no host, and a later section's gems
+// keep theirs.
+func TestUndecidedRemoteWithholdsItsHost(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		data string
+		want []string
+	}{
+		"git+ssh": {"GIT\n  remote: git+ssh://git@github.com/rack/rack.git\n  revision: abc\n  specs:\n    rack (1.0.0)\n\n" +
+			gemSection("    nokogiri (1.16.0)"), []string{"nokogiri remote rubygems.org", "rack git "}},
+		"an uppercase GEM scheme": {"GEM\n  remote: HTTPS://gems.example/\n  specs:\n    internal (1.0)\n\n" +
+			gemSection("    rack (1.0)"), []string{"internal remote ", "rack remote rubygems.org"}},
+		"an empty GEM port": {"GEM\n  remote: https://gems.example:/\n  specs:\n    internal (1.0)\n\n" +
+			gemSection("    rack (1.0)"), []string{"internal remote ", "rack remote rubygems.org"}},
+	} {
+		result := parseLockfile([]byte(testCase.data))
+		var got []string
+		for _, entry := range result.Entries {
+			got = append(got, entry.Name+" "+entry.Kind+" "+entry.Host)
+		}
+		if result.Malformed || result.LayoutUnread || !reflect.DeepEqual(got, testCase.want) ||
+			result.UndecidedRemotes != 1 || result.Unchecked != 0 {
+			t.Errorf("%s: entries %q, result %+v, want %q and one undecided remote", name, got,
+				result, testCase.want)
 		}
 	}
 }

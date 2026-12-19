@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// A GEM or GIT remote is read only in the forms gemRemoteModeled and gitRemoteModeled accept, and
-// a file with any other is not read. A source's remote is then reported as a kind and a host only,
+// A GEM or GIT remote is read only in the forms gemRemoteModeled and gitRemoteModeled accept. A
+// source with any other remote is listed with no host, and the remote is counted in
+// UndecidedRemotes, as Gem::URI may raise for it or read another host. A source's remote is then reported as a kind and a host only,
 // and the host only for a URL in a smaller allowlist that Bundler's URI parser and git read as
 // written. A remote in the read forms outside the allowlist has its host withheld and is counted in
 // Unchecked. User information, a query in a GIT remote or a known credential format in a remote is

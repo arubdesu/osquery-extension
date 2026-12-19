@@ -62,6 +62,10 @@ type parseResult struct {
 	// outside the URL allowlist, which Bundler's URI parser or git reads by rules this table does
 	// not port, so its host is withheld.
 	Unchecked int
+	// UndecidedRemotes counts the GEM and GIT remotes outside the forms gemRemoteModeled and
+	// gitRemoteModeled read, for which Gem::URI may raise, which fails the whole file, or give
+	// another host. Their sources' gems are listed with no host, and the file is incomplete.
+	UndecidedRemotes int
 	// UnreadLines counts the lines at the top level that are not a section Bundler 4.1.2 reads.
 	// Bundler skips them and the lines under them, and a later Bundler may read them.
 	UnreadLines int
@@ -159,6 +163,9 @@ type lockSource struct {
 	resolved           bool
 	kind, host         string
 	dropped, unchecked bool
+	// undecided is set when a remote is outside the forms this table reads, so the source's host
+	// is withheld and counted in UndecidedRemotes rather than in Unchecked.
+	undecided bool
 }
 
 // lockSpec is one spec line Bundler keeps in @specs, by its full name.
@@ -400,10 +407,12 @@ func optionLine(line string) bool {
 // one whose host is nil, and Gem::URI raises for one with a byte that is not ASCII, so a remote
 // with no scheme, an http or https scheme with no `//` after it, or a byte that is not ASCII, in
 // any GEM section, makes the whole file malformed, as does one gemRemoteRefused reports. Any
-// other GEM remote outside the forms gemRemoteModeled reads, in any GEM section, leaves the file
-// undecided, so it is not read. GIT and
+// other GEM remote outside the forms gemRemoteModeled reads, in any GEM section, and a GIT remote
+// outside the forms gitRemoteModeled reads, may make Gem::URI raise, which fails the whole file,
+// or read as another host, so the source is kept with its host withheld and the remote counted in
+// UndecidedRemotes, which leaves the file incomplete. GIT and
 // PATH read one remote as a string, which Bundler always writes, and any other number, or `true` or
-// `false`, is not read. A GIT remote outside the forms gitRemoteModeled reads is not read either. A
+// `false`, is not read. A
 // PATH remote with a NUL raises in Pathname.new, a GIT remote with one in File.exist? in
 // URICredentialsFilter.credential_filtered_uri, and a GIT section's sparse_checkout that is not one
 // or more nonempty strings raises in Source::Git#normalize_sparse_checkout. A PATH section's
@@ -423,7 +432,6 @@ func (parser *lockParser) buildSource() {
 		remotes: append([]remoteValue(nil), parser.remotes...)}
 	switch parser.section {
 	case sectionGEM:
-		undecided := false
 		for _, remote := range source.remotes {
 			scheme, rest, hasScheme := cutScheme(remote.text)
 			lower := strings.ToLower(scheme)
@@ -436,11 +444,10 @@ func (parser *lockParser) buildSource() {
 				parser.malformed()
 				return
 			}
-			undecided = undecided || !gemRemoteModeled(normalizeSuffix(remote.text))
-		}
-		if undecided {
-			parser.layoutUnread()
-			return
+			if !gemRemoteModeled(normalizeSuffix(remote.text)) {
+				source.undecided = true
+				parser.result.UndecidedRemotes++
+			}
 		}
 	case sectionGIT, sectionPATH:
 		if parser.section == sectionGIT && parser.sparse.refused() {
@@ -457,8 +464,8 @@ func (parser *lockParser) buildSource() {
 			return
 		}
 		if parser.section == sectionGIT && !gitRemoteModeled(remote) {
-			parser.layoutUnread()
-			return
+			source.undecided = true
+			parser.result.UndecidedRemotes++
 		}
 		if parser.section == sectionPATH {
 			if parser.rootPath.refused() {
@@ -1080,6 +1087,9 @@ func (parser *lockParser) resolve(index int) lockSource {
 		source.kind = kindLocal
 	case sectionPlugin:
 		source.kind = kindPlugin
+	}
+	if source.undecided {
+		source.host, source.unchecked = "", false
 	}
 	source.host = strings.Clone(source.host)
 	return *source

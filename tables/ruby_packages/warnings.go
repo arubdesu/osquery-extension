@@ -16,6 +16,7 @@ const (
 	warnLockfileUnsupported        warnCode = "ruby_lockfile_version_unsupported"
 	warnLockfileLayoutUnread       warnCode = "ruby_lockfile_layout_unread"
 	warnLockfileLinesUnread        warnCode = "ruby_lockfile_lines_unread"
+	warnLockfileRemoteUndecided    warnCode = "ruby_lockfile_remote_undecided"
 	warnLockfileNotSelected        warnCode = "ruby_lockfile_not_selected"
 	warnLockfileSelectionUndecided warnCode = "ruby_lockfile_selection_undecided"
 	warnEntriesTruncated           warnCode = "entries_truncated"
@@ -56,13 +57,16 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"are listed",
 	warnLockfileLayoutUnread: "this lockfile has a line Bundler never writes, a gem before its " +
 		"section's specs line, a git or path section with other than one remote, a path section " +
-		"with a root_path option or a remote starting with ~ and an account name, a gem server " +
-		"or git remote outside the remote forms this table reads, the current platform, or more " +
+		"with a root_path option or a remote starting with ~ and an account name, the current " +
+		"platform, or more " +
 		"sections or remotes than this scan reads, whose effect this table does not establish, so " +
 		"none of its gems are listed",
 	warnLockfileLinesUnread: "this lockfile has lines at the top level that are not a section " +
 		"Bundler 4.1.2 reads, which it skips with the lines below them up to the next section, " +
 		"and a later Bundler may read them, so gems they list are not listed",
+	warnLockfileRemoteUndecided: "this lockfile has gem server or git remotes outside the remote " +
+		"forms this table reads, which Bundler's URI parser may refuse, failing the whole lockfile, " +
+		"or read as another host, so the gems of those sources are listed without a host",
 	warnLockfileNotSelected: "Bundler run at this project's root reads gems.locked when the " +
 		"root has a gems.rb, and Gemfile.lock when it has a Gemfile and no gems.rb, so it does " +
 		"not read this lockfile unless BUNDLE_GEMFILE or BUNDLE_LOCKFILE names it, and its gems " +
