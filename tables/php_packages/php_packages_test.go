@@ -2139,3 +2139,38 @@ func TestAnInstalledPluginComposerMayStopOnLeavesTheLockIncomplete(t *testing.T)
 		})
 	}
 }
+
+// TestAHomeComposerJSONReadThroughALinkStaysLinked: a home composer.json the read followed as a
+// symbolic link leaves the home unsure even when a later lstat finds a regular file, as when the
+// link was replaced in between, since the target's directory was not looked at.
+func TestAHomeComposerJSONReadThroughALinkStaysLinked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":true}}`,
+		lockFile: lockWith(monologEntry)})
+	composerHome := filepath.Join(home, dotComposerDir)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	target := filepath.Join(home, "dotfiles", manifestFile)
+	testutil.WriteFile(t, target, `{"config":{"allow-plugins":true}}`)
+	link := filepath.Join(composerHome, manifestFile)
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	original := lstatBelow
+	t.Cleanup(func() { lstatBelow = original })
+	lstatBelow = func(root, rel string) (os.FileInfo, error) {
+		if filepath.Join(root, rel) == link {
+			// The link replaced by a regular file after the read.
+			return os.Lstat(target)
+		}
+		return original(root, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || !hasWarning(rows, authFile, warnHomeAuthUnread) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}

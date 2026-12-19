@@ -411,15 +411,19 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 		return dir, false
 	}
 	dir.exists = true
+	// manifestReadLinked is set when the read of composer.json followed a symbolic link, which a
+	// later lstat of a file replaced since then would not show.
+	manifestReadLinked := false
 	for _, file := range []string{homeConfigFile, manifestFile} {
 		if !continueReads() {
 			return dir, true
 		}
-		layer, present, finding := readSettingsFile(home, owner, storage, rel, file)
+		layer, present, finding, linked := readSettingsFile(home, owner, storage, rel, file)
 		if file == homeConfigFile {
 			dir.config, dir.configFinding = layer, finding
 		} else {
 			dir.manifest, dir.manifestPresent, dir.manifestFinding = layer, present, finding
+			manifestReadLinked = linked
 		}
 	}
 	if !continueReads() {
@@ -428,13 +432,14 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 	ownAuth := authPresent(home, rel)
 	// Factory::createComposer reads the auth.json beside the realpath of the global install's
 	// composer.json (Factory.php:341-346 at 2.11.4), so a composer.json read through a symbolic
-	// link, or one whose kind could not be looked at, may have one beside its target. One it
+	// link, as the read or a later lstat finds it, or one whose kind could not be looked at, may
+	// have one beside its target. One it
 	// cannot read or decode stops the global install, and a non-array credential key raises a
 	// TypeError createGlobalComposer does not catch, which stops Composer in every project
 	// (Factory.php:505-510). The target's directory is not looked at, and the home is unsure,
 	// as for the home's own auth.json. That auth.json's non-credential keys are
 	// filtered out, so it cannot move the vendor-dir.
-	dir.auth = ownAuth || dir.manifestPresent && manifestLinked(home, rel)
+	dir.auth = ownAuth || dir.manifestPresent && (manifestReadLinked || manifestLinked(home, rel))
 	if dir.auth {
 		// The vendor-dir config.json gives, or the default, is still followed, so the install
 		// record there is listed, and php_vendor_dir_unread is reported when there is none and
@@ -484,25 +489,26 @@ func projectAuthPresent(home, rel string) bool {
 
 // readSettingsFile reads a composer.json or config.json in a directory below the home. An absent
 // file is the unset layer. One that could not be read is unknown, with the read's finding, and
-// one that could not be parsed is unknown, with php_settings_unusable.
+// one that could not be parsed is unknown, with php_settings_unusable. linked is set when the
+// read followed a symbolic link.
 func readSettingsFile(home, owner string, storage fsscan.ErrClass, dirRel,
-	file string) (settingsLayer, bool, *projectscan.Warning) {
+	file string) (layer settingsLayer, present bool, finding *projectscan.Warning, linked bool) {
 	maxSize := int64(maxSettingsSize)
 	if file == manifestFile {
 		maxSize = maxLockfileSize
 	}
-	data, finding, present := readBelow(home, owner, storage, dirRel, file, maxSize)
+	data, finding, present, linked := readBelowLinked(home, owner, storage, dirRel, file, maxSize)
 	if finding != nil {
-		return opaqueLayer, true, finding
+		return opaqueLayer, true, finding, linked
 	}
 	if !present {
-		return settingsLayer{}, false, nil
+		return settingsLayer{}, false, nil, false
 	}
-	layer := readSettings(data, file == manifestFile)
+	layer = readSettings(data, file == manifestFile)
 	if layer.unusable() {
-		return layer, true, &projectscan.Warning{Code: warnSettingsUnusable}
+		return layer, true, &projectscan.Warning{Code: warnSettingsUnusable}, linked
 	}
-	return layer, true, nil
+	return layer, true, nil, linked
 }
 
 // readBelow reads a file at a fixed path below a directory in the home, as the scan reads a
@@ -512,31 +518,40 @@ func readSettingsFile(home, owner string, storage fsscan.ErrClass, dirRel,
 // not read.
 func readBelow(home, owner string, storage fsscan.ErrClass, dirRel, file string,
 	maxSize int64) (data []byte, finding *projectscan.Warning, present bool) {
+	data, finding, present, _ = readBelowLinked(home, owner, storage, dirRel, file, maxSize)
+	return data, finding, present
+}
+
+// readBelowLinked reads a file as readBelow does, and reports whether the read went on to a
+// symbolic link's target.
+func readBelowLinked(home, owner string, storage fsscan.ErrClass, dirRel, file string,
+	maxSize int64) (data []byte, finding *projectscan.Warning, present, linked bool) {
 	opts := seams.ReadOpts(maxSize, owner)
 	data, err := fsscan.ReadProjectFile(home, dirRel, file, opts)
 	if fsscan.IsNotDirectory(err) {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		linked = true
 		linkDir := filepath.Join(dirRel, filepath.Dir(file))
 		data, err = fsscan.ReadLinkTarget(home, storage, linkDir, filepath.Base(file), opts,
 			seams.LinkChecks(), err)
 	}
 	if err == nil {
-		return data, nil, true
+		return data, nil, true, linked
 	}
 	switch fsscan.ClassifyError(err) {
 	case fsscan.ClassAbsent:
-		return nil, nil, false
+		return nil, nil, false, false
 	case fsscan.ClassCloudPlaceholder:
-		return nil, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}, true
+		return nil, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}, true, linked
 	case fsscan.ClassRefusedPath:
-		return nil, &projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, true
+		return nil, &projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, true, linked
 	}
 	if warning, report := projectscan.ReadFailure(err, maxSize); report {
-		return nil, &warning, true
+		return nil, &warning, true, linked
 	}
-	return nil, nil, false
+	return nil, nil, false, false
 }
 
 // homeRows lists the global install of each Composer home Composer can use that exists, with the
