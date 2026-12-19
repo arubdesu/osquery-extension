@@ -80,8 +80,23 @@ var configMemberTypes = map[string]jsonType{
 // castIntegers are the `config` integer members Config::get casts with (int) or (string) at
 // 2.11.4 (Config.php:431-462), so an integral float, which the schema check reads as an integer,
 // is one Composer uses. process-timeout is not cast, and ProcessExecutor::setTimeout(int) refuses
-// a float under strict_types.
+// a positive float under strict_types.
 var castIntegers = map[string]bool{"cache-ttl": true, "cache-files-ttl": true, "cache-files-maxsize": true}
+
+// usedIntegralFloat reports whether value, the raw value of the `config` member key, is an
+// integral float Composer uses as an integer: for a member castIntegers names, or a
+// process-timeout of zero or less, which Config::get returns as the integer 0 from
+// max(0, value), so no float reaches ProcessExecutor::setTimeout (Config.php:387-389 at 2.11.4).
+func usedIntegralFloat(key string, value []byte) bool {
+	if !integralFloat(value) {
+		return false
+	}
+	if key == "process-timeout" {
+		number, _ := strconv.ParseFloat(string(value), 64)
+		return number <= 0
+	}
+	return castIntegers[key]
+}
 
 // integralFloat reports whether raw is a JSON number json_decode makes a float that
 // JsonFile::validateJsonSchema's json_encode round trip (JsonFile.php:260 at 2.11.4) turns into
@@ -187,7 +202,7 @@ func checkMemberTypes(raw []byte, types map[string]jsonType, enums map[string][]
 	})
 	for key, value := range last {
 		if allowed, typed := types[key]; typed && typeOf(value)&allowed == 0 &&
-			!(castIntegers[key] && integralFloat(value)) {
+			!usedIntegralFloat(key, value) {
 			return schemaRefused
 		}
 		if allowed, enumerated := enums[key]; enumerated {
@@ -334,7 +349,7 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 		}
 		return !phpEmptyArray(value)
 	case valueType == 0:
-		return !(castIntegers[key] && integralFloat(value))
+		return !usedIntegralFloat(key, value)
 	}
 	return valueType&allowed == 0
 }
