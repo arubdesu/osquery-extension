@@ -647,6 +647,30 @@ func TestParseLockYankedAllocations(t *testing.T) {
 	}
 }
 
+// TestParseLockLongYankedKeyAllocations: one selectedYankedVersions key at the size cap, made of
+// @ separators or of dot-separated identifiers, allocates a bounded multiple of its size.
+func TestParseLockLongYankedKeyAllocations(t *testing.T) {
+	if raceEnabled || testing.Short() {
+		t.Skip("allocation bound does not apply under -race or -short")
+	}
+	room := maxLockFileSize - 300
+	for name, key := range map[string]string{
+		"separators":  "m@1" + strings.Repeat("@", room),
+		"identifiers": "m@1" + strings.Repeat(".1", room/2),
+	} {
+		data := []byte(`{"lockFileVersion": 28, "moduleExtensions": {}, "registryFileHashes": ` +
+			`{"https://r/modules/m/1.0/source.json": "not found"}, "selectedYankedVersions": {"` + key + `": "x"}}`)
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		parseLock(data)
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 12*uint64(len(data)) {
+			t.Errorf("%s: allocated %d bytes for %d", name, allocated, len(data))
+		}
+	}
+}
+
 // TestParseLockNumbersNotModeled: a JSON number where Bazel reads a string with nextString, which
 // reads it as its text, and a boolean yanked reason, which Gson's own String adapter reads as text,
 // list nothing, with bazel_lockfile_not_modeled, not malformed.

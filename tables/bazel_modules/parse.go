@@ -357,11 +357,15 @@ func parseableVersion(version string) bool {
 // first -, and each of them only at dots.
 func numericIdentifiersFit(version string, bits int) bool {
 	release, prerelease, _ := strings.Cut(version, "-")
-	identifiers := strings.Split(release, ".")
-	if prerelease != "" {
-		identifiers = append(identifiers, strings.Split(prerelease, ".")...)
-	}
-	for _, identifier := range identifiers {
+	return identifiersFit(release, bits) && (prerelease == "" || identifiersFit(prerelease, bits))
+}
+
+// identifiersFit reports whether each digits-only identifier of part, split at dots, fits an
+// unsigned integer of bits bits, walking the identifiers without collecting them.
+func identifiersFit(part string, bits int) bool {
+	for more := true; more; {
+		var identifier string
+		identifier, part, more = strings.Cut(part, ".")
 		if strings.Trim(identifier, "0123456789") == "" {
 			if _, err := strconv.ParseUint(identifier, 10, bits); err != nil {
 				return false
@@ -446,11 +450,12 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		if key == "<root>" {
 			key = "@"
 		}
-		parts := strings.Split(key, "@")
-		if len(parts) < 2 {
+		name, rest, hasAt := strings.Cut(key, "@")
+		if !hasAt {
 			return false
 		}
-		version, stripped := parts[1], false
+		version, _, secondAt := strings.Cut(rest, "@")
+		stripped := false
 		if version != "_" && version != "" {
 			match := versionKeyRe.FindStringSubmatch(version)
 			if match == nil || !parseableVersion(match[1]) {
@@ -474,7 +479,7 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		if version == "_" {
 			version = ""
 		}
-		entry := nameVersion{parts[0], version}
+		entry := nameVersion{name, version}
 		if _, repeated := yanked[entry]; repeated {
 			// Two keys that differ in a build part, such as a@1.0 and a@1.0+b, are two module
 			// versions to Bazel 7.2 and one to 7.3 and 7.4, which refuse the file.
@@ -487,7 +492,7 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		if stripped {
 			built[entry] = struct{}{}
 		}
-		if len(parts) > 2 {
+		if secondAt {
 			known = false
 			result.Dropped++
 		}
