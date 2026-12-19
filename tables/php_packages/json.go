@@ -199,7 +199,10 @@ func jsonString(raw []byte) (string, bool) {
 		return string(raw[1 : len(raw)-1]), true
 	}
 	var text string
-	return text, json.Unmarshal(raw, &text) == nil
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return "", false
+	}
+	return text, true
 }
 
 // jsonSpace returns the index of the first byte at or after index that is not JSON whitespace.
