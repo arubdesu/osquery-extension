@@ -432,3 +432,21 @@ func TestExampleOutput(t *testing.T) {
 	}
 	t.Logf("\n%s", strings.Join(lines, ",\n"))
 }
+
+// TestNixEnvManifestLink: a nix-env generation's manifest.nix, which buildenv writes as a symbolic
+// link to the manifest's store path, gives a nix_manifest_nix_unmodeled row, and the link is not
+// followed.
+func TestNixEnvManifestLink(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	symlink(t, filepath.Join(storeDir, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"),
+		filepath.Join(envPath, manifestNixFile))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	if len(bySource(rows, sourceGeneration)) != 1 || len(got) != 1 ||
+		!strings.HasPrefix(got[0], "manifest.nix: this profile's generation has a manifest.nix") {
+		t.Errorf("warnings = %v", got)
+	}
+}

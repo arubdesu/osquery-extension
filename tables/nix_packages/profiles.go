@@ -300,10 +300,16 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 	data, err := fsscan.ReadBoundedUnder(storeDir, filepath.Join(storeBase, manifestFile), opts)
 	switch class := fsscan.ClassifyError(err); {
 	case class == fsscan.ClassAbsent:
-		// A generation nix-env manages has a manifest.nix, which is a Nix expression. A store
-		// path with neither, such as a home-manager generation, is not a manifest's profile.
+		// A generation nix-env manages has a manifest.nix, which is a Nix expression, and which
+		// buildenv in src/libstore/builtins/buildenv.cc writes as a symbolic link to the
+		// manifest's store path. Its presence is checked as a file or a link, never followed. A
+		// store path with neither, such as a home-manager generation, is not a manifest's
+		// profile.
 		if file, openErr := fsscan.OpenBeneath(storeDir, filepath.Join(storeBase, manifestNixFile)); openErr == nil {
 			_ = file.Close()
+			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
+		}
+		if _, linkErr := fsscan.ReadLinkBeneath(storeDir, storeBase, manifestNixFile); linkErr == nil {
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
 		return nil
