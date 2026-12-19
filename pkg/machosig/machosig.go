@@ -717,6 +717,11 @@ type codeDirectory struct {
 	// the first scatter entry's count and base, lies at or after hashOffset, where the rebuild
 	// writes new hashes, or because fieldsScattered.
 	rangeUnknown bool
+	// rebuildRefused is a code directory that rebuild applies to whose rebuilt length,
+	// hashOffset and the merged code slots' hashes, is under sizeof(CS_CodeDirectory), so
+	// cs_validate_codedirectory refuses the rebuilt directory and ubc_cs_blob_add refuses the
+	// signature with the rebuild.
+	rebuildRefused bool
 	// hashOffset, specialSlots and hashSize locate the special slots' hashes, which lie before
 	// hashOffset, one hashSize apart.
 	hashOffset, specialSlots int64
@@ -1044,6 +1049,10 @@ func readCodeDirectory(blob io.ReaderAt, offset, length int64, host Host) (codeD
 		directory.rangeUnknown = directory.fieldsScattered || hashOffset < codeLimitEnd ||
 			directory.version >= supportsScatter && hashOffset < scatterOffsetEnd ||
 			scattered && scatterOffset+8 > hashOffset
+		// ubc_cs_convert_to_multilevel_hash sizes the rebuilt directory as hashOffset and one
+		// hash for each host page of code slots.
+		rebuiltLength := hashOffset + codeSlots>>(hostShift-pageShift)*int64(directory.hashSize)
+		directory.rebuildRefused = rebuiltLength < codeDirectoryMinimum
 		if directory.constraintSlotsKept, err = constraintSlotsKept(blob, directory, hashOffset,
 			scattered, scatterOffset); err != nil {
 			return codeDirectory{}, false, err
@@ -1227,9 +1236,11 @@ func nulWithin(blob io.ReaderAt, start, available int64) (int64, error) {
 func describe(blob io.ReaderAt, directory codeDirectory, cms bool) (Signature, error) {
 	var signature Signature
 	switch {
-	case !directory.covers && directory.undecided && directory.rangeUnknown:
+	case !directory.covers && directory.undecided && directory.rangeUnknown &&
+		!directory.rebuildRefused:
 		// ubc_cs_blob_add refuses the empty range without the rebuild, and checks the rebuilt
-		// range, which is not known, with it.
+		// range, which is not known, with it. A rebuilt directory too short to pass is refused
+		// with the rebuild too, so the signature is malformed either way.
 		return Signature{}, ErrUndecided
 	case !directory.covers:
 		return Signature{Status: StatusMalformed}, nil

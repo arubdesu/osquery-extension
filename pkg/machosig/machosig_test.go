@@ -1707,16 +1707,22 @@ func TestTheMultilevelRebuildIsModeledByTheBytesItWrites(t *testing.T) {
 // hashes from hashOffset. Where codeLimit or the first scatter base lies at or after hashOffset,
 // the rebuilt range is not known, so an original range that is empty is malformed only without
 // the rebuild, and Read reports ErrUndecided. Where both lie before hashOffset, the rebuilt range
-// is empty too and the signature is malformed.
+// is empty too and the signature is malformed. Where the rebuilt directory, hashOffset and one
+// hash for each 16 KiB of code slots, is under 112 bytes, cs_validate_codedirectory refuses it,
+// so the signature is malformed with the rebuild too.
 func TestAnEmptyRangeTheRebuildCouldFillIsUndecided(t *testing.T) {
 	base := []byte{0x00, 0x0f, 0xff, 0xff} // pages from 0xfffff000, past codeLimit
 	tests := map[string]struct {
 		directory multilevelDirectory
 		undecided bool
 	}{
-		// codeLimit 0, at 32 to 36, is the first hash's bytes once rebuilt.
+		// codeLimit 0, at 32 to 36, is the first hash's bytes once rebuilt, in a rebuilt
+		// directory of 32 + 4 * 32 = 160 bytes.
 		"codeLimit after hashOffset": {directory: multilevelDirectory{version: 0x20400,
-			slots: 4, hashOffset: 32, identOffset: 112, identifier: "tool"}, undecided: true},
+			slots: 16, hashOffset: 32, identOffset: 112, identifier: "tool"}, undecided: true},
+		// The same with 4 code slots: the rebuilt directory is 32 + 1 * 32 = 64 bytes.
+		"rebuilt directory too short": {directory: multilevelDirectory{version: 0x20400,
+			slots: 4, hashOffset: 32, identOffset: 112, identifier: "tool"}},
 		// The terminator's base, at 124 to 128, is the first hash's bytes once rebuilt.
 		"scatter base after hashOffset": {directory: multilevelDirectory{version: 0x20400,
 			slots: 4, codeLimit: 0xffffc000, scatterOffset: 120, hashOffset: 124,
