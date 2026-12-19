@@ -167,7 +167,8 @@ const clineShellMetacharacters = `"&|<>^%!()`
 // clineShellSplit reports whether a stdio command or any of its args contains white space or one
 // of clineShellMetacharacters, any arg is empty (the unquoted join leaves only a second space,
 // which drops the argument), or the command contains one of cmd.exe's other token delimiters
-// (`;`, `,` or `=`), which end the command name. The extension's StdioClientTransport passes the
+// (`;`, `,` or `=`), which end the command name, or starts with `@` (cmd.exe drops it) or `:`
+// (cmd.exe reads a label and runs nothing). The extension's StdioClientTransport passes the
 // command and each argument whole (cross-spawn with shell: false), and so does the CLI on macOS
 // and Linux, while the CLI on Windows spawns with shell: true (StdioMcpClient.spawnProcess in
 // sdk/packages/core/src/extensions/mcp/client.ts at cline/cline v4.1.26), which joins the
@@ -176,7 +177,8 @@ const clineShellMetacharacters = `"&|<>^%!()`
 // name a different executable or package, so such an entry is counted rather than listed, on
 // every platform, because the table reports what the file says.
 func clineShellSplit(command string, args []string) bool {
-	if strings.ContainsAny(command, ";,=") {
+	if strings.ContainsAny(command, ";,=") || strings.HasPrefix(command, "@") ||
+		strings.HasPrefix(command, ":") {
 		return true
 	}
 	for _, value := range append([]string{command}, args...) {
