@@ -90,9 +90,11 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		// table at a delimiter row indented four columns or more.
 		if wantDelimiter {
 			wantDelimiter = false
+			// The raw line is checked first, because a cell's trimming would hide a character,
+			// such as U+00A0, that cmark-gfm's delimiter row does not accept.
 			delimiterColumns, _ := indentation(line)
 			if cells := catalogCells(line); delimiterColumns >= 4 || len(cells) != 3 ||
-				!delimiterRow(cells) {
+				strings.Trim(line, delimiterChars) != "" || !delimiterRow(cells) {
 				t.Errorf("%s: catalog header is not followed by a three-cell delimiter row: %s",
 					readme, line)
 				paragraph = strings.TrimSpace(line) != ""
@@ -136,14 +138,13 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		// The header is matched by its cells, as the rows are, so a header without outer pipes
 		// or with other spacing still starts a checked table. A line indented four columns or
 		// more is code, not a header.
-		wantDelimiter = columns < 4 && strings.Contains(line, "|") &&
-			slices.Equal(catalogCells(line), []string{"Code", "Sentence", "Details"})
+		wantDelimiter = columns < 4 && strings.Contains(line, "|") && catalogHeaderCells(line)
 		// A table in a block quote or a list item renders, but this scanner does not follow
 		// container blocks, so a header in one fails rather than leaving the table unchecked. A
 		// header indented four columns or more fails too: it is an indented code line at the
 		// top level, but a rendered table in a list item whose content starts that far in.
 		if inner, nested := containerContent(line); !wantDelimiter && (nested || columns >= 4) &&
-			slices.Equal(catalogCells(inner), []string{"Code", "Sentence", "Details"}) {
+			catalogHeaderCells(inner) {
 			t.Errorf("%s: catalog header inside a block quote, a list item or an indented line is "+
 				"not checked: %s", readme, line)
 		}
@@ -161,10 +162,29 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	}
 }
 
+// markdownSpace is the white space cmark-gfm trims from a table cell, its cmark_isspace. Go's
+// strings.TrimSpace also trims U+00A0 and other Unicode spaces, which a rendered cell keeps.
+const markdownSpace = " \t\n\v\f\r"
+
+// delimiterChars are the characters a delimiter row may hold.
+const delimiterChars = " \t|:-"
+
+// catalogHeaderCells reports whether line is a catalog header. Its cells are matched after
+// strings.TrimSpace, so a header with another space beside a cell name still starts a checked
+// table, and a row whose cells hold such a space fails its comparison.
+func catalogHeaderCells(line string) bool {
+	cells := catalogCells(line)
+	for index := range cells {
+		cells[index] = strings.TrimSpace(cells[index])
+	}
+	return slices.Equal(cells, []string{"Code", "Sentence", "Details"})
+}
+
 // catalogCells splits a table row into its cells as GitHub-flavored Markdown does: the outer
-// pipes are optional, a pipe escaped as \| is part of its cell, and each cell is trimmed.
+// pipes are optional, a pipe escaped as \| is part of its cell, and each cell is trimmed of
+// markdownSpace.
 func catalogCells(line string) []string {
-	line = strings.TrimSpace(line)
+	line = strings.Trim(line, markdownSpace)
 	line = strings.TrimPrefix(line, "|")
 	if strings.HasSuffix(line, "|") && !strings.HasSuffix(line, `\|`) {
 		line = strings.TrimSuffix(line, "|")
@@ -177,13 +197,13 @@ func catalogCells(line string) []string {
 			cell.WriteByte('|')
 			index++
 		case line[index] == '|':
-			cells = append(cells, strings.TrimSpace(cell.String()))
+			cells = append(cells, strings.Trim(cell.String(), markdownSpace))
 			cell.Reset()
 		default:
 			cell.WriteByte(line[index])
 		}
 	}
-	return append(cells, strings.TrimSpace(cell.String()))
+	return append(cells, strings.Trim(cell.String(), markdownSpace))
 }
 
 // delimiterRow reports whether cells are a table's delimiter row, such as | --- | :---: |.

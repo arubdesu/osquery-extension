@@ -128,6 +128,11 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"bare code cell", header + "| one | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"code cell with unmatched backticks", header + "| `one`` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"code cell with a leading backtick only", header + "| `one | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		// cmark-gfm's delimiter row accepts no U+00A0, and its cells are trimmed of ASCII white
+		// space only, so a sentence ending in U+00A0 differs from warnSentences.
+		{"delimiter with no-break spaces", catalogHeader + "\n| \u00a0---\u00a0 | --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"sentence ending in a no-break space", header + "| `one` | the first sentence\u00a0 | none |\n| `two` | the second sentence | none |\n", true},
+		{"header with a no-break space", "| Code\u00a0| Sentence | Details |\n| --- | --- | --- |\n| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter beside a valid table", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader + "\n\n", true},
