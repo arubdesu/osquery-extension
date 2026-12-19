@@ -15,6 +15,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -663,6 +664,37 @@ func TestAComposerHomeAsAProjectReadsOneComposerJSON(t *testing.T) {
 		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
 		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
+// TestAComposerHomeAsAProjectUsesOneComposerJSON: the global install of a Composer home that is
+// also a project is decided from the composer.json the project's scan read, so a file saved
+// between the two reads cannot give its lock file and its install record two plugin_allowed
+// values.
+func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, false)
+	states := homeStates{}
+	always := func() bool { return true }
+	scanned := parseResult{Present: true,
+		Settings: readSettings([]byte(`{"config":{"allow-plugins":{"composer/installers":false}}}`), true)}
+	projectRows(states, func(string) bool { return true })(projectscan.ProjectScope{Home: home,
+		Owner: wantUID, Project: devclients.Project{Rel: composerHomeRel(), Abs: composerHome},
+		Continue: always}, []parseResult{scanned, {}, {}})
+	rows := homeRows(states)(projectscan.HomeScope{Home: home, Owner: wantUID,
+		Wanted: func(string) bool { return true }, Continue: always})
+	got := make([]map[string]string, 0, len(rows))
+	for _, r := range rows {
+		if r.Entry.Name != "" {
+			got = append(got, map[string]string{"name": r.Entry.Name, "allowed": r.Entry.PluginAllowed})
+		}
+	}
+	if len(got) != 1 || got[0]["allowed"] != "0" {
+		t.Errorf("global rows = %v", got)
 	}
 }
 

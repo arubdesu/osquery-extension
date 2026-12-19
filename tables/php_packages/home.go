@@ -135,6 +135,33 @@ func (state *homeState) composerHomeOf(home, rel string) (composerHome, bool) {
 	return composerHome{}, false
 }
 
+// useManifest replaces the composer.json of the Composer home rel with what a project's scan read
+// of it, so the home's lock file and its install record are decided from one snapshot.
+func (state *homeState) useManifest(rel string, manifest parseResult) {
+	for index := range state.dirs {
+		if state.dirs[index].rel == rel {
+			state.dirs[index].withManifest(manifest)
+		}
+	}
+}
+
+// withManifest sets the directory's composer.json from a project's scan of it: the layer and the
+// unusable finding of one it parsed, an unknown layer for one it reported as not read, which the
+// scan's finding names, and an absent one otherwise.
+func (dir *composerHome) withManifest(manifest parseResult) {
+	switch {
+	case manifest.Present:
+		dir.manifest, dir.manifestPresent, dir.manifestFinding = manifest.Settings, true, nil
+		if manifest.Settings.unusable() {
+			dir.manifestFinding = &projectscan.Warning{Code: warnSettingsUnusable}
+		}
+	case manifest.Noted:
+		dir.manifest, dir.manifestPresent, dir.manifestFinding = opaqueLayer, true, nil
+	default:
+		dir.manifest, dir.manifestPresent, dir.manifestFinding = settingsLayer{}, false, nil
+	}
+}
+
 // homeStates caches each account's homeState for one query, keyed by home and owner.
 type homeStates map[string]*homeState
 
