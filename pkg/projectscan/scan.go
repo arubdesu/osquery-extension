@@ -156,18 +156,19 @@ type Scanner[E Entry, P, F any] struct {
 	// gets the query's context, the requested accounts whose homes the roster listed, and the
 	// deadline, and labels each row with the account it attributes the row to, or none. A row
 	// labeled with a name alone gets that account's uid and user_id when exactly one requested
-	// account has the name, and keeps the name alone otherwise. It reports its own stops, under the accounts they leave rows unlisted for, as only it knows
-	// which those are: WarnBudgetExhaustedPreShared or WarnCancelledPreShared before it lists the
-	// directory, and WarnBudgetExhaustedInHome or WarnCancelledInHome part way through it. The
-	// scan applies the output caps to the listed rows one account at a time, in the order each
-	// account first appears, with what the homes left of them, and reports a cap under each
-	// account it cut that the homes had not already told of a stop. It is not called when there
-	// are no accounts, or under a project_path constraint, since a directory outside every home
-	// has an empty project_path and no row of it could match. Once the query is cancelled, or the
-	// deadline or a cap is spent, it is not called either, and each account the homes had not
-	// already told of a stop gets WarnCancelledPreShared, WarnBudgetExhaustedPreShared,
-	// WarnRowLimitPreShared or WarnOutputSizePreShared, since which accounts the directory has
-	// entries for is not known without listing it.
+	// account has the name, and keeps the name alone otherwise. It reports its own stops, under the
+	// accounts they leave rows unlisted for, as only it knows which those are:
+	// WarnBudgetExhaustedPreShared or WarnCancelledPreShared before it lists the directory, and
+	// WarnBudgetExhaustedInHome or WarnCancelledInHome part way through it. The scan applies the
+	// output caps to the listed rows one account at a time, in the order each account first
+	// appears, with what the homes left of them, and reports a cap under each account it cut that
+	// neither the homes nor SharedRows had already told of a stop. It is not called when there are
+	// no accounts, or under a project_path constraint, since a directory outside every home has an
+	// empty project_path and no row of it could match. Once the query is cancelled, or the deadline
+	// or a cap is spent, it is not called either, and each account the homes had not already told
+	// of a stop gets WarnCancelledPreShared, WarnBudgetExhaustedPreShared, WarnRowLimitPreShared or
+	// WarnOutputSizePreShared, since which accounts the directory has entries for is not known
+	// without listing it.
 	SharedRows func(ctx context.Context, accounts []fsscan.UserHome, deadline time.Time) []Row[E, P]
 }
 

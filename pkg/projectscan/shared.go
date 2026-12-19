@@ -9,14 +9,14 @@ import (
 
 // sharedRows lists the rows Scanner.SharedRows returns, keeping the listed rows within remaining
 // one account at a time, as homeRows does for one home, and reporting a cap under each account
-// that met it. A directory whose listed rows of the account all fit keeps their completeness. An account that earlier, the rows the homes gave, already says is incomplete, by
-// a cap, the time budget or cancellation, or that a stop SharedRows reports tells, is not told
-// again. When the query is cancelled, or the
-// deadline or a cap is spent, before SharedRows is called, it is not called, since every row it
-// listed would be dropped, and each account not yet told gets the before-shared-directory
-// finding, since which accounts the shared directory has entries for is not known without
-// listing it. A cancellation is checked first, as RowsForHome checks it, and is the one finding
-// then. A query with no accounts gets nothing.
+// that met it. A directory whose listed rows of the account all fit keeps their completeness. An
+// account that earlier, the rows the homes gave, already says is incomplete, by a cap, the time
+// budget or cancellation, or that a stop SharedRows reports tells, is not told again. When the
+// query is cancelled, or the deadline or a cap is spent, before SharedRows is called, it is not
+// called, since every row it listed would be dropped, and each account not yet told gets the
+// before-shared-directory finding, since which accounts the shared directory has entries for is
+// not known without listing it. A cancellation is checked first, as RowsForHome checks it, and is
+// the one finding then. A query with no accounts gets nothing.
 func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.UserHome,
 	deadline time.Time, remaining, limits Limits, earlier []Row[E, P]) []Row[E, P] {
 	if len(accounts) == 0 {
@@ -50,11 +50,13 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 		var out []Row[E, P]
 		for _, account := range accounts {
 			// An account the roster lists twice, with two homes, is told once.
-			if key := (fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}); !told[key] {
-				told[key] = true
-				for _, w := range stopped {
-					out = append(out, scan.diagnostic(account.Name, account.UID, account.ID, w))
-				}
+			key := fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}
+			if told[key] {
+				continue
+			}
+			told[key] = true
+			for _, w := range stopped {
+				out = append(out, scan.diagnostic(account.Name, account.UID, account.ID, w))
 			}
 		}
 		return out
@@ -78,8 +80,8 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 	var order []fsscan.UserHome
 	groups := map[fsscan.UserHome][]Row[E, P]{}
 	for _, r := range rows {
-		if roster, named := byName[r.User]; named && !shared[r.User] && r.User != "" && r.UID == "" &&
-			r.UserID == "" {
+		roster, named := byName[r.User]
+		if named && !shared[r.User] && r.User != "" && r.UID == "" && r.UserID == "" {
 			r.UID, r.UserID = roster.UID, roster.ID
 		}
 		account := fsscan.UserHome{Name: r.User, UID: r.UID, ID: r.UserID}
