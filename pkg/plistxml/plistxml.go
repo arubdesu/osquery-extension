@@ -63,8 +63,11 @@ var elements = map[string]bool{"array": true, "data": true, "date": true, "dict"
 	"false": true, "integer": true, "key": true, "real": true, "string": true, "true": true}
 
 // The text of the scalar values this package reads, each a form CoreFoundation's parseIntegerTag,
-// parseRealTag, parseDateTag and parseDataTag certainly read: a decimal integer that fits in 64
-// bits, a decimal real, a date with a four-digit year, and base64 with white space. Data may be
+// parseRealTag, parseDateTag and parseDataTag certainly read: a decimal integer of at most 18
+// digits, a decimal real, a date with a four-digit year, and base64 with white space. The integer
+// form is a subset: parseIntegerTag also reads hex, leading white space and decimals up to
+// UINT64_MAX, which this package refuses as Unsupported rather than check against its overflow
+// rules. Data may be
 // white space alone, as CoreFoundation writes an empty value (<data>, a newline, the indentation
 // and </data>, from _XMLPlistAppendDataUsingBase64 in CFPropertyList.c in swift-corelibs-foundation
 // at swift-6.4.4-RELEASE), which parseDataTag reads as empty. <data/> stays refused, as
