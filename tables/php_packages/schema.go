@@ -85,14 +85,15 @@ var castIntegers = map[string]bool{"cache-ttl": true, "cache-files-ttl": true, "
 
 // integralFloat reports whether raw is a JSON number json_decode makes a float that
 // JsonFile::validateJsonSchema's json_encode round trip (JsonFile.php:260 at 2.11.4) turns into
-// an integer: finite and integral, written without an exponent by json_encode, so below 1e14, and
-// not negative zero.
+// an integer: finite and integral, written without an exponent by json_encode, which with
+// serialize_precision -1 uses one only from 1e17 up (zend_gcvt in Zend/zend_strtod.c), so below
+// 1e17, and not negative zero.
 func integralFloat(raw []byte) bool {
 	if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
 		return false
 	}
 	value, err := strconv.ParseFloat(string(raw), 64)
-	return err == nil && math.Trunc(value) == value && math.Abs(value) < 1e14 &&
+	return err == nil && math.Trunc(value) == value && math.Abs(value) < 1e17 &&
 		!(value == 0 && math.Signbit(value))
 }
 
