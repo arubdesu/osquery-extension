@@ -193,7 +193,14 @@ func folderRowsFor(scope projectscan.HomeScope, folder homeFolder) ([]row, bool)
 	case cloud, storage == fsscan.ClassCloudPlaceholder:
 		return note(projectscan.Warning{Code: warnDistsElsewhere, Class: fsscan.ClassCloudPlaceholder}), false
 	case storage == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe):
-		return nil, false
+		if folder.tool != toolBazel {
+			return nil, false
+		}
+		// A cache with only the legacy layout has no metadata folder, and its binaries are
+		// counted all the same.
+		scan := &folderScan{scope: scope, folder: folder, path: path}
+		scan.countLegacy(filepath.Dir(rel))
+		return scan.rows(), scan.stopped
 	case storage == fsscan.ClassNone, storage == fsscan.ClassRefusedPath, storage == scope.Storage:
 	case storage == fsscan.ClassNetworkFilesystem, storage == fsscan.ClassUserspaceFilesystem:
 		return note(projectscan.Warning{Code: warnDistsElsewhere, Class: storage}), false
