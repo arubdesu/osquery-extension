@@ -220,6 +220,9 @@ func TestReadSettings(t *testing.T) {
 		`{"extra":{"n":[-1E+400]},"config":{"allow-plugins":true}}`:                     refused,
 		`{"extra":{"n":1e308,"m":"1e400"},"config":{"allow-plugins":true}}`:             {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"extra":{"n":1e-400},"config":{"allow-plugins":true}}`:                        {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+		`{"extra":{"n":1e400},"extra":{},"config":{"allow-plugins":true}}`:              {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+		`{"extra":{"n":1e400,"n":1},"config":{"allow-plugins":true}}`:                   {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+		`{"extra":{},"extra":{"a":[1,{"n":1e400}]},"config":{"allow-plugins":true}}`:    refused,
 		`{"extra":{"a":[{"\u0000" : 1}]},"config":{"allow-plugins":true}}`:              refused,
 		`{"x\u0000":1,"y":"\u0000","config":{"allow-plugins":true}}`:                    {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 	} {
@@ -391,6 +394,18 @@ func TestAProjectArrayReplacesAHomeScalar(t *testing.T) {
 	}
 	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "1" || unknown {
 		t.Errorf("a project pattern over an undecided home null: %q, unknown %v", value, unknown)
+	}
+}
+
+// TestJSONInfiniteBoundsTheWalk: an infinite number deep in nested lists is past the walk's byte
+// budget, so it is taken as kept rather than walked again at each depth.
+func TestJSONInfiniteBoundsTheWalk(t *testing.T) {
+	deep := strings.Repeat("[", 400) + "1e400" + strings.Repeat("]", 400)
+	if !jsonInfinite([]byte(deep)) {
+		t.Error("a deep infinite number is not taken as kept")
+	}
+	if jsonInfinite([]byte(strings.Repeat("[", 400) + "1" + strings.Repeat("]", 400))) {
+		t.Error("a deep finite number is taken as infinite")
 	}
 }
 

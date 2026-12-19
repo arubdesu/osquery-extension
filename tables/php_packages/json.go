@@ -151,13 +151,26 @@ func jsonNULKey(data []byte) bool {
 	return false
 }
 
-// jsonInfinite reports whether any number in the JSON document data, at any depth, is one
-// json_decode makes an infinite float, such as `1e400`, as zend_strtod rounds an overflow to
+// jsonInfinite reports whether a number json_decode keeps in the JSON document data, at any
+// depth, is one it makes an infinite float, such as `1e400`, as zend_strtod rounds an overflow to
 // infinity. json_encode refuses infinity, so JsonFile::validateJsonSchema's json_encode and
-// json_decode round trip gives null, which the schema check refuses (JsonFile.php:260-268 at
-// composer/composer 2.11.4). Every number is checked, so one a later repeated key replaces counts
-// too. data must be valid JSON.
+// json_decode round trip of the decoded document gives null, which the schema check refuses
+// (JsonFile.php:258-262 at composer/composer 2.11.4). A number a later repeated key replaces is not
+// in the decoded document, so it does not count. data must be valid JSON. A document with an
+// infinite number anywhere is walked again along the values json_decode keeps, with the bytes it
+// looks at bounded to a few times the document's size, and past that the number is taken as kept.
 func jsonInfinite(data []byte) bool {
+	if !anyInfinite(data) {
+		return false
+	}
+	budget := 4*len(data) + 64
+	infinite, decided := retainedInfinite(data[jsonSpace(data, 0):], &budget)
+	return infinite || !decided
+}
+
+// anyInfinite reports whether any number in data, at any depth, is one json_decode makes
+// infinite, a repeated key's earlier value included.
+func anyInfinite(data []byte) bool {
 	for index := 0; index < len(data); index++ {
 		char := data[index]
 		switch {
@@ -176,6 +189,47 @@ func jsonInfinite(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// retainedInfinite reports whether value, a JSON value, has an infinite number among the values
+// json_decode keeps: each element of a list and the last value of each key of an object. decided
+// is false when the walk looked at more bytes than budget allows.
+func retainedInfinite(value []byte, budget *int) (infinite, decided bool) {
+	if *budget -= len(value); *budget < 0 {
+		return false, false
+	}
+	if len(value) == 0 {
+		return false, true
+	}
+	var children [][]byte
+	switch value[0] {
+	case '[':
+		jsonElements(value, func(element []byte) bool {
+			children = append(children, element)
+			return true
+		})
+	case '{':
+		last := map[string][]byte{}
+		var order []string
+		jsonMembers(value, func(key string, member []byte) bool {
+			if _, seen := last[key]; !seen {
+				order = append(order, key)
+			}
+			last[key] = member
+			return true
+		})
+		for _, key := range order {
+			children = append(children, last[key])
+		}
+	default:
+		return anyInfinite(value), true
+	}
+	for _, child := range children {
+		if infinite, decided = retainedInfinite(child, budget); infinite || !decided {
+			return infinite, decided
+		}
+	}
+	return false, true
 }
 
 // jsonMembers calls visit with the key and the raw value of each member of the JSON object data,
