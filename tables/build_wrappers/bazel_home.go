@@ -67,10 +67,11 @@ var bazeliskMappingRe = regexp.MustCompile(`^(bazel|bazel_nojdk)-(.+)-(darwin|li
 // platforms.DetermineBazelInstallerFilename), which names no Bazel binary and is skipped.
 var bazeliskInstallerRe = regexp.MustCompile(`^bazel-.+-installer-(darwin|linux|windows)-(x86_64|arm64)\.sh$`)
 
-// bazeliskTempRe is the name of the file atomicWriteFile creates beside a mapping file with
-// os.CreateTemp(parent, <name>.tmp) and renames to it, the name and a random number, which is
-// skipped when the name is a mapping or installer file's.
-var bazeliskTempRe = regexp.MustCompile(`^(.+)\.tmp[0-9]+$`)
+// bazeliskTempRe is the name of the file atomicWriteFile creates beside a mapping file and
+// renames to it, which is skipped when the name is a mapping or installer file's: <name>.tmp and a
+// random number from os.CreateTemp(parent, <name>.tmp) at v1.31.0, and <name>.tmp, which
+// atomicWriteFile writes at v1.18.0.
+var bazeliskTempRe = regexp.MustCompile(`^(.+)\.tmp[0-9]*$`)
 
 // bazeliskLegacyRe is the name of a directory Bazelisk v1.17.0 and earlier created per binary:
 // the flavor, the version, the operating system and the architecture
