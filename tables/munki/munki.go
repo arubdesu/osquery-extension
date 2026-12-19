@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -98,12 +99,13 @@ func MunkiInfoColumns() []table.ColumnDefinition {
 		table.TextColumn("console_user"),
 		table.TextColumn("problem_installs"),
 		table.TextColumn("manifest_name"),
+		table.TextColumn("report_path"),
 	}
 }
 
 func MunkiInfoGenerate(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 	fs := utils.OSFileSystem{}
-	report, err := loadMunkiReport(fs)
+	report, path, err := loadMunkiReport(fs)
 	if err != nil {
 		return nil, err
 	}
@@ -127,6 +129,7 @@ func MunkiInfoGenerate(ctx context.Context, queryContext table.QueryContext) ([]
 			"warnings":         warnings,
 			"problem_installs": problemInstalls,
 			"manifest_name":    report.ManifestName,
+			"report_path":      path,
 		},
 	}
 
@@ -141,12 +144,13 @@ func MunkiInstallsColumns() []table.ColumnDefinition {
 		table.TextColumn("name"),
 		table.TextColumn("end_time"),
 		table.TextColumn("display_name"),
+		table.TextColumn("report_path"),
 	}
 }
 
 func MunkiInstallsGenerate(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 	fs := utils.OSFileSystem{}
-	report, err := loadMunkiReport(fs)
+	report, path, err := loadMunkiReport(fs)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +167,7 @@ func MunkiInstallsGenerate(ctx context.Context, queryContext table.QueryContext)
 			"name":               install.Name,
 			"end_time":           report.EndTime.String(),
 			"display_name":       install.DisplayName,
+			"report_path":        path,
 		})
 	}
 
@@ -170,15 +175,120 @@ func MunkiInstallsGenerate(ctx context.Context, queryContext table.QueryContext)
 
 }
 
-// reportPath is defined as a global variable to ease testing.
+// reportPath, archiveDir and archiveMaxAge are global variables to ease testing.
 var reportPath = "/Library/Managed Installs/ManagedInstallReport.plist"
 
-func loadMunkiReport(fs utils.FileSystem) (*munkiReport, error) {
-	var report munkiReport
-	if !utils.FileExists(fs, reportPath) {
-		return nil, nil
+// archiveDir is where Munki moves the previous run's report near the start of every run. Munki
+// names each file ManagedInstallReport-<yyyy-MM-dd-HHmmss>.plist and keeps the newest 100.
+var archiveDir = "/Library/Managed Installs/Archives"
+
+// archiveMaxAge bounds how old an archived report can be and still stand in for the live one.
+// Munki usually runs hourly, so on a healthy Mac the newest archive is at most hours old. An
+// archive older than a week means Munki has not completed a run in a week, and its contents no
+// longer describe what Munki manages.
+var archiveMaxAge = 7 * 24 * time.Hour
+
+const (
+	archivedReportPrefix = "ManagedInstallReport-"
+	archivedReportSuffix = ".plist"
+)
+
+// loadMunkiReport returns the decoded report and the path it was read from.
+//
+// Munki moves the live report into archiveDir near the start of a run. Until the run writes
+// its first report, the live path does not exist. Munki then saves the report again at points
+// during the run, for example after the update check and after the install session, and
+// records EndTime only in the last save, when the run finishes. Between those saves, the live
+// report describes a run in progress: it has the run's StartTime and no EndTime. An
+// install-only run first reads the previous report into memory, so its mid-run saves keep the
+// previous run's EndTime, which is before the new StartTime.
+//
+// A live report that decodes and has an EndTime not before its StartTime is returned. When the
+// live report is absent, or decodes with no EndTime or with an EndTime before its StartTime,
+// the newest archived report is read instead, if it is not older than archiveMaxAge. When
+// there is no such archive, the in-progress live report is returned if there is one. A live
+// report that exists but cannot be opened or decoded is returned as an error, not replaced by
+// an archive, so that a broken report is not hidden.
+//
+// A nil report with a nil error means there is no live report and no usable archive.
+func loadMunkiReport(fs utils.FileSystem) (*munkiReport, string, error) {
+	var partial *munkiReport
+	if utils.FileExists(fs, reportPath) {
+		report, err := decodeMunkiReport(reportPath)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			// The live report can be moved between the Stat and the open when a Munki run starts.
+		case err != nil:
+			return report, reportPath, err
+		case reportInProgress(report):
+			partial = report
+		default:
+			return report, reportPath, nil
+		}
 	}
-	file, err := os.Open(reportPath)
+
+	path := newestArchivedReport(archiveDir, archiveMaxAge, time.Now())
+	if path == "" {
+		if partial != nil {
+			return partial, reportPath, nil
+		}
+		return nil, "", nil
+	}
+	report, err := decodeMunkiReport(path)
+	return report, path, err
+}
+
+// reportInProgress reports whether report was saved by a run that has not finished. A plist
+// with no EndTime key leaves the field at its zero value. An EndTime before the StartTime is
+// the previous run's, copied into the report by an install-only run.
+func reportInProgress(report *munkiReport) bool {
+	endTime := time.Time(report.EndTime)
+	startTime := time.Time(report.StartTime)
+	return endTime.IsZero() || endTime.Before(startTime)
+}
+
+// newestArchivedReport returns the path of the most recently modified archived report in dir,
+// or "" when there is none or the newest is older than maxAge. A maxAge of 0 or less removes
+// the bound.
+//
+// The modification time is used, not the timestamp in the file name: Munki renames the live
+// report into the archive, and a rename keeps the modification time, so it dates the run that
+// wrote the contents. The name records only when the file was rotated. Munki itself sorts the
+// archive by modification time when it prunes it to 100 files.
+func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+
+	var newestPath string
+	var newestModified time.Time
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, archivedReportPrefix) || !strings.HasSuffix(name, archivedReportSuffix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if info.ModTime().After(newestModified) {
+			newestModified = info.ModTime()
+			newestPath = filepath.Join(dir, name)
+		}
+	}
+	if newestPath == "" {
+		return ""
+	}
+	if maxAge > 0 && now.Sub(newestModified) > maxAge {
+		return ""
+	}
+	return newestPath
+}
+
+func decodeMunkiReport(path string) (*munkiReport, error) {
+	var report munkiReport
+	file, err := os.Open(path)
 	if err != nil {
 		return &report, errors.Wrap(err, "open ManagedInstallReport file")
 	}
