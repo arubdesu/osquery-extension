@@ -136,9 +136,9 @@ func TestBazelFallbackVersion(t *testing.T) {
 			layer[keyFallbackVersion] = rcValue{text: test.fallback}
 		}
 		config := bazelConfig{layers: []bazeliskrc{layer}, unread: []bool{false}}
-		spec, known, fromFile, failed := bazelVersionSpec(config, bazelVersionLine{})
-		if !known || fromFile || failed != test.failed || spec.text != test.spec {
-			t.Errorf("%q = %v %v %v %v", test.fallback, spec, known, fromFile, failed)
+		spec, known, failed := bazelVersionSpec(config, bazelVersionLine{})
+		if !known || failed != test.failed || spec.text != test.spec {
+			t.Errorf("%q = %v %v %v", test.fallback, spec, known, failed)
 		}
 	}
 }
@@ -445,14 +445,21 @@ func TestHomeBazeliskrcCloudPlaceholder(t *testing.T) {
 	}
 }
 
-// TestBazelVersionReadersDifferUnused: a .bazelversion the two readers read differently does not
-// matter when USE_BAZEL_VERSION is set, so the row is complete.
-func TestBazelVersionReadersDifferUnused(t *testing.T) {
-	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\r\n", "MODULE.bazel": "",
-		bazeliskrcFile: "USE_BAZEL_VERSION=8.0.0\n"})
-	rows, warned := bazelRows(t, home)
-	if len(rows) != 1 || rows[0]["version"] != "8.0.0" || rows[0]["scan_complete"] != "1" || warned != "" {
-		t.Errorf("rows = %v, warnings = %s", rows, warned)
+// TestBazelVersionReadersDifferRc: Bazel's launcher reads .bazelversion whatever .bazeliskrc sets,
+// so a first line the two read differently withholds the version also when USE_BAZEL_VERSION or
+// the fallback picks Bazelisk's.
+func TestBazelVersionReadersDifferRc(t *testing.T) {
+	for name, files := range map[string][2]string{
+		"USE_BAZEL_VERSION": {"7.4.1\r\n", "USE_BAZEL_VERSION=8.0.0\n"},
+		"fallback":          {"\r\n", "USE_BAZEL_FALLBACK_VERSION=7.4.1\n"},
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: files[0], "MODULE.bazel": "",
+			bazeliskrcFile: files[1]})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["scan_complete"] != "0" ||
+			!strings.Contains(warned, ".bazelversion: Bazelisk and Bazel's") {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
 	}
 }
 

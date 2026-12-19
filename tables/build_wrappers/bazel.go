@@ -180,7 +180,7 @@ type bazelVersionLine struct {
 // returns it, and notes when Bazel's packaged launcher, scripts/packages/bazel.sh at Bazel 9.3.3,
 // reads it differently. The launcher reads it with `read -r`, which keeps a carriage return, drops
 // NUL bytes and removes leading and trailing spaces and tabs. The finding is reported when the row
-// is settled, and only when the version comes from this file.
+// is settled, wherever Bazelisk takes the version from, as the launcher does not read .bazeliskrc.
 func parseBazelVersionFile(data []byte) projectscan.Parsed[parsed] {
 	raw := data
 	if end := bytes.IndexByte(raw, '\n'); end >= 0 {
@@ -324,16 +324,19 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	}
 
 	// The version and, from its form, the default host.
-	spec, specKnown, fromFile, versionFailed := bazelVersionSpec(config, project.version)
+	// Bazel's packaged launcher reads .bazelversion whatever .bazeliskrc sets, as it reads only
+	// the environment's USE_BAZEL_VERSION, so a first line the two read differently withholds the
+	// version wherever Bazelisk takes it from.
+	spec, specKnown, versionFailed := bazelVersionSpec(config, project.version)
+	result.readersDiffer = project.readersDiffer
+	if result.readersDiffer {
+		result.complete = false
+	}
 	defaultHost := ""
 	if specKnown {
 		var version string
 		if !versionFailed {
 			version, defaultHost, versionFailed = readBazelVersionSpec(spec)
-		}
-		result.readersDiffer = fromFile && project.readersDiffer
-		if result.readersDiffer {
-			result.complete = false
 		}
 		if versionFailed {
 			result.dropped++
@@ -423,26 +426,25 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	return entry, result
 }
 
-// bazelVersionSpec is the version text Bazelisk takes, whether it is known, whether it came from
-// .bazelversion, and whether Bazelisk refuses to choose one.
-func bazelVersionSpec(config bazelConfig, line bazelVersionLine) (spec rcValue, known, fromFile,
-	failed bool) {
+// bazelVersionSpec is the version text Bazelisk takes, whether it is known, and whether Bazelisk
+// refuses to choose one.
+func bazelVersionSpec(config bazelConfig, line bazelVersionLine) (spec rcValue, known, failed bool) {
 	value, known := config.get(keyUseBazelVersion)
 	if !known {
-		return rcValue{}, false, false, false
+		return rcValue{}, false, false
 	}
 	if value.set() {
-		return value, true, false, false
+		return value, true, false
 	}
 	if line.text != "" || line.oversized {
-		return rcValue(line), true, true, false
+		return rcValue(line), true, false
 	}
 	fallback, known := config.get(keyFallbackVersion)
 	if !known {
-		return rcValue{}, false, false, false
+		return rcValue{}, false, false
 	}
 	if fallback.oversized {
-		return rcValue{}, true, false, true
+		return rcValue{}, true, true
 	}
 	// USE_BAZEL_FALLBACK_VERSION is <mode>:<version>, or a version alone in silent mode, and an
 	// empty version is latest. error refuses to run, and only warn and silent are modes.
@@ -454,9 +456,9 @@ func bazelVersionSpec(config bazelConfig, line bazelVersionLine) (spec rcValue, 
 		version = "latest"
 	}
 	if mode != "warn" && mode != "silent" {
-		return rcValue{}, true, false, true
+		return rcValue{}, true, true
 	}
-	return rcValue{text: version}, true, false, false
+	return rcValue{text: version}, true, false
 }
 
 // readBazelVersionSpec reads the version text Bazelisk takes: the version to report, empty for a
