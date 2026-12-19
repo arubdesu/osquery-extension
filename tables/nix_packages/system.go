@@ -315,10 +315,10 @@ func stopsPerUser(r row) bool {
 // reports, one copy for each named directory inside it, such as a per-user directory under an unreadable per-user parent, or for each named
 // directory when the row has none, such as a budget stop, except, with a user constraint, an
 // accountless directory the pass does not read. A row whose directory holds no named
-// directory keeps its own, so it does not describe a directory it is not about. A copy of a row
-// with a directory, for a per-user directory, goes to the user of that name alone when a user
-// constraint names it, and is not made when the constraint does not, so it is never reported
-// under another account.
+// directory keeps its own, so it does not describe a directory it is not about. A copy for a
+// per-user directory, whether or not the row has a directory, goes to the user of that name alone
+// when a user constraint names it, and is not made when the constraint does not, so it is never
+// reported under another account.
 func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row {
 	sorted := func(set map[string]struct{}) []string {
 		names := make([]string, 0, len(set))
@@ -354,7 +354,7 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 				continue
 			}
 			pathUsers := rowUsers
-			if name := perUserChild(path); name != "" && r.ProjectPath != "" && userFilter != nil {
+			if name := perUserChild(path); name != "" && userFilter != nil {
 				if _, asked := userFilter[name]; !asked {
 					continue
 				}
