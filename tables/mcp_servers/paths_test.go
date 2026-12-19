@@ -276,8 +276,22 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"capitalised env beside a command", `{"command":"npx","ENV":{"A":1}}`, "stdio"},
 		// An empty string is a present value, not an absent key.
 		{"empty type", `{"command":"npx","type":""}`, ""},
-		{"empty command beside a url", `{"command":"","url":"https://example.test/mcp"}`, ""},
+		// The CLI's stdio form refuses an empty command or cwd and a non-string cwd, and its url
+		// form then loads the entry, which the extension reads as stdio (or sse for a non-string
+		// cwd), so the entry is counted, unless transportType stdio or a type makes the CLI's url
+		// form refuse it too.
+		{"empty command beside a url", `{"command":"","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside a url with transportType sse", `{"command":"","transportType":"sse","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside a url with transportType stdio", `{"command":"","transportType":"stdio","url":"https://example.test/mcp"}`, ""},
+		{"empty command beside a url with type stdio", `{"command":"","type":"stdio","url":"https://example.test/mcp"}`, ""},
+		{"empty command beside an unconfirmed url", `{"command":"","url":"sse"}`, ""},
 		{"empty cwd", `{"command":"npx","cwd":""}`, ""},
+		{"empty cwd beside a url", `{"command":"npx","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"numeric cwd beside a url", `{"command":"npx","cwd":1,"url":"https://example.test/mcp"}`, "counted"},
+		{"empty cwd beside a url with transportType sse", `{"command":"npx","transportType":"sse","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"empty cwd beside a url with transportType stdio", `{"command":"npx","transportType":"stdio","cwd":"","url":"https://example.test/mcp"}`, ""},
+		{"empty cwd beside a url with type stdio", `{"command":"npx","type":"stdio","cwd":"","url":"https://example.test/mcp"}`, ""},
+		{"numeric cwd without a url", `{"command":"npx","cwd":1}`, ""},
 		// Neither reader declares cwd on a url entry, so both drop it whatever it holds.
 		{"url with a numeric cwd", `{"url":"https://example.test/mcp","cwd":123}`, "sse"},
 		// Both readers load a nested entry they accept, so it is counted and its sibling listed.

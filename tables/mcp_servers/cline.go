@@ -95,8 +95,9 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // Keys are matched exactly, as zod matches them, so "Command" is a key both readers ignore, not
 // a command. A field the schemas declare is accepted only when it holds the type they require:
 // none of them is nullable, so a JSON null in any of them, or in an element of args, env or
-// headers, is a value both readers reject, and so is an empty type, an empty command (the CLI
-// requires one character) and an empty cwd on a stdio entry (the CLI requires one character).
+// headers, is a value both readers reject, and so is an empty type. An empty command, or an empty
+// cwd on a stdio entry, which only the CLI refuses (it requires one character), is not accepted
+// unless the entry is one the two readers read differently, as below.
 // cwd is read only on a stdio entry, because neither reader declares it on a url entry and both
 // drop it. timeout is not checked, because both readers turn any value into a number. autoApprove
 // must be an array of strings and remoteConfigured a boolean, as the extension requires (the CLI
@@ -109,12 +110,17 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // entry whatever transportType says, while the CLI maps http to streamableHttp and fails a
 // command entry whose transportType is not stdio unless its url passes. So a command entry with
 // a transportType other than stdio, beside a url clineURLAccepted passes, and a url entry with
-// transportType http or streamableHttp, are accepted and not listed; a url entry with
+// transportType http or streamableHttp, are accepted and not listed. A url entry with
 // transportType stdio, or a command entry with a transportType other than stdio and no such url,
-// is not accepted. Nor is an entry with a type outside stdio, sse and streamableHttp, a type of
-// stdio with no non-empty command, a type of sse or streamableHttp with no url, or neither a
-// command nor a url, such as one with only serverUrl or
-// httpUrl, which both readers ignore.
+// is not accepted. The two readers also differ on a command entry with no type and no
+// transportType other than stdio whose command or cwd is empty, or whose cwd is not a string:
+// the extension reads it as stdio, or as sse for a non-string cwd, while the CLI's stdio form
+// refuses it and its url form loads it when the url passes. Such an entry beside a url
+// clineURLAccepted passes is accepted and not listed, and with transportType stdio, a type, or
+// no such url, it is not accepted. Nor is an entry with a type outside stdio, sse and
+// streamableHttp, a type of stdio with no non-empty command, a type of sse or streamableHttp
+// with no url, or neither a command nor a url, such as one with only serverUrl or httpUrl, which
+// both readers ignore.
 func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, accepted bool) {
 	keys, ok := clineObject(value)
 	if !ok || !clineCommonFieldsAccepted(keys) {
@@ -148,12 +154,16 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 	out := rawServerEntry{Args: args, Disabled: disabled}
 	switch {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
+		urlAccepted := hasURL && clineURLAccepted(url)
+		if legacyDecides && legacy != "stdio" {
+			return rawServerEntry{}, false, urlAccepted
+		}
+		// The CLI's stdio form refuses an empty or non-string cwd. With no type and no
+		// transportType, its url form then loads the entry when the url passes, while the
+		// extension reads it as stdio or, for a non-string cwd, as sse.
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
 		if !cwdOK || (hasCwd && cwd == "") {
-			return rawServerEntry{}, false, false
-		}
-		if legacyDecides && legacy != "stdio" {
-			return rawServerEntry{}, false, hasURL && clineURLAccepted(url)
+			return rawServerEntry{}, false, !hasType && !hasLegacy && urlAccepted
 		}
 		out.Command, out.Type = command, "stdio"
 	case hasURL && clineURLAccepted(url) && (typ == "sse" || (!hasType && !hasCommand)):
@@ -163,6 +173,10 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 		out.URL, out.Type = url, "sse"
 	case hasURL && clineURLAccepted(url) && typ == "streamableHttp":
 		out.URL, out.Type = url, "streamableHttp"
+	case hasCommand && command == "" && !hasType && hasURL && clineURLAccepted(url):
+		// The extension's forms take an empty command, the CLI's stdio form refuses it and its url
+		// form loads the entry unless transportType is stdio.
+		return rawServerEntry{}, false, legacy != "stdio"
 	default:
 		return rawServerEntry{}, false, false
 	}
