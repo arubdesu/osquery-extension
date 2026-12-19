@@ -86,7 +86,9 @@ func extractClineSettings(data []byte) ([]Server, error) {
 //     because both readers try the sse form first, and otherwise the declared one. Where the type
 //     is absent, transportType must be absent or "sse". A command string beside a typed url, empty
 //     or not, is ignored: the stdio form of both readers refuses the type, the extension's url
-//     forms declare command as an optional string and the CLI's drop it.
+//     forms declare command as an optional string and the CLI's drop it. args and env are
+//     checked but not returned on a url entry: the CLI drops them and the extension passes only
+//     url and headers to the transport.
 //
 // In both forms transportType must be absent or one of the CLI's stdio, sse, http and
 // streamableHttp, as the CLI's enum requires even beside a type. Every field either schema declares must also hold the type that schema requires, so a field
@@ -122,7 +124,7 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	// transportType changes nothing beside a type; without one the readers can differ on it.
 	legacyDecides := !hasType && hasLegacy
 	disabled, _ := clineBool(keys, "disabled")
-	out := rawServerEntry{Args: args, Disabled: disabled}
+	out := rawServerEntry{Disabled: disabled}
 	switch {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
@@ -130,7 +132,13 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 			clineRemoteProxy(command, args, env) {
 			return rawServerEntry{}, false
 		}
-		out.Command, out.Type = command, "stdio"
+		out.Command, out.Type, out.Args = command, "stdio", args
+		if len(env) > 0 {
+			out.Env = make(map[string]any, len(env))
+			for envKey, envValue := range env {
+				out.Env[envKey] = envValue
+			}
+		}
 	case hasURL && clineURLAccepted(url) && !clineURLTrimmed(url) &&
 		(typ == "sse" || (!hasType && !hasCommand)):
 		if legacyDecides && legacy != "sse" {
@@ -141,12 +149,6 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 		out.URL, out.Type = url, "streamableHttp"
 	default:
 		return rawServerEntry{}, false
-	}
-	if len(env) > 0 {
-		out.Env = make(map[string]any, len(env))
-		for envKey, envValue := range env {
-			out.Env[envKey] = envValue
-		}
 	}
 	return out, true
 }

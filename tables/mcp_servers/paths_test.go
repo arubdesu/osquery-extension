@@ -439,3 +439,29 @@ func TestClineSharedSettingsAllNestedAreCounted(t *testing.T) {
 		t.Errorf("entries skipped = %d, other rows = %d; want 2 and 0", skipped, others)
 	}
 }
+
+// TestClineURLServerReportsNoArgsOrEnv: on a Cline 4 url entry the CLI drops args and env and the
+// extension passes only url and headers to the transport, so neither is reported, and an env key
+// outside the column's grammar gives no env_key_dropped.
+func TestClineURLServerReportsNoArgsOrEnv(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	home := buildFakeHome(t, map[string]string{rel: `{"mcpServers":{"remote":{"type":"sse",` +
+		`"url":"https://example.test/mcp","command":"npx","args":["-y","pkg"],` +
+		`"env":{"API_KEY":"x","bad-key":"1"}}}}`})
+	var remote *Server
+	rows := discoverForTest("alice", home)
+	for i := range rows {
+		if rows[i].SourcePath == filepath.Join(home, rel) && rows[i].rawName == "remote" {
+			remote = &rows[i]
+		}
+	}
+	if remote == nil {
+		t.Fatal("remote not listed")
+	}
+	if len(remote.Args) != 0 || len(remote.EnvKeys) != 0 || !remote.Warning.empty() ||
+		!remote.ScanComplete || remote.Transport != "sse" {
+		t.Errorf("remote args = %v, env_keys = %v, warning = %+v, scan_complete = %v, transport = %q; "+
+			"want none, none, none, 1 and sse", remote.Args, remote.EnvKeys, remote.Warning,
+			remote.ScanComplete, remote.Transport)
+	}
+}
