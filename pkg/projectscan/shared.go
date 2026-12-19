@@ -49,7 +49,9 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 	if len(stopped) > 0 {
 		var out []Row[E, P]
 		for _, account := range accounts {
-			if !told[fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}] {
+			// An account the roster lists twice, with two homes, is told once.
+			if key := (fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}); !told[key] {
+				told[key] = true
 				for _, w := range stopped {
 					out = append(out, scan.diagnostic(account.Name, account.UID, account.ID, w))
 				}

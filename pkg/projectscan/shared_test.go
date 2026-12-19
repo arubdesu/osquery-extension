@@ -328,3 +328,24 @@ func TestASharedRowNamingADuplicatedUsernameKeepsTheNameAlone(t *testing.T) {
 		t.Errorf("labels = %v, want %v", labels, want)
 	}
 }
+
+// TestAnAccountListedTwiceIsToldOfAStopBeforeSharedRowsOnce: an account the roster lists with
+// two homes gets one cancelled_before_shared_directory row, not one per home.
+func TestAnAccountListedTwiceIsToldOfAStopBeforeSharedRowsOnce(t *testing.T) {
+	scan := fixtureScanner()
+	scan.SharedRows = func(context.Context, []fsscan.UserHome, time.Time) []Row[testEntry, struct{}] {
+		t.Error("SharedRows called after a cancellation")
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	accounts := []fsscan.UserHome{
+		{Name: "alice", UID: "501", ID: "501", Path: "/one"},
+		{Name: "alice", UID: "501", ID: "501", Path: "/two"},
+	}
+	limits := Limits{Rows: 10, Bytes: 1 << 20}
+	found := scan.sharedRows(ctx, accounts, time.Now().Add(time.Hour), limits, limits, nil)
+	if len(found) != 1 || found[0].Warning.Code != WarnCancelledPreShared {
+		t.Errorf("rows = %+v, want one cancelled_before_shared_directory row", found)
+	}
+}
