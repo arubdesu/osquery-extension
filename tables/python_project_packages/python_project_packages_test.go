@@ -732,3 +732,69 @@ func TestPipfileSearchAllTruncation(t *testing.T) {
 		t.Errorf("%d rows, want %d", listed, maxEntriesPerFile/2+1)
 	}
 }
+
+// TestPoetryLegacyHostFromPyproject: Poetry 2.5.3 installs a `legacy` package from the source its
+// `reference` names in pyproject.toml's `[[tool.poetry.source]]`, so the lock file's host is
+// reported only when that source's URL has the same host, and is otherwise withheld and counted
+// (CodeRabbit).
+func TestPoetryLegacyHostFromPyproject(t *testing.T) {
+	lock := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
+		"python-versions = \">=3.9\"\ngroups = [\"main\"]\nfiles = []\n\n[package.source]\n" +
+		"type = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"\nreference = \"corp\"\n\n" +
+		"[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+	source := func(fields string) string {
+		return "[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\n" + fields + "\n"
+	}
+	corp := `name = "corp"` + "\n" + `url = "https://pypi.corp.example.com/simple"`
+	for name, testCase := range map[string]struct {
+		pyproject string
+		host      string
+	}{
+		"matching source":      {source(corp + "\npriority = \"supplemental\""), "pypi.corp.example.com"},
+		"name in another case": {source(`name = "Corp"` + "\n" + `url = "https://pypi.corp.example.com/simple/"`), "pypi.corp.example.com"},
+		"inline source list":   {"[tool.poetry]\nsource = [{ name = \"corp\", url = \"https://pypi.corp.example.com/simple\" }]\n", "pypi.corp.example.com"},
+		"no pyproject.toml":    {"", ""},
+		"no sources":           {"[tool.poetry]\npackage-mode = false\n", ""},
+		"another host":         {source(`name = "corp"` + "\n" + `url = "https://mirror.example.com/simple"`), ""},
+		"another name":         {source(`name = "other"` + "\n" + `url = "https://pypi.corp.example.com/simple"`), ""},
+		"unknown key":          {source(corp + "\nverify_ssl = true"), ""},
+		"unknown priority":     {source(corp + "\npriority = \"default\""), ""},
+		"two sources alike":    {source(corp) + "\n[[tool.poetry.source]]\nname = \"CORP\"\nurl = \"https://x.example.com/simple\"\n", ""},
+		"source with no url":   {source(`name = "corp"`), ""},
+		"byte order mark":      {"\xef\xbb\xbf" + source(corp), ""},
+		"not TOML":             {"[tool.poetry\n", ""},
+		"source as one table":  {"[tool.poetry.source]\nname = \"corp\"\nurl = \"https://pypi.corp.example.com/simple\"\n", ""},
+		"url with credentials": {source(`name = "corp"` + "\n" + `url = "https://user:pass@pypi.corp.example.com/simple"`), ""},
+	} {
+		files := map[string]string{poetryLockFile: lock}
+		if testCase.pyproject != "" {
+			files["pyproject.toml"] = testCase.pyproject
+		}
+		home, _ := projectWith(t, files)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		var want []string
+		complete := "1"
+		if testCase.host == "" {
+			want = []string{poetryLockFile + ": " + warnSentences[warnValuesDropped]}
+			complete = "0"
+		}
+		got := warnings(rows)
+		if len(got) != len(want) || (len(want) == 1 && !strings.HasPrefix(got[0], want[0])) {
+			t.Errorf("%s: warnings = %v, want %v", name, got, want)
+		}
+		listed := 0
+		for _, r := range rows {
+			if r["package_name"] != "demo" {
+				continue
+			}
+			listed++
+			if r["resolved_host"] != testCase.host || r["resolved_kind"] != kindRemote ||
+				r["scan_complete"] != complete {
+				t.Errorf("%s: row = %v, want host %q", name, r, testCase.host)
+			}
+		}
+		if listed != 1 {
+			t.Errorf("%s: %d demo rows, want one", name, listed)
+		}
+	}
+}

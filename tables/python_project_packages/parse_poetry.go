@@ -34,30 +34,38 @@ var poetryNoFiles = map[string]struct{}{"git": {}, "directory": {}, "url": {}}
 // malformed, and one whose lock-version is missing or not one a Poetry release writes is
 // unsupported.
 func parsePoetry(data []byte) parseResult {
+	result, _ := parsePoetryLegacy(data)
+	return result
+}
+
+// parsePoetryLegacy is parsePoetry that also returns the `legacy` source references of the
+// packages whose host it reports, which buildRows checks against pyproject.toml.
+func parsePoetryLegacy(data []byte) (parseResult, poetryLegacySources) {
+	var legacy poetryLegacySources
 	// Poetry decodes the file as UTF-8 with no byte order mark (`tomllib.load`), so a leading
 	// mark is a character its TOML parser refuses.
 	if bytes.HasPrefix(data, utf8BOM) {
-		return parseResult{Malformed: true}
+		return parseResult{Malformed: true}, legacy
 	}
 	document, refused, ok := decodeTOML(data)
 	if !ok {
-		return refused
+		return refused, legacy
 	}
 	malformed := parseResult{Malformed: true}
 	metadata, ok := document["metadata"].(map[string]any)
 	if !ok {
-		return malformed
+		return malformed, legacy
 	}
 	versionValue, present := metadata["lock-version"]
 	if !present {
-		return parseResult{Unsupported: true}
+		return parseResult{Unsupported: true}, legacy
 	}
 	version, ok := versionValue.(string)
 	if !ok {
-		return malformed
+		return malformed, legacy
 	}
 	if _, known := poetryVersions[version]; !known {
-		return parseResult{Unsupported: true}
+		return parseResult{Unsupported: true}, legacy
 	}
 	// lock-version 1.0 and 1.1 keep each package's files under [metadata.files], keyed by name.
 	// Poetry indexes it by name only for a package that needs it, so one that is not a table
@@ -68,7 +76,7 @@ func parsePoetry(data []byte) parseResult {
 	// iterates it, which a number or boolean fails, while an empty string or table gives nothing.
 	packagesValue, present := document["package"]
 	if !present {
-		return malformed
+		return malformed, legacy
 	}
 	tables, ok := tableList(packagesValue)
 	if !ok {
@@ -79,7 +87,7 @@ func parsePoetry(data []byte) parseResult {
 			ok = !pythonTrue(typed) && version != poetryGroupsVersion
 		}
 		if !ok {
-			return malformed
+			return malformed, legacy
 		}
 	}
 	// `Installer._do_install` reads each name in a top-level `extras` with `canonicalize_name`, so
@@ -89,11 +97,11 @@ func parsePoetry(data []byte) parseResult {
 	case []any:
 		for _, extra := range extras {
 			if _, isString := extra.(string); !isString {
-				return malformed
+				return malformed, legacy
 			}
 		}
 	default:
-		return malformed
+		return malformed, legacy
 	}
 	gathered := newCollector(version)
 	var budget recordBudget
@@ -123,8 +131,9 @@ func parsePoetry(data []byte) parseResult {
 		}
 		record, ok := readPoetryPackage(table, version, &cache, &emptiness, forms)
 		if !ok {
-			return malformed
+			return malformed, legacy
 		}
+		legacy.note(table, record.found)
 		if version == poetryGroupsVersion {
 			pending = append(pending, pendingRecord{record, table})
 			continue
@@ -142,7 +151,7 @@ func parsePoetry(data []byte) parseResult {
 		record := each.record
 		parsed, flagged := poetryMarkerStrings(each.table["markers"], record.groups, forms)
 		if !parsed {
-			return malformed
+			return malformed, legacy
 		}
 		record.found.unchecked = record.found.unchecked || flagged
 		if record.found.unchecked {
@@ -157,7 +166,7 @@ func parsePoetry(data []byte) parseResult {
 	budget.mark(&gathered.result)
 	result := gathered.finish()
 	result.Unchecked = unchecked
-	return result
+	return result, legacy
 }
 
 // readPoetryPackage reads one `[[package]]` table, returns its groups as Poetry reads them, and

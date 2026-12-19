@@ -12,6 +12,7 @@ go_library(
         "parse_poetry_dependency.go",
         "parse_poetry_equality.go",
         "parse_poetry_marker.go",
+        "parse_pyproject.go",
         "parse_uv.go",
         "python_project_packages.go",
         "tomldatetime.go",

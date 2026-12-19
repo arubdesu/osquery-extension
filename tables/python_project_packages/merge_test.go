@@ -2917,9 +2917,9 @@ func TestPipenvSearchAllMerges(t *testing.T) {
 		pipfileUnusable: {kindLocal, kindLocal, string(projectscan.WarnSourceUnusable),
 			string(warnValuesDropped)},
 	} {
-		files := make([]parseResult, len(projectFiles))
-		files[slices.Index(projectFiles, pipenvLockFile)] = lock
-		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: setting}
+		files := make([]projectFile, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = projectFile{parseResult: lock}
+		files[slices.Index(projectFiles, pipfileFile)] = projectFile{parseResult: parseResult{Pipfile: setting}}
 		var got []string
 		for _, built := range buildRows(devclients.Project{}, files) {
 			if built.Warning.Code != "" {
@@ -3737,8 +3737,8 @@ func TestPipfilePastALimitIsNotUnusable(t *testing.T) {
 		"[pipenv\n": {Code: projectscan.WarnSourceUnusable},
 		"[pipenv]\ninstall_search_all_sources = false\n": {},
 	} {
-		files := make([]parseResult, len(projectFiles))
-		files[slices.Index(projectFiles, pipenvLockFile)] = lock
+		files := make([]projectFile, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = projectFile{parseResult: lock}
 		files[slices.Index(projectFiles, pipfileFile)] = parseFile(pipfileFile, []byte(content)).Value
 		var got []projectscan.Warning
 		hosts := []string{}
@@ -4126,9 +4126,9 @@ func TestPipenvLocalSourcesWithheld(t *testing.T) {
 		lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "first", "url": "file:///wheels/a"}, {"name": "second", "url": "` + second +
 			`"}]}, "default": {"demo": {"version": "==1.0.0"}}}`))
-		files := make([]parseResult, len(projectFiles))
-		files[slices.Index(projectFiles, pipenvLockFile)] = lock
-		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
+		files := make([]projectFile, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = projectFile{parseResult: lock}
+		files[slices.Index(projectFiles, pipfileFile)] = projectFile{parseResult: parseResult{Pipfile: pipfileUnusable}}
 		var got []string
 		for _, built := range buildRows(devclients.Project{}, files) {
 			if built.Warning.Code != "" {
@@ -4155,9 +4155,9 @@ func TestPipenvRefusedPipfileChangesUnknownListing(t *testing.T) {
 		lock.SearchAll.DroppedValues != 1 || lock.SearchUnknown.DroppedValues != 2 {
 		t.Fatalf("%+v, want one value withheld off and on and two when the setting is not known", lock)
 	}
-	files := make([]parseResult, len(projectFiles))
-	files[slices.Index(projectFiles, pipenvLockFile)] = lock
-	files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
+	files := make([]projectFile, len(projectFiles))
+	files[slices.Index(projectFiles, pipenvLockFile)] = projectFile{parseResult: lock}
+	files[slices.Index(projectFiles, pipfileFile)] = projectFile{parseResult: parseResult{Pipfile: pipfileUnusable}}
 	var got []string
 	for _, built := range buildRows(devclients.Project{}, files) {
 		if built.Warning.Code != "" {
@@ -4186,9 +4186,9 @@ func TestPipenvUnknownSettingWithholdsDeclaration(t *testing.T) {
 		pipfileUnknown:  {"  local false", "  local false", string(warnValuesDropped)},
 		pipfileUnusable: {"  local false", "  local false", string(projectscan.WarnSourceUnusable), string(warnValuesDropped)},
 	} {
-		files := make([]parseResult, len(projectFiles))
-		files[slices.Index(projectFiles, pipenvLockFile)] = lock
-		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: setting}
+		files := make([]projectFile, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = projectFile{parseResult: lock}
+		files[slices.Index(projectFiles, pipfileFile)] = projectFile{parseResult: parseResult{Pipfile: setting}}
 		var got []string
 		for _, built := range buildRows(devclients.Project{}, files) {
 			if built.Warning.Code != "" {
@@ -4220,9 +4220,9 @@ func TestPipenvUnknownSettingWithholdsDeclarationOneSource(t *testing.T) {
 		pipfileUnknown:  {"   false", "  local false", "values_dropped=5"},
 		pipfileUnusable: {"   false", "  local false", "source_unusable=0", "values_dropped=5"},
 	} {
-		files := make([]parseResult, len(projectFiles))
-		files[slices.Index(projectFiles, pipenvLockFile)] = lock
-		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: setting}
+		files := make([]projectFile, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = projectFile{parseResult: lock}
+		files[slices.Index(projectFiles, pipfileFile)] = projectFile{parseResult: parseResult{Pipfile: setting}}
 		var got []string
 		for _, built := range buildRows(devclients.Project{}, files) {
 			if built.Warning.Code != "" {
@@ -4572,9 +4572,9 @@ func TestPipenvRefusedPipfileRowPairing(t *testing.T) {
 		if lock.SearchAll == nil {
 			t.Fatalf("%s: no listing with the setting on", name)
 		}
-		files := make([]parseResult, len(projectFiles))
-		files[slices.Index(projectFiles, pipenvLockFile)] = lock
-		files[slices.Index(projectFiles, pipfileFile)] = parseResult{Pipfile: pipfileUnusable}
+		files := make([]projectFile, len(projectFiles))
+		files[slices.Index(projectFiles, pipenvLockFile)] = projectFile{parseResult: lock}
+		files[slices.Index(projectFiles, pipfileFile)] = projectFile{parseResult: parseResult{Pipfile: pipfileUnusable}}
 		var unusable bool
 		for _, built := range buildRows(devclients.Project{}, files) {
 			unusable = unusable || (built.SourceFile == pipfileFile &&

@@ -26,12 +26,21 @@ const (
 	poetryLockFile = "poetry.lock"
 	pipenvLockFile = "Pipfile.lock"
 	pipfileFile    = "Pipfile"
+	pyprojectFile  = "pyproject.toml"
 )
 
 // projectFiles are the files read in a project, in order.
-var projectFiles = []string{uvLockFile, poetryLockFile, pipenvLockFile, pipfileFile}
+var projectFiles = []string{uvLockFile, poetryLockFile, pipenvLockFile, pipfileFile, pyprojectFile}
 
-// maxLockfileSize bounds the read of one lock file, and of a Pipfile. apache/airflow's uv.lock, among the largest
+// projectFile is what a project's file gives: a lock file's listing, a Pipfile's setting, the
+// `legacy` source references of a poetry.lock's packages, or a pyproject.toml's Poetry sources.
+type projectFile struct {
+	parseResult
+	legacy    poetryLegacySources
+	pyproject pyprojectSources
+}
+
+// maxLockfileSize bounds the read of one lock file, and of a Pipfile or pyproject.toml. apache/airflow's uv.lock, among the largest
 // public ones, is 3.3 MB. The size cap bounds the bytes read, maxTOMLValues what a TOML decode
 // builds from them, maxRecordsPerFile the records a parse reads, and maxEntriesPerFile the rows a
 // file can produce.
@@ -56,7 +65,7 @@ var seams = projectscan.DefaultSeams()
 type row = projectscan.Row[lockEntry, struct{}]
 
 // scanner is the scan of the lock files at each recorded project's root.
-var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
+var scanner = projectscan.Scanner[lockEntry, struct{}, projectFile]{
 	Files:          projectFiles,
 	MaxFileSize:    maxLockfileSize,
 	MaxRows:        maxRows,
@@ -75,34 +84,39 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 // parseFile parses one lock file read in full, by its name. Each reason the file's listing is
 // short is one finding, which becomes one diagnostic row. A Pipfile lists nothing, and what it
 // says, a problem reading it included, matters only to the Pipfile.lock beside it, so buildRows
-// reports it there. A Pipfile.lock's dropped values depend on the Pipfile, so buildRows counts
-// them too.
-func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
-	if file == pipfileFile {
-		return projectscan.Parsed[parseResult]{Value: parsePipfileResult(data)}
+// reports it there. A pyproject.toml lists nothing either, and a problem reading it only
+// withholds the poetry.lock hosts it would confirm. The dropped values of a Pipfile.lock and of a
+// poetry.lock depend on those files, so buildRows counts them too.
+func parseFile(file string, data []byte) projectscan.Parsed[projectFile] {
+	switch file {
+	case pipfileFile:
+		return projectscan.Parsed[projectFile]{Value: projectFile{parseResult: parsePipfileResult(data)}}
+	case pyprojectFile:
+		return projectscan.Parsed[projectFile]{Value: projectFile{pyproject: parsePyproject(data)}}
 	}
 	var result parseResult
+	var legacy poetryLegacySources
 	switch file {
 	case uvLockFile:
 		result = parseUV(data)
 	case poetryLockFile:
-		result = parsePoetry(data)
+		result, legacy = parsePoetryLegacy(data)
 	case pipenvLockFile:
 		result = parsePipenv(data)
 	}
 	switch {
 	case result.Malformed:
-		return projectscan.Parsed[parseResult]{Unusable: true,
+		return projectscan.Parsed[projectFile]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileMalformed, Line: result.ErrorLine}}}
 	case result.Unsupported:
-		return projectscan.Parsed[parseResult]{Unusable: true,
+		return projectscan.Parsed[projectFile]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileUnsupported}}}
 	case result.NumberUnreadable:
-		return projectscan.Parsed[parseResult]{Unusable: true,
+		return projectscan.Parsed[projectFile]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileNumberUnreadable,
 				Line: result.ErrorLine}}}
 	case result.TooManyValues:
-		return projectscan.Parsed[parseResult]{Unusable: true,
+		return projectscan.Parsed[projectFile]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileTooManyValues,
 				Limit: int64(result.ValueLimit)}}}
 	}
@@ -117,7 +131,7 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	if result.Unchecked > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnValuesUnchecked, Count: result.Unchecked})
 	}
-	if result.DroppedValues > 0 && file != pipenvLockFile {
+	if result.DroppedValues > 0 && file != pipenvLockFile && file != poetryLockFile {
 		findings = append(findings,
 			projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})
 	}
@@ -126,7 +140,8 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 			listed.Entries[index].SourceFile = file
 		}
 	}
-	return projectscan.Parsed[parseResult]{Value: result, Findings: findings}
+	return projectscan.Parsed[projectFile]{Value: projectFile{parseResult: result, legacy: legacy},
+		Findings: findings}
 }
 
 // listingFindings returns the findings of a listing's truncation and dropped entries.
@@ -157,11 +172,15 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // its rows incomplete, as a finding would. A
 // Pipfile that could not be parsed is a diagnostic row of its own when the setting it would give
 // changes any row or finding. A
-// Pipfile the scan could not read has its finding from the scan, and a missing one has none.
-func buildRows(_ devclients.Project, files []parseResult) []row {
+// Pipfile the scan could not read has its finding from the scan, and a missing one has none. A
+// poetry.lock package with a `legacy` source keeps its host only when the pyproject.toml beside it
+// was read and names its source with a URL of that host, and is otherwise withheld and counted
+// with the poetry.lock's other dropped values.
+func buildRows(_ devclients.Project, files []projectFile) []row {
 	var rows, notes []row
 	pipfile := files[slices.Index(projectFiles, pipfileFile)]
 	setting := pipfile.Pipfile
+	pyproject := files[slices.Index(projectFiles, pyprojectFile)].pyproject
 	// A Pipfile this scan did not decode is reported, with the reason, when the setting it would
 	// give changes a package's kind or host, or how many values are withheld.
 	refusal := map[pipfileSetting]projectscan.Warning{
@@ -169,7 +188,21 @@ func buildRows(_ devclients.Project, files []parseResult) []row {
 		pipfileTooManyValues:    {Code: warnPipfileTooManyValues, Limit: int64(pipfile.ValueLimit)},
 		pipfileNumberUnreadable: {Code: warnPipfileNumberUnreadable, Line: pipfile.ErrorLine},
 	}
-	for index, file := range files {
+	for index, read := range files {
+		file := read.parseResult
+		if projectFiles[index] == poetryLockFile {
+			entries, withheld := read.legacy.withhold(file.Entries, pyproject)
+			dropped := file.DroppedValues + withheld
+			for _, entry := range entries {
+				rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,
+					Incomplete: dropped > 0})
+			}
+			if dropped > 0 {
+				notes = append(notes, row{SourceFile: poetryLockFile,
+					Warning: projectscan.Warning{Code: warnValuesDropped, Count: dropped}})
+			}
+			continue
+		}
 		if projectFiles[index] != pipenvLockFile {
 			for _, entry := range file.Entries {
 				rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile})
