@@ -1,9 +1,9 @@
 // Package build_wrappers implements the build_wrappers table of build wrappers, which today
-// covers the Gradle and Maven wrappers: one row per Gradle or Maven wrapper a project on this
-// host configures, from gradle/wrapper/gradle-wrapper.properties and
-// .mvn/wrapper/maven-wrapper.properties at its root, and one per Gradle, Maven or mvnd
-// distribution a wrapper downloaded into the account's home, under ~/.gradle/wrapper/dists and
-// ~/.m2/wrapper/dists.
+// covers the Gradle and Maven wrappers and Bazelisk: one row per Gradle or Maven wrapper a project
+// on this host configures, from gradle/wrapper/gradle-wrapper.properties and
+// .mvn/wrapper/maven-wrapper.properties at its root, one per project with .bazelversion at its
+// root, and one per Gradle, Maven, mvnd or Bazel distribution a wrapper downloaded into the
+// account's home, under ~/.gradle/wrapper/dists, ~/.m2/wrapper/dists and Bazelisk's cache.
 //
 // gradlew and mvnw run a jar or script committed to the project, which downloads a build tool
 // distribution from the URL the properties file names into the account's home and runs it. A
@@ -28,6 +28,7 @@ package build_wrappers
 
 import (
 	"context"
+	"strings"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -64,6 +65,8 @@ type wrapperEntry struct {
 	WrapperVersion             string
 	Installed                  string
 	Source, SourceFile         string
+	// Bazel is set on a Bazelisk project row until generate settles it with ~/.bazeliskrc.
+	Bazel *bazelProject
 }
 
 // Listed reports whether the entry describes a wrapper or distribution.
@@ -148,21 +151,81 @@ func BuildWrappersGenerate(ctx context.Context, queryContext table.QueryContext,
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
-	found := scanner.DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	homes := map[string]*bazelHome{}
+	found := newScanner(homes).DiscoverAll(ctx, clienter, userFilter, pathFilter)
 	rows := make([]map[string]string, 0, len(found))
-	for _, r := range found {
+	for _, r := range settleBazelRows(found, homes) {
 		rows = append(rows, publish(r))
 	}
 	return rows, nil
+}
+
+// settleBazelRows settles each Bazelisk project row with its account's ~/.bazeliskrc, and adds
+// the findings about it after it. A home whose rows were not read, because a cap, the time
+// budget or a cancellation stopped the projects first, leaves the values ~/.bazeliskrc can set
+// unreported.
+func settleBazelRows(found []row, homes map[string]*bazelHome) []row {
+	out := make([]row, 0, len(found))
+	for _, r := range found {
+		if r.Entry.Bazel == nil {
+			out = append(out, r)
+			continue
+		}
+		entry, result := resolveBazel(r.Entry, homes[r.Home])
+		r.Entry = entry
+		r.ScanComplete = r.ScanComplete && result.complete
+		out = append(out, r)
+		note := func(file string, w projectscan.Warning) {
+			out = append(out, row{User: r.User, UID: r.UID, UserID: r.UserID, Home: r.Home,
+				ProjectPath: r.ProjectPath, NamedPath: r.NamedPath, SourceFile: file, Warning: w})
+		}
+		if result.dropped > 0 {
+			note(bazelVersionFile, projectscan.Warning{Code: warnValuesDropped, Count: result.dropped})
+		}
+		if result.notModeled > 0 {
+			note(bazeliskrcFile, projectscan.Warning{Code: warnBazeliskrcNotModeled, Count: result.notModeled})
+		}
+		if result.wrapperUndecided {
+			note(bazelWrapperFile, projectscan.Warning{Code: warnBazelWrapperUndecided})
+		}
+		if result.configUnread {
+			note(bazeliskrcFile, projectscan.Warning{Code: warnBazeliskrcUnread})
+		}
+	}
+	return out
+}
+
+// The widest value of each column a Bazelisk project row's settings can fill: a version, a host
+// and port, a SHA-256 and a distribution type.
+var bazelMeasureWidths = map[string]int{"version": maxBazelVersionLen,
+	"distribution_host": maxHostLen + len(":65535"), "distribution_sha256": 64,
+	"wrapper_file_sha256": 64, "distribution_type": len(typeNojdk),
+	"distribution_url_credential": 1, "distribution_sha256_recorded": 1}
+
+// measured is publish for the output cap. A Bazelisk project row is settled after the cap is
+// applied, so each column its settings fill is measured at its widest, and the settled row is
+// never longer than the one measured.
+func measured(r row) map[string]string {
+	columns := publish(r)
+	if r.Entry.Bazel != nil {
+		for column, width := range bazelMeasureWidths {
+			if len(columns[column]) < width {
+				columns[column] = strings.Repeat("0", width)
+			}
+		}
+	}
+	return columns
 }
 
 // The closed sets checked before a row is reported. Every value comes from a constant in this
 // package, and the check makes that a fact rather than a claim.
 var (
 	allowedSourceFiles = map[string]struct{}{gradlePropertiesFile: {}, gradleJarFile: {},
-		mavenPropertiesFile: {}, mavenJarFile: {}, gradleDistsFolder: {}, mavenDistsFolder: {}}
-	allowedTools   = map[string]struct{}{toolGradle: {}, toolMaven: {}, toolMvnd: {}}
-	allowedTypes   = map[string]struct{}{typeBin: {}, typeAll: {}}
+		mavenPropertiesFile: {}, mavenJarFile: {}, gradleDistsFolder: {}, mavenDistsFolder: {},
+		bazelVersionFile: {}, bazeliskrcFile: {}, bazelWrapperFile: {}, bazeliskMacFolder: {},
+		bazeliskLinuxFolder: {}, bazeliskWindowsFolder: {}}
+	allowedTools   = map[string]struct{}{toolGradle: {}, toolMaven: {}, toolMvnd: {}, toolBazel: {}}
+	allowedTypes   = map[string]struct{}{typeBin: {}, typeAll: {}, typeNojdk: {}}
 	allowedSources = map[string]struct{}{sourceProject: {}, sourceHome: {}}
 	allowedBits    = map[string]struct{}{"1": {}, "0": {}}
 )
@@ -191,7 +254,9 @@ func publish(r row) map[string]string {
 		columns["distribution_name"] = entry.DistributionName
 	}
 	columns["distribution_host"] = ""
-	if _, ok := javaServerHost(entry.Host); ok {
+	if _, ok := javaServerHost(entry.Host); ok && entry.Tool != toolBazel {
+		columns["distribution_host"] = entry.Host
+	} else if entry.Tool == toolBazel && validBazelHost(entry.Host) {
 		columns["distribution_host"] = entry.Host
 	}
 	columns["distribution_hash"] = ""

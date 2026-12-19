@@ -1,0 +1,295 @@
+package build_wrappers
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+const wrapperScript = "#!/bin/sh\nexec \"$BAZEL_REAL\" \"$@\"\n"
+
+// bazelRows runs the table over one home and returns its Bazel rows and every warning.
+func bazelRows(t *testing.T, home string) ([]map[string]string, string) {
+	t.Helper()
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	var got []map[string]string
+	for _, r := range rows {
+		if r["tool"] == toolBazel {
+			got = append(got, r)
+		}
+	}
+	return got, strings.Join(warnings(rows), "\n")
+}
+
+// TestBazeliskProjectRow: a workspace root with .bazelversion and tools/bazel is one row with the
+// version, the default host for a release and the wrapper's SHA-256, complete.
+func TestBazeliskProjectRow(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\n", "MODULE.bazel": "",
+		bazelWrapperFile: wrapperScript})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || warned != "" {
+		t.Fatalf("rows = %v, warnings = %s", rows, warned)
+	}
+	want := map[string]string{"version": "7.4.1", "distribution_host": "releases.bazel.build",
+		"distribution_url_credential": "0", "distribution_sha256_recorded": "0",
+		"distribution_type": "", "wrapper_file_sha256": sha256Hex(wrapperScript), "installed": "",
+		"source": "project", "source_file": ".bazelversion", "scan_complete": "1"}
+	for column, value := range want {
+		if rows[0][column] != value {
+			t.Errorf("%s = %q, want %q", column, rows[0][column], value)
+		}
+	}
+	t.Logf("project row: %v", rows[0])
+}
+
+// TestBazeliskrcLayers: the nearest .bazeliskrc comes before ~/.bazeliskrc key by key, an empty
+// value falls through to the next layer, and the URL's host and credential are reported.
+func TestBazeliskrcLayers(t *testing.T) {
+	sum := strings.Repeat("ab", 32)
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\n", "WORKSPACE": "",
+		bazeliskrcFile: "# comment\nUSE_BAZEL_VERSION=\n BAZELISK_BASE_URL = https://user:pw@mirror.corp.example.com:8443/bazel\n"})
+	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "USE_BAZEL_VERSION=8.0.0\n"+
+		"BAZELISK_VERIFY_SHA256="+sum+"\nBAZELISK_NOJDK=1\nBAZELISK_BASE_URL=https://other.example.com\n")
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || warned != "" {
+		t.Fatalf("rows = %v, warnings = %s", rows, warned)
+	}
+	want := map[string]string{"version": "8.0.0", "distribution_host": "mirror.corp.example.com:8443",
+		"distribution_url_credential": "1", "distribution_sha256_recorded": "1",
+		"distribution_sha256": sum, "distribution_type": "nojdk", "wrapper_file_sha256": "",
+		"scan_complete": "1"}
+	for column, value := range want {
+		if rows[0][column] != value {
+			t.Errorf("%s = %q, want %q", column, rows[0][column], value)
+		}
+	}
+}
+
+// TestBazelVersionReadersDiffer: a carriage return Bazelisk removes and Bazel's launcher keeps
+// leaves the version unreported and the row incomplete, with the host Bazelisk uses.
+func TestBazelVersionReadersDiffer(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\r\n", "MODULE.bazel": ""})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["distribution_host"] != "releases.bazel.build" ||
+		rows[0]["scan_complete"] != "0" || !strings.Contains(warned, ".bazelversion: Bazelisk and Bazel's") {
+		t.Fatalf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
+// TestBazelVersionForms: each form versions.Parse reads goes to its repository, a relative one or
+// a commit has no version, and a form Bazelisk fails on, or a local binary, is counted.
+func TestBazelVersionForms(t *testing.T) {
+	for _, test := range []struct{ spec, version, host string }{
+		{"7.4.1", "7.4.1", "releases.bazel.build"},
+		{"7.4.1rc2", "7.4.1rc2", "releases.bazel.build"},
+		{"7.4.1-corp_1", "7.4.1-corp_1", "releases.bazel.build"},
+		{"9.0.0-pre.20250101.1", "9.0.0-pre.20250101.1", "releases.bazel.build"},
+		{"latest", "", "releases.bazel.build"},
+		{"latest-2", "", "releases.bazel.build"},
+		{"7.x", "", "releases.bazel.build"},
+		{"last_rc", "", "releases.bazel.build"},
+		{"rolling", "", "releases.bazel.build"},
+		{"bazelbuild/7.4.1", "7.4.1", "releases.bazel.build"},
+		{"someone/7.4.1", "7.4.1", "github.com"},
+		{"someone/latest", "", "github.com"},
+		{strings.Repeat("a1", 20), "", "storage.googleapis.com"},
+		{"last_green", "", "storage.googleapis.com"},
+	} {
+		version, host, failed := readBazelVersionSpec(rcValue{text: test.spec})
+		if failed || version != test.version || host != test.host {
+			t.Errorf("%q = %q %q %v", test.spec, version, host, failed)
+		}
+	}
+	for _, spec := range []string{"7.4.1 ", "someone/last_rc", "someone/last_green", "a/b/c", "~/bin/bazel",
+		"7", "latest-99999999999999999999", "99999999999999999999.x"} {
+		if _, _, failed := readBazelVersionSpec(rcValue{text: spec}); !failed {
+			t.Errorf("%q is not refused", spec)
+		}
+	}
+	if _, _, failed := readBazelVersionSpec(rcValue{text: testutil.AbsPath("opt", "bazel")}); !failed {
+		t.Error("an absolute path is not refused")
+	}
+}
+
+// TestBazelFallbackVersion: an empty first line takes USE_BAZEL_FALLBACK_VERSION, latest by
+// default, and an error mode makes Bazelisk refuse to run.
+func TestBazelFallbackVersion(t *testing.T) {
+	for _, test := range []struct {
+		fallback string
+		failed   bool
+		spec     string
+	}{{"", false, "latest"}, {"warn:7.4.1", false, "7.4.1"}, {"7.4.1", false, "7.4.1"},
+		{"silent:", false, "latest"}, {"error:7.4.1", true, ""}, {"loud:7.4.1", true, ""}} {
+		layer := bazeliskrc{}
+		if test.fallback != "" {
+			layer[keyFallbackVersion] = rcValue{text: test.fallback}
+		}
+		config := bazelConfig{layers: []bazeliskrc{layer}, unread: []bool{false}}
+		spec, known, fromFile, failed := bazelVersionSpec(config, bazelVersionLine{})
+		if !known || fromFile || failed != test.failed || spec.text != test.spec {
+			t.Errorf("%q = %v %v %v %v", test.fallback, spec, known, fromFile, failed)
+		}
+	}
+}
+
+// TestBazeliskrcNotModeledSettings: a setting that skips or moves the wrapper, or moves the
+// cache, is counted, the wrapper is not reported, and the row is incomplete.
+func TestBazeliskrcNotModeledSettings(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazelWrapperFile: wrapperScript, bazeliskrcFile: "BAZELISK_SKIP_WRAPPER=1\nBAZELISK_HOME=/x\n"})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != "" || rows[0]["scan_complete"] != "0" ||
+		rows[0]["version"] != "7.4.1" ||
+		!strings.Contains(warned, ".bazeliskrc: the .bazeliskrc settings") || !strings.Contains(warned, "count=2") {
+		t.Fatalf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
+// TestBazelWrapperUndecided: without a workspace marker at the project root, or with a wrapper
+// Bazelisk tries before tools/bazel, the wrapper is not reported.
+func TestBazelWrapperUndecided(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"no marker": {bazelVersionFile: "7.4.1", bazelWrapperFile: wrapperScript},
+		"arch wrapper": {bazelVersionFile: "7.4.1", "MODULE.bazel": "", bazelWrapperFile: wrapperScript,
+			bazelWrapperCandidates(runtime.GOOS)[0]: wrapperScript},
+	} {
+		home, _ := projectWith(t, files)
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != "" || rows[0]["scan_complete"] != "0" ||
+			!strings.Contains(warned, "tools/bazel: which tools/bazel wrapper") {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "REPO.bazel": ""})
+	if rows, warned := bazelRows(t, home); len(rows) != 1 || rows[0]["scan_complete"] != "1" || warned != "" {
+		t.Errorf("no wrapper: rows = %v, warnings = %s", rows, warned)
+	}
+}
+
+// TestBazelDownloadURLs: a format URL with a placeholder in its host, both URLs at once, and a
+// version Bazelisk cannot parse have no host, counted in values_dropped.
+func TestBazelDownloadURLs(t *testing.T) {
+	if host, ok := formatURLHost(rcValue{text: "https://mirror.example.com/%v/bazel-%v-%o-%m%e?h=%h%%"}); !ok ||
+		host != "mirror.example.com" {
+		t.Errorf("format host = %q %v", host, ok)
+	}
+	for _, format := range []string{"https://%o.example.com/x", "https://mirror.example.com/%q", "https://x/%",
+		"ftp://mirror.example.com/x", "HTTPS://mirror.example.com/x", "https://[::1]/x"} {
+		if host, ok := formatURLHost(rcValue{text: format}); ok {
+			t.Errorf("%q = %q", format, host)
+		}
+	}
+	for name, rc := range map[string]string{
+		"both":    "BAZELISK_BASE_URL=https://a.example.com\nBAZELISK_FORMAT_URL=https://b.example.com/%v",
+		"version": "USE_BAZEL_VERSION=7.4",
+		"format":  "BAZELISK_FORMAT_URL=https://%o.example.com/%v",
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+			bazeliskrcFile: rc})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_host"] != "" || rows[0]["scan_complete"] != "0" ||
+			!strings.Contains(warned, ".bazelversion: values in this file") {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+}
+
+// TestUnreadHomeBazeliskrc: when ~/.bazeliskrc was not read, only the values the nearest
+// .bazeliskrc settles are reported.
+func TestUnreadHomeBazeliskrc(t *testing.T) {
+	project := &bazelProject{version: bazelVersionLine{text: "7.4.1"},
+		nearest: bazeliskrc{keyUseBazelVersion: {text: "8.0.0"}}}
+	entry, result := resolveBazel(wrapperEntry{Tool: toolBazel, Source: sourceProject, Bazel: project}, nil)
+	if entry.Version != "8.0.0" || entry.Host != "" || entry.DistributionSHA256Recorded != "" ||
+		!entry.URLCredentialUnknown || result.complete || !result.configUnread {
+		t.Errorf("entry = %+v, result = %+v", entry, result)
+	}
+	published := publish(row{Entry: entry})
+	if published["distribution_url_credential"] != "" || published["distribution_sha256_recorded"] != "" {
+		t.Errorf("published = %v", published)
+	}
+}
+
+// TestBazelMeasuredIsNotShorter: the row the output cap measures is at least as long as any row
+// settling can give.
+func TestBazelMeasuredIsNotShorter(t *testing.T) {
+	project := &bazelProject{version: bazelVersionLine{text: "7.4.1"}}
+	pending := row{Entry: wrapperEntry{Tool: toolBazel, Source: sourceProject, SourceFile: bazelVersionFile,
+		Bazel: project}}
+	home := &bazelHome{settings: bazeliskrc{
+		keyUseBazelVersion: {text: "9.0.0-pre.20250101.1"},
+		keyBaseURL:         {text: "https://" + strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + ":65535/x"},
+		keyVerifySHA256:    {text: strings.Repeat("A", 64)}, keyNojdk: {text: "1"}}}
+	settled, _ := resolveBazel(pending.Entry, home)
+	measuredJSON, _ := json.Marshal(measured(pending))
+	settledJSON, _ := json.Marshal(publish(row{Entry: settled}))
+	if len(measuredJSON) < len(settledJSON) {
+		t.Errorf("measured %d < settled %d", len(measuredJSON), len(settledJSON))
+	}
+}
+
+// TestBazeliskCacheRows: each mapping file is one home row, installed when the binary it names is
+// a regular file, the origin directory never reported, and the legacy layout counted.
+func TestBazeliskCacheRows(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	downloads := filepath.ToSlash(filepath.Dir(folder))
+	binary := "bazel"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	present, missing := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	origin := "https---mirror-corp-example-com-bazel"
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":                  present,
+		folder + "/" + origin + "/bazel_nojdk-8.0.0-" + runtime.GOOS + "-x86_64":       missing,
+		folder + "/bazelbuild/bazel-" + strings.Repeat("c", 40) + "-linux-arm64":       present,
+		folder + "/bazelbuild/bazel-7.0.0-" + runtime.GOOS + "-arm64":                  present + "\n",
+		folder + "/bazelbuild/notes.txt":                                               "x",
+		downloads + "/sha256/" + present + "/bin/" + binary:                            "binary",
+		downloads + "/bazelbuild/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/" + binary: "old",
+		downloads + "/_tmp": "/",
+	})
+	rows, warned := bazelRows(t, home)
+	var got []string
+	for _, r := range rows {
+		got = append(got, strings.Join([]string{r["distribution_name"], r["version"], r["distribution_type"],
+			r["distribution_hash"], r["installed"], r["source_file"], r["scan_complete"]}, " "))
+	}
+	slices.Sort(got)
+	name := func(prefix string) string { return prefix + "-" + runtime.GOOS }
+	want := []string{
+		"bazel-" + strings.Repeat("c", 40) + "-linux-arm64  " + " " + present + " 1 " + folder + " 1",
+		name("bazel-7.0.0") + "-arm64 7.0.0    " + folder + " 0",
+		name("bazel-7.4.1") + "-arm64 7.4.1  " + present + " 1 " + folder + " 1",
+		name("bazel_nojdk-8.0.0") + "-x86_64 8.0.0 nojdk " + missing + " 0 " + folder + " 1",
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("rows =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, text := range []string{"values in this file, or names on disk", "count=1",
+		"a distribution directory in this folder has a marker", "Bazelisk 1.17.0 and earlier downloaded"} {
+		if !strings.Contains(warned, text) {
+			t.Errorf("warnings lack %q: %s", text, warned)
+		}
+	}
+	if strings.Contains(warned, "mirror") {
+		t.Errorf("an origin directory is reported: %s", warned)
+	}
+	for _, r := range rows {
+		for _, value := range r {
+			if strings.Contains(value, "mirror") {
+				t.Errorf("an origin directory is reported: %v", r)
+			}
+		}
+	}
+	t.Logf("home rows: %v", rows)
+}

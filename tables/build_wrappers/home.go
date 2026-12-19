@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -86,6 +87,8 @@ func validVersion(tool, version string) bool {
 		return mavenVersionRe.MatchString(version)
 	case toolMvnd:
 		return mvndVersionRe.MatchString(version)
+	case toolBazel:
+		return validBazelVersion(version)
 	}
 	return false
 }
@@ -111,6 +114,9 @@ func validHash(tool, hash string) bool {
 	if tool == toolGradle {
 		return validGradleHash(hash)
 	}
+	if tool == toolBazel {
+		return lowerSHA256Re.MatchString(hash)
+	}
 	return mavenHashRe.MatchString(hash)
 }
 
@@ -131,7 +137,8 @@ type homeFolder struct {
 // being read incomplete and the rest unread.
 func distributionRows(scope projectscan.HomeScope) []row {
 	var rows []row
-	for _, folder := range []homeFolder{{gradleDistsFolder, toolGradle}, {mavenDistsFolder, toolMaven}} {
+	for _, folder := range []homeFolder{{gradleDistsFolder, toolGradle}, {mavenDistsFolder, toolMaven},
+		{bazeliskFolderFor(runtime.GOOS), toolBazel}} {
 		folderRows, stopped := folderRowsFor(scope, folder)
 		rows = append(rows, folderRows...)
 		if stopped {
@@ -194,7 +201,11 @@ func folderRowsFor(scope projectscan.HomeScope, folder homeFolder) ([]row, bool)
 		return note(listFailure(probe)), false
 	}
 	scan := &folderScan{scope: scope, folder: folder, path: path}
-	scan.read(rel)
+	if folder.tool == toolBazel {
+		scan.readBazelisk(rel)
+	} else {
+		scan.read(rel)
+	}
 	return scan.rows(), scan.stopped
 }
 

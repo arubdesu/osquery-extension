@@ -1,0 +1,589 @@
+package build_wrappers
+
+import (
+	"bytes"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// Bazelisk is a launcher installed as `bazel`. It reads the Bazel version and its download
+// settings from files in the project and the home, downloads that Bazel into the account's cache
+// and runs it, or runs the project's tools/bazel wrapper instead. Everything here follows
+// Bazelisk v1.31.0:
+//
+//   - The version is USE_BAZEL_VERSION from the configuration, or else the first line of the
+//     nearest .bazelversion at or above the directory Bazelisk runs in, or else
+//     USE_BAZEL_FALLBACK_VERSION (GetBazelVersion in core/core.go, ws.FindFile in ws/ws.go). The
+//     first line is what bufio.Scanner's ScanLines returns: the text up to the first line feed,
+//     without one carriage return before it.
+//   - The configuration is the environment, then the nearest .bazeliskrc at or above that
+//     directory, then ~/.bazeliskrc, and a key's value is the first of these that sets it to
+//     something other than an empty string (MakeDefaultConfig, config.Layered in
+//     config/config.go). A .bazeliskrc is split on line feeds. A line whose first character is #
+//     is a comment, a line with no = is skipped, and the rest is split on the first =, with
+//     strings.TrimSpace applied to both sides. A later line replaces an earlier one with the same
+//     key (parseFileConfig).
+//   - The download host is the one BAZELISK_FORMAT_URL or BAZELISK_BASE_URL names, or, with
+//     neither, releases.bazel.build for a release, release candidate or rolling release,
+//     github.com for a fork, written fork/version, and storage.googleapis.com for a commit
+//     (ResolveVersion in core/repositories.go, repositories/gcs.go, repositories/github.go).
+//   - BAZELISK_VERIFY_SHA256 is the SHA-256 the downloaded binary must have, and BAZELISK_NOJDK
+//     set to anything but 0 selects the binary without a bundled JDK (downloadBazelIfNecessary,
+//     platforms.DetermineBazelFilename).
+//   - Before running Bazel, Bazelisk runs the first of tools/bazel.<os>-<arch>, tools/bazel.<arch>
+//     and tools/bazel, with .exe added on Windows, then tools/bazel.ps1, tools/bazel.bat and
+//     tools/bazel there, at the workspace root, the nearest directory with MODULE.bazel,
+//     REPO.bazel, WORKSPACE.bazel or WORKSPACE, that is not a directory and, except on Windows,
+//     has an execute bit (maybeDelegateToWrapperFromDir, ws.FindWorkspaceRoot).
+//
+// A project row is listed for a project with .bazelversion at its root. The nearest .bazeliskrc
+// comes from projectscan's upward search, which stops at the home, and ~/.bazeliskrc is read with
+// the home rows, so the row's values are settled in generate once both are known.
+
+// The files read in each project for Bazelisk, relative to the project root.
+const (
+	bazelVersionFile = ".bazelversion"
+	bazeliskrcFile   = ".bazeliskrc"
+	bazelWrapperFile = "tools/bazel"
+)
+
+// toolBazel is the tool column of a Bazelisk row.
+const toolBazel = "bazel"
+
+// typeNojdk is the distribution_type of the Bazel binary without a bundled JDK.
+const typeNojdk = "nojdk"
+
+// The .bazeliskrc keys the table reads. The keys in notModeledKeys move the cache or change the
+// wrapper Bazelisk runs, which the table does not follow, so a row whose configuration sets one
+// describes the defaults and is incomplete.
+const (
+	keyUseBazelVersion  = "USE_BAZEL_VERSION"
+	keyFallbackVersion  = "USE_BAZEL_FALLBACK_VERSION"
+	keyBaseURL          = "BAZELISK_BASE_URL"
+	keyFormatURL        = "BAZELISK_FORMAT_URL"
+	keyVerifySHA256     = "BAZELISK_VERIFY_SHA256"
+	keyNojdk            = "BAZELISK_NOJDK"
+	keyBazeliskHome     = "BAZELISK_HOME"
+	keyWrapperDirectory = "BAZELISK_WRAPPER_DIRECTORY"
+	keySkipWrapper      = "BAZELISK_SKIP_WRAPPER"
+)
+
+// keyBazeliskHomeOS is the BAZELISK_HOME_<OS> key getBazeliskHome reads before BAZELISK_HOME, for
+// the operating system Bazelisk runs on, which is this one.
+var keyBazeliskHomeOS = keyBazeliskHome + "_" + strings.ToUpper(runtime.GOOS)
+
+var (
+	bazeliskrcKeys = map[string]struct{}{keyUseBazelVersion: {}, keyFallbackVersion: {},
+		keyBaseURL: {}, keyFormatURL: {}, keyVerifySHA256: {}, keyNojdk: {}, keyBazeliskHome: {},
+		keyBazeliskHomeOS: {}, keyWrapperDirectory: {}, keySkipWrapper: {}}
+	notModeledKeys = []string{keyBazeliskHome, keyBazeliskHomeOS, keyWrapperDirectory, keySkipWrapper}
+)
+
+// maxSettingLen bounds a .bazeliskrc value the table keeps. A longer one is kept as oversized,
+// which counts as set and is never reported.
+const maxSettingLen = maxURLLen
+
+// maxBazelVersionLen bounds the version this table reports.
+const maxBazelVersionLen = 64
+
+// The version forms of versions.Parse in Bazelisk v1.31.0 (versions/versions.go), in the order it
+// tries them. Go's regexp is the one Bazelisk uses, so each matches exactly what Bazelisk's does.
+var (
+	bazelReleaseRe        = regexp.MustCompile(`^(\d+)\.\d+\.\d+$`)
+	bazelTrackRe          = regexp.MustCompile(`^(\d+)\.(x|\*)$`)
+	bazelPatchRe          = regexp.MustCompile(`^(\d+\.\d+\.\d+)-([\w\d]+)$`)
+	bazelLatestRe         = regexp.MustCompile(`^latest(?:-(?P<offset>\d+))?$`)
+	bazelCandidateRe      = regexp.MustCompile(`^(\d+\.\d+\.\d+)rc(\d+)$`)
+	bazelCandidatePatchRe = regexp.MustCompile(`^(\d+\.\d+\.\d+)rc(\d+)-([\w\d]+)$`)
+	bazelCommitRe         = regexp.MustCompile(`^[a-z0-9]{40}$`)
+	bazelRollingRe        = regexp.MustCompile(`^\d+\.0\.0-pre\.\d{8}(\.\d+){1,2}$`)
+)
+
+// bazelVersionKind is which download repository versions.Parse sends a version to.
+type bazelVersionKind int
+
+const (
+	bazelVersionInvalid bazelVersionKind = iota
+	bazelVersionLTS
+	bazelVersionCommit
+	bazelVersionRolling
+)
+
+// parseBazelVersion is versions.Parse: the repository a version goes to, whether it is relative,
+// so that the version that runs is decided at run time, and whether it is a fixed version this
+// table reports. A track whose number does not fit an int is refused, as strconv.Atoi refuses it.
+func parseBazelVersion(version string) (kind bazelVersionKind, relative, candidate, exact bool) {
+	switch {
+	case bazelReleaseRe.MatchString(version):
+		return bazelVersionLTS, false, false, true
+	case bazelTrackRe.MatchString(version):
+		if !fitsInt(bazelTrackRe.FindStringSubmatch(version)[1]) {
+			return bazelVersionInvalid, false, false, false
+		}
+		return bazelVersionLTS, true, false, false
+	case bazelPatchRe.MatchString(version):
+		return bazelVersionLTS, false, false, true
+	case bazelLatestRe.MatchString(version):
+		if offset := bazelLatestRe.FindStringSubmatch(version)[1]; offset != "" && !fitsInt(offset) {
+			return bazelVersionInvalid, false, false, false
+		}
+		return bazelVersionLTS, true, false, false
+	case bazelCandidateRe.MatchString(version), bazelCandidatePatchRe.MatchString(version):
+		return bazelVersionLTS, false, true, true
+	case version == "last_rc":
+		return bazelVersionLTS, true, true, false
+	case bazelCommitRe.MatchString(version):
+		return bazelVersionCommit, false, false, false
+	case version == "last_green":
+		return bazelVersionCommit, true, false, false
+	case bazelRollingRe.MatchString(version):
+		return bazelVersionRolling, false, false, true
+	case version == "rolling":
+		return bazelVersionRolling, true, false, false
+	}
+	return bazelVersionInvalid, false, false, false
+}
+
+// fitsInt reports whether a run of ASCII digits is a number strconv.Atoi accepts on a 64-bit
+// computer, where int has 64 bits.
+func fitsInt(digits string) bool {
+	trimmed := strings.TrimLeft(digits, "0")
+	const maxInt = "9223372036854775807"
+	return len(trimmed) < len(maxInt) || (len(trimmed) == len(maxInt) && trimmed <= maxInt)
+}
+
+// validBazelVersion reports whether version is one this table reports: a fixed release, release
+// candidate, patched release or rolling release, as Bazelisk names them, of at most
+// maxBazelVersionLen bytes and with no known credential format.
+func validBazelVersion(version string) bool {
+	if len(version) > maxBazelVersionLen || redact.ContainsDistinctiveToken(version) {
+		return false
+	}
+	_, _, _, exact := parseBazelVersion(version)
+	return exact
+}
+
+// bazelVersionLine is what the table kept of a .bazelversion file: its first line as Bazelisk
+// reads it.
+type bazelVersionLine struct {
+	text      string
+	oversized bool
+}
+
+// parseBazelVersionFile reads the first line of .bazelversion as bufio.Scanner's ScanLines
+// returns it, and reports a finding when Bazel's packaged launcher, scripts/packages/bazel.sh at
+// Bazel 9.3.3, reads it differently. The launcher reads it with `read -r`, which keeps a carriage
+// return, drops NUL bytes and removes leading and trailing spaces and tabs.
+func parseBazelVersionFile(data []byte) projectscan.Parsed[parsed] {
+	raw := data
+	if end := bytes.IndexByte(raw, '\n'); end >= 0 {
+		raw = raw[:end]
+	}
+	line := bytes.TrimSuffix(raw, []byte("\r"))
+	var findings []projectscan.Warning
+	if bytes.HasSuffix(raw, []byte("\r")) || bytes.IndexByte(raw, 0) >= 0 ||
+		len(bytes.Trim(line, " \t")) != len(line) {
+		findings = append(findings, projectscan.Warning{Code: warnBazelReadersDiffer})
+	}
+	value := bazelVersionLine{oversized: len(line) > maxSettingLen}
+	if !value.oversized {
+		value.text = string(line)
+	}
+	return projectscan.Parsed[parsed]{Value: parsed{present: true, bazelVersion: value,
+		bazelReadersDiffer: len(findings) > 0}, Findings: findings}
+}
+
+// bazeliskrc is what the table kept of a .bazeliskrc: the value of each key it reads, after the
+// last line that sets it.
+type bazeliskrc map[string]rcValue
+
+// rcValue is one .bazeliskrc value, or oversized when it is longer than maxSettingLen.
+type rcValue struct {
+	text      string
+	oversized bool
+}
+
+// set reports whether Bazelisk takes the value, which it does for anything but an empty string.
+func (value rcValue) set() bool { return value.text != "" || value.oversized }
+
+// parseBazeliskrc reads a .bazeliskrc as parseFileConfig does, keeping the keys the table reads.
+// Values are copied, so the file's bytes are not kept.
+func parseBazeliskrc(data []byte) bazeliskrc {
+	settings := bazeliskrc{}
+	for rest := data; len(rest) > 0; {
+		line := rest
+		if end := bytes.IndexByte(rest, '\n'); end >= 0 {
+			line, rest = rest[:end], rest[end+1:]
+		} else {
+			rest = nil
+		}
+		if bytes.HasPrefix(line, []byte("#")) {
+			continue
+		}
+		keyPart, valuePart, found := bytes.Cut(line, []byte("="))
+		if !found {
+			continue
+		}
+		key := string(bytes.TrimSpace(keyPart))
+		if _, wanted := bazeliskrcKeys[key]; !wanted {
+			continue
+		}
+		value := bytes.TrimSpace(valuePart)
+		if len(value) > maxSettingLen {
+			settings[key] = rcValue{oversized: true}
+			continue
+		}
+		settings[key] = rcValue{text: string(value)}
+	}
+	return settings
+}
+
+// bazelProject is what a Bazelisk project row needs from its project's files until ~/.bazeliskrc
+// is known: the first line of .bazelversion, the nearest .bazeliskrc, and the tools/bazel wrapper.
+type bazelProject struct {
+	version bazelVersionLine
+	// readersDiffer is set when Bazel's launcher reads .bazelversion differently.
+	readersDiffer bool
+	// nearest is the nearest .bazeliskrc, nil when there is none up to the home, and
+	// nearestUnread is set when one was found and could not be read.
+	nearest       bazeliskrc
+	nearestUnread bool
+	// wrapperSHA256 is the SHA-256 of tools/bazel when Bazelisk runs it, if it is executable, and
+	// wrapperUndecided is set when which wrapper Bazelisk runs, or whether it runs one, is not known.
+	wrapperSHA256    string
+	wrapperUndecided bool
+}
+
+// bazelHome is what the table read of an account's ~/.bazeliskrc: its settings, or unread when
+// it could not be read.
+type bazelHome struct {
+	settings bazeliskrc
+	unread   bool
+}
+
+// bazelConfig is Bazelisk's layered configuration without the environment: the nearest
+// .bazeliskrc, then ~/.bazeliskrc. A layer that could not be read leaves every key that no layer
+// before it sets unknown.
+type bazelConfig struct {
+	layers []bazeliskrc
+	unread []bool
+}
+
+// get returns the value Bazelisk takes for key and whether it is known.
+func (config bazelConfig) get(key string) (rcValue, bool) {
+	for index, layer := range config.layers {
+		if config.unread[index] {
+			return rcValue{}, false
+		}
+		if value := layer[key]; value.set() {
+			return value, true
+		}
+	}
+	return rcValue{}, true
+}
+
+// bazelResolution is what settling a project row gave: the findings to report beside it and
+// whether the row is complete.
+type bazelResolution struct {
+	dropped, notModeled int
+	wrapperUndecided    bool
+	configUnread        bool
+	complete            bool
+}
+
+// resolveBazel settles a Bazelisk project row's values from its project's files and the account's
+// ~/.bazeliskrc, home being nil when that was not read. A value that depends on a setting that
+// could not be read is not reported, and the row is incomplete. A value Bazelisk would fail on,
+// such as a version it cannot parse, is counted in values_dropped.
+func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResolution) {
+	project := entry.Bazel
+	entry.Bazel = nil
+	result := bazelResolution{complete: true}
+	homeLayer := bazelHome{unread: true}
+	if home != nil {
+		homeLayer = *home
+	}
+	config := bazelConfig{layers: []bazeliskrc{project.nearest, homeLayer.settings},
+		unread: []bool{project.nearestUnread, homeLayer.unread}}
+	result.configUnread = project.nearestUnread || homeLayer.unread
+	unknown := func() { result.complete = false }
+
+	for _, key := range notModeledKeys {
+		value, known := config.get(key)
+		if !known {
+			unknown()
+		} else if value.set() {
+			result.notModeled++
+			result.complete = false
+		}
+	}
+
+	// The version and, from its form, the default host.
+	spec, specKnown, fromFile, versionFailed := bazelVersionSpec(config, project.version)
+	defaultHost := ""
+	if specKnown {
+		var version string
+		if !versionFailed {
+			version, defaultHost, versionFailed = readBazelVersionSpec(spec)
+		}
+		if versionFailed {
+			result.dropped++
+		} else if version != "" && !(fromFile && project.readersDiffer) {
+			entry.Version = version
+		}
+	} else {
+		unknown()
+	}
+
+	// The download host and whether its URL looks like a credential.
+	base, baseKnown := config.get(keyBaseURL)
+	format, formatKnown := config.get(keyFormatURL)
+	switch {
+	case !baseKnown || !formatKnown:
+		entry.URLCredentialUnknown = true
+		unknown()
+	case base.set() && format.set():
+		// Bazelisk refuses both at once when it downloads.
+		entry.URLCredential = rcCredential(base) || rcCredential(format)
+		result.dropped++
+	case format.set():
+		entry.URLCredential = rcCredential(format)
+		host, ok := formatURLHost(format)
+		if ok {
+			entry.Host = host
+		} else {
+			result.dropped++
+		}
+	case base.set():
+		entry.URLCredential = rcCredential(base)
+		host, ok := baseURLHost(base)
+		if ok {
+			entry.Host = host
+		} else {
+			result.dropped++
+		}
+	case specKnown && !versionFailed:
+		entry.Host = defaultHost
+	case !specKnown:
+		unknown()
+	}
+
+	// The pinned SHA-256 of the binary.
+	if checksum, known := config.get(keyVerifySHA256); !known {
+		unknown()
+	} else {
+		result.dropped += readChecksum(checksum.text, checksum.set(),
+			&entry.DistributionSHA256Recorded, &entry.DistributionSHA256)
+	}
+
+	// The binary flavor.
+	if nojdk, known := config.get(keyNojdk); !known {
+		unknown()
+	} else if nojdk.set() && nojdk.text != "0" {
+		entry.DistributionType = typeNojdk
+	}
+
+	// The wrapper, which the settings above can skip or move.
+	skip, skipKnown := config.get(keySkipWrapper)
+	directory, directoryKnown := config.get(keyWrapperDirectory)
+	switch {
+	case !skipKnown || !directoryKnown:
+		unknown()
+	case skip.set() || directory.set():
+	case project.wrapperUndecided:
+		result.wrapperUndecided = true
+		unknown()
+	default:
+		entry.JarSHA256 = project.wrapperSHA256
+	}
+	if result.dropped > 0 {
+		result.complete = false
+	}
+	return entry, result
+}
+
+// bazelVersionSpec is the version text Bazelisk takes, whether it is known, whether it came from
+// .bazelversion, and whether Bazelisk refuses to choose one.
+func bazelVersionSpec(config bazelConfig, line bazelVersionLine) (spec rcValue, known, fromFile,
+	failed bool) {
+	value, known := config.get(keyUseBazelVersion)
+	if !known {
+		return rcValue{}, false, false, false
+	}
+	if value.set() {
+		return value, true, false, false
+	}
+	if line.text != "" || line.oversized {
+		return rcValue(line), true, true, false
+	}
+	fallback, known := config.get(keyFallbackVersion)
+	if !known {
+		return rcValue{}, false, false, false
+	}
+	if fallback.oversized {
+		return rcValue{}, true, false, true
+	}
+	// USE_BAZEL_FALLBACK_VERSION is <mode>:<version>, or a version alone in silent mode, and an
+	// empty version is latest. error refuses to run, and only warn and silent are modes.
+	mode, version, found := strings.Cut(fallback.text, ":")
+	if !found {
+		mode, version = "silent", mode
+	}
+	if version == "" {
+		version = "latest"
+	}
+	if mode != "warn" && mode != "silent" {
+		return rcValue{}, true, false, true
+	}
+	return rcValue{text: version}, true, false, false
+}
+
+// readBazelVersionSpec reads the version text Bazelisk takes: the version to report, empty for a
+// relative one or a commit, the host Bazelisk downloads it from when no URL is set, and whether
+// Bazelisk fails on it. A path, absolute or starting with ~, names a local binary Bazelisk links
+// and never downloads, which this table does not model, so it is counted as failed.
+func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
+	text := spec.text
+	if spec.oversized || text == "" || strings.HasPrefix(text, "~") || filepath.IsAbs(text) {
+		return "", "", true
+	}
+	parts := strings.Split(text, "/")
+	fork, value := "", parts[0]
+	switch len(parts) {
+	case 1:
+	case 2:
+		fork, value = parts[0], parts[1]
+	default:
+		return "", "", true
+	}
+	kind, relative, candidate, exact := parseBazelVersion(value)
+	isFork := fork != "" && fork != "bazelbuild"
+	switch {
+	case kind == bazelVersionInvalid:
+		return "", "", true
+	case isFork && relative && (candidate || kind == bazelVersionCommit):
+		// resolveFork refuses last_rc and last_green.
+		return "", "", true
+	case isFork:
+		host = "github.com"
+	case kind == bazelVersionCommit:
+		host = "storage.googleapis.com"
+	default:
+		host = "releases.bazel.build"
+	}
+	if exact && validBazelVersion(value) {
+		version = value
+	}
+	return version, host, false
+}
+
+// rcCredential reports whether a URL setting looks like a credential. An oversized value does.
+func rcCredential(value rcValue) bool {
+	return value.oversized || urlCredential(value.text)
+}
+
+// bazelHostRe is the host grammar of a Bazelisk download URL this table reports: DNS labels of
+// letters, digits and hyphens, and an optional port, which net/url parses as written.
+var bazelHostRe = regexp.MustCompile(
+	`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]{1,5})?$`)
+
+// validBazelHost reports whether host is in bazelHostRe, at most maxHostLen bytes before its
+// port, with a port no larger than 65535 and no known credential format.
+func validBazelHost(host string) bool {
+	if !bazelHostRe.MatchString(host) || redact.ContainsDistinctiveToken(host) {
+		return false
+	}
+	name, port, hasPort := strings.Cut(host, ":")
+	if len(name) > maxHostLen {
+		return false
+	}
+	return !hasPort || (len(port) < 5 || port <= "65535")
+}
+
+// baseURLHost is the host net/url reads from BAZELISK_BASE_URL followed by /<version>/<file>, as
+// DownloadFromBaseURL requests it: the authority after http:// or https:// up to the first /, ?
+// or #, without any user information. Only lowercase schemes, and hosts in validBazelHost, are
+// read.
+func baseURLHost(value rcValue) (string, bool) {
+	if value.oversized {
+		return "", false
+	}
+	return urlAuthorityHost(value.text)
+}
+
+// formatURLHost is the host of BAZELISK_FORMAT_URL, read as baseURLHost reads a base URL, when
+// every % placeholder in it is one BuildURLFromFormat accepts and none is in the authority, so
+// the host is the same whatever the placeholders expand to.
+func formatURLHost(value rcValue) (string, bool) {
+	if value.oversized {
+		return "", false
+	}
+	text := value.text
+	for index := 0; index < len(text); index++ {
+		if text[index] != '%' {
+			continue
+		}
+		index++
+		if index == len(text) || strings.IndexByte("ehmov%", text[index]) < 0 {
+			return "", false
+		}
+	}
+	host, ok := urlAuthorityHost(text)
+	if !ok || strings.Contains(host, "%") {
+		return "", false
+	}
+	return host, true
+}
+
+// urlAuthorityHost reads the host of an http or https URL as net/url does for the forms
+// validBazelHost accepts.
+func urlAuthorityHost(text string) (string, bool) {
+	var rest string
+	switch {
+	case strings.HasPrefix(text, "https://"):
+		rest = text[len("https://"):]
+	case strings.HasPrefix(text, "http://"):
+		rest = text[len("http://"):]
+	default:
+		return "", false
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+	if strings.ContainsRune(rest, '%') || !validBazelHost(rest) {
+		return "", false
+	}
+	return rest, true
+}
+
+// bazelWrapperCandidates are the names, relative to the workspace root, that Bazelisk tries
+// before tools/bazel on this operating system, for either architecture it can be built for.
+// tools/bazel itself is read and hashed.
+func bazelWrapperCandidates(goos string) []string {
+	ext := ""
+	if goos == "windows" {
+		ext = ".exe"
+	}
+	var names []string
+	for _, arch := range []string{"arm64", "x86_64"} {
+		names = append(names, bazelWrapperFile+"."+goos+"-"+arch+ext)
+	}
+	for _, arch := range []string{"arm64", "x86_64"} {
+		names = append(names, bazelWrapperFile+"."+arch+ext)
+	}
+	if goos == "windows" {
+		names = append(names, bazelWrapperFile+".exe", bazelWrapperFile+".ps1", bazelWrapperFile+".bat")
+	}
+	return names
+}
+
+// bazelWorkspaceFiles are the names ws.FindWorkspaceRoot looks for.
+var bazelWorkspaceFiles = []string{"MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE"}

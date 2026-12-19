@@ -1,0 +1,238 @@
+package build_wrappers
+
+import (
+	"path/filepath"
+	"regexp"
+	"runtime"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+)
+
+// Bazelisk v1.18.0 and later keep each downloaded Bazel binary in their cache by content, and
+// record which binary each version is (downloadBazelIfNecessary in core/core.go at v1.31.0):
+//
+//   - <cache>/bazelisk/downloads/metadata/<origin>/<flavor>-<version>-<os>-<arch> is a mapping
+//     file containing the SHA-256 of the binary in lowercase hex, written after a download.
+//     <flavor> is bazel, or bazel_nojdk with BAZELISK_NOJDK, <os> is darwin, linux or windows and
+//     <arch> is x86_64 or arm64 (platforms.DetermineBazelFilename).
+//   - <cache>/bazelisk/downloads/sha256/<sha256>/bin/bazel, bazel.exe on Windows, is the binary.
+//     Bazelisk reuses it when the mapping file can be read and os.Stat finds the binary it names,
+//     and downloads it again otherwise.
+//
+// <cache> is Go's os.UserCacheDir: ~/Library/Caches on macOS, $XDG_CACHE_HOME or ~/.cache on
+// Linux and %LocalAppData% on Windows, read here as AppData/Local in the profile. <origin> is the
+// fork's name, bazelbuild for upstream, or BAZELISK_BASE_URL with every character other than a
+// letter or digit replaced by - (dirForURL), so it is never reported. BAZELISK_HOME, and
+// BAZELISK_HOME_<OS>, move the cache, and exist only in the configuration of the run that used
+// them, so only the default cache is read.
+//
+// Bazelisk v1.17.0 and earlier kept binaries in <cache>/bazelisk/downloads/<origin>/<flavor>-...
+// /bin/bazel, which later releases do not read. Those directories are counted, not listed.
+
+// The metadata folder of the default cache on each operating system, relative to the home.
+const (
+	bazeliskMacFolder     = "Library/Caches/bazelisk/downloads/metadata"
+	bazeliskLinuxFolder   = ".cache/bazelisk/downloads/metadata"
+	bazeliskWindowsFolder = "AppData/Local/bazelisk/downloads/metadata"
+)
+
+// bazeliskFolderFor is the metadata folder Bazelisk uses on goos.
+func bazeliskFolderFor(goos string) string {
+	switch goos {
+	case "darwin":
+		return bazeliskMacFolder
+	case "windows":
+		return bazeliskWindowsFolder
+	}
+	return bazeliskLinuxFolder
+}
+
+// The caps on what reading the cache lists: origin directories, mapping files in one, and
+// entries in the downloads folder and in each legacy origin.
+const (
+	maxBazeliskOrigins  = 1000
+	maxBazeliskMappings = 1000
+	maxBazeliskLegacy   = 1000
+)
+
+// maxMappingFileSize bounds the read of a mapping file, which contains 64 characters.
+const maxMappingFileSize = 4096
+
+// bazeliskMappingRe is the name of a mapping file: the flavor, the version, the operating system
+// and the architecture.
+var bazeliskMappingRe = regexp.MustCompile(`^(bazel|bazel_nojdk)-(.+)-(darwin|linux|windows)-(x86_64|arm64)$`)
+
+// bazeliskLegacyRe is the name of a directory Bazelisk v1.17.0 and earlier created per binary.
+var bazeliskLegacyRe = regexp.MustCompile(`^bazel(?:_nojdk)?-`)
+
+// readHomeBazeliskrc reads ~/.bazeliskrc, which Bazelisk reads after the nearest .bazeliskrc, and
+// returns what it gave and a diagnostic row about it when it exists and could not be read. A
+// stop before the read leaves it unread with no row, as the scan reports the stop.
+func readHomeBazeliskrc(scope projectscan.HomeScope) (bazelHome, []row) {
+	if !scope.Continue() {
+		return bazelHome{unread: true}, nil
+	}
+	opts := seams.ReadOpts(maxFileSize, scope.Owner)
+	data, err := fsscan.ReadProjectFile(scope.Home, ".", bazeliskrcFile, opts)
+	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		data, err = fsscan.ReadLinkTarget(scope.Home, scope.Storage, ".", bazeliskrcFile, opts,
+			seams.LinkChecks(), err)
+	}
+	if err == nil {
+		return bazelHome{settings: parseBazeliskrc(data)}, nil
+	}
+	if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
+		return bazelHome{}, nil
+	}
+	note := row{ProjectPath: scope.Home, SourceFile: bazeliskrcFile, Warning: listFailure(err)}
+	if failure, report := projectscan.ReadFailure(err, maxFileSize); report {
+		note.Warning = failure
+	}
+	return bazelHome{unread: true}, []row{note}
+}
+
+// readBazelisk lists the cache's metadata folder: one row per mapping file in each origin
+// directory, then the legacy directories beside the metadata folder, counted.
+func (scan *folderScan) readBazelisk(rel string) {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return
+	}
+	origins, links, truncated, err := listSubdirNames(scan.scope.Home, rel, maxBazeliskOrigins)
+	if err != nil {
+		scan.shared = append(scan.shared, listFailure(err))
+		return
+	}
+	scan.listingFindings(links, truncated, maxBazeliskOrigins)
+	downloads := filepath.Dir(rel)
+	cacheRoot := filepath.Dir(downloads)
+	for _, origin := range origins {
+		if scan.stopped = !scan.scope.Continue(); scan.stopped {
+			return
+		}
+		originRel := filepath.Join(rel, origin)
+		if scan.elsewhere(originRel) {
+			continue
+		}
+		if scan.stopped = !scan.scope.Continue(); scan.stopped {
+			return
+		}
+		names, truncated, err := listDirNames(scan.scope.Home, originRel, maxBazeliskMappings)
+		if err != nil {
+			scan.shared = append(scan.shared, listFailure(err))
+			continue
+		}
+		if truncated {
+			scan.shared = append(scan.shared,
+				projectscan.Warning{Code: warnEntriesTruncated, Limit: maxBazeliskMappings})
+		}
+		for _, name := range names {
+			scan.inspectMapping(cacheRoot, originRel, name)
+			if scan.stopped {
+				return
+			}
+		}
+	}
+	scan.countLegacy(downloads)
+}
+
+// inspectMapping reads one entry of an origin directory. A name outside the mapping grammar is a
+// file Bazelisk never writes, and is counted in values_dropped. The row's installed is 1 when the
+// mapping file contains a SHA-256 in the form Bazelisk writes and the binary it names is a regular
+// file, 0 when that binary is absent, and NULL, counted in distribution_install_undecided, when
+// the mapping file or the binary is a symbolic link, cannot be read or opened, is not a regular
+// file, or the content is in another form.
+func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
+	match := bazeliskMappingRe.FindStringSubmatch(name)
+	if match == nil {
+		scan.dropped++
+		return
+	}
+	entry := wrapperEntry{Tool: toolBazel, Source: sourceHome, SourceFile: scan.folder.rel}
+	if match[1] == "bazel_nojdk" {
+		entry.DistributionType = typeNojdk
+	}
+	if validDistributionName(name) {
+		entry.DistributionName = name
+	} else {
+		scan.dropped++
+	}
+	switch version := match[2]; {
+	case validBazelVersion(version):
+		entry.Version = version
+	case bazelCommitRe.MatchString(version):
+		// A commit has no version to report.
+	default:
+		scan.dropped++
+	}
+	partial := false
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return
+	}
+	data, err := fsscan.ReadProjectFile(scan.scope.Home, originRel, name,
+		seams.ReadOpts(maxMappingFileSize, scan.scope.Owner))
+	switch {
+	case err != nil && (fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err)):
+		// Removed since the listing, or a directory with the name, which Bazelisk cannot read.
+		return
+	case err != nil || !lowerSHA256Re.Match(data):
+		scan.unsure++
+		partial = true
+	default:
+		entry.Hash = string(data)
+		binary := "bazel"
+		if runtime.GOOS == "windows" {
+			binary += ".exe"
+		}
+		mode, found, undecided := scan.probeEntry(
+			filepath.Join(cacheRoot, "downloads", "sha256", entry.Hash, "bin", binary))
+		if scan.stopped {
+			return
+		}
+		switch {
+		case undecided || (found && !mode.IsRegular()):
+			scan.unsure++
+			partial = true
+		default:
+			entry.Installed = installedBit(found)
+		}
+	}
+	scan.entries = append(scan.entries, entry)
+	scan.partial = append(scan.partial, partial)
+}
+
+// countLegacy counts the binary directories Bazelisk v1.17.0 and earlier created in the downloads
+// folder, under any directory other than metadata, sha256 and _tmp. The count is descriptive: the
+// binaries are on disk, and no later Bazelisk runs them.
+func (scan *folderScan) countLegacy(downloads string) {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return
+	}
+	origins, _, _, err := listSubdirNames(scan.scope.Home, downloads, maxBazeliskLegacy)
+	if err != nil {
+		return
+	}
+	legacy := 0
+	for _, origin := range origins {
+		if origin == "metadata" || origin == "sha256" || origin == "_tmp" {
+			continue
+		}
+		if scan.stopped = !scan.scope.Continue(); scan.stopped {
+			return
+		}
+		names, _, _, err := listSubdirNames(scan.scope.Home, filepath.Join(downloads, origin),
+			maxBazeliskLegacy)
+		if err != nil {
+			continue
+		}
+		for _, name := range names {
+			if bazeliskLegacyRe.MatchString(name) {
+				legacy++
+			}
+		}
+	}
+	if legacy > 0 {
+		scan.descriptive = append(scan.descriptive,
+			projectscan.Warning{Code: warnBazeliskLegacy, Count: legacy})
+	}
+}

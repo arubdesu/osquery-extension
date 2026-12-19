@@ -20,18 +20,25 @@ const (
 	warnVersionDiffers      warnCode = "distribution_version_differs"
 	warnDistsElsewhere      warnCode = "wrapper_dists_stored_elsewhere"
 	warnHashUnavailable     warnCode = "distribution_hash_unavailable"
+	// The Bazelisk codes.
+	warnBazelReadersDiffer    warnCode = "bazel_version_readers_differ"
+	warnBazeliskrcNotModeled  warnCode = "bazeliskrc_setting_not_modeled"
+	warnBazeliskrcUnread      warnCode = "bazeliskrc_unread"
+	warnBazelWrapperUndecided warnCode = "bazel_wrapper_undecided"
+	warnBazeliskLegacy        warnCode = "bazelisk_legacy_downloads"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for wrappers, and
 // this table's own.
 var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
-	Row:     "wrapper row",
-	Rows:    "wrapper rows",
-	Items:   "wrappers and distributions",
-	File:    "wrapper file",
-	Files:   "wrapper files",
-	Sources: "gradle/wrapper/gradle-wrapper.properties or .mvn/wrapper/maven-wrapper.properties",
-	Unread:  "its wrapper files were not read",
+	Row:   "wrapper row",
+	Rows:  "wrapper rows",
+	Items: "wrappers and distributions",
+	File:  "wrapper file",
+	Files: "wrapper files",
+	Sources: "gradle/wrapper/gradle-wrapper.properties, .mvn/wrapper/maven-wrapper.properties or " +
+		".bazelversion",
+	Unread: "its wrapper files were not read",
 }, map[warnCode]string{
 	warnPropertiesRefused: "the wrapper refuses this properties file, because Java cannot load " +
 		"it, it sets no distributionUrl, it sets a distributionBase or zipStoreBase other than " +
@@ -69,6 +76,21 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnHashUnavailable: "this process cannot compute MD5, as under GODEBUG=fips140=only, so " +
 		"distribution_hash, the directory name the Gradle wrapper derives from the URL, is not " +
 		"reported, and the row does not join its home row, whatever the URL is",
+	warnBazelReadersDiffer: "Bazelisk and Bazel's packaged bazel launcher read the first line of " +
+		"this .bazelversion differently, because it has leading or trailing spaces or tabs, a " +
+		"carriage return or a NUL byte, so the version it selects is not reported",
+	warnBazeliskrcNotModeled: "the .bazeliskrc settings this project's Bazelisk reads set " +
+		"BAZELISK_HOME, BAZELISK_HOME_<OS>, BAZELISK_WRAPPER_DIRECTORY or BAZELISK_SKIP_WRAPPER, " +
+		"which this table does not follow, so the row describes the default cache and no wrapper",
+	warnBazeliskrcUnread: "the nearest .bazeliskrc or ~/.bazeliskrc, which Bazelisk reads for " +
+		"this project, was not read, so the values it can set are not reported",
+	warnBazelWrapperUndecided: "which tools/bazel wrapper Bazelisk runs for this project is not " +
+		"decided, because the project root has no MODULE.bazel, REPO.bazel, WORKSPACE.bazel or " +
+		"WORKSPACE, a wrapper Bazelisk tries first is there, or tools/bazel was not read, so " +
+		"wrapper_file_sha256 is not reported",
+	warnBazeliskLegacy: "recorded project Bazel binaries that Bazelisk 1.17.0 and earlier " +
+		"downloaded are beside this folder, in a layout later releases neither read nor run, so " +
+		"they are counted and not listed",
 	warnDistsElsewhere: "recorded project distributions in this folder are stored with a cloud " +
 		"storage provider, or on a network or userspace filesystem unlike this account's home, and " +
 		"were not read, so they are not listed",

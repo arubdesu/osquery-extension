@@ -212,6 +212,11 @@ type parsed struct {
 	// present is set on a properties file that was read, and jarSHA256 on a jar that was read.
 	present   bool
 	jarSHA256 string
+	// bazelVersion is the first line of a .bazelversion, and bazelReadersDiffer is set when Bazel's
+	// packaged launcher reads it differently. bazeliskrc is what a .bazeliskrc sets.
+	bazelVersion       bazelVersionLine
+	bazelReadersDiffer bool
+	bazeliskrc         bazeliskrc
 	// noted is set by Noted on a file with a finding, or one a stop left unread.
 	noted bool
 }
@@ -219,9 +224,14 @@ type parsed struct {
 // parseFile parses one source file read in full, by its path.
 func parseFile(file string, data []byte) projectscan.Parsed[parsed] {
 	switch file {
-	case gradleJarFile, mavenJarFile:
+	case gradleJarFile, mavenJarFile, bazelWrapperFile:
 		sum := sha256.Sum256(data)
-		return projectscan.Parsed[parsed]{Value: parsed{jarSHA256: hex.EncodeToString(sum[:])}}
+		return projectscan.Parsed[parsed]{Value: parsed{present: true,
+			jarSHA256: hex.EncodeToString(sum[:])}}
+	case bazelVersionFile:
+		return parseBazelVersionFile(data)
+	case bazeliskrcFile:
+		return projectscan.Parsed[parsed]{Value: parsed{present: true, bazeliskrc: parseBazeliskrc(data)}}
 	case gradlePropertiesFile:
 		return parseGradle(data)
 	default:

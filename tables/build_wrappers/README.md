@@ -1,8 +1,8 @@
 # `build_wrappers`
 
-A table of the build wrappers that projects on this host configure, and of the distributions those wrappers downloaded. Today it covers the Gradle and Maven wrappers: one row per Gradle or Maven wrapper that a project configures, and one per Gradle, Maven or mvnd distribution that a wrapper downloaded into an account's home. `gradlew` and `mvnw` run a jar or script committed to the project, and that code downloads a build tool distribution from the URL in the project's properties file into the account's home and runs it, outside any package manager the host's management tools see. Security uses the table to find projects whose wrapper downloads from an unexpected host, distributions with no SHA-256 pinned, committed wrapper jars that do not match a known checksum, and the distributions already on disk when an advisory names a build tool version.
+A table of the build wrappers that projects on this host configure, and of the distributions those wrappers downloaded. Today it covers the Gradle and Maven wrappers and Bazelisk: one row per Gradle or Maven wrapper or Bazel version that a project configures, and one per Gradle, Maven, mvnd or Bazel distribution that a wrapper downloaded into an account's home. `gradlew` and `mvnw` run a jar or script committed to the project, and that code downloads a build tool distribution from the URL in the project's properties file into the account's home and runs it, outside any package manager the host's management tools see. Bazelisk, a launcher most Bazel users install as `bazel`, does the same with the project's `.bazelversion` and `.bazeliskrc`: it downloads that Bazel binary into the account's cache and runs it, and checks it against a SHA-256 only when `BAZELISK_VERIFY_SHA256` is set. Security uses the table to find projects whose wrapper downloads from an unexpected host, distributions with no SHA-256 pinned, committed wrapper jars that do not match a known checksum, and the distributions already on disk when an advisory names a build tool version.
 
-The table never runs a wrapper, a build tool or Java, never contacts a host, and never hashes a distribution. Core osquery has no wrapper reader.
+The table never runs a wrapper, a build tool, Bazelisk, Bazel or Java, never contacts a host, and never hashes a distribution. Core osquery has no wrapper reader.
 
 ## What a row establishes
 
@@ -12,11 +12,12 @@ A project row, `source = 'project'`, records what a project's properties file co
 - `version` is the version the distribution's file or directory name states, such as `8.5` for `gradle-8.5-bin.zip`. The wrapper does not read a version: it runs whatever the archive contains. A distribution with a custom name, such as a private mirror's `gradle-8.5-corp-a1b2c3-bin.zip`, has no `version`. On a project row and a Gradle home row, `distribution_name` names it and the row stays complete, because nothing was misread. On a Maven home row, a custom `<name>` is withheld, counted in `values_dropped`, and the row is `scan_complete = 0` (see [Distributions in the home](#distributions-in-the-home)).
 - `distribution_version`, on a home row, is the version the downloaded distribution's own files state, read from a file inside one of its jars. It is the version that runs, whatever the distribution is named. A project row has none. A Gradle project row gets it by joining a home row on `distribution_hash` (see [Example queries](#example-queries)). A Maven project row has no `distribution_hash`, so it has no such join.
 - A home row can disappear without the user deleting it. Gradle's own cleanup of the Gradle user home, which a build runs from time to time, deletes a distribution whose version is older than the Gradle running the cleanup and that has no version-specific cache directory left under the Gradle user home's `caches` (`UsedGradleVersionsFromGradleUserHomeCaches`), once its URL directory was last modified over a day ago. It deletes the `.ok` markers first, so a directory it stopped partway reads `installed = 0` (`WrapperDistributionCleanupAction` at v9.9.4). The Maven wrapper never removes an old distribution.
-- `wrapper_file_sha256` is the SHA-256 of the wrapper file committed to the project, which today is the Gradle or Maven wrapper jar. Gradle lists the checksum of each official wrapper jar at <https://gradle.org/release-checksums/>, and the Maven wrapper jar is in Maven Central with its checksum.
+- On a Bazel project row, `version` is the version Bazelisk selects from the project's files and the account's `~/.bazeliskrc`, and it is empty for a version Bazelisk decides when it runs, such as `latest` or `7.x`, and for a commit.
+- `wrapper_file_sha256` is the SHA-256 of the wrapper file committed to the project: the Gradle or Maven wrapper jar, or the project's `tools/bazel`, which Bazelisk runs instead of Bazel. Gradle lists the checksum of each official wrapper jar at <https://gradle.org/release-checksums/>, and the Maven wrapper jar is in Maven Central with its checksum.
 
 ## Sources
 
-The table reads the projects that clients record, then up to four files at fixed paths in each project, then two folders in each home. It never walks a directory tree.
+The table reads the projects that clients record, then up to six files at fixed paths in each project and the nearest `.bazeliskrc`, then `~/.bazeliskrc` and three folders in each home. It never walks a directory tree.
 
 | Client | Where it records projects |
 | --- | --- |
@@ -35,6 +36,11 @@ In each recorded project the table reads, relative to the project root:
 | `gradle/wrapper/gradle-wrapper.jar` | hashed with SHA-256, never opened as a jar |
 | `.mvn/wrapper/maven-wrapper.properties` | the `mvnw` and `mvnw.cmd` scripts and the Maven wrapper jar (maven-wrapper-3.3.4) |
 | `.mvn/wrapper/maven-wrapper.jar` | hashed with SHA-256, never opened as a jar |
+| `.bazelversion` | Bazelisk (`GetBazelVersion` in `core/core.go` at v1.31.0) |
+| `tools/bazel` | hashed with SHA-256, never run |
+| `.bazeliskrc`, in the project root or the nearest directory above it up to the home | Bazelisk (`parseFileConfig` and `LocateWorkspaceConfigFile` in `config/config.go`) |
+
+It also looks for `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel`, `WORKSPACE` and the other wrapper names Bazelisk tries, listed under [Bazelisk](#bazelisk), at the project root, without reading them.
 
 One of these files that is a symbolic link is followed one hop on macOS and Linux when its target is a regular file in the same home, and a followed jar's SHA-256 is its target's, the file Java runs. A link in the home whose target does not exist counts as an absent file. Any other link, such as one out of the home, one to another link, a symbolic link in place of a directory on the way, or any link on Windows, is not followed and is a `source_link_refused` row, under the rules in [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads).
 
@@ -139,10 +145,28 @@ A Gradle `.ok` marker counts only as a regular file, as Gradle checks `markerFil
 
 `GRADLE_USER_HOME`, the `gradle.user.home` system property, which a project's `gradle.properties` or the command line can set, a `distributionBase` of `PROJECT` or a non-default `distributionPath`, and `MAVEN_USER_HOME` move these folders. The first ones exist only in the environment and configuration of the process that ran the wrapper, so only the default folders are read, and `distributionBase` and `distributionPath` are not reported. A query with a `project_path` constraint reads a folder only when the constraint names it.
 
+### Bazelisk
+
+A project with `.bazelversion` at its root has one Bazel project row, `tool = 'bazel'`, with `.bazelversion` as `source_file`. Everything follows Bazelisk v1.31.0:
+
+- Bazelisk's configuration is the environment, then the nearest `.bazeliskrc` at or above the directory it runs in, then `~/.bazeliskrc`, and a key takes the first value that is not empty (`MakeDefaultConfig` in `core/core.go`, `config.Layered`). The table reads the nearest `.bazeliskrc` from the project root up to the home, home included, and `~/.bazeliskrc` with the home rows, and settles each Bazel project row once both are read. A `.bazeliskrc` is split on line feeds, a line whose first character is `#` is a comment, a line with no `=` is skipped, and the rest is split on the first `=` with spaces trimmed from both sides. A later line replaces an earlier one, and an empty value passes the key to the next file.
+- The version is `USE_BAZEL_VERSION` from the configuration, or else the first line of `.bazelversion`: the text up to the first line feed, without one carriage return before it, as `bufio.Scanner` returns it. An empty first line selects `USE_BAZEL_FALLBACK_VERSION`, `<mode>:<version>` or a version alone, `latest` when the version is empty, and an `error` mode, or any mode other than `warn` and `silent`, makes Bazelisk refuse to run. Bazel's packaged `bazel` launcher, `scripts/packages/bazel.sh` at Bazel 9.3.3, reads the same line with `read -r`, which keeps the carriage return, drops NUL bytes and removes leading and trailing spaces and tabs. A first line the two read differently gets `bazel_version_readers_differ`, and its version is not reported.
+- The version's form decides where Bazelisk downloads it from (`versions.Parse`, `ResolveVersion` in `core/repositories.go`): `releases.bazel.build` for a release such as `7.4.1`, a release candidate such as `7.4.1rc2`, a patched release such as `7.4.1-corp_1`, a rolling release, `latest`, `latest-<n>`, `<n>.x`, `last_rc` and `rolling`, `github.com` for a fork written `<fork>/<version>`, where the fork is not `bazelbuild`, and `storage.googleapis.com` for a 40-character commit or `last_green`. `BAZELISK_FORMAT_URL` or `BAZELISK_BASE_URL` replace that host. `distribution_host` is the URL's host as Go's `net/url` reads it, only for an `http://` or `https://` URL whose host is DNS labels and an optional port, and, for `BAZELISK_FORMAT_URL`, only when every `%` placeholder is one Bazelisk accepts and none is in the host. A fork's name is never reported.
+- A version Bazelisk refuses, such as one outside `versions.Parse` or with two slashes, a fork with `last_rc` or `last_green`, both URLs at once, and a path to a local binary, absolute or starting with `~`, which Bazelisk links instead of downloading, are counted in `values_dropped`, with no `version` or `distribution_host`.
+- `distribution_sha256_recorded` and `distribution_sha256` are `BAZELISK_VERIFY_SHA256`, which Bazelisk compares, lowercased, with the SHA-256 of the binary it downloads (`downloadBazelIfNecessary`). It checks nothing when it is unset and when the binary is already in the cache. `distribution_type` is `nojdk` when `BAZELISK_NOJDK` is set to anything but `0`, which selects the binary without a bundled JDK (`platforms.DetermineBazelFilename`).
+- Bazelisk runs a wrapper instead of Bazel, the first of `tools/bazel.<os>-<arch>`, `tools/bazel.<arch>` and `tools/bazel`, with `.exe` added on Windows, then `tools/bazel.ps1`, `tools/bazel.bat` and `tools/bazel` on Windows, that is not a directory and, except on Windows, has an execute bit, at the workspace root, the nearest directory with `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` or `WORKSPACE` (`maybeDelegateToWrapperFromDir`, `ws.FindWorkspaceRoot`). `wrapper_file_sha256` is the SHA-256 of `tools/bazel` only when the project root has one of those four names and none of the names Bazelisk tries first, for either architecture, is there. Otherwise the wrapper is counted in `bazel_wrapper_undecided`. Its execute bit is not checked, so on macOS and Linux Bazelisk runs Bazel instead when `tools/bazel` is not executable. A name that is a symbolic link counts as there, and a FIFO or device does not.
+- A configuration that sets `BAZELISK_HOME`, `BAZELISK_HOME_<OS>`, `BAZELISK_WRAPPER_DIRECTORY` or `BAZELISK_SKIP_WRAPPER` is counted in `bazeliskrc_setting_not_modeled`, the row describes the default cache, the wrapper is not reported, and the row is incomplete.
+- A `.bazeliskrc` that could not be read, and a `~/.bazeliskrc` not read because the scan stopped before the home rows, leave every value it could set unreported, with `bazeliskrc_unread`.
+
+Environment variables such as `USE_BAZEL_VERSION` and `BAZELISK_BASE_URL` exist only in the process that ran Bazelisk, so the table does not see them.
+
+After the projects, the table reads Bazelisk's cache in each home: `Library/Caches/bazelisk/downloads/metadata` on macOS, `.cache/bazelisk/downloads/metadata` on Linux and `AppData/Local/bazelisk/downloads/metadata` on Windows, the folder under Go's `os.UserCacheDir`. Bazelisk v1.18.0 and later write `metadata/<origin>/<flavor>-<version>-<os>-<arch>`, a mapping file with the binary's SHA-256 in lowercase hex, and keep the binary at `downloads/sha256/<sha256>/bin/bazel` (`downloadBazelIfNecessary`). Each mapping file is one home row, with the metadata folder as `project_path` and `source_file`, the file name as `distribution_name`, its version, empty for a commit, and its SHA-256 as `distribution_hash`, which is recorded at download and not computed again. `installed` is `1` when the binary it names is a regular file, which Bazelisk reuses, `0` when it is absent, which Bazelisk downloads again, and NULL, counted in `distribution_install_undecided`, when the mapping file or binary is a symbolic link, cannot be opened, is not a regular file, or has other content. The `<origin>` directory is the fork's name, or `BAZELISK_BASE_URL` with each character other than a letter or digit replaced by `-` (`dirForURL`), so it is never reported. Bazelisk v1.17.0 and earlier kept binaries in `downloads/<origin>/<flavor>-<version>-<os>-<arch>/bin/bazel`, which later releases do not read. Those directories are counted in `bazelisk_legacy_downloads`, a descriptive warning, and not listed.
+
 ### What is not covered
 
 - A project that the user never opened in one of the clients above, unless a query names it with `project_path`. A wrapper that is not at a project root.
-- Distribution folders that the variables and properties above moved.
+- Distribution folders that the variables and properties above moved, and a Bazelisk cache that `BAZELISK_HOME` or `XDG_CACHE_HOME` moved.
+- A `.bazelversion` that is not at the project root, a project with a `.bazeliskrc` and no `.bazelversion`, a `.bazeliskrc` above the home, and the directory Bazelisk runs in when it is below the project root. Bazel's output bases and the repositories it fetched there.
 - A Maven file whose PowerShell reading fails for a line other than the ones that set the keys this table reads, such as a line with no `=`: the scripts and the jar still read it, and the row is listed. `mvnw.cmd` stops on such a file rather than reading another value.
 - Which `mvnw` script a project commits. The scripts are not read, so a value that only the jar reads, such as a `distributionUrl` written with `https\://` under a jar-based `mvnw`, is still counted in `maven_wrapper_readers_differ`.
 - The JDK a wrapper runs on, and the build's own dependencies and plugins.
@@ -154,26 +178,26 @@ A Gradle `.ok` marker counts only as a regular file, as Gradle checks `markerFil
 
 | Column | Content |
 | --- | --- |
-| `tool` | `gradle`, `maven` or `mvnd`, empty on a Maven project row whose readers take names that state different tools, and on a home row with an mvnd name whose files are Maven's |
-| `version` | the version the distribution's file or directory name states, empty for a custom name |
+| `tool` | `gradle`, `maven`, `mvnd` or `bazel`, empty on a Maven project row whose readers take names that state different tools, and on a home row with an mvnd name whose files are Maven's |
+| `version` | the version the distribution's file or directory name states, empty for a custom name. On a Bazel row, the version Bazelisk selects or the mapping file names, empty for a relative version or a commit |
 | `distribution_version` | on a home row, the version the distribution's own files state, empty when they state none or disagree, and on a project row |
-| `distribution_type` | `bin` or `all` for Gradle, `bin` for a Maven or mvnd name with `-bin`, otherwise empty |
-| `distribution_name` | the distribution's file name without its extension, as the wrapper jar names its directory |
-| `distribution_host` | the host of `distributionUrl`, with its port when it has one. Empty on a home row |
+| `distribution_type` | `bin` or `all` for Gradle, `bin` for a Maven or mvnd name with `-bin`, `nojdk` for the Bazel binary without a bundled JDK, otherwise empty |
+| `distribution_name` | the distribution's file name without its extension, as the wrapper jar names its directory. On a Bazel home row, the mapping file's name, such as `bazel-7.4.1-darwin-arm64` |
+| `distribution_host` | the host of `distributionUrl`, or the host Bazelisk downloads from, with its port when it has one. Empty on a home row |
 | `distribution_url_credential` | `1` when `distributionUrl` has a part that looks like a credential, `0` when it has none, NULL on a home row and on a Maven project row whose file Java releases read differently, when no script's reading has a credential |
 | `validate_distribution_url` | Gradle's `validateDistributionUrl`, the `wrapper` task setting the file records, `1` or `0`, NULL when not recorded and on Maven and home rows |
 | `wrapper_version` | Maven's `wrapperVersion`, which the wrapper plugin writes and no wrapper reads |
 | `installed` | on a home row, `1` when the wrapper reuses the distribution, `0` when it does not, as it unpacks or downloads it again or fails, NULL when undecided and on a project row |
 | `source` | `project` or `home` |
-| `source_file` | the properties file of a project row, or the `dists` folder of a home row, relative to the project or the home |
+| `source_file` | the properties file or `.bazelversion` of a project row, or the `dists` or metadata folder of a home row, relative to the project or the home |
 | `project_path` | the project directory, or the distribution folder of a home row. Empty on a warning row about the user |
 | `user` | the account name, as osquery's `users` table reports it |
 | `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)`. On Windows it is only the last part of the SID |
 | `user_id` | the whole SID on Windows, and the uid on macOS and Linux |
-| `distribution_hash` | on a Gradle project row, the directory name the wrapper derives from the URL, and on a home row, the directory's name |
-| `distribution_sha256_recorded` | `1` when the file sets `distributionSha256Sum`, `0` when it does not or, in a Maven file, sets it empty, NULL when a Maven file's readers disagree on it and on a home row |
+| `distribution_hash` | on a Gradle project row, the directory name the wrapper derives from the URL, and on a home row, the directory's name. On a Bazel home row, the SHA-256 the mapping file records |
+| `distribution_sha256_recorded` | `1` when the file sets `distributionSha256Sum`, or Bazelisk's configuration sets `BAZELISK_VERIFY_SHA256`, `0` when it does not or, in a Maven file, sets it empty, NULL when a Maven file's readers disagree on it and on a home row |
 | `distribution_sha256` | the value of `distributionSha256Sum` when it is 64 hex digits. Gradle compares it with lowercase hex, so an uppercase value never matches |
-| `wrapper_file_sha256` | the SHA-256 of the wrapper file the project commits beside its wrapper configuration, empty when there is none. Today it is `gradle-wrapper.jar` or `maven-wrapper.jar` beside the properties file |
+| `wrapper_file_sha256` | the SHA-256 of the wrapper file the project commits beside its wrapper configuration, empty when there is none. Today it is `gradle-wrapper.jar` or `maven-wrapper.jar` beside the properties file, or `tools/bazel` |
 | `wrapper_sha256_recorded` | on a Maven project row, `1` when the file sets `wrapperSha256Sum`, which the `mvnw` scripts check a downloaded jar against, and `0` when it does not or sets it empty. NULL when the readers disagree on it and on other rows |
 | `wrapper_sha256` | the value of `wrapperSha256Sum` when it is 64 hex digits |
 | `scan_complete` | `1` when the row's own file or directory was read in full with nothing left out, and `0` otherwise, and on every warning row |
@@ -181,7 +205,7 @@ A Gradle `.ok` marker counts only as a regular file, as Gradle checks `markerFil
 
 ### What `scan_complete` means
 
-On a project row, `scan_complete = 1` means the properties file was read in full, every value this table reports from it was reported, and the jar beside it, if any, was hashed. A value counted in `values_dropped`, `maven_wrapper_readers_differ` or `distribution_hash_unavailable`, a jar that exists and was not read, such as one over the size cap or a symbolic link that is not followed, or a stop partway through the project makes it `0`.
+On a project row, `scan_complete = 1` means the properties file was read in full, every value this table reports from it was reported, and the jar beside it, if any, was hashed. A value counted in `values_dropped`, `maven_wrapper_readers_differ` or `distribution_hash_unavailable`, a jar that exists and was not read, such as one over the size cap or a symbolic link that is not followed, or a stop partway through the project makes it `0`. A Bazel project row is also `0` when a value its settings decide is not reported, as the [Bazelisk](#bazelisk) section lists.
 
 On a home row, `scan_complete = 1` means its directory was listed in full and its name, hash and installed state were reported, every version its files state was reported, and its files did not state different versions. A distribution whose files state no version stays complete with `distribution_version` empty. A Gradle custom name with no `version` is complete. A folder listing that was cut short or refused a link makes every row of the folder `0`. A distribution directory stored with a cloud storage provider or on a network or userspace filesystem unlike the home is out of scope, as such a project is: it is counted in `wrapper_dists_stored_elsewhere`, a descriptive warning, and the rows that were read stay complete. A Maven distribution name outside the official naming rule is not reported, so its row is `0`, as is a Maven row whose directory listing refused a link or was cut short.
 
@@ -202,6 +226,11 @@ Every warning row contains one sentence from the fixed list in `warnings.go` and
 | `distribution_version_differs` | a distribution in this folder has names or files that state different versions | a folder, `count=` |
 | `distribution_hash_unavailable` | this process cannot compute MD5 | a Gradle properties file under `GODEBUG=fips140=only` |
 | `wrapper_dists_stored_elsewhere` | recorded project distributions in this folder are stored with a cloud storage provider | a folder, `reason=` |
+| `bazel_version_readers_differ` | Bazelisk and Bazel's packaged bazel launcher read the first line | a `.bazelversion` |
+| `bazeliskrc_setting_not_modeled` | the .bazeliskrc settings this project's Bazelisk reads set | a project's `.bazeliskrc`, `count=` keys |
+| `bazeliskrc_unread` | the nearest .bazeliskrc or ~/.bazeliskrc | a project's `.bazeliskrc` |
+| `bazel_wrapper_undecided` | which tools/bazel wrapper Bazelisk runs for this project is not decided | a project's `tools/bazel` |
+| `bazelisk_legacy_downloads` | recorded project Bazel binaries that Bazelisk 1.17.0 and earlier downloaded | a Bazelisk metadata folder, `count=` |
 | `source_too_large`, `source_unreadable`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder` | as in [go_modules](../go_modules/README.md) | a file, or a folder or directory in it |
 
 The scan's own codes, for the roster, the project lists, storage, the caps and the budget, are the ones [go_modules](../go_modules/README.md) documents, in this table's words.
@@ -214,6 +243,8 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | rows per scan | 50,000 | `row_limit_reached_during_home` |
 | bytes per scan | 64 MiB | `output_size_reached_during_home` |
 | distribution names in a folder, directories under one name | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
+| Bazelisk origin directories, mapping files in one | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
+| a Bazelisk mapping file | 4 KiB | `distribution_install_undecided` |
 | entries in one distribution directory | 1,000 | `distribution_install_undecided` when that decides `installed`, otherwise `entries_truncated`, as for a Maven directory only `only-mvnw.cmd` can run against, and that row is `0` |
 | entries in a distribution's `lib` | 4,000 | `distribution_install_undecided` |
 | the jar read for a version, and the entry in it | 16 MiB and 64 KiB | `distribution_install_undecided` |
@@ -222,7 +253,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 
 ## Narrowing by project and user
 
-A `project_path` constraint reads only the named directories, as in [go_modules](../go_modules/README.md#narrowing-by-project). Naming a home's `.gradle/wrapper/dists` or `.m2/wrapper/dists` folder by its absolute path, as `project_path` reports it, such as `WHERE project_path = '/Users/alice/.m2/wrapper/dists'`, reads that folder's home rows. A named path longer than 1,024 bytes gives no row and no warning, unless it ends as one of the two `dists` folders does, which is read at any length. A path starting with `~` matches no row. A `user` constraint reads only the named accounts.
+A `project_path` constraint reads only the named directories, as in [go_modules](../go_modules/README.md#narrowing-by-project). Naming a home's `.gradle/wrapper/dists` or `.m2/wrapper/dists` folder, or its Bazelisk metadata folder, by its absolute path, as `project_path` reports it, such as `WHERE project_path = '/Users/alice/.m2/wrapper/dists'`, reads that folder's home rows. A named path longer than 1,024 bytes gives no row and no warning, unless it ends as one of the two `dists` folders does, which is read at any length. A path starting with `~` matches no row. `~/.bazeliskrc` is read for every home whatever the constraint, because it can change every Bazel project row. A `user` constraint reads only the named accounts.
 
 An `IN` list on `project_path` or `user` runs one scan per value, each reading only what it names, with the time budget and the row and byte caps for each scan. A constraint on any other column, such as `distribution_host IN (...)`, is one scan that SQLite filters. A join on `user` with this table on the inner side, as in the query for Gradle distributions on disk below, runs one scan per row of the outer side, each reading only that account.
 
@@ -276,4 +307,21 @@ SELECT wrapper_file_sha256, COUNT(*) AS projects
 FROM build_wrappers
 WHERE source = 'project' AND tool = 'gradle' AND wrapper_file_sha256 != ''
 GROUP BY wrapper_file_sha256;
+```
+
+Bazel versions projects select, and where Bazelisk downloads them from:
+
+```sql
+SELECT user, project_path, version, distribution_host, distribution_url_credential,
+  distribution_sha256_recorded, wrapper_file_sha256, scan_complete
+FROM build_wrappers
+WHERE tool = 'bazel' AND source = 'project';
+```
+
+Bazel binaries in Bazelisk's cache, with whether Bazelisk reuses each:
+
+```sql
+SELECT user, distribution_name, version, distribution_type, distribution_hash, installed
+FROM build_wrappers
+WHERE tool = 'bazel' AND source = 'home';
 ```

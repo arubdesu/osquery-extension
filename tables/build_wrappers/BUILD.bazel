@@ -3,6 +3,8 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "build_wrappers",
     srcs = [
+        "bazel.go",
+        "bazel_home.go",
         "build_wrappers.go",
         "content.go",
         "discover.go",
@@ -30,6 +32,7 @@ go_test(
     name = "build_wrappers_test",
     srcs = [
         "alloc_test.go",
+        "bazel_test.go",
         "build_wrappers_test.go",
         "fips_test.go",
         "manifest_test.go",
