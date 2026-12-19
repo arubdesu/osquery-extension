@@ -93,6 +93,10 @@ func TestInfoPlistForms(t *testing.T) {
 		"nesting at the depth bound": plistHead + "<key>A</key>" +
 			strings.Repeat("<array>", MaxDepth-1) + strings.Repeat("</array>", MaxDepth-1) +
 			plistVersion13 + plistTail,
+		"empty data as CoreFoundation writes it, beside a wanted key": plistHead +
+			"<key>A</key><data>\n\t</data>" + plistVersion13 + plistTail,
+		"empty data with no white space": plistHead + "<key>A</key><data></data>" + plistVersion13 +
+			plistTail,
 		"a CF$UID key in a nested dictionary": plistHead + "<key>A</key><dict><key>CF$UID</key>" +
 			"<integer>1</integer></dict>" + plistVersion13 + plistTail,
 	} {
@@ -174,7 +178,7 @@ func TestInfoPlistOutsideTheForm(t *testing.T) {
 		"<true></true>":               dict("<key>A</key><true></true>" + plistVersion13),
 		"<false> </false>":            dict("<key>A</key><false> </false>" + plistVersion13),
 		"an empty integer":            dict("<key>A</key><integer/>" + plistVersion13),
-		"empty data":                  dict("<key>A</key><data></data>" + plistVersion13),
+		"self-closing data":           dict("<key>A</key><data/>" + plistVersion13),
 		"a hexadecimal integer":       dict("<key>A</key><integer>0x1F</integer>" + plistVersion13),
 		"an integer with white space": dict("<key>A</key><integer> 1</integer>" + plistVersion13),
 		"an integer with letters":     dict("<key>A</key><integer>12a</integer>" + plistVersion13),

@@ -64,12 +64,16 @@ var elements = map[string]bool{"array": true, "data": true, "date": true, "dict"
 
 // The text of the scalar values this package reads, each a form CoreFoundation's parseIntegerTag,
 // parseRealTag, parseDateTag and parseDataTag certainly read: a decimal integer that fits in 64
-// bits, a decimal real, a date with a four-digit year, and base64 with white space.
+// bits, a decimal real, a date with a four-digit year, and base64 with white space. Data may be
+// white space alone, as CoreFoundation writes an empty value (<data>, a newline, the indentation
+// and </data>, from _XMLPlistAppendDataUsingBase64 in CFPropertyList.c in swift-corelibs-foundation
+// at swift-6.4.4-RELEASE), which parseDataTag reads as empty. <data/> stays refused, as
+// parseXMLElement refuses it.
 var scalars = map[string]*regexp.Regexp{
 	"integer": regexp.MustCompile(`^[+-]?[0-9]{1,18}$`),
 	"real":    regexp.MustCompile(`^[+-]?[0-9]{1,20}(?:\.[0-9]{1,20})?$`),
 	"date":    regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`),
-	"data":    regexp.MustCompile(`^[A-Za-z0-9+/= \t\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/= \t\r\n]*$`),
+	"data":    regexp.MustCompile(`^[A-Za-z0-9+/= \t\r\n]*$`),
 }
 
 // entities are the references read in a key or a string, the five XML names, which
