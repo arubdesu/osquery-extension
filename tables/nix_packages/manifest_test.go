@@ -276,6 +276,21 @@ func TestParseManifestRefAndLastModified(t *testing.T) {
 	}
 }
 
+// TestParseManifestStorePathWrittenAnotherWay: a store path with a `.`, a `..` or a doubled
+// separator, which parseStorePath canonicalizes, is counted, and the manifest's other store paths
+// are listed.
+func TestParseManifestStorePathWrittenAnotherWay(t *testing.T) {
+	base := strings.TrimPrefix(ripgrepManPath, testStore+"/")
+	for _, path := range []string{testStore + "/./" + base, testStore + "//" + base,
+		testStore + "/foo/../" + base, testStore + "/"} {
+		data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath, path}, "") + `}}`
+		result := parseManifest([]byte(data), testStore)
+		if result.Unmodeled || result.Malformed || len(result.Entries) != 1 || result.Dropped != 1 {
+			t.Errorf("%s: %+v", path, result)
+		}
+	}
+}
+
 // TestParseManifestDuplicateStorePath: a store path an element lists twice is one row, as
 // ProfileElement::storePaths is a set.
 func TestParseManifestDuplicateStorePath(t *testing.T) {

@@ -235,6 +235,10 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 	}
 	for _, storeBase := range paths {
 		row := base
+		if storeBase == "" {
+			rows = append(rows, row)
+			continue
+		}
 		if name, version, ok := packageName(storeBase); ok {
 			row.Name, row.Version = name, version
 			row.StorePath = storeDir + "/" + storeBase
@@ -246,8 +250,10 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 
 // elementStorePaths reads `storePaths` and returns each path's base name. Absent or null it is
 // empty. A list whose members are strings in the form storeDir/<base> is modeled, and a member
-// that is not a string, or whose base is not a store path name, is one Nix refuses. Any other
-// value, and a path written another way, which parseStorePath canonicalizes, is unmodeled.
+// that is not a string, or whose base is not a store path name, is one Nix refuses. A member that
+// starts with storeDir/ but is written another way, such as with `.`, `..` or a doubled
+// separator, which parseStorePath canonicalizes, is returned as an empty base, which no row
+// lists, so the path is counted. Any other value is unmodeled.
 func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 	if len(raw) == 0 || isNull(raw) {
 		return nil, formModeled
@@ -268,8 +274,12 @@ func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 			return nil, formMalformed
 		}
 		base, found := strings.CutPrefix(path, storeDir+"/")
-		if !found || base == "" || strings.Contains(base, "/") {
+		if !found {
 			return nil, formUnmodeled
+		}
+		if base == "" || strings.Contains(base, "/") {
+			bases = append(bases, "")
+			continue
 		}
 		if !validStoreBase(base) {
 			return nil, formMalformed

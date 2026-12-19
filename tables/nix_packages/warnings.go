@@ -66,8 +66,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesUnchecked: "inputs in this flake.lock have a type, attribute or value this table " +
 		"does not model, so whether Nix accepts them, and so this file, is not established, and " +
 		"they are not listed",
-	warnEntriesDropped: "entries are not listed because a name is outside the form this table " +
-		"reports, longer than it reports, or contains a known credential format",
+	warnEntriesDropped: "entries are not listed because a name or store path is outside the form " +
+		"this table reports, longer than it reports, or contains a known credential format",
 	warnValuesDropped: "values, an element name, attrPath, input path, host or repository, are " +
 		"outside their form, longer than this table reports, or contain a known credential " +
 		"format, so they are not reported and the rows are listed without them",
