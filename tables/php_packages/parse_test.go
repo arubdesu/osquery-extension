@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// TestPHPJSONValidity: json_decode refuses invalid UTF-8, an unpaired surrogate escape and nesting
-// past 512, all of which Go's json.Valid accepts or does not check.
+// TestPHPJSONValidity: json_decode refuses invalid UTF-8, an unpaired surrogate escape and 512 or
+// more nested arrays and objects, all of which Go's json.Valid accepts or does not check.
 func TestPHPJSONValidity(t *testing.T) {
 	for document, want := range map[string]bool{
 		`{"a":"b"}`:        true,
@@ -22,8 +22,8 @@ func TestPHPJSONValidity(t *testing.T) {
 		"{\"a\":\"\xff\"}": false,
 		"\xef\xbb\xbf{}":   false,
 		``:                 false,
-		strings.Repeat("[", 512) + strings.Repeat("]", 512): true,
-		strings.Repeat("[", 513) + strings.Repeat("]", 513): false,
+		strings.Repeat("[", 511) + strings.Repeat("]", 511): true,
+		strings.Repeat("[", 512) + strings.Repeat("]", 512): false,
 		`{"a":"\\ud83d"}`: true,
 	} {
 		if got := phpJSONValid([]byte(document)); got != want {

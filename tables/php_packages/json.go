@@ -12,17 +12,18 @@ import (
 // field's key case-insensitively, which json_decode does not, so no struct decoding is used. It
 // is a candidate to move to a shared package, with js_packages' copy.
 
-// maxJSONDepth is PHP's json_decode default depth: an array or object nested deeper makes it
-// fail with JSON_ERROR_DEPTH (php_json_parser_array_create and PHP_JSON_PARSER_CHECK_DEPTH in
-// ext/json/json_parser.y), and Composer's JsonFile::parseJson then returns null for the file,
-// which no reader of a lock file or install record accepts.
+// maxJSONDepth is PHP's json_decode default depth. The parser starts at depth 1 and refuses to
+// open an array or object once the depth has reached it (php_json_parser_init_ex and
+// PHP_JSON_DEPTH_INC in ext/json/json_parser.y at php-8.4.29), so 511 nested arrays and objects
+// decode and 512 fail with JSON_ERROR_DEPTH. Composer's JsonFile::parseJson then returns null for
+// the file, which no reader of a lock file or install record accepts.
 const maxJSONDepth = 512
 
 // phpJSONValid reports whether json_decode decodes data, as Composer 2.11.4's
 // JsonFile::parseJson calls it: valid JSON (RFC 8259, which Go's json.Valid checks), valid UTF-8,
 // which Go's json.Valid does not check inside a string and json_decode refuses with
 // JSON_ERROR_UTF8, no unpaired UTF-16 surrogate escape, which json_decode refuses with
-// JSON_ERROR_UTF16 and Go reads as U+FFFD, and no nesting deeper than maxJSONDepth. Each check is
+// JSON_ERROR_UTF16 and Go reads as U+FFFD, and fewer than maxJSONDepth nested arrays and objects. Each check is
 // one linear pass that keeps nothing.
 func phpJSONValid(data []byte) bool {
 	return utf8.Valid(data) && !jsonTooDeep(data) && json.Valid(data) && surrogatesPaired(data)
@@ -94,7 +95,7 @@ func hexUnit(digits []byte) (uint16, bool) {
 	return unit, true
 }
 
-// jsonTooDeep reports whether a JSON document nests objects and arrays deeper than maxJSONDepth,
+// jsonTooDeep reports whether a JSON document nests maxJSONDepth or more objects and arrays,
 // skipping brackets inside strings.
 func jsonTooDeep(data []byte) bool {
 	depth, inString, escaped := 0, false, false
@@ -113,7 +114,7 @@ func jsonTooDeep(data []byte) bool {
 			inString = true
 		case char == '{' || char == '[':
 			depth++
-			if depth > maxJSONDepth {
+			if depth >= maxJSONDepth {
 				return true
 			}
 		case char == '}' || char == ']':
