@@ -1320,3 +1320,22 @@ func TestPerUserSkipsUnrequestedEntries(t *testing.T) {
 		t.Errorf("rows = %+v, want none", rows)
 	}
 }
+
+// TestDefaultProfileOtherCase: a ~/.nix-profile naming a profile with other case reaches it on a
+// volume that ignores case and not on one that does not, so default_profile is left out and
+// counted, and the row is incomplete.
+func TestDefaultProfileOtherCase(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	symlink(t, filepath.Join(dir, "Profile"), filepath.Join(home, userProfileLink))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["default_profile"] != "" || generations[0]["scan_complete"] != "0" {
+		t.Errorf("generations = %v, want default_profile left out and incomplete", generations)
+	}
+	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") {
+		t.Errorf("warnings = %s", joined)
+	}
+}

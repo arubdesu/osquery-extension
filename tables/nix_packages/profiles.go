@@ -362,6 +362,14 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 		generation.Entry.DefaultProfile = ""
 		generation.ScanComplete = false
 		tally.droppedValues++
+	case strings.EqualFold(reader.defaultTarget.target, filepath.Join(reader.dir, name)),
+		strings.EqualFold(reader.defaultTarget.fallback, filepath.Join(reader.dir, name)):
+		// A link naming this profile with other case reaches it on a volume that ignores case, as
+		// APFS does by default, and another profile or nothing on one that does not, so whether
+		// it is on PATH is not established.
+		generation.Entry.DefaultProfile = ""
+		generation.ScanComplete = false
+		tally.droppedValues++
 	}
 	rows := []row{generation}
 	if !reader.readManifests {
