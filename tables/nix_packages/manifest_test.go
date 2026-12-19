@@ -242,3 +242,25 @@ func TestParseManifestAllocationAtTheCap(t *testing.T) {
 		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
 	}
 }
+
+// TestParseManifestRefAndLastModified: a profile row reports the locked reference's lastModified,
+// and the original's ref when the locked reference has none, as the README says.
+func TestParseManifestRefAndLastModified(t *testing.T) {
+	pathLocked := "path:/nix/store/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-source?lastModified=1796878850&narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D"
+	for name, test := range map[string]struct{ locked, original, ref, lastModified string }{
+		"path last modified":  {pathLocked, "path:/srv/flake", "", "1796878850"},
+		"github original ref": {lockedRipgrep, "github:NixOS/nixpkgs/nixos-26.11", "nixos-26.11", ""},
+		"flake id ref":        {lockedRipgrep, "flake:nixpkgs/nixos-26.11", "nixos-26.11", ""},
+	} {
+		data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, sourced(test.locked, test.original)) + `}}`
+		result := parseManifest([]byte(data), testStore)
+		if len(result.Entries) != 1 || result.Unchecked != 0 {
+			t.Errorf("%s: %+v", name, result)
+			continue
+		}
+		if entry := result.Entries[0]; entry.Ref != test.ref || entry.LastModified != test.lastModified {
+			t.Errorf("%s: ref %q last_modified %q, want %q %q", name, entry.Ref, entry.LastModified,
+				test.ref, test.lastModified)
+		}
+	}
+}

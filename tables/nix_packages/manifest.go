@@ -200,7 +200,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 			droppedValues++
 		}
 	}
-	source, sourceForm, attrPath := elementSource(fields, urlKey, originalKey)
+	source, originalRef, sourceForm, attrPath := elementSource(fields, urlKey, originalKey)
 	switch sourceForm {
 	case formMalformed:
 		return nil, formMalformed, false, 0
@@ -215,11 +215,12 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 		}
 	}
 	if source != nil {
-		sourceEntry, dropped := source.entry("", "")
+		sourceEntry, dropped := source.entry("", originalRef)
 		droppedValues += dropped
 		base.InputType, base.SourceHost, base.Repo = sourceEntry.InputType, sourceEntry.SourceHost,
 			sourceEntry.Repo
 		base.Rev, base.Ref, base.NarHash = sourceEntry.Rev, sourceEntry.Ref, sourceEntry.NarHash
+		base.LastModified = sourceEntry.LastModified
 	}
 	for _, storeBase := range paths {
 		row := base
@@ -265,35 +266,37 @@ func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 	return bases, formModeled
 }
 
-// elementSource reads an element's flake references and attrPath. A nil model with formModeled is
-// an element with no locked reference.
+// elementSource reads an element's flake references and attrPath, and returns the locked
+// reference's model and the ref the original names, which a row reports when the locked one has
+// none, as a lock file's row does. A nil model with formModeled is an element with no locked
+// reference.
 func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string) (
-	*inputModel, form, string) {
+	*inputModel, string, form, string) {
 	raw, present := fields[urlKey]
 	if !present {
-		return nil, formModeled, ""
+		return nil, "", formModeled, ""
 	}
 	lockedURL, isString := jsonString(raw)
 	if !isString {
-		return nil, formMalformed, ""
+		return nil, "", formMalformed, ""
 	}
 	if lockedURL == "" {
-		return nil, formModeled, ""
+		return nil, "", formModeled, ""
 	}
 	originalURL, originalIsString := jsonString(fields[originalKey])
 	attrPath, attrPathIsString := jsonString(fields["attrPath"])
 	if !originalIsString || !attrPathIsString {
-		return nil, formMalformed, ""
+		return nil, "", formMalformed, ""
 	}
 	if !modeledOutputs(fields["outputs"]) {
-		return nil, formUnmodeled, attrPath
+		return nil, "", formUnmodeled, attrPath
 	}
 	locked, lockedOK := parseFlakeURL(lockedURL, true)
-	_, originalOK := parseFlakeURL(originalURL, false)
+	original, originalOK := parseFlakeURL(originalURL, false)
 	if !lockedOK || !originalOK {
-		return nil, formUnmodeled, attrPath
+		return nil, "", formUnmodeled, attrPath
 	}
-	return &locked, formModeled, attrPath
+	return &locked, original.ref, formModeled, attrPath
 }
 
 // modeledOutputs reports whether `outputs` is in a form this table models: absent or null, the
