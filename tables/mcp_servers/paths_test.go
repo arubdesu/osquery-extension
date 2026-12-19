@@ -362,6 +362,13 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"url with an IPv4 host and port", `{"url":"http://127.0.0.1:8080/mcp"}`, "sse"},
 		{"url with a single-label host", `{"type":"streamableHttp","url":"http://localhost/mcp"}`, "http"},
 		{"url on a command entry is not checked", `{"command":"npx","url":"not a url"}`, "stdio"},
+		// The CLI loads npx mcp-remote <url> as a streamableHttp server and the extension spawns
+		// it, so it is counted; with env, another argument or another package it is stdio.
+		{"npx mcp-remote", `{"command":"npx","args":["-y","mcp-remote","https://example.test/mcp"]}`, "counted"},
+		{"npx.cmd mcp-remote with a version", `{"command":"C:\\bin\\NPX.cmd","args":["mcp-remote@1.0","https://example.test/mcp"]}`, "counted"},
+		{"npx mcp-remote with env", `{"command":"npx","args":["mcp-remote","https://example.test/mcp"],"env":{"A":"1"}}`, "stdio"},
+		{"npx mcp-remote with an option", `{"command":"npx","args":["mcp-remote","https://example.test/mcp","--debug"]}`, "stdio"},
+		{"npx another package", `{"command":"npx","args":["-y","mcp-remote-x","https://example.test/mcp"]}`, "stdio"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name, entry := `"s"`, tc.entry

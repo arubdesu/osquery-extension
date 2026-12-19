@@ -79,7 +79,8 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // reads:
 //   - a non-empty command, with a type that is absent or "stdio", no transportType other than
 //     "stdio", and a cwd that is absent or a non-empty string: transport stdio. A url beside it
-//     must be a string and is ignored, as both readers ignore it on a stdio entry.
+//     must be a string and is ignored, as both readers ignore it on a stdio entry. An entry
+//     clineRemoteProxy matches is not listed, because the CLI loads it as a url server.
 //   - a url clineURLAccepted passes with nothing for JS trim to remove, with a type of "sse" or
 //     "streamableHttp", or with no type and no command: transport sse when the type is absent,
 //     because both readers try the sse form first, and otherwise the declared one. Where the type
@@ -125,7 +126,8 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	switch {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
-		if (legacyDecides && legacy != "stdio") || !cwdOK || (hasCwd && cwd == "") {
+		if (legacyDecides && legacy != "stdio") || !cwdOK || (hasCwd && cwd == "") ||
+			clineRemoteProxy(command, args, env) {
 			return rawServerEntry{}, false
 		}
 		out.Command, out.Type = command, "stdio"
@@ -147,6 +149,32 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 		}
 	}
 	return out, true
+}
+
+// clineRemoteProxy reports whether a stdio entry may be one the CLI loads as a streamableHttp
+// server instead: resolveMcpRemoteProxyTransport in sdk/packages/core/src/extensions/mcp/
+// remote-proxy.ts at cline/cline v4.1.26 rewrites a command whose executable is npx, with no env,
+// whose args are any number of -y or --yes, then mcp-remote or mcp-remote@ and a version, then one
+// http or https URL, while the extension's McpHub spawns the command. This matches a wider set:
+// any final argument and any characters after mcp-remote@, so the URL and version are not modeled.
+func clineRemoteProxy(command string, args []string, env map[string]string) bool {
+	executable := strings.Trim(command, clineURLSpace)
+	executable = strings.ToLower(executable[strings.LastIndexAny(executable, `/\`)+1:])
+	if strings.HasSuffix(executable, ".cmd") || strings.HasSuffix(executable, ".exe") {
+		executable = executable[:len(executable)-len(".exe")]
+	}
+	if executable != "npx" || len(env) > 0 {
+		return false
+	}
+	index := 0
+	for index < len(args) && (args[index] == "-y" || args[index] == "--yes") {
+		index++
+	}
+	if index+2 != len(args) {
+		return false
+	}
+	version, versioned := strings.CutPrefix(args[index], "mcp-remote@")
+	return args[index] == "mcp-remote" || (versioned && version != "")
 }
 
 // clineCommonFieldsAccepted checks the fields both entry forms share, as clineServerEntry
