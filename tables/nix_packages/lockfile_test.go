@@ -95,9 +95,10 @@ func TestParseLockRealFixtures(t *testing.T) {
 
 // TestParseLockVersions: version 7 is read, 5 and 6 and a non-integer number or boolean are
 // unmodeled, any other integer or a missing version is unsupported, and a string, null, array or
-// object is malformed, as json.value("version", 0) throws on one.
+// object is malformed, as json.value("version", 0) throws on one. A version read lists the one
+// input, and any other lists nothing.
 func TestParseLockVersions(t *testing.T) {
-	body := `"nodes":{"root":{}},"root":"root"`
+	body := `"nodes":{"root":{"inputs":{"a":"a"}},"a":` + githubNode("NixOS", "nixpkgs", "", "") + `},"root":"root"`
 	for version, want := range map[string]string{
 		`7`: "ok", `5`: "unmodeled", `6`: "unmodeled", `true`: "unmodeled",
 		// get<int> truncates a double toward zero, so these read as 7, 10, 6, 5 or 0.
@@ -128,9 +129,15 @@ func TestParseLockVersions(t *testing.T) {
 			got = "unsupported"
 		case result.VersionUnmodeled:
 			got = "unmodeled"
+		case result.Unmodeled:
+			got = "json unmodeled"
 		}
-		if got != want {
-			t.Errorf("version %.60q: got %s, want %s", version, got, want)
+		wantEntries := 0
+		if want == "ok" {
+			wantEntries = 1
+		}
+		if got != want || len(result.Entries) != wantEntries {
+			t.Errorf("version %.60q: got %s with %d entries, want %s with %d", version, got, len(result.Entries), want, wantEntries)
 		}
 	}
 }
