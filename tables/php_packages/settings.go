@@ -2,6 +2,7 @@ package php_packages
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -248,7 +249,7 @@ func readPreferredInstall(raw []byte) preferLayer {
 	wildcard := false
 	for _, entry := range members {
 		if value, isString := jsonString(entry.value); !isString || value != "dist" ||
-			phpIntegerKey.MatchString(entry.key) {
+			phpIntegerKey(entry.key) {
 			return preferLayer{state: layerUnknown}
 		}
 		wildcard = wildcard || entry.key == "*"
@@ -256,9 +257,20 @@ func readPreferredInstall(raw []byte) preferLayer {
 	return preferLayer{state: layerSet, value: "dist", patterns: !wildcard}
 }
 
-// phpIntegerKey matches a key json_decode stores in a PHP array as an integer, which array_merge
-// renumbers, so a pattern with such a key is not modeled.
-var phpIntegerKey = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
+// phpIntegerKey reports whether json_decode stores key in a PHP array as an integer, which
+// array_merge renumbers, so a pattern with such a key is not modeled: a canonical decimal integer
+// from PHP_INT_MIN to PHP_INT_MAX, as ZEND_HANDLE_NUMERIC_STR converts it. A longer one, such as
+// `9223372036854775808`, stays a string key.
+func phpIntegerKey(key string) bool {
+	if !phpDecimalKey.MatchString(key) {
+		return false
+	}
+	_, err := strconv.ParseInt(key, 10, 64)
+	return err == nil
+}
+
+// phpDecimalKey matches a canonical decimal integer: no leading zero, no plus sign and no `-0`.
+var phpDecimalKey = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
 
 // readAllowPlugins reads an allow-plugins value: true or false, or an object whose values are
 // booleans. null is outside the schema, and Config::merge assigns it over the earlier value, so it
@@ -289,7 +301,7 @@ func readAllowPlugins(raw []byte) allowLayer {
 	}
 	layer := allowLayer{state: layerSet, rules: make([]allowRule, 0, len(members))}
 	for _, entry := range members {
-		if phpIntegerKey.MatchString(entry.key) {
+		if phpIntegerKey(entry.key) {
 			return allowLayer{state: layerUnknown, integerKey: true}
 		}
 	}
