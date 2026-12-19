@@ -1,0 +1,157 @@
+package bazel_modules
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+const (
+	sumA = "7cd0312e064fde87c8d1cd79ba06c876bd23630c83466e9500321be55c96ace2"
+	sumB = "70390338f7a5106231d20620712f7cccb659cd0e9d073d1991c038eb9fc57589"
+)
+
+// lockWith is a lock file with the given version, registryFileHashes members and
+// selectedYankedVersions members.
+func lockWith(version, hashes, yanked string) string {
+	return `{
+  "lockFileVersion": ` + version + `,
+  "registryFileHashes": {` + hashes + `},
+  "selectedYankedVersions": {` + yanked + `},
+  "moduleExtensions": {}
+}
+`
+}
+
+// summary is "<name>@<version> selected yanked host module source" for each entry.
+func summary(result lockResult) []string {
+	var out []string
+	for _, entry := range result.Entries {
+		out = append(out, fmt.Sprintf("%s@%s %v %s %s %s %s", entry.Name, entry.Version, entry.Selected,
+			entry.Yanked, entry.RegistryHost, entry.ModuleFileSHA256, entry.SourceJSONSHA256))
+	}
+	return out
+}
+
+// TestParseLock: a version with a source.json hash is selected, one with only a MODULE.bazel hash
+// is not, a not found file has no hash, bazel_registry.json is no module, and a yanked version
+// that the project allows is marked.
+func TestParseLock(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "https://bcr.bazel.build/bazel_registry.json": "`+sumA+`",
+    "https://bcr.bazel.build/modules/abseil-cpp/20210324.2/MODULE.bazel": "`+sumA+`",
+    "https://bcr.bazel.build/modules/abseil-cpp/20211102.0/MODULE.bazel": "`+sumA+`",
+    "https://bcr.bazel.build/modules/abseil-cpp/20211102.0/source.json": "`+sumB+`",
+    "https://corp.example.com:8443/registry/modules/zlib/1.3.1.bcr.3/MODULE.bazel": "not found",
+    "https://corp.example.com:8443/registry/modules/zlib/1.3.1.bcr.3/source.json": "`+sumB+`"`,
+		`"zlib@1.3.1.bcr.3+build": "CVE"`)))
+	want := []string{
+		"abseil-cpp@20210324.2 false 0 bcr.bazel.build " + sumA + " ",
+		"abseil-cpp@20211102.0 true 0 bcr.bazel.build " + sumA + " " + sumB,
+		"zlib@1.3.1.bcr.3 true 1 corp.example.com:8443  " + sumB,
+	}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 0 ||
+		result.Version != 28 {
+		t.Errorf("got %+v\n%s", result, strings.Join(got, "\n"))
+	}
+}
+
+// TestParseLockMalformed: what Bazel refuses, and what is not strict JSON or has no version both
+// readers take, lists nothing.
+func TestParseLockMalformed(t *testing.T) {
+	for name, text := range map[string]string{
+		"not json":        `{"lockFileVersion": 11,`,
+		"array":           `[]`,
+		"no version":      `{"registryFileHashes": {}}`,
+		"space before :":  `{"lockFileVersion" : 11}`,
+		"string version":  `{"lockFileVersion": "11"}`,
+		"version too big": `{"lockFileVersion": 99999999999}`,
+		"nested first":    `{"x": {"lockFileVersion": 28}, "lockFileVersion": 11}`,
+		"comment":         "// c\n" + lockWith("11", "", ""),
+		"bad hash":        lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "abc"`, ""),
+		"null hash":       lockWith("11", `"https://r/modules/a/1/MODULE.bazel": null`, ""),
+		"repeated key":    lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "not found", "https://r/modules/a/1/MODULE.bazel": "not found"`, ""),
+		"hashes not map":  `{"lockFileVersion": 11, "registryFileHashes": null}`,
+		"yanked no @":     lockWith("11", "", `"a": "x"`),
+		"yanked bad":      lockWith("11", "", `"a@1..0": "x"`),
+		"yanked repeated": lockWith("11", "", `"a@1.0": "x", "a@1.0+b": "y"`),
+		"yanked not text": lockWith("11", "", `"a@1.0": 1`),
+	} {
+		if result := parseLock([]byte(text)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
+// TestParseLockVersions: 11 to 28 are read, anything else is unsupported.
+func TestParseLockVersions(t *testing.T) {
+	for version, unsupported := range map[string]bool{"6": true, "10": true, "11": false, "16": false,
+		"28": false, "29": true} {
+		if result := parseLock([]byte(lockWith(version, "", ""))); result.Unsupported != unsupported ||
+			result.Malformed {
+			t.Errorf("%s: %+v", version, result)
+		}
+	}
+}
+
+// TestParseLockDroppedValues: a key outside the module file forms, a name outside
+// VALID_MODULE_NAME, a version outside Version, an uppercase hash and an unread registry host are
+// counted, and a second @ in a yanked key leaves yanked undecided.
+func TestParseLockDroppedValues(t *testing.T) {
+	result := parseLock([]byte(lockWith("11", `
+    "https://r.example.com/modules/a/metadata.json": "not found",
+    "https://r.example.com/modules/Upper/1.0/MODULE.bazel": "not found",
+    "https://r.example.com/modules/b/1..0/MODULE.bazel": "not found",
+    "https://r.example.com/modules/c/99999999999999999999999/MODULE.bazel": "not found",
+    "https://r.example.com/x/d/1.0/MODULE.bazel": "not found",
+    "https://r.example.com/modules/e/1.0/MODULE.bazel": "`+strings.ToUpper(sumA)+`",
+    "https://user:pw@r.example.com/modules/f/1.0/MODULE.bazel": "not found",
+    "file:///srv/registry/modules/g/1.0/source.json": "not found"`,
+		`"e@1.0@x": "y"`)))
+	want := []string{"e@1.0 false  r.example.com  ", "f@1.0 false    ", "g@1.0 true    "}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 8 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+}
+
+// TestParseLockTruncated: past the entry cap, versions are not listed and the file says so.
+func TestParseLockTruncated(t *testing.T) {
+	var members []string
+	for index := range maxEntriesPerFile + 1 {
+		members = append(members, fmt.Sprintf(`"https://r/modules/m/%d/MODULE.bazel": "not found"`, index))
+	}
+	result := parseLock([]byte(lockWith("11", strings.Join(members, ","), "")))
+	if !result.Truncated || len(result.Entries) != maxEntriesPerFile {
+		t.Errorf("truncated %v, %d entries", result.Truncated, len(result.Entries))
+	}
+}
+
+// TestParseLockAllocations: a lock file at the size cap made of registry file hashes allocates a
+// bounded multiple of its size.
+func TestParseLockAllocations(t *testing.T) {
+	if raceEnabled || testing.Short() {
+		t.Skip("allocation bound does not apply under -race or -short")
+	}
+	var builder strings.Builder
+	builder.WriteString(`{"lockFileVersion": 28, "registryFileHashes": {`)
+	for index := 0; builder.Len() < maxLockFileSize-200; index++ {
+		if index > 0 {
+			builder.WriteString(",")
+		}
+		fmt.Fprintf(&builder, `"https://r/modules/m%d/1.0/MODULE.bazel": "%s"`, index, sumA)
+	}
+	builder.WriteString("}}")
+	data := []byte(builder.String())
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	result := parseLock(data)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 12*uint64(len(data)) {
+		t.Errorf("allocated %d bytes for %d", allocated, len(data))
+	}
+	if !result.Truncated {
+		t.Error("not truncated")
+	}
+}

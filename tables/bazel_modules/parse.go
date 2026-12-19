@@ -1,0 +1,401 @@
+package bazel_modules
+
+import (
+	"bytes"
+	"encoding/json"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// MODULE.bazel.lock is read as Bazel 7.2.0 to 10.0.0rc4 read it (BazelLockFileFunction.java,
+// BazelLockFileValue.java and GsonTypeAdapterUtil.java in
+// src/main/java/com/google/devtools/build/lib/bazel/bzlmod at 9.3.3, checked against 7.2.0,
+// 8.9.0 and 10.0.0rc4):
+//
+//   - Bazel finds the version with the regular expression "lockFileVersion":\s*(\d+) on the
+//     file's text and parses the digits with Integer.parseInt. A file with no match, or another
+//     version than the Bazel's own, is ignored. A version that does not fit an int, or JSON Gson
+//     cannot read into BazelLockFileValue, fails the build. Lock file version 11 is Bazel 7.2.0's,
+//     and 28 is 8.9.0's, 9.3.3's and 10.0.0rc4's.
+//   - registryFileHashes maps the URL of each registry file Bazel fetched to its SHA-256, 64 hex
+//     digits in either case, or to "not found" when the file did not exist. Any other value fails
+//     the build (OptionalChecksumTypeAdapter, DownloadCache.KeyType.SHA256), and so does a key
+//     that appears twice, which Gson's map adapter refuses.
+//   - A module's file URLs are <registry>/modules/<name>/<version>/MODULE.bazel and
+//     .../source.json, with a / added after the registry only when it does not end with one
+//     (IndexRegistry.constructUrl). Bazel fetches the source.json only of the version resolution
+//     selected, as tryGetYankedVersionsFromLockfile's comment states, and the MODULE.bazel of every
+//     version it considered.
+//   - selectedYankedVersions maps <name>@<version> to the reason a selected version was yanked,
+//     for versions the project allows. A key ModuleKey.fromString cannot parse fails the build.
+//
+// Strict JSON is required, as encoding/json reads it. Gson's lenient reader also accepts forms
+// Bazel never writes, such as comments, which this table reports as malformed.
+
+// The lock file versions read: Bazel 7.2.0's to 10.0.0rc4's.
+const (
+	minLockfileVersion = 11
+	maxLockfileVersion = 28
+)
+
+// maxEntriesPerFile bounds the module versions listed from one lock file, and maxRecordsPerFile
+// the registry file hashes read from it.
+const (
+	maxEntriesPerFile = 10000
+	maxRecordsPerFile = 4 * maxEntriesPerFile
+)
+
+// maxVersionLen and maxURLLen bound a version and a registry file URL this table reads.
+const (
+	maxVersionLen = 128
+	maxURLLen     = 2048
+	maxHostLen    = 253
+)
+
+// notFound is the hash value Bazel writes for a registry file that did not exist.
+const notFound = "not found"
+
+var (
+	// lockfileVersionRe is LOCKFILE_VERSION_PATTERN, with Java's \s and \d, which match ASCII only.
+	lockfileVersionRe = regexp.MustCompile(`"lockFileVersion":[ \t\n\x0B\f\r]*([0-9]+)`)
+	// moduleNameRe is RepositoryName.VALID_MODULE_NAME.
+	moduleNameRe = regexp.MustCompile(`^[a-z]([a-z0-9._-]*[a-z0-9])?$`)
+	// moduleVersionRe is Version.PATTERN with the dot-separated identifiers it requires to be non-empty,
+	// without a build part, which Version.toString leaves out of a URL. versionKeyRe allows one.
+	moduleVersionRe = regexp.MustCompile(`^[a-zA-Z0-9]+(\.[a-zA-Z0-9]+)*(-[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?$`)
+	versionKeyRe    = regexp.MustCompile(`^([a-zA-Z0-9.]+(?:-[a-zA-Z0-9.-]+)?)(?:\+[a-zA-Z0-9.-]+)?$`)
+	hexSHA256Re     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	lowerSHA256Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hostRe          = regexp.MustCompile(
+		`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]{1,5})?$`)
+)
+
+// moduleEntry is one registry module version a lock file records.
+type moduleEntry struct {
+	Name, Version    string
+	Selected         bool
+	Yanked           string
+	RegistryHost     string
+	ModuleFileSHA256 string
+	SourceJSONSHA256 string
+	LockfileVersion  int
+}
+
+// Listed reports whether the entry describes a module version.
+func (entry moduleEntry) Listed() bool { return entry.Name != "" }
+
+// lockResult is what the parser made of one lock file.
+type lockResult struct {
+	Entries     []moduleEntry
+	Malformed   bool
+	Unsupported bool
+	Version     int
+	Dropped     int
+	Truncated   bool
+}
+
+// parseLock reads a MODULE.bazel.lock.
+func parseLock(data []byte) lockResult {
+	if !json.Valid(data) {
+		return lockResult{Malformed: true}
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil || top == nil {
+		return lockResult{Malformed: true}
+	}
+	version, ok := lockfileVersion(data, top["lockFileVersion"])
+	if !ok {
+		return lockResult{Malformed: true}
+	}
+	if version < minLockfileVersion || version > maxLockfileVersion {
+		return lockResult{Unsupported: true, Version: version}
+	}
+	result := lockResult{Version: version}
+	yanked, yankedKnown, ok := readYanked(top["selectedYankedVersions"], &result)
+	if !ok {
+		return lockResult{Malformed: true}
+	}
+	modules, ok := readRegistryHashes(top["registryFileHashes"], &result)
+	if !ok {
+		return lockResult{Malformed: true}
+	}
+	keys := make([]moduleKey, 0, len(modules))
+	for key := range modules {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].name != keys[j].name {
+			return keys[i].name < keys[j].name
+		}
+		if keys[i].version != keys[j].version {
+			return keys[i].version < keys[j].version
+		}
+		return keys[i].registry < keys[j].registry
+	})
+	for _, key := range keys {
+		if len(result.Entries) == maxEntriesPerFile {
+			result.Truncated = true
+			break
+		}
+		entry := *modules[key]
+		entry.Name, entry.Version, entry.LockfileVersion = key.name, key.version, version
+		entry.Yanked = ""
+		if yankedKnown {
+			entry.Yanked = "0"
+			if _, found := yanked[nameVersion{key.name, key.version}]; found {
+				entry.Yanked = "1"
+			}
+		}
+		result.Entries = append(result.Entries, entry)
+	}
+	return result
+}
+
+// lockfileVersion is the version Bazel reads: the first match of LOCKFILE_VERSION_PATTERN, when
+// it fits an int and is the top-level lockFileVersion, an integer in the same digits, so that
+// Gson reads the same value. Anything else is not a version both read as one.
+func lockfileVersion(data []byte, raw json.RawMessage) (int, bool) {
+	match := lockfileVersionRe.FindSubmatch(data)
+	if match == nil {
+		return 0, false
+	}
+	version, err := strconv.ParseInt(string(match[1]), 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	if !bytes.Equal(bytes.TrimSpace(raw), match[1]) {
+		return 0, false
+	}
+	return int(version), true
+}
+
+// moduleKey is one module version in one registry.
+type moduleKey struct{ registry, name, version string }
+
+// nameVersion is a module version in any registry.
+type nameVersion struct{ name, version string }
+
+// readRegistryHashes reads registryFileHashes into one entry per module version, and reports
+// false for a value Bazel refuses. An absent member lists nothing.
+func readRegistryHashes(raw json.RawMessage, result *lockResult) (map[moduleKey]*moduleEntry, bool) {
+	modules := map[moduleKey]*moduleEntry{}
+	if raw == nil {
+		return modules, true
+	}
+	records := 0
+	ok := forEachMember(raw, func(key string, value json.RawMessage) bool {
+		var hash string
+		if value[0] != '"' || json.Unmarshal(value, &hash) != nil {
+			return false
+		}
+		if hash != notFound && !hexSHA256Re.MatchString(hash) {
+			return false
+		}
+		records++
+		if records > maxRecordsPerFile {
+			result.Truncated = true
+			return true
+		}
+		readRegistryFile(key, hash, modules, result)
+		return true
+	})
+	return modules, ok
+}
+
+// readRegistryFile records one registry file hash. A key outside the module file forms, other
+// than the registry's own bazel_registry.json, is counted in values_dropped.
+func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, result *lockResult) {
+	if len(key) > maxURLLen {
+		result.Dropped++
+		return
+	}
+	rest, isModuleFile := strings.CutSuffix(key, "/MODULE.bazel")
+	rest, isSourceJSON := strings.CutSuffix(rest, "/source.json")
+	if !isModuleFile && !isSourceJSON {
+		if !strings.HasSuffix(key, "/bazel_registry.json") {
+			result.Dropped++
+		}
+		return
+	}
+	versionStart := strings.LastIndexByte(rest, '/')
+	if versionStart < 0 {
+		result.Dropped++
+		return
+	}
+	version := rest[versionStart+1:]
+	rest = rest[:versionStart]
+	nameStart := strings.LastIndexByte(rest, '/')
+	if nameStart < 0 {
+		result.Dropped++
+		return
+	}
+	name := rest[nameStart+1:]
+	registry, isModules := strings.CutSuffix(rest[:nameStart+1], "modules/")
+	if !isModules || registry == "" || !moduleNameRe.MatchString(name) || !validVersion(version) {
+		result.Dropped++
+		return
+	}
+	id := moduleKey{registry: registry, name: name, version: version}
+	entry := modules[id]
+	if entry == nil {
+		entry = &moduleEntry{}
+		host, hostOK := registryHost(registry)
+		if !hostOK {
+			result.Dropped++
+		}
+		entry.RegistryHost = host
+		modules[id] = entry
+	}
+	sum := ""
+	switch {
+	case hash == notFound:
+	case lowerSHA256Re.MatchString(hash):
+		sum = hash
+	default:
+		// Bazel accepts uppercase hex, and this table reports only the lowercase form it writes.
+		result.Dropped++
+	}
+	if isSourceJSON {
+		entry.Selected, entry.SourceJSONSHA256 = true, sum
+	} else {
+		entry.ModuleFileSHA256 = sum
+	}
+}
+
+// validVersion reports whether version is a normalized Version, as a registry file URL has it,
+// with each digits-only identifier small enough for Long.parseUnsignedLong.
+func validVersion(version string) bool {
+	return len(version) <= maxVersionLen && parseableVersion(version) &&
+		!redact.ContainsDistinctiveToken(version)
+}
+
+// parseableVersion reports whether Version.parse accepts a normalized version: identifiers that
+// are not empty, and digits-only ones that fit an unsigned long.
+func parseableVersion(version string) bool {
+	if !moduleVersionRe.MatchString(version) {
+		return false
+	}
+	for _, identifier := range strings.FieldsFunc(version, func(char rune) bool {
+		return char == '.' || char == '-'
+	}) {
+		if strings.Trim(identifier, "0123456789") == "" {
+			if _, err := strconv.ParseUint(identifier, 10, 64); err != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// registryHost is the host of a registry URL, the authority after https:// or http:// up to the
+// first /, and whether it is reported: a file: registry has no host and counts as reported. User
+// information, any other scheme, and a host outside hostRe are not reported.
+func registryHost(registry string) (string, bool) {
+	if strings.HasPrefix(registry, "file:") {
+		return "", true
+	}
+	var rest string
+	switch {
+	case strings.HasPrefix(registry, "https://"):
+		rest = registry[len("https://"):]
+	case strings.HasPrefix(registry, "http://"):
+		rest = registry[len("http://"):]
+	default:
+		return "", false
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	if !validHost(rest) {
+		return "", false
+	}
+	return rest, true
+}
+
+// validHost reports whether host is in hostRe, at most maxHostLen bytes before its port, with no
+// known credential format.
+func validHost(host string) bool {
+	if !hostRe.MatchString(host) || redact.ContainsDistinctiveToken(host) {
+		return false
+	}
+	name, _, _ := strings.Cut(host, ":")
+	return len(name) <= maxHostLen
+}
+
+// readYanked reads selectedYankedVersions into the module versions it lists, and whether every
+// key was read, so that yanked is decided. It reports false for a value Bazel refuses: a key with
+// no @, a version Version.parse refuses, a value that is not a string, and two keys
+// ModuleKey.fromString reads as one. A key with a second @, which fromString ignores past it, is
+// counted in values_dropped and leaves yanked undecided.
+func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct{}, bool, bool) {
+	yanked := map[nameVersion]struct{}{}
+	if raw == nil {
+		return yanked, true, true
+	}
+	known := true
+	ok := forEachMember(raw, func(key string, value json.RawMessage) bool {
+		if value[0] != '"' {
+			return false
+		}
+		if key == "<root>" {
+			return true
+		}
+		parts := strings.Split(key, "@")
+		if len(parts) < 2 {
+			return false
+		}
+		version := parts[1]
+		if version != "_" && version != "" {
+			match := versionKeyRe.FindStringSubmatch(version)
+			if match == nil || !parseableVersion(match[1]) {
+				return false
+			}
+			version = match[1]
+		}
+		if version == "_" {
+			version = ""
+		}
+		entry := nameVersion{parts[0], version}
+		if _, repeated := yanked[entry]; repeated {
+			return false
+		}
+		yanked[entry] = struct{}{}
+		if len(parts) > 2 {
+			known = false
+			result.Dropped++
+		}
+		return true
+	})
+	return yanked, known, ok
+}
+
+// forEachMember calls visit with each member of a JSON object in order, and reports false when
+// raw is not an object, a key repeats, or visit returns false. raw is valid JSON.
+func forEachMember(raw json.RawMessage, visit func(key string, value json.RawMessage) bool) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := map[string]struct{}{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, isKey := token.(string)
+		if err != nil || !isKey {
+			return false
+		}
+		if _, repeated := seen[key]; repeated {
+			return false
+		}
+		seen[key] = struct{}{}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil || !visit(key, value) {
+			return false
+		}
+	}
+	return true
+}

@@ -1,0 +1,111 @@
+# `bazel_modules`
+
+A table of the registry module versions that projects on this host pin in `MODULE.bazel.lock`: one row per module version that a recorded project's lock file records. Bazel resolves a project's modules from a registry, such as the Bazel Central Registry, and runs the selected modules' module extensions and repository rules, which are Starlark code that downloads and runs tools during a fetch. Security uses the table to find projects that pin a module version an advisory names, modules from a registry other than the expected one, and versions the project allows although the registry yanked them.
+
+The table never runs Bazel and never contacts a registry. Core osquery has no Bazel reader.
+
+## What a row establishes
+
+A row records what a lock file states, not what a build fetched.
+
+- Bazel writes `MODULE.bazel.lock` when it resolves the project's modules, and it can lag `MODULE.bazel`.
+- `selected = 1` means the lock file records a hash for the version's `source.json`, which Bazel fetches only for the version resolution selected. `selected = 0` means it records only the version's `MODULE.bazel`, which Bazel fetches for every version it considered. Bazel evaluates a considered version's `MODULE.bazel`, which is restricted Starlark with no file or network access, and runs nothing else of it.
+- Dependencies a `WORKSPACE` file declares are not in the lock file. This repository's own lock file, written by Bazel 7.4.1, lists only the modules Bazel itself depends on, because its rules_go and Gazelle come from `WORKSPACE`.
+
+## Sources
+
+The table reads the projects that clients record, then `MODULE.bazel.lock` at each project root. It never walks a directory tree. The lists, their caps, the editor's workspace records and the JetBrains format are read by the same code as the [go_modules](../go_modules/README.md) table, which documents them in full.
+
+### How the lock file is read
+
+The lock file is read as Bazel 7.2.0 to 10.0.0rc4 read it (`BazelLockFileFunction.java`, `BazelLockFileValue.java`, `GsonTypeAdapterUtil.java` and `IndexRegistry.java` in `src/main/java/com/google/devtools/build/lib/bazel/bzlmod` at 9.3.3, checked against 7.2.0, 8.9.0 and 10.0.0rc4):
+
+- Bazel finds the lock file version with the regular expression `"lockFileVersion":\s*(\d+)` on the file's text, and ignores a file with no match or with another version than its own. The table reads `lockFileVersion` 11, which Bazel 7.2.0 writes, to 28, which Bazel 8.9.0, 9.3.3 and 10.0.0rc4 write, when the first match is also the top-level `lockFileVersion` integer, in the same digits, and fits an `int`.
+- `registryFileHashes` maps the URL of each registry file Bazel fetched to its SHA-256, or to `not found` when the file did not exist. A module's file URLs are `<registry>/modules/<name>/<version>/MODULE.bazel` and `.../source.json` (`IndexRegistry.constructUrl`). Each module version in one registry is one row. The registry's own `bazel_registry.json` is no module and is skipped.
+- `selectedYankedVersions` maps `<name>@<version>` to the reason a selected version was yanked, for each yanked version the project allows. `yanked` is `1` for a row whose name and version it lists.
+- A module name must match Bazel's `VALID_MODULE_NAME`, `[a-z]([a-z0-9._-]*[a-z0-9])?`, and a version the normalized form of Bazel's `Version`: dot-separated identifiers of letters and digits, then optionally `-` and a prerelease, with each digits-only identifier small enough for an unsigned 64-bit number. A key outside these forms, an uppercase hash, which Bazel accepts and never writes, and a registry URL whose host is not reported are counted in `values_dropped`.
+
+A file Bazel refuses lists nothing, with `bazel_lockfile_malformed`: a hash that is neither 64 hex digits nor `not found`, a key that appears twice in `registryFileHashes` or `selectedYankedVersions`, and a `selectedYankedVersions` key with no `@` or a version `Version.parse` refuses. The table needs strict JSON, so a file that Gson's lenient reader accepts and strict JSON does not, such as one with comments, which Bazel never writes, is reported as malformed too.
+
+### What is not covered
+
+- A project that the user never opened in one of the recorded clients, unless a query names it with `project_path`. A lock file that is not at a project root.
+- The lock file's `moduleExtensions` and `facts`, which record what module extensions generated, dependencies a `WORKSPACE` file declares, and modules with a non-registry override, which have no registry file.
+- Bazel's output bases and the repositories it fetched there, and the hidden lock file in the output base.
+- A recorded project outside the account's home, on another host, recorded as an unusable path, or stored with a cloud provider, on a network filesystem or on a userspace filesystem unlike the home. Each is counted in a warning row and not read.
+
+## Columns
+
+| Column | Content |
+| --- | --- |
+| `module_name` | the module's name, as the registry file URL names it |
+| `version` | the module version, as the registry file URL names it |
+| `selected` | `1` when the lock file records a `source.json` hash for this version, `0` when it records only its `MODULE.bazel` |
+| `yanked` | `1` when `selectedYankedVersions` lists this version, `0` when it does not, NULL when a key there has a second `@` |
+| `registry_host` | the registry's host, with its port when it has one, for an `https://` or `http://` registry. Empty for a `file:` registry and a URL this table does not read |
+| `module_file_sha256` | the SHA-256 the lock file records for the version's `MODULE.bazel`, empty when it records `not found` |
+| `source_json_sha256` | the SHA-256 the lock file records for the version's `source.json`, empty when it records `not found` or none |
+| `source_file` | `MODULE.bazel.lock` |
+| `lockfile_version` | the lock file's `lockFileVersion` |
+| `project_path` | the project directory. Empty on a warning row about the user |
+| `user` | the account name, as osquery's `users` table reports it |
+| `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)`. On Windows it is only the last part of the SID |
+| `user_id` | the whole SID on Windows, and the uid on macOS and Linux |
+| `scan_complete` | `1` when the lock file was read in full with nothing left out, `0` otherwise and on every warning row |
+| `warning` | empty on a listed row. On a warning row, a fixed sentence followed in brackets by the details that apply, prefixed with the file and a colon when the problem is in one |
+
+### What `scan_complete` means
+
+On a listed row, `scan_complete = 1` means the lock file was read in full and every entry and value in it was listed or reported. A value counted in `values_dropped`, entries past the cap, and a stop partway through the project make every row of the lock file `0`. A problem finding a user's projects is a warning row for that user, as in [go_modules](../go_modules/README.md#what-scan_complete-means).
+
+### Warning codes
+
+| Code | Sentence starts | About |
+| --- | --- | --- |
+| `bazel_lockfile_malformed` | this MODULE.bazel.lock is not a JSON object whose lockFileVersion Bazel reads as an integer | a lock file |
+| `bazel_lockfile_version_unsupported` | this MODULE.bazel.lock has a lockFileVersion other than 11 to 28 | a lock file |
+| `values_dropped` | registry file hashes or yanked versions in this lock file have a URL, module name, version or hash outside the form this table reads | a lock file, `count=` |
+| `entries_truncated` | this lock file lists more module versions than this scan reads | a lock file, `limit=` |
+| `source_too_large`, `source_unreadable`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder` | as in [go_modules](../go_modules/README.md) | a lock file |
+
+The scan's own codes, for the roster, the project lists, storage, the caps and the budget, are the ones [go_modules](../go_modules/README.md) documents, in this table's words.
+
+## Size caps
+
+| Cap | Value | Reaching it |
+| --- | --- | --- |
+| each lock file | 16 MiB | `source_too_large` |
+| module versions listed from one lock file | 10,000 | `entries_truncated` |
+| registry file hashes read from one lock file | 40,000 | `entries_truncated` |
+| rows per query | 50,000 | `row_limit_reached_during_home` |
+| bytes per query | 64 MiB | `output_size_reached_during_home` |
+
+## Narrowing by project and user
+
+A `project_path` constraint reads only the named directories, and a `user` constraint only the named accounts, as in [go_modules](../go_modules/README.md#narrowing-by-project).
+
+## Example queries
+
+Selected versions of modules an advisory names:
+
+```sql
+SELECT user, project_path, module_name, version, registry_host, scan_complete
+FROM bazel_modules
+WHERE selected = 1 AND module_name IN ('abseil-cpp', 'protobuf');
+```
+
+Modules from a registry other than the Bazel Central Registry:
+
+```sql
+SELECT user, project_path, module_name, version, registry_host
+FROM bazel_modules
+WHERE selected = 1 AND registry_host <> 'bcr.bazel.build';
+```
+
+Yanked versions that projects allow:
+
+```sql
+SELECT user, project_path, module_name, version
+FROM bazel_modules
+WHERE yanked = 1;
+```

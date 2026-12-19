@@ -1,0 +1,38 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bazel_modules",
+    srcs = [
+        "bazel_modules.go",
+        "discover.go",
+        "parse.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/bazel_modules",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
+
+go_test(
+    name = "bazel_modules_test",
+    srcs = [
+        "bazel_modules_test.go",
+        "norace_test.go",
+        "parse_test.go",
+        "race_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":bazel_modules"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

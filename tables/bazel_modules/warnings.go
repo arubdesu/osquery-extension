@@ -1,0 +1,40 @@
+package bazel_modules
+
+import "github.com/macadmins/osquery-extension/pkg/projectscan"
+
+// warnCode is the scan's finding code, which this table extends with its own.
+type warnCode = projectscan.Code
+
+// The warning column contains a sentence chosen from a closed catalog plus integers and values
+// from closed sets, and nothing else. pkg/projectscan owns the codes for the account roster, the
+// project lists, storage and the output caps, and this file adds the ones for what the lock file
+// parser finds. The codes for conditions other tables report too keep their names.
+const (
+	warnLockMalformed          warnCode = "bazel_lockfile_malformed"
+	warnLockVersionUnsupported warnCode = "bazel_lockfile_version_unsupported"
+	warnValuesDropped          warnCode = "values_dropped"
+	warnEntriesTruncated       warnCode = "entries_truncated"
+)
+
+// warnSentences has the one sentence each code renders as: the scan's, worded for modules, and
+// this table's own.
+var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
+	Row:     "module row",
+	Rows:    "module rows",
+	Items:   "modules",
+	File:    "lock file",
+	Files:   "lock files",
+	Sources: "MODULE.bazel.lock",
+	Unread:  "its lock file lists no modules or was not read",
+}, map[warnCode]string{
+	warnLockMalformed: "this MODULE.bazel.lock is not a JSON object whose lockFileVersion Bazel " +
+		"reads as an integer, or has a registry file hash or yanked version Bazel refuses, so " +
+		"none of its modules are listed",
+	warnLockVersionUnsupported: "this MODULE.bazel.lock has a lockFileVersion other than 11 " +
+		"to 28, the versions Bazel 7.2.0 to 10 write, so none of its modules are listed",
+	warnValuesDropped: "registry file hashes or yanked versions in this lock file have a URL, " +
+		"module name, version or hash outside the form this table reads, so those entries or " +
+		"values are not reported",
+	warnEntriesTruncated: "this lock file lists more module versions than this scan reads, so " +
+		"module versions past the limit are not listed",
+})

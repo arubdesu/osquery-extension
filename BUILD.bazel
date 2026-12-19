@@ -40,6 +40,7 @@ go_library(
         "//pkg/utils",
         "//tables/alt_system_info",
         "//tables/authdb",
+        "//tables/bazel_modules",
         "//tables/build_wrappers",
         "//tables/chromeuserprofiles",
         "//tables/crowdstrike_falcon",
