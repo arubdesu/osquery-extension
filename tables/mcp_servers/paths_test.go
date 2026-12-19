@@ -338,7 +338,18 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"url IPv4 inner part negative", `{"url":"http://1.-2.3.4"}`, ""},
 		{"url IPv4 part negative zero", `{"url":"http://-0.0.0.1"}`, ""},
 		{"nested url IPv4 part negative", `{"transport":{"type":"sse","url":"http://-1.0.0.1"}}`, ""},
-		{"url with a space", `{"url":" https://example.test/mcp"}`, ""},
+		// zod 4.3.6's url() trims the value before the WHATWG URL constructor reads it, so both
+		// readers load a url with leading or trailing whitespace. A flat one is counted, not
+		// listed, and a nested one is counted as any accepted nested entry.
+		{"url with a leading space", `{"url":" https://example.test/mcp"}`, "counted"},
+		{"url with a trailing newline and a type", `{"type":"streamableHttp","url":"https://example.test/mcp\n"}`, "counted"},
+		{"url with a leading space and transportType http", `{"transportType":"http","url":" https://example.test/mcp"}`, "counted"},
+		{"url with an inner space", `{"url":"https://example .test/mcp"}`, ""},
+		{"url with a leading no-break space", `{"url":"\u00a0https://example.test/mcp"}`, "counted"},
+		{"url with a trailing next line", `{"url":"https://example.test/mcp\u0085"}`, ""},
+		{"url that is only spaces", `{"url":"  "}`, ""},
+		{"nested url with a leading space", `{"transport":{"type":"sse","url":" https://example.test/mcp"}}`, "counted"},
+		{"oauth redirectUrl with a trailing space", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"http://127.0.0.1:1456/callback "}}`, "sse"},
 		{"nested url not a url", `{"transport":{"type":"sse","url":"sse"}}`, ""},
 		{"url with an IPv4 host and port", `{"url":"http://127.0.0.1:8080/mcp"}`, "sse"},
 		{"url with a single-label host", `{"type":"streamableHttp","url":"http://localhost/mcp"}`, "http"},

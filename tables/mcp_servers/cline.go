@@ -86,7 +86,8 @@ func extractClineSettings(data []byte) ([]Server, error) {
 //     and no command: transport sse when the type is absent, because both readers try the sse
 //     form first, and otherwise the declared one. A command string beside a typed url, empty or
 //     not, is ignored: the stdio form of both readers refuses the type, the extension's url forms
-//     declare command as an optional string and the CLI's drop it.
+//     declare command as an optional string and the CLI's drop it. A url with leading or
+//     trailing whitespace that both readers trim is accepted and not listed.
 //
 // An entry in the nested transport form that both readers accept is accepted and not listed, so
 // the caller counts it. An entry whose transport both readers' nested form refuses, such as a
@@ -170,8 +171,14 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 		if legacyDecides && legacy != "sse" {
 			return rawServerEntry{}, false, legacy != "stdio"
 		}
+		if clineURLTrimmed(url) {
+			return rawServerEntry{}, false, true
+		}
 		out.URL, out.Type = url, "sse"
 	case hasURL && clineURLAccepted(url) && typ == "streamableHttp":
+		if clineURLTrimmed(url) {
+			return rawServerEntry{}, false, true
+		}
 		out.URL, out.Type = url, "streamableHttp"
 	case hasCommand && command == "" && !hasType && hasURL && clineURLAccepted(url):
 		// The extension's forms take an empty command, the CLI's stdio form refuses it and its url
@@ -400,15 +407,29 @@ func clineStringMap(keys map[string]json.RawMessage, key string) (map[string]str
 	return out, true
 }
 
+// clineURLSpace is what JavaScript's String.prototype.trim removes, which zod 4.3.6's url() check
+// removes before parsing: the ECMAScript WhiteSpace (tab, vertical tab, form feed, U+FEFF and the
+// Unicode Zs space separators) and LineTerminator (line feed, carriage return, U+2028 and U+2029)
+// characters.
+const clineURLSpace = "\t\v\f\ufeff \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006" +
+	"\u2007\u2008\u2009\u200a\u202f\u205f\u3000\n\r\u2028\u2029"
+
+// clineURLTrimmed reports whether a url starts or ends with a character in clineURLSpace.
+func clineURLTrimmed(raw string) bool {
+	return raw != strings.Trim(raw, clineURLSpace)
+}
+
 // clineURLAccepted reports whether a url is in a small form that both readers' z.string().url()
 // accepts. In zod 4.3.6, which both pin, that check trims the value and passes it to the WHATWG
-// URL constructor, whose parser differs from net/url's. So only this form is accepted: ASCII
-// with no whitespace, control character or backslash; scheme http or https followed by ://; no
+// URL constructor, whose parser differs from net/url's. So the value is checked after removing
+// the leading and trailing characters in clineURLSpace, and only this form is accepted: ASCII
+// with no other whitespace, control character or backslash; scheme http or https followed by ://; no
 // user info; a host with no percent escape, of dot-separated labels of ASCII letters, digits and
 // hyphens, none empty and none starting with xn-- (which the WHATWG parser decodes as punycode);
 // a host whose last label starts with a digit only as a dotted quad both read as IPv4; and a
 // port, if any, of at most 65535. Every other url makes the entry one the table does not confirm.
 func clineURLAccepted(raw string) bool {
+	raw = strings.Trim(raw, clineURLSpace)
 	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool {
 		return r <= ' ' || r >= 0x7f || r == '\\'
 	}) {
