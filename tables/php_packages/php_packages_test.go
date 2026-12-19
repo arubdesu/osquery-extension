@@ -254,6 +254,7 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 		"an unknown home undecided":              {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
 		"a home list Composer stops on":          {`{"config":{"allow-plugins":["other/pkg"]}}`, allowInstallers, ""},
 		"a home integer key Composer stops on":   {`{"config":{"allow-plugins":{"0":true}}}`, allowInstallers, ""},
+		"a home list is no settings":             {`[{"config":{"allow-plugins":false}}]`, allowInstallers, "1"},
 		"package-versions-deprecated unset":      {"", `{}`, "0"},
 		"package-versions-deprecated allowed":    {"", `{"config":{"allow-plugins":{"composer/*":true}}}`, "1"},
 		"package-versions-deprecated unknown":    {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},

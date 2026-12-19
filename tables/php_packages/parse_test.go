@@ -168,8 +168,13 @@ func TestReadSettings(t *testing.T) {
 			t.Errorf("readSettings(%s) = %+v, want %+v", document, got, want)
 		}
 	}
-	if got := readSettings([]byte(`[]`), false); !got.unparsed {
-		t.Errorf("a list is %+v, want unparsed", got)
+	for _, list := range []string{`[]`, `[{"config":{"lock":false}}]`} {
+		if got := readSettings([]byte(list), false); !reflect.DeepEqual(got, settingsLayer{}) {
+			t.Errorf("a config.json list %s is %+v, want no settings", list, got)
+		}
+		if got := readSettings([]byte(list), true); !got.unparsed {
+			t.Errorf("a composer.json list %s is %+v, want unparsed", list, got)
+		}
 	}
 	refused := settingsLayer{allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
 		prefer: preferLayer{state: layerUnknown}, refused: true}

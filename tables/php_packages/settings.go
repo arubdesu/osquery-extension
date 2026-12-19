@@ -164,6 +164,11 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 			prefer: preferLayer{state: layerUnknown}, unparsed: true, opaque: true}
 	}
 	trimmed := data[jsonSpace(data, 0):]
+	if !manifest && len(trimmed) > 0 && trimmed[0] == '[' {
+		// A list decodes to an array with no `config` key, which Config::merge reads as no
+		// settings after Factory::createConfig warns about the schema (Factory.php:189-190).
+		return settingsLayer{}
+	}
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		// A top-level value that is not an object is outside the schema, and Config::merge,
 		// which takes an array, throws on a scalar.
