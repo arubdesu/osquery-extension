@@ -147,9 +147,14 @@ func (parser *poetryMarkerParser) skip() {
 }
 
 // marker reads the whole text with a count of open parentheses rather than recursion, as the
-// grammar keeps no other state, so a deep nesting costs no stack.
+// grammar keeps no other state, so a deep nesting costs no stack. It also counts the clauses and
+// terms `union`, which `_compact_markers` calls on the whole marker, builds from products
+// (poetryExpansionCap).
 func (parser *poetryMarkerParser) marker() bool {
 	depth := 0
+	// One group for each open parenthesis up to poetryMarkerDepth, past which the marker is
+	// already unchecked and nothing more is estimated.
+	groups := []poetryMarkerGroup{{}}
 	for {
 		// An atom: any number of `(`, then an item.
 		parser.skip()
@@ -157,11 +162,16 @@ func (parser *poetryMarkerParser) marker() bool {
 			parser.pos++
 			if depth++; depth > poetryMarkerDepth {
 				parser.unchecked = true
+			} else {
+				groups = append(groups, poetryMarkerGroup{})
 			}
 			parser.skip()
 		}
 		if !parser.item() {
 			return false
+		}
+		if depth <= poetryMarkerDepth && groups[len(groups)-1].atom(poetryForms{1, 1}) {
+			parser.unchecked = true
 		}
 		// After an atom: any number of `)` closing open ones, then `and`, `or` or the end.
 		for {
@@ -170,6 +180,11 @@ func (parser *poetryMarkerParser) marker() bool {
 				break
 			}
 			parser.pos++
+			if depth <= poetryMarkerDepth {
+				closed, expanded := groups[len(groups)-1].end()
+				groups = groups[:len(groups)-1]
+				parser.unchecked = parser.unchecked || expanded || groups[len(groups)-1].atom(closed)
+			}
 			depth--
 		}
 		rest := parser.text[parser.pos:]
@@ -178,10 +193,81 @@ func (parser *poetryMarkerParser) marker() bool {
 			parser.pos += 3
 		case strings.HasPrefix(rest, "or"):
 			parser.pos += 2
+			if depth <= poetryMarkerDepth && groups[len(groups)-1].or() {
+				parser.unchecked = true
+			}
 		default:
+			if _, expanded := groups[0].end(); depth == 0 && rest == "" && expanded {
+				parser.unchecked = true
+			}
 			return depth == 0 && rest == ""
 		}
 	}
+}
+
+// poetryExpansionCap is the most clauses or terms this table lets poetry-core's `union` build
+// from a product for a marker before it is unchecked. `union` builds the conjunctive normal form
+// with `cnf`, which takes the product of the conjunctions of each `or` (`_unique_product`), and
+// when that is a conjunction, the disjunctive normal form with `dnf`, which takes the product of
+// the disjunctions of each `and`, each before it simplifies anything, so a marker such as
+// `a1 and b1 or a2 and b2 or ...` or `(a1 or b1) and (a2 or b2) and ...` takes time exponential
+// in its length. A product with a count of one, such as a long conjunction beside one comparison,
+// is linear, so only a product of two counts of two or more is checked against the cap. The
+// largest marker in poetry-core 2.5.0's own tests builds 180 clauses and 864 terms. This counts
+// the forms of the marker as written, not of what `cnf` returns, which `dnf` reads after
+// `MultiMarker.of` and `MarkerUnion.of` simplify it, as this table does not port those.
+const poetryExpansionCap = 1 << 12
+
+// poetryForms are the clause count of a marker's conjunctive normal form and the term count of
+// its disjunctive normal form, each up to poetryExpansionCap and one more.
+type poetryForms struct{ clauses, terms int }
+
+// poetryMarkerGroup is one parenthesized marker being read: the forms of the `or` branches read
+// and of the conjunction being read.
+type poetryMarkerGroup struct {
+	branches, conjunction poetryForms
+	inBranches, inConj    bool
+}
+
+// poetryProduct multiplies two counts, up to poetryExpansionCap and one more, and reports whether
+// both are two or more and their product is past poetryExpansionCap.
+func poetryProduct(left, right int) (product int, expanded bool) {
+	product = left * right
+	return min(product, poetryExpansionCap+1), left > 1 && right > 1 && product > poetryExpansionCap
+}
+
+// atom adds an operand to the conjunction being read, and reports whether its terms, each choice
+// of one term from every operand, expand past poetryExpansionCap. Its clauses are those of its
+// operands.
+func (group *poetryMarkerGroup) atom(forms poetryForms) (expanded bool) {
+	if !group.inConj {
+		group.conjunction, group.inConj = forms, true
+		return false
+	}
+	group.conjunction.clauses = min(group.conjunction.clauses+forms.clauses, poetryExpansionCap+1)
+	group.conjunction.terms, expanded = poetryProduct(group.conjunction.terms, forms.terms)
+	return expanded
+}
+
+// or ends the conjunction being read as an `or` branch, and reports whether the clauses, each
+// choice of one clause from every branch, expand past poetryExpansionCap. Its terms are those of
+// its branches.
+func (group *poetryMarkerGroup) or() (expanded bool) {
+	group.inConj = false
+	if !group.inBranches {
+		group.branches, group.inBranches = group.conjunction, true
+		return false
+	}
+	group.branches.terms = min(group.branches.terms+group.conjunction.terms, poetryExpansionCap+1)
+	group.branches.clauses, expanded = poetryProduct(group.branches.clauses,
+		group.conjunction.clauses)
+	return expanded
+}
+
+// end returns the forms of the whole group, and whether its last branch expands them.
+func (group *poetryMarkerGroup) end() (forms poetryForms, expanded bool) {
+	expanded = group.or()
+	return group.branches, expanded
 }
 
 // poetryMarkerNames are MARKER_NAME's strings, and poetryMarkerOperators MARKER_OP's, each tried

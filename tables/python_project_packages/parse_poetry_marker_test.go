@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -304,4 +305,35 @@ func TestPoetryMarkerIsBounded(t *testing.T) {
 		t.Errorf("a value with a line feed after white space was read")
 	}
 	checkElapsed(t, "the markers", start)
+}
+
+// TestPoetryMarkerExpansion: poetry-core's `union` builds the product of the conjunctions of each
+// `or` with `cnf`, and of the disjunctions of each `and` with `dnf`, before it simplifies, so a
+// marker whose clauses or terms multiply past 4,096 is unchecked, while a long conjunction or
+// disjunction, which builds one form linearly, is read (CodeRabbit).
+func TestPoetryMarkerExpansion(t *testing.T) {
+	join := func(count int, format, separator string) string {
+		var parts []string
+		for index := range count {
+			parts = append(parts, fmt.Sprintf(format, index, index))
+		}
+		return strings.Join(parts, separator)
+	}
+	pair := `os_name == "a%d" and sys_platform == "b%d"`
+	choice := `(os_name == "a%d" or sys_platform == "b%d")`
+	for marker, wantUnchecked := range map[string]bool{
+		join(12, pair, " or "):                                false,
+		join(13, pair, " or "):                                true,
+		join(12, choice, " and "):                             false,
+		join(13, choice, " and "):                             true,
+		"(" + join(13, pair, " or ") + `) and os_name == "x"`: true,
+		strings.TrimSuffix(strings.Repeat(`os_name == "nt" and `, 5000), " and "): false,
+		strings.TrimSuffix(strings.Repeat(`os_name == "nt" or `, 5000), " or "):   false,
+	} {
+		ok, unchecked := poetryMarker(marker)
+		if !ok || unchecked != wantUnchecked {
+			t.Errorf("%.60s (%d bytes): ok %v unchecked %v, want unchecked %v", marker, len(marker),
+				ok, unchecked, wantUnchecked)
+		}
+	}
 }
