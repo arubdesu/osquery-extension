@@ -1723,7 +1723,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		return
 	}
 	version, pinned := strings.CutPrefix(pin, pipenvVersionPin)
-	if !pinned {
+	// gathered.add drops a name or version that fails its check, so that is checked here first.
+	if !pinned || !validName(entry.name) || !validVersion(version) {
 		gathered.drop()
 		return
 	}

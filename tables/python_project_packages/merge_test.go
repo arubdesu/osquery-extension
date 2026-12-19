@@ -3469,9 +3469,16 @@ func TestPipenvMarkerOnDroppedEntry(t *testing.T) {
 		`"markers": "not a marker"`:                                      {1, 0},
 		`"version": "==1.0", "markers": "bad \ud800"`:                    {1, 0},
 		`"file": "https://example.com/x.whl", "markers": "not a marker"`: {0, 1},
+		// A name or version that fails its check drops the entry too (Gemini).
+		`"version": "==bad version", "markers": "not a marker"`:              {1, 0},
+		`"name": "bad name!", "version": "==1.0", "markers": "not a marker"`: {1, 0},
 	} {
+		name := "foo"
+		if strings.HasPrefix(fields, `"name": "bad name!", `) {
+			name, fields = "bad name!", strings.TrimPrefix(fields, `"name": "bad name!", `)
+		}
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
-			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"foo": {` + fields + `}}}`))
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"` + name + `": {` + fields + `}}}`))
 		if result.Malformed || len(result.Entries) != 0 || result.Dropped != want.dropped ||
 			result.Unchecked != want.unchecked {
 			t.Errorf("%s: %+v, want %d dropped and %d unchecked", fields, result, want.dropped, want.unchecked)
