@@ -309,9 +309,17 @@ func TestManifestNameUnchecked(t *testing.T) {
 	if len(packages) != 1 || packages[0]["name"] != "ripgrep" || packages[0]["scan_complete"] != "0" {
 		t.Fatalf("package rows = %v", packages)
 	}
-	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") ||
-		!strings.Contains(joined, "has not established that Nix accepts") {
-		t.Errorf("warnings = %s", joined)
+	named := 0
+	for _, warning := range warnings(rows) {
+		if strings.Contains(warning, "has not established that Nix accepts") {
+			named++
+			if !strings.Contains(warning, "[count=1]") {
+				t.Errorf("name warning = %s, want [count=1]", warning)
+			}
+		}
+	}
+	if named != 1 {
+		t.Errorf("%d name warnings in %q, want 1", named, warnings(rows))
 	}
 }
 
