@@ -64,9 +64,12 @@ type composerHome struct {
 	// with finding saying why.
 	exists, unread bool
 	finding        projectscan.Warning
-	// config is config.json's layer, configFinding the finding about it, if any.
+	// config is config.json's layer, configFinding the finding about it, if any, and
+	// configUnknown the settings config.json itself left unknown, before an auth.json made config
+	// opaque, which the finding is reported beside.
 	config        settingsLayer
 	configFinding *projectscan.Warning
+	configUnknown settingMask
 	// manifest is composer.json's layer, manifestPresent set when the file is there.
 	manifest        settingsLayer
 	manifestPresent bool
@@ -372,7 +375,7 @@ func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding, []scopedF
 	case dir.unread:
 		return opaqueLayer, []scopedFinding{{dir.finding, opaqueLayer.unknownSettings()}}, nil
 	case dir.configFinding != nil:
-		findings = []scopedFinding{{*dir.configFinding, dir.config.unknownSettings()}}
+		findings = []scopedFinding{{*dir.configFinding, dir.configUnknown}}
 	}
 	manifest := dir.manifest
 	global := mergeSettings(dir.config, homeConfigFile, manifest, manifestFile)
@@ -423,7 +426,7 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 		}
 		layer, present, finding := readSettingsFile(home, owner, storage, rel, file)
 		if file == homeConfigFile {
-			dir.config, dir.configFinding = layer, finding
+			dir.config, dir.configFinding, dir.configUnknown = layer, finding, layer.unknownSettings()
 		} else {
 			dir.manifest, dir.manifestPresent, dir.manifestFinding = layer, present, finding
 		}
@@ -553,7 +556,7 @@ func globalSettings(report *reporter, dir composerHome, undecided bool,
 	manifestReported, configReported := reported.manifest, reported.config
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
 	if dir.configFinding != nil && !configReported {
-		report.note(homeConfigFile, *dir.configFinding, dir.config.unknownSettings())
+		report.note(homeConfigFile, *dir.configFinding, dir.configUnknown)
 	}
 	if dir.auth {
 		// Blaming config.json, which the opaque layer names, blames auth.json.

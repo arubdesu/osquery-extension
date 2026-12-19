@@ -671,6 +671,26 @@ func TestAHomeAuthJSONLeavesTheHomeSettingsUnknown(t *testing.T) {
 	}
 }
 
+// TestAHomeAuthJSONDoesNotWidenAConfigFinding: a home config.json finding about allow-plugins is
+// not reported beside a lock file a present auth.json left incomplete, as auth.json's own finding
+// names why.
+func TestAHomeAuthJSONDoesNotWidenAConfigFinding(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{
+		manifestFile: `{"config":{"vendor-dir":"vendor","allow-plugins":true}}`,
+		lockFile:     lockWith(monologEntry)})
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile),
+		`{"config":{"allow-plugins":{"other/*":"yes"}}}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, authFile), `{}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0" {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, homeConfigFile, warnSettingsUnusable) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the
