@@ -74,6 +74,32 @@ var unknownLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
 var opaqueLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
 	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown}, opaque: true}
 
+// settingMask names a set of the settings, so a finding about a settings file is reported only
+// beside a value it left unknown.
+type settingMask uint8
+
+// The settings a settingMask names.
+const (
+	settingVendor settingMask = 1 << iota
+	settingAllow
+	settingLock
+)
+
+// unknownSettings names the settings the layer leaves unknown.
+func (layer settingsLayer) unknownSettings() settingMask {
+	var mask settingMask
+	if layer.vendor.state == layerUnknown {
+		mask |= settingVendor
+	}
+	if layer.allow.state == layerUnknown {
+		mask |= settingAllow
+	}
+	if layer.lock.state == layerUnknown {
+		mask |= settingLock
+	}
+	return mask
+}
+
 // unusable reports whether a file that was read left a value unknown, which
 // php_settings_unusable reports.
 func (layer settingsLayer) unusable() bool {

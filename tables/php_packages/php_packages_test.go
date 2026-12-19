@@ -852,9 +852,10 @@ func TestAnUndecidedHomeKeepsTheSettingsThatAgree(t *testing.T) {
 	}
 }
 
-// TestAnUndecidedHomeReportsEachFinding: the undecided home and each home's own finding about its
-// config.json are all reported, so an allow-plugins both homes leave unusable is named even when
-// vendor-dir differs between them, and two homes' different findings are both kept.
+// TestAnUndecidedHomeReportsEachFinding: each home's own finding about its config.json is
+// reported, so an allow-plugins both homes leave unusable is named, and the vendor-dir that differs
+// between them, which the project sets, does not add php_composer_home_undecided. Two homes'
+// different findings are both kept.
 func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one Composer home")
@@ -867,7 +868,7 @@ func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
 		`{"config":{"vendor-dir":"b","allow-plugins":["bad"]}}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) ||
-		!hasWarning(rows, homeConfigFile, warnHomeUndecided) {
+		hasWarning(rows, homeConfigFile, warnHomeUndecided) {
 		t.Errorf("differing vendor-dir: warnings = %v", warnings(rows))
 	}
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{`)
@@ -882,6 +883,28 @@ func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
 	}
 	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || blamed != 2 {
 		t.Errorf("two findings: warnings = %v", warnings(rows))
+	}
+}
+
+// TestAnUndecidedHomeBlamesOnlyTheSettingAFindingLeftUnknown: a home config.json whose lock is
+// unusable is not reported beside a plugin_allowed the two homes' differing allow-plugins left
+// unknown, when the project sets its own lock.
+func TestAnUndecidedHomeBlamesOnlyTheSettingAFindingLeftUnknown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"lock":true}}`,
+		lockFile: lockWith(installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
+		`{"config":{"allow-plugins":true,"lock":"bad"}}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile),
+		`{"config":{"allow-plugins":false,"lock":true}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" {
+		t.Errorf("packages = %v", got)
+	}
+	if hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, homeConfigFile, warnHomeUndecided) {
+		t.Errorf("warnings = %v", warnings(rows))
 	}
 }
 

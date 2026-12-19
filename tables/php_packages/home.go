@@ -74,14 +74,21 @@ type homeState struct {
 	// the conventional one in the profile, and undecided when which of two directories Composer uses is not known.
 	undetermined, undecided bool
 	// layer is the home's config.json as every project of the account reads it, and findings the
-	// rows to report about it, beside a project's rows, when it made a value unknown.
+	// rows to report about it, beside a project's rows, when it made a value one names unknown.
 	layer    settingsLayer
-	findings []projectscan.Warning
+	findings []scopedFinding
 	// manifestReported names, by rel, each Composer home a project's scan, under the project_path
 	// homeRows uses, reported its composer.json was not read or unusable, and configReported each
 	// one whose config.json findings a project's rows reported there, so a finding is not reported
 	// twice.
 	manifestReported, configReported map[string]bool
+}
+
+// scopedFinding is a finding about a settings file and the settings it left unknown, the only
+// ones it is reported beside.
+type scopedFinding struct {
+	warning  projectscan.Warning
+	settings settingMask
 }
 
 // markReported records in reported, made on first use, that the Composer home rel had a finding
@@ -155,7 +162,8 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		if !ok || redirected {
 			state.undetermined = true
 			state.layer = opaqueLayer
-			state.findings = []projectscan.Warning{{Code: warnHomeUndetermined}}
+			state.findings = []scopedFinding{{projectscan.Warning{Code: warnHomeUndetermined},
+				opaqueLayer.unknownSettings()}}
 			return state
 		}
 		candidates = []string{windowsComposerDir}
@@ -196,12 +204,13 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		state.undecided = true
 		xdgLayer, xdgFindings := projectLayerOf(xdg)
 		dotLayer, dotFindings := projectLayerOf(dot)
-		var agree bool
-		state.layer, agree = agreeingLayer(xdgLayer, dotLayer)
-		// A setting that differs is unknown because of the undecided home, and one that agrees
-		// can still be unknown because of either home's own finding, so each is kept.
-		if !agree {
-			state.findings = []projectscan.Warning{{Code: warnHomeUndecided}}
+		var differ settingMask
+		state.layer, differ = agreeingLayer(xdgLayer, dotLayer)
+		// A setting that differs is unknown because of the undecided home, and any setting can
+		// still be unknown because of either home's own finding, so each is kept with the
+		// settings it left unknown.
+		if differ != 0 {
+			state.findings = []scopedFinding{{projectscan.Warning{Code: warnHomeUndecided}, differ}}
 		}
 		state.findings = append(state.findings, xdgFindings...)
 		state.findings = append(state.findings, dotFindings...)
@@ -212,8 +221,8 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 // agreeingLayer is the config.json layer the projects merge when either of two Composer homes may
 // be the one Composer uses: each setting whose effective value is the same in both, with an unset
 // value read as Composer's default (`vendor`, an empty allow-plugins, which merges as an unset one
-// does, and a lock of true), and unknown where they differ. agree is false when a setting differs.
-func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool) {
+// does, and a lock of true), and unknown where they differ. differ names the settings that differ.
+func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ settingMask) {
 	defaultVendor := vendorLayer{state: layerSet, value: "vendor"}
 	effectiveVendor := func(vendor vendorLayer) vendorLayer {
 		if vendor.state == layerUnset {
@@ -227,12 +236,11 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool
 		}
 		return allow
 	}
-	agree = true
 	// Either home may be the one Composer uses, so one it may stop at makes the layer opaque.
 	layer.opaque = first.opaque || second.opaque
 	layer.vendor = effectiveVendor(first.vendor)
 	if layer.vendor != effectiveVendor(second.vendor) {
-		layer.vendor, agree = vendorLayer{state: layerUnknown}, false
+		layer.vendor, differ = vendorLayer{state: layerUnknown}, differ|settingVendor
 	}
 	effectiveLock := func(lock lockLayer) lockLayer {
 		if lock.state == layerUnset {
@@ -242,25 +250,26 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool
 	}
 	layer.lock = effectiveLock(first.lock)
 	if layer.lock != effectiveLock(second.lock) {
-		layer.lock, agree = lockLayer{state: layerUnknown}, false
+		layer.lock, differ = lockLayer{state: layerUnknown}, differ|settingLock
 	}
 	firstAllow, secondAllow := effectiveAllow(first.allow), effectiveAllow(second.allow)
 	layer.allow = firstAllow
 	if firstAllow.state != secondAllow.state || firstAllow.isBoolean != secondAllow.isBoolean ||
 		firstAllow.boolean != secondAllow.boolean || !slices.Equal(firstAllow.rules, secondAllow.rules) {
-		layer.allow, agree = allowLayer{state: layerUnknown}, false
+		layer.allow, differ = allowLayer{state: layerUnknown}, differ|settingAllow
 	}
-	return layer, agree
+	return layer, differ
 }
 
 // projectLayerOf is the config.json layer a Composer home gives the projects, and the findings
-// to report when it makes a value unknown. A directory that is absent gives Composer's defaults.
-func projectLayerOf(dir composerHome) (settingsLayer, []projectscan.Warning) {
+// to report when it makes a value unknown, each with the settings it left unknown. A directory
+// that is absent gives Composer's defaults.
+func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding) {
 	switch {
 	case dir.unread:
-		return opaqueLayer, []projectscan.Warning{dir.finding}
+		return opaqueLayer, []scopedFinding{{dir.finding, opaqueLayer.unknownSettings()}}
 	case dir.configFinding != nil:
-		return dir.config, []projectscan.Warning{*dir.configFinding}
+		return dir.config, []scopedFinding{{*dir.configFinding, dir.config.unknownSettings()}}
 	}
 	return dir.config, nil
 }
@@ -406,10 +415,10 @@ func globalSettings(report *reporter, dir composerHome, undecided, manifestRepor
 	configReported bool) (merged, allowLayer) {
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
 	if dir.configFinding != nil && !configReported {
-		report.note(homeConfigFile, *dir.configFinding)
+		report.note(homeConfigFile, *dir.configFinding, dir.config.unknownSettings())
 	}
 	if dir.manifestFinding != nil && !manifestReported {
-		report.note(manifestFile, *dir.manifestFinding)
+		report.note(manifestFile, *dir.manifestFinding, dir.manifest.unknownSettings())
 	}
 	allow := settings.allow
 	if !dir.manifestPresent {

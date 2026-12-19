@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path/filepath"
-	"slices"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -124,14 +123,15 @@ func projectRows(states homeStates,
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		report := newReporter("")
 		for _, finding := range state.findings {
-			report.note(homeConfigFile, finding)
+			report.note(homeConfigFile, finding.warning, finding.settings)
 		}
 		project := settingsLayer{}
 		switch {
 		case manifest.Present:
 			project = manifest.Settings
 			if project.unusable() {
-				report.note(manifestFile, projectscan.Warning{Code: warnSettingsUnusable})
+				report.note(manifestFile, projectscan.Warning{Code: warnSettingsUnusable},
+					project.unknownSettings())
 			}
 		case manifest.Noted:
 			// The scan reported why composer.json was not read.
@@ -157,7 +157,7 @@ func projectRows(states homeStates,
 				report.rows = append(report.rows, row{SourceFile: lockFile,
 					Warning: projectscan.Warning{Code: warnLockfileDisabled}})
 			case lockUnknown:
-				report.blame(settings.lockFrom)
+				report.blame(settings.lockFrom, settingLock)
 			}
 		}
 		read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
@@ -211,42 +211,60 @@ func projectRows(states homeStates,
 	}
 }
 
-// reporter gathers the rows of one project or Composer home, and reports a settings file's
-// findings once, beside the first value they made unknown.
+// reporter gathers the rows of one project or Composer home, and reports each finding about a
+// settings file once, beside the first value of the settings it names that it made unknown.
 type reporter struct {
 	// path is the ProjectPath of a Composer home's rows, and empty for a project's, which the
 	// scan sets.
 	path             string
 	rows             []row
-	settingsFindings map[string][]projectscan.Warning
-	reported         map[string]bool
+	settingsFindings map[string][]notedFinding
+	// reported names each settings file with a finding reported.
+	reported map[string]bool
+}
+
+// notedFinding is a finding about a settings file, the settings it left unknown, and whether it
+// was reported.
+type notedFinding struct {
+	scopedFinding
+	reported bool
 }
 
 // newReporter returns a reporter for rows with the ProjectPath path.
 func newReporter(path string) *reporter {
-	return &reporter{path: path, settingsFindings: map[string][]projectscan.Warning{},
+	return &reporter{path: path, settingsFindings: map[string][]notedFinding{},
 		reported: map[string]bool{}}
 }
 
-// note records a finding about a settings file, once, for blame to report. A file can have more
-// than one, such as a config.json from each of two Composer homes.
-func (report *reporter) note(file string, finding projectscan.Warning) {
-	if !slices.Contains(report.settingsFindings[file], finding) {
-		report.settingsFindings[file] = append(report.settingsFindings[file], finding)
+// note records a finding about a settings file and the settings it left unknown, once, for blame
+// to report. A file can have more than one, such as a config.json from each of two Composer homes.
+func (report *reporter) note(file string, finding projectscan.Warning, settings settingMask) {
+	findings := report.settingsFindings[file]
+	for index := range findings {
+		if findings[index].warning == finding {
+			findings[index].settings |= settings
+			return
+		}
 	}
+	report.settingsFindings[file] = append(findings,
+		notedFinding{scopedFinding: scopedFinding{finding, settings}})
 }
 
-// blame reports the findings about the settings file that made a value unknown, once. A file
-// with no finding of its own, such as a composer.json the scan already reported, adds no row.
-func (report *reporter) blame(file string) {
-	findings := report.settingsFindings[file]
-	if file == "" || len(findings) == 0 || report.reported[file] {
+// blame reports the findings about the settings file that made a value of setting unknown, each
+// once. A file with no such finding, such as a composer.json the scan already reported, adds no
+// row.
+func (report *reporter) blame(file string, setting settingMask) {
+	if file == "" {
 		return
 	}
-	report.reported[file] = true
-	for _, finding := range findings {
+	findings := report.settingsFindings[file]
+	for index := range findings {
+		if findings[index].reported || findings[index].settings&setting == 0 {
+			continue
+		}
+		findings[index].reported, report.reported[file] = true, true
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: file,
-			Warning: finding})
+			Warning: findings[index].warning})
 	}
 }
 
@@ -269,7 +287,7 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 		switch {
 		case unknown:
 			dropped++
-			report.blame(settings.allowFrom)
+			report.blame(settings.allowFrom, settingAllow)
 		case settings.withheld:
 			// php_composer_home_undecided reports why.
 			entry.PluginAllowed = ""
@@ -308,7 +326,7 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 		Warning: projectscan.Warning{Code: warnVendorDirUnread}}
 	if settings.vendor.state == layerUnknown {
 		report.rows = append(report.rows, unread)
-		report.blame(settings.vendorFrom)
+		report.blame(settings.vendorFrom, settingVendor)
 		return
 	}
 	rel, ok := vendorDirRel(settings.vendor.value)
