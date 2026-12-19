@@ -87,6 +87,10 @@ type Value struct {
 	// Conflicting is set when the key appears more than once and its values differ, or are
 	// dictionaries or arrays, which this package does not compare.
 	Conflicting bool
+	// Repeated is set when the key appears more than once, with any values. CoreFoundation's
+	// parseDictTag keeps the last value, so a caller that reads a form written with each key once
+	// can refuse a repeat.
+	Repeated bool
 }
 
 // Date returns a date value as a time in UTC. It reports false for a value of another kind, and
@@ -368,6 +372,7 @@ func (ps *parser) dictionary(start tag, depth int, found *Dictionary) error {
 		if previous, seen := found.Values[key]; seen {
 			value.Conflicting = previous.Conflicting || previous.Kind != value.Kind ||
 				previous.Text != value.Text || value.Kind == "dict" || value.Kind == "array"
+			value.Repeated = true
 		}
 		found.Values[key] = value
 	}

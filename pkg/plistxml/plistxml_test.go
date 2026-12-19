@@ -243,7 +243,8 @@ var binaryPlist = []byte{
 }
 
 // TestInfoPlistKeys: only the top dictionary's keys are read, a key recorded twice with
-// different values or kinds is conflicting, and recorded twice with one value is not.
+// different values or kinds is conflicting, recorded twice with one value is not, and a key
+// recorded twice is repeated either way.
 func TestInfoPlistKeys(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		dict  string
@@ -253,15 +254,16 @@ func TestInfoPlistKeys(t *testing.T) {
 		"twice with different values": {`<key>CFBundleIdentifier</key><string>com.first.jdk</string>` +
 			`<key>CFBundleIdentifier</key><string>com.second.jdk</string>`,
 			map[string]Value{"CFBundleIdentifier": {Kind: "string", Text: "com.second.jdk",
-				Conflicting: true}}, 0},
+				Conflicting: true, Repeated: true}}, 0},
 		"twice with different kinds": {`<key>CFBundleVersion</key><string>13</string>` +
 			`<key>CFBundleVersion</key><integer>13</integer>`,
-			map[string]Value{"CFBundleVersion": {Kind: "integer", Text: "13", Conflicting: true}}, 0},
+			map[string]Value{"CFBundleVersion": {Kind: "integer", Text: "13", Conflicting: true,
+				Repeated: true}}, 0},
 		"a dictionary twice": {`<key>CFBundleVersion</key><dict/><key>CFBundleVersion</key><dict/>`,
-			map[string]Value{"CFBundleVersion": {Kind: "dict", Conflicting: true}}, 0},
+			map[string]Value{"CFBundleVersion": {Kind: "dict", Conflicting: true, Repeated: true}}, 0},
 		"twice with one value": {`<key>CFBundleVersion</key><string>13</string>` +
 			`<key>CFBundleVersion</key><string>13</string>`,
-			map[string]Value{"CFBundleVersion": version13}, 0},
+			map[string]Value{"CFBundleVersion": {Kind: "string", Text: "13", Repeated: true}}, 0},
 		"a key in a nested dictionary": {`<key>JavaVM</key><dict><key>CFBundleIdentifier</key>` +
 			`<string>com.nested</string></dict><!-- a comment --><key>CFBundleVersion</key>` +
 			`<string>1.2</string>`, map[string]Value{"CFBundleVersion": {Kind: "string", Text: "1.2"}}, 1},

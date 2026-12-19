@@ -209,7 +209,7 @@ func resolvedRows(scope projectscan.HomeScope, found record) (rows []row, stoppe
 }
 
 // readRecord reads a project directory's info.plist. ok is set for a record in the form Xcode
-// writes: an XML property list with exactly the two keys LastAccessedDate, a date, and
+// writes: an XML property list with exactly the two keys, each once, LastAccessedDate, a date, and
 // WorkspacePath, a string that is an absolute, clean path ending in .xcodeproj or .xcworkspace,
 // whose directory is inside the home and at most devclients.MaxProjectPathLen bytes, the bound a
 // recorded project's path has. finding is a read failure other than absence. An absent
@@ -227,7 +227,7 @@ func readRecord(scope projectscan.HomeScope, dirRel string) (found record, ok bo
 	dict, outcome := plistxml.Parse(data, keyLastAccessed, keyWorkspacePath)
 	accessed, workspace := dict.Values[keyLastAccessed], dict.Values[keyWorkspacePath]
 	if outcome != plistxml.Read || dict.Other != 0 || len(dict.Values) != 2 ||
-		accessed.Conflicting || workspace.Conflicting || workspace.Kind != "string" {
+		accessed.Repeated || workspace.Repeated || workspace.Kind != "string" {
 		return record{}, false, nil
 	}
 	if _, isDate := accessed.Date(); !isDate {

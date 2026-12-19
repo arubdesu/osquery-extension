@@ -222,6 +222,16 @@ func TestDerivedDataRecordForms(t *testing.T) {
 		"a date out of range": func(_, plist string) string {
 			return strings.Replace(plist, "2026-12-01", "2026-13-01", 1)
 		},
+		"a path written twice with one text": func(_, plist string) string {
+			start := strings.Index(plist, "\t<key>WorkspacePath</key>")
+			end := strings.Index(plist, "</dict>")
+			return plist[:end] + plist[start:end] + plist[end:]
+		},
+		"a date written twice with one text": func(_, plist string) string {
+			start := strings.Index(plist, "\t<key>LastAccessedDate</key>")
+			end := strings.Index(plist, "\t<key>WorkspacePath</key>")
+			return plist[:end] + plist[start:end] + plist[end:]
+		},
 		"a binary property list": func(_, _ string) string { return "bplist00" },
 		"cut short":              func(_, plist string) string { return plist[:len(plist)-20] },
 	} {
