@@ -469,13 +469,33 @@ func resolveContentHashConflict(data []byte) ([]byte, bool) {
 	return replaced, true
 }
 
+// phpFalsyScalar reports whether a JSON scalar decodes to a value PHP's empty() takes as empty:
+// false, a number equal to zero, or the string "" or "0".
+func phpFalsyScalar(raw []byte) bool {
+	switch {
+	case string(raw) == "false":
+		return true
+	case jsonIsString(raw):
+		text, ok := jsonString(raw)
+		return ok && (text == "" || text == "0")
+	case len(raw) > 0 && (raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9'):
+		// A number too small for a float decodes to zero, as PHP's strtod rounds it, so the range
+		// error ParseFloat returns with it is not a refusal.
+		number, _ := strconv.ParseFloat(string(raw), 64)
+		return number == 0
+	}
+	return false
+}
+
 // parseLock reads a composer.lock as Locker::getLockedRepository does at 2.11.4: the top level is
 // an object, `packages` is set, and each entry of `packages` and `packages-dev` is one
 // ArrayLoader::load reads. A file without `packages` is one Composer does not take as a lock file
 // (Locker::isLocked), and one whose first package has no name, as very old Composer 1 files
-// wrote, is one it refuses, so both are malformed. `packages` as an object with members is read by
-// Composer only when one of its keys is 0, and `packages-dev` as anything but a list is merged
-// with array_merge, so both are unsupported. A falsy scalar `packages` is unsupported too.
+// wrote, is one it refuses, so both are malformed. `packages` as an object with members, and
+// `packages-dev` as anything but a list, are merged with array_merge, which renumbers integer keys
+// and appends `packages-dev`, so whether Composer reads them depends on both lists and the run:
+// both are unsupported. A scalar `packages` that PHP's empty() takes as empty is read as no
+// packages by a run without dev requirements, so it is unsupported too.
 func parseLock(data []byte) parseResult {
 	if !phpJSONValid(data) {
 		resolved, found := resolveContentHashConflict(data)
@@ -504,17 +524,13 @@ func parseLock(data []byte) parseResult {
 		return parseResult{Malformed: true}
 	}
 	if !phpArray(packages) {
-		switch string(packages) {
-		case "false", "0", `""`, `"0"`:
+		if phpFalsyScalar(packages) {
 			return parseResult{Unsupported: true}
 		}
 		return parseResult{Malformed: true}
 	}
 	if packages[0] == '{' && !phpEmptyArray(packages) {
-		if lastMember(packages, "0") != nil {
-			return parseResult{Unsupported: true}
-		}
-		return parseResult{Malformed: true}
+		return parseResult{Unsupported: true}
 	}
 	if !jsonNull(packagesDev) && (packagesDev[0] != '[' && !phpEmptyArray(packagesDev)) {
 		return parseResult{Unsupported: true}
