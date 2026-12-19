@@ -29,13 +29,19 @@ func (ctx *cancelAfterChecks) Err() error {
 // TestApprovalSettingsAreNotReadAfterCancellation: a query cancelled after a project's .mcp.json
 // was read opens no further approval settings file and reports the scan as stopped. The servers
 // that file declared are still listed, complete, with the approval the files already read
-// establish: a rejection stands, and an approval is unknown because a file was not read.
+// establish: a rejection stands, and an approval is unknown because a file was not read. Each of
+// the three settings files rejects a different server, so a file read after the cancellation
+// shows as a rejection the test does not expect.
 func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 	home := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(home, "proj", ".mcp.json"),
-		`{"mcpServers":{"srv":{"command":"srv"},"off":{"command":"off"}}}`)
+		`{"mcpServers":{"srv":{"command":"srv"},"off":{"command":"off"},"proj":{"command":"proj"}}}`)
 	testutil.WriteFile(t, filepath.Join(home, claudeSettingsRel),
-		`{"enabledMcpjsonServers":["srv"],"disabledMcpjsonServers":["off"]}`)
+		`{"enabledMcpjsonServers":["srv","proj"],"disabledMcpjsonServers":["off"]}`)
+	testutil.WriteFile(t, filepath.Join(home, "proj", ".claude", "settings.json"),
+		`{"disabledMcpjsonServers":["proj"]}`)
+	testutil.WriteFile(t, filepath.Join(home, "proj", ".claude", "settings.local.json"),
+		`{"disabledMcpjsonServers":["srv"]}`)
 	claude := map[devclients.Origin]struct{}{devclients.OriginClaudeJSON: {}}
 	projects := []projectRef{{Rel: "proj", Abs: filepath.Join(home, "proj"), Origins: claude,
 		TrustDialogAccepted: true, Approval: claudeApproval{Known: true}}}
@@ -50,16 +56,22 @@ func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 		if !stopped {
 			t.Errorf("%d checks passing: stopped = false, want true", passing)
 		}
-		// The user settings file, which rejects off, was read once three checks pass.
-		wantOff := approvalUnknown
+		// The user settings file, which rejects off, was read once three checks pass, and the
+		// project's settings.json, which rejects proj, once four pass. settings.local.json, which
+		// rejects srv, is never read.
+		wantOff, wantProj := approvalUnknown, approvalUnknown
 		if passing >= 3 {
 			wantOff = approvalDisabled
+		}
+		if passing >= 4 {
+			wantProj = approvalDisabled
 		}
 		got := map[string]Server{}
 		for _, row := range rows {
 			got[row.ServerName] = row
 		}
-		for name, want := range map[string]approvalState{"srv": approvalUnknown, "off": wantOff} {
+		for name, want := range map[string]approvalState{"srv": approvalUnknown, "off": wantOff,
+			"proj": wantProj} {
 			row, listed := got[name]
 			if !listed || row.Approval != want || !row.ScanComplete {
 				t.Errorf("%d checks passing: %s listed = %v, approval %q, scan_complete %v; want listed, %q, complete",
@@ -71,21 +83,22 @@ func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 		}
 	}
 
-	// Uncancelled, the same fixture reports srv as enabled, so the test above is about the
-	// cancellation and not the fixture.
+	// Uncancelled, the same fixture reads both project settings files and reports srv and proj as
+	// rejected, so the test above is about the cancellation and not the fixture.
 	rows, stopped := probeProjects(context.Background(), home, ownerID(), fsscan.ClassNone, "alice",
 		time.Now().Add(time.Minute), map[string]struct{}{}, projects, nil)
-	found := false
+	found := 0
 	for _, row := range rows {
-		if row.ServerName == "srv" {
-			found = true
-			if row.Approval != approvalEnabled {
-				t.Errorf("uncancelled srv approval = %q, want %q", row.Approval, approvalEnabled)
+		if row.ServerName == "srv" || row.ServerName == "proj" {
+			found++
+			if row.Approval != approvalDisabled {
+				t.Errorf("uncancelled %s approval = %q, want %q", row.ServerName, row.Approval,
+					approvalDisabled)
 			}
 		}
 	}
-	if stopped || !found {
-		t.Errorf("uncancelled: stopped = %v, srv found = %v; want false and true", stopped, found)
+	if stopped || found != 2 {
+		t.Errorf("uncancelled: stopped = %v, srv and proj found = %d; want false and 2", stopped, found)
 	}
 }
 
