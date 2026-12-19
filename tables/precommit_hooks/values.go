@@ -300,7 +300,10 @@ func repoLocation(raw string) (location, bool) {
 	clean = clean && !strings.Contains(authority, "?")
 	switch kind {
 	case kindFile:
-		// A file URL is a path on this computer, so its host is not reported.
+		// A file URL is a path on this computer, so its host is not reported. git refuses a file
+		// URL with no `/` after the `//`, such as `file://` or `file://host`, as it has no path
+		// (parse_connect_url in connect.c), so the kind is kept and the location counted.
+		clean = clean && strings.Contains(authority, "/")
 		parsed, err := url.Parse(raw)
 		if err != nil {
 			return location{Kind: kind}, false

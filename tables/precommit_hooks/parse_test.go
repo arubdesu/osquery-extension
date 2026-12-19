@@ -662,6 +662,10 @@ func TestRepoLocation(t *testing.T) {
 		{"file:///srv/hooks", kindFile, "", true},
 		{"file://alice:hunter2@localhost/srv/hooks", kindFile, "", false},
 		{"file:///srv/hooks?x", kindFile, "", false},
+		// git refuses a file URL with no path (parse_connect_url in connect.c).
+		{"file://", kindFile, "", false},
+		{"file://localhost", kindFile, "", false},
+		{"file://localhost/srv/hooks", kindFile, "", true},
 		{"/srv/hooks", kindFile, "", true},
 		{"../hooks", kindFile, "", true},
 		{"./hooks:x", kindFile, "", true},
