@@ -155,3 +155,16 @@ func TestParseLockAllocations(t *testing.T) {
 		t.Error("not truncated")
 	}
 }
+
+// TestParseLockModulesComponent: modules is a whole path component, so a host or a directory
+// ending in modules is not read as the registry before it.
+func TestParseLockModulesComponent(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "https://bcr.bazel.buildmodules/foo/1.0/MODULE.bazel": "`+sumA+`",
+    "https://r.example/notmodules/a/1.0/MODULE.bazel": "`+sumA+`",
+    "https://r.example/registry/modules/b/1.0/MODULE.bazel": "`+sumA+`"`, "")))
+	want := []string{"b@1.0 false 0 r.example " + sumA + " "}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 2 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+}

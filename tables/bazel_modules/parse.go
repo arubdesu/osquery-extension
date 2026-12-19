@@ -234,7 +234,9 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 		return
 	}
 	name := rest[nameStart+1:]
-	registry, isModules := strings.CutSuffix(rest[:nameStart+1], "modules/")
+	// IndexRegistry.constructUrl puts a / between the registry and modules, so a registry that
+	// ends in modules, such as a host named so, is not cut short.
+	registry, isModules := strings.CutSuffix(rest[:nameStart+1], "/modules/")
 	if !isModules || registry == "" || !moduleNameRe.MatchString(name) || !validVersion(version) {
 		result.Dropped++
 		return
