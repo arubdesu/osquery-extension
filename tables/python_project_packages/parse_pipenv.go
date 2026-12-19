@@ -259,6 +259,8 @@ func parsePipenv(data []byte) parseResult {
 		groups.values = slices.Clip(groups.values)
 		facts[category] = pipenvCategoryFacts{lossy: pipenvLossy(category), groups: groups}
 	}
+	// Long integers are counted in every listing, as the Pipfile setting does not change them.
+	longIntegers := jsonLongIntegers(data)
 	list := func(mode pipenvListing) parseResult {
 		gathered := newCollector(pipenvSpecText)
 		for _, category := range order {
@@ -273,7 +275,9 @@ func parsePipenv(data []byte) parseResult {
 			}
 		}
 		budget.mark(&gathered.result)
-		return gathered.finish()
+		listing := gathered.finish()
+		listing.Unchecked += longIntegers
+		return listing
 	}
 	result := list(pipenvListOff)
 	if sources.count > 0 {
@@ -284,7 +288,6 @@ func parsePipenv(data []byte) parseResult {
 		unknown := list(pipenvListUnknown)
 		result.SearchUnknown = &unknown
 	}
-	result.Unchecked += jsonLongIntegers(data)
 	result.SyncRefused = repaired
 	return result
 }

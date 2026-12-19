@@ -1685,6 +1685,12 @@ func TestPipenvLongIntegers(t *testing.T) {
 			t.Errorf("%.12s (%d bytes): malformed %v, %d unchecked, %d entries, want %d unchecked",
 				value, len(value), result.Malformed, result.Unchecked, len(result.Entries), want)
 		}
+		// The Pipfile setting does not change what is unchecked, so every listing counts it.
+		if result.SearchAll == nil || result.SearchAll.Unchecked != want ||
+			result.SearchUnknown == nil || result.SearchUnknown.Unchecked != want {
+			t.Errorf("%.12s (%d bytes): search-all or unknown-setting listing, want %d unchecked in each",
+				value, len(value), want)
+		}
 	}
 }
 
