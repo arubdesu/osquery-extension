@@ -46,6 +46,9 @@ type phpEntry struct {
 	// Registrable is set when the entry has what PluginManager::registerPackage needs to load it as
 	// a plugin without stopping, as pluginRegistrable confirms.
 	Registrable bool
+	// LinksUnconfirmed is set on an install record's entry with a link constraint linksConfirmed
+	// does not confirm, which may make Composer refuse the record.
+	LinksUnconfirmed bool
 }
 
 // Listed reports whether the entry describes a package or a composer.phar.
@@ -237,8 +240,10 @@ type packageMembers struct {
 	// for their type.
 	targetDir, bin, autoload, autoloadDev, includePath, phpExt, notificationURL, archive,
 	suggest, keywords []byte
-	// The members registerPackage reads before it loads a plugin.
-	require, extra []byte
+	// The members registerPackage reads before it loads a plugin. require is also one of the
+	// links ArrayLoader::load parses, with requireDev, conflict, provide and replace.
+	require, extra                         []byte
+	requireDev, conflict, provide, replace []byte
 }
 
 // readMembers returns an entry's members, and reports false when it is not an object.
@@ -282,6 +287,14 @@ func readMembers(raw []byte) (packageMembers, bool) {
 			members.require = value
 		case "extra":
 			members.extra = value
+		case "require-dev":
+			members.requireDev = value
+		case "conflict":
+			members.conflict = value
+		case "provide":
+			members.provide = value
+		case "replace":
+			members.replace = value
 		}
 		return true
 	})
@@ -365,6 +378,9 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	}
 	entry = phpEntry{Name: name, Version: version}
 	entry.Registrable = pluginRegistrable(members)
+	if installed {
+		entry.LinksUnconfirmed = !linksConfirmed(members, members.version)
+	}
 	if !jsonNull(members.packageType) {
 		packageType, _ := jsonString(members.packageType)
 		if validType(packageType) {
@@ -534,6 +550,84 @@ func pluginRegistrable(members packageMembers) bool {
 		return false
 	}
 	return jsonIsString(lastMember(members.require, "composer-plugin-api"))
+}
+
+// The link constraint forms linksConfirmed confirms, each one composer/semver 3.6.0's
+// VersionParser::parseConstraints accepts (src/VersionParser.php): alternatives joined by `|` or
+// `||` with at most one space on each side, which it splits first, each one or more atoms joined
+// by one space or by a comma with at most one space after it, which it splits next. An atom is
+// `*`, a version with an optional `^`, `~` or comparison operator, or a version prefix followed by
+// `.*`, each with an optional `@` stability flag, which parseConstraint strips first, or the flag
+// alone, which it reads as `*`. A version is up to four numbers, the first with at most five
+// digits as normalize's classical pattern takes it, an optional `-alpha`, `-beta` or `-RC`
+// modifier with an optional number, and an optional `-dev`, which the caret, tilde and comparison
+// patterns and normalize all take. A `dev-` branch, with an optional `#` reference
+// parseConstraint strips, or a numbered `.x-dev` branch, each with an optional flag, is confirmed
+// only as a whole alternative, so a branch name ending in `as`, after which the atom split does
+// not split, is never joined to another atom.
+const (
+	linkVersion = `[0-9]{1,5}(\.[0-9]{1,9}){0,3}(-(alpha|beta|RC|rc)[0-9]{0,9})?(-dev)?`
+	linkFlag    = `@(stable|RC|beta|alpha|dev)`
+	linkAtom    = `((\*|(>=|<=|>|<|!=|=|\^|~)?` + linkVersion + `|[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.\*)(` +
+		linkFlag + `)?|` + linkFlag + `)`
+	linkBranch = `(dev-[A-Za-z0-9][A-Za-z0-9._/-]*(#[0-9A-Za-z]{1,64})?|` +
+		`[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.x-dev)(` + linkFlag + `)?`
+	linkGroup = `(` + linkAtom + `(( |, ?)` + linkAtom + `)*|` + linkBranch + `)`
+)
+
+// linkConstraintRe is a whole link constraint in the forms linksConfirmed confirms.
+var linkConstraintRe = regexp.MustCompile(`^` + linkGroup + `( ?\|\|? ?` + linkGroup + `)*$`)
+
+// linksConfirmed reports whether every link constraint of an install record's entry is one
+// VersionParser::parseConstraints accepts, as linkConstraintRe confirms. ArrayLoader::load passes
+// each string value of an array `require`, `require-dev`, `conflict`, `provide` or `replace` to
+// createLink, which takes `self.version` as the entry's version and throws on a constraint
+// parseConstraints refuses, and FilesystemRepository::initialize loads each entry outside its try,
+// so Composer stops while it loads the record, before it reads composer.lock (ArrayLoader.php:61-77,
+// 384-424 and FilesystemRepository.php:117-119 at 2.11.4). A value that is not a string is
+// skipped, as parseLinks skips it. Every value of a repeated key is checked, so a refused earlier
+// value json_decode drops still leaves the entry unconfirmed.
+func linksConfirmed(members packageMembers, version []byte) bool {
+	confirmed := true
+	check := func(value []byte) bool {
+		if jsonIsString(value) {
+			confirmed = linkConstraintOK(value, version)
+		}
+		return confirmed
+	}
+	for _, links := range [][]byte{members.require, members.requireDev, members.conflict,
+		members.provide, members.replace} {
+		switch {
+		case len(links) == 0:
+		case links[0] == '{':
+			jsonMembers(links, func(_ string, value []byte) bool { return check(value) })
+		case links[0] == '[':
+			jsonElements(links, check)
+		}
+		if !confirmed {
+			return false
+		}
+	}
+	return true
+}
+
+// linkConstraintOK reports whether a raw JSON string is a link constraint linkConstraintRe
+// confirms, reading `self.version` as the raw JSON version, which must be a string in that form
+// too. A string with no escape is matched in place.
+func linkConstraintOK(raw, version []byte) bool {
+	text := raw[1 : len(raw)-1]
+	if bytes.IndexByte(raw, '\\') >= 0 {
+		decoded, ok := jsonString(raw)
+		if !ok {
+			return false
+		}
+		text = []byte(decoded)
+	}
+	if string(text) == "self.version" {
+		return jsonIsString(version) && bytes.IndexByte(version, '\\') < 0 &&
+			linkConstraintRe.Match(version[1:len(version)-1])
+	}
+	return linkConstraintRe.Match(text)
 }
 
 // listsMirrors reports whether a `source` or `dist` object has a `mirrors` member that is a

@@ -2168,6 +2168,9 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 	noClass := withExtra(installersEntry, "")
 	installer := strings.Replace(noClass, `"composer-plugin"`, `"composer-installer"`, 1)
 	noAPI := strings.Replace(installersEntry, `"composer-plugin-api"`, `"php"`, 1)
+	linked := func(links string) string {
+		return strings.Replace(monologEntry, `"type":"library",`, `"type":"library",`+links+`,`, 1)
+	}
 	for name, testCase := range map[string]struct {
 		manifest, pluginAPI, installed string
 		// homeManifest and homeInstalled are the Composer home's composer.json and install
@@ -2213,6 +2216,21 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 			installed: installedWith(nil, withExtra(installersEntry, `"extra":{"class":["A\\B","C\\D"]},`))},
 		"a plugin with no composer-plugin-api": {manifest: `{"config":{"allow-plugins":false}}`,
 			pluginAPI: "2.6.0", installed: installedWith(nil, noAPI), incomplete: true},
+		"a plugin API constraint Composer refuses": {manifest: `{"config":{"allow-plugins":false}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, strings.Replace(installersEntry,
+				`"^1.0 || ^2.0"`, `"not a constraint"`, 1)), incomplete: true},
+		"a library constraint Composer refuses": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, linked(`"conflict":{"psr/log":"~>1.0"}`)),
+			incomplete: true},
+		"a constraint outside the confirmed forms": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, linked(`"require":{"psr/log":"1.0 - 2.0"}`)),
+			incomplete: true},
+		"confirmed constraints": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, installersEntry,
+				linked(`"require":{"php":">=8.1","psr/log":"^2.0 || ^3.0"},"replace":{"a/b":"self.version"}`))},
+		"a global constraint Composer refuses": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", homeManifest: `{}`,
+			homeInstalled: installedWith(nil, linked(`"require":{"psr/log":"nope"}`)), incomplete: true},
 		"a global installer with no class": {manifest: `{"config":{"allow-plugins":true}}`,
 			pluginAPI: "2.6.0", homeManifest: `{"config":{"allow-plugins":true}}`,
 			homeInstalled: installedWith(nil, installer), incomplete: true},

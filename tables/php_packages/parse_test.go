@@ -972,3 +972,47 @@ func TestAPreferredInstallOutsideTheCheckedFormsMayStopComposer(t *testing.T) {
 		}
 	}
 }
+
+// TestLinkConstraintForms: an install record's entry is confirmed only when every string link
+// constraint has a form VersionParser::parseConstraints accepts, as the real fixtures write them,
+// and any other form, refused or not modeled, leaves it unconfirmed.
+func TestLinkConstraintForms(t *testing.T) {
+	for constraint, want := range map[string]bool{
+		"*": true, "^1.0": true, "~1.2.3.4": true, ">=7.2.5": true, "<2.5": true, "!=1.0": true,
+		"=1.0": true, "1.0.0": true, "2.*": true, "1.0.*": true, "^1|^2|^3": true,
+		"^7.2.5 || ^8.0": true, "^7.5.20 | ^8.5.22": true, "~2.2.20||~2.15.1": true,
+		">=2.0,<3.0": true, ">=2.0, <3.0": true, ">=2.0 <3.0": true, "<5.2|>=7": true,
+		"^1.4@stable": true, "~1.0@dev": true, "@stable": true, "*@dev": true,
+		"1.0.0-RC1": true, "^2.0-beta1": true, "^1.0-dev": true, "dev-main": true,
+		"dev-master#e9e2b905821ba0a5b59dab1a8eaf40634ce9cd49": true, "1.0.x-dev": true,
+		"dev-feature/a.b@dev": true, "^1.0 || dev-main": true, "self.version": true,
+		"": false, "not a constraint": false, "~>1.0": false, "^": false, "1.0 - 2.0": false,
+		"dev-master as 1.x-dev": false, "^3.0|^4.x-dev": false, ">= 1.0": false, " ^1.0": false,
+		"^1.0 ": false, "123456": false, "v1.0": false, "^1.0,,^2.0": false, "dev-atlas ^1.0": false,
+		"^1.0 || ": false, "@foo": false,
+	} {
+		raw := []byte(strconv.Quote(constraint))
+		if got := linkConstraintOK(raw, []byte(`"3.9.0"`)); got != want {
+			t.Errorf("%q: confirmed %v, want %v", constraint, got, want)
+		}
+	}
+	if linkConstraintOK([]byte(`"self.version"`), []byte(`"1.0 - 2.0"`)) ||
+		linkConstraintOK([]byte(`"self.version"`), []byte(`1`)) {
+		t.Error("self.version confirmed for a version outside the forms")
+	}
+	if !linkConstraintOK([]byte(`"dev-a\/b"`), nil) {
+		t.Error("an escaped slash is not decoded")
+	}
+	for document, want := range map[string]bool{
+		`{"require":{"a/b":"^1.0","c/d":1},"conflict":["<2.0"]}`: true,
+		`{"require-dev":{"a/b":"nope"}}`:                         false,
+		`{"provide":["nope"]}`:                                   false,
+		`{"replace":{"a/b":"nope","a/b":"^1.0"}}`:                false,
+		`{"require":"nope"}`:                                     true,
+	} {
+		members, _ := readMembers([]byte(document))
+		if got := linksConfirmed(members, []byte(`"1.0.0"`)); got != want {
+			t.Errorf("%s: confirmed %v, want %v", document, got, want)
+		}
+	}
+}
