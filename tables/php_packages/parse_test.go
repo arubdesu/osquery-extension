@@ -1,6 +1,7 @@
 package php_packages
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -167,18 +168,57 @@ func TestReadSettings(t *testing.T) {
 	if got := readSettings([]byte(`[]`), false); !got.unparsed {
 		t.Errorf("a list is %+v, want unparsed", got)
 	}
+	refused := settingsLayer{allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
+		prefer: preferLayer{state: layerUnknown}, refused: true}
+	refusedWithVendor := refused
+	refusedWithVendor.vendor = vendorLayer{state: layerSet, value: "deps"}
 	for document, want := range map[string]settingsLayer{
-		`{}`:                                {},
-		`{"config":{}}`:                     {},
-		`{"config":null}`:                   unknownLayer,
-		`{"config":[]}`:                     unknownLayer,
-		`{"config":{"allow-plugins":[]}}`:   {allow: allowLayer{state: layerUnknown}},
-		`{"config":{"allow-plugins":{}}}`:   {allow: allowLayer{state: layerSet}},
-		`{"config":{"allow-plugins":true}}`: {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+		`{}`:                              {},
+		`{"config":{}}`:                   {},
+		`{"config":null}`:                 refused,
+		`{"config":[]}`:                   refused,
+		`{"config":{"allow-plugins":[]}}`: refused,
+		`{"config":{"vendor-dir":"deps","lock":1}}`: refusedWithVendor,
+		`{"config":{"allow-plugins":{"0":true}}}`:   {allow: allowLayer{state: layerUnknown}},
+		`{"config":{"allow-plugins":{}}}`:           {allow: allowLayer{state: layerSet}},
+		`{"config":{"allow-plugins":true}}`:         {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 	} {
 		if got := readSettings([]byte(document), true); !reflect.DeepEqual(got, want) {
 			t.Errorf("readSettings(%s) as a composer.json = %+v, want %+v", document, got, want)
 		}
+	}
+}
+
+// TestCheckManifestSchema: the type of each top-level and config member the schema lists is
+// checked on its last value, and deeper rules are not.
+func TestCheckManifestSchema(t *testing.T) {
+	for document, want := range map[string]schemaResult{
+		`{}`: schemaPassed,
+		`{"name":"a/b","require":{"php":">=8.1"},"extra":[],"autoload":{"psr-4":5},"unknown":null}`: schemaPassed,
+		`{"name":5,"name":"a/b"}`: schemaPassed,
+		`{"config":{"process-timeout":0,"cache-files-maxsize":"1MiB","gitlab-protocol":"https"}}`: schemaPassed,
+		`{"config":{"allow-plugins":{"a/b":1,"a/b":true},"preferred-install":{"*":"dist"}}}`:      schemaPassed,
+		`{"config":{"other":[],"Vendor-Dir":5}}`:                                                  schemaPassed,
+		`{"name":"a/b","name":5}`:                                                                 schemaRefused,
+		`{"require-dev":[]}`:                                                                      schemaRefused,
+		`{"config":{"process-timeout":1e3}}`:                                                      schemaRefused,
+		`{"config":{"cache-ttl":9223372036854775808}}`:                                            schemaRefused,
+		`{"config":{"gitlab-protocol":"ssh"}}`:                                                    schemaRefused,
+		`{"config":{"preferred-install":{"a/*":"dist","*":null}}}`:                                schemaRefused,
+		`{"config":{"cafile":null}}`:                                                              schemaRefused,
+	} {
+		if got := checkManifestSchema([]byte(document)); got != want {
+			t.Errorf("checkManifestSchema(%s) = %d, want %d", document, got, want)
+		}
+	}
+	var many strings.Builder
+	many.WriteString(`{"config":{"allow-plugins":{`)
+	for index := 0; index <= maxFailingKeys; index++ {
+		fmt.Fprintf(&many, `"k%d":1,`, index)
+	}
+	many.WriteString(`"z":true}}}`)
+	if got := checkManifestSchema([]byte(many.String())); got != schemaUndecided {
+		t.Errorf("past the tracked keys = %d, want undecided", got)
 	}
 }
 

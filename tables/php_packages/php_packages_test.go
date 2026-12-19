@@ -325,12 +325,18 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 	}
 }
 
-// TestAComposerJSONOutsideTheSchemaDecidesNothing: a composer.json whose config is null or an
-// empty list, or whose allow-plugins is an empty list, is one Composer refuses, so it does not
-// leave the home's allow-plugins in place or replace it, and plugin_allowed is withheld and
-// counted.
+// TestAComposerJSONOutsideTheSchemaDecidesNothing: a composer.json with a top-level or config
+// member of a type the schema does not allow, such as a config of null or an empty list, an
+// allow-plugins of an empty list, a vendor-dir that is a number or a require that is a list, is
+// one Composer refuses, so its other settings decide nothing either: plugin_allowed is withheld
+// and counted, and the lock file's rows are incomplete.
 func TestAComposerJSONOutsideTheSchemaDecidesNothing(t *testing.T) {
-	for _, project := range []string{`{"config":null}`, `{"config":[]}`, `{"config":{"allow-plugins":[]}}`} {
+	for _, project := range []string{`{"config":null}`, `{"config":[]}`, `{"config":{"allow-plugins":[]}}`,
+		`{"config":{"vendor-dir":123,"allow-plugins":true}}`, `{"config":{"lock":"no","allow-plugins":true}}`,
+		`{"config":{"preferred-install":[],"allow-plugins":true}}`, `{"config":{"allow-plugins":{"composer/installers":1}}}`,
+		`{"config":{"preferred-install":{"*":true},"allow-plugins":true}}`, `{"require":[],"config":{"allow-plugins":true}}`,
+		`{"name":5,"config":{"allow-plugins":true}}`, `{"config":{"process-timeout":1.5,"allow-plugins":true}}`,
+		`{"config":{"bin-compat":"other","allow-plugins":true}}`} {
 		home, _ := projectWith(t, map[string]string{manifestFile: project, lockFile: lockWith(installersEntry)})
 		testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), `{"config":{"allow-plugins":true}}`)
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})

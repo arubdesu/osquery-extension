@@ -72,6 +72,9 @@ type settingsLayer struct {
 	// config.json, which Factory::createConfig reads before any composer.json is merged, so no
 	// later file decides a value over it.
 	opaque bool
+	// refused is set for a composer.json Composer may refuse for failing its schema check, which
+	// leaves allow-plugins, lock and preferred-install unknown.
+	refused bool
 }
 
 // unknownLayer is the layer of a file that was read and sets the values in forms not modeled.
@@ -97,8 +100,8 @@ const (
 )
 
 // unknownSettings names the settings the layer leaves unknown. preferred-install is named only
-// for an opaque file, as one in a form this table does not model, such as an object of patterns,
-// is one Composer accepts, so no finding about the file is reported beside it.
+// for an opaque or refused file, as one in a form this table does not model, such as an object of
+// patterns, is one Composer accepts, so no finding about the file is reported beside it.
 func (layer settingsLayer) unknownSettings() settingMask {
 	var mask settingMask
 	if layer.vendor.state == layerUnknown {
@@ -110,7 +113,7 @@ func (layer settingsLayer) unknownSettings() settingMask {
 	if layer.lock.state == layerUnknown {
 		mask |= settingLock
 	}
-	if layer.opaque {
+	if layer.opaque || layer.refused {
 		mask |= settingPrefer
 	}
 	return mask
@@ -119,7 +122,7 @@ func (layer settingsLayer) unknownSettings() settingMask {
 // unusable reports whether a file that was read left a value unknown, which
 // php_settings_unusable reports.
 func (layer settingsLayer) unusable() bool {
-	return layer.unparsed || layer.vendor.state == layerUnknown ||
+	return layer.unparsed || layer.refused || layer.vendor.state == layerUnknown ||
 		layer.allow.state == layerUnknown || layer.lock.state == layerUnknown
 }
 
@@ -131,18 +134,16 @@ const (
 )
 
 // readSettings reads the four values from a composer.json or config.json Composer reads with
-// JsonFile::read, which decodes it with json_decode. Composer validates a composer.json against
-// res/composer-schema.json and refuses it when `vendor-dir` is not a string or `allow-plugins`
-// is not an object of booleans or a boolean, and only warns for a config.json and merges it
-// anyway (Factory::validateJsonSchema), so either form outside the schema is unknown here. `lock`
-// is read as the booleans true and false, and any other value, which Config::get casts with PHP's
-// truthiness, is unknown.
-// Config::merge reads `config` only when it is a non-empty array. manifest is set for a
-// composer.json, where a `config` of null or of an empty list, and an `allow-plugins` of an empty
-// list, which json_decode makes the same empty array as an empty object, are outside the schema,
-// which JsonFile::validateSchema checks on the file decoded with objects kept apart from lists,
-// so Composer refuses the file (Factory::createComposer). They are unknown here, and in a
-// config.json, where Composer only warns, they leave the values unset.
+// JsonFile::read, which decodes it with json_decode. manifest is set for a composer.json, which
+// Factory::createComposer refuses when it fails the schema check checkManifestSchema models, so a
+// refused one, or one whose check is undecided, leaves `allow-plugins`, `lock` and
+// `preferred-install` unknown, and its `vendor-dir` is still read, as the install record there is
+// on disk whatever Composer does. Composer only warns about a config.json outside the schema and
+// merges it anyway (Factory::validateJsonSchema), so there a value of the wrong type is unknown on
+// its own. `lock` is read as the booleans true and false, and any other value, which Config::get
+// casts with PHP's truthiness, is unknown. Config::merge reads `config` only when it is a
+// non-empty array, so in a config.json a `config` of null or an empty list leaves the values
+// unset, and any other value that is not an object leaves them unknown.
 func readSettings(data []byte, manifest bool) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
@@ -157,18 +158,26 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
 			prefer: preferLayer{state: layerUnknown}, unparsed: true, opaque: true}
 	}
-	config := lastMember(trimmed, "config")
 	var layer settingsLayer
-	if config == nil {
-		return layer
-	}
-	if config[0] != '{' {
-		// null, a list, empty or not, or a scalar is outside the schema's object.
-		if !manifest && (jsonNull(config) || phpEmptyArray(config)) {
-			return layer
-		}
+	config := lastMember(trimmed, "config")
+	switch {
+	case len(config) > 0 && config[0] == '{':
+		layer = readConfig(config)
+	case !manifest && config != nil && !jsonNull(config) && !phpEmptyArray(config):
 		return unknownLayer
 	}
+	if manifest && checkManifestSchema(trimmed) != schemaPassed {
+		layer.allow = allowLayer{state: layerUnknown}
+		layer.lock = lockLayer{state: layerUnknown}
+		layer.prefer = preferLayer{state: layerUnknown}
+		layer.refused = true
+	}
+	return layer
+}
+
+// readConfig reads the four values from a `config` object.
+func readConfig(config []byte) settingsLayer {
+	var layer settingsLayer
 	if vendor := lastMember(config, "vendor-dir"); vendor != nil {
 		if text, ok := jsonString(vendor); ok {
 			layer.vendor = vendorLayer{state: layerSet, value: text}
@@ -178,9 +187,6 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 	}
 	if allow := lastMember(config, "allow-plugins"); allow != nil {
 		layer.allow = readAllowPlugins(allow)
-		if manifest && allow[0] == '[' {
-			layer.allow = allowLayer{state: layerUnknown}
-		}
 	}
 	if lock := lastMember(config, "lock"); lock != nil {
 		switch string(lock) {

@@ -47,8 +47,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileDisabled: "the Composer settings set the lock option to false, so Composer " +
 		"ignores this composer.lock, and its packages are listed as incomplete",
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
-		"home's composer.json or the Composer home's config.json, could not be parsed or sets " +
-		"vendor-dir, allow-plugins or lock in a form this table does not read, so a value that " +
+		"home's composer.json or the Composer home's config.json, could not be parsed, sets " +
+		"vendor-dir, allow-plugins or lock in a form this table does not read, or is a " +
+		"composer.json with a member of a type Composer's schema refuses, so a value that " +
 		"depends on it is not reported",
 	warnVendorDirUnread: "the vendor-dir Composer uses here is outside the relative paths this " +
 		"table reads, or depends on a Composer file that could not be read or parsed, so the " +

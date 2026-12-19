@@ -333,3 +333,48 @@ func lastMember(raw []byte, key string) []byte {
 	})
 	return found
 }
+
+// maxFailingKeys bounds the keys phpValuesAll tracks in one object whose value fails the check, so
+// a crafted object cannot grow its map.
+const maxFailingKeys = 64
+
+// phpValuesAll reports whether check passes for every value of a JSON list or object as
+// json_decode stores it, the last value of a repeated object key. decided is false when an object
+// has more than maxFailingKeys keys with a failing value, so whether each last value passes is not
+// known.
+func phpValuesAll(raw []byte, check func(value []byte) bool) (all, decided bool) {
+	if raw[0] == '[' {
+		all = true
+		jsonElements(raw, func(element []byte) bool {
+			all = check(element)
+			return all
+		})
+		return all, true
+	}
+	// lastPasses has each key that had a failing value, and whether its last value so far passes.
+	// A key never in it has only passing values.
+	var lastPasses map[string]bool
+	decided = true
+	jsonMembers(raw, func(key string, value []byte) bool {
+		passes := check(value)
+		if _, tracked := lastPasses[key]; tracked || !passes {
+			if lastPasses == nil {
+				lastPasses = map[string]bool{}
+			}
+			if !tracked && len(lastPasses) >= maxFailingKeys {
+				decided = false
+				return false
+			}
+			lastPasses[key] = passes
+		}
+		return true
+	})
+	if !decided {
+		return false, false
+	}
+	all = true
+	for _, passes := range lastPasses {
+		all = all && passes
+	}
+	return all, true
+}

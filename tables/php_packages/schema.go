@@ -1,0 +1,179 @@
+package php_packages
+
+import "strconv"
+
+// Factory::createComposer validates a composer.json against res/composer-schema.json with
+// JsonFile::validateSchema(LAX_SCHEMA) before it reads any setting, and refuses the file when the
+// schema check fails (src/Composer/Factory.php:313-321 at 2.11.4). The check decodes the file with
+// objects kept apart from lists, so an empty list is not an object. This file models one class of
+// that check: the JSON type of each top-level member and each `config` member the schema lists,
+// from its `type` keyword, or its `enum` where it has no type, and the type of the values of an
+// object `allow-plugins` (booleans) and `preferred-install` (strings). Every deeper rule the
+// schema has, such as the item types of a list, the members of `autoload` or `support`, a
+// `pattern`, a `format` or a value outside an `enum` in a nested member, is not checked.
+
+// jsonType is a set of the JSON types a schema `type` keyword names.
+type jsonType uint8
+
+// The JSON types, as json_decode with objects kept apart from lists gives them: a JSON list is an
+// array, an object an object, and a number without a fraction or exponent that fits in a PHP
+// integer an integer.
+const (
+	typeString jsonType = 1 << iota
+	typeBoolean
+	typeInteger
+	typeArray
+	typeObject
+)
+
+// manifestMemberTypes are the top-level members of composer-schema.json at 2.11.4 and the JSON
+// types each allows, a `$ref` resolved to its definition's type.
+var manifestMemberTypes = map[string]jsonType{
+	"name": typeString, "description": typeString, "license": typeString | typeArray,
+	"type": typeString, "abandoned": typeBoolean | typeString, "version": typeString,
+	"default-branch": typeBoolean, "non-feature-branches": typeArray, "keywords": typeArray,
+	"readme": typeString, "time": typeString, "authors": typeArray, "homepage": typeString,
+	"support": typeObject, "funding": typeArray, "source": typeObject, "dist": typeObject,
+	"_comment": typeArray | typeString, "require": typeObject, "require-dev": typeObject,
+	"replace": typeObject, "conflict": typeObject, "provide": typeObject, "suggest": typeObject,
+	"repositories": typeObject | typeArray, "minimum-stability": typeString,
+	"prefer-stable": typeBoolean, "autoload": typeObject, "autoload-dev": typeObject,
+	"target-dir": typeString, "include-path": typeArray, "bin": typeString | typeArray,
+	"archive": typeObject, "php-ext": typeObject, "config": typeObject,
+	"extra": typeObject | typeArray, "scripts": typeObject, "scripts-descriptions": typeObject,
+	"scripts-aliases": typeObject,
+}
+
+// configMemberTypes are the members of the schema's `config` object at 2.11.4 that have a `type`
+// keyword, and the JSON types each allows.
+var configMemberTypes = map[string]jsonType{
+	"platform": typeObject, "allow-plugins": typeObject | typeBoolean,
+	"process-timeout": typeInteger, "use-include-path": typeBoolean,
+	"use-parent-dir": typeString | typeBoolean, "preferred-install": typeString | typeObject,
+	"audit": typeObject, "policy": typeBoolean | typeObject, "notify-on-install": typeBoolean,
+	"source-fallback": typeBoolean, "github-protocols": typeArray, "github-oauth": typeObject,
+	"gitlab-oauth": typeObject, "gitlab-token": typeObject, "bearer": typeObject,
+	"custom-headers": typeObject, "forgejo-token": typeObject, "disable-tls": typeBoolean,
+	"secure-http": typeBoolean, "secure-svn-domains": typeArray, "cafile": typeString,
+	"capath": typeString, "http-basic": typeObject, "client-certificate": typeObject,
+	"store-auths": typeString | typeBoolean, "vendor-dir": typeString, "bin-dir": typeString,
+	"data-dir": typeString, "cache-dir": typeString, "cache-files-dir": typeString,
+	"cache-repo-dir": typeString, "cache-vcs-dir": typeString, "cache-ttl": typeInteger,
+	"cache-files-ttl": typeInteger, "cache-files-maxsize": typeString | typeInteger,
+	"cache-read-only": typeBoolean, "discard-changes": typeString | typeBoolean,
+	"autoloader-suffix": typeString, "optimize-autoloader": typeBoolean,
+	"strict-psr-autoloader": typeBoolean, "prepend-autoloader": typeBoolean,
+	"classmap-authoritative": typeBoolean, "apcu-autoloader": typeBoolean,
+	"github-domains": typeArray, "github-expose-hostname": typeBoolean,
+	"gitlab-domains": typeArray, "forgejo-domains": typeArray, "bitbucket-oauth": typeObject,
+	"use-github-api": typeBoolean, "archive-format": typeString, "archive-dir": typeString,
+	"htaccess-protect": typeBoolean, "sort-packages": typeBoolean, "lock": typeBoolean,
+	"platform-check": typeBoolean | typeString, "bump-after-update": typeString | typeBoolean,
+	"allow-missing-requirements": typeBoolean, "update-with-minimal-changes": typeBoolean,
+}
+
+// configMemberEnums are the members of the schema's `config` object at 2.11.4 with an `enum` and
+// no `type`, and the strings each allows.
+var configMemberEnums = map[string][]string{
+	"gitlab-protocol": {"git", "http", "https"},
+	"bin-compat":      {"auto", "full", "proxy", "symlink"},
+}
+
+// typeOf is the JSON type of a raw value, 0 for null and for a number that is not a PHP integer.
+func typeOf(raw []byte) jsonType {
+	switch {
+	case len(raw) == 0:
+		return 0
+	case raw[0] == '"':
+		return typeString
+	case raw[0] == '[':
+		return typeArray
+	case raw[0] == '{':
+		return typeObject
+	case raw[0] == 't' || raw[0] == 'f':
+		return typeBoolean
+	case raw[0] == 'n':
+		return 0
+	}
+	// json_decode makes a number with a fraction or an exponent, or one past PHP_INT_MAX or
+	// PHP_INT_MIN, a float.
+	if _, err := strconv.ParseInt(string(raw), 10, 64); err == nil {
+		return typeInteger
+	}
+	return 0
+}
+
+// schemaResult is what the schema check decided about a composer.json.
+type schemaResult int
+
+const (
+	// schemaPassed: every member checked has a type the schema allows.
+	schemaPassed schemaResult = iota
+	// schemaRefused: a member checked has a type the schema does not allow, so Composer refuses
+	// the file.
+	schemaRefused
+	// schemaUndecided: an object has more keys with a value of the wrong type than are tracked,
+	// so whether the last value of each is of the right type is not known.
+	schemaUndecided
+)
+
+// checkManifestSchema checks the types of a composer.json's top-level and `config` members, as
+// the comment at the top of this file describes. top is a JSON object json_decode decodes. The
+// last of a repeated key is checked, as json_decode keeps it.
+func checkManifestSchema(top []byte) schemaResult {
+	result := checkMemberTypes(top, manifestMemberTypes, nil)
+	config := lastMember(top, "config")
+	if result != schemaPassed || len(config) == 0 || config[0] != '{' {
+		return result
+	}
+	if result = checkMemberTypes(config, configMemberTypes, configMemberEnums); result != schemaPassed {
+		return result
+	}
+	for _, rule := range []struct {
+		key       string
+		valueType jsonType
+	}{{"allow-plugins", typeBoolean}, {"preferred-install", typeString}} {
+		value := lastMember(config, rule.key)
+		if len(value) == 0 || value[0] != '{' {
+			continue
+		}
+		all, decided := phpValuesAll(value, func(raw []byte) bool { return typeOf(raw) == rule.valueType })
+		switch {
+		case !decided:
+			return schemaUndecided
+		case !all:
+			return schemaRefused
+		}
+	}
+	return schemaPassed
+}
+
+// checkMemberTypes checks the last value of each member of the object raw that types or enums
+// names. Both have a fixed set of keys, so tracking the last value of each is bounded.
+func checkMemberTypes(raw []byte, types map[string]jsonType, enums map[string][]string) schemaResult {
+	last := map[string][]byte{}
+	jsonMembers(raw, func(key string, value []byte) bool {
+		_, typed := types[key]
+		_, enumerated := enums[key]
+		if typed || enumerated {
+			last[key] = value
+		}
+		return true
+	})
+	for key, value := range last {
+		if allowed, typed := types[key]; typed && typeOf(value)&allowed == 0 {
+			return schemaRefused
+		}
+		if allowed, enumerated := enums[key]; enumerated {
+			text, isString := jsonString(value)
+			found := false
+			for _, candidate := range allowed {
+				found = found || isString && text == candidate
+			}
+			if !found {
+				return schemaRefused
+			}
+		}
+	}
+	return schemaPassed
+}
