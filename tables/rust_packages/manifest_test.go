@@ -1082,6 +1082,8 @@ func TestManifestValuesCargoRefusesOrThisTableDoesNotCheck(t *testing.T) {
 		pkg + "[features]\na = [\"missing\"]\n":                                                                               manifestUnresolved,
 		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"dep:idna\"]\n":                                                manifestUnresolved,
 		pkg + "[dependencies]\nidna = \"1\"\n[features]\na = [\"idna?/std\"]\n":                                               manifestUnresolved,
+		pkg + "[dev-dependencies]\nidna = \"1\"\n[features]\na = [\"idna/std\"]\n":                                            manifestRead,
+		pkg + "[dev-dependencies]\nidna = \"1\"\n[features]\na = [\"idna?/std\"]\n":                                           manifestUnresolved,
 		pkg + "edition = \"2024\"\n[dependencies]\nidna = { version = \"1\", optional = true }\n[features]\na = [\"idna\"]\n": manifestRead,
 		"[workspace]\nresolver = 2\n":                                                                                         manifestMalformed,
 		"[workspace]\nresolver = \"4\"\n":                                                                                     manifestUnresolved,

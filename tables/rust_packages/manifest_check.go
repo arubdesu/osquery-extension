@@ -243,8 +243,9 @@ func editionAllows(edition, rustVersion string) bool {
 
 // checkFeatures checks [features] as build_feature_map does, in the subset this table takes: each
 // key in the ASCII feature name grammar and each value a list of strings, each a feature, an
-// optional dependency's implicit feature, `dep:` and an optional dependency, or a dependency other
-// than a dev-dependency, `?` only for an optional one, then `/` and a feature name. Each optional
+// optional dependency's implicit feature, `dep:` and an optional dependency, or any dependency, a
+// dev-dependency included, as build_feature_map's dep_map has every kind, `?` only for an optional
+// one, then `/` and a feature name. Each optional
 // dependency must be used. An optional dependency that no feature key names and no `dep:` names
 // has an implicit feature in every edition, as build_feature_map adds it (Cargo 0.101.0
 // `src/workspace/summary.rs` lines 232 to 241, with no edition check). A feature that lists itself,
@@ -269,12 +270,11 @@ func checkFeatures(value any, deps []manifestDep) manifestVerdict {
 	if verdict != manifestRead {
 		return verdict
 	}
-	type depInfo struct{ optional, normal bool }
+	type depInfo struct{ optional bool }
 	byKey := map[string]depInfo{}
 	for _, dep := range deps {
 		info := byKey[dep.key]
 		info.optional = info.optional || dep.optional
-		info.normal = info.normal || dep.kind != dependencyTypeDev
 		byKey[dep.key] = info
 	}
 	lists := make(map[string][]string, len(table))
@@ -301,7 +301,7 @@ func checkFeatures(value any, deps []manifestDep) manifestVerdict {
 			if depPart, feature, isDepFeature := strings.Cut(reference, "/"); isDepFeature {
 				name, weak := strings.CutSuffix(depPart, "?")
 				info, isDep := byKey[name]
-				if !isDep || !info.normal || (weak && !info.optional) || !featureNameRe.MatchString(feature) {
+				if !isDep || (weak && !info.optional) || !featureNameRe.MatchString(feature) {
 					return manifestUnresolved
 				}
 				used[name] = true
