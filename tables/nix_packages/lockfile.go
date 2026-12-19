@@ -24,7 +24,9 @@ import (
 //     is an array is a follows path, whose elements must be strings. Anything else is refused.
 //   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
 //     strings or booleans, `flake` when present must be a boolean, and `parent` when present an
-//     array of strings.
+//     array of strings. An `info` object's attributes are laid over `locked` whatever the
+//     version, so a node with one is withheld and counted, and one whose attributes jsonToAttrs
+//     refuses is a file Nix refuses.
 //
 // What each input's attributes must be is decided by the fetcher its `type` names, in
 // src/libfetchers. This table models a subset of each fetcher's attributes and values, checked
@@ -305,7 +307,11 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	node.inputs = inputs
 	locked, lockedForm := inputAttrs(fields["locked"])
 	original, originalForm := inputAttrs(fields["original"])
-	if lockedForm == formMalformed || originalForm == formMalformed {
+	infoForm := formModeled
+	if raw, present := fields["info"]; present {
+		infoForm = lockInfo(raw)
+	}
+	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed {
 		return lockNode{}, formMalformed
 	}
 	node.entry.IsFlake = "1"
@@ -329,7 +335,7 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 			}
 		}
 	}
-	if lockedForm == formUnmodeled || originalForm == formUnmodeled {
+	if lockedForm == formUnmodeled || originalForm == formUnmodeled || infoForm == formUnmodeled {
 		return node, formUnmodeled
 	}
 	lockedInput, lockedOK := modelInput(locked, true)
@@ -339,6 +345,24 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	}
 	node.entry, node.droppedValues = lockedInput.entry(node.entry.IsFlake, originalInput.ref)
 	return node, formModeled
+}
+
+// lockInfo classifies a node's `info`, whose attributes getFlakeRef in src/libflake/lockfile.cc
+// reads with jsonToAttrs and lays over `locked` for every version, so they replace the locked
+// revision or hash. An object with a value jsonToAttrs refuses, an object, an array or null, is a
+// file Nix refuses. Any other `info` is unmodeled, so the node is withheld and counted.
+func lockInfo(raw json.RawMessage) form {
+	var attrs map[string]json.RawMessage
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &attrs) != nil {
+		return formUnmodeled
+	}
+	for _, value := range attrs {
+		switch value[0] {
+		case '{', '[', 'n':
+			return formMalformed
+		}
+	}
+	return formUnmodeled
 }
 
 // inputAttrs reads `locked` or `original` as jsonToAttrs in src/libfetchers/attrs.cc reads it: an

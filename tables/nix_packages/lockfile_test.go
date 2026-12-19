@@ -390,3 +390,28 @@ func TestParseLockLongChainAllocation(t *testing.T) {
 		t.Errorf("dropped values = %d, want %d", result.DroppedValues, maxEntriesPerFile-4)
 	}
 }
+
+// TestParseLockInfo: getFlakeRef lays a node's `info` over `locked` for every version, so a node
+// with one is withheld and counted rather than listed with the revision `info` replaces, and an
+// `info` value jsonToAttrs refuses makes the file malformed.
+func TestParseLockInfo(t *testing.T) {
+	withInfo := func(info string) []byte {
+		node := githubNode("NixOS", "nixpkgs", "", "")
+		other := githubNode("o", "r", "", "")
+		return []byte(lockWith(`"a":"a","b":"b"`, `"a":`+node[:len(node)-1]+`,"info":`+info+`}`,
+			`"b":`+other))
+	}
+	override := parseLock(withInfo(`{"rev":"` + revB + `"}`))
+	if override.Malformed || override.Unchecked != 1 || len(override.Entries) != 1 ||
+		override.Entries[0].Name != "b" {
+		t.Errorf("info override: %+v", override)
+	}
+	for _, info := range []string{`{"bad":[]}`, `{"bad":{}}`, `{"bad":null}`} {
+		if result := parseLock(withInfo(info)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("info %s: %+v", info, result)
+		}
+	}
+	if result := parseLock(withInfo(`[]`)); result.Malformed || result.Unchecked != 1 {
+		t.Errorf("info array: %+v", result)
+	}
+}
