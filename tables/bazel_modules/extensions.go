@@ -29,7 +29,7 @@ import (
 // version's LockFileModuleExtension requires: bzlTransitiveDigest and usagesDigest in the Base64
 // form Bazel writes, a generatedRepoSpecs object whose every repo spec has the members its
 // RepoSpec requires, from version 16 a repoRuleId that is a rule's name, after a label in the same
-// form and % for a rule a .bzl file defines, and the recorded inputs as the containers Gson reads.
+// form and % for a rule a .bzl file defines, which from version 26 it always is, and the recorded inputs as the containers Gson reads.
 // The contents of the recorded inputs, attributes and moduleExtensionMetadata are not checked.
 
 // canonicalLabelPattern is a canonical label of letters, digits and _.+- path segments, with the
@@ -118,6 +118,13 @@ func modeledExtensionID(id string, version int) (mainID string, ok bool) {
 // which write 12, and Bazel 7 read an AutoValue RepoSpec of bzlFile, which can be null,
 // ruleClassName and attributes, and fail the read on a missing or null ruleClassName or attributes.
 const firstRepoRuleIDVersion = 16
+
+// firstLabeledRuleIDVersion is the first lock file version a Bazel with no native repository rules
+// writes: Bazel 9.0.0 writes 26, and 9.1.0 and later write 28, as 8.8 and 8.9 do. Bazel 9's
+// RepoRuleId always has a label, which its toString dereferences, and REPO_RULE_ID_TYPE_ADAPTER
+// reads a rule ID with no % with a null label, while 8.8 and 8.9 read it as a native rule
+// (RepoRuleId.java at 8.9.0 and 9.3.3). So from this version a rule ID with no % is not modeled.
+const firstLabeledRuleIDVersion = 26
 
 // recordedInputsVersions are the lock file versions whose LockFileModuleExtension has
 // recordedInputs, Bazel 8.8.0 and later and 9.0.0 and later, and inputMapsVersion the last whose
@@ -315,7 +322,8 @@ func modeledExtension(decoder *json.Decoder, version int) bool {
 }
 
 // modeledRepoSpec reads one repo spec and reports whether it is an object with an attributes
-// object and, from firstRepoRuleIDVersion, a repoRuleId in repoRuleIDRe, and before it a
+// object and, from firstRepoRuleIDVersion, a repoRuleId in repoRuleIDRe, with a label from
+// firstLabeledRuleIDVersion, and before it a
 // ruleClassName string and a bzlFile that is a string or null when there is one. The attributes'
 // contents are not checked.
 func modeledRepoSpec(decoder *json.Decoder, version int) bool {
@@ -333,6 +341,9 @@ func modeledRepoSpec(decoder *json.Decoder, version int) bool {
 			token, err := decoder.Token()
 			text, isString := token.(string)
 			if err != nil || !isString {
+				return false
+			}
+			if version >= firstLabeledRuleIDVersion && !strings.Contains(text, "%") {
 				return false
 			}
 			_, ruleID = labelRepo(repoRuleIDRe, text, version)

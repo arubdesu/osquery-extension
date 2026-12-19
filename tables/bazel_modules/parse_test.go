@@ -461,11 +461,11 @@ func TestParseLockExtensions(t *testing.T) {
 		"version 11 no attributes": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
 			`, "generatedRepoSpecs": {"r": {"ruleClassName": "z"}}}}}`),
 		"version 28 array attributes": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
-			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": []}}}}}`),
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@//:r.bzl%r", "attributes": []}}}}}`),
 		"version 11 text attributes": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
 			`, "generatedRepoSpecs": {"r": {"ruleClassName": "z", "attributes": "a"}}}}}`),
 		"version 28 null attributes": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
-			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": null}}}}}`),
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@//:r.bzl%r", "attributes": null}}}}}`),
 		"version 11 no recorded inputs": lock("11", `{"//:e.bzl%e": {"general": {`+digests+
 			`, "generatedRepoSpecs": {}}}}`),
 		"version 11 null env variables": lock("11", `{"//:e.bzl%e": {"general": {`+digests+
@@ -478,6 +478,10 @@ func TestParseLockExtensions(t *testing.T) {
 			`, "generatedRepoSpecs": {}}}}`),
 		"version 28 recorded inputs object": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
 			`, "recordedInputs": {}, "generatedRepoSpecs": {}}}}`),
+		"version 28 built-in rule": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {}}}}}}`),
+		"version 26 built-in rule": lock("26", `{"//:e.bzl%e": {"general": {`+fields("26")+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {}}}}}}`),
 		"version 25 record": lock("25", `{"//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {}}}}`),
 	} {
 		if result := parseLock(data); !result.NotModeled || len(result.Entries) != 0 {
@@ -503,11 +507,11 @@ func TestParseLockExtensions(t *testing.T) {
 		"version 24 null repo mapping": lock("24", `{"//:e.bzl%e": {"general": {`+fields("24")+
 			`, "recordedRepoMappingEntries": null, "generatedRepoSpecs": {}}}}`),
 		"huge attribute": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
-			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {"a": 1e400}}}}}}`),
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@//:r.bzl%r", "attributes": {"a": 1e400}}}}}}`),
 		"version 11 optional fields": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
 			`, "recordedRepoMappingEntries": [["a~", "b", "b"]], "moduleExtensionMetadata": {"x": 1}, `+
 			`"generatedRepoSpecs": {"r": {"bzlFile": null, "ruleClassName": "z", "attributes": {"a": 1}}}}}}`),
-		"built-in rule": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
+		"version 24 built-in rule": lock("24", `{"//:e.bzl%e": {"general": {`+fields("24")+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {}}}}}}`),
 	} {
 		if result := parseLock(data); result.NotModeled || result.Malformed || len(result.Entries) != 1 {
