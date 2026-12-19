@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -105,14 +106,23 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 	case formUnmodeled:
 		return lockResult{Unmodeled: true}
 	}
+	// Each queued node keeps the index of the node that reached it and its own input name, not a
+	// copy of its whole path, so a long chain costs memory linear in its length. pathLen is the
+	// length of the joined path, held at maxAttrPathLen+1 once it is longer, and a path is built
+	// only for a node whose path fits.
 	type pending struct {
-		key    string
-		path   []string
-		direct bool
+		key, name string
+		parent    int
+		pathLen   int
+		direct    bool
 	}
 	var queue []pending
 	queued := map[string]bool{}
-	enqueue := func(refs []lockNodeRef, parent []string, direct bool) bool {
+	enqueue := func(refs []lockNodeRef, parent int, direct bool) bool {
+		parentLen := -1
+		if parent >= 0 {
+			parentLen = queue[parent].pathLen
+		}
 		for _, ref := range refs {
 			if ref.follows {
 				continue
@@ -127,12 +137,21 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 				continue
 			}
 			queued[ref.node] = true
-			path := append(append([]string(nil), parent...), ref.name)
-			queue = append(queue, pending{key: ref.node, path: path, direct: direct})
+			pathLen := min(parentLen+1+len(ref.name), maxAttrPathLen+1)
+			queue = append(queue, pending{key: ref.node, name: ref.name, parent: parent,
+				pathLen: pathLen, direct: direct})
 		}
 		return true
 	}
-	if !enqueue(rootInputs, nil, true) {
+	pathOf := func(index int) []string {
+		var path []string
+		for ; index >= 0; index = queue[index].parent {
+			path = append(path, queue[index].name)
+		}
+		slices.Reverse(path)
+		return path
+	}
+	if !enqueue(rootInputs, -1, true) {
 		return lockResult{Malformed: true}
 	}
 	for index := 0; index < len(queue); index++ {
@@ -148,7 +167,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		case formUnmodeled:
 			result.Unchecked++
 		}
-		if !enqueue(node.inputs, item.path, false) {
+		if !enqueue(node.inputs, index, false) {
 			return lockResult{Malformed: true}
 		}
 		if node.inputsUnmodeled {
@@ -157,7 +176,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		if form != formModeled {
 			continue
 		}
-		name := item.path[len(item.path)-1]
+		name := item.name
 		if !flakeIDRe.MatchString(name) || !credentialFree(name) {
 			result.Dropped++
 			continue
@@ -168,7 +187,13 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		if item.direct {
 			entry.Relationship = relationshipDirect
 		}
-		if attrPath := strings.Join(item.path, "/"); validInputPath(item.path, attrPath) {
+		attrPath, fits := "", item.pathLen <= maxAttrPathLen
+		var path []string
+		if fits {
+			path = pathOf(index)
+			attrPath = strings.Join(path, "/")
+		}
+		if fits && validInputPath(path, attrPath) {
 			entry.AttrPath = attrPath
 		} else {
 			result.DroppedValues++

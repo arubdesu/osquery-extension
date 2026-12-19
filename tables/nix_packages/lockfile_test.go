@@ -357,3 +357,36 @@ func TestParseLockAllocationAtTheCap(t *testing.T) {
 		t.Errorf("long string: allocated %d bytes, want at most %d", allocated, maxParseAllocation)
 	}
 }
+
+// TestParseLockLongChainAllocation: a lock file under the size cap whose inputs form one chain of
+// maxEntriesPerFile nodes with long names is parsed within maxParseAllocation, and an input whose
+// path is longer than maxAttrPathLen is listed without it and counted.
+func TestParseLockLongChainAllocation(t *testing.T) {
+	nodeName := func(index int) string { return "n" + strings.Repeat("x", 110) + itoa(index) }
+	nodes := make([]string, 0, maxEntriesPerFile)
+	for index := range maxEntriesPerFile {
+		inputs := ""
+		if index+1 < maxEntriesPerFile {
+			inputs = `"inputs":{"` + nodeName(index+1) + `":"` + nodeName(index+1) + `"},`
+		}
+		node := githubNode("o", "r", "", "")
+		nodes = append(nodes, `"`+nodeName(index)+`":{`+inputs+node[1:])
+	}
+	data := []byte(lockWith(`"`+nodeName(0)+`":"`+nodeName(0)+`"`, nodes...))
+	if len(data) >= maxLockFileSize {
+		t.Fatalf("lock file of %d bytes is not under the cap", len(data))
+	}
+	result, allocated := allocatedBy(parseLock, data)
+	if len(result.Entries) != maxEntriesPerFile || result.Truncated {
+		t.Fatalf("%d entries, truncated %v", len(result.Entries), result.Truncated)
+	}
+	if !raceEnabled && allocated > maxParseAllocation {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+	if first, fifth := result.Entries[0], result.Entries[4]; first.AttrPath != nodeName(0) || fifth.AttrPath != "" {
+		t.Errorf("attr paths %q and %q", first.AttrPath, fifth.AttrPath)
+	}
+	if result.DroppedValues != maxEntriesPerFile-4 {
+		t.Errorf("dropped values = %d, want %d", result.DroppedValues, maxEntriesPerFile-4)
+	}
+}
