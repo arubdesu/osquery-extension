@@ -1226,15 +1226,38 @@ func TestSystemCapKeepsPerUserCount(t *testing.T) {
 	}
 }
 
-// slowClienter waits until a time before it answers, so a budget runs out while the roster is read.
+// slowClienter waits until a time before it answers, so a budget runs out while the roster is
+// read. It records whether it was asked before the budget ran out, which shows the per-user pass
+// reached the roster.
 type slowClienter struct {
 	utils.OsqueryClienter
-	until time.Time
+	deadline, until time.Time
+	askedInBudget   bool
 }
 
-func (slow slowClienter) NewOsqueryClient() (utils.OsqueryClient, error) {
+func (slow *slowClienter) NewOsqueryClient() (utils.OsqueryClient, error) {
+	slow.askedInBudget = time.Now().Before(slow.deadline)
 	time.Sleep(time.Until(slow.until))
 	return slow.OsqueryClienter.NewOsqueryClient()
+}
+
+// budgetSpentDuringRoster runs systemRows with a budget that runs out while the roster is read.
+// A run whose budget ran out before the roster was asked for, on a slow or loaded computer,
+// stopped before the per-user loop, so it is repeated with a longer budget.
+func budgetSpentDuringRoster(t *testing.T, scope systemScope, homes map[string]string) []row {
+	t.Helper()
+	for _, margin := range []time.Duration{50 * time.Millisecond, 500 * time.Millisecond, 5 * time.Second} {
+		deadline := time.Now().Add(margin)
+		clienter := &slowClienter{OsqueryClienter: roster(homes), deadline: deadline,
+			until: deadline.Add(20 * time.Millisecond)}
+		scope.deadline, scope.clienter = deadline, clienter
+		rows := systemRows(scope)
+		if clienter.askedInBudget {
+			return rows
+		}
+	}
+	t.Fatal("the budget ran out before the roster was asked for, with every margin")
+	return nil
 }
 
 // TestPerUserBudgetStop: a budget spent while the roster is read stops the per-user pass before
@@ -1244,10 +1267,8 @@ func TestPerUserBudgetStop(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(nixStateDir, perUserRel, "bob"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(50 * time.Millisecond)
-	clienter := slowClienter{OsqueryClienter: roster(map[string]string{"alice": t.TempDir()}), until: deadline.Add(50 * time.Millisecond)}
-	rows := systemRows(systemScope{ctx: context.Background(), deadline: deadline, clienter: clienter,
-		room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+	rows := budgetSpentDuringRoster(t, systemScope{ctx: context.Background(),
+		room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}}, map[string]string{"alice": t.TempDir()})
 	codes := make([]warnCode, 0, len(rows))
 	for _, found := range rows {
 		codes = append(codes, found.Warning.Code)
@@ -1311,11 +1332,9 @@ func TestPerUserSkipsUnrequestedEntries(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(perUserDir, "bob"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(50 * time.Millisecond)
-	clienter := slowClienter{OsqueryClienter: roster(map[string]string{"alice": t.TempDir()}), until: deadline.Add(50 * time.Millisecond)}
-	rows := systemRows(systemScope{ctx: context.Background(), deadline: deadline, clienter: clienter,
+	rows := budgetSpentDuringRoster(t, systemScope{ctx: context.Background(),
 		wanted: map[string]struct{}{filepath.Join(perUserDir, "alice"): {}},
-		room:   projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+		room:   projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}}, map[string]string{"alice": t.TempDir()})
 	if len(rows) != 0 {
 		t.Errorf("rows = %+v, want none", rows)
 	}
