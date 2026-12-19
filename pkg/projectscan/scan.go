@@ -145,9 +145,11 @@ type Scanner[E Entry, P, F any] struct {
 	// environments a tool keeps in the project, after Build's. It gets the values Build got, after
 	// Expand. The scan checks the budget before calling it, and it calls scope.Continue before
 	// each listing and read. Each row sets its SourceFile and its own ScanComplete, and the scan
-	// sets Home and ProjectPath to the project's. A diagnostic row it returns with Incomplete set
-	// and a SourceFile marks the rows Build listed with that SourceFile incomplete too, for a
-	// finding about one file that only a read below the root establishes. A stop for the time
+	// sets Home and ProjectPath to the project's. With CompletePerSource, a diagnostic row it
+	// returns with Incomplete set and a SourceFile marks the rows Build listed with that SourceFile
+	// incomplete too, for a finding about one file that only a read below the root establishes.
+	// Left false, a diagnostic row with Incomplete set marks every listed row of the project
+	// incomplete, Build's and its own, as a finding about any file does. A stop for the time
 	// budget or a cancellation while it reads, or one before it that skips it, marks every row of
 	// the project incomplete and ends the account's scan, as a stop between Files does.
 	ProjectRows func(scope ProjectScope, values []F) []Row[E, P]
