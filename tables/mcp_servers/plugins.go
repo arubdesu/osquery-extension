@@ -685,10 +685,25 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 					takenRels[key] = true
 				}
 			case source.Inline == nil && takenRels[key]:
-				if !repeatedRels[key] {
-					repeatedRels[key] = true
-					sources = append(sources, manifestSource{Rel: source.Rel, Declared: true, Unread: true})
+				// One entry per repeated file, at its last position: a later repeat of the root
+				// .mcp.json restores the root rows an unread declaration before it marked, so
+				// the earlier entry moves rather than standing in for the later one. Removing it
+				// can leave two unread markers adjacent, which become one, as unread keeps them.
+				if repeatedRels[key] {
+					at := slices.IndexFunc(sources, func(entry manifestSource) bool {
+						return entry.Unread && entry.Declared && entry.Rel == key
+					})
+					sources = slices.Delete(sources, at, at+1)
+					generic := func(index int) bool {
+						return index >= 0 && index < len(sources) && sources[index].Unread &&
+							sources[index].Rel == ""
+					}
+					if generic(at-1) && generic(at) {
+						sources = slices.Delete(sources, at, at+1)
+					}
 				}
+				repeatedRels[key] = true
+				sources = append(sources, manifestSource{Rel: source.Rel, Declared: true, Unread: true})
 			default:
 				unread()
 			}

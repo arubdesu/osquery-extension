@@ -2307,3 +2307,33 @@ func TestARootRedeclarationClearsEarlierShadowing(t *testing.T) {
 			complete)
 	}
 }
+
+// TestALaterOverCapRootRepeatRestoresTheRootServers: past the per-version cap, ./.mcp.json, then a
+// bundle the table does not read, then ./.mcp.json again. The client loads the root file after
+// the bundle, so the root server is not marked plugin_declaration_shadowed, while the inline
+// servers the bundle may redefine are.
+func TestALaterOverCapRootRepeatRestoresTheRootServers(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{"mcpServers":{"r":{"command":"npx"}}}`)
+	var declarations []string
+	for index := range maxManifestSourcesPerVersion {
+		declarations = append(declarations, fmt.Sprintf(`{"s%d":{"command":"npx"}}`, index))
+	}
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+
+			`,"./.mcp.json","./bundle.mcpb","./.mcp.json"]}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	shadowed := map[string]bool{}
+	for _, row := range discoverForTest("alice", home) {
+		if row.rawName == "r" || row.rawName == "s0" {
+			codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+			shadowed[row.rawName] = slices.Contains(codes, warnPluginShadowedDecl)
+		}
+	}
+	if want := map[string]bool{"r": false, "s0": true}; !maps.Equal(shadowed, want) {
+		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
+	}
+}
