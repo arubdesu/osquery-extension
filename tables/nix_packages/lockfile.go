@@ -345,7 +345,8 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	} else {
 		locked, lockedForm = inputAttrs(fields["locked"])
 	}
-	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed {
+	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed ||
+		forgeLacksOwnerOrRepo(locked) || forgeLacksOwnerOrRepo(original) {
 		return lockNode{}, formMalformed
 	}
 	node.entry.IsFlake = "1"
@@ -482,6 +483,19 @@ func inputAttrs(raw json.RawMessage) (map[string]json.RawMessage, form) {
 		return nil, formUnmodeled
 	}
 	return attrs, formModeled
+}
+
+// forgeLacksOwnerOrRepo reports whether attrs name a github, gitlab or sourcehut input with no
+// `owner` or `repo`, which GitArchiveInputScheme::inputFromAttrs in src/libfetchers/github.cc
+// refuses with getStrAttr, so Nix refuses the file.
+func forgeLacksOwnerOrRepo(attrs map[string]json.RawMessage) bool {
+	kind, _ := jsonString(attrs["type"])
+	if kind != typeGitHub && kind != typeGitLab && kind != typeSourcehut {
+		return false
+	}
+	_, hasOwner := attrs["owner"]
+	_, hasRepo := attrs["repo"]
+	return !hasOwner || !hasRepo
 }
 
 // inputModel is what this table keeps of an input it models.

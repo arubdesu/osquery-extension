@@ -143,6 +143,11 @@ func TestParseLockMalformed(t *testing.T) {
 		"flake not a boolean": lockWith(`"a":"a"`, `"a":`+strings.TrimSuffix(node, "}")+`,"flake":"no"}`),
 		"parent not a list":   lockWith(`"a":"a"`, `"a":`+strings.TrimSuffix(node, "}")+`,"parent":"x"}`),
 		"deep missing node":   lockWith(`"a":"a"`, `"a":`+strings.TrimSuffix(node, "}")+`,"inputs":{"b":"b"}}`),
+		// GitArchiveInputScheme::inputFromAttrs requires `owner` and `repo` in both attribute sets.
+		"forge locked without owner": lockWith(`"a":"a","b":"b"`, `"a":`+node,
+			`"b":{"locked":{"narHash":"`+narHashA+`","repo":"r","rev":"`+revA+`","type":"github"},"original":{"owner":"o","repo":"r","type":"github"}}`),
+		"forge original without repo": lockWith(`"a":"a","b":"b"`, `"a":`+node,
+			`"b":{"locked":{"narHash":"`+narHashA+`","owner":"o","repo":"r","rev":"`+revA+`","type":"gitlab"},"original":{"owner":"o","type":"gitlab"}}`),
 	} {
 		if result := parseLock([]byte(document)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want malformed", name, result)
