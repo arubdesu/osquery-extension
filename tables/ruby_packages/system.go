@@ -156,7 +156,9 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 								rows = append(rows, rest)
 							}
 						}
-						if unreported && len(rows) > start {
+						// The truncation row below names this directory, so a directory gem_dir
+						// does not report is explained even when no row of it fits.
+						if unreported {
 							rows = append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
 								Warning: projectscan.Warning{Code: warnGemDirNotReported}})
 						}

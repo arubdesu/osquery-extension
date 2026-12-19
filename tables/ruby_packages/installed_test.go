@@ -470,6 +470,13 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 		rows[2].Warning.Code != warnSystemRowsTruncated {
 		t.Errorf("rows past the cap in an unreported directory = %+v", rows)
 	}
+	// With no room for any row, the truncation row still comes with the ruby_gem_dir_not_reported
+	// row, as it names the directory gem_dir does not report.
+	rows = systemRows(context.Background(), time.Now().Add(time.Minute), projectscan.Limits{})
+	if len(rows) != 2 || rows[0].Warning.Code != warnGemDirNotReported ||
+		rows[1].Warning.Code != warnSystemRowsTruncated {
+		t.Errorf("rows with no room in an unreported directory = %+v", rows)
+	}
 	maxSystemRows = maxRows
 	spaced := filepath.Join(systemTempDir(t), "Ruby Gems")
 	installGem(t, filepath.Join(spaced, "2.6.0"), "a", "1.0", "ruby", false, false)
