@@ -32,6 +32,16 @@ func TestPHPJSONValidity(t *testing.T) {
 	}
 }
 
+// TestOrderedMembersPastTheLimit: a kept key repeated after the limit is reached takes its last
+// value, as json_decode keeps the last of a repeated key.
+func TestOrderedMembersPastTheLimit(t *testing.T) {
+	members, exceeded, ok := orderedMembers([]byte(`{"a":1,"b":2,"c":3,"a":4}`), 2)
+	want := []member{{"a", []byte("4")}, {"b", []byte("2")}}
+	if !ok || !exceeded || !reflect.DeepEqual(members, want) {
+		t.Errorf("orderedMembers = %q, %v, %v, want %q, true, true", members, exceeded, ok, want)
+	}
+}
+
 // TestGlobMatch: a pattern matches the whole name, ASCII case ignored, with `*` as any run.
 func TestGlobMatch(t *testing.T) {
 	for _, testCase := range []struct {

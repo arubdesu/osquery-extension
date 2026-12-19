@@ -271,8 +271,8 @@ func phpEmptyArray(raw []byte) bool {
 
 // phpValues calls visit with each value of a PHP array, in order: an array's elements or an
 // object's member values. Repeated object keys are visited once, at the first key's position with
-// the last value, as json_decode stores them. At most limit object members are kept, and more
-// stops the walk, as visit stops it by returning false. It reports false when raw is neither.
+// the last value, as json_decode stores them. At most limit object members are visited, and
+// visit stops the walk by returning false. It reports false when raw is neither.
 func phpValues(raw []byte, limit int, visit func(value []byte) bool) bool {
 	if len(raw) > 0 && raw[0] == '[' {
 		return jsonElements(raw, visit)
@@ -298,7 +298,8 @@ type member struct {
 // orderedMembers returns an object's members as json_decode stores them in a PHP array: in the
 // order each key first appears, with the value of its last occurrence. It keeps at most limit
 // keys, and reports exceeded when the object has more, so a crafted object cannot grow the map
-// past the limit.
+// past the limit. The walk goes on past the limit, so a kept key repeated after it still takes
+// its last value.
 func orderedMembers(raw []byte, limit int) (members []member, exceeded, ok bool) {
 	position := map[string]int{}
 	ok = jsonMembers(raw, func(key string, value []byte) bool {
@@ -308,7 +309,7 @@ func orderedMembers(raw []byte, limit int) (members []member, exceeded, ok bool)
 		}
 		if len(members) >= limit {
 			exceeded = true
-			return false
+			return true
 		}
 		position[key] = len(members)
 		members = append(members, member{key: key, value: value})
