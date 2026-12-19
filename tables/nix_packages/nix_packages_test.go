@@ -1466,19 +1466,47 @@ func TestSystemCapNotReportedWhenNothingIsRead(t *testing.T) {
 }
 
 // TestPerUserSkipsUnrequestedEntries: a query naming one per-user directory does not open the
-// other entries, so a budget spent while the roster is read is not reported as a stop when no
-// entry the query reads remains.
+// other entries, and when none of the entries is one the query reads, the roster client is not
+// opened, so no budget is spent on it and no stop is reported.
 func TestPerUserSkipsUnrequestedEntries(t *testing.T) {
 	nixRoot(t)
 	perUserDir := filepath.Join(nixStateDir, perUserRel)
 	if err := os.MkdirAll(filepath.Join(perUserDir, "bob"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rows := budgetSpentDuringRoster(t, systemScope{ctx: context.Background(),
+	deadline := time.Now().Add(time.Minute)
+	clienter := &slowClienter{OsqueryClienter: roster(map[string]string{"alice": t.TempDir()}),
+		deadline: deadline, until: time.Now()}
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: deadline, clienter: clienter,
 		wanted: map[string]struct{}{filepath.Join(perUserDir, "alice"): {}},
-		room:   projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}}, map[string]string{"alice": t.TempDir()})
-	if len(rows) != 0 {
-		t.Errorf("rows = %+v, want none", rows)
+		room:   projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+	if len(rows) != 0 || clienter.askedInBudget {
+		t.Errorf("rows = %+v, client opened %v, want none", rows, clienter.askedInBudget)
+	}
+}
+
+// TestPerUserRosterNotAskedPastBudget: a budget that runs out while the roster client opens
+// stops the per-user pass before the roster is asked for, and the stop is reported.
+func TestPerUserRosterNotAskedPastBudget(t *testing.T) {
+	nixRoot(t)
+	if err := os.MkdirAll(filepath.Join(nixStateDir, perUserRel, "bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	original := listUserHomes
+	t.Cleanup(func() { listUserHomes = original })
+	listUserHomes = func(ctx context.Context, client utils.OsqueryClient,
+		filter map[string]struct{}) (fsscan.UserHomes, error) {
+		asked = true
+		return original(ctx, client, filter)
+	}
+	rows := budgetSpentDuringRoster(t, systemScope{ctx: context.Background(),
+		room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}}, map[string]string{"bob": t.TempDir()})
+	if asked {
+		t.Error("the roster was asked for after the budget ran out")
+	}
+	if !slices.ContainsFunc(rows, func(r row) bool { return r.Warning.Code == warnSystemBudget }) {
+		t.Errorf("rows = %+v, want %s", rows, warnSystemBudget)
 	}
 }
 

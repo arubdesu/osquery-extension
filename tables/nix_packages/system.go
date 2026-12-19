@@ -136,14 +136,35 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{
 			Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(err)}}}
 	}
-	if len(names) == 0 {
+	// An entry the query reads neither for the count nor for its profiles needs no roster, so a
+	// query that reads none of the entries opens no client.
+	needed := false
+	for _, name := range names {
+		if _, asked := scope.userFilter[name]; scope.userFilter != nil && !asked {
+			continue
+		}
+		if want(perUserDir) || want(filepath.Join(perUserDir, name)) {
+			needed = true
+			break
+		}
+	}
+	if !needed {
 		return nil
 	}
 	// A roster that cannot be read leaves every directory unattributed for a reason other than
-	// its name, so the failure is reported in place of a count, and a cancellation is a stop.
+	// its name, so the failure is reported in place of a count, and a cancellation is a stop. The
+	// budget is checked before the client is opened and before the roster is asked for, so a
+	// spent budget starts neither, and systemRows reports the stop.
+	if !inBudget() {
+		return nil
+	}
 	client, clientErr := scope.clienter.NewOsqueryClient()
 	if clientErr != nil {
 		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: projectscan.WarnRosterUnreachable}}}
+	}
+	if !inBudget() {
+		client.Close()
+		return nil
 	}
 	homes, rosterErr := listUserHomes(scope.ctx, client, rosterFilter(scope.userFilter, scope.wanted, perUserDir))
 	client.Close()
