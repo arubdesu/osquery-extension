@@ -4679,3 +4679,17 @@ func TestUVLeapSecondKeepsMarks(t *testing.T) {
 		}
 	}
 }
+
+// TestUVRegistryIndexKeptApartFromDirectory: a hashless wheel from the index on the disk
+// `../vendor` and a source tree at the directory `../vendor` are two uv packages, both local with
+// no host, so the index the collector keys the first by is kept apart from the second's source
+// (CodeRabbit).
+func TestUVRegistryIndexKeptApartFromDirectory(t *testing.T) {
+	result := parseUV([]byte(uvLock(
+		"[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { registry = \"../vendor\" }\n"+
+			"wheels = [{ path = \"demo-1.0-py3-none-any.whl\" }]\n\n",
+		"[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = { directory = \"../vendor\" }\n\n")))
+	if result.Malformed || len(result.Entries) != 2 {
+		t.Errorf("%+v, want two entries", result)
+	}
+}

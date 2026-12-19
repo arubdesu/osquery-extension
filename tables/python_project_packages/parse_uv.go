@@ -2468,7 +2468,9 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			artifactKinds: read.artifactKinds, artifactsWithheld: !read.artifactsDecided}
 		found.location, found.locationOK, found.identity = uvLocation(read)
 		if read.sourceKind == "registry" {
-			found.index = read.sourceValue
+			// The collector keys a package with no hash that passes by its index, which is kept
+			// apart from a directory, path or other source written with the same value.
+			found.index = "registry\x00" + read.sourceValue
 		}
 		if known {
 			found.relationship = relationshipIndirect
