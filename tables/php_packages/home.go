@@ -148,10 +148,12 @@ func (state *homeState) homeRead(home, owner string, storage fsscan.ErrClass, di
 // Factory::createGlobalComposer gives no global install without one. So it is set when the home
 // Composer uses is absent or has no composer.json, or its install record is fully read with every
 // plugin decided, as installed reports it. An unsure home reports false, and its findings already
-// leave every row incomplete.
+// leave every row incomplete. So does a home whose composer.json a project's scan read differently
+// from the home's own read, as the global rows then withhold plugin_allowed, so a project scanned
+// after that does not reuse the decision the first read gave.
 func (state *homeState) globalSure(home, owner string, storage fsscan.ErrClass,
 	continueReads func() bool) bool {
-	if state.unsure || len(state.dirs) != 1 {
+	if state.unsure || len(state.dirs) != 1 || state.dirs[0].manifestChanged {
 		return false
 	}
 	if !state.globalChecked {

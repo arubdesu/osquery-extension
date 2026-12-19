@@ -1409,6 +1409,47 @@ func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 	}
 }
 
+// TestAChangedHomeComposerJSONLeavesLaterLocksUnchecked: once a Composer home scanned as a
+// project read a different composer.json from the home's own read, the global install's plugins
+// are no longer decided from one snapshot, so a later project's lock file is unchecked, as the
+// global rows withhold plugin_allowed.
+func TestAChangedHomeComposerJSONLeavesLaterLocksUnchecked(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, false)
+	states := homeStates{}
+	always := func() bool { return true }
+	scan := projectRows(states, func(string) bool { return true })
+	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
+	lock := parseLock([]byte(lockWith(monologEntry)))
+	lock.Present = true
+	lockChecked := func(rel string) bool {
+		rows := scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+			Project: devclients.Project{Rel: rel, Abs: filepath.Join(home, rel)}, Continue: always},
+			[]parseResult{manifest, lock, {}})
+		for _, r := range rows {
+			if r.Warning.Code == warnLockfileRecordUnchecked {
+				return false
+			}
+		}
+		return true
+	}
+	if !lockChecked("a") {
+		t.Fatal("first project's lock unchecked")
+	}
+	changed := parseResult{Present: true,
+		Settings: readSettings([]byte(`{"config":{"allow-plugins":{"composer/installers":false}}}`), true)}
+	scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+		Project: devclients.Project{Rel: composerHomeRel(), Abs: composerHome}, Continue: always},
+		[]parseResult{changed, {}, {}})
+	if lockChecked("b") {
+		t.Error("later project's lock checked after the home composer.json changed")
+	}
+}
+
 // TestAStopBeforeTheAuthLookWithholdsPluginAllowed: a stop before the project's auth.json is
 // looked at skips the look and leaves it not ruled out, so plugin_allowed is withheld beside
 // php_project_auth_unread.
