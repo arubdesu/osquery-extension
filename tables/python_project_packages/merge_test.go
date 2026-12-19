@@ -699,10 +699,16 @@ func TestPipenvRepositories(t *testing.T) {
 			subs++
 		}
 	}
-	pkg := byName(result)["pkg@1.0"]
-	if pkg.Kind != "" || pkg.Host != "" || result.DroppedValues != 2 ||
-		result.Dropped != 2 || subs != 2 {
-		t.Errorf("%+v, want pkg withheld, two values and two entries dropped, two sub", result)
+	// Both repositories stay listed with their location withheld, so a missing row's zero
+	// values cannot pass (CodeRabbit).
+	entries := byName(result)
+	for _, key := range []string{"pkg@1.0", "svnpkg@1.0"} {
+		if entry, listed := entries[key]; !listed || entry.Kind != "" || entry.Host != "" {
+			t.Errorf("%s: listed %v as %+v, want listed with kind and host withheld", key, listed, entry)
+		}
+	}
+	if result.DroppedValues != 2 || result.Dropped != 2 || subs != 2 {
+		t.Errorf("%+v, want two values and two entries dropped, two sub", result)
 	}
 }
 
@@ -1628,14 +1634,17 @@ func TestPipenvPythonLiterals(t *testing.T) {
 		`{"a":NaN}`: "unreadable",
 	} {
 		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6,`+"\n"+`"x": `+value+`, `, demo)))
-		got := "read"
+		// Each verdict requires its exact flags and row count, so an unexpected flag beside a
+		// listed row is not read as "read" (CodeRabbit).
+		got := "inconsistent"
 		switch {
-		case result.Malformed:
+		case result.Malformed && !result.NumberUnreadable && len(result.Entries) == 0:
 			got = "malformed"
-		case result.NumberUnreadable && result.ErrorLine == 2 && len(result.Entries) == 0:
+		case !result.Malformed && result.NumberUnreadable && result.ErrorLine == 2 &&
+			len(result.Entries) == 0:
 			got = "unreadable"
-		case len(result.Entries) != 1:
-			got = "nothing listed"
+		case !result.Malformed && !result.NumberUnreadable && len(result.Entries) == 1:
+			got = "read"
 		}
 		if got != want {
 			t.Errorf("%s: %s, want %s", value, got, want)
