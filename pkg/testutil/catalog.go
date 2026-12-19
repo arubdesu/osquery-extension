@@ -115,9 +115,10 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			}
 		}
 		// A heading, a thematic break and an indented code line outside a paragraph leave no
-		// paragraph open, and nor does a blank line. An indented line in a paragraph continues it.
-		paragraph = strings.TrimSpace(line) != "" && !atxHeading(trimmed) &&
-			!thematicBreak.MatchString(trimmed) && (columns < 4 || paragraph)
+		// paragraph open, and nor does a blank line. A line indented four columns or more in a
+		// paragraph continues it, even one that would be a heading or a thematic break unindented.
+		paragraph = strings.TrimSpace(line) != "" && (columns >= 4 && paragraph ||
+			columns < 4 && !atxHeading(trimmed) && !thematicBreak.MatchString(trimmed))
 		// The header is matched by its cells, as the rows are, so a header without outer pipes
 		// or with other spacing still starts a checked table. A line indented four columns or
 		// more is code, not a header.

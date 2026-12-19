@@ -102,6 +102,10 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		// A line holding one whole tag cannot interrupt a paragraph, so after a paragraph line it
 		// is paragraph text and a table after it renders. After a heading it starts a block.
 		{"catalog after a paragraph and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\nParagraph text\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		// A line indented four columns or more continues a paragraph, even one that would be a
+		// thematic break or a heading unindented, so a whole-tag line after it is paragraph text.
+		{"catalog after an indented break in a paragraph and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\nParagraph text\n    ---\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"catalog after an indented hash in a paragraph and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\nParagraph text\n    # not a heading\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"catalog after a list item and a whole closing tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n</x>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"example after a heading and a whole tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n## Example\n<x>\n" + header + "| `one` | a wrong sentence | none |\n", false},
 		// A table in a block quote or a list item renders, and the scanner does not follow either,
