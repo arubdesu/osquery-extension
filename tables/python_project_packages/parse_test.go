@@ -336,7 +336,8 @@ func TestPipenvNestingLimit(t *testing.T) {
 			`"url": "https://pypi.org/simple"}], "x": ` + nested + `}` + demo + `}`))
 		pastLimit := result.TooManyValues && result.ValueLimit == maxJSONDepth &&
 			len(result.Entries) == 0
-		if result.Malformed || pastLimit != wantLimit || (!wantLimit && len(result.Entries) != 1) {
+		if result.Malformed || pastLimit != wantLimit ||
+			(!wantLimit && (result.TooManyValues || len(result.Entries) != 1)) {
 			t.Errorf("%d deep: %+v, want past the limit %v", depth, result, wantLimit)
 		}
 	}
